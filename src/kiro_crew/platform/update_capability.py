@@ -70,6 +70,9 @@ ERR_UNKNOWN = "unknown"
 #: rendering it as an error is its own lie.
 UNAVAILABLE_MANAGED_BY_APP = "managed_by_app"
 UNAVAILABLE_MANAGED_BY_IMAGE = "managed_by_image"
+#: A policy's update commands on Windows, which refuses every one of them
+#: (``update_provider.commands_refused_here``).
+UNAVAILABLE_COMMANDS_UNSUPPORTED = "commands_unsupported"
 
 #: Human copy for the shapes this gateway does not update, keyed by
 #: ``unavailable_reason``. Kept here rather than beside each consumer so the two
@@ -79,6 +82,10 @@ EXTERNALLY_MANAGED_MESSAGES = {
         "Update via the desktop app's built-in updater (About → Check for updates)."
     ),
     UNAVAILABLE_MANAGED_BY_IMAGE: "Update by pulling a newer image (docker pull).",
+    UNAVAILABLE_COMMANDS_UNSUPPORTED: (
+        "This install's update commands do not run on Windows. "
+        "Update it with the tool that installed it."
+    ),
 }
 
 #: Distribution stamps whose code is replaced by something other than this
@@ -807,6 +814,7 @@ __all__ = [
     "MODE_CONSENT",
     "MODE_NONE",
     "MODE_NOTIFY",
+    "UNAVAILABLE_COMMANDS_UNSUPPORTED",
     "UNAVAILABLE_MANAGED_BY_APP",
     "UNAVAILABLE_MANAGED_BY_IMAGE",
     "UpdateCapability",

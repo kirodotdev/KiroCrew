@@ -2,10 +2,12 @@
 
 // The desktop agent's panel (runtime/desktop-agent/panel-window.js) and what a
 // shortcut press or a tray item does with it: a non-activating, content
-// protected, transparent panel at the top center of the display under the
-// pointer, the size its page reports (desktop-agent-island.test.js), signed
+// protected, transparent panel with its orb at the top center of the display
+// under the pointer (panel-placement.test.js), the size its page reports
+// (desktop-agent-island.test.js), signed
 // in to the dashboard's /desktop-agent route, shown without activating the app
-// and made the key window so the person's typing reaches it. Also what the
+// and made the key window so the person's typing reaches it, with the app kept
+// in the macOS Dock. Also what the
 // shell does when the panel's document goes away during a run: it stops the run
 // at the gateway itself (runtime/desktop-agent/run-stop.js) and keeps Stop in
 // the tray until that answers. Every stop that starts in the shell (the tray's
@@ -17,9 +19,11 @@ const assert = require("node:assert/strict");
 
 const { BACKEND_URL, BOUNDED, fakeBrowserWindowClass, harness } = require("./desktop-agent-test-helpers");
 const {
-  createPanelWindow, panelBounds, PANEL_MAX_WIDTH, PANEL_MIN_HEIGHT, PANEL_PATH, PANEL_TITLE,
+  createPanelWindow, panelBounds, PANEL_ORB_SIZE, PANEL_PATH, PANEL_TITLE,
 } = require("../runtime/desktop-agent/panel-window");
 const { SUGGESTED_HOTKEY } = require("../runtime/desktop-agent/hotkey");
+const { EXTERNAL_URLS } = require("../external-scheme");
+const { PANE_URLS } = require("../computer-use-grant");
 const {
   createRunStopper, runNotGoing, REQUEST_TIMEOUT_MS, STATE_PATH, STOP_PATH,
 } = require("../runtime/desktop-agent/run-stop");
@@ -35,7 +39,8 @@ async function turnedOn(options) {
   return { h, press };
 }
 
-const sentChannels = (wc) => wc.sent.map(([channel]) => channel);
+/** What the panel's document heard, that it shows left out (its own test below). */
+const sentChannels = (wc) => wc.sent.map(([channel]) => channel).filter((channel) => channel !== "desktop-agent:panel-shown");
 
 /** The panel's state report, as the preload makes it: an invoke the shell answers true once it applied it. */
 async function report(h, wc, state) {
@@ -51,6 +56,7 @@ test("the panel is a hidden, frameless, non-activating macOS panel on top of eve
   assert.equal(h.made.length, 1);
   const win = h.panel();
   assert.equal(win.options.type, "panel");
+  assert.equal(win.options.acceptFirstMouse, true, "one click acts while another app has the keys");
   assert.equal(win.options.show, false);
   assert.equal(win.options.frame, false);
   assert.equal(win.options.alwaysOnTop, true);
@@ -62,9 +68,11 @@ test("the panel is a hidden, frameless, non-activating macOS panel on top of eve
   assert.equal(win.options.transparent, true);
   assert.equal(win.options.backgroundColor, "#00000000");
   assert.equal(win.options.hasShadow, true);
+  assert.equal(win.options.roundedCorners, false, "the shadow follows the page's round shapes, not a rounded square");
   assert.equal("vibrancy" in win.options, false, "a token surface: a material would not follow the theme");
-  assert.equal(win.options.width, 480);
-  assert.equal(win.options.height, PANEL_MIN_HEIGHT);
+  // The orb, until the page reports what it shows.
+  assert.equal(win.options.width, PANEL_ORB_SIZE);
+  assert.equal(win.options.height, PANEL_ORB_SIZE);
   assert.equal(win.options.resizable, false);
   assert.deepEqual(win.options.webPreferences, {
     preload: "/virtual/electron/preload.js",
@@ -77,7 +85,7 @@ test("the panel is a hidden, frameless, non-activating macOS panel on top of eve
   assert.deepEqual(win.calls.find(([name]) => name === "setAlwaysOnTop"), ["setAlwaysOnTop", true, "floating"]);
   assert.deepEqual(
     win.calls.find(([name]) => name === "setVisibleOnAllWorkspaces"),
-    ["setVisibleOnAllWorkspaces", true, { visibleOnFullScreen: true }],
+    ["setVisibleOnAllWorkspaces", true, { visibleOnFullScreen: true, skipTransformProcessType: true }],
   );
   assert.ok(calls.includes("showInactive"));
   assert.ok(!calls.includes("show"), "never the activating show");
@@ -98,6 +106,54 @@ test("a press on the visible, idle panel makes it key again without showing it a
   press();
   assert.equal(count("showInactive"), 1);
   assert.equal(count("focus"), 2, "typing after the press reaches the panel again");
+});
+
+test("while only sub-agents work the first press opens the field with the keys, and the next one stops, whatever the panel did", BOUNDED, async () => {
+  const { h, press } = await turnedOn();
+  press();
+  const win = h.panel();
+  await win.webContents.loaded;
+  win.webContents.emit("did-finish-load");
+  await report(h, win.webContents, { live: true, askFirst: true });
+  const focusBefore = win.calls.filter(([call]) => call === "focus").length;
+  press();
+  assert.equal(win.calls.filter(([call]) => call === "focus").length, focusBefore + 1);
+  assert.equal(sentChannels(win.webContents).at(-1), "desktop-agent:open-field");
+  assert.deepEqual(h.gateway.seen(), [], "nothing is stopped");
+  // The page says the same again: it did not open, or its report was on its way.
+  await report(h, win.webContents, { live: true, askFirst: true });
+  press();
+  await h.agent.whenStopSettled();
+  assert.deepEqual(h.gateway.seen(), [`POST ${STOP_PATH}`]);
+  // Opened, then folded again: a press opens it once more.
+  await report(h, win.webContents, { live: true });
+  await report(h, win.webContents, { live: true, askFirst: true });
+  press();
+  assert.equal(sentChannels(win.webContents).at(-1), "desktop-agent:open-field");
+  // Behind a locked screen nothing opens: a press stops at once.
+  await report(h, win.webContents, { live: true });
+  await report(h, win.webContents, { live: true, askFirst: true });
+  h.powerMonitor.emit("lock-screen");
+  press();
+  await h.agent.whenStopSettled();
+  assert.equal(h.gateway.seen().length, 2);
+});
+
+test("a routine's sub-agents at work: the first press opens the field with the keys, the next one stops", BOUNDED, async () => {
+  const { h, press } = await turnedOn();
+  press();
+  const win = h.panel();
+  await win.webContents.loaded;
+  win.webContents.emit("did-finish-load");
+  // The routine started by itself, and its own turn is over.
+  await h.invoke("desktop-agent:state", win.webContents, { live: true, listening: false, tray: "rest", show: true });
+  await h.invoke("desktop-agent:state", win.webContents, { live: true, listening: false, tray: "rest", askFirst: true });
+  press();
+  assert.equal(sentChannels(win.webContents).at(-1), "desktop-agent:open-field");
+  assert.deepEqual(h.gateway.seen(), []);
+  press();
+  await h.agent.whenStopSettled();
+  assert.deepEqual(h.gateway.seen(), [`POST ${STOP_PATH}`]);
 });
 
 test("a press during a run is the shell's one stop: the panel shows if hidden, keeps off the keys, and hears it", BOUNDED, async () => {
@@ -122,8 +178,9 @@ test("a press during a run is the shell's one stop: the panel shows if hidden, k
   await h.agent.whenStopSettled();
   assert.deepEqual(h.gateway.seen(), [`POST ${STOP_PATH}`], "one press, one stop request");
   assert.deepEqual(sentChannels(win.webContents), [
-    "desktop-agent:shortcut", "desktop-agent:shell-stop", "desktop-agent:shell-stop", "desktop-agent:shell-stop",
-  ], "the panel hears the shell's stop and is never asked to stop the run itself");
+    "desktop-agent:shortcut", "desktop-agent:shell-stop", "desktop-agent:shell-stop",
+    "desktop-agent:panel-hidden", "desktop-agent:shell-stop",
+  ], "the panel hears the shell's stop and its hide, and is never asked to stop the run itself");
   // A press once that stop answered is a second, deliberate one.
   press();
   (await h.gateway.next()).respond({ body: { run: { state: "stopped", reason: "person", target_app: "Notes" } } });
@@ -154,18 +211,18 @@ test("show without focus leaves the key window where it is", () => {
   panel.dispose();
 });
 
-test("the panel sits at the top center of the display under the pointer", BOUNDED, async () => {
+test("the panel's orb sits at the top center of the display under the pointer", BOUNDED, async () => {
   const { h, press } = await turnedOn();
   press();
   const win = h.panel();
-  // The harness's pointer is on a display whose work area starts at x 1440.
-  // The first size is the input pill, just under the menu bar.
-  const expected = { x: 1440 + (1920 - PANEL_MAX_WIDTH) / 2, y: 25 + 8, width: PANEL_MAX_WIDTH, height: PANEL_MIN_HEIGHT };
+  // The harness's pointer is on a display 1920 wide from x 1440, its menu bar
+  // 25 tall. The first size is the orb, centered on it, just under the menu bar.
+  const expected = { x: 1440 + 1920 / 2 - PANEL_ORB_SIZE / 2, y: 25 + 8, width: PANEL_ORB_SIZE, height: PANEL_ORB_SIZE };
   assert.deepEqual(win.bounds, expected);
   assert.deepEqual({ x: win.options.x, y: win.options.y, width: win.options.width, height: win.options.height }, expected);
-  assert.deepEqual(panelBounds({ x: 0, y: 0, width: 400, height: 300 }), { x: 0, y: 8, width: 400, height: PANEL_MIN_HEIGHT });
-  assert.deepEqual(panelBounds({ x: -1920, y: 0, width: 1920, height: 1080 }), {
-    x: -1920 + (1920 - PANEL_MAX_WIDTH) / 2, y: 8, width: PANEL_MAX_WIDTH, height: PANEL_MIN_HEIGHT,
+  assert.deepEqual(panelBounds({ x: 0, y: 0, width: 400, height: 300 }, { x: 182, y: 33 }), { x: 182, y: 33, width: PANEL_ORB_SIZE, height: PANEL_ORB_SIZE });
+  assert.deepEqual(panelBounds({ x: -1920, y: 25, width: 1920, height: 1055 }, { x: -978, y: 33 }), {
+    x: -978, y: 33, width: PANEL_ORB_SIZE, height: PANEL_ORB_SIZE,
   });
 });
 
@@ -214,7 +271,7 @@ test("the page cannot change the panel's title", BOUNDED, async () => {
   assert.equal(prevented, true);
 });
 
-test("the panel stays on the dashboard's origin and opens web links outside it", BOUNDED, async () => {
+test("the panel stays on the dashboard's origin and opens web links and the two Privacy panes outside it", BOUNDED, async () => {
   const opened = [];
   const { FakeBrowserWindow, made } = fakeBrowserWindowClass();
   const panel = createPanelWindow({
@@ -243,10 +300,23 @@ test("the panel stays on the dashboard's origin and opens web links outside it",
     assert.equal(navigate(name, "not a url"), true, name);
   }
   assert.equal(navigate("will-attach-webview", `${BACKEND_URL}/chat`), true);
-  for (const url of ["https://example.com/a", "http://example.com/b", "file:///etc/hosts", "javascript:alert(1)", ""]) {
+  const offPane = "x-apple.systempreferences:com.apple.preference.sharing?Services_RemoteLogin";
+  for (const url of [
+    "https://example.com/a",
+    "http://example.com/b",
+    ...EXTERNAL_URLS,
+    "file:///etc/hosts",
+    "javascript:alert(1)",
+    offPane,
+    `${EXTERNAL_URLS[0]}&x`,
+    "vscode://file/etc/hosts",
+    "",
+  ]) {
     assert.deepEqual(wc.windowOpenHandler({ url }), { action: "deny" }, url);
   }
-  assert.deepEqual(opened, ["https://example.com/a", "http://example.com/b"]);
+  // The two Privacy panes the Permissions card opens, byte for byte, and no other custom scheme.
+  assert.deepEqual(opened, ["https://example.com/a", "http://example.com/b", ...EXTERNAL_URLS]);
+  assert.deepEqual(EXTERNAL_URLS, [PANE_URLS.accessibility, PANE_URLS.screen_recording]);
   // No token: the bare load, no sign-in request.
   assert.equal(await wc.loaded, `${BACKEND_URL}${PANEL_PATH}`);
   assert.deepEqual(wc.fetches, []);
@@ -271,6 +341,7 @@ test("the panel answers the preload's remote check from the window's own localit
   panel.show();
   const wc = made[0].webContents;
   assert.equal(wc.askSync("dashboard:is-remote-gateway"), false);
+  assert.equal(wc.askSync("dashboard:linux-frameless"), false, "the preload's sync ask is answered, so it never blocks");
   local = false;
   assert.equal(wc.askSync("dashboard:is-remote-gateway"), true);
   local = "throw";
@@ -294,6 +365,36 @@ test("off macOS the panel is an ordinary window", () => {
   });
   panel.show();
   assert.equal("type" in made[0].options, false);
+  assert.equal("acceptFirstMouse" in made[0].options, false);
+});
+
+// --- the Dock ---------------------------------------------------------------
+//
+// On macOS, `setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })`
+// without `skipTransformProcessType` turns the app into an accessory: its tile
+// leaves the Dock until the app is opened again, and an app that was active
+// gives that up, so a panel summoned from the main window loses the keys. The
+// tile is how a person brings the main window back.
+
+test("on macOS making, showing, hiding and remaking the panel never changes the activation policy or the Dock", BOUNDED, async () => {
+  const { h, press } = await turnedOn();
+  press();
+  const win = h.panel();
+  await h.send("desktop-agent:hide", win.webContents);
+  press();
+  press();
+  assert.equal(win.visible, true);
+  // A renderer that died is replaced by a new window, which makes the same call.
+  win.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+  press();
+  assert.equal(h.made.length, 2);
+  for (const made of h.made) {
+    assert.deepEqual(
+      made.calls.filter(([name]) => name === "setVisibleOnAllWorkspaces"),
+      [["setVisibleOnAllWorkspaces", true, { visibleOnFullScreen: true, skipTransformProcessType: true }]],
+    );
+  }
+  assert.deepEqual(h.dock, [], "nothing to put back: the process type never changed");
 });
 
 test("the panel is admitted to the local gate while it is open, and only then", BOUNDED, async () => {
@@ -328,6 +429,8 @@ test("the panel is admitted to the local gate while it is open, and only then", 
 const labels = (h) => h.agent.trayItems().map((item) => item.label);
 const LIVE = ["Ask Kiro Crew", "Stop"];
 const IDLE = ["Ask Kiro Crew"];
+/** Nothing live, and the panel on screen: the item hides it. */
+const SHOWN = ["Hide Ask Kiro Crew"];
 
 /** A panel whose document has loaded and reported a live run, with the gateway held. */
 async function liveRun(options) {
@@ -441,6 +544,75 @@ test("closing the panel or navigating its main frame during a run stops it; an i
   assertSignedIn(stop, "POST", STOP_PATH);
   stop.respond({ body: { run: { state: "stopped" } } });
   await h.agent.whenStopSettled();
+  assert.deepEqual(labels(h), SHOWN, "the window stayed on screen");
+});
+
+test("the gateway hears whether a stop is the person's or the shell's own for a lost panel", BOUNDED, async (t) => {
+  let now = 1_800_000_000_000;
+  t.mock.method(Date, "now", () => now);
+  const stopped = { body: { run: { state: "stopped" } } };
+  const lost = (call) => call.url.searchParams.get("lost");
+  const at = (call) => Number(call.url.searchParams.get("pressed"));
+  const fresh = (call) => call.url.searchParams.get("fresh");
+  const pressed = await liveRun();
+  const before = now;
+  pressed.press();
+  now += 700;
+  const own = await pressed.h.gateway.next();
+  // A press is the person's, and says when it was: a request typed while the app signs in is not of it.
+  assert.deepEqual([lost(own), fresh(own)], [null, "1"]);
+  assert.equal(at(own), before);
+  own.respond(stopped);
+  await pressed.h.agent.whenStopSettled();
+
+  const { h, press, win } = await liveRun();
+  win.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+  const first = await h.gateway.next();
+  assertSignedIn(first, "POST", STOP_PATH);
+  assert.equal(lost(first), "1");
+  // Two presses while that one is out are one stop of the person's, sent after it.
+  press();
+  now += 200;
+  press();
+  const last = now;
+  now += 5_000;
+  assert.equal(h.gateway.seen().length, 1);
+  first.respond(stopped);
+  const second = await h.gateway.next();
+  assertSignedIn(second, "POST", STOP_PATH);
+  assert.equal(lost(second), null);
+  // It waited, so it says when it was pressed: the gateway takes it for no second press.
+  assert.equal(at(second), last);
+  assert.equal(fresh(second), null);
+  second.respond(stopped);
+  await h.agent.whenStopSettled();
+  assert.equal(h.gateway.seen().length, 2);
+});
+
+test("a request made behind a press whose answer was lost is stopped too once its panel is gone", BOUNDED, async (t) => {
+  let now = 1_800_000_000_000;
+  t.mock.method(Date, "now", () => now);
+  const { h, press, win } = await liveRun();
+  h.state.token = "";
+  press();
+  await h.agent.whenStopSettled();
+  h.state.token = "minted-token";
+  const gone = (now += 9_000);
+  win.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+  const of = (call) => ["pressed", "lost", "fresh"].map((name) => call.url.searchParams.get(name));
+  const again = await h.gateway.next();
+  // The press alone leaves what was asked for since.
+  assert.deepEqual(of(again), [String(gone - 9_000), null, null]);
+  again.respond({ body: { run: { state: "running" }, waiting: 1 } });
+  let next = await h.gateway.next();
+  while (next.method === "GET") {
+    next.respond({ body: { run: { state: "running" }, waiting: 1 } });
+    next = await h.gateway.next();
+  }
+  assertSignedIn(next, "POST", STOP_PATH);
+  assert.deepEqual(of(next), [String(gone), "1", null]);
+  next.respond({ body: { run: { state: "stopped" } } });
+  await h.agent.whenStopSettled();
   assert.deepEqual(labels(h), IDLE);
 });
 
@@ -480,7 +652,7 @@ async function heldAtGate() {
   return { h, press, win, holding, release };
 }
 
-test("a live report is answered once the shell holds the run: a crash right after sends one stop, and Stop stays until it settles", BOUNDED, async () => {
+test("a live report is answered once the shell holds the run: a crash right after stops it, and Stop stays until that settles", BOUNDED, async () => {
   const { h, win, holding, release } = await heldAtGate();
   let answered = false;
   const took = h.invoke("desktop-agent:state", win.webContents, { live: true, listening: false }).then((value) => {
@@ -489,7 +661,7 @@ test("a live report is answered once the shell holds the run: a crash right afte
   });
   await holding;
   assert.equal(answered, false, "no answer while the gate still probes, so the panel asks for nothing yet");
-  assert.deepEqual(labels(h), IDLE);
+  assert.deepEqual(labels(h), SHOWN);
   release();
   assert.equal(await took, true);
   assert.deepEqual(labels(h), LIVE, "live from the answer on");
@@ -499,12 +671,13 @@ test("a live report is answered once the shell holds the run: a crash right afte
   const stop = await h.gateway.next();
   assertSignedIn(stop, "POST", STOP_PATH);
   assert.deepEqual(labels(h), LIVE, "Stop stays until the stop settles");
-  // The tray's Stop while that stop is out joins it.
-  const joined = h.agent.trayItems()[1].click();
-  stop.respond({ body: { run: { state: "stopped", reason: "person", target_app: "Notes" } } });
-  await joined;
-  await h.agent.whenStopSettled();
-  assert.deepEqual(h.gateway.seen(), [`POST ${STOP_PATH}`], "one stop request");
+  // The tray's Stop while that stop is out is the person's own, and goes out once it settled.
+  const pressed = h.agent.trayItems()[1].click();
+  const stopped = { body: { run: { state: "stopped", reason: "person", target_app: "Notes" } } };
+  stop.respond(stopped);
+  (await h.gateway.next()).respond(stopped);
+  await pressed;
+  assert.deepEqual(h.gateway.seen(), [`POST ${STOP_PATH}`, `POST ${STOP_PATH}`]);
   assert.deepEqual(labels(h), IDLE);
 });
 
@@ -535,7 +708,7 @@ test("a newer panel's report is not overwritten by the lost panel's stop", BOUND
   await h.agent.whenStopSettled();
   assert.deepEqual(labels(h), LIVE, "the open panel owns the run's state now");
   await report(h, next.webContents, { live: false, listening: false });
-  assert.deepEqual(labels(h), IDLE);
+  assert.deepEqual(labels(h), SHOWN);
 });
 
 test("a newer panel lost while the first stop is in flight gets a stop of its own", BOUNDED, async () => {
@@ -553,6 +726,38 @@ test("a newer panel lost while the first stop is in flight gets a stop of its ow
   second.respond({ body: { run: { state: "stopped" } } });
   await h.agent.whenStopSettled();
   assert.deepEqual(h.gateway.seen(), [`POST ${STOP_PATH}`, `POST ${STOP_PATH}`]);
+  assert.deepEqual(labels(h), IDLE);
+});
+
+test("a Stop that got no answer says when it was pressed once the panel is gone too", BOUNDED, async () => {
+  const { h, press, win } = await liveRun();
+  press();
+  (await h.gateway.next()).respond({ ok: false });
+  (await h.gateway.next()).respond({ body: { run: { state: "running" } } });
+  await h.agent.whenStopSettled();
+  win.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+  const again = await h.gateway.next();
+  assertSignedIn(again, "POST", STOP_PATH);
+  assert.ok(Number(again.url.searchParams.get("pressed")) > 0, "it is no second press");
+  again.respond({ body: { run: { state: "stopped" } } });
+  await h.agent.whenStopSettled();
+});
+
+test("one press is one stop: that of a newer panel, lost while it is out, is the shell's own", BOUNDED, async () => {
+  const { h, press, win } = await liveRun();
+  press();
+  const pressed = await h.gateway.next();
+  win.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+  press();
+  const next = h.panel();
+  await report(h, next.webContents, { live: true, listening: false });
+  next.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+  pressed.respond({ body: { run: { state: "stopped" } } });
+  const own = await h.gateway.next();
+  assertSignedIn(own, "POST", STOP_PATH);
+  assert.equal(own.url.searchParams.get("lost"), "1");
+  own.respond({ body: { run: { state: "stopped" } } });
+  await h.agent.whenStopSettled();
   assert.deepEqual(labels(h), IDLE);
 });
 
@@ -588,6 +793,133 @@ test("a stop that could not reach the gateway tries again once this app serves i
   assert.deepEqual(labels(h), IDLE);
 });
 
+for (const pressed of [true, false]) {
+  test(`the stop tried again is ${pressed ? "the person's once they pressed" : "the shell's own without a press"}`, BOUNDED, async () => {
+    const { h, win } = await liveRun();
+    h.state.token = "";
+    win.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+    await h.agent.whenStopSettled();
+    if (pressed) await h.agent.trayItems()[1].click();
+    assert.deepEqual(labels(h), LIVE, "neither stop reached the gateway");
+    h.state.token = "minted-token";
+    await h.agent.refresh();
+    (await h.gateway.next()).respond({ body: { run: { state: "running" } } });
+    const retried = await h.gateway.next();
+    assertSignedIn(retried, "POST", STOP_PATH);
+    assert.equal(retried.url.searchParams.get("lost"), pressed ? null : "1");
+    retried.respond({ body: { run: { state: "stopped" } } });
+    await h.agent.whenStopSettled();
+    assert.deepEqual(labels(h), IDLE);
+  });
+}
+
+for (const gone of ["before the press", "after the failed try"]) {
+  test(`a Stop the person pressed ends what is drawn though its run ended by itself: panel gone ${gone}`, BOUNDED, async (t) => {
+    const clock = { now: 5_000 };
+    t.mock.method(Date, "now", () => clock.now);
+    const { h, press, win } = await liveRun();
+    const over = { body: { run: { state: "idle" }, timed_stop: true } };
+    const crash = () => win.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+    h.state.token = "";
+    if (gone === "before the press") {
+      crash();
+      await h.agent.whenStopSettled();
+      await h.agent.trayItems()[1].click();
+    } else {
+      press();
+      await h.agent.whenStopSettled();
+      crash();
+      await h.agent.whenStopSettled();
+    }
+    clock.now = 9_000;
+    assert.equal(h.gateway.seen().length, 0, "no stop reached the gateway");
+    h.state.token = "minted-token";
+    await h.agent.refresh();
+    // The run is over, so the retry stops nothing.
+    (await h.gateway.next()).respond(over);
+    await h.agent.whenStopSettled();
+    assert.deepEqual(labels(h), IDLE);
+    (await h.gateway.next()).respond(over);
+    const first = await h.gateway.next();
+    const asked = first.url.searchParams;
+    assert.equal(first.url.pathname, STOP_PATH);
+    assert.equal(asked.get("drawn"), "1");
+    assert.equal(asked.get("pressed"), "5000", "when it was pressed");
+    first.respond({ ok: false });
+    // Not taken: asked again at the next read, for the same moment.
+    await new Promise(setImmediate);
+    await h.agent.refresh();
+    (await h.gateway.next()).respond(over);
+    const again = await h.gateway.next();
+    assert.equal(again.url.searchParams.get("pressed"), "5000");
+    again.respond(over);
+    await new Promise(setImmediate);
+    const sent = h.gateway.calls.length;
+    await h.agent.refresh();
+    assert.equal(h.gateway.calls.length, sent, "taken once, and not sent again");
+  });
+}
+
+test("a new press says its own moment, not that of one that failed before", BOUNDED, async (t) => {
+  const clock = { now: 5_000 };
+  t.mock.method(Date, "now", () => clock.now);
+  const { h, press } = await liveRun();
+  const wc = h.panel().webContents;
+  h.state.token = "";
+  press();
+  await h.agent.whenStopSettled();
+  // The next run, before the first press was sent again.
+  await report(h, wc, { live: false, listening: false });
+  await report(h, wc, { live: true, listening: false });
+  h.state.token = "minted-token";
+  clock.now = 9_000;
+  press();
+  const stop = await h.gateway.next();
+  assertSignedIn(stop, "POST", STOP_PATH);
+  assert.equal(stop.url.searchParams.get("fresh"), "1", "the first try is the press itself");
+  // Pressed again meanwhile: the answer is that of the press before.
+  clock.now = 9_500;
+  press();
+  stop.respond({ body: { run: { state: "stopped" }, timed_stop: true } });
+  await h.agent.whenStopSettled();
+  await report(h, wc, { live: false, listening: false });
+  await h.agent.refresh();
+  (await h.gateway.next()).respond({ body: { run: { state: "stopped" }, timed_stop: true } });
+  assert.equal((await h.gateway.next()).url.searchParams.get("pressed"), "9500");
+});
+
+test("a gateway that knows no late Stop gets none for what is drawn", BOUNDED, async () => {
+  const { h, press } = await liveRun();
+  h.state.token = "";
+  press();
+  await h.agent.whenStopSettled();
+  await report(h, h.panel().webContents, { live: false, listening: false });
+  h.state.token = "minted-token";
+  await h.agent.refresh();
+  (await h.gateway.next()).respond({ body: { run: { state: "idle" } } });
+  await new Promise(setImmediate);
+  await h.agent.refresh();
+  assert.deepEqual(h.gateway.seen(), [`GET ${STATE_PATH}`]);
+});
+
+test("a Stop that did not reach the gateway goes out again while its panel and its run go on", BOUNDED, async () => {
+  const { h, press } = await liveRun();
+  h.state.token = "";
+  press();
+  await h.agent.whenStopSettled();
+  h.state.token = "minted-token";
+  await h.agent.refresh();
+  (await h.gateway.next()).respond({ body: { run: { state: "running" }, timed_stop: true } });
+  const again = await h.gateway.next();
+  assertSignedIn(again, "POST", STOP_PATH);
+  assert.equal(again.url.searchParams.get("lost"), null);
+  assert.ok(Number(again.url.searchParams.get("pressed")) > 0);
+  again.respond({ body: { run: { state: "stopped" }, timed_stop: true } });
+  await h.agent.whenStopSettled();
+  await h.agent.refresh();
+  assert.equal(h.gateway.seen().length, 2, "answered, so it is not sent once more");
+});
+
 test("turning the agent off during a lost panel's run keeps Stop in the tray", BOUNDED, async () => {
   const { h, win } = await liveRun();
   win.webContents.emit("render-process-gone", {}, { reason: "crashed" });
@@ -606,6 +938,7 @@ test("quit during a run stops it at the gateway without waiting; quit while idle
   assert.equal(win.destroyed, true);
   const stop = await h.gateway.next();
   assertSignedIn(stop, "POST", STOP_PATH);
+  assert.equal(stop.url.searchParams.get("lost"), "1", "nobody pressed Stop");
   stop.respond({ body: { run: { state: "stopped" } } });
   await h.agent.whenStopSettled();
   assert.deepEqual(h.gateway.seen(), [`POST ${STOP_PATH}`], "one stop, not one more from the closing panel");
@@ -685,6 +1018,8 @@ test("the stopper never rejects and never logs the token", BOUNDED, async () => 
 test("only an idle or stopped run counts as not going", () => {
   assert.equal(runNotGoing({ run: { state: "idle" } }), true);
   assert.equal(runNotGoing({ run: { state: "stopped" } }), true);
+  // Its sub-agents are still being ended, and no request is taken meanwhile.
+  assert.equal(runNotGoing({ run: { state: "stopped", helpers: true } }), false);
   for (const body of [
     { run: { state: "running" } }, { run: { state: "paused" } }, { run: { state: "" } }, { run: { state: "IDLE" } },
     { run: "stopped" }, { run: null }, {}, null, undefined, "stopped", { state: "stopped" },
@@ -738,7 +1073,7 @@ test("the tray's Ask shows the panel and its Stop reaches the panel and the gate
   assert.deepEqual(h.gateway.seen(), [`POST ${STOP_PATH}`]);
   assert.deepEqual(h.agent.trayItems().map((item) => item.label), LIVE, "the open panel says when the run ended");
   await report(h, wc, { live: false });
-  assert.deepEqual(h.agent.trayItems().map((item) => item.label), ["Ask Kiro Crew"]);
+  assert.deepEqual(labels(h), SHOWN);
   await items[1].click();
   assert.deepEqual(h.gateway.seen(), [`POST ${STOP_PATH}`], "a Stop with nothing live sends nothing");
 });
@@ -783,4 +1118,125 @@ test("losing the gateway hides an idle panel", BOUNDED, async () => {
   h.state.ownership = "none";
   await h.agent.refresh();
   assert.equal(win.visible, false);
+});
+
+// --- the panel never listens while its window is hidden ------------------------
+
+const HIDDEN = "desktop-agent:panel-hidden";
+const hiddenNotices = (wc) => sentChannels(wc).filter((channel) => channel === HIDDEN).length;
+
+/** A shown, loaded panel whose document reports it is listening. */
+async function listeningPanel() {
+  const { h, press } = await turnedOn();
+  press();
+  const win = h.panel();
+  await win.webContents.loaded;
+  win.webContents.emit("did-finish-load");
+  await report(h, win.webContents, { live: false, listening: true });
+  assert.equal(hiddenNotices(win.webContents), 0, "a shown panel that listens is told nothing");
+  return { h, win };
+}
+
+test("every way the panel window hides tells its document once, so its listening ends", BOUNDED, async () => {
+  const hides = {
+    // Settings' Clear shortcut turns the agent off.
+    "turning the agent off": (h) => h.invoke(SET, h.dashboard(), { enabled: false }),
+    "losing the gateway": (h) => {
+      h.state.ownership = "none";
+      return h.agent.refresh();
+    },
+    "a run that ends with the agent off": async (h, win) => {
+      await report(h, win.webContents, { live: true, listening: true });
+      await h.invoke(SET, h.dashboard(), { enabled: false });
+      assert.equal(hiddenNotices(win.webContents), 0, "a live run keeps the panel");
+      await report(h, win.webContents, { live: false, listening: true });
+    },
+    "the panel's own hide": (h, win) => h.send("desktop-agent:hide", win.webContents),
+    "macOS": (_h, win) => win.emit("hide"),
+  };
+  for (const [name, hide] of Object.entries(hides)) {
+    const { h, win } = await listeningPanel();
+    await hide(h, win);
+    assert.equal(hiddenNotices(win.webContents), 1, name);
+    // A hidden window hides no further.
+    await h.agent.refresh();
+    assert.equal(hiddenNotices(win.webContents), 1, `${name}, then a refresh`);
+  }
+});
+
+test("a screen lock tells the panel's document as a hide does, and nothing once the agent is disposed", BOUNDED, async () => {
+  const { h, win } = await listeningPanel();
+  h.powerMonitor.emit("lock-screen");
+  assert.equal(hiddenNotices(win.webContents), 1, "the lock ends the listening behind it");
+  assert.equal(win.visible, true, "the lock hides nothing itself");
+  h.agent.dispose();
+  assert.equal(h.powerMonitor.listenerCount("lock-screen"), 0, "dispose stops the watch");
+});
+
+test("a document that reports listening behind a hidden window is told so; the notice is never kept for later", BOUNDED, async () => {
+  const { h, press } = await turnedOn();
+  // A press still waiting for the document to load when its window hid.
+  press();
+  const win = h.panel();
+  const wc = win.webContents;
+  await h.invoke(SET, h.dashboard(), { enabled: false });
+  assert.equal(win.visible, false);
+  assert.equal(hiddenNotices(wc), 1, "told as the window hid, before the document loaded");
+  await wc.loaded;
+  wc.emit("did-finish-load");
+  assert.deepEqual(sentChannels(wc), [HIDDEN], "the hide dropped the press, and the load tells no hide again");
+  await report(h, wc, { live: false, listening: true });
+  assert.equal(hiddenNotices(wc), 2, "listening behind the hidden window, it is told again");
+  await report(h, wc, { live: false, listening: false });
+  assert.equal(hiddenNotices(wc), 2, "a document that does not listen is told nothing");
+});
+
+test("a screen lock drops a press still waiting for the document, and a press behind it starts nothing", BOUNDED, async () => {
+  const { h, press } = await turnedOn();
+  press();
+  const win = h.panel();
+  const wc = win.webContents;
+  h.powerMonitor.emit("lock-screen");
+  await wc.loaded;
+  wc.emit("did-finish-load");
+  const presses = () => sentChannels(wc).filter((channel) => channel === "desktop-agent:shortcut").length;
+  assert.deepEqual(sentChannels(wc), [HIDDEN], "the press waiting for the load is dropped");
+  press();
+  h.agent.trayItems()[0].click();
+  assert.equal(presses(), 0, "a press or the tray's Ask behind the lock sends nothing");
+  h.powerMonitor.emit("unlock-screen");
+  press();
+  assert.equal(presses(), 1, "after the unlock a press is a press again");
+});
+
+test("a document that reports listening behind a locked screen is told so, until the screen unlocks", BOUNDED, async () => {
+  const { h, win } = await listeningPanel();
+  h.powerMonitor.emit("lock-screen");
+  assert.equal(hiddenNotices(win.webContents), 1);
+  await report(h, win.webContents, { live: false, listening: true });
+  assert.equal(hiddenNotices(win.webContents), 2, "listening behind the lock, it is told again");
+  h.powerMonitor.emit("unlock-screen");
+  await report(h, win.webContents, { live: false, listening: true });
+  assert.equal(hiddenNotices(win.webContents), 2, "a shown panel listening after the unlock is told nothing");
+  h.agent.dispose();
+  assert.equal(h.powerMonitor.listenerCount("unlock-screen"), 0, "dispose stops the watch");
+});
+
+test("a press behind a locked screen during a run still stops it", BOUNDED, async () => {
+  const { h, win } = await listeningPanel();
+  await report(h, win.webContents, { live: true, listening: false });
+  h.powerMonitor.emit("lock-screen");
+  h.globalShortcut.registered.get(SUGGESTED_HOTKEY)();
+  assert.equal(sentChannels(win.webContents).includes("desktop-agent:shell-stop"), true);
+});
+
+test("a replaced window's hide tells the new panel nothing", BOUNDED, async () => {
+  const { h, win: old } = await listeningPanel();
+  old.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+  h.globalShortcut.registered.get(SUGGESTED_HOTKEY)();
+  const fresh = h.panel();
+  assert.notEqual(fresh, old);
+  old.emit("hide");
+  assert.equal(hiddenNotices(fresh.webContents), 0);
+  assert.equal(hiddenNotices(old.webContents), 0);
 });

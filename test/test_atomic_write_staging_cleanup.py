@@ -69,6 +69,10 @@ def _fail_the_first_staged_file(monkeypatch: pytest.MonkeyPatch, point: str) -> 
         return real_write(fd, data)
 
     monkeypatch.setattr(tempfile, "mkstemp", mkstemp)
+    # Windows stages through this instead of mkstemp.
+    monkeypatch.setattr(
+        atomic_write_module, "_mkstemp_by_name", lambda d: mkstemp(dir=d, suffix=".tmp")
+    )
     monkeypatch.setattr(os, "close", close)
     monkeypatch.setattr(os, "fsync", fsync)
     monkeypatch.setattr(os, "write", write)

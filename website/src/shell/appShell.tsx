@@ -3,10 +3,14 @@ import { isLookPreviewFrame } from '../utils/lookPreview'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useAppSelector, useAppDispatch, useAppStore } from '../store'
-import { fetchSlots, sseStatus, setEnabledAppIds } from '../store/dashboardSlice'
+import type { RootState } from '../store'
+import { sseStatus, setEnabledAppIds } from '../store/dashboardSlice'
+import { armSlotListFallback, showShortList } from '../store/shortList'
 import { isRelayCrewPane, isRelayCrewPaneHeader, isRelayCrewWindow, offlineCover, offlineReason } from '../utils/offlineReason'
 import { useHostOfflineCover } from './useHostOfflineCover'
-import { selectAllSurfacesAttention, surfaceLabel, surfaceMachineValue } from '../surfaces/registry'
+import { noteFirstScreenPath } from '../lib/firstScreen'
+import { readsOffline } from '../lib/offlineReading'
+import { selectAllSurfacesAttention, surfaceLabel, surfaceMachineValue, useSurfaceCountInputs } from '../surfaces/registry'
 import { switchSlot, selectActiveSlotProject, stageToMainComposer, setPendingInput } from '../store/chatSlice'
 import { setNavIntentHandler as setArtifactNavIntentHandler } from '../utils/artifactPopout'
 import { setNavIntentHandler as setAppNavIntentHandler } from '../utils/appPopout'
@@ -20,6 +24,7 @@ import {
 } from '../utils/navIntent'
 import { hardNavigate, installSoftNavigate } from '../utils/errorReport'
 import { fetchNotifications, armBootNotificationsFallback } from '../store/notificationsSlice'
+import { localCovered, setActiveId } from '../store/instancesSlice'
 import { useWebSocket } from '../hooks/useWebSocket'
 import { useDashboardHealthProbe } from '../hooks/useDashboardHealthProbe'
 import { useGatewayConnecting } from '../hooks/useConnected'
@@ -38,41 +43,47 @@ import { useSidePanelDock } from '../hooks/useSidePanelDock'
 import { useAppRailOrder } from './nav/appRail'
 import { setRailWidth, railWidthFor } from '../hooks/useRailWidth'
 import { useFocusChrome } from './focus/focusChrome'
+import { useFocusModeDefault } from './focus/useFocusModeDefault'
 import { useNativeNotification } from '../hooks/useNativeNotification'
 import { useAgentInstallLatch } from '../hooks/useAgentInstallLatch'
 import { useNotificationSound } from '../hooks/useNotificationSound'
 import { recordSessionStart } from '../rum'
 import { api, isAuthBannerShown } from '../api/client'
 import { noteSignInCommand } from '../api/signInCommand'
+import { isNotSignedIn } from '../api/signInState'
 import { isPermissionRefusal } from '../api/apiError'
 import { useKiroUsageReadout } from './topbar/kiroUsageReadout'
 import { safeGetItem, safeSetItem } from '../utils/safeStorage'
-import { gcOrphanedStorage } from '../utils/storageGc'
 import { useMetricsReadout } from './topbar/metricsReadout'
 import { useCapsuleFold } from './topbar/capsuleFold'
 import { Package } from 'lucide-react'
-import { useFirstRunChapters } from './boot/firstRun'
+import { dropHeldOnboardingReplay, useFirstRunChapters, useOnboardingReplayHeld } from './boot/firstRun'
+import { shownAuthBanner, useOwnerCheckSignIn } from './boot/ownerCheckSignIn'
 import { PREVIEW_EXPAND_EVENT } from '../components/WebPreviewPanel'
 import { useMobileConnect } from '../components/mobileConnect'
 import { useMayLeaveForNavigation } from '../components/NavigationLeaveGuard'
+import { hearConfirms } from '../components/ConfirmDialog'
 import { useMotionValue, useTransform } from 'framer-motion'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { escapeFromAnotherDialog } from '../components/chat-input/escapeOwners'
 import { isEditableElement } from '../utils/editableTarget'
 import { useDrawerSwipe, animateDrawer, registerDrawerTargets, takeOverDrawer, safeAreaLeft } from '../hooks/useDrawerSwipe'
 import { useTopbarCollapse } from '../lib/useTopbarCollapse'
+import { switchOrResumeLinkedSession } from '../lib/openClosedSession'
 import { usePersistedBool } from '../hooks/usePersistedBool'
 import { usePaletteShortcutsEnabled } from '../hooks/useCommandPalette'
-import { showNativeDevTools, subscribeNativeNavigate, useMacFullscreen } from './platform/electronBridge'
+import { showNativeDevTools, subscribeGuideHandoff, subscribeNativeNavigate, useMacFullscreen } from './platform/electronBridge'
 import { useNativeHistoryStep } from './platform/nativeHistoryStep'
 import { useFullScreenExitHint } from './platform/fullScreenExitHint'
 import { useCrewAddressLink, usePaneOpenSlot } from '../lib/crewDeepLink'
+import { closeCrewWindow, currentCrewWindow } from '../pages/chat/crew-window/crewWindowStore'
 import { labelCurrentRouteEntry } from '../lib/routeHistoryLabels'
+import { activeSlotOnScreen } from '../pages/chat/composerFocus'
 import { isUntitledSession } from '../utils/sessionDisplayTitle'
 import AppIcon from '../components/AppIcon'
 import AppNavStateIcon from './nav/AppNavStateIcon'
 import { useUpdateSubscription, usePolicyGovernedNotification } from '../hooks/useUpdateSubscription'
-import { useUpdateRemindersShown } from '../hooks/useUpdateReminders'
+import { useFailedInstall, useUpdateRemindersShown } from '../hooks/useUpdateReminders'
 import { useBottomTerminalOpen, useTerminalPosition } from '../hooks/useBottomTerminal'
 import { useTerminalRestoreProbe } from './boot/terminalRestore'
 import { useTerminalPoppedOut } from '../utils/terminalPopout'
@@ -95,7 +106,7 @@ import { useConfigPendingCount } from '../pages/settings/configPendingQuery'
 import { resolveSlotOverlays, type SlotOwners } from '../apps/overlaySlots'
 import { isChatRoute, useRouteActiveModel } from './nav/routeActive'
 import { appPathname } from '../lib/basePath'
-import { isDesktopAgentPanelPath, isFramedWindowPath } from '../lib/framedWindow'
+import { isDesktopAgentWindowPath, isFramedWindowPath } from '../lib/framedWindow'
 import { useAppNavHidden } from '../lib/appNavHidden'
 import { BUILTIN_SURFACE_NAV } from '../surfaces/surfaceData'
 import { slotRowByKey } from '../store/slotIndex'
@@ -215,11 +226,12 @@ export function useAppShell() {
   // fallback does a full location.assign to the main view, which is a fresh
   // document load and correctly re-evaluates to false there.
   // The desktop agent's panel window (`/desktop-agent`) is one more frame of
-  // this kind: a single chat with no dashboard chrome.
+  // this kind: a single chat with no dashboard chrome. So is its permission
+  // guide (`/desktop-agent/guide`).
   const isPopout = useRef(isFramedWindowPath(appPathname())).current
-  // That panel answers no dashboard chord: its window holds only the desktop
-  // chat, whose own keys are the panel's.
-  const isDesktopAgentPanel = useRef(isDesktopAgentPanelPath(appPathname())).current
+  // Those windows answer no dashboard chord: the panel holds only the desktop
+  // chat, whose own keys are the panel's, and the guide a tile and a close.
+  const isDesktopAgentPanel = useRef(isDesktopAgentWindowPath(appPathname())).current
   // The load-time popout URL: App's popout wildcard route re-pins any stray
   // in-window navigation back to this frame instead of escaping to '/'.
   const initialPopoutPath = useRef(appPathname() + window.location.search).current
@@ -279,8 +291,13 @@ export function useAppShell() {
   // session can expire while the socket is still up, and "Gateway connected"
   // would then be a reassuring lie nothing else corrects. Before the first
   // socket has opened or closed nothing has failed, so it says connecting.
+  // The client sets `isNotSignedIn()` before it raises the banner that turns
+  // `authRequired` on. With no sign-in at all nothing expired, and this branch
+  // outranks the socket state, so that wording says nothing about the gateway.
   const gatewayStatusMsg = authRequired
-    ? i18nT('app.gateway_offline_session_expired_see_banner_above')
+    ? isNotSignedIn()
+      ? i18nT('app.not_signed_in_see_banner_above')
+      : i18nT('app.gateway_offline_session_expired_see_banner_above')
     : connected
       ? i18nT('app.gateway_connected')
       : gatewayConnecting
@@ -304,6 +321,9 @@ export function useAppShell() {
   const offlineCoverKind = useHostOfflineCover(offlineCover({
     connected, connecting: gatewayConnecting, authRequired, cause: offlineCause,
     relayCrewWindow, relayCrewPane, hostname: window.location.hostname,
+    // Only the chat reads offline; other routes (Settings) keep the cover, so no
+    // gateway write there can be queued and replayed on reconnect.
+    readingKept: readsOffline() && isChatRoute(location.pathname),
   }), connected)
   const relayRetrying = offlineCoverKind === 'relay'
   const contentCovered = offlineCoverKind !== null
@@ -381,8 +401,10 @@ export function useAppShell() {
   // Notifications (notifications slice), Secretary
   // (attention slice), etc. App badges (dynamic, via `mc:app:badge` and the
   // global-approvals query below) are added below since they live outside
-  // the Redux store and outside the registry.
-  const builtinAttention = useAppSelector(selectAllSurfacesAttention)
+  // the Redux store and outside the registry. The inputs from outside the store
+  // (the Smart notification setting) are subscribed, so a flip re-counts at once.
+  const surfaceCountInputs = useSurfaceCountInputs()
+  const builtinAttention = useAppSelector(useCallback((s: RootState) => selectAllSurfacesAttention(s, surfaceCountInputs), [surfaceCountInputs]))
   const approvalCount = useGlobalApprovalCount()
   const terminalEnabled = useTerminalRestoreProbe()
   // True while the terminal panel lives in its own popped-out window: the
@@ -450,19 +472,44 @@ export function useAppShell() {
   // One applier, three channels: artifact, app and file pop-outs coordinate on
   // separate BroadcastChannels (so no feature's liveness map sees another's
   // windows), but a forwarded navigation means the same thing from any of
-  // them, so all three register the same handler here.
+  // them, so all three register the same handler here. The permission guide's
+  // "Ask the agent" arrives through the desktop app instead, which sends its
+  // staged prompts to the main window only, and lands the same way: a fresh
+  // chat on /chat, after this page's leave check. Its answer goes back to the
+  // app, which closes the guide only once the chat holds the prompts, so a
+  // leave the page keeps refusing keeps the guide and its notice on screen.
   useEffect(() => {
     if (isPopout || isEmbed) return
-    const perform = (intent: NavIntent) =>
+    const openSlot = (key: string, leaveSplit?: boolean) => { dispatch(switchSlot({ key, announceOnMissing: true, pick: true, leaveSplit })) }
+    const apply = (intent: NavIntent, mayLeave: () => boolean) =>
       applyNavIntentInMain(intent, {
-        navigate,
-        switchSlot: (slotKey) => { dispatch(switchSlot({ key: slotKey, announceOnMissing: true, pick: true })) },
-        mayLeave: mayLeaveForNavigation,
+        // The page is the local Crew's: once the one on screen may be left, a Remote Crew in front makes way.
+        navigate: to => {
+          if (localCovered(appStore.getState())) dispatch(setActiveId(null))
+          navigate(to)
+        },
+        switchSlot: (slotKey) => {
+          if (intent.slotIdentity) switchOrResumeLinkedSession(slotKey, dispatch, appStore.getState, { identity: intent.slotIdentity })
+          else openSlot(slotKey, intent.leaveSplit)
+        },
+        mayLeave,
         appendToOpenComposer: (slotKey, text) => {
           const path = pathnameRef.current
           const onChat = path === '/chat' || path.startsWith('/chat/')
           if (!onChat || appStore.getState().chat.activeSlot !== slotKey) return false
+          // A Remote Crew, one still connecting too, or the window of one of its chats may cover this chat:
+          // nobody would see the text arrive. An open that a later pick replaced draws no cover (RelayCrewPaneHost),
+          // and one more pick for it would drop a closed session the person is opening here.
+          const state = appStore.getState()
+          const connecting = state.instances.relayOpening?.gen === (state.instances.pickSeq ?? 0)
+          if (localCovered(state) || connecting) dispatch(setActiveId(null))
+          // Closes without asking, by choice, as its Close button and a switch to another chat do: its typed draft
+          // is stored; an unsent edit of an older message and a staged quote go, as each time this window closes.
+          // Only an open one: a close call also stops a session still being created from opening.
+          if (currentCrewWindow()) closeCrewWindow()
           dispatch(stageToMainComposer({ slot: slotKey, text }))
+          // Split View may hold no pane for the open chat, and then nothing on the screen takes the text.
+          if (intent.leaveSplit && !activeSlotOnScreen(slotKey)) openSlot(slotKey, true)
           return true
         },
         setPendingInput: (text, to, slotKey) => {
@@ -476,10 +523,43 @@ export function useAppShell() {
           }
         },
       })
+    const perform = (intent: NavIntent) => apply(intent, mayLeaveForNavigation)
     const unsetArtifact = setArtifactNavIntentHandler(perform)
     const unsetApp = setAppNavIntentHandler(perform)
     const unsetFile = setFileNavIntentHandler(perform)
-    return () => { unsetArtifact(); unsetApp(); unsetFile() }
+    // The desktop app checked this hand-off's time and any newer one when this
+    // window took it up, before this runs: from here it has no deadline. The
+    // page on screen is asked once, with the staging as the leave's
+    // continuation, and that continuation never refuses: a page that discarded
+    // its work to resume it always gets the chat with the prompts, so no work
+    // is lost for nothing. The answer is no only when the page refused without
+    // asking, or once every confirm it asked was answered and the leave did not
+    // resume, read a task after the answer so a guard's own resume runs first.
+    const unsetGuide = subscribeGuideHandoff(prompts => new Promise<boolean>(resolve => {
+      let staged = false
+      let asking = 0
+      let stopHearing = () => {}
+      const answer = (yes: boolean) => {
+        stopHearing()
+        resolve(yes)
+      }
+      stopHearing = hearConfirms(answered => {
+        asking += 1
+        void answered.then(() => {
+          asking -= 1
+          setTimeout(() => { if (!staged && asking === 0) answer(false) }, 0)
+        })
+      })
+      const stage = () => {
+        if (staged) return
+        staged = true
+        apply({ path: '/chat', errorHandoffs: prompts }, () => true)
+        answer(true)
+      }
+      if (mayLeaveForNavigation(stage)) stage()
+      else if (asking === 0) answer(false)
+    }))
+    return () => { unsetArtifact(); unsetApp(); unsetFile(); unsetGuide?.() }
   }, [isPopout, isEmbed, navigate, dispatch, mayLeaveForNavigation, appStore])
 
   // Publish the router navigator and the current page's leave answer for the
@@ -514,6 +594,8 @@ export function useAppShell() {
     importOnboarded,
     themeBootReady,
     themeBootRead,
+    firstRunCards,
+    retryThemeBoot,
     markOnboarded,
     markImportOnboarded,
   } = useTheme()
@@ -526,19 +608,43 @@ export function useAppShell() {
   // the owner. A relay teammate, an unanswered check and a failed one all keep
   // them shut: the host's first run is not theirs to answer. Unconfirmed also
   // counts as unread, so the tour this browser's flags would seed waits too.
-  // A failed check is said, with a retry, wherever first run is still owed.
+  // A failed check is said, with a retry, wherever first run is still owed or a
+  // replay asked for at `/onboarding` is held. A failed boot read is said the
+  // same way only while such a replay waits on it.
+  // Except where the auth banner already says the cause: it names the one fix,
+  // and Try again cannot answer until that is done. The check is read again
+  // once the sign-in works (`useOwnerCheckSignIn`).
+  // The banner is read off the page at render, not only from `authRequired`:
+  // the client puts it up before the refused read rejects, but react-query
+  // renders the failure at once (a store change is a sync render) while the
+  // banner's event reaches `authRequired` in a later render, which left one
+  // frame of notice. `authRequired` is what renders this again when the banner
+  // comes or goes.
   const ownerCheck = useViewerIsNotOwner()
+  const signInSaysOwnerCheck = useOwnerCheckSignIn(ownerCheck, shownAuthBanner())
   const hostFlagsReady = themeBootReady && (themeBootRead || onboarded)
+  const replayHeld = useOnboardingReplayHeld()
+  // A held replay plays over the chat it landed on, never over a page opened since.
+  const onChatRoute = isChatRoute(location.pathname)
+  useEffect(() => (onChatRoute ? dropHeldOnboardingReplay : undefined), [onChatRoute])
+  const replayNeedsBootRead = replayHeld && themeBootReady && !hostFlagsReady
+  // Decided once per document: the URL does not change under a mounted App.
+  const lookPreviewFrame = isLookPreviewFrame()
   const firstRun = useFirstRunChapters({
     onboarded, importOnboarded,
     themeBootReady: hostFlagsReady && ownerCheck.owner,
     hostStateUnread: (themeBootReady && !themeBootRead && !onboarded) || !ownerCheck.owner,
-    ownerCheckFailed: ownerCheck.failed && hostFlagsReady && (!importOnboarded || !onboarded),
-    retryOwnerCheck: ownerCheck.retry,
+    ownerCheckFailed: ownerCheck.failed && !signInSaysOwnerCheck
+      && (replayNeedsBootRead || (hostFlagsReady && (!importOnboarded || !onboarded || replayHeld))),
+    bootReadFailed: replayNeedsBootRead && ownerCheck.owner,
+    retryHeld: () => {
+      if (!ownerCheck.owner) void ownerCheck.retry()
+      if (replayNeedsBootRead) retryThemeBoot()
+    },
     markOnboarded,
+    // The look preview shows no chapter and cannot save, so it never ends first run.
+    noScreens: firstRunCards && !lookPreviewFrame,
   })
-  // Decided once per document: the URL does not change under a mounted App.
-  const lookPreviewFrame = isLookPreviewFrame()
   // Capture Electron update lifecycle events app-wide so the update pill and
   // nav dot light on any page, not just after the user has opened Settings > About.
   useUpdateSubscription()
@@ -603,6 +709,9 @@ export function useAppShell() {
     focusMode, toggleFocusMode, focusModeOffered, focusActive, topPeek, railPeek, topPeekTrigger, topPeekSurface,
     railPeekTrigger, railPeekSurface, topChromeShown, localHeaderDragGaps,
   } = useFocusChrome({ isMobile, navCollapsed, activeInstanceId, topReservePx })
+  // Start in Focus Mode (`dashboard.focus_mode_default`): off by default; on,
+  // focus mode turns on once per page load where it is offered.
+  useFocusModeDefault({ offered: focusModeOffered, skip: isEmbed || isPopout })
   // Whether the shell's one-shot entrance animation has already played.
   //
   // The local pane is HIDDEN, not unmounted, while a remote instance tab is
@@ -773,8 +882,8 @@ export function useAppShell() {
   const quickSearchLauncher = commandBarOn || Boolean(slotOwners['quick-search'])
   const queryClient = useQueryClient()
   const refreshAppNav = useCallback((attempt = 0, joinPending = false) => {
-    // Cancel any pending retry up-front so external triggers (the reconnect
-    // effect, the mc:apps-changed handler) or a just-fired retry can never run
+    // Cancel any pending retry up-front so external triggers (the
+    // mc:apps-changed handler) or a just-fired retry can never run
     // overlapping fetch chains — exactly one chain is ever active.
     if (appNavRetryRef.current) { clearTimeout(appNavRetryRef.current); appNavRetryRef.current = null }
     const gen = ++appNavGenRef.current
@@ -880,7 +989,7 @@ export function useAppShell() {
         // `kirocrew update`, or the cold apps-dir scan) used to be swallowed
         // here, leaving the Apps rail empty until a manual reload or an app
         // enable/disable. Retry with bounded exponential backoff so it
-        // self-heals. The reconnect effect below covers the WS-drop case.
+        // self-heals. A dropped socket reads again when it is back (mc:apps-changed).
         if (attempt >= APP_NAV_MAX_RETRIES) return
         appNavRetryRef.current = setTimeout(() => refreshAppNav(attempt + 1), APP_NAV_RETRY_BASE_MS * 2 ** attempt)
       })
@@ -952,20 +1061,6 @@ export function useAppShell() {
       document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [refreshAppNav, queryClient])
-  // Refetch the Apps nav when the gateway connection is *re*-established after a
-  // drop — e.g. a `kirocrew update` restart disconnects then reconnects the
-  // WebSocket. Only fires on a connected→disconnected→connected cycle, NOT the
-  // initial connect (the mount fetch already covers that), so a normal load
-  // never double-fetches.
-  const appNavConnStateRef = useRef<'init' | 'up' | 'down'>('init')
-  useEffect(() => {
-    if (connected) {
-      if (appNavConnStateRef.current === 'down') refreshAppNav()
-      appNavConnStateRef.current = 'up'
-    } else if (appNavConnStateRef.current === 'up') {
-      appNavConnStateRef.current = 'down'
-    }
-  }, [connected, refreshAppNav])
 
   const { appBadges, discoverBadges, railAppBadges, railAppRunStates, railAppPermissionsWaiting, railAppStatus } = useRailBadges(approvalCount)
   // Settings > Display > View > "Show Discover in the sidebar": off puts
@@ -1002,9 +1097,10 @@ export function useAppShell() {
   // shell's own switch reads, so they join that `['kirocrewConfig']` request
   // and the boot order keeps its place for it.
   // Whether the top bar draws the update pill, and so makes room for it: an
-  // update exists and the switch has not hidden it. The nav dot keeps reading
+  // update exists and the switch has not hidden it, or the last install failed. The nav dot keeps reading
   // `updateAvailable`.
-  const updatePillShown = useUpdateRemindersShown() && updateAvailable
+  const remindersShown = useUpdateRemindersShown()
+  const updatePillShown = useFailedInstall() || (remindersShown && updateAvailable)
   const metrics = useMetricsReadout(isMobile, updatePillShown, topbarLevels.right)
   const { capsuleCollapsed, setCapsuleCollapsed, capsuleLayoutPulse, pulseCapsuleLayout, sysMetrics, metricsProbeRef, metricsGroupRef } = metrics
   const capsuleFold = useCapsuleFold({ isMobile, updatePillShown, actionsLevel: topbarLevels.right, groupRef: metricsGroupRef, onOpen: metrics.closeMetricsPopover })
@@ -1038,13 +1134,9 @@ export function useAppShell() {
   useFullScreenExitHint()
 
   useEffect(() => {
-    dispatch(fetchSlots()).then(action => {
-      // Run localStorage GC after we know which sessions are alive
-      if (fetchSlots.fulfilled.match(action)) {
-        const liveIds = new Set((action.payload as Array<{ key: string }>).map(s => s.key))
-        gcOrphanedStorage(liveIds)
-      }
-    })
+    // The session list is the socket's to send; the short list shows the rows until then.
+    const stopShortList = showShortList(dispatch, queryClient)
+    const disarmSlotListFallback = armSlotListFallback(dispatch)
     // The boot notifications fetch is owned by the WebSocket first-connect
     // handler (its snapshot is taken after socket registration, so nothing
     // can fall between snapshot and push -- see notificationsSlice). This
@@ -1054,8 +1146,8 @@ export function useAppShell() {
     const disarmNotificationsFallback = armBootNotificationsFallback(() => dispatch(fetchNotifications()))
     // Fetch status immediately to sync YOLO state (WS status push is periodic)
     api.status().then(s => { dispatch(sseStatus(s)); noteSignInCommand(s.sign_in_command); recordSessionStart(s) }).catch(() => {})
-    return disarmNotificationsFallback
-  }, [dispatch])
+    return () => { stopShortList(); disarmSlotListFallback(); disarmNotificationsFallback() }
+  }, [dispatch, queryClient])
   const { subscribeLogs, subscribeSubagents, forceReconnect } = useWebSocket()
   useDashboardHealthProbe(forceReconnect)
 
@@ -1127,6 +1219,7 @@ export function useAppShell() {
   const closeMobileNav = isMobile ? closeMobileNavDrawer : undefined
   const { activePath, libraryNavActive, discoverNavActive, isChat, needsFixedHeight, navRowActive } =
     useRouteActiveModel(location.pathname, location.search, advertisedNavItems)
+  useEffect(() => { noteFirstScreenPath(location.pathname) }, [location.pathname])
   // Browser tab title and history label: see `ShellTabTitle`. The active
   // session's title is read there, not here: this hook renders the whole
   // shell, and a session switch would re-render all of it only to retitle the tab.

@@ -25,6 +25,7 @@ from test_loop_watchdog import _PagingFixture
 import kiro_crew.dashboard.server as server
 from kiro_crew.dashboard import loop_watchdog
 from kiro_crew.dashboard.loop_watchdog import LoopStallWatchdog
+from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
 
 _LOGGER = "test.default_executor_liveness"
 
@@ -42,6 +43,7 @@ class _Loop:
 
     def __init__(self, pool: ThreadPoolExecutor) -> None:
         self.pool = pool
+        self._default_executor = pool
         self.probes: list[Future[Any]] = []
 
     def run_in_executor(self, executor: None, fn: Callable[[], Any]) -> Future[Any]:
@@ -109,6 +111,50 @@ def test_a_wedged_default_executor_stops_the_beat_until_it_runs_again(
                 logging.WARNING,
                 "default executor ran its probe again; heartbeat resumed",
             ) in _records(caplog)
+        finally:
+            release.set()
+
+
+def _hold_worker(entered: Event, release: Event, secret: str) -> None:
+    entered.set()
+    assert release.wait(30.0)
+
+
+def test_a_full_default_executor_names_the_call_that_holds_it(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    clock = _Clock()
+    wd = _watchdog(clock, [])
+    entered, release = Event(), Event()
+    with EnqueueOnlyThreadPoolExecutor(max_workers=1, thread_name_prefix="held") as pool:
+        loop = _Loop(pool)
+
+        def said() -> list[str]:
+            return [m for _, m in _records(caplog) if m.startswith("default executor busy")]
+
+        try:
+            held = pool.submit(_hold_worker, entered, release, "xoxb-secret")
+            assert entered.wait(30.0)
+            with caplog.at_level(logging.WARNING, logger=_LOGGER):
+                assert wd.default_executor_live(loop) is True
+                clock.t += loop_watchdog.EXECUTOR_BUSY_SECS - 1.0
+                assert wd.default_executor_live(loop) is True
+                assert said() == [], "a short wait is not reported"
+                clock.t += 1.0
+                assert wd.default_executor_live(loop) is True, "a full pool still beats"
+                assert wd.default_executor_live(loop) is True
+                (line,) = said()
+                waited = f"a call has waited {loop_watchdog.EXECUTOR_BUSY_SECS:.0f}s for a worker; "
+                assert f"{waited}1 of 1 workers busy, 1 calls queued" in line
+                assert f"1x {__name__}._hold_worker at " in line
+                assert "xoxb-secret" not in line
+                clock.t += loop_watchdog.EXECUTOR_BUSY_LOG_EVERY_SECS
+                wd.default_executor_live(loop)
+                assert len(said()) == 2, "a pool that stays full is reported again"
+            release.set()
+            held.result(timeout=30.0)
+            loop.probes[0].result(timeout=30.0)
+            assert "0 of 1 workers busy, 0 calls queued: none" == pool.describe_running()
         finally:
             release.set()
 

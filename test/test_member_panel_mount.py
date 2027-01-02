@@ -13,6 +13,7 @@ from typing import Any
 
 import member_mount_checks
 import pytest
+from test_member_dispatch_mount import _declare_whole_server
 
 import kiro_crew.validation  # noqa: F401 - break the legacy import cycle first
 from kiro_crew.acp.client import AcpClient, ClaudeAcpClient
@@ -387,7 +388,10 @@ class TestClaudePanelAppend(
         stub.backend = backend
         assert self._run(stub, disabled=frozenset({MEMBER_PANEL_SERVER})) == _base_servers()
 
-    def test_a_whole_server_deny_backend_withholds_a_restricted_server(self, panel_granted):
+    def test_a_whole_server_deny_backend_withholds_a_restricted_server(
+        self, panel_granted, monkeypatch
+    ):
+        _declare_whole_server(monkeypatch, ACP_BACKEND_GOOSE)
         stub = _ClientStub()
         stub.backend = ACP_BACKEND_GOOSE
         assert self._run(stub, restricted=frozenset({MEMBER_PANEL_SERVER})) == _base_servers()

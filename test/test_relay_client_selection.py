@@ -497,12 +497,12 @@ class TestThroughTheTunnelWrapper:
             assert relay.dials == 0
 
     async def test_without_a_token_source_it_reports_why(self, monkeypatch) -> None:
+        from kiro_crew.dashboard.kiro_relay import ingress as ingress_mod
         from kiro_crew.dashboard.kiro_relay.ingress import RelayIngress
-        from kiro_crew.relay_client import provider as provider_mod
 
         monkeypatch.setenv("KIROCREW_BOUND_PORT", "6123")
         monkeypatch.delenv("KIROCREW_BOUND_HOST", raising=False)
-        monkeypatch.setattr(provider_mod, "_gateway_ingress", RelayIngress(enabled=True))
+        monkeypatch.setattr(ingress_mod, "_published_ingress", RelayIngress(enabled=True))
         provider = RelayTunnelProvider(_named())
         await provider.start()
         try:
@@ -561,10 +561,10 @@ class TestThroughTheTunnelWrapper:
     async def test_without_the_dashboards_relay_ingress_it_starts_nothing(
         self, monkeypatch
     ) -> None:
-        from kiro_crew.relay_client import provider as provider_mod
+        from kiro_crew.dashboard.kiro_relay import ingress as ingress_mod
 
         monkeypatch.setenv("KIROCREW_BOUND_PORT", "6123")
-        monkeypatch.setattr(provider_mod, "_gateway_ingress", None)
+        monkeypatch.setattr(ingress_mod, "_published_ingress", None)
         provider = RelayTunnelProvider(_named())
         await provider.start()
         snapshot = provider.status_snapshot()
@@ -572,21 +572,99 @@ class TestThroughTheTunnelWrapper:
         assert "relay ingress" in snapshot["error"]
         await provider.stop()
 
+    @pytest.mark.parametrize(
+        ("tunnel", "published", "team_may_reach"),
+        [
+            ({"relay_enabled": True, "relay_lease_credential": "/run/team.key"}, True, True),
+            ({"relay_enabled": True}, True, False),
+            ({"relay_enabled": False}, False, False),
+        ],
+        ids=["team-key", "own-sign-in", "relay-off"],
+    )
+    async def test_the_app_build_publishes_the_ingress_before_any_request(
+        self, monkeypatch, tunnel, published, team_may_reach
+    ) -> None:
+        """At app build, before the listener and the tunnel start, a selected relay's
+        ingress is already published, so the sharing gate sees it on and unbound."""
+        from kiro_crew.dashboard.kiro_relay import ingress as ingress_mod
+        from kiro_crew.dashboard.kiro_relay.caller import relay_team_may_reach
+        from kiro_crew.dashboard.kiro_relay.ingress import (
+            RELAY_INGRESS_APP_KEY,
+            install_relay_ingress,
+        )
+
+        monkeypatch.setattr(ingress_mod, "_published_ingress", None)
+        # A workload identity named in the environment would make any lease a team one.
+        monkeypatch.delenv("KIROCREW_WORKLOAD_IDENTITY", raising=False)
+        app: dict[str, Any] = {}
+        ingress = install_relay_ingress(app, _cfg(**tunnel))
+        assert app[RELAY_INGRESS_APP_KEY] is ingress
+        assert (ingress_mod.published_relay_ingress() is ingress) is published
+        assert relay_team_may_reach() is team_may_reach
+
+    def test_a_publish_through_the_relay_client_is_what_the_sharing_gate_reads(
+        self, monkeypatch
+    ) -> None:
+        """One holder: the relay client's publish is the state the sharing gate reads."""
+        from kiro_crew.dashboard.kiro_relay import ingress as ingress_mod
+        from kiro_crew.dashboard.kiro_relay.caller import relay_team_may_reach
+        from kiro_crew.dashboard.kiro_relay.ingress import RelayIngress
+        from kiro_crew.relay_client import provider as provider_mod
+
+        monkeypatch.setattr(ingress_mod, "_published_ingress", None)
+        monkeypatch.delenv("KIROCREW_WORKLOAD_IDENTITY", raising=False)
+        assert relay_team_may_reach() is False
+        gateway = RelayIngress(enabled=True, team_capable=True)
+        provider_mod.publish_gateway_ingress(gateway)
+        assert provider_mod.gateway_ingress() is gateway
+        assert relay_team_may_reach() is True
+        provider_mod.publish_gateway_ingress(None)
+        assert relay_team_may_reach() is False
+
+    def test_the_app_build_imports_no_relay_client(self) -> None:
+        """Publishing at app build stays off the relay client: the boot path loads
+        ``kiro_crew.relay_client.provider`` only when the tunnel starts."""
+        import subprocess
+        import sys
+
+        code = (
+            "import sys\n"
+            "from kiro_crew.dashboard.kiro_relay.ingress import install_relay_ingress\n"
+            "from kiro_crew.config import KiroCrewConfig\n"
+            "import dataclasses\n"
+            "cfg = KiroCrewConfig()\n"
+            "cfg.tunnel = dataclasses.replace(cfg.tunnel, relay_enabled=True)\n"
+            "install_relay_ingress({}, cfg)\n"
+            "print('kiro_crew.relay_client.provider' in sys.modules)\n"
+        )
+        out = subprocess.run(  # flake-ok: a backstop on a child that only imports and builds one object
+            [sys.executable, "-c", code],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=120,  # flake-ok: a hang backstop, not a wait the test relies on
+        )
+        assert out.returncode == 0, out.stderr
+        assert out.stdout.strip().splitlines()[-1] == "False"
+
     async def test_the_gateway_publishes_its_relay_ingress_before_the_tunnel(
         self, monkeypatch
     ) -> None:
         from kiro_crew.dashboard import server
-        from kiro_crew.dashboard.kiro_relay.ingress import RELAY_INGRESS_APP_KEY, RelayIngress
+        from kiro_crew.dashboard.kiro_relay import ingress as ingress_mod
+        from kiro_crew.dashboard.kiro_relay.ingress import install_relay_ingress
         from kiro_crew.relay_client import provider as provider_mod
 
-        monkeypatch.setattr(provider_mod, "_gateway_ingress", None)
-        gateway = RelayIngress(enabled=True)
-        app = {RELAY_INGRESS_APP_KEY: gateway}
+        monkeypatch.setattr(ingress_mod, "_published_ingress", None)
+        app: dict[str, Any] = {}
         cfg = _cfg(relay_enabled=True)
+        gateway = install_relay_ingress(app, cfg)
         set_context(dataclasses.replace(build_default_context(cfg), tunnel=DefaultTunnelProvider()))
         # Relay selected but a no-op provider: the only effect is the publication.
         await server._start_aea_tunnel(app, MagicMock(), cfg, 0)
         assert provider_mod.gateway_ingress() is gateway
+        # The relay client binds the very object the sharing gate reads.
+        assert ingress_mod.published_relay_ingress() is gateway
 
     async def test_the_guard_gets_the_loaded_relay_provider_not_the_lazy_one(
         self, monkeypatch

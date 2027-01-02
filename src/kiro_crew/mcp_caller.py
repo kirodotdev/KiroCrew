@@ -81,6 +81,7 @@ from types import MappingProxyType
 from typing import Any, Mapping
 
 from kiro_crew import platform_compat
+from kiro_crew.mcp_reply_limit import REPLY_LIMIT_META_KEY
 from kiro_crew.session_token_sig import session_key_from_env_token
 
 logger = logging.getLogger(__name__)
@@ -548,22 +549,36 @@ def _identity_from_mapping(pid: int, mapping: Any) -> OwnIdentity:
 
 
 def _report_co_tenancy(pid: int, tenants: int) -> None:
-    """Report a co-tenant refusal once per pid per process."""
+    """Report a co-tenant refusal once per pid per process.
+
+    The token rung answers ``""`` both when this element carries no token and when
+    it carries one that does not resolve to a session (a missing or malformed mapping logs
+    nothing; a bad signature or a missing trust root logs its own warning). The two
+    point at different bugs, so the warning names which one this is.
+    """
+    from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
+
     with _report_lock:
         first = pid not in _reported_co_tenancy
         _reported_co_tenancy.add(pid)
     if not first:
         logger.debug("pid %d still names %d sessions; identity still refused", pid, tenants)
         return
+    if os.environ.get(STUB_SESSION_TOKEN_ENV, ""):
+        why = "This element carries a per-session token, but it did not resolve to a session."
+    else:
+        why = (
+            "This element carries no per-session token, which is what distinguishes "
+            "sessions on a shared runtime."
+        )
     logger.warning(
         "refusing to resolve a session identity from the pid mapping for %d: that "
         "process hosts %d ACP sessions, so the mapping names a co-tenant rather "
-        "than this caller. This element carries no per-session token, which is "
-        "what distinguishes sessions on a shared runtime. Tools needing an "
-        "identity are refused here rather than attributed to another session. "
-        "Repeat occurrences log at debug.",
+        "than this caller. %s Tools needing an identity are refused here rather "
+        "than attributed to another session. Repeat occurrences log at debug.",
         pid,
         tenants,
+        why,
     )
 
 
@@ -605,6 +620,9 @@ class CallerContext:
     #: a shared backend from its own environment, so the per-session env token
     #: never reaches it. Never forwarded to a third-party backend.
     session_token: str = ""
+    #: This ``cron_add`` is the person's own request in the desktop agent's panel for a routine
+    #: that works in apps. Only the gateway's own route sets it.
+    works_in_apps: bool = False
     #: Why gatewayd withheld ``session_token`` from a backend spawned under one
     #: of Kiro Crew's OWN server names (the ``_deny_control_plane`` reason:
     #: "spawned '/opt/local/bin/kirocrew' is not the spec's '…'"). Set only
@@ -624,6 +642,9 @@ class CallerContext:
     #: no progress token; a call with no correlation id is refused fail-closed
     #: rather than silently sent.
     tool_call_id: str = ""
+    #: The answer length the calling engine takes, as its stub wrote it beside the caller
+    #: block (``mcp_reply_limit``). A size, not an identity.
+    reply_limit: Any = None
     #: True only when ``api_cron_tools`` found this caller to be a live person's
     #: tab. ``from_meta`` never reads it, so a caller cannot claim it.
     person_tab: bool = False
@@ -631,6 +652,10 @@ class CallerContext:
     #: (``session_control.helper_bot_thread_key``); ``cron_add`` records it as the
     #: owner. ``from_meta`` never reads it, so a caller cannot claim it.
     bot_thread_key: str = ""
+    #: The agents this caller runs as, set only by ``api_cron_tools``: ``cron_add``
+    #: asks their ``task`` profiles and records them on the job. ``from_meta`` never
+    #: reads it, so a caller cannot claim it.
+    agents: tuple[str, ...] = ()
 
     @classmethod
     def from_meta(cls, meta: Any) -> "CallerContext | None":
@@ -664,6 +689,7 @@ class CallerContext:
             session_token=str(block.get("sessionToken") or ""),
             identity_denial=str(block.get("identityDenial") or ""),
             tool_call_id=str(block.get("toolCallId") or ""),
+            reply_limit=meta.get(REPLY_LIMIT_META_KEY),
         )
 
     @classmethod
@@ -876,6 +902,9 @@ def current_caller() -> "CallerContext | None":
 
 
 _CURRENT_TOOL_CALL_ID: ContextVar[str] = ContextVar("kirocrew_current_tool_call_id", default="")
+_CURRENT_TOOL_CALL_RECEIVED_AT: ContextVar[float | None] = ContextVar(
+    "kirocrew_current_tool_call_received_at", default=None
+)
 
 
 def set_current_tool_call_id(tool_call_id: str) -> None:
@@ -886,6 +915,38 @@ def set_current_tool_call_id(tool_call_id: str) -> None:
 def current_tool_call_id() -> str:
     """Return the current MCP call's harness-generated correlation id, if any."""
     return _CURRENT_TOOL_CALL_ID.get()
+
+
+def set_current_tool_call_received_at(received_at: float | None) -> None:
+    """Install when the dispatcher received the current MCP call."""
+    _CURRENT_TOOL_CALL_RECEIVED_AT.set(received_at)
+
+
+def current_tool_call_received_at() -> float | None:
+    """Return when the dispatcher received the call, or ``None`` outside it."""
+    return _CURRENT_TOOL_CALL_RECEIVED_AT.get()
+
+
+#: The ``_meta`` key Claude Code names a ``tools/call``'s tool-use id under.
+CLAUDE_TOOL_USE_ID_META_KEY = "claudecode/toolUseId"
+
+
+def harness_call_id(meta: object) -> str:
+    """The harness ACP ``toolCallId`` a ``tools/call``'s ``_meta`` names, or ``""``.
+
+    Claude Code names its tool-use id, the id claude-agent-acp gives the call, under
+    :data:`CLAUDE_TOOL_USE_ID_META_KEY`; its ``progressToken``, when it sends one, is a
+    request counter. kiro-cli sends the ``toolCallId`` as the ``progressToken``.
+    """
+    if not isinstance(meta, dict):
+        return ""
+    use_id = meta.get(CLAUDE_TOOL_USE_ID_META_KEY)
+    if isinstance(use_id, str) and use_id:
+        return use_id
+    token = meta.get("progressToken")
+    if isinstance(token, bool) or not isinstance(token, (str, int)):
+        return ""
+    return str(token)
 
 
 #: Longest phase word a long tool's heartbeat carries.
@@ -913,6 +974,8 @@ def heartbeat_fields(phase: str) -> dict[str, str]:
 # would have forced a context with an empty ``session_key`` into existence, and
 # every ``if caller is not None`` in the tree reads that as "identity known".
 _CURRENT_TENANT_NONCE: ContextVar[str] = ContextVar("kirocrew_current_tenant_nonce", default="")
+#: The ``params._meta`` of the call in flight as it came, for what is no identity.
+CURRENT_CALL_META: ContextVar[Any] = ContextVar("kirocrew_current_call_meta", default=None)
 
 
 def set_current_tenant_nonce(nonce: str) -> None:

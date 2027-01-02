@@ -39,7 +39,7 @@ import numpy as np
 
 from kiro_crew import platform_compat
 from kiro_crew._sqlite_compat import resolve_sqlite3
-from kiro_crew.atomic_write import replace_with_retry
+from kiro_crew.atomic_write import atomic_write, replace_with_retry
 from kiro_crew.memory_index.contract import (
     CAP_FILTERS,
     CAP_TERMS,
@@ -545,9 +545,7 @@ class LocalIndex:
 
     def _point_at(self, name: str) -> None:
         assert self._root is not None
-        partial = self._root / "current.partial"
-        partial.write_text(name, encoding="utf-8")
-        replace_with_retry(partial, self._root / "current")
+        atomic_write(self._root / "current", name)
 
     def _require(self) -> tuple[_Generation, EmbeddingSpace]:
         if self._gen is None or self._space is None:

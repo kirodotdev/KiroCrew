@@ -101,9 +101,9 @@ class TestRemoveAllAtomic:
         orig_batch = svc.remove_jobs_sync
         orig_single = svc.remove_job
 
-        def spy_owner(owner):  # type: ignore[no-untyped-def]
+        def spy_owner(owner, **kwargs):  # type: ignore[no-untyped-def]
             calls["owner"] += 1
-            return orig_owner(owner)
+            return orig_owner(owner, **kwargs)
 
         def spy_batch(ids):  # type: ignore[no-untyped-def]
             calls["batch"] += 1
@@ -171,7 +171,7 @@ class TestRemoveAllAtomic:
         sdk = CronSDK("app1", svc)
         ids = [sdk.add_job(f"j{i}", "m", every_secs=3600, agent="app-agent").id for i in range(3)]
 
-        def busy(owner):  # type: ignore[no-untyped-def]
+        def busy(owner, **kwargs):  # type: ignore[no-untyped-def]
             raise CronStoreBusy("store busy")
 
         monkeypatch.setattr(svc, "remove_jobs_by_owner_sync", busy)
@@ -196,7 +196,7 @@ class TestRemoveAllAtomic:
         sdk = CronSDK("app1", svc)
         await sdk.add_job_async("j", "m", every_secs=3600, agent="app-agent")
 
-        async def busy(owner):  # type: ignore[no-untyped-def]
+        async def busy(owner, **kwargs):  # type: ignore[no-untyped-def]
             raise CronStoreBusy("store busy")
 
         monkeypatch.setattr(svc, "remove_jobs_by_owner", busy)

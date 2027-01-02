@@ -115,3 +115,12 @@ Notes on what it does and does not do:
   dashboard's "Repair images and resume" button is that explicit operator action
   -- a human pressing "repair this session" -- so wiring the module behind it
   does not weaken the constraint; a background sweeper still would.
+- One automatic rewrite is allowed, by buluoray's decision on #59974: a claude
+  dashboard turn refused as `context_overflow` takes the images out of that
+  session's own Claude Code transcript (`claude_image_strip`), in place and with
+  no copy. It runs only on that turn's refusal, only on the session that turn
+  resumes, only on the history after the last compaction, and only while the
+  session's process is down; a Stop or a newer message before the rewrite leaves
+  the file as it was. The removed images cannot be recovered from the
+  transcript. This is not a sweeper: no other session or file is read or
+  written. Choosing the claude backend for a persistent chat is the consent.

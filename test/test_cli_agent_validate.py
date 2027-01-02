@@ -12,6 +12,7 @@ import unittest.mock
 from pathlib import Path
 
 import pytest
+from stray_line_helpers import too_deep_to_decode
 
 from kiro_crew.cli import main
 from kiro_crew.config.paths import kiro_agents_dir
@@ -171,7 +172,7 @@ def test_a_fenced_markdown_spec_that_does_not_parse_is_still_reported(
 def test_a_spec_nested_too_deeply_is_one_line_and_the_rest_are_checked(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    deep = '{"name": "deep", "resources": ' + "[" * 20000 + "]" * 20000 + "}"
+    deep = '{"name": "deep", "resources": ' + too_deep_to_decode() + "}"
     (tmp_path / "a-deep.json").write_text(deep, encoding="utf-8")
     _write(tmp_path, "b-bad", {"colour": "red"})
     out, err = _fails(capsys, str(tmp_path))

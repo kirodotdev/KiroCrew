@@ -69,6 +69,30 @@ class TestMalformedMarkers:
         assert record["spans"] == [span]
         assert record["bullets"] == 1
 
+    def test_documented_example_parses_as_well_formed(self) -> None:
+        """The example in references/dispositions.md is what writers copy, so it
+        must parse strictly and claim exactly the one span it names."""
+        module = _load_script()
+        doc = (SCRIPT.parents[1] / "references" / "dispositions.md").read_text(encoding="utf-8")
+        blocks = [b for b in doc.split("```text\n")[1:] if "ai-review-disposition" in b]
+        assert len(blocks) == 1
+        span = module.span_hash("a.py", "gpt/BLOCKING")
+        body = (
+            "\n".join(line.strip() for line in blocks[0].split("```")[0].splitlines())
+            .replace("<prior-reviewed-sha>", _OLD)
+            .replace("<id>", span)
+        )
+
+        record = module.parse_disposition_record(
+            {"id": 1, "user": {"login": "alice", "type": "User"}, "body": body}
+        )
+
+        assert record is not None
+        assert record["malformed"] is False
+        assert (record["target"], record["head"]) == ("gpt", _OLD)
+        assert record["spans"] == [span]
+        assert record["bullets"] == 1
+
     def _malformed(self, head: str, spans: list[str], **overrides) -> dict:
         return self._record("gpt", spans, head=head, malformed=True, bullets=1, **overrides)
 
@@ -204,3 +228,166 @@ class TestMalformedMarkers:
 
         assert len(violations) == 1
         assert "claims 2 findings" in violations[0]
+
+
+class TestMultiFindingRecordsAnsweredAgain:
+    """A record that claims several findings keeps blocking until the same writer
+    has answered each of them again, one finding per comment, for the same lane.
+    It then reaches only ``notices``, whichever head it names."""
+
+    _A, _B, _C = "3e8835359b04", "75ad70ae5caa", "7704b9861b7c"
+
+    def _record(self, spans: list[str], comment_id: int, **overrides) -> dict:
+        record = {
+            "author": "alice",
+            "comment_id": comment_id,
+            "target": "gpt",
+            "head": _OLD,
+            "spans": spans,
+            "bullets": max(len(spans), 1),
+            "malformed": False,
+        }
+        record.update(overrides)
+        return record
+
+    def _violations(self, records: list[dict], notices: list | None = None) -> list:
+        module = _load_script()
+        return module.disposition_violations(
+            records, [], _HEAD, dict(module.DEFAULT_MARKER_BINDINGS), notices
+        )
+
+    def test_an_old_combined_record_answered_span_by_span_is_a_notice(self) -> None:
+        notices: list = []
+
+        violations = self._violations(
+            [
+                self._record([self._A, self._B, self._C], 10, bullets=4),
+                self._record([self._A], 11),
+                self._record([self._B], 12),
+                self._record([self._C], 13),
+                self._record([self._C], 14),
+            ],
+            notices,
+        )
+
+        assert violations == []
+        assert len(notices) == 1
+        assert "comment 10 by alice" in notices[0]
+        assert "for 4 findings" in notices[0]
+        assert "comments 11, 12, 13, 14" in notices[0]
+
+    def test_a_combined_record_with_more_bullets_than_answers_still_blocks(self) -> None:
+        """Two of its findings share a span, so one answer for that span leaves
+        the other covered only by the blanket rationale."""
+        violations = self._violations(
+            [
+                self._record([self._A, self._B, self._C], 10, bullets=4),
+                self._record([self._A], 11),
+                self._record([self._B], 12),
+                self._record([self._C], 13),
+            ]
+        )
+
+        assert any("4 finding-title bullets" in v for v in violations)
+        assert any("claims 3 findings" in v for v in violations)
+
+    def test_a_current_head_combined_record_answered_span_by_span_is_a_notice(self) -> None:
+        violations = self._violations(
+            [
+                self._record([self._A, self._B], 10, head=_HEAD),
+                self._record([self._A], 11, head=_HEAD),
+                self._record([self._B], 12, head=_HEAD),
+            ]
+        )
+
+        assert violations == []
+
+    @pytest.mark.parametrize(
+        "head", [_OLD, _HEAD, _HEAD[:12]], ids=["older-head", "current-head", "short-current"]
+    )
+    def test_a_combined_record_with_no_later_answers_blocks_on_any_head(self, head: str) -> None:
+        """A writer stamps the prior head before pushing, so the head it names
+        is no reason to let a blanket ruling through."""
+        violations = self._violations([self._record([self._A, self._B], 10, head=head)])
+
+        assert any("claims 2 findings" in v for v in violations)
+        assert any("2 finding-title bullets" in v for v in violations)
+
+    @pytest.mark.parametrize(
+        "later",
+        [
+            {"comment_id": 9},
+            {"author": "bob"},
+            {"target": "opus"},
+            {"malformed": True},
+            {"spans": ["111111111111"]},
+            {"spans": ["75ad70ae5caa", "111111111111"], "bullets": 2},
+            {"bullets": 2},
+        ],
+        ids=[
+            "earlier",
+            "other-author",
+            "other-lane",
+            "malformed",
+            "other-span",
+            "itself-combined",
+            "two-bullets",
+        ],
+    )
+    def test_only_a_later_one_finding_record_answers_a_span(self, later: dict) -> None:
+        replacement = {**self._record([self._B], 12), **later}
+
+        violations = self._violations(
+            [self._record([self._A, self._B], 10), self._record([self._A], 11), replacement]
+        )
+
+        assert any("claims 2 findings" in v for v in violations)
+
+    def test_a_one_span_record_with_several_bullets_needs_one_answer_per_bullet(self) -> None:
+        combined = self._record([self._A], 10, bullets=3)
+        answers = [self._record([self._A], 11 + i) for i in range(3)]
+
+        assert any(
+            "3 finding-title bullets" in v for v in self._violations([combined, *answers[:2]])
+        )
+        assert self._violations([combined, *answers]) == []
+
+    def test_a_spanless_record_with_several_bullets_still_blocks(self) -> None:
+        """It names no finding, so no later record can be said to answer it."""
+        violations = self._violations(
+            [self._record([], 10, bullets=3), self._record([self._A], 11)]
+        )
+
+        assert len(violations) == 1
+        assert "3 finding-title bullets" in violations[0]
+
+    def test_an_answered_record_still_gets_the_cross_lane_check(self) -> None:
+        """Answering each span again clears only the one-finding rule. Its
+        target= and span= still reach the ledger, so a span from another lane
+        still blocks."""
+        module = _load_script()
+        gpt = {
+            "node_id": "IC_fixture",
+            "user": {"type": "Bot", "login": "github-actions[bot]"},
+            "body": (
+                "<!-- codex-ai-review -->\n"
+                "BLOCKING -- src/x.py:10 -- tighten -> Fix: x\n"
+                "[GPT-REVIEWED] " + _OLD
+            ),
+        }
+        gpt_span = module.span_hash("src/x.py", "gpt/BLOCKING")
+
+        violations = module.disposition_violations(
+            [
+                self._record([self._A, gpt_span], 10, target="opus"),
+                self._record([self._A], 11, target="opus"),
+                self._record([gpt_span], 12, target="opus"),
+            ],
+            [gpt],
+            _HEAD,
+            dict(module.DEFAULT_MARKER_BINDINGS),
+        )
+
+        assert violations
+        assert all("cross-lane" in v for v in violations)
+        assert any("comment 10 by alice" in v for v in violations)

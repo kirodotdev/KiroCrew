@@ -109,6 +109,17 @@ ONLY_FIRST_SESSION = (
 )
 # Ends its xdist worker: a crash, which no test phase reports.
 CRASHES_WORKER = "import os\ndef test_crash():\n    os._exit(1)\n"
+# Fails on its xdist worker, then passes its retry only once that worker has ended.
+OUTLIVES_ITS_WORKER = (
+    "import os\nfrom pathlib import Path\n"
+    "from kiro_crew.platform_compat import pid_exists\n"
+    "def test_after_the_workers():\n"
+    "    worker = Path(__file__).with_name('worker-pid')\n"
+    "    if not worker.exists():\n"
+    "        worker.write_text(str(os.getpid()))\n"
+    "        raise AssertionError('first try only')\n"
+    "    assert not pid_exists(int(worker.read_text())), 'its worker still runs'\n"
+)
 # Fails its call once, then passes it while its teardown fails on the retry pass.
 TEARDOWN_FAILS_ON_RETRY = (
     "import os\nimport pytest\n"
@@ -211,6 +222,12 @@ SCENARIOS: dict[str, tuple[dict[str, str], list[str], dict[str, str], bool]] = {
     "terminator": ({"test_a.py": FLAKY + PASSING}, ["--"], {}, True),
     "setup_error": ({"test_a.py": SETUP_ONCE}, [], {}, True),
     "not_rerun": ({"test_a.py": FLAKY + ONLY_FIRST_SESSION}, [], {}, True),
+    "xdist_workers_ended": (
+        {"test_a.py": OUTLIVES_ITS_WORKER},
+        ["-p", "xdist", "-n", "2"],
+        {},
+        True,
+    ),
     "worker_crash": (
         {"test_a.py": FLAKY, "test_b.py": CRASHES_WORKER},
         ["-p", "xdist", "-n", "2"],
@@ -794,6 +811,13 @@ def test_a_failure_the_retry_pass_did_not_rerun_keeps_the_job_red(runs: Runs) ->
         "test_a.py::test_flaky": RETRY.PASSED_ON_RETRY,
         "test_a.py::test_only_first": RETRY.FAILED_AGAIN,
     }
+
+
+def test_an_xdist_retry_starts_once_the_workers_have_ended(runs: Runs) -> None:
+    # A worker still running holds its collection beside the pass's own.
+    done, record, _ = runs["xdist_workers_ended"]
+    assert done.returncode == 0, done.stdout
+    assert outcomes(record) == {"test_a.py::test_after_the_workers": RETRY.PASSED_ON_RETRY}
 
 
 def test_a_crashed_worker_retries_nothing(runs: Runs) -> None:

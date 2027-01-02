@@ -136,6 +136,7 @@ describe('useWebSocket credential_redaction_changed frame', () => {
   it('re-reads the switch and drops every cached file body plus the open tab bodies', () => {
     qc.setQueryData(['file-read', '/tmp/raw.txt'], { content: 'AKIA-raw-while-off' })
     qc.setQueryData(['file-diff', '/tmp/raw.txt'], { diff: '', original: 'AKIA-raw-while-off', status: 'clean' })
+    qc.setQueryData(['notifications', 'inbox', 's1'], { items: [{ id: 'chat:s1', context: { request: { text: 'AKIA-raw-while-off', truncated: false } } }] })
     qc.setQueryData(['credential-redaction'], { enabled: false, changed_at: '2026-01-01T00:00:00Z' })
     const tabs = renderHook(() => usePanelTabs('slot-a', []))
     act(() => tabs.result.current.openFile('/tmp/raw.txt', 'AKIA-raw-while-off', 'slot-a'))
@@ -150,6 +151,8 @@ describe('useWebSocket credential_redaction_changed frame', () => {
     expect(qc.getQueryData(['credential-redaction'])).toEqual({ enabled: true, changed_at: '2026-01-01T00:01:00Z', locked_by_policy: false })
     expect(qc.getQueryData(['file-read', '/tmp/raw.txt'])).toBeUndefined()
     expect(qc.getQueryData(['file-diff', '/tmp/raw.txt'])).toBeUndefined()
+    // The chat texts the bell's inbox read were redacted by the switch as it was then.
+    expect(qc.getQueryData(['notifications', 'inbox', 's1'])).toBeUndefined()
     // The open tab body is gone too: it rehydrates through /api/file-read.
     expect(tabs.result.current.tabs.find(t => t.id === 'file:/tmp/raw.txt')?.content).toBeUndefined()
   })

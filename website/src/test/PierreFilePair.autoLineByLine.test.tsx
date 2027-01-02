@@ -31,6 +31,16 @@ const state = vi.hoisted(() => ({
   held: [] as Array<() => void>,
   /** Every diff worker `diffOffThread` built, in order. */
   diffWorkers: [] as Array<{ terminated: boolean }>,
+  /** The gateway engine's calls, and its answer: a patch, or null to refuse. */
+  gatewayCalls: [] as Array<{ path: string }>,
+  gatewayPatch: null as string | null,
+}))
+
+vi.mock('../components/largeDiff/gatewayPatch', () => ({
+  computeGatewayPatch: (source: { path: string }) => {
+    state.gatewayCalls.push(source)
+    return state.gatewayPatch == null ? Promise.reject(new Error('no gateway patch')) : Promise.resolve(state.gatewayPatch)
+  },
 }))
 
 class FakeWorker {
@@ -123,6 +133,8 @@ beforeEach(() => {
   state.failDiff = false
   state.held.length = 0
   state.diffWorkers.length = 0
+  state.gatewayCalls.length = 0
+  state.gatewayPatch = null
   vi.resetModules()
   vi.stubGlobal('Worker', FakeWorker)
   vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -254,6 +266,23 @@ describe('PierreFilePair autoLineByLine', () => {
     expect(state.computed).toBe(1)
     expect(screen.getByText('Could not compute the diff')).toBeInTheDocument()
     expect(computingStrip()).not.toBeInTheDocument()
+  })
+
+  it('T5: with a known path the gateway computes the pair and the browser worker stays idle', async () => {
+    state.gatewayPatch = '--- a/big.ts\n+++ b/big.ts\n@@ -13 +13 @@\n-const v12 = 12\n+const v12 = 12 /* patched */\n'
+    const PierreFilePair = await loadPierreFilePair()
+    render(<PierreFilePair {...BIG} options={OPTIONS} autoLineByLine gatewayDiff={{ path: '/repo/big.ts' }} />)
+    expect(await findPatch()).toBeInTheDocument()
+    expect(state.gatewayCalls).toEqual([{ path: '/repo/big.ts', base: undefined, slot: undefined }])
+    expect(state.computed).toBe(0)
+  })
+
+  it('T6: falls back to the browser worker when the gateway has no patch', async () => {
+    const PierreFilePair = await loadPierreFilePair()
+    render(<PierreFilePair {...BIG} options={OPTIONS} autoLineByLine gatewayDiff={{ path: '/repo/big.ts' }} />)
+    expect(await findPatch()).toBeInTheDocument()
+    expect(state.gatewayCalls).toHaveLength(1)
+    expect(state.computed).toBe(1)
   })
 
   it('T4: without the prop an over-budget pair still waits for the click', async () => {

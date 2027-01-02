@@ -1484,6 +1484,29 @@ class TestRestart:
         # a detached terminal would block the new gateway.
         assert kw["stdin"] == subprocess.DEVNULL
 
+    def test_spawn_detached_gateway_drops_an_inherited_workspace_fallback(
+        self, tmp_path, monkeypatch
+    ):
+        # A restart run in a shell the fallen-back gateway started carries its
+        # exported fallback root; the new gateway must not read it as a choice.
+        from kiro_crew.cli_server import _spawn_detached_gateway
+        from kiro_crew.config.loader import fallback_workspace_root
+
+        monkeypatch.setattr("kiro_crew.cli_server.config_dir", lambda: tmp_path)
+        monkeypatch.setattr("kiro_crew.config.loader.config_dir", lambda: tmp_path / "home")
+        fallback = fallback_workspace_root()
+        fallback.mkdir()
+        monkeypatch.setenv("KIROCREW_WORKSPACE", str(fallback))
+        monkeypatch.setenv("KIROCREW_WORKSPACE_IS_FALLBACK", "1")
+        with (
+            patch("shutil.which", return_value="/usr/local/bin/kirocrew"),
+            patch("kiro_crew.cli_server.subprocess.Popen", return_value=MagicMock()) as mock_popen,
+        ):
+            _spawn_detached_gateway()
+        env = mock_popen.call_args.kwargs["env"]
+        assert "KIROCREW_WORKSPACE" not in env
+        assert env.get("PATH") == os.environ.get("PATH")
+
     def test_spawn_detached_gateway_prefers_own_console_script(self, tmp_path, monkeypatch):
         # Two `kirocrew` scripts can exist at once — an edition composes this
         # core behind an entry point of the same name, and a stock editable
@@ -1509,8 +1532,8 @@ class TestRestart:
 
     def test_spawn_detached_gateway_ignores_non_kirocrew_argv0(self, tmp_path, monkeypatch):
         # argv[0] is only trusted when it names the kirocrew console script.
-        # Anything else (a test runner, a wrapper, `python -m kiro_crew restart`)
-        # must fall through to the documented which()/module resolution.
+        # Anything else (a test runner, a wrapper) must fall through to the
+        # documented which()/module resolution.
         from kiro_crew.cli_server import _spawn_detached_gateway
 
         monkeypatch.setattr("kiro_crew.cli_server.config_dir", lambda: tmp_path)
@@ -1526,6 +1549,27 @@ class TestRestart:
             spawned = _spawn_detached_gateway()
         assert spawned is proc
         assert mock_popen.call_args.args[0] == ["/usr/local/bin/kirocrew", "gateway"]
+
+    def test_spawn_detached_gateway_repeats_a_module_run(self, tmp_path, monkeypatch):
+        """The desktop app's command is `python -m kiro_crew`: a restart from it started
+        the other Kiro Crew that came first on PATH."""
+        import kiro_crew
+        from kiro_crew.cli_server import _spawn_detached_gateway
+        from kiro_crew.platform import wheel_engine
+
+        monkeypatch.setattr("kiro_crew.cli_server.config_dir", lambda: tmp_path)
+        monkeypatch.setattr(wheel_engine, "respawn_executable", lambda: "/app/python")
+        main = os.path.join(os.path.dirname(kiro_crew.__file__), "__main__.py")
+        monkeypatch.setattr(sys, "argv", [main, "restart"])
+        proc = MagicMock(pid=UNALLOCATABLE_PID)
+        with (
+            patch("shutil.which", return_value="/usr/local/bin/kirocrew"),
+            patch("kiro_crew.cli_server.subprocess.Popen", return_value=proc) as mock_popen,
+        ):
+            _spawn_detached_gateway(7000, flags=("--no-open",))
+        argv = mock_popen.call_args.args[0]
+        assert argv[0] == "/app/python"
+        assert argv[-6:] == ["-m", "kiro_crew", "gateway", "--port", "7000", "--no-open"]
 
     def test_spawn_detached_gateway_ignores_missing_argv0_path(self, tmp_path, monkeypatch):
         # Fails closed on a correctly-named but non-existent argv[0] (frozen
@@ -1651,6 +1695,10 @@ class TestRestart:
             patch(
                 "kiro_crew.cli_server.platform_compat.process_command_line",
                 return_value=app_argv,
+            ),
+            patch(
+                "kiro_crew.cli_server.platform_compat.process_argv",
+                return_value=app_argv.split(),
             ),
             patch(
                 "kiro_crew.cli_server._verified_loopback_gateway_pids",

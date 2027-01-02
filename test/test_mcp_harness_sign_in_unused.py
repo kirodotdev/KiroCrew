@@ -65,7 +65,7 @@ async def _served(
         "_annotate_unconfigured_connection",
         "_annotate_agent_drops",
     ):
-        monkeypatch.setattr(mcp_probe, name, lambda rows: None)
+        monkeypatch.setattr(mcp_probe, name, lambda *_args: None)
 
     async def _no_kas_note(rows: list[dict]) -> None:
         return None

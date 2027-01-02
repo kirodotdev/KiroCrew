@@ -34,7 +34,8 @@ from typing import Any
 import hashlib
 
 TEST_PREFIX = "kc-test-"
-METHODS_SENT = ("_kiro/memory/list", "_kiro/memory/get", "_kiro/memory/getSyncStatus")
+#: The read methods. Any other ``_kiro/memory/*`` method a run sends is a write.
+READ_METHODS = frozenset(("_kiro/memory/list", "_kiro/memory/get", "_kiro/memory/getSyncStatus"))
 #: Crew's process-level memory statement (``kas_memory`` / #46180): the same
 #: whatever the switch says.
 CREW_INIT_MEMORY = {"mode": "disabled", "reflection": False}
@@ -76,6 +77,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         action="store_true",
         help="also create, edit and delete made-up kc-test- memories and probe each write refusal (writes; off by default)",
     )
+    p.add_argument("--run-id", default="", help="one id shared by every step of one kit run (run_section9.sh sets it)")
     p.add_argument("--kiro-cli", default="kiro-cli", help="kiro-cli path on the pod")
     p.add_argument("--timeout", type=float, default=60.0, help="seconds to wait for one answer")
     ns = p.parse_args(argv)  # unknown flags: argparse exits 2
@@ -86,6 +88,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         p.error("--seed must be 0..1000")
     if (ns.seed or ns.write_pass) and not ns.run:
         p.error("--seed and --write-pass need --run")
+    # Every step of one kit run carries one id, so a file of another run is never read as this one's.
+    if ns.run and not ns.run_id.strip():
+        p.error("--run needs --run-id (run_section9.sh sets it; by hand, the README's $RUN)")
     return ns
 
 
@@ -125,6 +130,8 @@ class Engine:
         self.next_id = 0
         self.answers: dict[int, "queue.Queue[dict]"] = {}
         self.notices: list[dict[str, Any]] = []
+        #: How many times each method was sent this run, so the file says what it did.
+        self.sent: dict[str, int] = {}
         threading.Thread(target=self._read, daemon=True).start()
 
     def _read(self) -> None:
@@ -156,6 +163,8 @@ class Engine:
         self.answers[rid] = q
         start = time.perf_counter()
         self._write({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
+        # Counted once the request is written and flushed: it may have changed the account.
+        self.sent[method] = self.sent.get(method, 0) + 1
         try:
             msg = q.get(timeout=self.timeout)
         except queue.Empty:
@@ -194,6 +203,10 @@ KEPT_SCOPES = frozenset(("Global", "UNKNOWN", "repo:github/kc-test/probe"))
 DATA_KEYED = frozenset(("byScope", "metadata"))
 #: What an engine field name looks like. A key of any other form (a scope, an id, text) is data.
 FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}\Z")
+#: A one-word status value as engines state them ("off", "not-configured"); other text is a shape.
+WORD = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,31}\Z")
+#: An engine name or version as engines state them ("@kiro/agent", "0.66.157"); other text is a shape.
+VERSION_LIKE = re.compile(r"@?[A-Za-z0-9][A-Za-z0-9._+-]*(/[A-Za-z0-9][A-Za-z0-9._+-]*)?\Z")
 
 
 def hashed(key: str) -> str:
@@ -225,7 +238,7 @@ def safe_value(value: Any, data_keyed: bool = False) -> Any:
     if isinstance(value, list):
         return [safe_value(v) for v in value]
     if isinstance(value, str):
-        return value if len(value) <= 32 and FIELD_NAME.match(value) else shape(value)
+        return value if WORD.match(value) else shape(value)
     return value
 
 
@@ -292,13 +305,18 @@ def write_refusal(msg: dict[str, Any]) -> dict[str, Any]:
         return {"outcome": "timeout"}
     if "error" in msg:
         err = msg["error"] or {}
-        return {"outcome": "error", "code": err.get("code"), "message": str(err.get("message", ""))[:300], "data": shape(err.get("data"))}
+        return {"outcome": "error", "code": err.get("code"), "message": str(err.get("message", ""))[:300], "data": safe_value(err.get("data"))}
     return {"outcome": "ok", "result": shape(msg.get("result"))}
 
 
-def write_pass(engine: Engine, repeat: int) -> dict[str, Any]:
+def dig_outcome(row: dict[str, Any], step: str) -> Any:
+    return (row.get(step) or {}).get("outcome")
+
+
+def write_pass(engine: Engine, repeat: int, out: dict[str, Any]) -> dict[str, Any]:
     """Create, edit and delete made-up memories, then probe each refusal. Touches only ids it created."""
-    out: dict[str, Any] = {"round_trips": [], "refusals": {}}
+    # Filled in place, so a pass that fails partway keeps every finished round trip.
+    out.update({"round_trips": [], "refusals": {}})
     stamp = time.strftime("%H%M%S", time.gmtime())
     for i in range(repeat):
         title = f"{TEST_PREFIX}write-{stamp}-{i:02d}"
@@ -311,6 +329,8 @@ def write_pass(engine: Engine, repeat: int) -> dict[str, Any]:
         made = (msg.get("result") or {}).get("id")
         if not made:
             row["create"] = write_refusal(msg)
+            if row["create"]["outcome"] == "ok":
+                row["create"]["outcome"] = "ok_no_id"  # answered, but nothing to edit, delete or time
             out["round_trips"].append(row)
             continue
         _, got = engine.call("_kiro/memory/get", {"id": made})
@@ -328,8 +348,22 @@ def write_pass(engine: Engine, repeat: int) -> dict[str, Any]:
         _, gone = engine.call("_kiro/memory/get", {"id": made})
         row["get_after_delete"] = write_refusal(gone)
         out["round_trips"].append(row)
-    timings = {k: [r[k] for r in out["round_trips"] if k in r] for k in ("create_ms", "update_ms", "delete_ms")}
+    # Only a write that answered ok is timed; a refused or timed-out one is
+    # counted in timings_failed, so a timeout never reads as a write latency.
+    timings: dict[str, list[float]] = {k: [] for k in ("create_ms", "update_ms", "delete_ms")}
+    failed: dict[str, int] = {}
+    for r in out["round_trips"]:
+        for step in ("create", "update", "delete"):
+            key = step + "_ms"
+            if key not in r:
+                continue
+            ok = step not in r if step == "create" else dig_outcome(r, step) == "ok"
+            if ok:
+                timings[key].append(r[key])
+            else:
+                failed[key] = failed.get(key, 0) + 1
     out["timings_ms"] = {k: percentiles(v) for k, v in timings.items() if v}
+    out["timings_failed"] = failed
 
     # Each refusal: made-up input only. The credential-shaped text is built at run time.
     fake_secret = "gh" + "p_" + "A1b2C3d4" * 4 + "E5f6"
@@ -347,9 +381,9 @@ def write_pass(engine: Engine, repeat: int) -> dict[str, Any]:
         _, msg = engine.call("_kiro/memory/create", params)
         out["refusals"][name] = write_refusal(msg)
         made = (msg.get("result") or {}).get("id")
-        if made:  # an accepted probe is removed again
-            engine.call("_kiro/memory/delete", {"id": made})
-            out["refusals"][name]["cleaned_up"] = True
+        if made:  # an accepted probe is removed again, and the delete's own answer kept
+            _, gone = engine.call("_kiro/memory/delete", {"id": made})
+            out["refusals"][name]["cleanup"] = write_refusal(gone)["outcome"]
     _, msg = engine.call("_kiro/memory/delete", {"id": f"{TEST_PREFIX}no-such-id"})
     out["refusals"]["unknown-id"] = write_refusal(msg)
     return out
@@ -358,8 +392,9 @@ def write_pass(engine: Engine, repeat: int) -> dict[str, Any]:
 # ---------------------------------------------------------------- the probe
 
 
-def probe(ns: argparse.Namespace) -> dict[str, Any]:
-    result: dict[str, Any] = {"label": ns.label, "init": ns.init, "methods_sent": list(METHODS_SENT), "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+def probe(ns: argparse.Namespace, result: dict[str, Any]) -> dict[str, Any]:
+    """Fill *result* in place, so a run that fails partway still keeps what it did."""
+    result.update({"run_id": ns.run_id, "label": ns.label, "init": ns.init, "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
     engine = Engine(ns.kiro_cli, ns.timeout)
     try:
         ms, msg = engine.call("initialize", init_params(ns.init))
@@ -367,6 +402,11 @@ def probe(ns: argparse.Namespace) -> dict[str, Any]:
         if outcome(msg)["outcome"] != "ok":
             return result
         caps = (msg.get("result") or {}).get("agentCapabilities") or {}
+        # Which engine answered (§9 item 7): its own name and version, as it states them.
+        info = (msg.get("result") or {}).get("agentInfo") or {}
+        result["engine_info"] = {
+            k: (v if isinstance(v, str) and VERSION_LIKE.match(v) else shape(v)) for k, v in info.items() if k in ("name", "version", "title")
+        } if isinstance(info, dict) else shape(info)
         result["engine_memory_methods"] = sorted(m for m in json.dumps(caps).split('"') if m.startswith("_kiro/memory/"))
         if ns.seed:
             result["seed"] = seed(engine, ns.seed)
@@ -387,34 +427,53 @@ def probe(ns: argparse.Namespace) -> dict[str, Any]:
         result["list_first"] = first
 
         timings: dict[str, list[float]] = {"list_100": [], "list_all_pages": [], "get": [], "getSyncStatus": []}
+        failed: dict[str, int] = {}
+
+        def sample(key: str, ms: float, ok: bool) -> None:
+            # A call that failed or timed out is counted apart, never timed: a
+            # timeout would otherwise read as a 60-second latency.
+            if ok:
+                timings[key].append(ms)
+            else:
+                failed[key] = failed.get(key, 0) + 1
+
         pick_id = None
         for _ in range(ns.repeat):
             ms, msg = engine.call("_kiro/memory/list", {"limit": 100})
-            timings["list_100"].append(ms)
+            first_ok = outcome(msg)["outcome"] == "ok"
+            sample("list_100", ms, first_ok)
             mems = (msg.get("result") or {}).get("memories") or []
             for m in mems:
                 if str(m.get("title", "")).startswith(TEST_PREFIX):
                     pick_id = pick_id or m.get("id")
-            # Walk every page once per repeat: the 1,000 / 1,200 numbers.
+            # Walk every page once per repeat: the 1,000 / 1,200 numbers. A walk
+            # in which any page failed or timed out is counted apart, not timed.
             start, cursor, pages = time.perf_counter(), (msg.get("result") or {}).get("nextCursor"), 1
-            while cursor and pages < 20:
+            all_ok = first_ok
+            while all_ok and cursor and pages < 20:
                 _, page = engine.call("_kiro/memory/list", {"limit": 100, "cursor": cursor})
+                all_ok = outcome(page)["outcome"] == "ok"
                 cursor, pages = (page.get("result") or {}).get("nextCursor"), pages + 1
-            timings["list_all_pages"].append(ms + (time.perf_counter() - start) * 1000)
-            ms, _ = engine.call("_kiro/memory/getSyncStatus", {})
-            timings["getSyncStatus"].append(ms)
+            sample("list_all_pages", ms + (time.perf_counter() - start) * 1000, all_ok)
+            ms, msg = engine.call("_kiro/memory/getSyncStatus", {})
+            sample("getSyncStatus", ms, outcome(msg)["outcome"] == "ok")
         if pick_id:
             for _ in range(ns.repeat):
                 ms, msg = engine.call("_kiro/memory/get", {"id": pick_id})
-                timings["get"].append(ms)
+                sample("get", ms, outcome(msg)["outcome"] == "ok")
             result["get_made_up"] = {**outcome(msg), "memory": safe_memory((msg.get("result") or {}).get("memory"))}
+        result["timings_failed"] = failed
         result["timings_ms"] = {k: percentiles(v) for k, v in timings.items() if v}
         if ns.write_pass:
-            result["write_pass"] = write_pass(engine, min(ns.repeat, 10))
+            write_pass(engine, min(ns.repeat, 10), result.setdefault("write_pass", {}))
         time.sleep(1.0)  # let a trailing _kiro/memory/changed or syncStatus notice arrive
         result["notices"] = engine.notices
     finally:
         engine.stop()
+        # Every method this run sent, counted, and the writes among them: a file
+        # from a --seed or --write-pass run says what it did to the account.
+        result["methods_sent"] = dict(sorted(engine.sent.items()))
+        result["write_methods_sent"] = sorted(m for m in engine.sent if m.startswith("_kiro/memory/") and m not in READ_METHODS)
     return result
 
 
@@ -424,16 +483,24 @@ def main(argv: list[str]) -> int:
         print("nothing to do: pass --run (see --help)")
         return 0
     refuse_unless_test_pod()
-    record: dict[str, Any] = {}
+    record: dict[str, Any] = {"probe": {}}
     try:
-        record["probe"] = probe(ns)
-    except (OSError, ValueError) as exc:
-        record["probe"] = {"error": error_line(exc)}
+        probe(ns, record["probe"])
+    except (Exception, KeyboardInterrupt) as exc:  # noqa: BLE001 -- the file must still be written
+        # Keep the partial result, methods_sent included, beside the error.
+        record["probe"]["error"] = error_line(exc)
+        if isinstance(exc, KeyboardInterrupt):
+            write_record(ns, record)
+            raise
+    write_record(ns, record)
+    return 0
+
+
+def write_record(ns: argparse.Namespace, record: dict[str, Any]) -> None:
     out = Path(ns.out) if ns.out else Path("results") / f"{ns.label or 'run'}-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     print(f"wrote {out}")
-    return 0
 
 
 if __name__ == "__main__":

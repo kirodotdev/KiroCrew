@@ -3,7 +3,7 @@
 YouTube takes the source away when a song ends (``removeAttribute("src")`` then
 ``load()``): the element then reads paused at 0 with no duration and is never
 ``ended`` itself, so a reader that only looks at ``ended`` misses the end. The
-walker counts the ending as it happens (``mediaEnds`` in ``snapshot_walker.js``) and
+walker counts the ending as it happens (``mediaEnds`` in ``snapshot_walker_media.js``) and
 reports it as a new ``endId``. Here a real ``<video>`` plays a short advert that
 hands over to the song on the same page (no ending), then the song, whose source
 the page takes away at its end (one ending). The walker runs in its isolated world,
@@ -30,6 +30,7 @@ from typing import Any
 import pytest
 from spawn_test_helpers import unblocked_signals
 
+from kiro_crew.browser_harness import media as media_op
 from kiro_crew.browser_harness import ops
 from kiro_crew.browser_harness.relay import CdpRelay
 from kiro_crew.testing.wait import async_wait_until
@@ -123,11 +124,11 @@ async def _run(binary: str, profile: Path) -> dict[str, Any]:
             sid,
         )
 
-        async def media() -> dict[str, Any]:
+        async def media(first: str = "") -> dict[str, Any]:
             out = await relay.send(
                 "Runtime.evaluate",
                 {
-                    "expression": f"{ops.WALKER_SOURCE}.media('state')",
+                    "expression": f"{first}{ops.WALKER_SOURCE}.media('state')",
                     "contextId": world["executionContextId"],
                     "returnByValue": True,
                 },
@@ -143,7 +144,7 @@ async def _run(binary: str, profile: Path) -> dict[str, Any]:
             )
             return out["result"].get("value")
 
-        got: dict[str, Any] = {"before": await media()}
+        got: dict[str, Any] = {"before": await media(f"{media_op.INSTALL}; ")}
         await page("document.getElementById('v').play().then(() => true)")
 
         async def over() -> bool:

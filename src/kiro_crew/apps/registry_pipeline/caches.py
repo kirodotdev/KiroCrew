@@ -45,7 +45,7 @@ def _manifest_cache_dir() -> Path:
     return config_dir() / "cache" / "app-manifests"
 
 
-_MANIFEST_CACHE_TTL = 86400  # 24 hours
+_MANIFEST_CACHE_TTL = 24 * 60 * 60
 
 #: TTL for the NEGATIVE manifest cache: a short-lived marker that a listing-time
 #: ``app.json`` fetch FAILED, so the next listing returns the bare entry instead
@@ -54,7 +54,7 @@ _MANIFEST_CACHE_TTL = 86400  # 24 hours
 #: per-listing retry of every failing source and still picks up a fixed source
 #: on the first listing after it lapses. A registry refresh expires the marker
 #: at once, so an explicit refresh always retries.
-_MANIFEST_NEGATIVE_CACHE_TTL = 3600  # 1 hour
+_MANIFEST_NEGATIVE_CACHE_TTL = 60 * 60
 
 
 #: Subdirectory of :func:`_manifest_cache_dir` holding the source-keyed
@@ -587,7 +587,7 @@ def _write_manifest_negative_cache(entry: dict[str, Any]) -> None:
 
 # Past this age the marker reads as absent: each budget cancel renews it, so a row no
 # budget has cancelled for a day ranks as cold or stale again, in index order.
-_PREWARM_BUDGET_MARK_TTL = 86400  # 24 hours
+_PREWARM_BUDGET_MARK_TTL = 24 * 60 * 60
 
 
 def _prewarm_budget_mark_path(entry: dict[str, Any]) -> Path:
@@ -631,7 +631,7 @@ def _clear_prewarm_budget_mark(entry: dict[str, Any]) -> None:
         logger.debug("Failed to clear prewarm budget mark for %s: %s", entry.get("name", ""), exc)
 
 
-_EXTERNAL_REGISTRY_CACHE_TTL = 3600  # 1 hour
+_EXTERNAL_REGISTRY_CACHE_TTL = 60 * 60
 
 
 def _credential_free_external_registry_value(value: Any) -> Any:
@@ -687,9 +687,17 @@ def _external_registry_cache_path_for_identity(name: str, *, slug_cap: int | Non
     # stable hash of the ORIGINAL name.
     #
     # ``slug_cap`` bounds the human-readable prefix for CURRENT identity
-    # paths (an URL-derived name repeats much of the repo URL, and an
-    # over-long filename makes every cache write fail with ENAMETOOLONG,
-    # silently disabling the stale-fallback). A capped prefix uses the FULL
+    # paths. An URL-derived name repeats much of the repo URL, and an
+    # over-long path makes every cache write fail, silently disabling the
+    # stale-fallback and the failed-fetch marker. The budget is the whole
+    # path, not the name: Windows with long paths off allows 259 characters.
+    # Under the default data home (the user's profile folder, then
+    # ``.kiro\crew``), everything but the slug in the marker path takes 128
+    # characters plus the user name: the drive and profile folder, the data
+    # home, ``\cache\app-manifests\_registry_``, the digest and
+    # ``.failed.json``. An 80-character slug keeps the index and the marker
+    # path within 259 for a user name of up to 51 characters, and the file
+    # name well under the 255-byte name limit. A capped prefix uses the FULL
     # SHA-256 digest so truncation cannot reduce collision resistance. The
     # DEFAULT is uncapped and keeps the historical eight-hex digest: that is
     # the byte-identical derivation every previous release used, and legacy
@@ -711,7 +719,7 @@ def _external_registry_cache_path_for_identity(name: str, *, slug_cap: int | Non
 
 def _external_registry_cache_path(name: str) -> Path:
     safe_name = _credential_free_external_registry_value(name)
-    return _external_registry_cache_path_for_identity(safe_name, slug_cap=120)
+    return _external_registry_cache_path_for_identity(safe_name, slug_cap=80)
 
 
 def _legacy_external_registry_cache_path(name: str) -> Path:
@@ -831,7 +839,7 @@ def _write_external_registry_cache(name: str, entries: list[dict[str, Any]]) -> 
 #: costs every listing past ``_EXTERNAL_REGISTRY_CACHE_TTL`` one more clone that
 #: fails: about 1.2 s for a forge that refuses the ssh sign-in. Refresh calls the
 #: fetch directly and does not read the marker, so the user can retry at once.
-_EXTERNAL_REGISTRY_FAILURE_TTL = 600  # 10 minutes
+_EXTERNAL_REGISTRY_FAILURE_TTL = 10 * 60
 
 #: How far in the future a failed-fetch marker's mtime may sit and still count.
 #: The writer stamps the marker with its own ``time.time()``, so the reader

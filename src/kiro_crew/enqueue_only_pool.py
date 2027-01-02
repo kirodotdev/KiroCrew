@@ -34,7 +34,9 @@ program that may never answer, and its daemon workers end with the interpreter.
 Each queued call carries the time it was submitted. A call that waited
 :data:`_SLOW_WAIT_SECS` or longer for a worker is logged once it returns, with its
 wait and run times, so a slow route can be told apart as a full pool or slow work;
-at most one such line per pool per :data:`_SLOW_WAIT_LOG_EVERY_SECS`.
+at most one such line per pool per :data:`_SLOW_WAIT_LOG_EVERY_SECS`. That line names
+the call that waited; :meth:`EnqueueOnlyThreadPoolExecutor.describe_running` names the
+calls that hold the workers meanwhile.
 """
 
 from __future__ import annotations
@@ -42,7 +44,9 @@ from __future__ import annotations
 import contextvars
 import functools
 import logging
+import os
 import queue
+import sys
 import threading
 import time
 import types
@@ -96,6 +100,35 @@ def _callable_name(fn: object) -> str:
     return f"{module}.{name}" if isinstance(module, str) else name
 
 
+#: Most lines of work :meth:`EnqueueOnlyThreadPoolExecutor.describe_running` names.
+_DESCRIBE_MAX_CALLS = 8
+#: Most Kiro Crew frames each of those lines names: different work can stop in one helper.
+_DESCRIBE_MAX_FRAMES = 4
+_PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__)) + os.sep
+
+
+def _where(frame: types.FrameType | None) -> tuple[tuple[tuple[str, str], ...], str]:
+    """The innermost Kiro Crew frames, outermost first, else the one innermost frame.
+
+    Returned twice: as ``(file, function)`` pairs to group calls by, and as the
+    ``file:line function > ...`` text to print.
+    """
+    chain: list[tuple[str, int, str]] = []
+    innermost = frame
+    while frame is not None and len(chain) < _DESCRIBE_MAX_FRAMES:
+        path = frame.f_code.co_filename
+        if path.startswith(_PACKAGE_DIR) and path != __file__:
+            file = path[len(_PACKAGE_DIR) :].replace(os.sep, "/")
+            chain.append((file, frame.f_lineno, frame.f_code.co_name))
+        frame = frame.f_back
+    if not chain and innermost is not None:
+        file = os.path.basename(innermost.f_code.co_filename)
+        chain.append((file, innermost.f_lineno, innermost.f_code.co_name))
+    chain.reverse()
+    text = " > ".join(f"{file}:{line} {function}" for file, line, function in chain)
+    return tuple((file, function) for file, _, function in chain), text or "?"
+
+
 class _SlowWaitLog:
     """One pool's record of calls that waited long for a worker, one line per interval."""
 
@@ -145,6 +178,8 @@ class EnqueueOnlyThreadPoolExecutor(ThreadPoolExecutor):
         # One release per worker the grower should try to start.
         self._wanted = threading.Semaphore(0)
         self._slow_waits = _SlowWaitLog(self._thread_name_prefix or "")
+        # Each busy worker's call and start time, by thread id; the worker writes its own.
+        self._running: dict[int, tuple[Any, float]] = {}
         _start_worker(self)  # a refused start raises here, before anything else runs
         stop = functools.partial(_stop_threads, self._work_queue, self._wanted)
         try:
@@ -176,6 +211,40 @@ class EnqueueOnlyThreadPoolExecutor(ThreadPoolExecutor):
         if not idle_worker:
             self._wanted.release()
         return future
+
+    def describe_running(self) -> str:
+        """The calls holding this pool's workers now, longest first, for a log line.
+
+        Names and code positions only, never an argument: a call's arguments can
+        hold a credential.
+        """
+        # Read between two looks at the records: a worker that changed calls meanwhile
+        # keeps its first call's name, and no lines, as they could be the next call's.
+        running = self._running.copy()
+        frames = sys._current_frames()
+        now = _monotonic()
+        # Same call in the same functions is one entry, whatever line each thread is on:
+        # a full pool is often one route. The longest-running call's lines are printed.
+        held: dict[tuple[str, tuple[tuple[str, str], ...]], list[tuple[float, str]]] = {}
+        for ident, record in running.items():
+            fn, started = record
+            same_call = self._running.get(ident) is record
+            functions, where = _where(frames.get(ident) if same_call else None)
+            held.setdefault((_callable_name(fn), functions), []).append((now - started, where))
+        longest_first = sorted(
+            ((name, len(calls), *max(calls)) for (name, _), calls in held.items()),
+            key=lambda entry: -entry[2],
+        )
+        parts = [
+            f"{count}x {name} at {where} ({age:.0f}s)"
+            for name, count, age, where in longest_first[:_DESCRIBE_MAX_CALLS]
+        ]
+        if len(longest_first) > _DESCRIBE_MAX_CALLS:
+            parts.append(f"and {len(longest_first) - _DESCRIBE_MAX_CALLS} more")
+        return (
+            f"{len(running)} of {self._max_workers} workers busy, "
+            f"{self._work_queue.qsize()} calls queued: {'; '.join(parts) or 'none'}"
+        )
 
     def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
         with self._shutdown_lock:
@@ -234,7 +303,13 @@ def _stop_threads(work: queue.SimpleQueue[Any], wanted: threading.Semaphore, _re
 def _start_worker(pool: EnqueueOnlyThreadPoolExecutor) -> None:
     worker = threading.Thread(
         target=_work,
-        args=(pool._work_queue, pool._idle_semaphore, pool._slow_waits, pool._shutdown_lock),
+        args=(
+            pool._work_queue,
+            pool._idle_semaphore,
+            pool._slow_waits,
+            pool._shutdown_lock,
+            pool._running,
+        ),
         name=f"{pool._thread_name_prefix}_{len(pool._threads)}",
         daemon=True,
     )
@@ -270,7 +345,9 @@ def _work(
     idle: threading.Semaphore,
     slow_waits: _SlowWaitLog,
     submit_lock: threading.Lock,
+    running: dict[int, tuple[Any, float]],
 ) -> None:
+    ident = threading.get_ident()
     while True:
         with submit_lock:
             try:
@@ -290,13 +367,16 @@ def _work(
         del item
         if future.set_running_or_notify_cancel():
             started = _monotonic()
+            running[ident] = (fn, started)
             try:
                 result = fn(*args, **kwargs)
             except BaseException as exc:  # noqa: B036 - delivered to the caller
                 ended = _monotonic()
+                running.pop(ident, None)
                 future.set_exception(exc)
             else:
                 ended = _monotonic()
+                running.pop(ident, None)
                 future.set_result(result)
                 del result
             # After the caller has its outcome, so the line never delays it.

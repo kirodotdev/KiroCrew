@@ -25,7 +25,7 @@ interface LaunchedDraft {
 const SERVER_STATE = new Set<string>([
   'turn', 'turn_gen', 'running', 'stopping', 'stop_state', 'stop_declined',
   'pending_approval', 'pending_approval_info', 'waiting_for_input', 'needs_input',
-  'interrupted', 'wake_starting', 'compacting', 'preparing', 'preparing_text',
+  'interrupted', 'wake_starting', 'session_starting', 'compacting', 'preparing', 'preparing_text',
   'preparing_lang', 'wait_state', 'has_options', 'options', 'options_ts',
   'prompt_preview', 'admission_queued', 'last_ts', 'last_turn_ts', 'last_message',
   'last_activity_ts', 'last_agent_ts', 'effective_agent', 'served_model',
@@ -33,7 +33,7 @@ const SERVER_STATE = new Set<string>([
   'model_withheld', 'mcp_report', 'process', 'row_identity', 'incarnation',
   'history_key', 'linked_session_key', 'pin_rev', 'manual_rev', 'subagents_running',
   'subagents_running_routed',
-  'subagents_queued', 'subagents_queued_reason', 'work_aggregate', 'crew_work',
+  'subagents_queued', 'subagents_queued_reason', 'work_aggregate', 'crew_work', 'person_asks',
   'code_channel', 'code_channel_pending', 'session_folder_notice', 'headroom',
   'work_item_id',
 ])

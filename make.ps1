@@ -156,7 +156,7 @@ function Ensure-Python {
         Write-Err "No Python >= $MinPyMajor.$MinPyMinor found."
     }
     Write-Host "         Install one, then re-run:" -ForegroundColor Yellow
-    Write-Host "           winget install Python.Python.3.12" -ForegroundColor Yellow
+    Write-Host "           winget install --source winget Python.Python.3.12" -ForegroundColor Yellow
     Write-Host "         or point this target at an existing interpreter:" -ForegroundColor Yellow
     Write-Host "           .\make.ps1 backend -Py C:\path\to\python.exe" -ForegroundColor Yellow
     throw "python >= $MinPyMajor.$MinPyMinor not found"
@@ -260,7 +260,7 @@ function Ensure-Node {
     $node = Get-Command node -ErrorAction SilentlyContinue
     if (-not $node) {
         Write-Err "node not found. Install Node >= $MinNodeMajor.$MinNodeMinor and re-run:"
-        Write-Host "           winget install OpenJS.NodeJS.LTS" -ForegroundColor Yellow
+        Write-Host "           winget install --source winget OpenJS.NodeJS.LTS" -ForegroundColor Yellow
         throw "node not found"
     }
 
@@ -272,7 +272,7 @@ function Ensure-Node {
     $ok = ($maj -gt $MinNodeMajor) -or ($maj -eq $MinNodeMajor -and $min -ge $MinNodeMinor)
     if (-not $ok) {
         Write-Err "node $ver is below the frontend bundler's floor ($MinNodeMajor.$MinNodeMinor)."
-        Write-Host "         Upgrade: winget install OpenJS.NodeJS.LTS" -ForegroundColor Yellow
+        Write-Host "         Upgrade: winget install --source winget OpenJS.NodeJS.LTS" -ForegroundColor Yellow
         throw "node $ver too old"
     }
     Write-Ok "node $ver"
@@ -379,8 +379,8 @@ function Invoke-Test {
     Invoke-Step $VenvPytest @("-q") "pytest"
 }
 
-# Install the built-in KAS engine this checkout pins. A checkout prefers that
-# engine (acp\kas_build_default.py), so the build never ends without it:
+# Install the built-in KAS engine this checkout pins. Every KAS spawn runs that
+# engine (acp\kas_route.py), so the build never ends without it:
 # `--if-in-use` installs the pin whatever agent.kas_bundle says, downloads nothing
 # when it is already there, exits 0 on a host that cannot run it, and 1 on any
 # other failure, which fails the build with the retry command.
@@ -435,7 +435,7 @@ function Get-BashPath {
     }
     Write-Err "bash not found. The desktop targets run packaging/build-desktop.sh,"
     Write-Host "         which needs the Git for Windows bash:" -ForegroundColor Yellow
-    Write-Host "           winget install Git.Git" -ForegroundColor Yellow
+    Write-Host "           winget install --source winget Git.Git" -ForegroundColor Yellow
     throw "bash not found"
 }
 
@@ -472,8 +472,22 @@ function Remove-PathForce($path) {
     $item = Get-Item -LiteralPath $path -Force
     if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
         if ($item.PSIsContainer) {
-            # .Delete() on a DirectoryInfo removes the reparse point itself.
-            $item.Delete()
+            # rmdir without /s removes the reparse point itself and never its
+            # target. Not $item.Delete(): ConstrainedLanguage mode (a WDAC or
+            # AppLocker script policy) refuses methods on non-core types, and
+            # Remove-Item on a junction fails under Windows PowerShell 5.1.
+            # The path reaches cmd through an environment variable inside
+            # double quotes, so cmd never parses a & ^ % or ! in it (/v:off
+            # keeps ! literal, and an expanded value is not expanded again).
+            # Legacy passing hands the quotes to cmd as written; PowerShell 7's
+            # Standard mode would escape them as \" (5.1 ignores the variable).
+            $PSNativeCommandArgumentPassing = 'Legacy'
+            $env:KIROCREW_MAKE_UNLINK = $path
+            try {
+                Invoke-Step "cmd.exe" @("/d", "/v:off", "/c", "rmdir", '"%KIROCREW_MAKE_UNLINK%"') "unlinking $path"
+            } finally {
+                Remove-Item Env:KIROCREW_MAKE_UNLINK -ErrorAction SilentlyContinue
+            }
         } else {
             Remove-Item -LiteralPath $path -Force
         }

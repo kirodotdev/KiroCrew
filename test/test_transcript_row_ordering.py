@@ -344,3 +344,14 @@ class TestTheDashboardWriterAndAForeignRow:
         _save_slot_to_history(state, slot, force=True)
 
         assert slot._disk_tail_ts == future, "a save regressed the ordering floor"
+
+
+@pytest.mark.parametrize("stamp", ["0001-01-01T00:00:00", "9999-12-31T23:59:59"])
+def test_boundary_naive_stamp_sorts_as_unparseable(stamp):
+    from kiro_crew.dashboard.slot_persistence.transcript_merge import _interleave_foreign_lines
+    from kiro_crew.history_schema import transcript_sort_key
+
+    assert transcript_sort_key(stamp) == (1, 0.0)
+    foreign = [json.dumps({"ts": stamp})]
+    merged = _interleave_foreign_lines([{"ts": "2026-01-01T00:00:00"}], ["{}"], foreign)
+    assert sorted(merged) == sorted(["{}", foreign[0]])

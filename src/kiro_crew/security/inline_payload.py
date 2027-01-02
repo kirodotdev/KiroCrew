@@ -54,8 +54,10 @@ _MINT_SURFACE_RE = re.compile(
 # A simple statement begins at the start of input, after ``;``, after a newline,
 # or after the ``:`` that closes a compound header (``if x:``, ``for``, ``try:``,
 # ``def f():``). Python's grammar has exactly those four, so the class is closed.
+# The skip after it leaves out ``\n``: a newline is itself a start, so a match
+# across one starts at the last newline and a newline run is scanned once.
 _PRODUCT_IMPORT_RE = re.compile(
-    r"(?:^|[;\n:])\s*(?:from\s+kiro_crew(?:\.[\w.]*)?\s+import\b"
+    r"(?:^|[;\n:])[^\S\n]*(?:from\s+kiro_crew(?:\.[\w.]*)?\s+import\b"
     r"|import\s+(?:[\w.]+(?:\s+as\s+\w+)?\s*,\s*)*kiro_crew\b)"
 )
 # Only consulted INSIDE a loader argument, never beside an unrelated loader.
@@ -109,8 +111,10 @@ _PLAIN_LITERAL_RE = re.compile(r"""(["'])([^"'\\\n]*)\1""")
 #: A decoder's input after folding. Surrounding parentheses are accepted because
 #: a constant span excludes them: ``b64decode(('a' 'b'))`` folds to a literal
 #: still inside the call's own parens, and the group is balanced by the parse.
+#: The whitespace after the parens is optional as a unit with them, so input with
+#: no paren never meets two adjacent ``\s*``, which backtrack quadratically.
 _INLINE_B64_LITERAL_RE = re.compile(
-    r"""\s*\(*\s*(?:[bBrRuU]{1,2})?(["'])([A-Za-z0-9+/=_-]{8,})\1\s*\)*\s*"""
+    r"""\s*(?:\(+\s*)?(?:[bBrRuU]{1,2})?(["'])([A-Za-z0-9+/=_-]{8,})\1\s*(?:\)+\s*)?"""
 )
 #: The cheap precondition for any decode: a decoder has to be NAMED somewhere,
 #: whether it is called directly or bound to an alias first. Gating on a base64

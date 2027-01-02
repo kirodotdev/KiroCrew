@@ -1,6 +1,7 @@
 import { test, expect, beforeEach, afterEach, vi } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
 import { useZoom } from '../hooks/useZoom'
+import { VIEWPORT_SCALE_KEY, __resetViewportScaleForTests } from '../utils/viewportScale'
 
 // The hook talks to the native zoom bridge (window.zoomAPI, injected by
 // electron/preload.js). Tests install a mock bridge to simulate the desktop
@@ -56,6 +57,120 @@ test('browser: never applies page-side scaling (no CSS zoom, no html font-size)'
   } finally {
     setSpy.mockRestore()
     root.remove()
+  }
+})
+
+// ── touch browser (no bridge, coarse pointer that cannot hover) ──
+
+const SHIPPED_VIEWPORT = 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no'
+
+function withViewportMeta() {
+  __resetViewportScaleForTests()
+  const meta = document.createElement('meta')
+  meta.name = 'viewport'
+  meta.content = SHIPPED_VIEWPORT
+  document.head.appendChild(meta)
+  return meta
+}
+
+function touchFirst(on: boolean) {
+  vi.spyOn(window, 'matchMedia').mockImplementation(
+    (query: string) => ({
+      matches: on && (query === '(pointer: coarse)' || query === '(hover: none)'),
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }) as unknown as MediaQueryList,
+  )
+}
+
+test('touch browser: Zoom Level scales the page through the viewport meta and saves it', () => {
+  touchFirst(true)
+  const meta = withViewportMeta()
+  try {
+    const { result } = renderHook(() => useZoom())
+    expect(result.current.zoomSupported).toBe(true)
+    expect(result.current.pageZoom).toBe(true)
+    expect(result.current.zoom).toBe(100)
+    expect(meta.content).toBe(SHIPPED_VIEWPORT)
+    act(() => result.current.zoomIn())
+    expect(result.current.zoom).toBe(110)
+    act(() => result.current.setZoom(150))
+    expect(meta.content).toContain('initial-scale=1.5')
+    expect(meta.content).not.toContain('width=device-width')
+    expect(localStorage.getItem(VIEWPORT_SCALE_KEY)).toBe('150')
+    act(() => result.current.reset())
+    expect(meta.content).toBe(SHIPPED_VIEWPORT)
+  } finally {
+    meta.remove()
+    vi.restoreAllMocks()
+  }
+})
+
+test('touch browser: a saved scale is applied on load', () => {
+  touchFirst(true)
+  const meta = withViewportMeta()
+  try {
+    localStorage.setItem(VIEWPORT_SCALE_KEY, '125')
+    const { result } = renderHook(() => useZoom())
+    expect(result.current.zoom).toBe(125)
+    expect(meta.content).toContain('initial-scale=1.25')
+  } finally {
+    meta.remove()
+    vi.restoreAllMocks()
+  }
+})
+
+test('touch browser in a remote Crew pane (iframe): no page scale, the meta is left alone', () => {
+  touchFirst(true)
+  const meta = withViewportMeta()
+  // A framed pane: window.top is another window. The browser applies only the
+  // top document's viewport meta, so a stepper here would change nothing.
+  vi.spyOn(window, 'top', 'get').mockReturnValue({} as Window)
+  try {
+    localStorage.setItem(VIEWPORT_SCALE_KEY, '150')
+    const { result } = renderHook(() => useZoom())
+    expect(result.current.pageZoom).toBe(false)
+    expect(result.current.zoomSupported).toBe(false)
+    expect(result.current.zoom).toBe(100)
+    act(() => result.current.zoomIn())
+    expect(meta.content).toBe(SHIPPED_VIEWPORT)
+  } finally {
+    meta.remove()
+    vi.restoreAllMocks()
+  }
+})
+
+test('desktop browser: no page scale, the viewport meta is left alone', () => {
+  touchFirst(false)
+  const meta = withViewportMeta()
+  try {
+    localStorage.setItem(VIEWPORT_SCALE_KEY, '150')
+    const { result } = renderHook(() => useZoom())
+    expect(result.current.pageZoom).toBe(false)
+    expect(result.current.zoomSupported).toBe(false)
+    act(() => result.current.zoomIn())
+    expect(meta.content).toBe(SHIPPED_VIEWPORT)
+  } finally {
+    meta.remove()
+    vi.restoreAllMocks()
+  }
+})
+
+test('desktop app on a touch screen: native zoom only, so the two never stack', async () => {
+  touchFirst(true)
+  const meta = withViewportMeta()
+  const api = installZoomAPI(1)
+  try {
+    localStorage.setItem(VIEWPORT_SCALE_KEY, '150')
+    const { result } = renderHook(() => useZoom())
+    expect(result.current.pageZoom).toBe(false)
+    await act(async () => { result.current.zoomIn() })
+    expect(api.step).toHaveBeenCalledWith(1)
+    expect(meta.content).toBe(SHIPPED_VIEWPORT)
+  } finally {
+    meta.remove()
+    vi.restoreAllMocks()
   }
 })
 
@@ -202,7 +317,7 @@ test('routes Sans and Mono through the theme role tokens, System through neither
   expect(readBody()).toContain('-apple-system')
 })
 
-test('cycleFamily rotates sans → mono → system → opendyslexic → sans', () => {
+test('cycleFamily rotates sans → mono → system → opendyslexic → atkinson → sans', () => {
   const { result } = renderHook(() => useZoom())
   act(() => result.current.cycleFamily())
   expect(result.current.family).toBe('mono')
@@ -210,6 +325,8 @@ test('cycleFamily rotates sans → mono → system → opendyslexic → sans', (
   expect(result.current.family).toBe('system')
   act(() => result.current.cycleFamily())
   expect(result.current.family).toBe('opendyslexic')
+  act(() => result.current.cycleFamily())
+  expect(result.current.family).toBe('atkinson')
   act(() => result.current.cycleFamily())
   expect(result.current.family).toBe('sans')
 })
@@ -307,6 +424,87 @@ test('opendyslexic in CLI mode resolves body to the mono variant, keeps data-fon
     expect(readBody()).toContain("'OpenDyslexicMono'")
     // But the DOM attribute reports the user's chosen family, not "mono".
     expect(html.dataset.fontFamily).toBe('opendyslexic')
+  } finally {
+    delete html.dataset.ui
+  }
+})
+
+// ── Atkinson Hyperlegible Next / Mono (accessibility built-in) ──
+// The parallel a11y built-in added after OpenDyslexic (same wiring): a dedicated
+// Font Family option that ships a bundled proportional face plus its own
+// monospace face, does NOT read theme role tokens, and publishes its own --mono
+// override so code blocks render in 'Atkinson Hyperlegible Mono'. The proportional
+// face is 'Atkinson Hyperlegible Next' (the 2025 family), never the 2019 original.
+
+test('atkinson sets --font-body to the bundled Atkinson Hyperlegible Next stack', () => {
+  const { result } = renderHook(() => useZoom())
+  const readBody = () => document.documentElement.style.getPropertyValue('--font-body')
+
+  act(() => result.current.setFontFamily('atkinson'))
+  expect(readBody()).toContain("'Atkinson Hyperlegible Next'")
+  expect(readBody()).toContain('sans-serif')
+  // Deliberately NOT routed through --theme-font-* — the a11y font must reach
+  // the user regardless of the installed theme pack's declared faces.
+  expect(readBody()).not.toContain('--theme-font')
+})
+
+test('atkinson publishes data-font-family="atkinson" on <html>', () => {
+  // The attribute survives with the user's actual choice — not auto-resolved to
+  // "mono" even in CLI mode, so the JetBrains-Mono-tuned rail letter-spacing
+  // rule (data-font-family="mono") does not harm Atkinson's wide-spur glyphs.
+  const { result } = renderHook(() => useZoom())
+  act(() => result.current.setFontFamily('atkinson'))
+  expect(document.documentElement.dataset.fontFamily).toBe('atkinson')
+})
+
+test('atkinson persists to localStorage under mc-font-family', () => {
+  const { result } = renderHook(() => useZoom())
+  act(() => result.current.setFontFamily('atkinson'))
+  expect(localStorage.getItem('mc-font-family')).toBe('atkinson')
+})
+
+test('atkinson overrides --mono to Atkinson Hyperlegible Mono for code blocks', () => {
+  // Code blocks and inline code read var(--mono). Without this override the
+  // dashboard would render body text in Atkinson but keep JetBrains Mono for
+  // code — inconsistent for a user who picked the font for legibility.
+  const { result } = renderHook(() => useZoom())
+  const readMono = () => document.documentElement.style.getPropertyValue('--mono')
+
+  act(() => result.current.setFontFamily('atkinson'))
+  expect(readMono()).toContain("'Atkinson Hyperlegible Mono'")
+  expect(readMono()).toContain('monospace')
+})
+
+test('leaving atkinson clears the --mono inline override', () => {
+  // Switching away must let the :root default (JetBrains Mono) take over again;
+  // otherwise sans/mono/system would keep code blocks in the Atkinson mono face.
+  const { result } = renderHook(() => useZoom())
+  const readMono = () => document.documentElement.style.getPropertyValue('--mono')
+
+  act(() => result.current.setFontFamily('atkinson'))
+  expect(readMono()).toContain("'Atkinson Hyperlegible Mono'")
+
+  act(() => result.current.setFontFamily('sans'))
+  // The inline --mono is removed so the :root declaration takes over.
+  expect(readMono()).toBe('')
+})
+
+test('atkinson in CLI mode resolves body to the mono variant, keeps data-font-family', () => {
+  // Mirrors the OpenDyslexic CLI branch: body renders in the mono face, but the
+  // DOM attribute still reports 'atkinson' so the JetBrains-Mono-tuned rail
+  // letter-spacing rule is not triggered.
+  const html = document.documentElement
+  const readBody = () => html.style.getPropertyValue('--font-body')
+
+  html.dataset.ui = 'cli'
+  try {
+    const { result } = renderHook(() => useZoom())
+    act(() => result.current.setFontFamily('atkinson'))
+
+    // Body renders in Atkinson Hyperlegible Mono, not the proportional face.
+    expect(readBody()).toContain("'Atkinson Hyperlegible Mono'")
+    // But the DOM attribute reports the user's chosen family, not "mono".
+    expect(html.dataset.fontFamily).toBe('atkinson')
   } finally {
     delete html.dataset.ui
   }

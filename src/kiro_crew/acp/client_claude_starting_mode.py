@@ -16,6 +16,7 @@ Instance fields read: ``_agent_version``, ``_claude_local_settings_excluded``,
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from kiro_crew.acp.client_claude_session import (
@@ -26,7 +27,9 @@ from kiro_crew.acp.client_claude_session import (
     _claude_below_floor_refusal,
     _claude_carries_gate_asks,
     _claude_dont_ask_below_floor_refusal,
-    _project_settings_restrictions_for,
+    _holds_crew_seed_claude_code_resaved,
+    _less_crew_rules,
+    _project_settings_restrictions,
     logger,
 )
 from kiro_crew.acp.client_permissions import _scrub_observed
@@ -97,21 +100,48 @@ async def _verify_claude_project_denies_unchanged(self: ClaudeAcpClient) -> None
     for a ``settings.json`` the folder's hold decided for that envelope, as the hold
     read it (:func:`held_project_file_gained`).
     A file that gained one, or that cannot be examined now, stops the
-    harness. A change after this point is the residual the spec names: the
-    session's settings are fixed at creation, and the next session reads
-    the file again.
+    harness. An ask another open Crew session's seed gained is that session's own,
+    so only a deny rule it gained counts, less one a crewmate worker left out of its
+    envelope as that session's (``_claude_seed_denies_left_out``). A change after this
+    point is the residual the spec names: the session's settings are fixed at
+    creation, and the next session reads the file again.
     """
     carried: frozenset[tuple[str, str]] = getattr(self, "_claude_shipped_restrictions", frozenset())
     directory = self._claude_local_settings_path().parent
 
     shipped_hold = getattr(self, "_claude_shipped_hold", None)
+    left_out: frozenset[str] = getattr(self, "_claude_seed_denies_left_out", frozenset())
+
+    def _crew_seed(path: Path) -> bool:
+        return self._foreign_settings_is_crew_seed(path) or _holds_crew_seed_claude_code_resaved(
+            path
+        )
+
+    def _gained_at(path: Path) -> set[tuple[str, str]] | None:
+        raw = _project_settings_restrictions(path)
+        found = _less_crew_rules(self, path, raw)
+        if found is None:
+            return None
+        gained = set(found) - carried
+        if raw and _crew_seed(path):
+            # Another Crew session wrote its seed again (a credential path that
+            # appeared since, say): its asks are that session's own, not a rule the
+            # project gained. Every deny in it still counts, read before a worker's
+            # filter, except one a crewmate worker left out of its envelope.
+            gained = {
+                (kind, rule)
+                for kind, rule in raw
+                if kind == "deny" and (kind, rule) not in carried and rule not in left_out
+            }
+        return gained
 
     def _gained() -> bool:
         for name in _CLAUDE_PROJECT_SETTINGS_FILES:
             if shipped_hold is not None and name == "settings.json":
                 continue  # the envelope's hold decided it, read below as it read it
-            found = _project_settings_restrictions_for(self, directory / name)
-            if found is None or not set(found) <= carried:
+            path = directory / name
+            gained = _gained_at(path)
+            if gained is None or gained:
                 return True
         return shipped_hold is not None and held_project_file_gained(shipped_hold, carried)
 

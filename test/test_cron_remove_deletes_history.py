@@ -6,7 +6,9 @@ The dashboard's delete route is one of several ways to remove a job: the MCP
 messaging commands and the apps SDK call :meth:`CronService.remove_job_async`,
 and the dashboard's card Undo calls :meth:`CronService.remove_job_if_async`.
 Each of them deletes ``cron-history/<job id>.jsonl`` and the job's index rows,
-so a removed job leaves no history file behind. An automated one-shot removal
+so a removed job leaves no history file behind. An app's disable, uninstall and
+boot disarm remove its jobs by owner with ``delete_history=True`` and delete only
+that app's history. An automated one-shot removal
 (``one_shot_path`` set) keeps the history: the run path appends that run's
 record after the removal.
 """
@@ -222,3 +224,71 @@ def test_control_the_dashboard_route_deletes_the_history_once(service, tmp_path,
     assert asyncio.run(_delete()) == 200
     assert not path.exists()
     assert deletes == [job.id], "the dashboard route deletes the history exactly once"
+
+
+def _app_jobs_with_history(service: CronService, tmp_path: Path):
+    """Two jobs of app ``upd-app``, one of ``other-app`` and a person's, each with history."""
+    mine = [
+        service.add_job(name, "run", every_secs=3600, created_by="app:upd-app")
+        for name in ("upd-app/digest", "upd-app/cleanup")
+    ]
+    others = [
+        service.add_job("other-app/digest", "run", every_secs=3600, created_by="app:other-app"),
+        service.add_job("person", "run", every_secs=3600),
+    ]
+    mine_paths = [_history_file(service, tmp_path, job.id) for job in mine]
+    other_paths = [_history_file(service, tmp_path, job.id) for job in others]
+    return mine, mine_paths, others, other_paths
+
+
+def _assert_only_the_app_history_went(tmp_path, mine, mine_paths, others, other_paths):
+    left = [path.name for path in mine_paths if path.exists()]
+    assert not left, f"the app teardown removed its jobs and left their history: {left}"
+    assert not {job.id for job in mine} & _index_job_ids(tmp_path)
+    assert all(path.exists() for path in other_paths), "another owner's history was deleted"
+    assert {job.id for job in others} <= _index_job_ids(tmp_path)
+
+
+def test_app_remove_all_deletes_only_that_apps_history(service, tmp_path, monkeypatch):
+    """Disable and uninstall tear an app down through ``CronSDK.remove_all``."""
+    from kiro_crew.apps import cron_sdk
+
+    monkeypatch.setattr(cron_sdk, "sel", lambda: MagicMock())
+    mine, mine_paths, others, other_paths = _app_jobs_with_history(service, tmp_path)
+
+    assert cron_sdk.CronSDK("upd-app", service).remove_all() == 2
+
+    _assert_only_the_app_history_went(tmp_path, mine, mine_paths, others, other_paths)
+
+
+def test_app_remove_all_async_deletes_only_that_apps_history(service, tmp_path, monkeypatch):
+    from kiro_crew.apps import cron_sdk
+
+    monkeypatch.setattr(cron_sdk, "sel", lambda: MagicMock())
+    mine, mine_paths, others, other_paths = _app_jobs_with_history(service, tmp_path)
+
+    removed = asyncio.run(cron_sdk.CronSDK("upd-app", service).remove_all_async())
+
+    assert removed == 2
+    _assert_only_the_app_history_went(tmp_path, mine, mine_paths, others, other_paths)
+
+
+def test_app_boot_disarm_deletes_only_that_apps_history(service, tmp_path, monkeypatch):
+    import kiro_crew.apps.bridges as bridges
+
+    monkeypatch.setattr(bridges, "sel", lambda: MagicMock())
+    mine, mine_paths, others, other_paths = _app_jobs_with_history(service, tmp_path)
+
+    assert asyncio.run(bridges.disarm_app_crons_for_execution("upd-app", service)) == 2
+
+    _assert_only_the_app_history_went(tmp_path, mine, mine_paths, others, other_paths)
+
+
+def test_control_a_by_owner_removal_keeps_history_unless_asked(service, tmp_path):
+    """The reload retire and a grant revoke remove by owner and keep the history."""
+    mine, mine_paths, _others, _other_paths = _app_jobs_with_history(service, tmp_path)
+
+    removed = asyncio.run(service.remove_jobs_by_owner("app:upd-app"))
+
+    assert sorted(removed) == sorted(job.id for job in mine)
+    assert all(path.exists() for path in mine_paths)

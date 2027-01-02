@@ -274,11 +274,10 @@ def _parse_assertion(a: dict[str, Any]) -> Assertion:
     accident. The extra keys mean nothing on any other type.
     """
     kind = AssertionType(a["type"])
-    assertion = Assertion(
-        type=kind,
-        value=a.get("value", ""),
-        case_sensitive=a.get("case_sensitive", False),
-    )
+    case_sensitive = a.get("case_sensitive", False)
+    if not isinstance(case_sensitive, bool):
+        raise ValueError(f"{kind.value} 'case_sensitive' must be true or false")
+    assertion = Assertion(type=kind, value=a.get("value", ""), case_sensitive=case_sensitive)
     if kind in _TEXT_ASSERTION_TYPES:
         _require_checkable_text(kind, assertion.value)
     if kind not in TOOL_ASSERTION_TYPES:

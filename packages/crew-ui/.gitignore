@@ -1,0 +1,4 @@
+# Build output of the UI kit.
+typescript/dist/
+# The example page's build.
+typescript/example/dist/

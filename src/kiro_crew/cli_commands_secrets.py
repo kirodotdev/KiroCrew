@@ -1,4 +1,5 @@
-"""``kirocrew secrets authorize``: the owner binds a Custom secret to one exact https origin.
+"""``kirocrew secrets``: ``import`` moves the data-home ``.env`` secrets into the vault, and
+``authorize`` lets the owner bind a Custom secret to one exact https origin.
 
 ``_handle_secrets_authorize`` runs host-side under the owner: under a cross-process
 lock it reads the policy (inside ``secret-request-policy/``, a directory every agent
@@ -7,7 +8,9 @@ re-signs the authorizations map with a key derived from the dashboard token-sign
 secret, and publishes the policy atomically inside that same hidden directory.
 An agent shell cannot reproduce this -- the token-signing secret is unreadable inside
 the sandbox -- which is what lets the host loader tell an owner-authored policy from an
-agent-planted one.
+agent-planted one. On Windows, unless the agent runs under a harness with the Windows
+credential mask (Low integrity), its account can read the secret; ``authorize`` prints
+that limit there after each authorization.
 
 An owner of the mirror facade ``kiro_crew.cli_commands``: callers and tests reach every
 name here as ``kiro_crew.cli_commands.<name>``, and a patch through the facade reaches
@@ -25,11 +28,59 @@ import sys
 from pathlib import Path
 
 from kiro_crew import platform_compat
+from kiro_crew.hidden_leaf_staging import EnvStagingRefused
+from kiro_crew.secrets.migrate import MigrationConflictError, format_report, migrate_env_secrets
 from kiro_crew.sel import sel
 
 # The policy, provenance, data-home and atomic-write helpers are imported inside the
 # functions that use them: an owner of the ``kiro_crew.cli_commands`` mirror binds no
 # module-level name the facade does not already bind, or the facade would serve it.
+
+
+def _handle_secrets(args: argparse.Namespace) -> None:
+    """Dispatch secrets subcommands. Currently only ``import`` (migration)."""
+
+    action = getattr(args, "secrets_action", None)
+
+    if action == "import":
+        # Import ONLY from the fixed data-home .env — never an arbitrary path.
+        # A caller-supplied file would let a sandbox-off agent import attacker
+        # Jira values into the vault and have the vault-first consumer trust
+        # them, so there is deliberately no --file option.
+        # A concurrent .env change or an undecryptable pre-existing vault entry
+        # aborts the migration with MigrationConflictError. That is an expected
+        # operational condition (retry after the concurrent write settles, or
+        # repair the vault entry), so surface it as a clean CLI error with a
+        # nonzero exit — never an uncaught traceback.
+        try:
+            report = migrate_env_secrets(dry_run=not args.apply)
+        except (MigrationConflictError, EnvStagingRefused) as exc:
+            # EnvStagingRefused is an OSError, so it is caught first: the vault is
+            # fine and the message names the staging directory and its fix.
+            print(f"error: {exc}", file=sys.stderr)
+            sys.exit(1)
+        except (OSError, ValueError) as exc:
+            # A truncated/corrupt `secrets.enc` makes the vault's `list_names()`
+            # (or a decrypt) raise `ValueError`/`OSError` rather than
+            # `MigrationConflictError`. Surface it as the same concise CLI error
+            # with a nonzero exit instead of an uncaught traceback — the store is
+            # unreadable, which the operator must repair before importing.
+            print(
+                f"error: could not read the secrets vault "
+                f"({exc.__class__.__name__}: {exc}); repair or remove the vault "
+                f"store, then re-run `kirocrew secrets import --apply`.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        print(format_report(report))
+    elif action == "authorize":
+        _handle_secrets_authorize(args)
+    else:
+        print(
+            "Usage: kirocrew secrets [import [--apply] | authorize <name> <origin>]",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
 
 def _spawn_precreates_policy_directory() -> bool:
@@ -377,3 +428,11 @@ def _authorize_txn(args: "argparse.Namespace", path) -> None:
         print(f"Removed mediated-request authorization for {name!r}.")
     else:
         print(f"Authorized {name!r} for {authorizations[name]['origin']} (policy signed).")
+        if platform_compat.IS_WINDOWS:
+            # Only a harness with the Windows credential mask hides the key there.
+            print(
+                "Note: on Windows, unless the agent runs under a harness with the Windows "
+                "credential mask (Low integrity), its account can read token_signing.key "
+                "and the secret-request-policy folder. There mediation keeps the secret's "
+                "value from the model, not from an agent steered to sign its own policy."
+            )

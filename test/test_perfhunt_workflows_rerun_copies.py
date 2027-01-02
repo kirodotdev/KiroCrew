@@ -51,6 +51,8 @@ async def test_a_rerun_copies_only_the_records_it_writes(
         handle = registry.get("wf_rerun")
         while handle is not None and handle._pending_checkpoints:
             await asyncio.gather(*handle._pending_checkpoints)
+            # A gather of done tasks does not yield; let their discard callbacks run.
+            await asyncio.sleep(0)
         return f"{prompt}: " + "x" * 1000
 
     def runner() -> WorkflowRunner:

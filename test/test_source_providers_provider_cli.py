@@ -101,10 +101,11 @@ def test_provider_executable_candidates_ignore_path_in_strict_mode(monkeypatch, 
     planted.chmod(0o755)
     monkeypatch.setenv("KIROCREW_PROVIDER_BIN_STRICT", "1")
     monkeypatch.setenv("PATH", str(user_bin))
-
-    assert (
-        source.provider_executable_candidates("gh") == source._PROVIDER_EXECUTABLE_CANDIDATES["gh"]
+    monkeypatch.setattr(
+        github_runner, "PROVIDER_EXECUTABLE_CANDIDATES", {"gh": ("/usr/bin/gh",), "glab": ()}
     )
+
+    assert source.provider_executable_candidates("gh") == ("/usr/bin/gh",)
 
 
 def test_provider_executable_not_found_gives_install_guidance(monkeypatch) -> None:
@@ -347,7 +348,7 @@ def test_provider_executable_elevated_windows_gateway_is_not_refused(monkeypatch
     executable.chmod(0o755)
     checked: list[tuple[str, str]] = []
 
-    def fake_windows_check(path, *, label, me_sid, strict):
+    def fake_windows_check(path, *, label, me_sid, strict, volume_root=False):
         checked.append((label, me_sid))
 
     monkeypatch.delenv("KIROCREW_PROVIDER_BIN_STRICT", raising=False)
@@ -379,7 +380,7 @@ def _windows_arm_refusing(monkeypatch, refused: pathlib.Path) -> list[pathlib.Pa
     """Run the Windows ACL arm with a stub ACL answer that refuses *refused*."""
     asked: list[pathlib.Path] = []
 
-    def fake_windows_check(path, *, label, me_sid, strict):
+    def fake_windows_check(path, *, label, me_sid, strict, volume_root=False):
         asked.append(pathlib.Path(path))
         if pathlib.Path(path) == refused:
             raise ValueError(f"{label} can be written by a non-trusted account")

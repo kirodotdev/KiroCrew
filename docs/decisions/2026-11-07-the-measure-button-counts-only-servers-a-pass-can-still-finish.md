@@ -1,5 +1,6 @@
 # The Measure button counts only servers a measure pass can still finish
 
+Summary: The Sharing assessment's Measure button counts only the servers the gateway marks as still due for a measure pass, never one only another agent declares, and with none left it says nothing is left for it to measure.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-07
 

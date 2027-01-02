@@ -261,7 +261,7 @@ class TestSharedShutdownAsksTheTableWhoIsLeft:
             provider, handle = shared_provider(rt, "dashboard:chat-1-1", acq.lease)
             handle.is_turn_active = True
 
-            async def cancel_forever() -> None:
+            async def cancel_forever(*, recovery: bool = False) -> None:
                 raise asyncio.CancelledError()
 
             handle.cancel = cancel_forever  # type: ignore[method-assign]

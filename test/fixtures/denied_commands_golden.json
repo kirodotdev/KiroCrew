@@ -126,6 +126,24 @@
     "description": "Blocks `wget --post-file`, which posts the contents of a local file to a remote endpoint."
   },
   {
+    "id": "data-exfil-powershell-web-upload",
+    "pattern": "\\b(?:invoke-webrequest|iwr|invoke-restmethod|irm|curl|wget)\\b(?![\\\\/-]|\\.(?!exe\\b))(?:(?!\\b(?:invoke-webrequest|iwr|invoke-restmethod|irm|curl|wget)\\b(?![\\\\/-]|\\.(?!exe\\b))|(?:;(?!\\s*[\\\"']?[\\w-]+[\\\"']?\\s*=)|\\||\\|\\||&[&\\s])(?![^'\\\"\\n]{0,200}['\\\"][\\s;,)}])|(?<!`)(?<!`\\r)\\n(?![ \\t]*\\|)|\\)\\s*\\{|\\}\\s*(?:catch|finally|else)\\b)[\\s\\S])*\\s-(?:infile\\b|body[\\s:\\\"'$(]*(?:\\(\\s*(?:get-content|gc|cat|type)\\b|\\[(?:system\\.)?io\\.file\\]::read))",
+    "category": "credential-exfil",
+    "description": "Blocks a PowerShell web request that sends a LOCAL FILE, with -InFile or -Body."
+  },
+  {
+    "id": "data-exfil-bitstransfer-upload",
+    "pattern": "\\bstart-bitstransfer\\b(?:(?!\\bstart-bitstransfer\\b|(?:;(?!\\s*[\\\"']?[\\w-]+[\\\"']?\\s*=)|\\||\\|\\||&[&\\s])(?![^'\\\"\\n]{0,200}['\\\"][\\s;,)}])|(?<!`)(?<!`\\r)\\n(?![ \\t]*\\|)|\\)\\s*\\{|\\}\\s*(?:catch|finally|else)\\b)[\\s\\S])*\\s-transfertype[\\s:\\\"']+upload",
+    "category": "credential-exfil",
+    "description": "Blocks a Start-BitsTransfer upload of a local file to a remote endpoint."
+  },
+  {
+    "id": "data-exfil-bitsadmin-upload",
+    "pattern": "\\bbitsadmin\\b(?:(?!\\bbitsadmin\\b|(?:;(?!\\s*[\\\"']?[\\w-]+[\\\"']?\\s*=)|\\||\\|\\||&[&\\s])(?![^'\\\"\\n]{0,200}['\\\"][\\s;,)}])|(?<!`)(?<!`\\r)\\n(?![ \\t]*\\|)|\\)\\s*\\{|\\}\\s*(?:catch|finally|else)\\b)[\\s\\S])*\\s/upload\\b",
+    "category": "credential-exfil",
+    "description": "Blocks a bitsadmin upload of a local file to a remote endpoint."
+  },
+  {
     "id": "data-exfil-nc-file-redirect",
     "pattern": ".*(^|\\s)nc(at)?\\s+\\S.*<.*",
     "category": "credential-exfil",
@@ -660,6 +678,18 @@
     "description": "Blocks piping a wget download directly into bash, which executes arbitrary remote code with no chance to inspect the script first."
   },
   {
+    "id": "pipe-to-shell-powershell-download-iex",
+    "pattern": "(?:\\b(?:invoke-webrequest|iwr|invoke-restmethod|irm|curl|wget)\\b(?![\\\\/-]|\\.(?!exe\\b))|\\.downloadstring\\b)(?:(?!\\b(?:invoke-webrequest|iwr|invoke-restmethod|irm|curl|wget)\\b(?![\\\\/-]|\\.(?!exe\\b))|\\.downloadstring\\b|(?:;(?!\\s*[\\\"']?[\\w-]+[\\\"']?\\s*=)|\\|\\||\\|\\||&[&\\s])(?![^'\\\"\\n]{0,200}['\\\"][\\s;,)}])|(?<!`)(?<!`\\r)\\n(?![ \\t]*\\|)|\\)\\s*\\{|\\}\\s*(?:catch|finally|else)\\b)[\\s\\S])*\\|[\\s`]*(?:iex|invoke-expression)\\b",
+    "category": "pipe-to-shell",
+    "description": "Blocks piping a PowerShell download into iex (Invoke-Expression), which runs the fetched code directly."
+  },
+  {
+    "id": "pipe-to-shell-powershell-iex-download",
+    "pattern": "\\b(?:iex|invoke-expression)(?:\\s+-c[a-z]*)?[\\s\\\"'$&{]*\\((?:(?!\\b(?:iex|invoke-expression)\\b|(?:;(?!\\s*[\\\"']?[\\w-]+[\\\"']?\\s*=)|\\||\\|\\||&[&\\s])(?![^'\\\"\\n]{0,200}['\\\"][\\s;,)}])|(?<!`)(?<!`\\r)\\n(?![ \\t]*\\|)|\\)\\s*\\{|\\}\\s*(?:catch|finally|else)\\b)[\\s\\S])*(?:\\b(?:invoke-webrequest|iwr|invoke-restmethod|irm|curl|wget)\\b(?![\\\\/-]|\\.(?!exe\\b))|\\.downloadstring\\b)",
+    "category": "pipe-to-shell",
+    "description": "Blocks iex (Invoke-Expression) applied to a download, which runs the fetched code directly."
+  },
+  {
     "id": "self-protection-kill",
     "pattern": "(?:(?:\\A|[;&|\\n`]|\\$\\()[\\s\"'(]*[\\w.:/\\\\-]*(?:pkill|killall)\\b[^;&#>]*\\bkiro[-.]?crew\\b|(?:\\A|[;&|\\n`]|\\$\\()[\\s\"'(]*[\\w.:/\\\\-]*kill\\b[^;&#>]*(?:\\$\\(|`)[^;&#>]*\\bkiro[-.]?crew\\b)",
     "category": "self-protection",
@@ -675,7 +705,7 @@
     "id": "self-protection-grants-approve-argv",
     "pattern": "[^\\s\\S]self-protection-grants-approve-argv is matched in code; every hit spells crew",
     "category": "self-protection",
-    "description": "Blocks an interpreter payload that runs 'kirocrew grants approve' or 'kirocrew grants resume' through a library call rather than as a shell command -- the CLI name, 'grants' and the verb as adjacent QUOTED arguments, as in `python -c \"subprocess.run(['kirocrew','grants','approve','greq_1'])\"`, or all three in one quoted string handed to a call that executes it (an `os.system` call given \"kirocrew grants approve greq_1\"). A quoted string with no executing call (a regex literal, prose) is not matched."
+    "description": "Blocks an interpreter payload that runs 'kirocrew grants approve', 'kirocrew grants resume', 'kirocrew grants create-remote' or 'kirocrew grants renew-remote' through a library call rather than as a shell command -- the CLI name, 'grants' and the verb as adjacent QUOTED arguments, as in `python -c \"subprocess.run(['kirocrew','grants','approve','greq_1'])\"`, or all three in one quoted string handed to a call that executes it (an `os.system` call given \"kirocrew grants approve greq_1\"). A quoted string with no executing call (a regex literal, prose) is not matched. A search, commit message or pull-request text that holds the quoted words is refused too."
   },
   {
     "id": "self-protection-dev-mode-out-of-root-confirm",

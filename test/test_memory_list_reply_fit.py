@@ -41,7 +41,12 @@ def ask(monkeypatch):
     """The ``memory_list`` tool over *rows*, paged as the route pages them, as the Bot receives it."""
     monkeypatch.setattr(mcp_mate, "_strict_session_key", lambda: ("dashboard:member-mate", ""))
 
-    def start(rows: list[dict[str, Any]]):
+    def start(rows: list[dict[str, Any]], limit: int | None = None):
+        if limit is None:
+            monkeypatch.delenv("KIROCREW_TOOL_REPLY_LIMIT", raising=False)
+        else:
+            monkeypatch.setenv("KIROCREW_TOOL_REPLY_LIMIT", str(limit))
+
         def post(_path: str, body: dict[str, Any], **_kw: Any) -> dict[str, Any]:
             offset, limit = body.get("offset", 0), body.get("limit", 25)
             page = rows[offset : offset + limit]
@@ -112,3 +117,42 @@ def test_a_page_of_one_row_stays_whole(ask):
     rows = _rows(1, 4_000)
     sent, page = ask(rows)(limit=1)
     assert page["entries"] == rows and page["has_more"] is False
+
+
+# KAS saves a tool result of this many characters or more to a file and shows the
+# model only its first and last 500.
+_KAS_CUT = 30_000
+
+
+def test_a_default_page_on_kas_stays_under_its_cut_and_resumes_at_the_first_row_left_out(ask):
+    """The page is fitted to what the server was told its engine takes."""
+    rows = _rows(25, FACT_CHARS)
+    whole, _ = ask(rows)()
+    assert len(whole) >= _KAS_CUT, "the default page must overflow KAS's cut"
+
+    sent, page = ask(rows, _KAS_CUT - 1)()
+
+    shown = len(page["entries"])
+    assert len(sent) < _KAS_CUT
+    assert 0 < shown < 25 and page["entries"] == rows[:shown]
+    assert (page["has_more"], page["next_offset"]) == (True, shown)
+
+
+def test_a_page_under_the_kas_cut_is_the_same_reply_on_kas(ask):
+    rows = _rows(8, 200)
+    assert ask(rows, _KAS_CUT - 1)(limit=5)[0] == ask(rows)(limit=5)[0]
+
+
+def test_a_last_page_only_just_over_the_limit_keeps_its_own_pagination_fields(ask):
+    """Fitting must not flip ``has_more`` for a page that keeps every row."""
+    rows = _rows(8, 200)
+    whole = mcp_mate._render(
+        {"ok": True, "entries": rows, "total": 8, "has_more": False, "next_offset": None}
+    )
+    # One character under the whole page: it only fits if ``has_more`` flips to true.
+    sent, page = ask(rows, len(whole) - 1)()
+    assert len(page["entries"]) < 8, "a page over the limit leaves a row out"
+    assert (page["has_more"], page["next_offset"]) == (True, len(page["entries"]))
+    # Equal to the limit: nothing is left out and nothing is flipped.
+    sent, page = ask(rows, len(whole))()
+    assert sent == whole and (page["has_more"], page["next_offset"]) == (False, None)

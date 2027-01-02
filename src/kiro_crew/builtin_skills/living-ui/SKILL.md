@@ -1,6 +1,6 @@
 ---
 name: living-ui
-description: "Use when building an animated or interactive widget, explainer or dashboard page: how motion feels, where the eye goes, where words sit, reduced motion, keyboard and screen readers. Style-neutral: it never picks colours, fonts or shapes. Pairs with the widgets skill."
+description: "Use when building an animated or interactive widget, explainer or dashboard page: motion feel, where eye and words go, reduced motion, keyboard and screen readers. Style-neutral; pairs with widgets."
 ---
 
 # Living UI
@@ -141,7 +141,11 @@ file.
    shoot again.
 
 `examples/build-queue.html` beside this file passes this check; start from it.
-The preview has no Tailwind runtime, so Tailwind classes show unstyled there.
+The preview draws neither Tailwind nor the widget kit. Tailwind classes show
+unstyled there. When editing an existing widget with a `kc` root, use the
+`widgets` skill's `python3 scripts/lint.py body.html --shots <scratch-dir>`
+instead; that lint loads the kit from the built dashboard bundle. Do not add
+the kit to a new widget to use this check.
 With no browser backend, say that you checked the code, not the pixels. A
 Dashboard page still goes through the check `dashboard_save` runs.
 

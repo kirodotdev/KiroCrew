@@ -19,6 +19,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from kiro_crew.heartbeat_core_reads import HEARTBEAT_CORE_SERVER, HEARTBEAT_SAFE_CORE_MCP_TOOLS
+
 if TYPE_CHECKING:
     from kiro_crew.slack.gateway import (
         HookManager,
@@ -161,24 +163,10 @@ def _is_read_only_tool(event_title: str) -> bool:
 # observe the SEL ``denied`` events for it and explicitly add the name to
 # the right set below.  This is deny-by-default per the security-controls guideline.
 
-#: The one server the heartbeat spec always mounts.
-_HEARTBEAT_CORE_SERVER = "kirocrew-core"
-
-#: Kiro Crew core reads (no side effects) served by :data:`_HEARTBEAT_CORE_SERVER`.
-#: Matched ONLY as the qualified ``@kirocrew-core/<name>`` identity, never bare: any
-#: MCP server, an edition's included, could expose a tool with one of these names,
-#: and a same-named tool on any other server is denied.
-_HEARTBEAT_SAFE_CORE_MCP_TOOLS: frozenset[str] = frozenset(
-    {
-        "learn_list",
-        "spawn_list",
-        "spawn_status",
-        "artifact_list",
-        "artifact_get",
-        "artifact_versions",
-        "local_knowledge_search",
-    }
-)
+#: The ``kirocrew-core`` reads the allowlist approves, in the one list the heartbeat's
+#: agent spec reads too (``heartbeat_core_reads.py``).
+_HEARTBEAT_CORE_SERVER = HEARTBEAT_CORE_SERVER
+_HEARTBEAT_SAFE_CORE_MCP_TOOLS: frozenset[str] = HEARTBEAT_SAFE_CORE_MCP_TOOLS
 
 _HEARTBEAT_STATUS_PREFIXES = ("Running: ",)
 

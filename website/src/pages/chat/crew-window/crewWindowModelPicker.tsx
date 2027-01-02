@@ -43,7 +43,7 @@ export function useCrewWindowModelPicker({ instanceId, slotKey, slotPath, slot, 
 }) {
   const selectionQ = useQuery({
     queryKey: ['crew-window', instanceId, slotPath, 'selection-capabilities', slot?.model ?? '', slot?.reasoning_effort ?? ''],
-    queryFn: () => api.crewPeerGet(instanceId, slotPath + '/selection-capabilities') as Promise<PeerSelectionCaps>,
+    queryFn: ({ signal }) => api.crewPeerGet(instanceId, slotPath + '/selection-capabilities', signal) as Promise<PeerSelectionCaps>,
     enabled,
     // An effort pick re-keys this read, and a key with no answer would hide the
     // slider while it is in use. Keep the previous answer while the new one

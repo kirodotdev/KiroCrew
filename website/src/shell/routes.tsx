@@ -13,6 +13,7 @@ import { useViewerIsNotOwner } from '../hooks/sharedCrew/useSharedCrew'
 import { isBottomTerminalOpen, openBottomTerminal } from '../hooks/useBottomTerminal'
 import { i18nT } from '../i18n/t'
 import { shareTargetChatQuery } from '../utils/shareTarget'
+import { requestOnboardingReplay } from './boot/firstRun'
 
 /**
  * A route page loaded on first navigation, rendering nothing until its chunk
@@ -36,12 +37,12 @@ export function lazyPage(load: () => Promise<{ default: ComponentType }>): Compo
   })
 }
 
-/** `/connections`: the Connections page is the Settings tab; the old
+/** `/connections`: the Connections page is in Settings → Connections & MCP; the old
  *  `?view=mcp-servers` named the MCP Servers list, now Customize → MCP Servers. */
 export function ConnectionsRedirect() {
   const { search, hash } = useLocation()
   // Literal targets: the UI index reads the first one as where this route lands.
-  if (new URLSearchParams(search).get('view') !== 'mcp-servers') return <Navigate to={'/settings/connections' + search + hash} replace />
+  if (new URLSearchParams(search).get('view') !== 'mcp-servers') return <Navigate to={'/settings/connections/connections' + search + hash} replace />
   return <Navigate to="/capabilities?tab=mcp-servers" replace />
 }
 /** `/mcp`: MCP Servers is a Customize tab beside Skills. `?view=` and the
@@ -56,6 +57,18 @@ export function McpRedirect() {
 }
 export function TasksRedirect() { const { search } = useLocation(); return <Navigate to={'/projects' + search} replace /> }
 export function ChatRedirect() { const { search } = useLocation(); return <Navigate to={'/chat' + search} replace /> }
+/** `/onboarding`: replays first run, as the `/onboarding` slash command does, over the chat.
+ *  First run is the owner's, so a teammate, or anyone on a gateway that does not say
+ *  who owns it, lands on the chat alone. Nothing happens until the owner check
+ *  answers; a failed one leaves the request held, and the shell offers its retry. */
+export function OnboardingRoute() {
+  const { search } = useLocation()
+  const { notOwner, owner, unsaid, failed } = useViewerIsNotOwner()
+  const replays = owner || failed
+  useEffect(() => { if (replays) requestOnboardingReplay() }, [replays])
+  if (!replays && !notOwner && !unsaid) return null
+  return <Navigate to={'/chat' + search} replace />
+}
 export function OrchestratedRedirect() { const { slug } = useParams(); const { search } = useLocation(); return <Navigate to={`/chat${slug ? '/' + slug : ''}${search}`} replace /> }
 
 /** `/terminal`: the Terminal is the docked panel, not a page. The owner lands on

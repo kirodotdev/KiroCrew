@@ -9,6 +9,7 @@ offers the server for a share that resolves no launch.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 from pathlib import Path
@@ -104,6 +105,54 @@ class TestSharingRows:
             assert rows[name]["can_stub"] is False, name
         assert rows["local"]["transport"] == "stdio"
         assert rows["local"]["can_stub"] is True
+
+
+class TestRemoteShareRows:
+    """A remote server the gateway shares as one session reports it apart from stubbing."""
+
+    def _rows(self, monkeypatch: pytest.MonkeyPatch, agents_dir: Path, **gateway: Any) -> dict:
+        import kiro_crew.config.loader as loader
+        from kiro_crew.mcp_gateway import remote_share
+
+        base = {
+            "stub_servers": [],
+            "stub_overrides": {},
+            "cwd_use": {},
+            "socket_path": "",
+            "enabled": True,
+            "forward_declared_env": False,
+        }
+        cfg = SimpleNamespace(mcp_gateway=SimpleNamespace(**{**base, **gateway}))
+        monkeypatch.setattr(loader.KiroCrewConfig, "load", staticmethod(lambda: cfg))
+        monkeypatch.setattr(remote_share, "shareable_entry", lambda name, entry: name == "files")
+        servers = {"files": {"url": URL}, "other": {"url": URL}, "local": {"command": "run"}}
+        (agents_dir / "a.json").write_text(
+            json.dumps({"name": "alpha", "mcpServers": servers}), encoding="utf-8"
+        )
+        resp = asyncio.run(mcp_mod.api_mcp_gateway_servers(_request()))
+        return {r["name"]: r for r in _payload(resp)["servers"]}
+
+    def test_an_eligible_remote_server_is_shareable_and_shared(
+        self, monkeypatch: pytest.MonkeyPatch, agents_dir: Path
+    ) -> None:
+        rows = self._rows(monkeypatch, agents_dir)
+        assert rows["files"]["can_stub"] is False, "no stdio pipe to stub"
+        assert rows["files"]["remote_share"] is True and rows["files"]["remote_shared"] is True
+        assert rows["other"]["remote_share"] is False, "not the edition's own sign-in"
+        assert rows["local"]["remote_share"] is False
+
+    def test_an_opted_out_remote_server_is_per_chat_and_keeps_its_control(
+        self, monkeypatch: pytest.MonkeyPatch, agents_dir: Path
+    ) -> None:
+        rows = self._rows(monkeypatch, agents_dir, stub_overrides={"files": False})
+        assert rows["files"]["remote_share"] is True and rows["files"]["remote_shared"] is False
+        assert rows["files"]["declined"] is True
+
+    def test_sharing_off_reports_no_remote_share_in_use(
+        self, monkeypatch: pytest.MonkeyPatch, agents_dir: Path
+    ) -> None:
+        rows = self._rows(monkeypatch, agents_dir, enabled=False)
+        assert rows["files"]["remote_share"] is True and rows["files"]["remote_shared"] is False
 
 
 def test_the_footprint_does_not_count_a_remote_settings_server(tmp_path: Path) -> None:

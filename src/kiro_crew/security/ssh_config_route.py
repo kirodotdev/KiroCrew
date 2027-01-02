@@ -9,7 +9,10 @@ to check, so its final HostName must be a dotted name or an IP literal and no
 other word may spell an address or name this machine. Host patterns treat only ``*``
 and ``?`` as wildcards, as in OpenSSH. A matching Host or Match block
 that sets a destination key, other proxies, extra flags, hop chains and
-nonliteral hop destinations refuse. Proxy forms require a literal final HostName
+nonliteral hop destinations refuse, except that an ``ssh -W`` hop whose own route
+is one plain ProxyCommand (no ProxyJump, a literal network HostName) is proven the
+same way a final host behind a plain ProxyCommand is; in a hop's block an exact ``ProxyCommand none``
+is a direct connection and does not count. Proxy forms require a literal final HostName
 and check its IP literal or locally resolved addresses, without checking its Host
 block; a literal name with no local DNS answer is left for the proxy to resolve.
 A route-cleared name has the same standing as a DNS-cleared name: outer
@@ -20,7 +23,13 @@ NUL, lone CR and whitespace other than space, tab and newline refuse before
 parsing; CRLF line endings are accepted.
 The proof runs ssh, sh and head from trusted system directories, never through PATH.
 An Include inside a block is inlined there, and its file may not open a block
-of its own. Unreadable files, unsafe Match criteria, a sandbox tier no backend can
+of its own. On native Windows, which has no sandbox backend, nothing is read or run
+unless ``agent.sandbox_allow_unsandboxed_exec`` is on; then Kiro Crew's own Python
+reads the files, only from a local drive, and ssh -G gets the snapshot as a
+temporary file. There the answer counts only for a command that runs that same ssh
+client (``destination_for_the_proven_client``), and a config refuses when it makes ssh -G look up
+a path or an account, or when ssh would read an Include from another folder than the
+proof does. Unreadable files, unsafe Match criteria, a sandbox tier no backend can
 confine, and missing trusted executables refuse. Runs off-loop; failures cannot retain
 a route-only allow.
 """
@@ -34,7 +43,10 @@ import pathlib
 import re
 import socket
 import subprocess
+import sys
+import tempfile
 from dataclasses import dataclass
+from typing import Any
 
 from kiro_crew import platform_compat
 from kiro_crew.platform_compat import IS_WINDOWS
@@ -70,6 +82,42 @@ _READ_MISSING = 97
 # is empty, so the unquoted $1 is expanded as a glob but never split.
 _GLOB_SCRIPT = 'IFS=; for f in $1; do if [ -e "$f" ]; then printf "%s\\0" "$f"; fi; done'
 _GLOB_CHARS = "*?["
+# The same two programs for Windows, which has no sh or head.
+_WINDOWS_READ_SCRIPT = """import os, sys
+path, limit = sys.argv[1:]
+if not os.path.exists(path):
+    sys.exit(97)
+if not os.path.isfile(path):
+    sys.exit(1)
+with open(path, "rb") as fh:
+    sys.stdout.buffer.write(fh.read(int(limit)))
+"""
+_WINDOWS_GLOB_SCRIPT = """import glob, sys
+for name in glob.glob(sys.argv[1]):
+    sys.stdout.buffer.write(name.encode("utf-8") + b"\\0")
+"""
+# A Windows path on a drive letter, so never a share, a device or a stream.
+_WINDOWS_DRIVE_PATH_RE = re.compile(r"[A-Za-z]:[\\/][^:]*")
+# A config word that names a share, or the home folder of another account: looking
+# either one up can contact another machine.
+_WINDOWS_REMOTE_WORD_RE = re.compile(r"(?:^|[\s=,])(?:[\\/]{2}|~[^\\/\s])")
+# A config line whose keyword ends where every ssh release ends it: no quote or
+# backslash in or right after it, which ssh and the reader here split differently.
+_WINDOWS_PLAIN_LINE_RE = re.compile(r"[A-Za-z0-9]+(?:[ \t]*=[ \t]*|[ \t]+)[^ \t=].*")
+_WINDOWS_FORWARD_AGENT_RE = re.compile(r"forwardagent[ \t=]+(?:yes|no)", re.IGNORECASE)
+# The ssh options and words a Windows command may hold beside its destination: none
+# names a config, a route, an address family (it can change the name ssh looks up), a
+# program or a shell operator.
+_WINDOWS_OPTION = (
+    r"(?: +(?:-[AaCfGgKkNnqTtVvXxYy]+|-[pli] *[\w.:/~-]+|-o *(?i:BatchMode|ConnectTimeout"
+    r"|LogLevel|ServerAliveCountMax|ServerAliveInterval|StrictHostKeyChecking)=[\w-]+))*"
+)
+_WINDOWS_ARGUMENTS = (
+    _WINDOWS_OPTION
+    + r" +(?:\w[\w.-]*@)?(?P<host>[A-Za-z0-9][\w.-]*)"
+    + _WINDOWS_OPTION
+    + r"(?: +[\"']?[\w./][\w ./:=,+'\"\\-]*)?"
+)
 # The word shapes of a plain ProxyCommand (``_plain_proxy_command``), and the
 # clients it must not name because they route through ssh config, not DNS.
 _PROXY_PROGRAM_RE = re.compile(r"(?:/[A-Za-z0-9_.+-]+)+|[A-Za-z][A-Za-z0-9_.+-]*")
@@ -91,12 +139,85 @@ class _Block:
     kind: str  # "all", "host" or "match"
     patterns: "list[str]"
     routes: bool = False  # it sets one of _DESTINATION_KEYS
+    # The same, less exact ``ProxyCommand none`` lines: such a line makes a hop
+    # connect directly, but ssh keeps the first ProxyCommand it reads, so for a
+    # target's spellings it can still decide which later route each one gets.
+    hop_routes: bool = False
+
+
+def destination_for_the_proven_client(command: str) -> str:
+    """The host *command* connects to, lowercased, if it does nothing but run the ssh client
+    the proof asks, on Windows; empty for any other command.
+
+    That is one plain line naming the system's ``ssh.exe`` by its full path. A bare
+    ``ssh`` can be another client with a system config of its own (Git for Windows'
+    in a Git Bash), and so can the one a ``git`` command starts. Outside quotes only
+    forward slashes count, since Git Bash drops a backslash there. That client starts the
+    ``ssh`` of a ``ProxyCommand`` from its own folder first, so the hop is the same one.
+    """
+    ssh = platform_compat.trusted_system_bin_quiet("ssh")
+    if not ssh:
+        return ""
+    parts = [re.escape(part) for part in re.split(r"[\\/]", ssh)]
+    bare, quoted = "/".join(parts), r"[\\/]".join(parts)
+    line = rf"(?:& *)?(?i:{bare}|\"{quoted}\"|'{quoted}'){_WINDOWS_ARGUMENTS}"
+    found = re.fullmatch(line, command.strip(" \t\r\n"), re.ASCII)
+    # One trailing dot is a spelling the proof checks; more are left on and match no host.
+    return found["host"].lower().removesuffix(".") if found else ""
+
+
+def _same_folder(one: str, other: str) -> bool:
+    return os.path.normcase(os.path.normpath(one)) == os.path.normcase(os.path.normpath(other))
+
+
+def _windows_profile() -> str:
+    """The user profile folder Windows OpenSSH finds ``.ssh`` in: the registry's, not a variable's."""
+    import winreg
+
+    reg: Any = winreg  # mypy runs with ``--platform linux``, where winreg has no attributes
+    sid = platform_compat.current_user_sid()
+    name = rf"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\{sid}"
+    with reg.OpenKey(reg.HKEY_LOCAL_MACHINE, name) as key:
+        return os.path.expandvars(str(reg.QueryValueEx(key, "ProfileImagePath")[0]))
+
+
+def _require_windows_include(pattern: str) -> None:
+    """Raise _Unknowable when Windows OpenSSH could look for *pattern* somewhere else.
+
+    It puts the ProgramData folder in place of ``__PROGRAMDATA__``, asks Windows for the
+    home of a ``~name``, and takes a relative or ``~`` pattern from ``HOME``, which Git
+    Bash sets from ``HOMEDRIVE`` and ``HOMEPATH``.
+    """
+    if "__programdata__" in pattern.lower() or re.match(r"~[^\\/]", pattern):
+        raise _Unknowable(pattern)
+    if _WINDOWS_DRIVE_PATH_RE.fullmatch(pattern):
+        return
+    env = os.environ
+    for home in (env.get("HOME"), env.get("HOMEDRIVE", "") + env.get("HOMEPATH", "")):
+        if home and not _same_folder(home, os.path.expanduser("~")):
+            raise _Unknowable(pattern)
+
+
+def _windows_looks_up(line: str) -> bool:
+    """True for a config line that can make ``ssh -G`` look up a path or an account.
+
+    ``ssh -G`` looks up the socket path of ``ForwardAgent`` before it prints, and the
+    account of a ``~name`` in several options. A share refuses in any option.
+    """
+    text = line.strip()
+    if not text or text.startswith("#"):
+        return False
+    if _WINDOWS_REMOTE_WORD_RE.search(text.replace('"', "").replace("'", "")):
+        return True
+    return _keyword(text) == "forwardagent" and not _WINDOWS_FORWARD_AGENT_RE.fullmatch(text)
 
 
 def _config_roots() -> "list[tuple[str, str]]":
     """The files ``ssh -G`` reads by default, each with its Include base directory."""
     ssh_dir = os.path.join(os.path.expanduser("~"), ".ssh")
     if IS_WINDOWS:
+        if not _same_folder(_windows_profile(), os.path.expanduser("~")):
+            raise _Unknowable(ssh_dir)
         system_dir = os.path.join(os.environ.get("PROGRAMDATA", r"C:\ProgramData"), "ssh")
     else:
         system_dir = str(pathlib.Path(os.sep, "etc", "ssh"))
@@ -117,6 +238,22 @@ def _keyword(line: str) -> str:
     return words[0] if words else ""
 
 
+def _connects_directly(line: str) -> bool:
+    """True for exactly ``ProxyCommand none``, which every OpenSSH release reads as no proxy.
+
+    Only the unquoted lowercase value alone counts: some releases compare it
+    case-sensitively, and ``"none"`` or a trailing comment is a command. ``ProxyJump
+    none`` is not one: OpenSSH 7.x and older jump through a host named ``none``.
+    """
+    key = "proxycommand"
+    if line[: len(key)].lower() != key:
+        return False
+    value = line[len(key) :].strip(" \t")
+    if value.startswith("="):
+        value = value[1:].lstrip(" \t")
+    return value == "none"
+
+
 def _is_match_exec(line: str) -> bool:
     """True for a ``Match`` line that could hold an ``exec`` criterion in any spelling."""
     return _keyword(line) == "match" and "exec" in _bare(line)
@@ -132,11 +269,15 @@ def _sandbox_mode() -> "str | None":
     ``"off"`` is returned as is: the operator chose no Kiro Crew sandbox, so the
     proof reads and runs unconfined. What it learns is one allow-or-refuse answer,
     still held to every own-host check below. None when a sandbox tier was asked
-    for but no backend can confine it, so nothing is read or run.
+    for but no backend can confine it, so nothing is read or run. Windows has no
+    backend at any tier, so there the unsandboxed-exec setting decides, here before
+    any path is looked up and in :func:`_run_sandboxed` before every spawn.
     """
-    from kiro_crew import sandbox_tiers, sandbox_wrap
+    from kiro_crew import sandbox_tiers, sandbox_unavailable, sandbox_wrap
 
     mode = sandbox_tiers.effective_sandbox_mode(sandbox_tiers.configured_sandbox_mode())
+    if IS_WINDOWS:
+        return mode if sandbox_unavailable._allow_unsandboxed_exec() else None
     if mode != "off" and sandbox_wrap.detect_backend(mode) == "none":
         return None
     return mode
@@ -145,9 +286,15 @@ def _sandbox_mode() -> "str | None":
 def _run_sandboxed(
     argv: "list[str]", mode: str, *, input: "bytes | None" = None
 ) -> "subprocess.CompletedProcess[bytes] | None":
-    """*argv* run inside the agent's sandbox at *mode*, its output as bytes; None on a spawn failure."""
-    from kiro_crew import sandbox_rlimit, sandbox_spawn
+    """*argv* run inside the agent's sandbox at *mode*, its output as bytes; None on a spawn failure.
 
+    Nothing could confine it on Windows, so there None too, at every tier, unless
+    unsandboxed exec is allowed at this moment. The chokepoint holds any governance floor.
+    """
+    from kiro_crew import sandbox_rlimit, sandbox_spawn, sandbox_unavailable
+
+    if IS_WINDOWS and not sandbox_unavailable._allow_unsandboxed_exec():
+        return None
     env = {"PATH": os.environ.get("PATH", ""), "HOME": os.path.expanduser("~")}
     if IS_WINDOWS:
         for key in ("SYSTEMROOT", "USERPROFILE", "PROGRAMDATA"):
@@ -164,6 +311,7 @@ def _run_sandboxed(
             timeout=_SSH_G_TIMEOUT_SECS,
             env=env,
             check=False,
+            creationflags=platform_compat._SUBPROCESS_NO_WINDOW,
         )
     except (OSError, RuntimeError, subprocess.SubprocessError, ValueError):
         return None
@@ -175,15 +323,39 @@ def _run_sandboxed(
                 pass
 
 
+def _require_local_drive(path: str) -> None:
+    """Require a local Windows drive and reject links without following their targets.
+
+    Check ancestors first so probing the leaf cannot cross a link to a share.
+    """
+    from kiro_crew import windows_acl
+
+    if not _WINDOWS_DRIVE_PATH_RE.fullmatch(path) or not windows_acl.volume_is_local(path):
+        raise _Unknowable(path)
+    if platform_compat.first_linked_ancestor(
+        path
+    ) is not None or platform_compat.is_link_or_junction(path):
+        raise _Unknowable(path)
+
+
+def _windows_reader(script: str, path: str, *args: str) -> "list[str]":
+    """Our own Python running *script* on *path*, which must be on a local drive."""
+    _require_local_drive(path)
+    return [sys.executable, "-I", "-S", "-c", script, path, *args]
+
+
 def _read_in_sandbox(path: str, mode: str) -> "bytes | None":
     """Return bounded sandbox-visible bytes, or raise _Unknowable on read failure."""
-    sh = platform_compat.trusted_system_bin("sh")
-    head = platform_compat.trusted_system_bin("head")
-    if not sh or not head:
-        raise _Unknowable(path)
-    proc = _run_sandboxed(
-        [sh, "-c", _READ_SCRIPT, "sh", path, str(_CONFIG_BYTES_MAX + 1), head], mode
-    )
+    limit = str(_CONFIG_BYTES_MAX + 1)
+    if IS_WINDOWS:
+        argv = _windows_reader(_WINDOWS_READ_SCRIPT, path, limit)
+    else:
+        sh = platform_compat.trusted_system_bin("sh")
+        head = platform_compat.trusted_system_bin("head")
+        if not sh or not head:
+            raise _Unknowable(path)
+        argv = [sh, "-c", _READ_SCRIPT, "sh", path, limit, head]
+    proc = _run_sandboxed(argv, mode)
     if proc is None:
         raise _Unknowable(path)
     if proc.returncode == _READ_MISSING and not proc.stdout:
@@ -197,17 +369,32 @@ def _glob_in_sandbox(pattern: str, mode: str) -> "list[str]":
     """Return sorted sandbox-visible glob matches; a literal path returns itself."""
     if not any(c in pattern for c in _GLOB_CHARS):
         return [pattern]
-    sh = platform_compat.trusted_system_bin("sh")
-    if not sh:
-        raise _Unknowable(pattern)
-    proc = _run_sandboxed([sh, "-c", _GLOB_SCRIPT, "sh", pattern], mode)
+    if IS_WINDOWS:
+        # Only ``*`` in the file name reads alike: for ``[`` Python ignores case and
+        # OpenSSH does not, ``?`` is a character for Python and a byte for OpenSSH, and a
+        # wildcard in a folder name could go through a link.
+        if any(c in pattern for c in "?[") or "*" in os.path.dirname(pattern):
+            raise _Unknowable(pattern)
+        argv = _windows_reader(_WINDOWS_GLOB_SCRIPT, pattern)
+    else:
+        sh = platform_compat.trusted_system_bin("sh")
+        if not sh:
+            raise _Unknowable(pattern)
+        argv = [sh, "-c", _GLOB_SCRIPT, "sh", pattern]
+    proc = _run_sandboxed(argv, mode)
     if proc is None or proc.returncode != 0:
         raise _Unknowable(pattern)
     try:
         names = bytes(proc.stdout).decode("utf-8")
     except UnicodeDecodeError as exc:
         raise _Unknowable(pattern) from exc
-    return sorted(name for name in names.split("\0") if name)
+    found = sorted(name for name in names.split("\0") if name)
+    # A match OpenSSH would leave out, for its case, refuses.
+    if IS_WINDOWS and not all(
+        fnmatch.fnmatchcase(name.replace("\\", "/"), pattern.replace("\\", "/")) for name in found
+    ):
+        raise _Unknowable(pattern)
+    return found
 
 
 def _read_config(
@@ -240,6 +427,12 @@ def _read_config(
         text = raw.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise _Unknowable(path) from exc
+    if IS_WINDOWS:
+        # Windows OpenSSH skips one byte order mark, which would hide a first line
+        # ``Match exec`` from the checks below, and ends the file at a Ctrl-Z.
+        text = text.removeprefix("\ufeff")
+        if text.startswith("\ufeff") or "\x1a" in text:
+            raise _Unknowable(path)
     # NUL truncates OpenSSH lines; Python splits more whitespace than OpenSSH.
     if "\x00" in text or any(c.isspace() and c not in " \t\n" for c in text.replace("\r\n", "\n")):
         raise _Unknowable(path)
@@ -252,6 +445,8 @@ def _read_config(
             out.append(line)
             continue
         if _is_match_exec(stripped):
+            raise _Unknowable(path)
+        if IS_WINDOWS and not _WINDOWS_PLAIN_LINE_RE.fullmatch(stripped):
             raise _Unknowable(path)
         words = _ssh_config_words(stripped)
         keyword = _keyword(stripped)
@@ -271,11 +466,18 @@ def _read_config(
             in_block = True
             blocks.append(_Block("host", words[1:]))
         elif keyword == "include":
+            if IS_WINDOWS and re.search(r"\\[ \t\"']", stripped):
+                raise _Unknowable(path)  # ssh joins what such a backslash escapes
             for pattern in words[1:]:
                 if "%" in pattern or "$" in pattern:
                     raise _Unknowable(path)
+                if IS_WINDOWS:
+                    _require_windows_include(pattern)
                 pattern = os.path.expanduser(pattern)
-                if not os.path.isabs(pattern):
+                if IS_WINDOWS and (pattern[:1] in ("/", "\\") or ":" in pattern):
+                    # Rooted or naming a drive, so joining would change what it names.
+                    _require_local_drive(pattern)
+                elif not os.path.isabs(pattern):
                     pattern = os.path.join(base, pattern)
                 for target in _glob_in_sandbox(pattern, mode):
                     _read_config(
@@ -289,6 +491,8 @@ def _read_config(
             if not blocks:
                 blocks.append(_Block("all", []))
             blocks[-1].routes = True
+            if not _connects_directly(stripped):
+                blocks[-1].hop_routes = True
         out.append(line)
 
 
@@ -301,6 +505,8 @@ def _config_snapshot(mode: str) -> "tuple[list[_Block], str] | None":
             if out:
                 out.append(_MATCH_ALL)
             blocks.append(_Block("all", []))
+            if IS_WINDOWS:
+                _require_local_drive(path)
             # A fixed default path, so this check names nothing the agent chose.
             required = os.path.lexists(path)
             _read_config(path, base, 0, blocks, out, mode, required)
@@ -314,14 +520,15 @@ def _host_pattern_matches(name: str, pattern: str) -> bool:
     return fnmatch.fnmatchcase(name, pattern.replace("[", "[[]"))
 
 
-def _config_routes(name: str, blocks: "list[_Block]") -> bool:
+def _config_routes(name: str, blocks: "list[_Block]", *, hop: bool = False) -> bool:
     """True if a section that applies to *name* sets a destination key.
 
-    Match sections are conservatively assumed to apply, without evaluating them.
+    For a *hop*, an exact ``ProxyCommand none`` line does not count. Match
+    sections are conservatively assumed to apply, without evaluating them.
     A section counts when it applies to the name as written or lowercased.
     """
     for block in blocks:
-        if not block.routes:
+        if not (block.hop_routes if hop else block.routes):
             continue
         if block.kind in ("all", "match"):
             return True
@@ -431,7 +638,7 @@ def _hop_is_remote(host: str, blocks: "list[_Block]") -> bool:
 
     if not _is_literal_host(host) or _host_is_self(host.lower(), dns_fallback=False):
         return False
-    if _config_routes(host, blocks):
+    if _config_routes(host, blocks, hop=True):
         return False
     try:
         addrs = [ipaddress.ip_address(host)]
@@ -511,19 +718,78 @@ def _plain_proxy_command(value: str) -> bool:
     return True
 
 
+def _final_host_is_not_self(hostname: str) -> bool:
+    """True for a literal name or IP that is not this machine by name or by any address.
+
+    A temporary or unknown resolver failure proves nothing, so it refuses. A name with
+    no DNS answer passes: a proxy resolves it.
+    """
+    from .argv_floor_hosts import _host_is_self
+
+    # A known own name refuses even when only the hop's DNS resolves it.
+    if not _is_literal_host(hostname) or _host_is_self(hostname.lower(), dns_fallback=False):
+        return False
+    try:
+        addrs = [ipaddress.ip_address(hostname)]
+    except ValueError:
+        found = _addresses(hostname)
+        if found is None:
+            return False
+        addrs = found
+    return not any(_host_is_self(str(ip)) for ip in addrs)
+
+
+def _hop_reached_by_plain_proxy(hop: str, snapshot: str, mode: str) -> bool:
+    """Prove a hop whose own route is one plain ProxyCommand, with the checks a final host gets.
+
+    The hop's effective route must be a plain ProxyCommand and nothing else, dialing a
+    literal network name that is not this machine.
+    shortcut: one hop level only (the hop's own route is never another ``ssh -W``).
+    """
+    if not _final_host_is_not_self(hop):
+        return False
+    route = _ssh_g(hop, snapshot, mode)
+    if route is None or route.get("proxyjump", "").lower() not in ("", "none"):
+        return False
+    hostname = route.get("hostname", "")
+    return (
+        _is_network_name(hostname)
+        and _final_host_is_not_self(hostname)
+        and _plain_proxy_command(route.get("proxycommand", ""))
+    )
+
+
 def _ssh_g(host: str, snapshot: str, mode: str) -> "dict[str, str] | None":
     """Parse route keys from sandboxed ``ssh -G``, with checked config bytes on stdin.
 
-    None when it did not answer or the platform has no /dev/stdin.
+    Windows has no /dev/stdin, so there the bytes go in a file in a new folder in
+    the user's own ssh folder, which only the user can open: no temporary folder
+    (which may be shared, or on the network) is touched, and the folder's leading dot
+    keeps an ``Include */config`` from matching it. The bytes hold no
+    ``Match exec``, the one line that makes ``ssh -G`` run a command.
+    None when it did not answer.
     """
-    if IS_WINDOWS or _has_match_exec(snapshot):
+    if _has_match_exec(snapshot):
+        return None
+    if IS_WINDOWS and any(_windows_looks_up(line) for line in snapshot.splitlines()):
         return None
     ssh = platform_compat.trusted_system_bin("ssh")
     if not ssh:
         return None
-    proc = _run_sandboxed(
-        [ssh, "-G", "-F", "/dev/stdin", "--", host], mode, input=snapshot.encode("utf-8")
-    )
+    data = snapshot.encode("utf-8")
+    if IS_WINDOWS:
+        parent = _config_roots()[0][1]
+        _require_local_drive(parent)
+        with tempfile.TemporaryDirectory(
+            prefix=".kc-ssh-route-", dir=parent, ignore_cleanup_errors=True
+        ) as folder:
+            platform_compat.restrict_dir_to_owner(folder)
+            name = os.path.join(folder, "config")
+            with open(name, "wb") as fh:
+                fh.write(data)
+            proc = _run_sandboxed([ssh, "-G", "-F", name, "--", host], mode)
+    else:
+        proc = _run_sandboxed([ssh, "-G", "-F", "/dev/stdin", "--", host], mode, input=data)
     if proc is None or proc.returncode != 0:
         return None
     route: "dict[str, str]" = {}
@@ -556,30 +822,16 @@ def route_is_not_self(host: str) -> bool:
         proxycommand = route.get("proxycommand", "")
         has_jump = proxyjump.lower() not in ("", "none")
         has_command = proxycommand.lower() not in ("", "none")
-        if has_jump or has_command:
-            from .argv_floor_hosts import _host_is_self
-
-            # A known own name refuses even when only the hop's DNS resolves it.
-            if not _is_literal_host(hostname) or _host_is_self(
-                hostname.lower(), dns_fallback=False
-            ):
-                return False
-            try:
-                addrs = [ipaddress.ip_address(hostname)]
-            except ValueError:
-                # A temporary or unknown resolver failure proves nothing; refuse.
-                found = _addresses(hostname)
-                if found is None:
-                    return False
-                addrs = found
-            if any(_host_is_self(str(ip)) for ip in addrs):
-                return False
+        if (has_jump or has_command) and not _final_host_is_not_self(hostname):
+            return False
         if has_jump:
             return not has_command and _hop_is_remote(_hop_host(proxyjump), blocks)
         if has_command:
             hop = _ssh_w_host(proxycommand)
             if hop:
-                return _hop_is_remote(hop, blocks)
+                return _hop_is_remote(hop, blocks) or _hop_reached_by_plain_proxy(
+                    hop, snapshot, mode
+                )
             return _is_network_name(hostname) and _plain_proxy_command(proxycommand)
         return hostname.lower() != host.lower() and _hop_is_remote(hostname, blocks)
     except Exception:

@@ -5,7 +5,6 @@ No token value is ever printed, in whole or in part.
 
 from __future__ import annotations
 
-import json
 from typing import TYPE_CHECKING
 
 from kiro_crew import cli_doctor
@@ -19,6 +18,31 @@ if TYPE_CHECKING:
 # reads rather than copies. Names only: which module to probe and which extra
 # installs it stay in that one table.
 _SDK_PACKAGE_NAMES: dict[str, str] = {"teams": "PyJWT", "feishu": "lark-oapi"}
+
+# The config field each roster channel admits senders from. Empty, the gateway
+# starts the channel and rejects every message (fail closed), and the channel's
+# ``GET /api/<channel>/config`` answers ``configured: false``, so Settings shows
+# it as needing setup. Discord's section reports the same state for Discord.
+_SENDER_ALLOW_LISTS: dict[str, str] = {
+    "telegram": "allowed_user_ids",
+    "teams": "allowed_emails",
+    "webex": "allowed_emails",
+    "feishu": "allowed_open_ids",
+    "imessage": "allowed_handles",
+}
+
+
+def _sender_allow_list_empty(cfg: object, channel: str) -> bool:
+    """Whether *channel*'s sender allow-list is a list with nothing on it.
+
+    Only a list counts, as the loader builds it: a value of any other shape is
+    left to the gateway's own warning rather than read as empty here.
+    """
+    attr = _SENDER_ALLOW_LISTS.get(channel)
+    if attr is None:
+        return False
+    value = getattr(getattr(cfg, channel, None), attr, None)
+    return isinstance(value, (list, tuple)) and not value
 
 
 def _print_sdk_fix(command: str) -> None:
@@ -40,24 +64,24 @@ def _print_sdk_fix(command: str) -> None:
 def _discord_live_state(port: int | None) -> dict[str, object] | None:
     """Read the gateway's live Discord state, or ``None`` when unreachable.
 
-    Loopback only, and only the two liveness fields are ever consumed: the same
-    endpoint also returns a masked token preview, which has no business in a
+    ``GET /api/discord/config`` takes a dashboard token and is owner-gated, so
+    the read goes through ``cli_server._owner_get`` like doctor's relay-keys
+    row: a one-minute owner token minted with the local secret, over the
+    peer-proven loopback transport. Only the two liveness fields are kept: the
+    same payload carries a masked token preview, which has no business in a
     report an operator pastes into an issue. Unreachable covers every reason
-    (gateway down, token auth on this interface, a stale port) because none of
-    them is a Discord fault, so all of them read the same to the reader.
+    (gateway down, a refused read, a stale port) because none of them is a
+    Discord fault, so all of them read the same to the reader.
     """
     if not port:
         return None
     # In-function: a family binds no project module at module scope (the facade rule).
-    # ``loopback_urlopen`` ignores any configured proxy, which would otherwise get it.
-    from kiro_crew.loopback_http import loopback_urlopen
+    from kiro_crew.cli_server import _owner_get
 
-    try:
-        with loopback_urlopen(f"http://127.0.0.1:{port}/api/discord/config", timeout=2) as resp:
-            data = json.loads(resp.read())
-    except Exception:
+    data = _owner_get(port, "discord/config", operation="doctor_discord_read")
+    if not isinstance(data, dict):
         return None
-    return data if isinstance(data, dict) else None
+    return {key: data[key] for key in ("connected", "connect_error") if key in data}
 
 
 def _discord_msg_content_line(
@@ -210,7 +234,7 @@ def _doctor_discord(
     live = _discord_live_state(port)
     if live is None:
         print("  connection:  ⏹ live state unavailable (gateway not running, or it")
-        print(f"{render._INDENT}requires a dashboard token on this interface)")
+        print(f"{render._INDENT}refused doctor's owner read)")
     elif live.get("connected"):
         print("  connection:  ✅ connected to Discord's Gateway")
     elif str(live.get("connect_error", "")):
@@ -280,15 +304,28 @@ def _doctor_whatsapp(cfg: KiroCrewConfig, issues: list[str]) -> None:
     present, refused = render._probe_file(store)
     # The store exists from the first gateway start, before any pairing.
     paired = store_has_paired_device(store) if present else False
+    # Every agent sandbox hides ``whatsapp/``: macOS refuses the ``stat``, while
+    # Linux binds one of its stand-ins over the folder, so the store reads as
+    # absent. Only that stand-in makes an absent store prove nothing, and the
+    # vault's check already tells it from a plain folder or a mount of the
+    # operator's own; with no mount list to read it counts a confined Linux
+    # process as masked.
+    masked = False
+    if not present and refused is None:
+        # Through the cron script facade, the import path its owner module names.
+        from kiro_crew.cron_script import _vault_is_masked
+
+        masked = _vault_is_masked(store.parent)
     if paired:
         print(f"  session:     ✅ paired session store at {store}")
-    elif refused is not None:
-        # Not an issue: every agent sandbox hides ``whatsapp/``, so the doctor an
-        # agent runs cannot see a store that is there.
-        print(
-            "  session:     ⚠  could not check the session store "
-            f"({refused.strerror or type(refused).__name__})"
+    elif refused is not None or masked:
+        # Not an issue: the doctor an agent runs cannot see a store that is there.
+        reason = (
+            (refused.strerror or type(refused).__name__)
+            if refused is not None
+            else "hidden from this shell"
         )
+        print(f"  session:     ⚠  could not check the session store ({reason})")
         print(f"               Store: {store}")
         render._print_wrapped(
             "If this shell runs inside an agent sandbox, the sandbox hides the WhatsApp "
@@ -381,7 +418,8 @@ def _doctor_other_channels(
     tool whose whole job is telling them what is wrong. Readiness is derived from
     descriptor data, so the next channel is covered by adding its descriptor.
     Readiness is config-only, so a channel whose gateway also needs an optional
-    SDK is probed here before it is reported as fine.
+    SDK is probed here whatever its config says, and a ready channel whose sender
+    allow-list is empty is reported as failing rather than fine.
     """
     print("\nOther Channels")
     try:
@@ -407,18 +445,29 @@ def _doctor_other_channels(
             continue
         name = row.channel_type
         # The same probe Settings' optional-SDK card uses: a find_spec lookup
-        # (never an import), and a command only where pip can install.
-        installed, _supported, command = (
-            _channel_sdk_status(name) if row.ready else (True, False, "")
-        )
+        # (never an import), and a command only where pip can install. Probed
+        # whatever the config says, as that card is, so a channel missing both
+        # its SDK and a credential names both in one run.
+        installed, _supported, command = _channel_sdk_status(name)
         if not installed:
             package = _SDK_PACKAGE_NAMES.get(name, f"the {name} SDK")
             print(f"  {name + ':':12} ❌ enabled, but {package} is not installed,")
             print("               so the channel cannot start")
             _print_sdk_fix(command)
             issues.append(f"{name}: {package} not installed")
-        elif row.ready:
-            print(f"  {name + ':':12} ✅ enabled, credentials present")
+        if row.ready:
+            if name == "imessage" and not cli_doctor.platform_compat.IS_MACOS:
+                print("  imessage:    ❌ iMessage requires macOS with Messages signed in")
+                issues.append("imessage: requires macOS with Messages signed in")
+            elif installed and _sender_allow_list_empty(cfg, name):
+                attr = _SENDER_ALLOW_LISTS[name]
+                print(f"  {name + ':':12} ❌ enabled, but {name}.{attr} is empty,")
+                print("               so EVERY message is denied")
+                # No restart: the channel's dispatcher applies a saved list live.
+                print("               Fix: add yourself under Settings > Messaging Channels")
+                issues.append(f"{name}: empty {attr} denies every message")
+            elif installed:
+                print(f"  {name + ':':12} ✅ enabled, credentials present")
         else:
             # Credentials and required config are reported separately because they
             # live in different places: a secret belongs in .env, a non-secret like

@@ -52,6 +52,25 @@ export function unfurlableHref(href: string | null | undefined): string | null {
   return href
 }
 
+/** A link's own text when the author named it, or undefined when the text is
+ *  empty or just the URL again (a bare or autolinked address), which the unfurl
+ *  title may replace. */
+export function authoredLinkLabel(text: string | undefined, href: string): string | undefined {
+  const label = text?.trim()
+  if (!label) return undefined
+  const protocol = /^http:/i.test(href) ? 'http:' : 'https:'
+  const bare = (s: string): string | null => {
+    try {
+      const url = new URL(/^https?:\/\//i.test(s) ? s : `${protocol}//${s}`)
+      return `${url.host}${url.pathname.replace(/\/$/, '')}${url.search}${url.hash}`
+    } catch {
+      return null
+    }
+  }
+  const own = bare(label)
+  return own !== null && own === bare(href) ? undefined : label
+}
+
 /** Resolve the unfurl target for an href under the current gate. A hook (reads
  *  context), so it is called unconditionally by both link components. */
 export function useUnfurlHref(href: string | null | undefined): string | null {
@@ -66,8 +85,8 @@ export function useUnfurlHref(href: string | null | undefined): string | null {
  * Whitespace-only text siblings are ignored (remark leaves a trailing newline
  * text node on `<p><a>…</a></p>`), but any real text, or a second element,
  * disqualifies the paragraph — that link is inline prose and gets a chip.
- * `text` is the anchor's own visible text, used only as the probe argument for a
- * `LinkOverrideCtx` provider.
+ * `text` is the anchor's visible text, formatting included: the probe argument
+ * for a `LinkOverrideCtx` provider and the card's authored label.
  */
 export function soleLinkInParagraph(node?: HastElement): { href: string; text: string } | null {
   if (!node?.children) return null
@@ -82,10 +101,14 @@ export function soleLinkInParagraph(node?: HastElement): { href: string; text: s
   }
   const href = anchor?.properties?.href
   if (!anchor || typeof href !== 'string') return null
-  const text = anchor.children
-    .map((c) => (c.type === 'text' ? c.value : ''))
+  return { href, text: hastText(anchor) }
+}
+
+/** The plain text of a hast subtree, including text inside formatting. */
+function hastText(node: HastElement): string {
+  return node.children
+    .map((c) => (c.type === 'text' ? c.value : c.type === 'element' ? hastText(c) : ''))
     .join('')
-  return { href, text }
 }
 
 /**

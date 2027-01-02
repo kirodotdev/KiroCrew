@@ -21,7 +21,7 @@ from typing import Any
 
 from kiro_crew import model_registry
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_MODEL_AT_LAUNCH
-from kiro_crew.agent_sdk.drivers.acp import resolve_pin_spelling_on
+from kiro_crew.agent_sdk.drivers.acp import model_is_unusable, resolve_pin_spelling_on
 from kiro_crew.agent_sdk.drivers.acp_turn_vocab import LLMProvider, advertised_model_ids
 from kiro_crew.agent_sdk.drivers.acp_vocab import (
     engine_served_model,
@@ -30,6 +30,7 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (
     walk_outcome,
 )
 from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.credential_cut import cut_head
 from kiro_crew.llm_helpers_parts.backend_errors import (
     TRANSIENT_RETRIES,
     acp_error_is_capacity_or_throttle,
@@ -169,14 +170,14 @@ def append_fallback_story(text: str, exc: BaseException, *, budget: int | None =
         budget = 0
     story = fallback_story_of(exc)
     if not story:
-        return text if budget is None else text[:budget]
+        return text if budget is None else cut_head(text, budget)
     if budget is not None:
         # Reserve " [" + story + "]" out of the budget, but never trim the
         # error text below half the budget; the final cap then truncates the
         # story tail instead.
-        text = text[: max(budget // 2, budget - len(story) - 3)]
+        text = cut_head(text, max(budget // 2, budget - len(story) - 3))
     out = f"{text} [{story}]" if text else story
-    return out if budget is None else out[:budget]
+    return out if budget is None else cut_head(out, budget)
 
 
 def annotate_model_fallback(text: str, provider: Any, *, stop_reason: str | None = None) -> str:
@@ -303,11 +304,15 @@ def next_fallback_candidate(
     advertised: Sequence[str] | None,
     *,
     backend: str = "",
+    own_model: str | None = None,
 ) -> str | None:
     """First usable fallback candidate from *chain*, or ``None``.
 
     Skips empties, the currently-active (failing) model, and, when an
-    advertised list is known, any id the backend did not advertise.
+    advertised list is known, any id the backend did not advertise. Once a
+    named entry is skipped as the failing model and it is also the chat's own
+    model (*own_model*, by default *active_model*), ``"auto"`` is skipped too:
+    a fallback set to the chat's own model means that model only.
     ``"auto"`` is a real candidate (the backend's availability-aware routing)
     and passes the same check, so a partition without it skips it instead of
     sending a no-op swap. An EMPTY advertised list fails OPEN: entitlement
@@ -328,11 +333,23 @@ def next_fallback_candidate(
     adv = [a for a in (advertised or []) if isinstance(a, str) and a.strip()]
     listed = {a.strip().lower() for a in adv}
     act = (active_model or "").strip().lower()
+    own = act if own_model is None else own_model.strip().lower()
+    # A named fallback that is the failing model and the chat's own asks for
+    # that model only, so "auto" is skipped once such an entry is.
+    named_active = False
+    alias_id = ""
     for cand in chain:
         if not isinstance(cand, str):
             continue
         low = cand.strip().lower()
-        if not low or low == act:
+        if not low or (low == "auto" and named_active):
+            continue
+        if low == act or (named_active and low == alias_id):
+            if low != "auto" and (low == own or low == alias_id):
+                named_active = True
+                if cand.strip() in model_registry.CLAUDE_CODE_PASSTHROUGH_ALIASES:
+                    # The kiro id that follows the alias in the chain is that same model.
+                    alias_id = (model_registry.to_provider_id(cand.strip(), "acp") or "").lower()
             continue
         if cand.strip() in model_registry.CLAUDE_CODE_PASSTHROUGH_ALIASES and low not in listed:
             continue
@@ -344,6 +361,7 @@ def next_fallback_candidate(
             if served.strip().lower() == act:
                 # Post-fold active skip: a qualified entry that resolves to
                 # the currently-failing model cannot help.
+                named_active = named_active or act == own
                 continue
         return cand
     return None
@@ -385,13 +403,18 @@ class FallbackState:
     attempts: int = 0
     primary: str = ""
     walked: list[str] = dataclass_field(default_factory=list)
+    #: The chat's own model when the walk's primary is not it (a content-filter
+    #: replay runs on another model); ``""`` means the primary is.
+    own: str = ""
 
     def next_candidate(
         self, active_model: str, advertised: Sequence[str] | None, *, backend: str = ""
     ) -> str | None:
         """Advance to and return the next usable candidate, or ``None``."""
         remaining = self.chain[self.pos :]
-        cand = next_fallback_candidate(remaining, active_model, advertised, backend=backend)
+        cand = next_fallback_candidate(
+            remaining, active_model, advertised, backend=backend, own_model=self.own or None
+        )
         if cand is None:
             self.pos = len(self.chain)
             return None
@@ -760,6 +783,41 @@ def resolve_substitute_set_model(provider: Any) -> Callable[[str], Awaitable[Non
     return None
 
 
+async def swap_refused_model(provider: Any, exc: Any, session_key: str) -> str | None:
+    """Move the session off the model *exc* refused; the new model, or ``None`` when it stays."""
+    rejected = exc.rejected_model
+    refused = model_is_unusable(rejected, exc.advertised) or exc.unentitled is True
+    candidate = reactive_model_candidate(exc, rejected) if refused else None
+    # The ids a KAS session judges ``auto`` by, empty when its account's list is not known.
+    listed = getattr(provider, "kas_auto_judged_ids", None)
+    if refused and isinstance(listed, list) and listed:
+        # ``auto`` is no way out when the account is not served it or it is what was refused.
+        if candidate is None or (candidate == "auto" and "auto" not in listed):
+            candidate = first_advertised_fallback(listed, rejected)
+    set_model = resolve_substitute_set_model(provider)
+    if candidate is None or set_model is None:
+        return None
+    async with slot_switch_session_lock(session_key):
+        before = provider_raw_model(provider)
+        try:
+            await set_model(candidate)
+        except Exception:
+            logger.debug("model access retry: set_model(%r) failed", candidate, exc_info=True)
+            return None
+        after = provider_raw_model(provider)
+    # A ``set_model`` that does not raise can still leave the session where it was.
+    if before and after == before and after.lower() != candidate.lower():
+        return None
+    logger.warning("model access retry: %r -> %r for %s", rejected, candidate, session_key)
+    return candidate
+
+
+def refused_model_notice(rejected: str, candidate: str) -> str:
+    """The line a chat shows when *candidate* answered for the *rejected* model."""
+    notice = f"⚠️ Your account cannot use model '{rejected}' — running on '{candidate}' instead."
+    return redact_credentials(redact_exfiltration_urls(notice)[0])[0]
+
+
 def provider_advertised_ids(provider: Any) -> list[str]:
     """Advertised model ids from the provider, ``[]`` when unknown."""
     getter = getattr(provider, "available_models", None)
@@ -1044,9 +1102,12 @@ def configured_fallback_chain() -> tuple[str, ...]:
     ``""`` disables the feature (``()``, so Case 2.75 stays inert); ``"auto"``
     (the default) yields ``("auto",)``, the backend's availability-aware
     routing; a concrete id yields ``(id, "auto")``, the pin first and
-    ``"auto"`` as the final fallthrough. A Claude Code family alias, which
-    ``coerce_fallback_model`` keeps as written, is followed by its kiro id, which
-    the walk then judges like any other entry.
+    ``"auto"`` as the final fallthrough, except for a chat whose own model
+    (the walk's primary) is that id, which :func:`next_fallback_candidate`
+    keeps on it. A chat already moved to the id from another model can still
+    reach ``"auto"``. A Claude Code family
+    alias, which ``coerce_fallback_model`` keeps as written, is followed by its
+    kiro id, which the walk then judges like any other entry.
 
     The field is read through ``load_memo``, so with the config files unchanged
     the steady-state cost is the files' stat fingerprint and no section

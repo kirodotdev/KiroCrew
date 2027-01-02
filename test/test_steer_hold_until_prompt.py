@@ -10,6 +10,8 @@ yielded an event, a turn that ends, is stopped or replaced, and the bound still 
 from __future__ import annotations
 
 import asyncio
+import re
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -270,3 +272,20 @@ def test_a_stand_in_slot_without_weak_references_reads_as_not_run():
     bare._turn_generation = 1
     prompt_answered(bare)
     assert prompt_has_run(bare) is False
+
+
+def _transport_ms(name: str) -> int:
+    ts = Path(__file__).resolve().parents[1] / "website/src/chat-core/transport/sendTurn.ts"
+    match = re.search(rf"export const {name} = ([0-9_]+)", ts.read_text(encoding="utf-8"))
+    assert match, f"{name} not found in sendTurn.ts"
+    return int(match.group(1).replace("_", ""))
+
+
+def test_the_composer_waits_for_a_steer_longer_than_the_gateway_holds_it():
+    """A person's steer is answered only after the hold and then the take-back's clear
+    gate, so the composer's steer deadline leaves a whole plain deadline after both.
+    Shorter, the composer hands the text back while the steer still lands."""
+    from kiro_crew.dashboard.steer_retract import CLEAR_GATE_WAIT_SECS
+
+    held_ms = (probes.STEER_HOLD_SECS + CLEAR_GATE_WAIT_SECS) * 1000
+    assert held_ms + _transport_ms("SEND_ABORT_MS") <= _transport_ms("STEER_SEND_ABORT_MS")

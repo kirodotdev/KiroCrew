@@ -46,15 +46,15 @@ import os
 import signal
 import urllib.error
 import urllib.request
-from typing import Any, Dict, Mapping, Optional, Tuple
+from typing import Any, Mapping, Optional, Tuple
 
-from kiro_crew import __version__, edition
+from kiro_crew import edition
 from kiro_crew import lts_sign_in as _sign_in
 from kiro_crew._ssl_compat import ssl
 from kiro_crew.auth.login.control_plane import (
     ControlPlaneError,
     control_plane_url,
-    cps_headers,
+    effective_settings_call,
     profile_region,
 )
 from kiro_crew.platform import policy_distribution as pd
@@ -67,9 +67,6 @@ from kiro_crew.platform.enterprise_policy_translate import (
 from kiro_crew.platform.governance import MAX_POLICY_BYTES
 
 logger = logging.getLogger(__name__)
-
-TARGET = "KiroControlPlaneBearerService.GetEffectiveEnterpriseManagementResourceWithToken"
-CLIENT_SURFACE = "CREW"
 
 STATUS_ENABLED = "ENABLED"
 STATUS_DISABLED = "DISABLED"
@@ -383,14 +380,12 @@ def signed_in_identity() -> _Identity:
 
 
 def _post(url: str, identity: _Identity, sent_version: str, timeout: float) -> bytes:
-    payload: Dict[str, str] = {
-        "profileArn": identity.profile_arn,
-        "clientSurface": CLIENT_SURFACE,
-        "clientVersion": __version__,
-    }
-    if sent_version:
-        payload["manifestVersionId"] = sent_version
-    headers = cps_headers(TARGET, identity.token, token_type=identity.token_type)
+    payload, headers = effective_settings_call(
+        identity.token,
+        identity.profile_arn,
+        token_type=identity.token_type,
+        version_id=sent_version,
+    )
     headers["Accept"] = "application/json"
     req = urllib.request.Request(
         url, data=json.dumps(payload).encode("utf-8"), method="POST", headers=headers

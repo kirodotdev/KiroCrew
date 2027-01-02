@@ -87,3 +87,40 @@ class TestWrongShape:
 
         with pytest.raises(PlatformCompositionError, match=f"scopes.{key} must be an object"):
             parse_policy(_policy("capabilities.decisions", {"scopes": {key: value}}))
+
+
+class TestARetiredPointName:
+    """A policy written while ``tool.risk`` shipped still loads and still governs.
+
+    ``points`` items are free identifiers, so a deny or allow list naming the
+    removed point parses. Denying it leaves every shipped point permitted, and an
+    allow list naming only it still refuses the rest, as any list naming no shipped
+    point does.
+    """
+
+    _SCOPE = "capabilities.decisions"
+
+    def test_a_deny_list_naming_it_loads_and_permits_every_shipped_point(self) -> None:
+        from kiro_crew.decisions.gate import DECISION_POINT_NAMES
+
+        doc = _policy(self._SCOPE, {"scopes": {"points": {"mode": "deny", "deny": ["tool.risk"]}}})
+        ceiling = parse_policy(doc)
+        assert resolve(ceiling, None, self._SCOPE, "points:tool.risk").permitted is False
+        for name in DECISION_POINT_NAMES:
+            assert resolve(ceiling, None, self._SCOPE, f"points:{name}").permitted is True
+
+    def test_an_allow_list_naming_only_it_still_refuses_the_shipped_points(self) -> None:
+        from kiro_crew.decisions.gate import DECISION_POINT_NAMES
+
+        ceiling = parse_policy(_allow(self._SCOPE, "points", "tool.risk"))
+        for name in DECISION_POINT_NAMES:
+            assert resolve(ceiling, None, self._SCOPE, f"points:{name}").permitted is False
+
+    def test_the_send_path_check_reads_a_deny_list_naming_it(
+        self, monkeypatch, isolated_home, fake_sel
+    ) -> None:
+        from kiro_crew.decisions import capability
+
+        doc = _policy(self._SCOPE, {"scopes": {"points": {"mode": "deny", "deny": ["tool.risk"]}}})
+        _install_policy(monkeypatch, doc)
+        assert capability.targets_denied(point="skills.select", model=None, endpoint=None) is False

@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, type ReactNode } from 'react'
 import { matchPath, useLocation, useNavigate } from 'react-router-dom'
 import { ExternalLink, FlaskConical, ScrollText, Monitor, Archive, Database, Activity, FileCode2, Bug } from 'lucide-react'
-import { SettingsSection, SettingsCard, SettingsToggle } from '../../components/settings'
+import { SettingsSection, SettingsCard, SettingsLearnMore, SettingsToggle } from '../../components/settings'
 import { SettingsSubNav, type SubNavItem } from '../../components/SettingsSubNav'
 import { ContentSkeleton } from '../../components/ui'
 import { useLocalGateway } from '../../hooks/useLocalGateway'
@@ -28,6 +28,8 @@ const ConfigPage = lazy(() => import('../overview').then(m => ({
 const DebugToolsTab = lazy(() => import('../developer/DebugToolsTab').then(m => ({ default: m.DebugToolsTab })))
 /** Its own chunk too: the Settings chunk sits at its 500 KB budget (`scripts/check-bundle-size.mjs`). */
 const SessionControlSection = lazy(() => import('./SessionControlSection').then(m => ({ default: m.SessionControlSection })))
+/** Its own chunk for the same budget. */
+const DevSwitchesSection = lazy(() => import('./DevSwitchesSection').then(m => ({ default: m.DevSwitchesSection })))
 
 /** One lazy page under its loading skeleton. */
 const loading = (page: ReactNode) => (
@@ -114,7 +116,7 @@ export function DeveloperPanel({ basePath }: { basePath?: string } = {}) {
                     <div>
                       <SettingsToggle
                         label={i18nT('pages.settings.developerPanel.run_a_local_gateway')}
-                        description={i18nT('pages.settings.developerPanel.turn_it_off_only_when_a_gateway_already_answers_summary')} hint={i18nT('pages.settings.developerPanel.turn_it_off_only_when_a_gateway_already_answers')}
+                        description={i18nT('pages.settings.developerPanel.turn_it_off_only_when_a_gateway_already_answers_summary')}
                         checked={localGatewayEnabled}
                         onChange={setLocalGatewayEnabled}
                       />
@@ -136,6 +138,10 @@ export function DeveloperPanel({ basePath }: { basePath?: string } = {}) {
                   </SettingsCard>
                 </SettingsSection>
               )}
+              {/* The event and wake config switches (`DevSwitchesSection.tsx`), last
+                  so nothing above them moves. */}
+              <Suspense fallback={null}><DevSwitchesSection /></Suspense>
+              <SettingsLearnMore doc="dashboard.md#developer" />
             </div>
           )
 
@@ -152,7 +158,7 @@ export function DeveloperPanel({ basePath }: { basePath?: string } = {}) {
           return loading(<LocalStorageDebug />)
 
         case 'config':
-          return loading(<ConfigPage />)
+          return loading(<><ConfigPage /><SettingsLearnMore doc="dashboard.md#developer" /></>)
 
         case 'debug-tools':
           return debugToolsLocked ? null : loading(<DebugToolsTab />)

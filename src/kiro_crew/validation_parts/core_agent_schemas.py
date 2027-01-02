@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from kiro_crew.config.sections import SUBAGENT_MAX_TURNS_CEILING, TASK_KINDS
+from kiro_crew.config.sections import TASK_KINDS
 from kiro_crew.constants import MAX_BANNER_CHARS, MAX_SHORT_STRING
 
 # Reasoning-effort vocabulary: ``effort.py`` is the single source of truth for
@@ -31,6 +31,7 @@ from kiro_crew.monitoring.models import (
     MAX_MONITOR_STOP_REASON_CHARS,
     MAX_MONITOR_TOKENS,
     MAX_MONITOR_WAKE_INSTRUCTIONS_CHARS,
+    MAX_NUDGE_MESSAGE_CHARS,
     MIN_MONITOR_CADENCE_SECS,
 )
 from kiro_crew.monitoring.registry import publicly_armable_kinds, publicly_armable_objectives
@@ -123,10 +124,8 @@ SPAWN_RUN_SCHEMA = ToolSchema(
             item_pattern=REGISTERED_AGENT_NAME_RE,
         ),
         # 0 = "not set" → falls through to config default via `0 or config_value`.
-        # Bounded by the same ceiling the config loader clamps
-        # ``agent.subagent_max_turns`` to, so a per-spawn override can never
-        # exceed what a pinned default is allowed to be.
-        FieldSpec("max_turns", int, min_val=0, max_val=SUBAGENT_MAX_TURNS_CEILING),
+        # No upper bound: a limit is the caller's own choice.
+        FieldSpec("max_turns", int, min_val=0),
         # Optional working directory for the subagent subprocess. Must be
         # absolute, exist, and be under subagent_cwd_allowed_roots. Validated
         # in SubagentManager.spawn.
@@ -213,7 +212,7 @@ SPAWN_CONTINUE_SCHEMA = ToolSchema(
         FieldSpec("conversation", str, required=True, max_len=MAX_SHORT_STRING),
         FieldSpec("task", str, required=True, max_len=MAX_LONG_STRING),
         FieldSpec("agent", str, max_len=MAX_SHORT_STRING, pattern=REGISTERED_AGENT_NAME_RE),
-        FieldSpec("max_turns", int, min_val=0, max_val=SUBAGENT_MAX_TURNS_CEILING),
+        FieldSpec("max_turns", int, min_val=0),
         FieldSpec(
             "model",
             str,
@@ -366,6 +365,18 @@ PINNED_MEMORY_SCHEMA = ToolSchema(
         FieldSpec("content", str, max_len=2000),
         # The worker a starter acts on: a session key session_create returned.
         FieldSpec("chat", str, max_len=512),
+    ],
+)
+
+# ``memory_rate``: one verdict on one memory after it was used. ``id`` and
+# ``replaced_by`` are a memory as recall or a pinned label shows it; the route
+# resolves them in the caller's own store.
+MEMORY_RATE_SCHEMA = ToolSchema(
+    tool_name="memory_rate",
+    fields=[
+        FieldSpec("id", str, required=True, max_len=600),
+        FieldSpec("verdict", str, required=True, allowed=frozenset({"helped", "wrong"})),
+        FieldSpec("replaced_by", str, max_len=600),
     ],
 )
 
@@ -535,6 +546,8 @@ MONITOR_WATCH_SCHEMA = ToolSchema(
         FieldSpec("wake_instructions", str, max_len=MAX_MONITOR_WAKE_INSTRUCTIONS_CHARS),
         FieldSpec("wake_on_terminal", bool),
         _MONITOR_ALSO_WAKE_ON_FIELD,
+        # "events": the watch runs on MCP events (``control_parts.monitor._events_watch``).
+        FieldSpec("deliver", str, allowed=frozenset({"events"})),
     ],
 )
 
@@ -556,7 +569,7 @@ MONITOR_START_SCHEMA = ToolSchema(
     tool_name="monitor_start",
     custom_validator=_validate_monitor_runtime,
     fields=[
-        FieldSpec("message", str, required=True, max_len=8000),
+        FieldSpec("message", str, required=True, max_len=MAX_NUDGE_MESSAGE_CHARS),
         FieldSpec("interval_secs", int, min_val=15, max_val=86400),
         FieldSpec("max_cycles", int, min_val=1, max_val=1000),
         FieldSpec("max_runtime_secs", (int, float), min_val=1, max_val=MAX_RUNTIME_CEILING_SECS),
@@ -583,6 +596,8 @@ MONITOR_START_SCHEMA = ToolSchema(
         # the whole chain carries it: the payload, the applier and the authz forward
         # all pass it through, so a request naming it is never silently discarded.
         _MONITOR_WATCH_FIELD,
+        # "events": the gated watch runs on MCP events (``control_parts.monitor._events_start``).
+        FieldSpec("deliver", str, allowed=frozenset({"events"})),
     ],
 )
 
@@ -685,7 +700,7 @@ MONITOR_UPDATE_SCHEMA = ToolSchema(
     tool_name="monitor_update",
     custom_validator=_validate_monitor_runtime,
     fields=[
-        FieldSpec("message", str, max_len=8000),
+        FieldSpec("message", str, max_len=MAX_NUDGE_MESSAGE_CHARS),
         FieldSpec("interval_secs", int, min_val=15, max_val=86400),
         FieldSpec("max_cycles", int, min_val=1, max_val=1000),
         FieldSpec("max_runtime_secs", (int, float), min_val=1, max_val=MAX_RUNTIME_CEILING_SECS),

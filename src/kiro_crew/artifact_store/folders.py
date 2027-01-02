@@ -15,6 +15,7 @@ import os
 import re
 import tempfile
 import threading
+import unicodedata
 import uuid
 from pathlib import Path
 from types import MappingProxyType
@@ -29,7 +30,7 @@ from kiro_crew.artifact_store.model import (
     ArtifactStillPublishedError,
     ArtifactValidationError,
 )
-from kiro_crew.atomic_write import read_bytes_with_retry, replace_with_retry
+from kiro_crew.atomic_write import _write_all, read_bytes_with_retry, replace_with_retry
 from kiro_crew.config.loader import config_dir
 
 if TYPE_CHECKING:
@@ -197,7 +198,7 @@ class ArtifactFolderStore:
         fd, tmp = tempfile.mkstemp(dir=str(self._path.parent), suffix=".tmp")
         try:
             try:
-                os.write(fd, payload)
+                _write_all(fd, payload, self._path)
                 os.fsync(fd)
             finally:
                 os.close(fd)
@@ -267,10 +268,12 @@ class ArtifactFolderStore:
 
     @staticmethod
     def clean_name(name: Any) -> str:
+        # NFC first, as the MCP tools send a name: a name pasted from macOS is decomposed.
+        name = unicodedata.normalize("NFC", str(name or ""))
         # Strip again after the cut: a cut that lands on a space would keep it,
         # and resolve_path compares stored names stripped, so the next resolve
         # of the same long path would miss the folder and create another.
-        cleaned = str(name or "").strip()[:_MAX_FOLDER_NAME_CHARS].rstrip()
+        cleaned = name.strip()[:_MAX_FOLDER_NAME_CHARS].rstrip()
         if not cleaned:
             raise ArtifactValidationError("folder name required")
         return cleaned

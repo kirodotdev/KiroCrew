@@ -15,9 +15,10 @@ bounded, gated to Windows, and gated off the event loop.
 from __future__ import annotations
 
 import asyncio
+import logging
 
 import pytest
-from windows_sim import replace_sharing_violation
+from windows_sim import replace_sharing_violation, unlink_sharing_violation
 
 from kiro_crew import atomic_write as aw
 from kiro_crew import platform_compat
@@ -60,6 +61,59 @@ def test_windows_rename_gives_up_after_the_budget_and_removes_the_temp(tmp_path,
 
     assert sim["n"] == aw._REPLACE_MAX_ATTEMPTS
     assert not target.exists()
+    assert _tmp_leftovers(tmp_path) == []
+
+
+def test_a_held_staged_file_is_removed_once_its_holder_lets_go(tmp_path, monkeypatch):
+    """The hold that failed the rename refuses the first unlinks too; the retry removes the copy."""
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    target = tmp_path / "state.json"
+    target.write_text("old")
+
+    with replace_sharing_violation(match="state.json", times=10_000):
+        with unlink_sharing_violation(match=".tmp", times=3) as held:
+            with pytest.raises(PermissionError):
+                aw.atomic_write(target, "payload-v1")
+
+    assert target.read_text() == "old"
+    # Three refused unlinks, the one that removed it, then atomic_write's own cleanup try.
+    assert held["n"] == 5
+    assert _tmp_leftovers(tmp_path) == []
+
+
+def test_a_staged_file_held_past_the_window_is_reported_once(tmp_path, monkeypatch, caplog):
+    """A holder that outlasts the window leaves the copy, and one WARNING says so."""
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    target = tmp_path / "state.json"
+
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.atomic_write"):
+        with replace_sharing_violation(match="state.json", times=10_000):
+            with unlink_sharing_violation(match=".tmp", times=10_000) as held:
+                with pytest.raises(PermissionError):
+                    aw.atomic_write(target, "payload-v1")
+
+    # The window's attempts, then atomic_write's own single cleanup try.
+    assert held["n"] == aw._REPLACE_MAX_ATTEMPTS + 1
+    ours = [r.levelno for r in caplog.records if r.name == "kiro_crew.atomic_write"]
+    assert ours == [logging.WARNING]
+    assert len(_tmp_leftovers(tmp_path)) == 1
+
+
+@pytest.mark.asyncio
+async def test_on_the_event_loop_a_held_staged_file_is_removed_off_the_loop(tmp_path, monkeypatch):
+    """The cleanup's retry sleeps, so on the loop it runs on the default executor."""
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    target = tmp_path / "state.json"
+    target.write_text("old")
+
+    with replace_sharing_violation(match="state.json", times=10_000):
+        with unlink_sharing_violation(match=".tmp", times=3):
+            with pytest.raises(PermissionError):
+                aw.atomic_write(target, "payload-v1")
+            # Joins the executor job the failed publish handed its cleanup to.
+            await asyncio.get_running_loop().shutdown_default_executor()
+
+    assert target.read_text() == "old"
     assert _tmp_leftovers(tmp_path) == []
 
 
@@ -118,6 +172,9 @@ async def test_a_caller_on_the_event_loop_reraises_instead_of_sleeping(tmp_path,
     with replace_sharing_violation(match="state.json", times=2) as sim:
         with pytest.raises(PermissionError):
             aw.atomic_write(target, "payload-v1")
+        # Joins the executor job that also removes the staged file: on Windows the name
+        # stays listed while that job's delete is still in progress.
+        await asyncio.get_running_loop().shutdown_default_executor()
 
     assert sim["n"] == 1
     assert not target.exists()

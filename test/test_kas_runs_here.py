@@ -15,7 +15,7 @@ from kiro_crew.agent_sdk import backends as registry
 from kiro_crew.config import loader_builders
 from kiro_crew.config.loader_builders import _build_agent_config
 
-SELECTABLE = {"", "kas", "claude", "codex", "goose"}
+SELECTABLE = {"kas", "claude", "codex", "goose"}
 
 
 @pytest.fixture(autouse=True)
@@ -65,12 +65,14 @@ def _cfg(agent: dict, pins: dict[str, str] | None = None) -> SimpleNamespace:
         ({"acp_backend": "claude", "member_acp_backend": "claude"}, None, False),
         ({"acp_backend": "claude"}, {"atlas": "", "nova": "codex"}, False),
         ({"acp_backend": "claude", "member_acp_backend": "claude"}, {}, False),
-        # The Bot harness loads as KAS, but no Bot exists to inherit it.
-        ({"acp_backend": "kiro"}, {}, False),
+        # A stored Kiro CLI main harness runs on KAS itself.
+        ({"acp_backend": "kiro"}, {}, True),
         ({"acp_backend": "goose"}, {}, False),
         ({"acp_backend": "claude", "member_acp_backend": "kas"}, {}, False),
-        # Every Bot pins a harness other than KAS: nothing inherits the Bot harness.
-        ({"acp_backend": "kiro"}, {"atlas": "claude"}, False),
+        # Every Bot pins another harness, but the main harness (a stored "kiro") is KAS.
+        ({"acp_backend": "kiro"}, {"atlas": "claude"}, True),
+        # Every Bot pins a harness other than KAS, and the main harness is not KAS.
+        ({"acp_backend": "claude"}, {"atlas": "claude"}, False),
     ],
 )
 def test_kas_runs_here(agent, pins, expected):
@@ -82,7 +84,7 @@ def test_kas_runs_here(agent, pins, expected):
 def test_a_pin_that_cannot_start_does_not_count(_floor_monkeypatch):
     from kiro_crew.crewmate_harness import kas_runs_here
 
-    _floor_monkeypatch.setattr(registry, "_selectable", {"", "claude"})
+    _floor_monkeypatch.setattr(registry, "_selectable", {"claude"})
     cfg = _cfg({"acp_backend": "claude", "member_acp_backend": "claude"}, {"nova": "kas"})
     assert kas_runs_here(cfg) is False
 
@@ -90,7 +92,7 @@ def test_a_pin_that_cannot_start_does_not_count(_floor_monkeypatch):
 def test_nothing_runs_on_kas_where_policy_denies_it(_floor_monkeypatch):
     from kiro_crew.crewmate_harness import kas_runs_here
 
-    _floor_monkeypatch.setattr(registry, "_selectable", {"", "claude", "goose"})
+    _floor_monkeypatch.setattr(registry, "_selectable", {"claude", "goose"})
     cfg = _cfg({"acp_backend": "claude", "member_acp_backend": "claude"}, {"nova": "goose"})
     assert kas_runs_here(cfg) is False
 
@@ -129,7 +131,7 @@ def test_the_config_read_carries_the_answer(_floor_monkeypatch, monkeypatch):
 
     cfg = KiroCrewConfig()
     cfg.agent = _build_agent_config({"acp_backend": "kiro"})
-    assert _get_config(monkeypatch, cfg)["kas_in_use"] is False  # no Bots
+    assert _get_config(monkeypatch, cfg)["kas_in_use"] is True  # a stored "kiro" runs KAS
     cfg.agents = _cfg({}, {"atlas": ""}).agents
     assert _get_config(monkeypatch, cfg)["kas_in_use"] is True
     cfg.agent = _build_agent_config({"acp_backend": "claude", "member_acp_backend": "claude"})
@@ -171,21 +173,25 @@ _CLAUDE = {"acp_backend": "claude", "member_acp_backend": "claude"}
         # Neither global role, no Bot pin, no failover chain: kiro-cli never spawns.
         (_CLAUDE, None, False),
         ({"acp_backend": "claude", "member_acp_backend": "codex"}, None, False),
-        # Either global role on Kiro CLI, or on KAS through kiro-cli's relay.
-        ({**_CLAUDE, "member_acp_backend": "kiro"}, None, True),
-        ({**_CLAUDE, "acp_backend": "kiro"}, None, True),
-        ({**_CLAUDE, "acp_backend": "kas"}, None, True),
-        # KAS on the bundle route spawns Crew's own engine, not kiro-cli.
+        # The main role on Kiro CLI. A stored Kiro CLI Bot harness loads as KAS
+        # (``loader_builders._read_backend_choice``), which runs no kiro-cli.
+        ({**_CLAUDE, "member_acp_backend": "kiro"}, None, False),
+        # A stored Kiro CLI main harness loads as KAS: no kiro-cli either.
+        ({**_CLAUDE, "acp_backend": "kiro"}, None, False),
+        # KAS runs Crew's own engine, never kiro-cli, whatever agent.kas_bundle says.
+        ({**_CLAUDE, "acp_backend": "kas"}, None, False),
+        ({**_CLAUDE, "acp_backend": "kas", "kas_bundle": False}, None, False),
         ({**_CLAUDE, "acp_backend": "kas", "kas_bundle": True}, None, False),
-        # A Bot pinned to Kiro CLI, or to KAS through the relay.
-        (_CLAUDE, {"nova": "kiro"}, True),
-        (_CLAUDE, {"nova": "kas"}, True),
+        # A Bot pinned to Kiro CLI or to KAS runs on KAS: no kiro-cli.
+        (_CLAUDE, {"nova": "kiro"}, False),
+        (_CLAUDE, {"nova": "kas"}, False),
         (_CLAUDE, {"nova": "codex"}, False),
-        # A Bot pinned to a harness Bots cannot run on lands on KAS: the relay runs kiro-cli.
-        (_CLAUDE, {"nova": "goose"}, True),
+        # A Bot pinned to a harness Bots cannot run on lands on KAS: no kiro-cli.
+        (_CLAUDE, {"nova": "goose"}, False),
         ({**_CLAUDE, "kas_bundle": True}, {"nova": "goose"}, False),
         # A failover chain counts only while it is enabled.
-        ({**_CLAUDE, "acp_failover": {"enabled": True, "chain": ["codex", "kiro"]}}, None, True),
+        # A chain member "kiro" is KAS: no kiro-cli.
+        ({**_CLAUDE, "acp_failover": {"enabled": True, "chain": ["codex", "kiro"]}}, None, False),
         ({**_CLAUDE, "acp_failover": {"enabled": False, "chain": ["kiro"]}}, None, False),
         ({**_CLAUDE, "acp_failover": {"enabled": True, "chain": ["codex"]}}, None, False),
     ],

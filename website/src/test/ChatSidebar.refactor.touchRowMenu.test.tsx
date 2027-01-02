@@ -72,14 +72,14 @@ import ChatSidebar from '../pages/ChatSidebar'
 
 const SLOTS = [{ key: 'k1', title: 'Only session', running: false, messages: 2 }] as unknown as ChatSlot[]
 
-function rowControls() {
+function rowControls(forkingSources: string[] = []) {
   const defaults = createTestStore().getState()
   const store = createTestStore({
     dashboard: {
       ...defaults.dashboard,
       status: {}, connected: true, slots: SLOTS, approvalMode: 'normal', unreadSlots: [], slotsLoaded: true,
     } as unknown as RootState['dashboard'],
-    chat: { ...defaults.chat, activeSlot: null, slotStatusDetail: {} } as unknown as RootState['chat'],
+    chat: { ...defaults.chat, activeSlot: null, slotStatusDetail: {}, forkingSources } as unknown as RootState['chat'],
   })
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   qc.setQueryData(['chat-folders'], [])
@@ -115,6 +115,27 @@ describe('the session row menu on a touch screen', () => {
   it('a phone-width viewport gets it too', () => {
     device.phoneWidth = true
     expect(rowControls()).toEqual({ more: 1, close: 0, fork: 0 })
+  })
+
+  it('while the row\'s fork runs, the phone ⋯ keeps its name and is described as Forking…', () => {
+    // On a phone the ⋯ is the row's only control, so it carries the fork's
+    // progress for a screen reader. It stays "More options", since Rename and
+    // Close are still behind it while the fork runs.
+    device.phoneWidth = true
+    expect(rowControls(['k1'])).toEqual({ more: 1, close: 0, fork: 0 })
+    const row = document.querySelector('[data-slot-key="k1"]') as HTMLElement
+    const trigger = within(row).getByRole('button', { name: 'More options' })
+    expect(trigger).toHaveAccessibleDescription('Forking…')
+    expect(trigger.getAttribute('aria-busy')).toBe('true')
+  })
+
+  it('at rest, the phone ⋯ carries no fork description or busy marker', () => {
+    device.phoneWidth = true
+    rowControls()
+    const row = document.querySelector('[data-slot-key="k1"]') as HTMLElement
+    const trigger = within(row).getByRole('button', { name: 'More options' })
+    expect(trigger).toHaveAccessibleDescription('')
+    expect(trigger).not.toHaveAttribute('aria-busy')
   })
 
   it('a pointer device keeps the hover cluster beside the ⋯ menu', () => {

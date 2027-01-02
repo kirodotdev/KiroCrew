@@ -37,6 +37,8 @@ import re
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_ROOT = REPO_ROOT / "src" / "kiro_crew"
 BASELINE_FILE = Path(__file__).resolve().parent / "process_cache_floor_baseline.txt"
@@ -380,6 +382,7 @@ def read_baseline(path: Path = BASELINE_FILE) -> set[str]:
     }
 
 
+@pytest.mark.xdist_group(name="tree_scan_test_process_cache_floor_ratchet")
 def test_every_new_module_level_cache_has_a_per_test_reset() -> None:
     new = sorted(unreset() - read_baseline())
     assert new == [], (

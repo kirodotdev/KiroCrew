@@ -261,8 +261,21 @@ def child_env(probe=True, extra=None):
     env.update(_SAFETY_ENV)
     if probe:
         env.update(NO_PROMPT_ENV)
+        env["WSLENV"] = wslenv_with(env.get("WSLENV", ""), "GCM_INTERACTIVE")
     env.update(extra or {})
     return env
+
+
+def wslenv_with(wslenv, name):
+    """*wslenv* with *name* passed from Linux to the Windows programs WSL starts.
+
+    WSL interop gives a Windows program (a Git Credential Manager helper git
+    starts from WSL) only the Linux variables ``WSLENV`` names. An entry for
+    *name* with a flag is replaced, because ``/u`` sends it the other way. Off
+    WSL nothing reads ``WSLENV``.
+    """
+    parts = [part for part in wslenv.split(":") if part and part.split("/", 1)[0] != name]
+    return ":".join([*parts, name])
 
 
 def _which_git():

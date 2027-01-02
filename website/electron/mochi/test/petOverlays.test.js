@@ -10,6 +10,7 @@ const {
   showPetWindow,
   POLL_MS,
 } = require("../petOverlays");
+const { isAppOrigin } = require("../../permission-handler");
 
 // The pet overlay covers an ENTIRE display and is click-through by default.
 // Whether a click reaches the desktop below or the pet is decided purely by
@@ -173,12 +174,13 @@ function stubElectronForOpen() {
       this.showInactiveCalls = 0;
       this.focusableCalls = [];
       this.ignoreCalls = [];
+      this.allWorkspaces = [];
       created.push(this);
     }
     setFocusable(v) { this.focusableCalls.push(v); }
     setAcceptFirstMouse() {}
     setIgnoreMouseEvents(...args) { this.ignoreCalls.push(args); }
-    setVisibleOnAllWorkspaces() {}
+    setVisibleOnAllWorkspaces(...args) { this.allWorkspaces.push(args); }
     // #3125 started calling setContentProtection to keep the overlay out of
     // screen captures, but this double was not taught the method, so every
     // createOverlayForDisplay threw "win.setContentProtection is not a
@@ -212,14 +214,21 @@ function stubElectronForOpen() {
   // IPC handlers are recorded so a test can drive the click-through paths that
   // only run from the renderer's messages (menu close, drag end, legacy setter).
   const ipcHandlers = new Map();
+  // Every process-type call the module makes, so a test can see there are none.
+  const dock = [];
   return {
     created,
     displays,
     displayListeners,
     ipcHandlers,
+    dock,
     DISPLAY,
     electron: {
-      app: { on() {}, setActivationPolicy() {}, dock: { show() {} } },
+      app: {
+        on() {},
+        setActivationPolicy: (policy) => dock.push(policy),
+        dock: { show: () => dock.push("dock.show"), hide: () => dock.push("dock.hide") },
+      },
       BrowserWindow: FakeWindow,
       ipcMain: {
         on(channel, fn) { ipcHandlers.set(channel, fn); },
@@ -278,6 +287,50 @@ test("the pet overlay is a non-activating panel on macOS only", () => {
       // "panel" is not a legal `type` off macOS; the option must be omitted.
       assert.strictEqual(type, undefined);
     }
+  } finally {
+    mod.closePetWindow();
+  }
+});
+
+test("a remote crew's pet keeps its permissions on the crew's address, and on no other", () => {
+  const { mod, created } = loadPetOverlays();
+  try {
+    mod.openPetWindow("http://127.0.0.1:7778", "tok");
+    const wc = created[0].webContents;
+    assert.strictEqual(isAppOrigin(wc, "http://127.0.0.1:7778"), true);
+    assert.strictEqual(isAppOrigin(wc, "http://127.0.0.1:7779"), false);
+  } finally {
+    mod.closePetWindow();
+  }
+});
+
+test("the pet overlay is not fullscreenable, so it gets no full-screen Space of its own", () => {
+  const { mod, created } = loadPetOverlays();
+  try {
+    mod.openPetWindow("http://localhost:6777", "tok");
+    assert.strictEqual(created[0].opts.fullscreenable, false);
+  } finally {
+    mod.closePetWindow();
+  }
+});
+
+// On macOS, `setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })` without
+// `skipTransformProcessType` turns the app into an accessory: its Dock tile goes and
+// an active app hands activation to the next one. The panel `type` alone keeps the
+// pet over a full-screen app.
+test("the pet overlay goes on every Space without changing the process type, and its reveal leaves the Dock alone", (t) => {
+  const orig = process.platform;
+  Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
+  t.after(() => Object.defineProperty(process, "platform", { value: orig, configurable: true }));
+  const { mod, created, dock } = loadPetOverlays();
+  try {
+    mod.openPetWindow("http://localhost:6777", "tok");
+    assert.deepStrictEqual(created[0].allWorkspaces, [
+      [true, { visibleOnFullScreen: true, skipTransformProcessType: true }],
+    ]);
+    created[0].webContents.emit("did-finish-load");
+    assert.strictEqual(created[0].isVisible(), true, "revealed");
+    assert.deepStrictEqual(dock, [], "the process type never changed, so there is nothing to put back");
   } finally {
     mod.closePetWindow();
   }

@@ -1,5 +1,6 @@
 ---
 title: A chat suggests a set of its memories to another bot on a card
+summary: "Nothing on main. Part of [#42180](https://github.com/kirodotdev/KiroCrew/issues/42180). Describes [#47132](https://github.com/kirodotdev/KiroCrew/pull/47132), read at `b61551512e`, on the memory copy job [#45914](https://github.com/kirodotdev/KiroCrew/pull/45914) merged into main: a chat raises a `memory.send` card listing its memories for another bot, the person unticks rows and presses Send, the ticked rows are deep-copied, and the receiving bot is told once who sent how many, with no memory text."
 status: in-progress
 author: buluoray, with kirocrew-worker
 created: 2026-12-05

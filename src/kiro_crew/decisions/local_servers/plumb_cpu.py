@@ -10,6 +10,7 @@ bfloat16, except as float32 on a CPU without native bf16 that has the memory.
 """
 
 import argparse
+import contextlib
 import io
 import os
 import socket
@@ -47,6 +48,8 @@ BODY_WAIT_SECS = 10.0
 # The gateway counts this server ready only once it echoes this secret, so a
 # program that took the port while the weights loaded is never mistaken for it.
 ATTEST = os.environ.pop("KIROCREW_LOCAL_ATTEST", "").encode()
+# Recent decisions the attest route's typical run time is the median of.
+_HOLDS_KEPT = 32
 # What a float32 load holds at its peak, reached while the bfloat16 weights are
 # converted: measured on an x86 CPU without native bf16.
 FLOAT32_PEAK_BYTES = 24 << 30
@@ -91,6 +94,78 @@ def _exit_when_gateway_lets_go() -> None:
 threading.Thread(target=_exit_when_gateway_lets_go, daemon=True).start()
 
 
+def _disk_waits() -> tuple[int, int | None]:
+    """This process's major page faults and bytes read from disk so far.
+
+    Windows reports neither (0 faults), and only Linux has the bytes (else None).
+    """
+    try:
+        import resource
+
+        faults = resource.getrusage(resource.RUSAGE_SELF).ru_majflt
+    except ImportError:
+        faults = 0
+    try:
+        with open("/proc/self/io", encoding="utf-8") as f:
+            return faults, next(int(line[12:]) for line in f if line.startswith("read_bytes: "))
+    except (OSError, StopIteration, ValueError):
+        return faults, None
+
+
+@contextlib.contextmanager
+def _log_disk_waits(name: str):  # type: ignore[no-untyped-def]
+    """Log one decision's time and disk reads when it waited for pages from disk.
+
+    Weights served from their mapped file are read back when memory cannot hold
+    them, which makes every decision slow while the machine still shows memory
+    free. A decision that found its pages in memory logs nothing. The first one
+    after a start may log a line for weights nothing has read yet.
+    """
+    faults, read = _disk_waits()
+    started = time.monotonic()
+    try:
+        yield
+    finally:
+        took = time.monotonic() - started
+        faults_after, read_after = _disk_waits()
+        if faults_after > faults:
+            line = f"{name}: decision took {took:.1f} s, {faults_after - faults} major page faults"
+            if read is not None and read_after is not None:
+                line += f", {(read_after - read) / (1 << 20):.0f} MiB read from disk"
+            print(line, file=sys.stderr, flush=True)
+
+
+class _SlotClock:
+    """How long the decision holding the slot has run, and how long recent ones took.
+
+    The attest route reports both and answers while a decision runs, so the gateway
+    can tell a wedged decision from a slow one without sending a decision itself.
+    """
+
+    def __init__(self) -> None:
+        self.since: "float | None" = None
+        self.holds: "list[float]" = []
+
+    def start(self) -> None:
+        self.since = time.monotonic()
+
+    def stop(self) -> None:
+        # Cleared first: the attest route reads both fields from another thread.
+        since, self.since = self.since, None
+        if since is not None:
+            self.holds = [*self.holds[-(_HOLDS_KEPT - 1) :], time.monotonic() - since]
+
+    def headers(self) -> "dict[str, str]":
+        since, holds = self.since, sorted(self.holds)
+        busy = 0.0 if since is None else time.monotonic() - since
+        out = {"X-KiroCrew-Busy-Ms": str(int(busy * 1000))}
+        if holds:
+            mid = len(holds) // 2
+            typical = holds[mid] if len(holds) % 2 else (holds[mid - 1] + holds[mid]) / 2
+            out["X-KiroCrew-Typical-Ms"] = str(int(typical * 1000))
+        return out
+
+
 def _one_at_a_time(handler: type, wait_secs: float) -> type:
     """Subclass *handler* so it runs one decision request at a time.
 
@@ -111,6 +186,7 @@ def _one_at_a_time(handler: type, wait_secs: float) -> type:
     class OneAtATime(handler):  # type: ignore[misc,valid-type]
         # Applied to the connection's socket before any request line is read.
         timeout = BODY_WAIT_SECS
+        clock = _SlotClock()
 
         @staticmethod
         def stop_if_client_gone(_layer: object, _inputs: object) -> None:
@@ -143,12 +219,15 @@ def _one_at_a_time(handler: type, wait_secs: float) -> type:
                 self._reply(503, b'{"error": "busy: another decision is running"}')
                 return
             running.append(self.connection)
+            self.clock.start()
             try:
-                super().do_POST()
+                with _log_disk_waits("plumb-4b"):
+                    super().do_POST()
             except ConnectionError:
                 # Nobody is left to read an answer, so none is sent.
                 pass
             finally:
+                self.clock.stop()
                 running.clear()
                 gate.release()
 
@@ -313,11 +392,19 @@ for layer in model.model.model.layers:
 
 
 class AttestedHandler(Handler):  # type: ignore[misc,valid-type]
+    def log_request(self, code: "int | str" = "-", size: "int | str" = "-") -> None:
+        # The gateway probes this route every few seconds; logged, it would push
+        # the server's own errors out of the log tail the card shows.
+        if getattr(self, "path", None) != "/kirocrew-attest":
+            super().log_request(code, size)
+
     def do_GET(self) -> None:
         if self.path == "/kirocrew-attest" and ATTEST:
             self.send_response(200)
             self.send_header("Content-Type", "text/plain")
             self.send_header("Content-Length", str(len(ATTEST)))
+            for name, value in self.clock.headers().items():
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(ATTEST)
             return
@@ -325,6 +412,10 @@ class AttestedHandler(Handler):  # type: ignore[misc,valid-type]
 
 
 class LoopbackServer(ThreadingHTTPServer):
+    # http.server sets SO_REUSEADDR. On POSIX that only waives TIME_WAIT; on
+    # Windows it also lets another socket bind this port while the server is live.
+    allow_reuse_address = not sys.platform.startswith("win")
+
     def server_bind(self) -> None:
         # http.server resolves socket.getfqdn(host) on bind, a system-resolver
         # lookup that can stall for a long time on some macOS hosts while the

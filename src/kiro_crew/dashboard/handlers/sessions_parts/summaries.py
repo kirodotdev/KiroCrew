@@ -165,6 +165,8 @@ async def _summarize_one(state: DashboardState, key: str, *, owner_app: str = ""
     # content identity onto the older summary would bless it as fresh.
     generation = await loop.run_in_executor(None, log.rotation_generation, key)
 
+    from kiro_crew.history_archive_tail import ArchivedRowsUnreadable
+
     # Through the DERIVATION seam, not the plain ``recent``: the line checked
     # above is a snapshot, and a writer can tighten it before the rows are read
     # (a same-key hand-over landing a closed restricted tab's rows). The seam
@@ -187,6 +189,9 @@ async def _summarize_one(state: DashboardState, key: str, *, owner_app: str = ""
 
     try:
         messages = await loop.run_in_executor(None, _derive_rows)
+    except ArchivedRowsUnreadable as exc:
+        # The reader logged it; the newest rows still make a summary.
+        messages = exc.rows
     except TranscriptWithheld:
         return ""
     if messages is None:

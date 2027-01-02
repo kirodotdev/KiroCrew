@@ -1,9 +1,10 @@
 import type { ChatFolder } from '../types'
 
 /** Whether *folder* is a mate's home or sits inside one. Such a folder is managed
- *  by the gateway: the person can open and collapse it, nothing else (no rename,
- *  move, new chat, new folder, drop, or moving a chat in or out), except delete
- *  an empty folder inside the home (`isEmptyBotSubfolder`).
+ *  by the gateway: the person can open and collapse it and open its Bot from its
+ *  menu, nothing else (no rename, move, new chat, new folder, drop, or moving a
+ *  chat in or out), except delete an empty folder inside the home
+ *  (`isEmptyBotSubfolder`).
  *  Mirrors `mate_folders.home_owner_of`. */
 export function isMateManaged(folder: ChatFolder | undefined, folders: readonly ChatFolder[]): boolean {
   return !!mateHomeOf(folder, folders)

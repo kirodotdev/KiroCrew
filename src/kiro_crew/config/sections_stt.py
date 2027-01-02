@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 import re as _re
 from dataclasses import dataclass, field
+from typing import Any
 
 from kiro_crew.config.fields import _meta, field_default
 from kiro_crew.stt.limits import DEFAULT_IDLE_EVICT_SECS as _STT_DEFAULT_IDLE_EVICT_SECS
@@ -58,6 +59,11 @@ STT_LANGUAGE_FALLBACK = "en-US"
 #: ``off`` selects no recogniser; it is deliberately absent from
 #: ``stt_stream._STREAMING_PROVIDERS``, which grants by positive membership.
 _VALID_STT_PROVIDERS = (STT_PROVIDER_LOCAL, "apple", "transcribe", "codex", STT_PROVIDER_OFF)
+
+
+def voice_input_on(stt: Any) -> bool:
+    """Whether the owner lets speech be taken in at all: both controls that turn it off."""
+    return bool(stt.enabled) and stt.provider != STT_PROVIDER_OFF
 
 
 def valid_stt_providers() -> tuple[str, ...]:
@@ -560,7 +566,7 @@ class SttConfig:
     streaming: bool = field(
         default=True,
         metadata=_meta(
-            "Streaming",
+            "Show words while I speak",
             "Show words in the message box while you are still speaking rather than "
             "only once you stop. Every provider supports it; turning it off spends "
             "less CPU on the local provider and fewer API calls on `transcribe`.",
@@ -633,7 +639,7 @@ class SttConfig:
     slide_to_send: bool = field(
         default=False,
         metadata=_meta(
-            "Slide up and right to send",
+            "Slide to send on the phone",
             "On the phone's hold-to-talk bar, slide up and to the right before you let "
             "go to send what you said, or to steer the agent while it works. Sliding "
             "straight up or to the left still cancels. Only while 'Send when I stop "
@@ -643,7 +649,7 @@ class SttConfig:
     dictation_panel: bool = field(
         default=True,
         metadata=_meta(
-            "Dictation Panel",
+            "Animation while recording",
             "Show the animated dictation panel while recording instead of the thin status bar. "
             "Ignored when the OS requests reduced motion, which falls back to the status bar.",
         ),

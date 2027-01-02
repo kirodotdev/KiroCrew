@@ -38,6 +38,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { isMain } from './lib/isMain.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(__dirname, '..')
@@ -717,6 +718,6 @@ function usage(problem) {
 
 // Only dispatch when run as a script, so the helpers above stay importable by the
 // test suite without executing anything.
-if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
+if (isMain(import.meta.url)) {
   main(process.argv.slice(2))
 }

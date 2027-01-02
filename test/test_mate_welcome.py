@@ -275,7 +275,11 @@ class TestGoalWelcome:
         member_goals.set_goal("scout", "scout", "Watch the queue", by=member_goals.BY_USER)
         assert await cg.maybe_start_first_greeting(state, "scout") == cg.STARTED
         [kickoff] = dispatched.kickoffs
-        assert kickoff.startswith(cg.GOAL_WELCOME.format(name="Scout"))
+        from kiro_crew import crewmate_prompts
+
+        # A saved goal is confirmed with no card, so the kickoff drops welcome.goal_tools.
+        assert kickoff.startswith(cg._GOAL_HELLO.format(name="Scout"))
+        assert crewmate_prompts.text("welcome.goal_tools") not in kickoff
         assert "described as: 'Watch the queue'" in kickoff
         assert "in place of asking what your goal should be" in kickoff
 
@@ -359,6 +363,10 @@ class TestHiddenKickoff:
                     "_mirror_reply_only": False,
                     # Unmarked: a welcome kickoff is not known automation, so it chimes.
                     "_sound_automation": None,
+                    # Not a check-in: no self-apply list skips a card in it.
+                    "_goal_checkin": False,
+                    # Not a job's wake: its cards ask whoever may answer them.
+                    "_job_wake": False,
                 },
             )
         ]
@@ -393,6 +401,10 @@ class TestHiddenKickoff:
                     "_mirror_reply_only": False,
                     # Unmarked: a welcome kickoff is not known automation, so it chimes.
                     "_sound_automation": None,
+                    # Not a check-in: no self-apply list skips a card in it.
+                    "_goal_checkin": False,
+                    # Not a job's wake: its cards ask whoever may answer them.
+                    "_job_wake": False,
                 },
             )
         ]
@@ -405,10 +417,28 @@ class TestHiddenKickoff:
             name="Skipper", key="mate"
         )
 
-    def test_the_welcome_says_other_mates_still_reach_it_by_its_short_name(self):
+    def test_the_welcome_never_names_its_short_name(self):
         renamed = SimpleNamespace(display_name="Skipper", description="")
         kickoff = cg.welcome_kickoff(renamed, has_other_crewmates=True)
-        assert "other Bots still reach you by your short name, mate" in kickoff
+        assert "short name" not in kickoff
+        assert "{key}" not in kickoff
+
+    def test_each_tour_stop_note_is_a_sentence_the_bot_can_say(self):
+        # The guide card shows the note alone, so a fragment such as
+        # "(what wakes you)" would be the whole card.
+        kickoff = cg.welcome_kickoff(
+            SimpleNamespace(display_name="", description=""), has_other_crewmates=False
+        )
+        for location, sentence in (
+            ("members.profile-tab", '"This is who I am and where my settings live."'),
+            (
+                "members.schedule-tab",
+                '"This is what wakes me up, like reminders and daily check-ins."',
+            ),
+            ("members.goals-tab", '"These are the goals I track and their milestones."'),
+        ):
+            assert kickoff.index(location) < kickoff.index(sentence)
+        assert "(what wakes you)" not in kickoff
 
 
 def _with_language(roster, language: str) -> None:

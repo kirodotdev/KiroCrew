@@ -70,6 +70,7 @@ OWNERS = (
 MOVED_MEMBERS = {
     "renderer_status": (
         "on_turn_start",
+        "on_person_wait",
         "_ensure_ladder",
         "_set_phase",
         "_note_progress",
@@ -105,6 +106,7 @@ BASE_MEMBERS = {
         "(self, client: \"'DiscordClient'\", channel_id: 'str', capabilities: 'TransportCapabilities', *, session_key: 'str' = '', uploads_allowed: 'bool' = False, upload_root: 'str' = '', react_message_id: 'str' = '', reactions_enabled: 'bool' = True, show_thinking: 'bool' = False, show_timing_footer: 'bool' = True, now: 'Callable[[], float] | None' = None) -> 'None'",
     ),
     "on_turn_start": ("coroutine", "(self) -> 'None'"),
+    "on_person_wait": ("coroutine", "(self) -> 'None'"),
     "_ensure_ladder": ("function", "(self) -> 'PhaseReactionLadder | None'"),
     "_set_phase": ("function", "(self, phase: 'str') -> 'None'"),
     "_note_progress": ("function", "(self) -> 'None'"),

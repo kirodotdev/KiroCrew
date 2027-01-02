@@ -39,7 +39,8 @@ import { parseSpeechProviders, speechProviderNotice } from '../../lib/speechProv
 import {
   joinTranscript, mapSelectionThroughWrite, spliceDictationText,
 } from '../../lib/dictationText'
-import type { DictationSplice, TranscriptParts } from '../../lib/dictationText'
+import type { DictationCaret, DictationSplice, TranscriptParts } from '../../lib/dictationText'
+import { useDuplexListens } from '../../lib/duplexVoice'
 import {
   initialDictationSpanState,
   step as stepDictationSpan,
@@ -62,6 +63,7 @@ import { deliveringHeld, redeliverPending } from '../../hooks/voiceTranscriptInb
 import type { ShownSpan } from '../../hooks/voiceTranscriptInbox'
 import { haptic } from '../../lib/haptic'
 import { clearDictated, isDictated, markDictated } from './dictationProvenance'
+import type { OwnDraft } from './ownDraft'
 import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** How long the "dictation added" cue stays after a held transcript lands. */
@@ -105,12 +107,30 @@ const readMicOwnerSession = () => micOwnerSession
 export function _resetMicOwner(): void { setMicOwner(null) }
 registerModuleStateReset(_resetMicOwner)
 
+/** Dictation's unbroken run of writes into the composer: the value it last
+ *  wrote, what the composer held before the first of them (null when anyone
+ *  else wrote the composer between two of them), and the words that last write
+ *  carried, as the recognizer gave them: a stream's transcript since the
+ *  capture or the last cut, a batch transcript, or its polished text. They are
+ *  never read off the composer, where dictation writes at its caret and can
+ *  sit ahead of words typed earlier. It starts with each capture and each
+ *  utterance cut, and ends at a send. */
+export interface DictationWriteRun {
+  value: string
+  from: string | null
+  words: string
+  /** A model rewrote some of the words, so they are not all the person's. */
+  polished?: boolean
+}
+
 export interface ComposerVoiceHost {
   /** Slot whose composer this instance drives; snapshotted by the engine at record-start. */
   sessionId: string | null
   /** Live composer text, fresh every render. */
   inputRef: React.MutableRefObject<string>
   setInput: (value: string) => void
+  /** Where the words are noted as the person's own, for a composer that sends them so. */
+  own?: OwnDraft
   /**
    * Is THIS host's composer the one on screen for `target`? Defaults to
    * `target === sessionId`, which is exact for a per-slot composer. ChatPage
@@ -125,8 +145,10 @@ export interface ComposerVoiceHost {
    * draft), so the dictation record marks the draft that holds them.
    */
   deliverOffScreen?: (target: string, append: (base: string) => string) => string | void
-  /** Streaming semantic endpointing judged the utterance complete: submit. */
-  onAutoSubmit?: () => void
+  /** Streaming semantic endpointing judged the utterance complete: submit.
+   *  *nextBegan*: the endpoint came once the next utterance had begun. *beganAt*:
+   *  when this one's sound began, where the recognizer told that. */
+  onAutoSubmit?: (nextBegan?: boolean, beganAt?: number) => void
   /** Own the document-wide push-to-talk key binding. Default false. */
   pushToTalk?: boolean
   /** No new capture may start (someone else holds this chat's typing lock).
@@ -194,7 +216,24 @@ interface ReleaseSubmit {
 }
 
 export function useComposerVoice(host: ComposerVoiceHost) {
-  const { sessionId, inputRef, setInput } = host
+  const { sessionId, inputRef, setInput: hostSetInput, own } = host
+  /** Dictation's run of writes into the composer this utterance
+   *  (`DictationWriteRun`). Every dictation write goes through `setInput`
+   *  below with the recognizer's *words* it carries, so a composer holding any
+   *  other value than the run's last one was written by someone else since. */
+  const writeRunRef = useRef<DictationWriteRun | null>(null)
+  // `thisRun` false: the write tidies an earlier utterance's words, so it is not
+  // this utterance's, and the next write of this one starts from what it left.
+  const setInput = useCallback((value: string, words: string, polished = false, thisRun = true) => {
+    const before = inputRef.current ?? ''
+    const run = writeRunRef.current
+    if (thisRun) writeRunRef.current = { value, from: run === null ? before : run.value === before ? run.from : null, words, polished: polished || run?.polished }
+    else if (run?.value === before) writeRunRef.current = { ...run, value, from: run.from === before ? value : null }
+    if (polished) own?.drop()
+    else own?.edit(before, value)
+    hostSetInput(value)
+  }, [hostSetInput, inputRef, own])
+  const lastWrite = useCallback(() => writeRunRef.current, [])
   const instanceId = useId()
   /**
    * Which composer CONTENT this is, as an identity rather than as a string.
@@ -206,8 +245,8 @@ export function useComposerVoice(host: ComposerVoiceHost) {
    * "still the transcript I polished" from "a different draft that happens to read
    * the same", so the events that end a delivery's life are counted instead.
    *
-   * Advanced on a SEND and on a SLOT CHANGE, the two events after which any earlier
-   * delivery is stale, and on each new delivery, so two dictations in flight cannot
+   * Advanced on a SEND, on a SLOT CHANGE and on UNMOUNT, the events after which any
+   * earlier delivery is stale, and on each new delivery, so two dictations in flight cannot
    * cross. An ordinary edit needs no bump: it changes the value, which the byte check
    * already rejects -- and an edit that returns to exactly the transcript is the
    * transcript, so tidying it is correct rather than corrupting.
@@ -252,11 +291,15 @@ export function useComposerVoice(host: ComposerVoiceHost) {
   const isComposerFor = useCallback((target: string | null) =>
     isComposerForRef.current ? isComposerForRef.current(target) : target === sessionIdRef.current, [])
 
-  const { data: sttCfg, refetch: refetchSttCfg } = useQuery({
+  const { data: sttCfg, isError: sttCfgFailed, refetch: refetchSttCfg } = useQuery({
     queryKey: ['sttConfig'],
     queryFn: () => api.sttConfig() as Promise<SttConfig>,
   })
-  const sttStreaming = sttCanStream(sttCfg)
+  // The desktop agent panel's duplex provider listens in speech-to-text's place, so a
+  // session over it needs neither that recognizer nor its streaming; true nowhere else.
+  // The provider `off` is no missing recognizer: it turns voice input off.
+  const duplexListens = useDuplexListens() && sttCfg?.provider !== 'off'
+  const sttStreaming = sttCanStream(sttCfg) || duplexListens
   const sttEnabled = !!sttCfg?.enabled
   // Whether a finished transcript is handed to a fast model for punctuation and
   // spacing. Read here rather than inside the replacement so the request is never
@@ -269,6 +312,12 @@ export function useComposerVoice(host: ComposerVoiceHost) {
   // depends on it) on each config refetch, for a flag only read at delivery time.
   const sttPolishRef = useRef(sttPolish)
   sttPolishRef.current = sttPolish
+  // The current capture is a `duplex` one: the desktop agent's hands-free
+  // session, whose words go to the agent as each phrase ends.
+  // Nothing it delivers is polished, whatever the switch says, and typing
+  // beside its words leaves them the recognizer's to rewrite. Set at each
+  // start; a capture's delivery always lands before the next start is allowed.
+  const rawCaptureRef = useRef(false)
   // Read at the stop, so a change in Settings applies to the next recording
   // without a reload; the config query refetches on its own.
   const submitOnRelease = !!sttCfg?.submit_on_release
@@ -301,7 +350,7 @@ export function useComposerVoice(host: ComposerVoiceHost) {
   // The backend probes for the provider's binary and reports `available`.
   // Default true so a not-yet-loaded config doesn't flash the modal; the
   // separate sttConfigLoaded guard already covers the pre-load case.
-  const sttAvailable = sttCfg?.available !== false
+  const sttAvailable = sttCfg?.available !== false || duplexListens
   // The LOCALISED provider name, not the wire id: the modal puts it in a
   // sentence, and a bare id reads as a typo there ("local is not installed").
   const sttProvider = providerLabel(sttCfg?.provider || '')
@@ -331,6 +380,9 @@ export function useComposerVoice(host: ComposerVoiceHost) {
   const redeliveredForRef = useRef(sessionId)
   const landedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   useEffect(() => () => { if (landedTimerRef.current) clearTimeout(landedTimerRef.current) }, [])
+  // A composer that unmounts keeps refs that still match its last draft, and a
+  // reopened window reads that draft back: no reply may land after this.
+  useEffect(() => () => { composerEpochRef.current += 1 }, [])
   // Live composer caret, kept current by ChatInput (onSelect / click / typing).
   const ownCaretRef = useRef<{ start: number; end: number } | null>(null)
   const voiceCaretRef = host.caretRef ?? ownCaretRef
@@ -392,7 +444,10 @@ export function useComposerVoice(host: ComposerVoiceHost) {
     if (write) {
       noteVoiceWrite(write.value, write.text)
       const valueChanged = write.value !== input.value
-      if (valueChanged) setInput(write.value)
+      // The stream's whole transcript since the capture or the last cut, not
+      // this write's span alone, which starts over after a final or words
+      // typed over; a rollback leaves none.
+      if (valueChanged) setInput(write.value, joinTranscript([...result.state.parts.parts]))
       if (valueChanged && write.caret !== null) {
         voicePendingCaretRef.current = write.caret
         if (!result.state.stopped) {
@@ -437,7 +492,7 @@ export function useComposerVoice(host: ComposerVoiceHost) {
    * Deliberately does NOT auto-submit or reopen the live span: this is a
    * correction to a finished transcript, not a new dictation.
    */
-  const polishDictation = useCallback((raw: string, written: string, end: number) => {
+  const polishDictation = useCallback((raw: string, written: string, end: number, afterStop = false) => {
     const start = end - raw.length
     // The span invariant, checked rather than assumed: `spliceDictationText` owns
     // where the transcript landed, and if its separator handling ever changes this
@@ -469,29 +524,44 @@ export function useComposerVoice(host: ComposerVoiceHost) {
         // Byte-identical or nothing. See the doc comment: this is the whole
         // protection for text the user typed after the transcript landed.
         if (inputRef.current !== written) return
+        // Words a Stop left stay as heard while a later capture holds a span: its
+        // words are placed against this text.
+        if (afterStop && startGenRef.current !== capture && spanRef.current.owned) return
+        // A later capture's words will land at a place inside the text this would
+        // rewrite (pinned by its Stop, or the live selection while it opens or
+        // records), and that place has no counterpart in the tidied text.
+        const pin = startGenRef.current !== capture ? spanRef.current.stopCaret ?? (startingRef.current || voiceRef.current.recording ? voiceCaretRef.current : null) : null
+        if (pin && [pin.start, pin.end].some(p => p > start && p < end)) return
         const next = written.slice(0, start) + res.text + written.slice(end)
         if (next === written) return
         // A reply for an earlier capture rewrites text that capture left in the
-        // composer. A release armed since belongs to a later capture and did not
-        // dictate this, so it must not send it: drop it and keep the draft.
-        if (startGenRef.current !== capture) releaseSubmitRef.current = null
-        else noteVoiceWrite(next, res.text)
+        // composer. A release a later capture armed over exactly that text moves
+        // with it and still sends only once its own capture's words land; any
+        // other release is dropped and the draft kept.
+        const release = releaseSubmitRef.current
+        if (startGenRef.current === capture) noteVoiceWrite(next, res.text)
+        else if (release?.expected === written) release.expected = next
+        else releaseSubmitRef.current = null
+        const polishedEnd = start + res.text.length
+        const throughPolish = (selection: DictationCaret | null) => mapSelectionThroughWrite(
+          selection,
+          start,
+          { caret: end, replacementEnd: end },
+          { caret: polishedEnd, replacementEnd: polishedEnd },
+        )
         const span = spanRef.current
         spanRef.current = {
           ...span,
           preWrite: span.preWrite ?? written,
           lastWritten: next,
           uncommittedWrites: [...span.uncommittedWrites, next],
+          // A later capture stopped before its words came has pinned where
+          // they will land, and this write moves that place too.
+          stopCaret: span.stopCaret && throughPolish(span.stopCaret),
         }
-        const polishedEnd = start + res.text.length
-        const mapped = mapSelectionThroughWrite(
-          voiceCaretRef.current,
-          start,
-          { caret: end, replacementEnd: end },
-          { caret: polishedEnd, replacementEnd: polishedEnd },
-        )
+        const mapped = throughPolish(voiceCaretRef.current)
         const caretTarget = mapped.start === mapped.end ? mapped.start : mapped
-        setInput(next)
+        setInput(next, res.text, true, startGenRef.current === capture)
         voicePendingCaretRef.current = caretTarget
         voiceCaretRef.current = mapped
       })
@@ -565,7 +635,13 @@ export function useComposerVoice(host: ComposerVoiceHost) {
       const before = spanRef.current
       const result = dispatchSpan({ type: 'final', parts, session: transcriptSession })
       const write = result.write
-      const fresh = before.owned && !before.appendDisarmed
+      // The utterance's span while its words are still the dictation's own: an
+      // edit seen before this final drops it, and one this final sees first
+      // sets `edited`. A final that placed none of its words counts as an edit
+      // too. A Stop needs no case of its own, because its final comes once the
+      // socket drains, with the whole transcript.
+      const owned = result.edited || (!write && result.dictatedEnd === undefined) ? null : before.owned
+      const fresh = owned
         ? joinTranscript([...parts.parts].slice(before.shown))
         : write?.text ?? ''
       if (!write && !fresh) return
@@ -573,9 +649,9 @@ export function useComposerVoice(host: ComposerVoiceHost) {
       if (!write) noteVoiceWrite(written, fresh)
       composerEpochRef.current += 1
       setPolishError(null)
-      if (sttPolishRef.current && fresh && before.owned && !before.appendDisarmed) {
-        const end = result.dictatedEnd ?? before.owned.write.caret
-        polishDictation(fresh, written, end)
+      if (sttPolishRef.current && !rawCaptureRef.current && fresh && owned) {
+        const end = result.dictatedEnd ?? owned.write.caret
+        polishDictation(fresh, written, end, before.stopped)
       }
       if (releaseSubmitRef.current) setReleaseTick(t => t + 1)
       return
@@ -588,7 +664,7 @@ export function useComposerVoice(host: ComposerVoiceHost) {
     if (held) releaseSubmitRef.current = null
     noteVoiceWrite(spliced.value, text)
     if (spliced.value !== base) {
-      setInput(spliced.value)
+      setInput(spliced.value, text)
       markDictated(target, dictationScopeRef.current)
       voicePendingCaretRef.current = spliced.caret
       if (held) {
@@ -599,7 +675,7 @@ export function useComposerVoice(host: ComposerVoiceHost) {
     }
     composerEpochRef.current += 1
     setPolishError(null)
-    if (sttPolishRef.current && text) polishDictation(text, spliced.value, spliced.caret)
+    if (sttPolishRef.current && !rawCaptureRef.current && text) polishDictation(text, spliced.value, spliced.caret)
     if (releaseSubmitRef.current) setReleaseTick(t => t + 1)
   }, [dispatchSpan, isComposerFor, inputRef, setInput, spliceDictation, voicePendingCaretRef, polishDictation, noteVoiceWrite])
 
@@ -622,13 +698,13 @@ export function useComposerVoice(host: ComposerVoiceHost) {
   }, [dispatchSpan, streamingCapture])
 
   // Semantic endpointing submits only an untouched, fully landed capture.
-  const onEndpoint = useCallback(() => {
+  const onEndpoint = useCallback((nextBegan: boolean, beganAt?: number) => {
     const span = spanRef.current
     if (
       span.disarmed || span.appendDisarmed || span.stopped || span.composing
       || span.held || span.pending || userEditedRef.current
     ) return
-    onAutoSubmitRef.current?.()
+    onAutoSubmitRef.current?.(nextBegan, beganAt)
   }, [])
 
   // The composer reports one composition state for both editors. Dictation
@@ -773,8 +849,11 @@ export function useComposerVoice(host: ComposerVoiceHost) {
    *
    * `holdReports` passes through to `voice.start`: the key opens capture before
    * it knows whether the press is dictation, so its failure waits for that.
+   * So does `duplex`: a reply being read aloud keeps playing. So does `wanted`,
+   * asked after each wait of the start: false releases what it opened and
+   * records nothing.
    */
-  const startVoice = useCallback((opts?: { silent?: boolean; holdReports?: boolean }): Promise<void> | void => {
+  const startVoice = useCallback((opts?: { silent?: boolean; holdReports?: boolean; duplex?: boolean; wanted?: () => boolean }): Promise<void> | void => {
     // A typing-locked composer takes no dictation: the transcript would edit a
     // read-only draft. The mic button and the push-to-talk key both come here.
     if (startBlockedRef.current) return
@@ -810,17 +889,19 @@ export function useComposerVoice(host: ComposerVoiceHost) {
     // A previous capture still owns a finished remainder waiting for the IME.
     if (streamEnabledRef.current && !spanRef.current.disarmed && spanRef.current.pending) return
     captureStreamingRef.current = streamEnabledRef.current
+    rawCaptureRef.current = !!opts?.duplex
     startingRef.current = true
     // Nothing is draining past this point, so a left chat's stream has ended.
     detachedStreamRef.current = null
     const streaming = streamingCapture()
-    if (streaming) dispatchSpan({ type: 'start' })
+    if (streaming) dispatchSpan({ type: 'start', keepsSpanOnEdit: rawCaptureRef.current })
     // A release still waiting on the previous capture ends here: its words are
     // already in the composer, and this capture is about to add to them.
     releaseSubmitRef.current = null
     setTranscriptStarted(false)
     userEditedRef.current = false
     setEditedDuringCapture(false)
+    writeRunRef.current = null
     if (streaming && composerComposingRef.current) {
       const compositionActive = composerCompositionActiveRef.current?.() ?? true
       if (compositionActive) dispatchSpan({ type: 'compositionStart' })
@@ -836,7 +917,8 @@ export function useComposerVoice(host: ComposerVoiceHost) {
     setPolishError(null)
     setMicOwner(instanceId, sessionIdRef.current)
     const gen = ++startGenRef.current
-    const started = voice.start(opts?.holdReports ? { holdReports: true } : undefined)
+    const startOpts = { ...(opts?.holdReports ? { holdReports: true } : {}), ...(opts?.duplex ? { duplex: true } : {}), ...(opts?.wanted ? { wanted: opts.wanted } : {}) }
+    const started = voice.start(Object.keys(startOpts).length ? startOpts : undefined)
     // The release effect re-checks once the engine has reported the outcome.
     // Only THIS start's settle clears the latch it set.
     return Promise.resolve(started).finally(() => { if (gen === startGenRef.current) startingRef.current = false })
@@ -1001,22 +1083,30 @@ export function useComposerVoice(host: ComposerVoiceHost) {
   // prevents cross-slot leakage precisely — no blanket disarm needed here).
   // Resetting the model disarms delayed stream delivery. Batch delivery is
   // routed by its captured session and does not read the streaming model.
+  // A stream that `follows` its host (useVoiceInput) is the one exception: its
+  // host keeps the same field in the new session, so its span, caret and
+  // capture carry on there.
   useEffect(() => {
     const left = redeliveredForRef.current
-    // The first switch away records it; the span is disarmed from then on.
-    if (left !== sessionId && left && streamingCapture() && !detachedStreamRef.current) {
-      const shown = liveStreamShown()
-      detachedStreamRef.current = shown ? { session: left, ...shown } : null
+    const follows = voiceRef.current.follows
+    if (follows) {
+      if (micOwner === instanceId) setMicOwner(instanceId, sessionId)
+    } else {
+      // The first switch away records it; the span is disarmed from then on.
+      if (left !== sessionId && left && streamingCapture() && !detachedStreamRef.current) {
+        const shown = liveStreamShown()
+        detachedStreamRef.current = shown ? { session: left, ...shown } : null
+      }
+      if (streamingCapture()) dispatchSpan({ type: 'reset' })
+      // Drop the previous slot's caret so dictating in a freshly switched-to slot
+      // (without touching its composer) appends to that slot's draft instead of
+      // inserting at the old slot's offset.
+      voiceCaretRef.current = null
     }
-    if (streamingCapture()) dispatchSpan({ type: 'reset' })
-    // Drop the previous slot's caret so dictating in a freshly switched-to slot
-    // (without touching its composer) appends to that slot's draft instead of
-    // inserting at the old slot's offset.
-    voiceCaretRef.current = null
     // Leaving the chat ends a waiting release: the send must never land in the
     // chat switched to, and coming back finds the transcript as a draft.
     releaseSubmitRef.current = null
-    if (voiceRef.current.recording) voiceRef.current.toggle()
+    if (!follows && voiceRef.current.recording) voiceRef.current.toggle()
     // A batch transcript that settled while no composer showed its session is
     // held by the inbox; this composer may be that session's now. Not on mount:
     // subscribing hands it over after the host's own mount effects (its draft
@@ -1095,6 +1185,8 @@ export function useComposerVoice(host: ComposerVoiceHost) {
     // release itself), nothing is left for a waiting release to send. This is
     // what makes the release and the endpoint route send at most once between them.
     releaseSubmitRef.current = null
+    // The composer's words are the send's now, not dictation's.
+    writeRunRef.current = null
     const live = voiceRef.current
     const span = spanRef.current
     const streaming = live.transport === 'stream' || span.held !== null
@@ -1104,6 +1196,29 @@ export function useComposerVoice(host: ComposerVoiceHost) {
       if (live.recording) live.toggle()
     }
   }, [dispatchSpan])
+
+  /**
+   * End one utterance of a running duplex stream and begin the next on the same
+   * socket: the hands-free session's cut at each endpoint. The host has already
+   * put the field back to what it held, and the next words land after it. Nothing
+   * is sent and the capture keeps running, so speech that starts during the cut
+   * is kept. False when no stream of this composer's is recording.
+   */
+  const cutUtterance = useCallback((): boolean => {
+    const live = voiceRef.current
+    if (live.transport !== 'stream' || !live.recording) return false
+    if (!live.cut()) return false
+    composerEpochRef.current += 1
+    setPolishError(null)
+    releaseSubmitRef.current = null
+    voiceCaretRef.current = null
+    dispatchSpan({ type: 'start', keepsSpanOnEdit: rawCaptureRef.current })
+    setTranscriptStarted(false)
+    userEditedRef.current = false
+    setEditedDuringCapture(false)
+    writeRunRef.current = null
+    return true
+  }, [dispatchSpan, voiceCaretRef])
 
   /** Clears both halves, so one dismissal means what the user thinks it means.
    *  Depends on the stable `voice.clearError`, not on `voice`: useVoiceInput
@@ -1115,9 +1230,13 @@ export function useComposerVoice(host: ComposerVoiceHost) {
     voiceClearError()
   }, [voiceClearError])
 
+  /** Whether a release waits for its transcript, to send it. */
+  const sendWaits = useCallback(() => releaseSubmitRef.current !== null, [])
+
   return {
     voice,
     voiceOwned,
+    sendWaits,
     /** A cleanup pass that failed, merged into the capture's error at the boundary. */
     polishError,
     clearVoiceError,
@@ -1129,6 +1248,7 @@ export function useComposerVoice(host: ComposerVoiceHost) {
     toggleVoiceMute,
     cancelVoice,
     disarmForSend,
+    cutUtterance,
     setVoiceComposing,
     setVoiceCompositionCheck,
     micBusyElsewhere,
@@ -1143,6 +1263,8 @@ export function useComposerVoice(host: ComposerVoiceHost) {
     pttBinding,
     /** STT is loaded, on and able to run, so a press of the mic would record. */
     sttReady,
+    /** The speech settings were read, or could not be. */
+    sttKnown: sttConfigLoaded || sttCfgFailed,
     /** `VoiceDisabledModal` state; the host renders the modal and routes its settings link. */
     setup: {
       open: voiceSetupOpen,
@@ -1172,6 +1294,8 @@ export function useComposerVoice(host: ComposerVoiceHost) {
     /** The user edited the composer during this capture, so finishing it
      *  keeps a draft rather than sending. */
     editedDuringCapture,
+    /** Dictation's run of writes this utterance, or null (`DictationWriteRun`). */
+    lastWrite,
     noteUserInput,
     /** The composer reports each new value here while dictation may be live. */
     noteComposerValue,

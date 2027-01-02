@@ -313,7 +313,7 @@ async def check_crew_requires(mgr: Any, instance_id: str, name: str, raw: object
             ),
             PROBE_TIMEOUT_S,
         )
-    except asyncio.TimeoutError:
+    except (asyncio.TimeoutError, routes.CrewCallError):
         status, payload = 0, None
     if not 200 <= status < 300 or not isinstance(payload, dict):
         raise routes.CrewCallError(

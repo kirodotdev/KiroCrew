@@ -320,7 +320,8 @@ class TestEveryKeyOfTheRunIsEnded:
         ):
             await svc._force_reap("seq1", _JOB_TIMEOUT_SECS + 60, claim=claim)
 
-        assert [called.args[0] for called in group_kill.call_args_list] == [7002, 7001], (
+        # The keys end concurrently, each kill on its own thread: any order is right.
+        assert sorted(called.args[0] for called in group_kill.call_args_list) == [7001, 7002], (
             "the reap ended only the newest agent's key and recorded reaped while the earlier "
             "agent's session, kept alive for its pending sub-agents, still runs"
         )

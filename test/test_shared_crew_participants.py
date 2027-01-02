@@ -139,7 +139,8 @@ def test_a_stored_dropped_id_outside_the_id_grammar_is_not_kept():
             }
         },
     )
-    assert parts.dropped(slot) == 1
+    # The two it cannot read each still stand for someone.
+    assert parts.dropped(slot) == 3
     assert parts.metadata_value(slot)["dropped_ids"] == [CAROL.id]
 
 
@@ -179,11 +180,15 @@ async def test_a_resume_replaying_history_adds_no_participant(state):
                 },
                 {"role": "user", "content": "older", "ts": "2026-01-01T00:00:01+00:00"},
             ],
-            broadcast_rows=True,
         )
 
     await asyncio.create_task(resume_request())
     assert parts.ordered(slot) == []
+    # A stored question that names nobody is not attributed to the person who reopened the chat.
+    assert [attr.MESSAGE_AUTHOR_META_KEY in (m.get("meta") or {}) for m in slot.messages] == [
+        True,
+        False,
+    ]
 
 
 def test_a_stored_label_is_redacted_on_read_back():
@@ -212,7 +217,8 @@ def test_participants_survive_a_full_save_and_restart(state):
     path = state.conversation_log._path(slot_history_key(slot))
     with open(path, encoding="utf-8") as f:
         line = json.loads(f.readline())
-    assert [e["principal"]["id"] for e in line["participants"]["entries"]] == [ALICE.id, BOB.id]
+    stored = [e["principal"]["id"] for e in line["participants"]["entries"]]
+    assert stored == sorted([ALICE.id, BOB.id])
     assert line["participants"]["dropped_ids"] == []
     assert line["participants"]["dropped_more"] == 0
 
@@ -245,7 +251,9 @@ def test_people_lists_a_persisted_writer_after_a_restart(state, monkeypatch):
     assert (bob["first_seen_at"], bob["last_seen_at"], bob["sessions_created"]) == (None, None, 0)
 
 
-def test_an_unreadable_or_non_person_stored_entry_reads_as_nobody():
+def test_an_unreadable_or_non_person_stored_entry_names_nobody_and_counts_one_dropped():
+    """It draws no initials; each counts as one more dropped person, which the next save
+    keeps, so a restart never reads a damaged list as empty."""
     slot = _PartSlot("parts-damaged")
     parts.restore_from_metadata(
         slot,
@@ -266,15 +274,14 @@ def test_an_unreadable_or_non_person_stored_entry_reads_as_nobody():
         },
     )
     assert sorted(_ids(slot)) == sorted([BOB.id, ALICE.id, CAROL.id])
-    assert parts.dropped(slot) == 0
+    # Three entries, plus a dropped list and a count it cannot read.
+    assert parts.dropped(slot) == 5
     parts.restore_from_metadata(slot, {"participants": ["a", "list"]})
     assert parts.ordered(slot) == []
-    assert (
-        codec.encode(
-            slot, folds=codec.SaveFolds(memory_mode=slot.memory_mode, created_at=slot.created_at)
-        ).get("participants")
-        is None
-    )
+    assert parts.dropped(slot) == 1
+    assert codec.encode(
+        slot, folds=codec.SaveFolds(memory_mode=slot.memory_mode, created_at=slot.created_at)
+    ).get("participants") == {"entries": [], "dropped_ids": [], "dropped_more": 1}
 
 
 def test_the_slot_projection_carries_participants(state):

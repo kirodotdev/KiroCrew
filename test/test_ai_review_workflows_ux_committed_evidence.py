@@ -18,6 +18,7 @@ from ai_review_workflows_helpers import (
     DESIGN_LANES,
     EVIDENCE_ERR_TRAP,
     FORK_ATTACHMENT_STEP,
+    GIT_BASH_SIGNAL_CRASH,
     ROOT,
     UX_REVIEW_STEP,
     UxEvidenceGateHarness,
@@ -816,3 +817,22 @@ def test_the_harness_err_trap_names_only_the_command_that_stopped_the_step(
     assert len(lines) == 1, out.stderr
     assert lines[0].startswith("evidence step: exit 1 at "), out.stderr
     assert lines[0].endswith(": grep -q stop-marker <<< x"), out.stderr
+
+
+class TestAGitBashCrashIsNamed(UxEvidenceGateHarness):
+    """A shell killed by Git for Windows' runtime is no verdict on the evidence step."""
+
+    @pytest.mark.parametrize("expect_failure", [False, True])
+    def test_the_crash_fails_the_test_and_says_so(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, expect_failure: bool
+    ) -> None:
+        run = subprocess.run
+
+        def crash_the_step(argv, *args, **kwargs):
+            if "BASE_SHA" not in (kwargs.get("env") or {}):
+                return run(argv, *args, **kwargs)  # the harness's own jq probe
+            return subprocess.CompletedProcess(argv, GIT_BASH_SIGNAL_CRASH, "got this far", "")
+
+        monkeypatch.setattr(subprocess, "run", crash_the_step)
+        with pytest.raises(AssertionError, match="(?s)Git Bash itself died.*got this far"):
+            self._run_evidence_gate(tmp_path, "base", tmp_path, expect_failure=expect_failure)

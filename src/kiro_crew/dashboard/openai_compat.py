@@ -22,11 +22,14 @@ from typing import Any
 
 from aiohttp import web
 
+from kiro_crew import chat_names
 from kiro_crew import members as members_mod
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.context import _neutralize_structural_markers
 from kiro_crew.context_assembly.markers import _apply_marker_spans, _marker_spans
+from kiro_crew.dashboard import owed_tabs
 from kiro_crew.dashboard import sandboxed_internal_caller as _sandboxed
+from kiro_crew.dashboard import tab_waits
 from kiro_crew.dashboard.chat_delivery import TURN_ACTOR_META_KEY
 from kiro_crew.dashboard.chat_handlers import _retract_failed_newborn, write_sse_or_abort
 from kiro_crew.dashboard.chat_regenerate import PERSON_REQUEST_META_KEY
@@ -37,12 +40,15 @@ from kiro_crew.dashboard.chat_utils import (
     TRANSIENT_RETRY_KIND,
     _sync_dashboard_slots,
 )
+from kiro_crew.dashboard.handlers.prompts_authoring import _utf8_or_none
+from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
 from kiro_crew.dashboard.kiro_readiness import (
     KAS_TURN_REFUSED_CODE,
     reject_if_kiro_unverified,
     rerun_signs_in_via_kiro_cli,
     turn_gate_target,
 )
+from kiro_crew.dashboard.outside_text import sender_is_outside
 from kiro_crew.dashboard.relay_archive import (
     CRON_RUN_READ_ONLY_CODE,
     CRON_RUN_READ_ONLY_ERROR,
@@ -63,7 +69,12 @@ from kiro_crew.dashboard.slot_ownership import (
     app_owns_slot,
     app_owns_slot_session,
 )
-from kiro_crew.dashboard.state import DashboardState, _normalize_slot_key, load_window_off_loop
+from kiro_crew.dashboard.state import (
+    DashboardState,
+    _normalize_slot_key,
+    append_and_surface,
+    load_window_off_loop,
+)
 from kiro_crew.dashboard.turn_dispatch import chat_turn_timeout_secs
 from kiro_crew.prompt_segments import (
     SOURCE_INJECTED,
@@ -73,6 +84,7 @@ from kiro_crew.prompt_segments import (
 )
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
+from kiro_crew.shared_crew.turn_sender import sender_of
 from kiro_crew.tracing import inbound as trace_inbound
 from kiro_crew.validation import _AGENT_NAME_RE, is_registered_agent_name
 
@@ -81,7 +93,7 @@ logger = logging.getLogger(__name__)
 _OPENAI_OBJECT_CHAT = "chat.completion"
 _OPENAI_OBJECT_CHUNK = "chat.completion.chunk"
 _MAX_MESSAGES = 200
-_MAX_PROMPT_BYTES = 100 * 1024  # 100 KiB
+_MAX_PROMPT_BYTES = 100 * 1024
 _REDACT_MARGIN = 256  # hold back chars >= max redactable pattern length
 _UNSUPPORTED_ROLES = frozenset(("tool", "function"))
 
@@ -160,7 +172,10 @@ def _flatten_messages(messages: list[dict[str, Any]]) -> str:
     last_user = ""
     system_parts: list[str] = []
     context_parts: list[str] = []
-    for msg in messages:
+    request_at = max(
+        (i for i, msg in enumerate(messages) if msg.get("role", "user") == "user"), default=-1
+    )
+    for index, msg in enumerate(messages):
         role = msg.get("role", "user")
         content = msg.get("content") or ""
         if isinstance(content, list):
@@ -171,7 +186,9 @@ def _flatten_messages(messages: list[dict[str, Any]]) -> str:
             # A scalar (or null) content is off-spec but must not 500: coerce
             # before the scrubbers, which are string-only.
             content = "" if content is None else str(content)
-        content = _scrub_caller_fences(_neutralize_structural_markers(content))
+        # The request keeps the code it holds, as ``build_message`` leaves it.
+        content = _neutralize_structural_markers(content, typed=index == request_at)
+        content = _scrub_caller_fences(content)
         if role == "user":
             if last_user:
                 context_parts.append(f"[Previous user message] {last_user}")
@@ -206,6 +223,48 @@ def _redact(text: str) -> str:
     text, _ = redact_exfiltration_urls(text)
     text, _ = redact_credentials(text)
     return text
+
+
+def _audit_app_unscoped(app: str, key: str) -> None:
+    sel().log_api_access(
+        caller=app,
+        operation="openai_compat.chat",
+        outcome="denied",
+        source="app_isolation",
+        resources=f"slot={key}",
+        error="app cannot access unscoped slots",
+    )
+
+
+def _app_unscoped() -> web.Response:
+    return web.json_response(
+        {"error": {"message": "app cannot reach unscoped slots", "type": "forbidden"}}, status=403
+    )
+
+
+def _name_refused(app: str) -> web.Response:
+    """The answer for a name that holds a credential and is no open chat of the caller's."""
+    refusal = chat_names.refuse("openai_compat.chat", app, openai=True)
+    return _app_unscoped() if app else refusal
+
+
+def _still_loading_response() -> web.Response:
+    """The caller named a tab of its own that the startup restore has yet to bring."""
+    error = {
+        "message": "Session is still loading",
+        "type": "invalid_request_error",
+        "code": "session_loading",
+    }
+    return web.json_response(
+        {"error": error, "code": "session_loading"}, status=409, headers=tab_waits.ASK_AGAIN
+    )
+
+
+def _stopped_response(stopped: owed_tabs.StoppedBeforeStart) -> web.Response:
+    """The tab was stopped while the prompt waited for it."""
+    code = "stopped_before_start"
+    error = {"message": str(stopped), "type": "invalid_request_error", "code": code}
+    return web.json_response({"error": error, "code": code}, status=409)
 
 
 def _foreign_slot_response() -> web.Response:
@@ -399,7 +458,20 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
             {"error": {"message": "no user message found", "type": "invalid_request_error"}},
             status=400,
         )
-    if len(prompt.encode("utf-8")) > _MAX_PROMPT_BYTES:
+    encoded = _utf8_or_none(prompt)
+    if encoded is None:
+        return web.json_response(
+            {
+                "error": {
+                    "message": "prompt must be valid Unicode text",
+                    "type": "invalid_request_error",
+                    "code": "content_not_encodable",
+                },
+                "code": "content_not_encodable",
+            },
+            status=400,
+        )
+    if len(encoded) > _MAX_PROMPT_BYTES:
         return web.json_response(
             {"error": {"message": "prompt too large", "type": "invalid_request_error"}},
             status=413,
@@ -418,6 +490,18 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
     sandboxed = await _sandboxed.is_sandboxed_internal_caller(request)
     if sandboxed and await _sandboxed.chat_send_refusal(request) is not None:
         return _session_required_response()
+    if slot_id:
+        app = request.get("app", "")
+        try:
+            slot_id = await chat_names.usable(state, slot_id, app, own=True)
+        except owed_tabs.ChatStillLoading:
+            return _still_loading_response()
+        except owed_tabs.StoppedBeforeStart as stopped:
+            return _stopped_response(stopped)
+        if not slot_id:
+            return _name_refused(app)
+    # What such an agent sends is no more the owner's crew's than the turn it runs in.
+    outside = sandboxed and sender_is_outside(state, await _sandboxed.attested_session(request))
     normalized_slot_id = _normalize_slot_key(slot_id) if slot_id else ""
     if request.get("app", "") and normalized_slot_id.casefold().startswith(
         members_mod.DM_SLOT_KEY_PREFIX
@@ -431,6 +515,22 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
             error="app cannot access member slots",
         )
         return _app_not_found_response()
+    # Before anything reads the slot: a saved tab the startup restore still owes is waited
+    # for, or its caller is told that it is still loading. An app waits only for a chat whose
+    # own line names it. It can never mint a slot here (the fresh slot has no app), so every
+    # other name, saved or not, is refused below alike.
+    if slot_id and normalized_slot_id not in state._slots:
+        outcome = await tab_waits.wait_for_chat(
+            state,
+            normalized_slot_id,
+            owed_tabs.SEND_WAIT_SECONDS,
+            app=request.get("app", ""),
+            act="message",
+        )
+        if outcome == owed_tabs.LOADING:
+            return _still_loading_response()
+        if outcome == owed_tabs.STOPPED:
+            return _stopped_response(owed_tabs.StoppedBeforeStart())
     existing_member_slot = None
     if slot_id:
         existing = state._slots.get(normalized_slot_id)
@@ -506,27 +606,21 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
         # Membership must be checked on the canonical (filename-charset) key —
         # get_or_create_slot folds unsafe chars, so a raw slot_id may map to an
         # existing slot even when the raw string is absent from _slots.
-        # Authorization first: an app caller can never mint a slot here (the fresh slot
-        # has no app, so it is refused below exactly as for any unknown key), so only
-        # the dashboard's own caller is told a restored tab is still loading.
-        if not request.get("app", "") and await state.session_still_loading(
-            _normalize_slot_key(slot_id)
-        ):
-            return web.json_response(
-                {
-                    "error": {
-                        "message": "Session is still loading",
-                        "type": "invalid_request_error",
-                        "code": "session_loading",
-                    },
-                    "code": "session_loading",
-                },
-                status=409,
-            )
         freshly_created = _normalize_slot_key(slot_id) not in state._slots
+        if freshly_created and slot_id.reuse_only:  # its chat closed meanwhile
+            return _name_refused(request.get("app", ""))
         try:
             slot = state.get_or_create_slot(slot_id)
         except ValueError as exc:
+            request_app = request.get("app", "")
+            live = state._slots.get(normalized_slot_id)
+            if request_app and not app_owns_slot(request_app, live):
+                # A slot made here would be no app's, so the app gets the answer it gets for
+                # any name it holds no chat under: which names are saved chats still coming
+                # back after a restart is not its to know. For its own chat, still being
+                # built, it is told to ask again.
+                _audit_app_unscoped(request_app, normalized_slot_id)
+                return _app_unscoped()
             # The constructor's refusals (member-* key reservation,
             # memory-mode mismatch) map to a 409 in the OpenAI error shape —
             # the same translation the send and slot-create paths perform.
@@ -648,13 +742,13 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
                 resources="ephemeral",
                 error="app cannot create ephemeral unscoped slots",
             )
-            return web.json_response(
-                {"error": {"message": "app cannot reach unscoped slots", "type": "forbidden"}},
-                status=403,
-            )
-        slot_name = f"oai-{completion_id}"
+            return _app_unscoped()
+        slot_name = chat_names.ClearedName(f"oai-{completion_id}")
         freshly_created = True
-        slot = state.get_or_create_slot(slot_name)
+        # A person's new chat runs in its Bot's workspace. A caller that is not signed in
+        # as one (the internal secret, whatever holds it) keeps the default one.
+        place = "default" if request.get("internal_auth") is True else None
+        slot = state.get_or_create_slot(slot_name, workspace=place)
         # One request's slot, popped when it returns: nobody views its card.
         slot._dashboard_card_exempt = True
 
@@ -670,20 +764,10 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
     is_dashboard_caller = request_app == ""
     if not is_dashboard_caller:
         if not slot._app:
-            sel().log_api_access(
-                caller=request_app,
-                operation="openai_compat.chat",
-                outcome="denied",
-                source="app_isolation",
-                resources=f"slot={slot.key}",
-                error="app cannot access unscoped slots",
-            )
+            _audit_app_unscoped(request_app, slot.key)
             if slot_id and freshly_created:
                 state._slots.pop(slot.key, None)
-            return web.json_response(
-                {"error": {"message": "app cannot reach unscoped slots", "type": "forbidden"}},
-                status=403,
-            )
+            return _app_unscoped()
         if request_app != slot._app:
             sel().log_api_access(
                 caller=request_app,
@@ -876,7 +960,22 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
         # `POST /api/chat`, so a regenerate of a one-message request keeps the
         # agent's limits too.
         row_meta = {**(row_meta or {}), TURN_ACTOR_META_KEY: "crew"}
-    slot.append("user", prompt, "msg msg-u", meta=row_meta)
+    if freshly_created:
+        # A slot of this request alone: no chat shows it, so the row goes nowhere live.
+        slot.append("user", prompt, "msg msg-u", meta=row_meta)
+    else:
+        # A named chat may be open, and the caller is a program, not its composer: the
+        # row is sent now, with the display redaction (it can repeat model output).
+        append_and_surface(
+            state,
+            slot,
+            "user",
+            prompt,
+            "msg msg-u",
+            meta=row_meta,
+            broadcast_user=True,
+            display_redacted=True,
+        )
 
     # SEL audit for tool invocation visibility
     sel().log_api_access(
@@ -909,6 +1008,15 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
                     slot,
                     prompt,
                     _directive_user_origin=is_dashboard_caller and not sandboxed,
+                    # The owner's own request, never a teammate's or a bare secret's: the
+                    # chat's Trust or YOLO answers no other person's turn.
+                    _directive_owner_origin=(
+                        persons_request and is_host_owner_dashboard_request(request)
+                    ),
+                    # A teammate's request carries its own mark: the turn's entry holds
+                    # the owner's turn rights for it only in a session.
+                    _directive_teammate_origin=sender_of(request) if persons_request else (),
+                    _outside_text=outside,
                     # The prompt is the flattened conversation, not one typed
                     # message: it never starts a KAS MCP sign-in.
                     _message_is_typed=False,

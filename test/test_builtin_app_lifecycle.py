@@ -467,6 +467,8 @@ class TestBuiltinConfigSyncHoldsBothConfigLocks:
         ):
             mock_enable.return_value = type("R", (), {
                 "ok": True,
+                "notice": "",
+                "warnings": (),
                 "to_dict": lambda self: {"ok": True, "name": _TEST_BUILTIN, "message": "e"},
             })()
             resp = await handle_enable_app(self._request(_TEST_BUILTIN, state))
@@ -554,6 +556,8 @@ class TestAppStateFramesFollowTheLifecycleLock:
         def ok(message):
             return type("R", (), {
                 "ok": True,
+                "notice": "",
+                "warnings": (),
                 "to_dict": lambda self: {"ok": True, "name": _TEST_BUILTIN, "message": message},
             })()
 

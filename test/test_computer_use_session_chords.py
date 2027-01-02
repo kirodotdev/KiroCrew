@@ -17,6 +17,7 @@ from mcp_computer_helpers import fake_backend_fixture  # noqa: F401 -- fixtures 
 from mcp_computer_helpers import home_fixture  # noqa: F401
 from mcp_computer_helpers import keystone_fixture  # noqa: F401
 from mcp_computer_helpers import _dispatch, _enable, _get_state
+from named_cases_helpers import named_cases
 from test_computer_use_focus_take_audit import _search_index
 
 from kiro_crew.computer_use import keymap, policy
@@ -70,6 +71,7 @@ _RFC_ROWS = {
         "win+e",
         "win+r",
         "win+s",
+        "win+q",
         "win+x",
         "win+i",
         "win+a",
@@ -138,7 +140,8 @@ class TestTheClosedSet:
         assert keymap.parse_spec(spelling) != keymap.parse_spec(row)
         assert _refusal(spelling) == _refusal(row).replace(row, spelling)
 
-    @pytest.mark.parametrize(
+    _OTHER_CHORDS = named_cases(
+        "test_every_other_chord_keeps_its_route",
         "spec",
         [
             "win+up",
@@ -153,8 +156,6 @@ class TestTheClosedSet:
             "d",
         ],
     )
-    def test_every_other_chord_keeps_its_route(self, spec) -> None:
-        assert _refusal(spec) is None
 
     @pytest.mark.parametrize("platform", [PLATFORM_MACOS, PLATFORM_LINUX, "fake"])
     @pytest.mark.parametrize("spec", ["win+d", "alt+tab", "ctrl+esc", "cmd+a"])
@@ -166,8 +167,20 @@ class TestTheClosedSet:
             keymap.parse_spec("win")
         assert _refusal("win") is None
 
-    @pytest.mark.parametrize("spec", ["", "cmd+", "hyper+d", "win+nosuchkey"])
-    def test_a_spec_the_grammar_refuses_is_left_to_that_refusal(self, spec) -> None:
+    @pytest.mark.parametrize(
+        "spec",
+        [
+            *_OTHER_CHORDS,
+            *named_cases(
+                "test_a_spec_the_grammar_refuses_is_left_to_that_refusal",
+                "spec",
+                ["", "cmd+", "hyper+d", "win+nosuchkey"],
+            ),
+        ],
+    )
+    def test_a_chord_outside_the_set_or_a_spec_the_grammar_refuses_is_not_refused_here(
+        self, spec
+    ) -> None:
         assert _refusal(spec) is None
 
     def test_a_bad_row_refuses_every_windows_key_press(self, monkeypatch) -> None:
@@ -180,6 +193,27 @@ class TestTheClosedSet:
             assert _refusal("ctrl+s", PLATFORM_MACOS) is None
         finally:
             policy._session_chord_effects.cache_clear()
+
+
+class TestWinQOpensSearchLikeWinS:
+    """``win+q`` opens Windows Search, the surface the refused ``win+s`` opens."""
+
+    def test_win_q_is_refused_on_windows_as_a_system_surface(self) -> None:
+        refusal = _refusal("win+q")
+        assert refusal is not None
+        assert "would open a system surface over the user's app," in refusal
+        assert _refusal("win+Q") is not None
+
+    @pytest.mark.parametrize("platform", [PLATFORM_MACOS, PLATFORM_LINUX, "fake"])
+    def test_win_q_off_windows_is_unchanged(self, platform) -> None:
+        assert _refusal("win+q", platform) is None
+
+    @pytest.mark.parametrize(
+        "spec",
+        ["win+left", "win+up", "win+right", "win+down", "ctrl+q", "ctrl+c", "ctrl+s", "q"],
+    )
+    def test_snaps_and_an_apps_own_shortcuts_still_pass(self, spec) -> None:
+        assert _refusal(spec) is None
 
 
 class _WindowsFake(FakeComputerUseBackend):

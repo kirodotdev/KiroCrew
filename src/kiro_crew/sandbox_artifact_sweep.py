@@ -14,7 +14,7 @@ import time
 from typing import TYPE_CHECKING
 
 from kiro_crew import platform_compat, sandbox_mount_sweep
-from kiro_crew.sandbox_argv import (
+from kiro_crew.sandbox_run_dir import (
     _LAUNCHER_MAX_AGE_SECONDS,
     _LAUNCHER_SCRIPT_SUFFIX,
     _LEGACY_LAUNCHER_DIR,

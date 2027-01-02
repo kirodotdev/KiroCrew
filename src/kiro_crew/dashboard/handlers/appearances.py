@@ -459,7 +459,7 @@ async def api_appearance_delete(request: web.Request) -> web.Response:
         logger.warning("appearances: pack delete refused, the crew list could not be read")
         return web.json_response(
             {
-                "error": "the crew list could not be read, so the pack was not deleted",
+                "error": "The crew list could not be read. Try again.",
                 "code": "config_unreadable",
             },
             status=503,

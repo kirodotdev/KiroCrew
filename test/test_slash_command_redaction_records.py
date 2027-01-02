@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from chat_test_helpers import _make_state
@@ -48,6 +48,8 @@ class _Slot:
         self._pending_steers: list[str] = []
         self._steer_retract = None
         self._steer_clear = None
+        self._desktop_ask = None
+        self._native_subagent_output: dict[str, list[str]] = {}
 
     def append(self, role, content, cls="", ts="", *, meta=None, **_kw):
         row = {"role": role, "content": content, "cls": cls, "meta": meta}
@@ -134,11 +136,15 @@ def test_agent_refusal_records_its_credential(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(
         chat_handlers, "agent_switch_outcome", lambda _r: (False, {"error": f"denied {_GH}"})
     )
+    posted = AsyncMock()
+    monkeypatch.setattr(chat_runner, "_deliver_linked_slack_message", posted)
     slot = _Slot()
+    slot._turn_channel_origin = True
 
     asyncio.run(chat_runner._handle_agent_command(_State(), slot, "fable", "dashboard:main"))
 
     _assert_credential_explained(_reply(slot))
+    assert _GH not in posted.await_args.args[-1]
 
 
 def test_answer_without_channel_records_an_echoed_credential() -> None:

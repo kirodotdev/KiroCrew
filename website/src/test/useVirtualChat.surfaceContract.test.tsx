@@ -141,6 +141,7 @@ describe('useVirtualChat: return surface and callback identity', () => {
       'farmIsMeasured',
       'farmRecord',
       'farmRowMounted',
+      'farmScope',
       'getFollow',
       'isAtBottom',
       'measureRef',

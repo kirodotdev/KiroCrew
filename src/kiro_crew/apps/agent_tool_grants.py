@@ -3,7 +3,9 @@
 A manifest's top-level ``agentTools`` block (``apps/manifest_agent_tools.py``) declares MCP
 tools the app serves from its own process. A first-party app's tools are listed on
 ``kirocrew-core`` with no grant (``apps/app_agent_tools.py``). A third-party app's tool
-is listed there only when the owner approved its entry in this family.
+is listed there only when the owner approved its entry in this family, and so is every
+tool of an adopted former built-in beyond the ceiling it lists with no grant
+(``app_agent_tools.ceiling_entries``).
 
 One entry is one tool: ``<tool name>@<digest>``. The digest is the whole SHA-256
 (64 hex characters) over the canonical JSON of the block's route and the tool's
@@ -57,7 +59,7 @@ def tool_entry(route: str, decl: AgentToolDecl) -> str:
     return f"{decl.name}@{digest}"
 
 
-def _block(manifest: Any) -> AgentToolsConfig:
+def manifest_block(manifest: Any) -> AgentToolsConfig:
     """The ``agentTools`` block of a parsed manifest or a raw manifest dict."""
     if isinstance(manifest, dict):
         return AgentToolsConfig.from_value(manifest.get("agentTools"))
@@ -67,14 +69,14 @@ def _block(manifest: Any) -> AgentToolsConfig:
 
 def agent_tool_grant_entries(manifest: Any) -> dict[str, list[str]]:
     """The :data:`GRANT_FAMILY` entries a manifest declares, one per parsed tool."""
-    block = _block(manifest)
+    block = manifest_block(manifest)
     if not block.route:
         return {GRANT_FAMILY: []}
     return {GRANT_FAMILY: [tool_entry(block.route, tool) for tool in block.tools]}
 
 
 def _rows(manifest: Any) -> list[dict[str, str]]:
-    block = _block(manifest)
+    block = manifest_block(manifest)
     if not block.route:
         return []
     return [
@@ -101,22 +103,25 @@ def agent_tools_grant_row(name: str, manifest: Any) -> dict[str, Any]:
     from kiro_crew.apps import app_agent_tools  # noqa: PLC0415
     from kiro_crew.apps.manager import staged_app_grants  # noqa: PLC0415
 
-    if not app_agent_tools.is_third_party(name):
+    tools = app_agent_tools.tool_approval(name, manifest, live=True)
+    if not tools.third_party:
         # A first-party app's tools need no grant, so there is nothing to approve.
         return {}
-
-    from kiro_crew.apps import protected_app_state  # noqa: PLC0415
+    # An adopted former built-in's tools equal to its ceiling need none either.
+    rows = [r for r in rows if r["entry"] not in tools.free]
+    if not rows:
+        return {}
 
     approved = set(staged_app_grants(name, GRANT_FAMILY, lambda: [r["entry"] for r in rows]))
     held = [r for r in rows if r["entry"] not in approved]
-    revoked = protected_app_state.revoked_agent_tools_or_none(name)
-    if revoked is None:
-        revoked = frozenset(r["name"] for r in held)
+    # An unreadable revoked list shows every held tool as off, and offers none. A switch
+    # is shown only for a tool that would list once turned on.
+    off = tools.revoked if tools.revoked is not None else frozenset(r["name"] for r in held)
     return {
         "agentToolsGrant": {
             "approved": [r for r in rows if r["entry"] in approved],
-            "staged": [r for r in held if r["name"] not in revoked],
-            "revoked": [r for r in held if r["name"] in revoked],
+            "staged": [r for r in held if tools.offers(r["entry"])],
+            "revoked": [r for r in held if r["name"] in off and r["entry"] in tools.approvable],
         }
     }
 
@@ -127,5 +132,6 @@ __all__ = [
     "GRANT_FAMILY",
     "agent_tool_grant_entries",
     "agent_tools_grant_row",
+    "manifest_block",
     "tool_entry",
 ]

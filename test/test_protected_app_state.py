@@ -22,7 +22,7 @@ import os
 import pytest
 
 from kiro_crew import member_records, sandbox_leaves
-from kiro_crew.apps import bot_grant_store, flag_grant
+from kiro_crew.apps import bot_grant_store, flag_grant, hosts_grant
 from kiro_crew.apps import manager as manager_mod
 from kiro_crew.apps import protected_app_state, unattended_grant
 from kiro_crew.apps.manager import (
@@ -162,9 +162,10 @@ def test_the_import_carries_an_existing_set_over_once(tmp_path, app_home):
     assert _granted() == [OLD_API]
 
 
-def test_the_import_never_carries_an_unattended_grant(tmp_path, app_home):
-    """No build wrote that family into an app's tree, so an entry found there was planted."""
-    family, entry = unattended_grant.GRANT_FAMILY, unattended_grant.GRANT_ENTRY
+@pytest.mark.parametrize("grant", [unattended_grant, hosts_grant], ids=["unattended", "hosts"])
+def test_the_import_never_carries_an_owner_only_flag_grant(tmp_path, app_home, grant):
+    """No build wrote these families into an app's tree, so an entry found there was planted."""
+    family, entry = grant.GRANT_FAMILY, grant.GRANT_ENTRY
     legacy = {"api": [OLD_API], "events": ["notification"], family: [entry]}
     _legacy_home(tmp_path, stored=True, legacy=legacy)
     # The app's own code can declare the flag in its installed manifest.
@@ -178,7 +179,8 @@ def test_the_import_never_carries_an_unattended_grant(tmp_path, app_home):
     stored = json.loads(protected_app_state.grants_path(APP).read_text(encoding="utf-8"))
     assert (stored["api"], stored["events"]) == ([OLD_API], ["notification"])
     assert stored[family] == []
-    assert unattended_grant.UNATTENDED.refusal(APP) == flag_grant.NOT_APPROVED
+    flag = unattended_grant.UNATTENDED if grant is unattended_grant else hosts_grant.HOSTS
+    assert flag.refusal(APP) == flag_grant.NOT_APPROVED
 
 
 def test_the_import_keeps_a_legacy_record_approving_what_it_declares(tmp_path, app_home):
@@ -283,18 +285,19 @@ def test_a_builtin_registered_after_the_import_approves_what_it_declares(app_hom
     assert staged_app_grants("late-builtin", "api", lambda: [OLD_API]) == [OLD_API]
 
 
-def test_a_failed_uninstall_keeps_the_approvals_and_the_disable(tmp_path, app_home):
+def _delete_refused(dest, **_kwargs):
+    """Fail an uninstall after it withdrew the app's grants."""
+    raise OSError("the file is in use")
+
+
+def test_a_failed_uninstall_keeps_the_approvals_and_the_disable(tmp_path, app_home, monkeypatch):
     _install(tmp_path)
     assert disable_app(APP).ok
     before = protected_app_state.grants_path(APP).read_text(encoding="utf-8")
-    data = app_dir(APP) / "data"
-    if data.exists():
-        data.rmdir()
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
-    data.symlink_to(elsewhere, target_is_directory=True)
+    monkeypatch.setattr(manager_mod, "_rmtree_app_dir", _delete_refused)
 
-    assert not uninstall_app(APP, keep_data=True).ok
+    result = uninstall_app(APP, keep_data=True)
+    assert not result.ok and "the file is in use" in result.error
 
     assert protected_app_state.grants_path(APP).read_text(encoding="utf-8") == before
     assert protected_app_state.owner_disabled(APP)
@@ -373,12 +376,7 @@ def test_a_disable_during_a_failed_uninstall_keeps_its_record(tmp_path, app_home
     from kiro_crew.platform_lock_compat import release_lock, try_acquire_lock
 
     _install(tmp_path)
-    data = app_dir(APP) / "data"
-    if data.exists():
-        data.rmdir()
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
-    data.symlink_to(elsewhere, target_is_directory=True)
+    monkeypatch.setattr(manager_mod, "_rmtree_app_dir", _delete_refused)
 
     reached = threading.Event()
     real_hold = manager_records.hold_app_record_lock
@@ -409,7 +407,8 @@ def test_a_disable_during_a_failed_uninstall_keeps_its_record(tmp_path, app_home
         lock_was_held.append(not got)
 
     monkeypatch.setattr(protected_app_state, "forget_grants", _forget_then_disable)
-    assert not uninstall_app(APP, keep_data=True).ok
+    result = uninstall_app(APP, keep_data=True)
+    assert not result.ok and "the file is in use" in result.error
     disabler.join(30)
 
     assert lock_was_held == [True]

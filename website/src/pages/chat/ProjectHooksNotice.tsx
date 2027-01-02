@@ -1,3 +1,5 @@
+import { queryClient } from '../../api/queryClient'
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
 
 import { api } from '../../api/client'
@@ -161,6 +163,7 @@ function LiveProjectHooksNotice({ message, askAgent }: { message: ChatMessage; a
   // never shows the state it was written in; the opposite link always undoes it.
   const [isOn, setIsOn] = useState(startedOn)
   const enable = !isOn
+  const held = useOwnerOnlyAction('project_code.trust', queryClient)
   const [state, setState] = useState<'idle' | 'saving' | 'saved' | 'failed'>('idle')
   const [error, setError] = useState<{
     sentence: string
@@ -246,7 +249,9 @@ function LiveProjectHooksNotice({ message, askAgent }: { message: ChatMessage; a
       setState('failed')
     }
   }
-  const toggle = (
+  const toggle = held ? (
+    <span data-testid="project-hooks-notice-owner-only" className="text-muted">{i18nT('sharedCrew.owner_only')}</span>
+  ) : (
     <button
       type="button"
       data-testid="project-hooks-notice-toggle"

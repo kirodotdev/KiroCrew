@@ -10,6 +10,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from dashboard_owner_helpers import NoConfiguredOwner, as_owner, owner_claims
+from office_parse_helpers import office_in_process  # noqa: F401 - fixture
 
 from kiro_crew.dashboard.handlers import api_file_sheet
 from kiro_crew.dashboard.handlers.files import (
@@ -18,9 +19,10 @@ from kiro_crew.dashboard.handlers.files import (
     _SHEET_MAX_ROWS,
     _load_sheet_payload,
     _parse_workbook_grid,
-    _sheet_cell_json,
     _SheetRefusal,
 )
+
+pytestmark = pytest.mark.usefixtures("office_in_process")
 
 
 def _make_app() -> web.Application:
@@ -185,6 +187,8 @@ def test_datetime_and_nonfinite_floats_serialize_json_safe():
     import datetime as dt
     import json
 
+    from kiro_crew.office_extract_child import _cell_value
+
     def populate(wb):
         ws = wb.active
         ws["A1"] = dt.datetime(2026, 8, 16, 1, 30)
@@ -197,12 +201,12 @@ def test_datetime_and_nonfinite_floats_serialize_json_safe():
     # midnight datetimes, so the round-tripped cell carries the time part.
     assert row[1] == "2026-08-16 00:00:00"
     # The serializer's date/time branches, hit directly.
-    assert _sheet_cell_json(dt.date(2026, 8, 16)) == "2026-08-16"
-    assert _sheet_cell_json(dt.time(9, 30)) == "09:30:00"
+    assert _cell_value(dt.date(2026, 8, 16)) == "2026-08-16"
+    assert _cell_value(dt.time(9, 30)) == "09:30:00"
     # NaN/Infinity must not reach the JSON encoder as float — JSON.parse in the
     # browser rejects the JS-only tokens the stdlib encoder would emit.
-    assert _sheet_cell_json(float("nan")) == "nan"
-    assert _sheet_cell_json(float("inf")) == "inf"
+    assert _cell_value(float("nan")) == "nan"
+    assert _cell_value(float("inf")) == "inf"
     json.dumps(grid, allow_nan=False)  # whole payload must be strict-JSON safe
 
 
@@ -341,6 +345,17 @@ def test_oversized_cell_text_is_truncated():
     cell = grid["sheets"][0]["rows"][0][0]
     assert len(cell) == _SHEET_MAX_CELL_CHARS + 1  # truncated + ellipsis
     assert cell.endswith("…")
+
+
+def test_one_text_past_the_budget_hides_that_cell_only(monkeypatch):
+    # The redactor never sees a text this long, so none of it may be shown.
+    def populate(wb):
+        wb.active["A1"] = "x" * 4001
+        wb.active["B1"] = "kept"
+
+    monkeypatch.setattr("kiro_crew.dashboard.handlers.files._SHEET_MAX_TEXT_CHARS", 4000)
+    grid = _parse_workbook_grid(_workbook_bytes(populate))
+    assert grid["sheets"][0]["rows"] == [["[text too large to show]", "kept"]]
 
 
 def test_workbook_text_budget_refuses_amplified_shared_strings():

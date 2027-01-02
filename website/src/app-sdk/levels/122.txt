@@ -1,0 +1,2 @@
+#26967
+ChatPanel takes attachRef: while its chat is on screen the app puts files, such as a screenshot, into the panel's composer, where they become chips the person sends or removes. An older host never fills the ref.

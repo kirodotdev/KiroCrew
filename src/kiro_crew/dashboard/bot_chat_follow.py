@@ -235,16 +235,14 @@ def follow_config_change(state: DashboardState, change: Any) -> None:
     watcher's cycle, so the applier's timeout never cancels it half done.
     """
     from kiro_crew.config import live
-    from kiro_crew.config.resolution import observed_degraded_sections
+    from kiro_crew.config.resolution import degraded_now
     from kiro_crew.session_parts.config_apply import _CONFIG_SECTIONS
 
     paths = change.under("agents")
-    if change.new.degraded_sections.intersection(_CONFIG_SECTIONS) - observed_degraded_sections():
+    if degraded_now(change.new).intersection(_CONFIG_SECTIONS):
         # The session manager has not adopted this config, so a reset would restart
-        # on the old factory: wait with it while a later load can repair the section.
-        # A section the loader keeps degraded until a restart (``agent``, ``session``)
-        # is not waited on: the restarted watcher never sees this edit, so the chat
-        # would keep its own pick for good.
+        # on the old factory: wait with it. It decides on the same read, so the load
+        # that repairs the section applies both.
         raise live.ConfigDeferred(paths)
     by_bot: dict[str, set[str]] = {}
     for path in paths:

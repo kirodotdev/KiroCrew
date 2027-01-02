@@ -579,6 +579,84 @@ class TestTokenBudget:
         assert result.status == "failed"
         assert "Token budget" in result.error
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("limit", ["tokens", "time"])
+    @pytest.mark.parametrize("plan", ["queued", "revised"])
+    async def test_no_step_starts_once_a_limit_is_used_up(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: str, plan: str
+    ) -> None:
+        """Asked before each step, not only before its group: step 1 uses the limit up."""
+        clock = _SteppedClock()
+        monkeypatch.setattr(taskrunner_module, "time", clock)
+        monkeypatch.setattr(platform_compat, "awake_now", clock.awake_now)
+        runner = TaskRunner(
+            sessions=_make_mock_sessions(),
+            auto_test=False,
+            work_dir=tmp_path,
+            token_budget=500,
+            global_timeout=3600.0,  # flake-ok: read from the stepped clock, not real time
+        )
+        runner._notify = AsyncMock()
+        runner._max_parallel_steps = 1  # as in a git run: step 2 is queued behind step 1
+        pair = [Step(index=i, title=f"S{i}", description="d") for i in (1, 2)]
+        broken = Step(index=1, title="S0", description="d")
+        runner._decompose = AsyncMock(return_value=pair)
+        executed: list[Step] = []
+
+        async def _execute(run, task, hk="", session_key=""):
+            executed.append(task)
+            if task is pair[0]:
+                run.tokens_used += 500 if limit == "tokens" else 0
+                if limit == "time":
+                    clock.advance(2 * 3600.0)
+            task.status = StepStatus.FAILED if task is broken else StepStatus.PASSED
+            return task is not broken
+
+        runner._execute_single_task = _execute
+        run = TaskRun(task_id="lim", spec_path="", spec_content="s", status="running")
+        run.started_at = run.last_task_time = clock.time()
+        run.tasks = [broken] if plan == "revised" else list(pair)
+
+        await runner._execute_tasks(run, "hk")
+
+        assert [t for t in executed if t is not broken] == pair[:1]
+        assert pair[1].status is StepStatus.PENDING
+        assert run.status == "failed"
+        assert ("Token budget" if limit == "tokens" else "Global timeout") in run.error
+        told = [c.args[0] for c in runner._notify.await_args_list]
+        assert told.count("Error: Token budget exceeded") == (limit == "tokens")
+        assert told.count("Error: Task timed out") == (limit == "time")
+
+    @pytest.mark.asyncio
+    async def test_a_step_that_waited_past_the_limit_for_its_slot_does_not_start(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        runner = TaskRunner(
+            sessions=_make_mock_sessions(), auto_test=False, work_dir=tmp_path, token_budget=500
+        )
+        runner._notify = AsyncMock()
+        runner._task_admission = MagicMock()
+        run = TaskRun(task_id="slot", spec_path="", spec_content="s", status="running")
+        step = Step(index=1, title="A", description="d")
+        run.tasks = [step]
+        row = MagicMock(cancel_async=AsyncMock(), running_async=AsyncMock(return_value=True))
+
+        async def _admit(_run, _step):
+            run.tokens_used = 500  # another step of the run spent them meanwhile
+            return row
+
+        runner._taskq_admit_step = _admit
+        body = AsyncMock(return_value=True)
+        monkeypatch.setattr(taskrunner_module, "execute_single_task", body)
+
+        assert await runner._execute_single_task(run, step, "hk") is False
+
+        body.assert_not_awaited()
+        row.running_async.assert_not_awaited()
+        row.cancel_async.assert_awaited_once()
+        assert step.status is StepStatus.PENDING
+        assert run.status == "failed" and "Token budget" in run.error
+
     def test_status_includes_tokens(self) -> None:
         sessions = _make_mock_sessions()
         runner = TaskRunner(sessions=sessions, auto_test=False)

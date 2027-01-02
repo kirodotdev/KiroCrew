@@ -134,6 +134,7 @@ async def _promote_verdict(
     # allowed roots (home, data home, publish.relocate_roots); outside them the
     # path is dropped and the save proceeds as ordinary content with no pointer.
     def _within_allowed() -> bool:
+        from kiro_crew.artifact_source import is_marked_file_in_redirected_folder
         from kiro_crew.platform_compat import strip_extended_length_prefix
 
         # Folded like the roots it is compared to.
@@ -143,7 +144,9 @@ async def _promote_verdict(
             # tracker only recognises the containment guard in this shape.
             if p == r or p.is_relative_to(r):
                 return True
-        return False
+        # A marked file in a Windows Desktop or Downloads moved off the profile is
+        # copied; the project root above it authorizes the one-time read.
+        return is_marked_file_in_redirected_folder(canonical_path)
 
     if not await _run_off_loop(_within_allowed):
         # REFUSE, rather than dropping the pointer and keeping the client's body.

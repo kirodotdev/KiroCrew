@@ -218,6 +218,93 @@ async def test_cancellation_during_the_diagnostic_removes_the_stored_file(
 
 
 @pytest.mark.asyncio
+async def test_cleanup_never_removes_a_directory_found_at_the_stored_path(
+    cfg_file, upload_dir, files_sel, monkeypatch
+) -> None:
+    """The cleanup only wrote a file, so a directory that has taken its path is
+    not its own to delete: the contents stay."""
+    import asyncio
+
+    from kiro_crew.dashboard.handlers import files as files_mod
+
+    def replaced_then_cancelled(dest, *_args) -> None:  # noqa: ANN001
+        dest.unlink()
+        dest.mkdir()
+        (dest / "keep.txt").write_text("mine", encoding="utf-8")
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(files_mod, "_log_upload_diagnostic", replaced_then_cancelled)
+    with contextlib.suppress(BaseException):  # the handler re-raises CancelledError
+        await _post_upload(_zip_bytes(), "project.zip")
+    assert [p.read_text(encoding="utf-8") for p in upload_dir.glob("*/keep.txt")] == ["mine"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refusals", [2, None], ids=["reader-lets-go", "stays-held"])
+async def test_cancelled_upload_whose_file_is_held_open_is_audited_and_ends_cancelled(
+    cfg_file, upload_dir, files_sel, monkeypatch, refusals
+) -> None:
+    """Windows refuses to delete a file the diagnostic's thread still reads
+    (WinError 32). The cleanup retries, and whether or not the reader lets go
+    the audit record is written and the cancel is what the request ends with."""
+    import asyncio
+    import os
+
+    from kiro_crew import platform_compat_files as files_compat
+    from kiro_crew.dashboard.handlers import files as files_mod
+
+    def cancelled(*_args) -> None:  # noqa: ANN002
+        raise asyncio.CancelledError()
+
+    real_unlink = os.unlink
+    tries: list[str] = []
+
+    def held_unlink(path, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003
+        # Path.unlink also lands here, so the test fails on the unretried delete.
+        if Path(path).parent == upload_dir:
+            tries.append(str(path))
+            if refusals is None or len(tries) <= refusals:
+                exc = PermissionError(13, "in use", str(path))
+                exc.winerror = 32
+                raise exc
+        return real_unlink(path, *args, **kwargs)
+
+    ended: list[BaseException] = []
+
+    async def recording(request):  # noqa: ANN001
+        try:
+            return await files_mod.api_upload_file(request)
+        except BaseException as exc:
+            ended.append(exc)
+            return web.json_response({}, status=500)
+
+    monkeypatch.setattr(files_mod, "_log_upload_diagnostic", cancelled)
+    monkeypatch.setattr(files_compat, "_RMTREE_BACKOFF_SECONDS", 0)
+    monkeypatch.setattr(os, "unlink", held_unlink)
+
+    app = web.Application()
+    app["state"] = MagicMock()
+    app.router.add_post("/api/upload/file", recording)
+    form = aiohttp.FormData()
+    form.add_field("file", _zip_bytes(), filename="project.zip")
+    with patch.object(files_mod.logger, "warning") as warning:
+        async with TestClient(TestServer(app)) as client:
+            await client.post("/api/upload/file", data=form)
+
+    assert [type(exc) for exc in ended] == [asyncio.CancelledError]
+    audit = [c.kwargs for c in files_sel.log_api_access.call_args_list]
+    assert [(a["outcome"], a["resources"]) for a in audit] == [("error", "files_written:1")]
+    left = list(upload_dir.glob("*"))
+    warned = [c for c in warning.call_args_list if "cleanup left" in str(c.args[0])]
+    if refusals is None:
+        assert len(left) == len(warned) == 1
+        assert warned[0].args[1] == str(left[0])
+    else:
+        assert len(tries) == refusals + 1
+        assert left == warned == []
+
+
+@pytest.mark.asyncio
 async def test_an_edit_takes_effect_on_the_next_upload(cfg_file, upload_dir, files_sel) -> None:
     payload = _zip_bytes(pad=MB + 1024)
     _set_limit(cfg_file, 1)

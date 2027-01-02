@@ -243,6 +243,29 @@ class IndexRow(NamedTuple):
 #: rebuilt.
 _INDEX_VERSION = 7
 
+#: Looks an FTS hit's entry up by its rowid. No version bump: an older build opens a
+#: file that has it, and a file without it is searched the same way, only slower.
+_ENTRY_ROWID_INDEX_SQL = (
+    "CREATE INDEX IF NOT EXISTS session_entry_fts_rowid ON session_entry(fts_rowid)"
+)
+
+
+def _ensure_entry_rowid_index(conn: sqlite3.Connection) -> None:
+    """Build ``_ENTRY_ROWID_INDEX_SQL`` inside the caller's write transaction.
+
+    Built by ``sync``, under the write lock it takes anyway, never on open: an open
+    must not wait for the index worker's lock. Once it exists this costs a catalog
+    lookup; building it reads each entry once. A failed build is undone alone, so
+    the row the sync writes is still stored and the next sync tries again.
+    """
+    conn.execute("SAVEPOINT entry_rowid_index")
+    try:
+        conn.execute(_ENTRY_ROWID_INDEX_SQL)
+    except sqlite3.Error:
+        conn.execute("ROLLBACK TO entry_rowid_index")
+    conn.execute("RELEASE entry_rowid_index")
+
+
 #: Uncompressed characters a ``session_text`` chunk collects before it is closed.
 #: A message is never split, so one longer message forms its own chunk.
 _TEXT_CHUNK_CHARS = 32 * 1024
@@ -326,6 +349,28 @@ def _sqlite_stat_identity(value: int) -> int | str:
     if _SQLITE_INT_MIN <= value <= _SQLITE_INT_MAX:
         return value
     return f"{_WIDE_STAT_ID_PREFIX}{value}"
+
+
+class PreparedRow(NamedTuple):
+    """Everything :meth:`SessionSearchIndex.sync` stores, derived from the texts."""
+
+    folded: str
+    doc_chars: int
+    chunks: list[tuple[int, bytes]]
+    digest: bytes
+    cjk: str
+
+
+def prepare_row(texts: Sequence[str]) -> PreparedRow:
+    """Derive one session's index row from its message *texts* (the slow, lock-free part)."""
+    folded = fold_texts(texts)
+    return PreparedRow(
+        folded,
+        sum(len(t) for t in texts),
+        _chunk_texts(texts),
+        content_digest(texts),
+        cjk_inventory(folded),
+    )
 
 
 class SessionSearchIndex:
@@ -510,8 +555,13 @@ class SessionSearchIndex:
         dev: int,
         ino: int,
         texts: Sequence[str],
+        prepared: PreparedRow | None = None,
     ) -> None:
         """Record *key*'s message *texts* as of the given stat.
+
+        *prepared*, from :func:`prepare_row` over the same *texts*, skips deriving
+        the row here: a caller that holds the transcript lock only for this write
+        derives it beforehand, outside the lock.
 
         Both projections the search path needs are derived here rather than by
         the caller, so the folded document can never drift from the raw texts it
@@ -534,15 +584,14 @@ class SessionSearchIndex:
             # Deriving the rows sits inside the guard too: a text this cannot
             # encode would otherwise escape to the backfill and stop it at this
             # session, leaving every older one unindexed.
-            folded = fold_texts(texts)
-            doc_chars = sum(len(t) for t in texts)
-            chunks = _chunk_texts(texts)
-            digest = content_digest(texts)
+            row = prepared if prepared is not None else prepare_row(texts)
+            folded, doc_chars, chunks, digest, cjk = row
             stored_dev = _sqlite_stat_identity(dev)
             stored_ino = _sqlite_stat_identity(ino)
             conn = self._ensure_open()
             with conn:
                 conn.execute("BEGIN IMMEDIATE")
+                _ensure_entry_rowid_index(conn)
                 old = conn.execute(
                     "SELECT fts_rowid FROM session_entry WHERE session_key=?", (key,)
                 ).fetchone()
@@ -555,7 +604,7 @@ class SessionSearchIndex:
                 # Same rowid in both FTS tables so one entry addresses both.
                 conn.execute(
                     "INSERT INTO session_cjk(rowid, chars) VALUES (?,?)",
-                    (rowid, cjk_inventory(folded)),
+                    (rowid, cjk),
                 )
                 # A freed rowid can be reused; clear anything a crash left behind.
                 conn.execute("DELETE FROM session_text WHERE fts_rowid=?", (rowid,))
@@ -675,8 +724,12 @@ class SessionSearchIndex:
             return None
         return [b[0] for b in blobs]
 
-    def drop(self, keys: Iterable[str]) -> bool:
+    def drop(self, keys: Iterable[str], *, erase: bool = True) -> bool:
         """Remove *keys*, reporting whether the removal is known to have happened.
+
+        *erase* ``False`` is for a row about to be written again from the same
+        chat (a reindex): its text is not being erased, so the WAL truncate
+        below, which waits on every reader of the index, is skipped.
 
         Returns ``False`` on any failure INSTEAD of swallowing it, because one
         caller is a deletion funnel: this store holds a copy of each session's
@@ -711,7 +764,7 @@ class SessionSearchIndex:
                     conn.execute("DELETE FROM session_text WHERE fts_rowid=?", (row[0],))
                     conn.execute("DELETE FROM session_entry WHERE session_key=?", (key,))
             # Outside the transaction: a checkpoint cannot run inside one.
-            return self._truncate_wal(conn)
+            return self._truncate_wal(conn) if erase else True
         except Exception:
             return False
 
@@ -810,10 +863,12 @@ class SessionSearchIndex:
         """Run *lookups* through an already-open connection."""
         out: dict[int, set[str]] = {}
         for pos, table, expr in lookups:
+            # An IN list, not a join: joined, SQLite may pick a plan that scans every
+            # entry once per hit (seconds on a large index). This reads each entry at
+            # most once, and by ``_ENTRY_ROWID_INDEX_SQL`` once a sync has built it.
             rows = conn.execute(
-                f"SELECT e.session_key FROM {table} t"
-                f" JOIN session_entry e ON e.fts_rowid = t.rowid"
-                f" WHERE {table} MATCH ?",
+                "SELECT session_key FROM session_entry WHERE fts_rowid IN"
+                f" (SELECT rowid FROM {table} WHERE {table} MATCH ?)",
                 (expr,),
             ).fetchall()
             out[pos] = {r[0] for r in rows}

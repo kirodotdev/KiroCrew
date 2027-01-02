@@ -93,7 +93,7 @@ def _setup_fake_kirocrew(d: Path) -> None:
                         "id": "abc123",
                         "name": "test-job",
                         "message": "hello",
-                        "cron_expr": "0 9 * * *",
+                        "schedule": {"kind": "cron", "cron_expr": "0 9 * * *"},
                     }
                 ],
             }
@@ -144,6 +144,7 @@ SNAPSHOT_FAMILY = (
     "snapshot_merge_driver.py",
     "snapshot_order.py",
     "snapshot_agent_config.py",
+    "snapshot_left_out.py",
 )
 
 
@@ -396,7 +397,13 @@ class TestRestoreReplace:
         monkeypatch.setattr(lp, "enforcement_active", lambda: True)
         lp.record("config.json", (existing / "config.json").read_bytes(), strict=True)
 
-        assert restore_main([str(tarball), "--mode", "replace", "--force"] + unpinnable_argv()) == 0
+        assert (
+            restore_main(
+                [str(tarball), "--mode", "replace", "--force", "--include-config"]
+                + unpinnable_argv()
+            )
+            == 0
+        )
 
         assert ("restore of 'config'" in by_name) is not pinned, by_name
         assert read_config_for_update(existing / "config.json")["agent"]["model"] == "test"
@@ -423,7 +430,10 @@ class TestRestoreReplace:
 
         monkeypatch.setattr(snapshot_mod, "_do_replace_mutations", _fail_after_installing)
         with pytest.raises(RuntimeError):
-            restore_main([str(tarball), "--mode", "replace", "--force"] + unpinnable_argv())
+            restore_main(
+                [str(tarball), "--mode", "replace", "--force", "--include-config"]
+                + unpinnable_argv()
+            )
 
         assert (existing / "config.json").read_bytes() == before
         assert lp.endorsed_bytes("config.json") == before
@@ -1040,16 +1050,20 @@ class TestSecurity:
         monkeypatch.setenv("KIROCREW_HOME", str(src))
         tarball = _make_snapshot(src, out)
 
-        # Extract, inject symlink, re-tar
+        # Extract, re-tar, and inject the symlink as a tar member: the
+        # restore filter reads tar metadata, so no host symlink is needed.
         extract = tmp_path / "sym_extract"
         extract.mkdir()
         with tarfile.open(str(tarball)) as tar:
             tar.extractall(extract, filter=lambda t, _d="": t)
         snap = next(d for d in extract.iterdir() if d.name.startswith("kirocrew-snapshot-"))
-        os.symlink("/etc/passwd", str(snap / "evil_link"))
         evil_tar = tmp_path / "evil.tar.gz"
         with tarfile.open(str(evil_tar), "w:gz") as tar:
             tar.add(str(snap), arcname=snap.name)
+            link = tarfile.TarInfo(name=f"{snap.name}/evil_link")
+            link.type = tarfile.SYMTYPE
+            link.linkname = "/etc/passwd"
+            tar.addfile(link)
 
         fresh = tmp_path / "fresh30"
         fresh.mkdir()

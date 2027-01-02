@@ -84,6 +84,49 @@ async def test_an_unavailable_steer_is_injected_at_the_next_tool_boundary(tmp_pa
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("delivery", ["immediate", "held", "queued-without-tab"])
+async def test_recap_does_not_label_late_delivery_as_send_time(tmp_path, monkeypatch, delivery):
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    from pending_steer_helpers import _send_plain
+
+    from kiro_crew.dashboard import chat_delivery, deferred_steer
+    from kiro_crew.dashboard.handlers.crew_worker_recap import _last_task
+
+    state = _make_state(tmp_path)
+    caller = _slot(state, "chat-1")
+    target = _running(_peer_target(state, "chat-2", caller))
+    sent = datetime(2026, 11, 5, 10, tzinfo=timezone.utc)
+    delivered = sent.replace(minute=5) if delivery == "held" else sent
+    monkeypatch.setattr(deferred_steer, "time", SimpleNamespace(time=sent.timestamp))
+    monkeypatch.setattr(chat_delivery, "datetime", SimpleNamespace(now=lambda tz: delivered))
+    try:
+        if delivery == "queued-without-tab":
+            caller._tab_id = ""
+            await _send_plain(state, caller, TEXT)
+            await _hand_off(state, target)
+        else:
+            if delivery == "immediate":
+                target._acp_client = _steerable(accepted=True)
+            result = await _send(state, caller)
+            if delivery == "held":
+                assert result["pending_steer"]
+                assert target._deferred_steers[0].created_ts == sent.timestamp()
+                target._acp_client = _steerable(accepted=True)
+                await deferred_steer.flush_at_boundary(state, target)
+            else:
+                assert result["steered"]
+        assert _last_task(target.messages, {caller.key}) == (
+            TEXT,
+            sent.isoformat() if delivery == "immediate" else "",
+        )
+    finally:
+        if target.task is not None:
+            target.task.cancel()
+
+
+@pytest.mark.asyncio
 async def test_a_steer_whose_turn_ends_first_is_queued_and_the_next_turn_starts_at_once(tmp_path):
     """(b) The turn ends before any boundary delivered it: end-of-turn path, no idle wait."""
     state = _make_state(tmp_path)

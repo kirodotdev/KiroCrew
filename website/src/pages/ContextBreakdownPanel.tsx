@@ -985,7 +985,7 @@ function ContextBreakdownTabFor({ slot, subagents }: { slot: string; subagents?:
   // reads the same query): the live session's backend, else the slot's configured one.
   const caps = useQuery({
     queryKey: ['slot-selection-capabilities', slot],
-    queryFn: () => api.chatSlotSelectionCapabilities(slot),
+    queryFn: ({ signal }) => api.chatSlotSelectionCapabilities(slot, signal),
     enabled: !!slot && typeof api.chatSlotSelectionCapabilities === 'function',
     // Same key as the composer's read, so the same retry: whichever observer
     // fetches decides how a restart is ridden out.

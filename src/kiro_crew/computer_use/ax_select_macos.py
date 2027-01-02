@@ -46,7 +46,7 @@ from __future__ import annotations
 import time
 from typing import Callable
 
-from kiro_crew.computer_use import disabled_target, effect, macos_ffi, set_value_macos
+from kiro_crew.computer_use import disabled_target, effect, macos_ffi, served_call, set_value_macos
 from kiro_crew.computer_use.types import (
     AX_PRESS_ACTION,
     AX_ROLE,
@@ -141,6 +141,7 @@ def select(
     before = _selected(element, deadline)
     attribute = SELECTION_ATTRIBUTE[rec.role]
     alone_before = _selection_alone(element, attribute, deadline) if before else None
+    served_call.check()
     err, timed_out = macos_ffi.ax_set_true_bounded(element, AX_SELECTED)
     if timed_out:
         return DriverResult(ok=True, text=_sent_text(rec.index), app=app, effect=effect.TIMED_OUT)

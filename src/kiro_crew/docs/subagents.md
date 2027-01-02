@@ -29,7 +29,7 @@ The grammar is `spawn <task>` (or `bg <task>`) — there is no `run` subcommand;
 
 The `spawn_run` tool accepts:
 - `task` — single task description
-- `tasks` — array of tasks for parallel execution
+- `tasks` — array of tasks for parallel execution. Give `task` or `tasks`, never both: a call whose `task` holds text and whose `tasks` is not empty is refused and starts nothing, so write what every task needs into each entry of `tasks`
 - `agent` / `agents` — optional agent name(s) for each task
 - `include_memory` / `include_lessons` / `include_project` — booleans (default `true`) switching off a context group the sub-agent would otherwise inherit. An unset `include_memory` follows `agent.subagent_memory`: `full` (default) keeps memory, `shadow` keeps it and logs what `withhold` would drop, `withhold` drops it. The same setting covers a workflow `ctx.agent()` node (`memory=True` always keeps memory) and a `task_run` step; a spawn or task a person starts and a crew delegation are not changed
 - `max_turns` — per-spawn tool-call budget override (0 = unset, max 1000)
@@ -46,7 +46,11 @@ dedicated-process path instead of session sharing. A `model` alone keeps
 session sharing where the parent's backend sets a model per session (Kiro CLI,
 Codex and KAS); on any other backend, or together with a reasoning effort
 (per call, the Subagent Effort setting, or the default Reasoning Effort), it
-takes the dedicated-process path too.
+takes the dedicated-process path too. On native Windows, the harness mask
+prepares a masked harness's folders (such as Codex's) for writes only when its
+process starts, so an `isolate` run, or a `cwd` outside the folders the
+parent's process started with, also takes a process of its own, whose start
+prepares the folder it was sent to.
 
 #### Light helpers
 
@@ -108,10 +112,10 @@ asks for delegation or the task needs a different agent, model or crew. A long t
 model name alone is not a reason to delegate. Guidance lives in the prompt; no
 runtime gate refuses a one-task call.
 
-The spawn receipt says whether bounded parent work is supported (a
-dashboard-owned parent turn). When supported, the parent may finish at most one
-minute of ready non-overlapping work, then end the turn so queued results can
-arrive. Otherwise it yields immediately. `spawn_continue` always yields.
+The spawn receipt says whether parent work is supported (a dashboard-owned parent
+turn). When supported, the parent goes on with its own ready work that no child has,
+for as long as there is any, then ends the turn so queued results can arrive.
+Otherwise it yields immediately. `spawn_continue` always yields.
 
 Wait through completion events when no useful independent work remains. Do not
 repeat a child's task to stay busy. Collect all outcomes in the batch, including
@@ -130,7 +134,7 @@ The other spawn tools:
 - `spawn_status` — read a run's transcript: the live partial view while it runs, the retained full transcript once complete (see below). A spawn that was accepted but has not started yet answers `QUEUED` with the reason it waits; it starts on its own, so do not spawn it again
 - `resource_status` — advisory host headroom (available memory, CPU load, posture, the current concurrent sub-agent cap, and the agent slice's task count against its `pids.max` ceiling). In a nested container whose memory limit sits above the visible cgroup, an ample host reading shows the posture as `unknown` and says the container's limit cannot be read; tight and critical readings still show, and admission keeps using the host figure
 
-When a backend does not run an agent's own guards and the chat the work came from has no tab, the first such run carries one line that says so, as its `guard_note`. A blocking batch returns it beside that member's result, `spawn_status` and `spawn_list` print it, and the completion notification starts with it. `kirocrew spawn run` prints it to stderr, so a pipe still receives only the result, and `kirocrew spawn list` prints it under the run's row.
+When a backend does not run an agent's own guards and the chat the work came from has no tab, the first such run carries one line that says so, as its `guard_note`. A blocking batch returns it beside that member's result, `spawn_status` and `spawn_list` print it, and the completion notification starts with it. `kirocrew spawn run` prints it to stderr, so a pipe still receives only the result, and `kirocrew spawn list` prints it under the run's row. On the KAS backend, the default, a run whose agent file denies every shell command carries a line in the same place that names the file.
 
 ## How It Works
 
@@ -155,9 +159,30 @@ When a backend does not run an agent's own guards and the chat the work came fro
    one on the chat's own agent included. A helper already running keeps what
    it started with. When a helper's shell command hits a denied-command rule
    that offers an override card, it follows the mode of the chat that started
-   it: under YOLO the call runs once and is written to the audit log, and under
-   Normal or Trust the card shows in that chat for you to answer (see
-   [Security model](security-model.md#denied-command-rules))
+   it. Under YOLO the call runs and is written to the audit log. Under Trust the
+   card shows in that chat, and one yes covers commands of that kind for the
+   chat and all its helpers until the chat ends. Under Normal the card shows in that
+   chat, where you allow the call once or that rule for the session. A rule held for
+   you asks on every call, under Trust and YOLO too. A cloud command that cannot be
+   undone asks once per service under Trust and never under YOLO. Every other call a
+   helper makes under Trust or YOLO, browser scripts included, shows no card (see
+   [What Trust and YOLO ask](security-model.md#what-trust-and-yolo-ask)).
+   Under Approve for me, Kiro Agent judges the calls of a helper you asked for as it
+   judges the chat's own: a safe call runs without a card, and one it finds unsafe
+   or is not sure of shows a card. The agent writes what a
+   helper is told, so it never counts as your request: a call Kiro Agent finds
+   dangerous, such as deleting a folder or a push, shows a card in a helper even if you
+   asked the chat for it. A helper's call that
+   deletes, uploads, sends or stops something never runs on Kiro Agent's word alone: it
+   shows a card also when Kiro Agent finds it safe. So does a command that opens a web
+   address (`curl`, `git clone https://…`). Kiro Crew does not look inside a
+   script the helper runs, so add a denied command for what must never run. The helper
+   starts without a card too, on every
+   harness; on one other than Kiro Agent nothing judges its calls, so each call that
+   asks shows a card. Take the chat off Approve for me and no later call runs on Kiro
+   Agent's word. A helper that a schedule, a wake-up, another helper's result, an app or a
+   messaging channel started does not follow Approve for me, nor does one that goes on
+   with a conversation another chat started
 3. Results are automatically injected back as `[Subagent completion event]`
 4. Kiro Crew synthesizes the results into a final response
 
@@ -180,13 +205,25 @@ again. A finished, stopped or parentless run, one with a live child of its own,
 one on a shared crew, and one already resumed twice in the last day get the usual
 interrupted-run notice with its `spawn_continue` hint instead.
 
+When a start can tell that the gateway before it stopped unexpectedly (a crash or a
+kill, within the last 30 minutes, after that gateway had finished its own start), it
+continues the runs that gateway started, by the same rules, with no record. Any other
+start resumes only what a planned restart recorded. Until each one is continued or turned down, its chat's
+Resume button answers that sub-agents are running. A chat whose own turn had ended,
+and which now holds notices of cut runs, gets one turn of its own to read them, at
+most twice a day. A chat whose own turn was cut keeps its Resume button for that
+turn until a continued run reports back.
+A Resume all press while those turns start waits for them, then runs by itself.
+
 ## Limits
 
 - **Max concurrent**: free memory bounds how many start (each start must leave `agent.spawn_min_memory_gb` free); the count is a high ceiling, `agent.subagent_auto_max` = 32 by default (`agent.max_subagents = 0`); set a positive integer (3 or more) to pin a fixed cap. See [dynamic-subagent-sizing.md](dynamic-subagent-sizing.md)
-- **Timeout**: 3 hours per subagent task (`agent.subagent_timeout_secs`, clamped to 60s..86400s at load; 0 means "use the default"; a running subagent keeps the deadline it started with, so a changed value applies to the next run), 20 minutes delivery (semaphore wait + injection), 15 minutes per injection attempt (`KIROCREW_INJECTION_TIMEOUT`, clamped to the delivery cap). A **blocking** `spawn_sub_agents` call collects for at most 2 hours regardless of that setting (`KIROCREW_SPAWN_SUB_AGENTS_MAX_WAIT`, itself capped at 7200s), so use `spawn_run` for work longer than 2 hours and read the results from its completion events
-- **Turn limit**: 1000 tool calls per subagent by default (configurable via `agent.subagent_max_turns`, maximum 1000). A stored value, including 100, is preserved on upgrade; an unset key automatically uses the current default. Run `kirocrew config defaults` to inspect an older stored default, then use `kirocrew config defaults --adopt agent.subagent_max_turns` only if you want to replace that pin with the current default.
-- **Memory guard**: a start is admitted only if at least 2 GB of memory stays available after it, counting what starts still warming up will take. A dedicated-process start (a `reasoning_effort` override or role effort pin, `keep`, `bare`, `allowed_tools`, or a `model` override or role model pin the parent's runtime cannot apply to one session) is priced at what such a runtime settles at: about 1 GB until runs of that agent have been measured, then their learned size capped at 2 GB, and never less than `agent.subagent_cost_gb` (0.5 GB by default). A start that shares its parent's runtime is priced about 0.35 GB lower, since it still starts the agent's MCP servers. Each owes that price until two reaper sweeps have measured it (or, where they cannot, two sweep intervals after it first answered), then nothing. If a shared start has to fall back to its own process, the guard re-checks before that process starts. When headroom is insufficient the start waits in the queue rather than failing (an incognito or temporary spawn, or one with the task queue off, waits in memory) and is re-checked as soon as memory can have moved (a subagent finishing, or a free-memory reading taken every few seconds while something waits, which also notices a warming one settling), at the latest when `agent.admit_wait_secs` passes, for at most `agent.subagent_queue_max_wait_secs` (30 minutes by default) of being held back; past that the spawn ends without starting and its parent gets the result `never started: waiting for memory (not enough memory freed up in time); retry once memory frees up`. While it waits, the chip names that limit as the time after which the spawn gives up. Only this floor holds a spawn: the "critically low" memory posture (`agent.resource_critical_gb`) defers cron firings, not subagents. While another chat's subagents wait for memory, a chat that already runs its share of dedicated subagents waits for its next top-level start too, so the memory goes to the waiting chat first (shares follow `agent.lane_weights`); a nested subagent that shares its parent's runtime starts at the floor itself, since its parent already holds its memory. Configure the floor with `agent.spawn_min_memory_gb`; set it to 0 to disable this guard. An install still carrying the old 4.0 default moves to 2.0 once; a value set back afterwards is kept.
-- **Nesting**: a subagent can spawn its own subagents. A nested spawn is tracked apart from the parent's wave, so its children are not counted against that wave's completion total
+- **Timeout**: none by default (`agent.subagent_timeout_secs` is `0`). A positive value is a wall-clock deadline for one run, raised to 60s at load when lower; a running subagent keeps the deadline it started with, so a changed value applies to the next run. Delivery has its own limits: 20 minutes (semaphore wait + injection) and 15 minutes per injection attempt (`KIROCREW_INJECTION_TIMEOUT`, clamped to the delivery cap). A **blocking** `spawn_sub_agents` call collects for at most 2 hours regardless of that setting (`KIROCREW_SPAWN_SUB_AGENTS_MAX_WAIT`, itself capped at 7200s), so use `spawn_run` for work longer than 2 hours and read the results from its completion events. A stored `1800` or `10800` from an older default is kept; `kirocrew config defaults --adopt agent.subagent_timeout_secs` removes it
+- **Turn limit**: there is no turn limit setting. A spawn's own `max_turns` (0 or omitted is no limit) stops that run after that many tool calls, keeps its partial result, and lets the parent continue it with `spawn_continue`. The credit budget and the optional deadline are the settings that bound a run. An `agent.subagent_max_turns` an older build stored is ignored and dropped on the next save; a value other than the old defaults (0, 100, 1000) is named once in the gateway log at load.
+- **Credit budget**: `agent.subagent_max_credits` (`5000` by default, `0` is off) stops a run that has spent that many credits and keeps its partial result. With no `max_turns` and no deadline it is the one bound on a run that keeps working and never finishes. Only a harness that bills in credits (Kiro) counts toward it. How soon it stops depends on when the harness reports spend: one that reports credits as a prompt runs is stopped at the next tool call that asks for approval, or once the tool calls already running have returned; one that reports them only when a prompt ends (KAS) is checked then, so that prompt runs to its end, a prompt that finished normally is kept as the result, and no further prompt starts.
+- **Health notices**: with no limit the parent model decides what a quiet child needs. A run that stalls sends its parent a `[Subagent health notice]` that wakes the chat, unless the run has a tool call of its own stored by `toolCallId` or the liveness check read it as working. A run waiting on its own tool call is not idle. The tool-stall watchdog ends a call whose process has died or waits for input, after which the parent gets the run's result. Two calls show only the running card's stalled badge: a command that stays alive but never returns, and, under `agent.interactive_command_policy` `wait`, a command waiting for input. Set `agent.subagent_timeout_secs` to bound both. A long run that is not stalled sends nothing. The notice includes the run ID, running and idle time, tool call count, credits, and, when available, the liveness verdict and its reading time. Fixed text dates the observation and tells the parent to read `spawn_status` before acting with `spawn_steer`, `spawn_stop` or `spawn_continue`. Use `spawn_status` to inspect the last tool and read the transcript for task context and evidence of progress. The liveness check's diagnostic evidence text stays in the reaper log. A run sends at most 12 and at least 10 minutes apart. Only a dashboard chat is woken. A cron, channel or sub-agent parent gets no notice, only the completion, so a stalled run under one of those that spends no credits keeps running until a person stops it
+- **Memory guard**: a start is admitted only if at least 2 GB of memory stays available after it, counting what starts still warming up will take. A dedicated-process start (a `reasoning_effort` override or role effort pin, `keep`, `bare`, `allowed_tools`, or a `model` override or role model pin the parent's runtime cannot apply to one session) is priced at what such a runtime settles at: about 1 GB until runs of that agent have been measured, then their learned size capped at 2 GB, and never less than `agent.subagent_cost_gb` (0.5 GB by default). A start that shares its parent's runtime is priced about 0.35 GB lower, since it still starts the agent's MCP servers. Each owes that price until two reaper sweeps have measured it (or, where they cannot, two sweep intervals after it first answered), then nothing. If a shared start has to fall back to its own process, the guard re-checks before that process starts. When headroom is insufficient the start waits in the queue rather than failing (an incognito or temporary spawn, or one with the task queue off, waits in memory) and is re-checked as soon as memory can have moved (a subagent finishing, or a free-memory reading taken every few seconds while something waits, which also notices a warming one settling), at the latest when `agent.admit_wait_secs` passes, for at most `agent.subagent_queue_max_wait_secs` (30 minutes by default) of being held back; past that the spawn ends without starting and its parent gets the result `never started: waiting for memory (not enough memory freed up in time); retry once memory frees up`. While it waits, the chip names that limit as the time after which the spawn gives up. Only this floor holds a spawn: the "critically low" memory posture (`agent.resource_critical_gb`) defers cron firings, not subagents. While another chat's subagents wait for memory, a chat that already runs its share of dedicated subagents waits for its next top-level start too, so the memory goes to the waiting chat first (shares follow `agent.lane_weights`); the chip then says the start is waiting for its turn, not that memory is short, and one still held that way at `agent.subagent_queue_max_wait_secs` ends as `never started: waiting for its turn (...); retry once a running agent finishes`. A nested subagent that shares its parent's runtime starts at the floor itself, since its parent already holds its memory. Configure the floor with `agent.spawn_min_memory_gb`; set it to 0 to disable this guard. An install still carrying the old 4.0 default moves to 2.0 once; a value set back afterwards is kept.
+- **Nesting**: a subagent can spawn its own subagents, down to `agent.subagent_max_depth` levels (4 by default, 1 to 10; a chat's own subagent is level 1). A spawn past it is refused with a message that names the setting, and the change applies to the next spawn without a restart. A nested spawn is tracked apart from the parent's wave, so its children are not counted against that wave's completion total
 - **macOS memory pressure**: on macOS the memory guard also reads the kernel's memory-pressure level (the one Activity Monitor graphs). While it is WARN or CRITICAL and one of this gateway's dedicated subagents is running, a new start waits even when the free-memory figure is above the floor; the chip says "macOS reports memory pressure". Temporary and incognito spawns wait the same way. A held start is re-checked every 15 seconds and whenever a subagent finishes; if it has been held for `agent.subagent_queue_max_wait_secs` (30 minutes by default) with no other top-level start from the same chat beginning in that time (the starts ahead of it in that chat's queue, from any `spawn_run` batch; scheduled and background jobs share one queue, so a start from any of them counts for all of them), it is ended without starting ("never started: waiting for memory"), and the wave's results count it among those that never started, to resubmit once memory eases; and while an episode lasts longer than that, new starts it would hold end at once. With no dedicated subagent of ours running, the start is judged on the figure alone, and a subagent's own nested subagents are never held. `agent.spawn_min_memory_gb = 0` turns this off with the rest of the guard
 - **Redaction**: task strings in SubagentInfo are redacted (credentials, inside URLs too) before surfacing to Slack/dashboard
 
@@ -274,8 +311,8 @@ out for the reasons above are listed and refused when named. The refusal of an
 agent past the eighth reads `deny subagent matching "*"`; it refuses that one
 agent, not every sub-agent. Why an agent was left out is written to the gateway
 log, not to the chat.
-`agent.subagent_max_turns`, `agent.subagent_timeout_secs` and a spawn's
-`max_turns` do not apply to a KAS sub-agent: the engine ends one after 300 model
+`agent.subagent_timeout_secs`, `agent.subagent_max_credits`
+and a spawn's `max_turns` do not apply to a KAS sub-agent: the engine ends one after 300 model
 calls, or after an hour without progress (KAS engine 0.66.119).
 It ends with the turn and cannot be stopped on its own; Stop the turn instead
 (a chat whose only sub-agents run in the engine shows no Stop-all control; when
@@ -347,13 +384,24 @@ than run it without them, Kiro Crew leaves it out.
   used from the chat. Both files must be in your own agents folder,
   `~/.kiro/agents/`. An agent from a project's `.kiro/agents/` folder can't be
   used this way: Kiro Crew checks a project file's hooks as project hooks, so
-  they don't count as the same entry as a hook in your own folder. This works
-  only when the other agent has
-  no hook on another event (`postToolUse`, `stop`, `agentSpawn`,
-  `userPromptSubmit`): those run only
-  in a chat of its own. Where a security policy lists the hooks that may run, it
-  must allow the other agent's hooks under that agent's own name too. Start a new
-  chat session after the change.
+  they don't count as the same entry as a hook in your own folder. Where a
+  security policy lists the hooks that may run, it must allow the other agent's
+  hooks under that agent's own name too. Start a new chat session after the change.
+
+**Hooks on other events.** A hook on `agentSpawn`, `userPromptSubmit`,
+`postToolUse` or `stop` never keeps an agent out: none of them can refuse a call.
+The agent is used from the chat without those hooks, and the chat says so once
+when it starts, for example "helper-a starts here without its agentSpawn hooks.
+To run those hooks, open a chat with helper-a." The second sentence is left out
+when a security policy would not let those hooks run there either. The
+shell-audit hook that Kiro Crew puts in the agent files it makes is not named.
+Agents the default agent reaches through its own sub-agent tool, which you did
+not list, get no such line.
+
+When a listed agent is left out for what its file holds (its hooks, limits or
+servers), `gateway.log` gets one warning line with the reason and its cause, and
+the security log's `kas_subagent_target_denied` event names each denied agent,
+with each reason in the event's metadata.
 
 Hooks from the Hooks page and from `~/.kiro/hooks` run for every agent in every
 chat, so they never keep an agent out.
@@ -445,7 +493,9 @@ redacted partial transcript streamed so far, under a
 `[RUNNING · <elapsed>s · <N> turns · last tool: <X>]` header. A run still
 parked on the spawn-approval prompt has launched no process, so its header
 leads with `AWAITING-APPROVAL` instead of `RUNNING` and the body says to
-approve it in the dashboard (Approvals) to start it. The partial view grows
+approve it in the dashboard (Approvals) to start it. When you reject
+it there, the run ends as stopped, not failed, and the agent that asked is told
+that you said no and not to start it again unless you ask. The partial view grows
 as the run streams and, past the manager's bound, is truncated from the
 front, so line offsets can shift between polls: `offset`/`limit` paging is
 best-effort until completion. Completed-run output is unchanged.

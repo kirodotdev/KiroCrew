@@ -3,7 +3,9 @@
 A name is third party when it is not first party (``_first_party_apps``: a shipped
 manifest declares it and the built-in owns its slot) and no shipped manifest declares it
 (``_shipped_first_party_roots`` and ``shipped_tools``). The first-party names read every
-built-in's install record, so a shipped name is answered from the shipped names alone.
+built-in's install record, so a shipped name is answered from the shipped names alone,
+and a pinned one from its own record too (a pinned app's tools beyond its frozen block
+wait for approval: ``test_app_agent_tools_pinned_approval.py``).
 Each ``list_apps`` row that declares ``agentTools`` asks, so a listing of built-ins reads
 none of their records for it. The ``provenance`` fixture stands the three sources in.
 """
@@ -136,6 +138,12 @@ def test_a_listing_of_registered_built_ins_reads_none_of_their_records_for_it(
     assert "dev-fleet" in {t.app for t in app_agent_tools.shipped_tools()}, "premise: frozen"
     apps_manager.register_builtin_apps()
     _install("dev-fleet", frozen)
+    # Adopted: installed from the pin's repository. Its name reads its own record only.
+    record = apps_manager._read_installed("dev-fleet", check_consent=False)
+    record.origin = "registry"
+    record.source = "registry:dev-fleet"
+    record.sourceUrl = load_adoption_pins()["dev-fleet"].repository
+    apps_manager._write_installed("dev-fleet", record)
     asking: list[str] = []
     asked: list[str] = []
     real_owns = apps_manager.builtin_owns_installed

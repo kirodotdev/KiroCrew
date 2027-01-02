@@ -1034,12 +1034,14 @@ def test_a_notice_that_cannot_be_recorded_loses_its_buttons_and_tells_the_dashbo
 
 def test_a_lost_post_of_resumed_work_still_tells_the_dashboard(world, monkeypatch):
     notes: list[tuple] = []
-    world.state.notify = lambda *a, **k: notes.append(a)
+    waits: list[bool] = []
+    world.state.notify = lambda *a, **k: (notes.append(a), waits.append(k["waits_on_person"]))
     monkeypatch.setattr(world.slack, "post_blocks", AsyncMock(side_effect=TimeoutError()))
     world.slot.title = "Billing retry fix"
     _interrupt(world.slot)
     _restart(world)
     assert notes and "Billing retry fix" in notes[-1][2] and "press Stop" in notes[-1][2]
+    assert waits == [False], "work that resumed on its own only reports"
 
 
 @pytest.mark.parametrize(
@@ -1065,7 +1067,8 @@ def test_a_malformed_stop_record_names_no_session(keys):
 
 def test_a_held_notice_that_cannot_be_recorded_loses_its_resume_button(world, monkeypatch):
     notes: list[tuple] = []
-    world.state.notify = lambda *a, **k: notes.append(a)
+    waits: list[bool] = []
+    world.state.notify = lambda *a, **k: (notes.append(a), waits.append(k["waits_on_person"]))
     real = world.store.record_resume
     _interrupt(world.slot)
     _restart(world)  # resumed once; the next restart holds it
@@ -1082,6 +1085,7 @@ def test_a_held_notice_that_cannot_be_recorded_loses_its_resume_button(world, mo
     assert resume.UNREGISTERED_TEXT in text
     assert not any(b["type"] == "actions" or b.get("accessory") for b in blocks)
     assert notes[-1][1] == "Code channel work to resume" and "press Resume" in notes[-1][2]
+    assert waits[-1] is True
 
 
 def test_a_turn_ts_carrying_a_delimiter_cannot_add_a_stop_target(world, stops):
@@ -1335,6 +1339,7 @@ def test_a_resumed_conductor_turn_keeps_channel_authority(world, monkeypatch):
     (report,) = _restart(world)
     assert sorted(report.resumed) == sorted([world.slot.key, worker.key])
     (entry,) = world.slot._queue
+    assert entry["content"].startswith("[Continue — automatic]")
     assert entry.get("_directive_channel_origin") is True
     (worker_entry,) = worker._queue
     assert worker_entry.get("_directive_channel_origin") is not True
@@ -1351,6 +1356,7 @@ def test_a_pressed_resume_keeps_the_conductors_channel_authority(world, monkeypa
     asyncio.run(resume.handle_resume_click(None, _click(OWNER, ts, button)))
     (entry,) = world.slot._queue
     assert entry.get("_directive_channel_origin") is True
+    assert entry["content"].startswith("[Continue — requested by the user]")
 
 
 @pytest.mark.parametrize("who", ["conductor", "worker"])
@@ -1618,6 +1624,19 @@ def test_stop_leaves_a_sub_agent_completion_turn_alone(world, stops):
     asyncio.run(resume.handle_stop_click(None, _click(OWNER, ts, button)))
     assert stops == []
     assert any(a[1] == resume.STOP_OPERATION and "a newer turn" in a[4] for a in world.audits)
+
+
+@pytest.mark.parametrize("runs", [True, False])
+def test_resume_all_does_not_continue_what_the_notices_stop_ended(world, stops, runs):
+    from kiro_crew import crew_pause
+
+    ts, button = _auto_notice(world)
+    if runs:
+        _running(world.slot)
+    assert not crew_pause.stop_pressed(world.slot)
+    asyncio.run(resume.handle_stop_click(None, _click(OWNER, ts, button)))
+    assert [k for k, _ in stops] == ([world.slot.key] if runs else [])
+    assert crew_pause.stop_pressed(world.slot)
 
 
 def test_a_failed_stop_gives_the_button_back(world, monkeypatch):

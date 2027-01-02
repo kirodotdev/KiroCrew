@@ -173,7 +173,7 @@ def _redact_tool_field(text: str | None, *, limit: int = _MAX_TOOL_FIELD) -> str
 
 
 #: Wire frame pushed onto ``slot._pending`` at a turn's end, before the queue
-#: drain or the cycle's end writes anything (``chat_turn.queue_drain._mark_turn_end``); a
+#: drain or the cycle's end writes anything (``chat_turn.turn_end_row._mark_turn_end``); a
 #: recovery the ending turn queued for itself is the same turn and gets none.
 #: ``done`` marks the end of the whole queue cycle; this marks the end of one
 #: turn, which is where an app's stream on a user's session stops
@@ -449,6 +449,10 @@ def _broadcast_auto_tool(state: DashboardState, slot: _ChatSlot, event: "LLMEven
     kind = redact(event.tool_kind)
     from kiro_crew.security import redact
 
+    if getattr(event, "folder_round", False) is True:
+        # KAS's folder round of a shell call is part of that call: the live view keeps
+        # the command as the running call, and the round's own row is drawn done.
+        return title
     tcid = redact(event.tool_call_id or "")
     state.broadcast_ws(
         "tool_call",
@@ -464,6 +468,15 @@ def _broadcast_auto_tool(state: DashboardState, slot: _ChatSlot, event: "LLMEven
         },
     )
     return title
+
+
+def folder_round_row_id(tcid: str) -> str:
+    """The row id of KAS's folder round of call *tcid* (``kas_folder_round``).
+
+    Not the call's own: a result or patch keyed on the call id stays on the
+    command's row, and no frame but the listing's names this one.
+    """
+    return f"{tcid}#folder"
 
 
 def _append_compaction_notice(state: DashboardState, slot: _ChatSlot, msg_text: str) -> None:
@@ -587,8 +600,9 @@ def _validate_tool_name(tool_name: str, *, is_shell: bool = False, canonical_nam
     commands on every engine migration or tool rename.
 
     ``canonical_name`` is the adapter-authored tool identity that travelled
-    beside the title (``AcpEvent.tool_name``, read from the harness's own
-    ``_meta`` channel, never from the title or the model's ``description``).
+    beside the title: ``AcpEvent.tool_name``, else ``harness_tool_id``
+    (claude-agent-acp names a built-in like ``Grep`` only there). Neither is
+    ever the model's ``description``.
     The length cap protects the case where the title IS the only identity a
     hook can match on; when a canonical identity is present the title is
     content (a ``read`` title embeds the paths it reads, exactly as a shell
@@ -615,8 +629,10 @@ def _validate_tool_name(tool_name: str, *, is_shell: bool = False, canonical_nam
 #
 #   ``chat_utils_slots`` -- a slot's session, history and transcript keys, and its memory mode
 #   ``chat_utils_display`` -- display redaction and preparing stored rows for the wire
-#   ``chat_utils_turn_text`` -- what a turn's final text claims: promise-only, leaked tool calls
-#   ``chat_utils_injected_rows`` -- the rows the runner injects, their kinds, the next message
+#   ``chat_utils_turn_text`` -- what a turn's final text claims: promise-only, leaked tool calls,
+#       a provider-only token-budget banner
+#   ``chat_utils_injected_rows`` -- the rows the runner injects, their kinds and recovery
+#       provenance, the next message
 #   ``chat_utils_turn_recovery`` -- how a turn ended and whether the runner continues it
 #   ``chat_utils_awaits`` -- cancellation-safe awaits for handlers that must finish a write
 #   ``chat_utils_completion`` -- the end of a turn: sub-agent probes, the done payload
@@ -681,6 +697,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _DISPLAY_REDACTION_STRINGS_PER_ROW,
         _LEGACY_PLACEHOLDER,
         _NO_BASE,
+        _UNOWED_WINDOW_ROLES,
         BLOCKED_LINKS_KEY,
         REDACTION_RECORD_FIELDS,
         RETIRED_RECORD_KEYS,
@@ -750,25 +767,34 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _POSTTOKEN_RECOVER_MSG,
         _PROMISE_ONLY_CONTINUE_MSG,
         _QUIET_END_REFUSED_CONTINUE_MSG,
+        _REFUSED_CALL_NO_REPLY_CONTINUE_MSG,
         _SYNTHETIC_RECOVERY_MSGS,
         _SYSTEM_INJECTION_KINDS,
         APP_AGENT_REFUSED_KIND,
         APP_MESSAGE_END,
         APP_MESSAGE_PREFIX,
+        APPROVAL_ANSWERED_PROMPT_KIND,
         AUTH_REQUIRED_KIND,
         AUTOMATION_NOTICE_KIND,
         AUTOMATION_STEER_META,
         AUTOMATION_STEER_WIRE_KEY,
+        CARD_IDS_META_KEY,
+        CARD_RESULT_KIND,
         CARRIED_USER_SEGMENT_META_KEY,
         COMPOSER_SEND_META,
         CONTEXT_OVERFLOW_KIND,
         CRON_NOTIFICATION_KIND,
+        DECISION_CARD_FACE_META_KEY,
+        DECISION_CARD_ID_META_KEY,
+        DECISION_CARD_OPEN_META_KEY,
         DRAINS_ALONE_META,
         EMPTY_TURN_NOTICE_KIND,
         FALSE_TOOL_BLOCKER_REPLAY_KIND,
         GATEWAY_PROMPT_INJECT_KINDS,
         HEARTBEAT_PROMPT_KIND,
         IMAGE_REPAIR_KIND,
+        KAS_EVENT_META_KEY,
+        KAS_MARKER_META_KEY,
         KIRO_CLI_MISSING_KIND,
         KIRO_CLI_SIGN_IN_KIND,
         MCP_APP_MESSAGE_KIND,
@@ -776,7 +802,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         MENTION_TYPED_WORDS_META_KEY,
         MODEL_UNAVAILABLE_KIND,
         MODEL_UNENTITLED_KIND,
+        RECOVERY_PROVENANCE_META_KEY,
         REQUEUED_STEER_ROW_MID_META,
+        RESOURCE_INSTRUCTION_META_KEY,
         RESOURCE_WAKE_KIND,
         SEED_DECLINED_NOTICE_KIND,
         SESSION_START_FAILED_KIND,
@@ -789,12 +817,24 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         STEER_POSSIBLY_DELIVERED_NOTE,
         SUBAGENT_COMPLETION_KIND,
         SUBAGENT_DELIVERY_KINDS,
+        SUBAGENT_HEALTH_META,
+        SUBAGENT_HEALTH_PROMPT_KIND,
         SYNTHETIC_RECOVERY_KIND,
+        TERMINAL_RUN_ENTRY_KEY,
+        TERMINAL_RUN_FRAME_CONTRACT,
+        TERMINAL_RUN_KIND,
+        TERMINAL_RUN_SOURCE,
         TEXT_INJECTED_META_KEY,
+        TOOLS_WITHHELD_NOTICE_KIND,
         TRANSIENT_RETRY_KIND,
+        TYPED_ONLY_META_KEY,
         USAGE_LIMIT_KIND,
+        WEBHOOK_MESSAGE_KIND,
+        WEBHOOK_UNREAD_KEY,
+        WIRE_AUTOMATION_META_KEY,
         WORKFLOW_FOLLOWUP_KIND,
         RecoveryPayload,
+        RecoveryProvenance,
         _dequeue_next_message,
         _dequeue_next_system_message,
         _edit_queued_by_id,
@@ -804,7 +844,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _resumes_signout,
         _stamped_turn_actor,
         app_inject_row,
+        card_answer_rewrite_refusal,
+        card_ids_of,
         carries_attachments,
+        has_recovery_provenance,
+        instruction_revision,
         is_synthetic_payload_item,
         is_synthetic_recovery_item,
         is_system_injection,
@@ -813,6 +857,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         payload_for_replay,
         persons_send,
         project_hook_files_notice_meta,
+        queue_card_meta,
         released_by_hold,
         releases_past_subagent_hold,
         resource_inject_row,
@@ -854,7 +899,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _maybe_consolidate,
         _maybe_inject_persona,
         _owe_listing_refresh,
+        _own_link,
         _pay_listing_refresh,
+        _publish_new_slot,
+        _publish_saved_link,
         _published_keys_of,
         _published_tab_names,
         _resettle_restricted_key,
@@ -864,6 +912,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         dashboard_slot_key,
         effective_session_key,
         listing_slot_snapshot,
+        own_cron_link,
+        own_linked_session_key,
         reject_if_slot_under_construction,
         replacement_shares_transcript,
         restore_replacement_if_handover_did_not_land,
@@ -878,6 +928,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         usage_transcript_keys,
     )
     from kiro_crew.dashboard.chat_utils_turn_recovery import (  # noqa: F401
+        _AUTO_RESUME_MSG,
         _CONTINUATION_BY_CAUSE,
         _FALSE_CURRENT_TOOL_BLOCKER_NEAR_MISS_RE,
         _FALSE_CURRENT_TOOL_BLOCKER_RE,
@@ -885,6 +936,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _MANUAL_RESUME_MSG,
         _READ_ONLY_PREPARATION_TOOLS,
         _REFUSAL_FALLBACK_RESUME_MSG,
+        _RESUME_BODY,
         _STOP_CANCELLED_REASON,
         _STOP_END_TURN,
         _STOP_REFUSAL,
@@ -895,6 +947,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         EMPTY_CAUSE_THINKING_ONLY,
         EMPTY_CAUSE_TOOL_ONLY,
         EMPTY_CAUSE_VISIBLE_PARTIAL,
+        EMPTY_RUNG_CAPACITY_RETRY,
         EMPTY_RUNG_CONTINUE,
         EMPTY_RUNG_GIVE_UP,
         EMPTY_RUNG_REPLAY,
@@ -913,6 +966,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.dashboard.chat_utils_turn_text import (  # noqa: F401
         _APPROVAL_GATED_RE,
+        _ASCII_DIGITS,
         _CODE_DELIM_RE,
         _DEFERRED_FOLLOWUP_RE,
         _DEFERRED_FOLLOWUP_TAIL_SENTENCES,
@@ -924,38 +978,55 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _NO_ACTION_CLOSER_RE,
         _PROMISE_HAS_FOLLOWING_CONTENT_RE,
         _PROMISE_NOW_RE,
+        _PROVIDER_BUDGET_BANNER_HEAD,
+        _PROVIDER_BUDGET_BANNER_TAIL,
+        _PROVIDER_BUDGET_TOPIC_PHRASES,
         _SENTENCE_BOUNDARY_RE,
         _TOOL_NAME_SEPARATOR_RE,
         _UNFINISHED_PROGRESS_RE,
         DEFERRED_FOLLOWUP_NOTICE,
+        TURN_EVIDENCE_MAX_CHARS,
         WAKE_ARMING_TOOLS,
         _ascii_digits,
+        _banner_end,
         _bare_tool_name,
         _has_lead_in_colon,
+        _is_banner_count,
+        _is_word_char,
+        _names_word,
+        _skip_blanks,
         _strip_quoted_code,
         _terminal_sentence,
+        classify_provider_budget_banner,
+        extend_user_authority,
         has_deferred_followup_promise,
         has_leaked_tool_call,
         has_unfinished_progress_claim,
         is_promise_only_terminal,
+        mentions_provider_budget,
         open_construct_at_end,
         should_notice_compaction_dropped_leak,
         should_notice_leaked_tool_call,
         should_notice_mixed_turn_leak,
+        strip_provider_budget_banner,
         turn_armed_a_wake,
     )
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
+    from kiro_crew import crew_pause  # noqa: F401
     from kiro_crew.dashboard import display_verdicts as _display_verdicts  # noqa: F401
     from kiro_crew.dashboard.display_battery import (  # noqa: F401
         display_battery,
     )
     from kiro_crew.dashboard.slot_queue_repository import (  # noqa: F401
         ATTACHMENT_META_KEYS,
+        CHANNEL_REPLIES_KEY,
         PUT_BACK_KEY,
         source_channels_of,
     )
     from kiro_crew.dashboard.state import (  # noqa: F401
+        _TRANSIENT_ROLES,
+        AUTO_RESUME_RECOVERY_PREFIX,
         BUSY_RECOVERY_PREFIX,
         COMPACTION_RECOVERY_PREFIX,
         CONN_RECOVERY_PREFIX,
@@ -989,6 +1060,9 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         _HOST_READ_ONLY_BUILTIN_TOOLS,
         safe_read_file,
     )
+    from kiro_crew.imessage.plaintext import (  # noqa: F401
+        _grapheme_boundary,
+    )
     from kiro_crew.memory_stores import (  # noqa: F401
         UnknownMemoryStore,
     )
@@ -1020,6 +1094,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.security.redaction import (  # noqa: F401
         _token_param_exempt_prefixes,
+        reads_as_written_here,
     )
     from kiro_crew.security.redaction_allow import (  # noqa: F401
         allowed_hosts_for,
@@ -1030,7 +1105,9 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         SPACELESS_SENTENCE_ENDS,
     )
     from kiro_crew.session_surface import (  # noqa: F401
+        add_dashboard_surfaced,
         cron_tab_name,
+        dashboard_surfaced_keys,
         dashboard_tab_name,
         has_dashboard_surface,
         set_dashboard_surfaced,

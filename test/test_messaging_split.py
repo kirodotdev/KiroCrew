@@ -12,6 +12,7 @@ from dataclasses import dataclass
 
 import pytest
 
+from kiro_crew.messaging.graphemes import joins_previous
 from kiro_crew.messaging.split import (
     FENCE_BODY,
     FENCE_CLOSE,
@@ -1507,6 +1508,17 @@ class TestChunkUtf8Bytes:
         """
         out = chunk_utf8_bytes("🦞x", 2)
         assert "".join(out) == "🦞x"
+
+    @pytest.mark.parametrize(
+        "unit", ["\U0001f1fa\U0001f1f8", "e\u0301", "\u0e01\u0e34", "\U0001f468\u200d\U0001f469"]
+    )
+    @pytest.mark.parametrize("lead", ["", "a", "aa", "aaa"])
+    def test_a_cut_never_separates_a_grapheme_cluster(self, unit: str, lead: str) -> None:
+        text = lead + unit * 60
+        out = chunk_utf8_bytes(text, 37)
+        assert "".join(out) == text
+        assert all(len(c.encode("utf-8")) <= 37 for c in out)
+        assert not any(joins_previous(a + b, len(a)) for a, b in zip(out, out[1:]))
 
 
 _FLAG = "\U0001f1fa\U0001f1f8"

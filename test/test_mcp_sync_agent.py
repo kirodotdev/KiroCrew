@@ -1354,6 +1354,18 @@ class TestApiMcpSyncHotReload:
         assert body["sessions_reset"] == 3
 
     @pytest.mark.asyncio
+    async def test_a_reset_still_marks_a_reinjecting_session(self, monkeypatch, mcp_env):
+        """The reset leaves a session alone while its turn or background job runs."""
+        kas = SimpleNamespace(
+            mcp_config_hot_reload=False,
+            mcp_config_wire_reinject=True,
+            mark_mcp_config_changed=MagicMock(),
+        )
+        _, reset = await self._run(monkeypatch, active=[kas, self._provider(False)])
+        reset.assert_awaited_once()
+        kas.mark_mcp_config_changed.assert_called_once_with()
+
+    @pytest.mark.asyncio
     async def test_a_mocked_provider_never_reads_as_a_skip(self, monkeypatch, mcp_env):
         """Only a literal ``True`` counts: a MagicMock provider's truthy attribute
         must fall on the reset side."""

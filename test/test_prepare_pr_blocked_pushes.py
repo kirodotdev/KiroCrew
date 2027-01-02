@@ -15,7 +15,7 @@ from prepare_pr_rounds_helpers import CLASS_A, HEADS, SCRIPT, _contract, _disp, 
 
 # --- the PR-level seam trigger: pushes after a blocked head, no disposition marker needed ---
 
-LANE = "GPT 6.1 Review"
+LANE = "GPT 6.2 Review"
 SHA = [format(i, "x") * 40 for i in range(1, 10)]
 
 
@@ -120,7 +120,7 @@ def test_only_a_failed_lane_blocks_a_head(conclusion):
     "name",
     [
         "Opus 5.5 Review",
-        "GPT 6.1 Review",
+        "GPT 6.2 Review",
         "Design Review",
         "UX Review",
         "First Principles Review",
@@ -140,7 +140,7 @@ def test_each_review_lane_blocks_a_head(name):
         "Security scope adjudication (ubuntu-latest)",
         "Security Scope Review (same-repo lane, not applicable to forks)",
         "Backend Tests (3.12, 2)",
-        "GPT 6.1 Review (same-repo lane, not applicable to forks)",
+        "GPT 6.2 Review (same-repo lane, not applicable to forks)",
         "Reviewdog",
     ],
 )
@@ -574,7 +574,7 @@ SCOPE = "Security Scope Review"
 
 
 def test_a_head_blocked_only_by_security_scope_counts():
-    others = [(name, "success") for name in ("GPT 6.1 Review", "Opus 5.5 Review", "Design Review")]
+    others = [(name, "success") for name in ("GPT 6.2 Review", "Opus 5.5 Review", "Design Review")]
     gh = _FakeGh(
         [_force(h) for h in SHA[:4]],
         {h: others + [(SCOPE, "failure")] for h in SHA[:3]},

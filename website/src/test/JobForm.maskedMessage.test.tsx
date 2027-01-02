@@ -95,14 +95,14 @@ describe('saving a job edit leaves the stored message alone unless it was edited
   it('a job name the list masked is not sent back either', () => {
     const listedName = 'digest to https://hooks.slack.com/services/T01ABCDEF/B02GHIJKL/[REDACTED: credential]'
     const f = { ...parseJobDefaults(listedJob({ name: listedName })), timeLimitMin: 45 }
-    const body = buildBody(f, 'UTC', () => {}, true)!
+    const body = buildBody(f, 'UTC', () => {}, { ...parseJobDefaults(listedJob({ name: listedName })), tz: null })!
     expect(body).not.toHaveProperty('name')
     expect(body).not.toHaveProperty('message')
   })
 
   it('a message typed and then typed back counts as untouched', () => {
     const f = { ...parseJobDefaults(listedJob()), message: LISTED_MESSAGE }
-    expect(buildBody(f, 'UTC', () => {}, true)).not.toHaveProperty('message')
+    expect(buildBody(f, 'UTC', () => {}, { ...parseJobDefaults(listedJob()), tz: null })).not.toHaveProperty('message')
   })
 
   it('a new job still sends its message', () => {
@@ -113,7 +113,7 @@ describe('saving a job edit leaves the stored message alone unless it was edited
   it('an empty message on an agent job is still refused', () => {
     const errors: string[] = []
     const f = { ...parseJobDefaults(listedJob()), message: '' }
-    expect(buildBody(f, 'UTC', e => errors.push(e), true)).toBeNull()
+    expect(buildBody(f, 'UTC', e => errors.push(e), { ...parseJobDefaults(listedJob()), tz: null })).toBeNull()
     expect(errors).toEqual(['Message is required'])
   })
 })

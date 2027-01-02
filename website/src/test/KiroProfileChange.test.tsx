@@ -1,5 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
+import { KiroProfileChange } from '../pages/developer/KiroProfileChange'
 import { KiroSignInCard } from '../pages/developer/KiroSignInCard'
 import { api, type KasLoginProfileChoice, type KasLoginStatus } from '../api/client'
 import { ApiError } from '../api/apiError'
@@ -98,6 +99,7 @@ describe('KiroProfileChange', () => {
   it('changes a US sign-in to the Frankfurt profile with no new sign-in', async () => {
     kasLoginPoll.mockResolvedValue({ status: 'authorized' })
     const { choice } = await choosing()
+    expect(within(choice).getByTestId('kas-profile-choice-intro')).toHaveTextContent(/^Chats that use this Kiro sign-in/)
     // Each profile by name and Region, as on the sign-in step.
     expect(within(choice).getByText('Kiro US')).toBeInTheDocument()
     expect(within(choice).getByText('us-east-1')).toBeInTheDocument()
@@ -116,6 +118,16 @@ describe('KiroProfileChange', () => {
     await waitFor(() => expect(kasLoginStatus.mock.calls.length).toBeGreaterThan(statusReads))
     await waitFor(() => expect(sessionsUsageRefresh).toHaveBeenCalled())
     expect(kasLoginCancel).not.toHaveBeenCalled()
+  })
+
+  it('says what to set when Kiro Crew cannot use the proxy', async () => {
+    const body = JSON.stringify({ error: 'gateway detail', code: 'proxy_unsupported', proxy: 'socks5://proxy.example:1080' })
+    beginProfileChoice.mockRejectedValue(new ApiError(502, 'gateway detail', body))
+    await card(COMPANY)
+    fireEvent.click(screen.getByTestId('kiro-profile-change'))
+    expect(await screen.findByTestId('kiro-profile-change-error')).toHaveTextContent(
+      "Set an HTTP or HTTPS proxy, then try again. Kiro Crew can't use socks5://proxy.example:1080.",
+    )
   })
 
   it('keeps a reopened profile choice open when the previous pick answers late', async () => {
@@ -161,7 +173,7 @@ describe('KiroProfileChange', () => {
     expect(within(choice).getByRole('radio', { name: 'Kiro Frankfurt' })).not.toHaveAccessibleDescription()
     expect(within(choice).getAllByText('In use')).toHaveLength(1)
     expect(within(choice).getByTestId('kas-profile-choice-intro')).toHaveTextContent(
-      'A chat that runs on this sign-in starts a new agent on the new profile before its next turn. Credits are then read from the new profile.',
+      'Chats that use this Kiro sign-in switch to the new profile at their next message. Their credits then count against the new profile.',
     )
     // The dialog title names the step; the sign-in step's own heading is not repeated.
     expect(within(choice).queryByText('Choose a Kiro profile')).toBeNull()
@@ -191,16 +203,80 @@ describe('KiroProfileChange', () => {
     expect(kasLoginCancel).toHaveBeenCalledWith('choice-1')
   })
 
-  it('says a sign-in with one profile has nothing to change', async () => {
-    beginProfileChoice.mockRejectedValue(
-      new ApiError(409, 'This sign-in has no other Kiro profile to change to.', '{"code":"no_other_profile"}'),
+  it('lists a sign-in\'s one profile as in use, with nothing to press but Cancel', async () => {
+    const { choice } = await choosing({ ...CHOICE, profiles: [CHOICE.profiles[0]] })
+    expect(within(choice).getAllByRole('radio')).toHaveLength(1)
+    expect(within(choice).getByRole('radio', { name: 'Kiro US' })).toBeChecked()
+    expect(within(choice).getByText('In use')).toBeInTheDocument()
+    expect(within(choice).queryByRole('button', { name: 'Change profile' })).toBeNull()
+    expect(within(choice).getByTestId('kas-profile-choice-intro')).toHaveTextContent(
+      'Your organization gives this sign-in one Kiro profile, the one in use.',
     )
+    expect(within(choice).getByRole('button', { name: 'Close' })).toBeInTheDocument()
+  })
+
+  it('says why the other profiles are left out for a sign-in made with a code', async () => {
+    const { choice } = await choosing({ ...CHOICE, profiles: [CHOICE.profiles[0]], hidden_profiles: 2 })
+    expect(within(choice).getByTestId('kas-profile-choice-intro')).toHaveTextContent(
+      "Kiro profiles that don't allow sign-in with a code are hidden (2).",
+    )
+    expect(within(choice).queryByTestId('kas-profile-choice-hidden')).toBeNull()
+  })
+
+  it('counts the hidden profiles under the ones it offers', async () => {
+    const { choice } = await choosing({ ...CHOICE, hidden_profiles: 1 })
+    expect(within(choice).getByTestId('kas-profile-choice-hidden')).toHaveTextContent('are hidden (1).')
+  })
+
+  it.each([
+    ['takes only codes', 'device' as const, "You can't change your Kiro profile because your organization turned off sign-in with a code. Ask your admin to turn it on."],
+    ['was opened from another computer', 'loopback' as const, "You can't change your Kiro profile because your organization turned off sign-in with a code. If Kiro Crew runs on a computer with a browser, open it there and sign in again. Otherwise, ask your admin to turn it on."],
+  ])('says a sign-in made with a code has no profile left to change to: Kiro Crew %s', async (_label, transport, sentence) => {
+    beginProfileChoice.mockRejectedValue(
+      new ApiError(409, 'gateway sentence', JSON.stringify({ code: 'device_code_sign_in_off' })),
+    )
+    await card({ ...COMPANY, transport })
+    fireEvent.click(screen.getByTestId('kiro-profile-change'))
+    const error = await screen.findByTestId('kiro-profile-change-error')
+    expect(error).toHaveTextContent(sentence)
+    expect(error).not.toHaveTextContent('gateway sentence')
+  })
+
+  it.each([
+    [true, 'kas', false],
+    [false, 'kas', true],
+    [true, 'kiro', true],
+  ])('gates the code-disabled hand-off for auto=%s on %s', async (auto, backend, handoff) => {
+    kirocrewConfig.mockResolvedValue({ agent: { acp_backend: backend } } as never)
+    beginProfileChoice.mockRejectedValue(
+      new ApiError(409, 'gateway sentence', JSON.stringify({ code: 'device_code_sign_in_off' })),
+    )
+    renderWithProviders(<KiroProfileChange auto={auto} />)
+    if (!auto) fireEvent.click(screen.getByTestId('kiro-profile-change'))
+    const error = await screen.findByTestId('kiro-profile-change-error')
+    expect(error).toHaveTextContent('turned off sign-in with a code')
+    const askAgent = within(error).queryByRole('button', { name: /Ask the agent/ })
+    if (handoff) expect(askAgent).toBeInTheDocument()
+    else expect(askAgent).toBeNull()
+  })
+
+  it('offers the change to a sole listed profile that is not the one in use', async () => {
+    const { choice } = await choosing({ ...CHOICE, profiles: [CHOICE.profiles[1]], selected: FRA, current: '' })
+    expect(within(choice).getByRole('radio', { name: 'Kiro Frankfurt' })).toBeChecked()
+    expect(within(choice).getByRole('button', { name: 'Change profile' })).toBeEnabled()
+  })
+
+  it.each([
+    ['no_kiro_profile', "Ask your administrator to give this sign-in a Kiro profile. Without one, it can't run chats."],
+    ['organization_blocked', "Your organization's security settings are blocking Kiro. If you're not on your organization's network or VPN, connect and try again. If that doesn't help, ask your admin to allow Kiro."],
+  ])('shows the translated %s text, not the gateway\'s English one', async (code, sentence) => {
+    beginProfileChoice.mockRejectedValue(new ApiError(409, 'gateway sentence', JSON.stringify({ code })))
     await card(COMPANY)
     fireEvent.click(screen.getByTestId('kiro-profile-change'))
-    expect(await screen.findByTestId('kiro-profile-change-one')).toHaveTextContent(
-      'This sign-in has one Kiro profile, so there is nothing to change.',
-    )
-    expect(screen.queryByTestId('kiro-profile-change-error')).toBeNull()
+    const error = await screen.findByTestId('kiro-profile-change-error')
+    expect(error).toHaveTextContent(sentence)
+    expect(error).not.toHaveTextContent('gateway sentence')
+    expect(within(error).queryByRole('button', { name: /Ask the agent/ })).toBeNull()
   })
 
   it('shows why the profiles could not be listed, with no hand-off when the agents run as the expired sign-in', async () => {

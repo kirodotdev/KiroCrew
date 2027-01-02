@@ -798,6 +798,10 @@ class TestAppSecretExchange:
     @pytest.mark.asyncio
     async def test_valid_secret_mints_an_app_scoped_credential(self, app_sel, monkeypatch) -> None:
         monkeypatch.setattr("kiro_crew.dashboard.token_auth.validate_app_secret", lambda *_a: True)
+        # The install the secret names is still this App's when the token is minted.
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.app_crew_api_token.still_this_install", lambda *_a: True
+        )
         seen: dict = {}
 
         def _generate(name, app=None, iat_floor=0.0):

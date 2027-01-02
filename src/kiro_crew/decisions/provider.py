@@ -276,6 +276,10 @@ def entry_spec(entry: Any) -> ProviderSpec:
     types only, so the gate sends it no image and no Box question, and
     :data:`CAPABILITY_CALL`, so its ``ask`` is told the decision point and the
     time left. The factory is handed the entry's own model (``gate.lane_model``).
+    Its speed is the one the entry declares (``latency_ms``, ``max_in_flight``),
+    bounded at boot by ``decision_models.validate_registry``. An entry that declares
+    none, or an entry object that predates those fields, is read as one answer in 1000 ms
+    and one request at a time.
     """
     return ProviderSpec(
         id=f"edition:{entry.id}",
@@ -287,6 +291,8 @@ def entry_spec(entry: Any) -> ProviderSpec:
         supports=QUESTION_KINDS | {CAPABILITY_CALL},
         timeout_window=None,
         factory=entry.provider,
+        max_in_flight=getattr(entry, "max_in_flight", None) or 1,
+        latency_ms=getattr(entry, "latency_ms", None) or 1000,
     )
 
 

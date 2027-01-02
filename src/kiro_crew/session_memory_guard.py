@@ -8,22 +8,27 @@ sample); :func:`request` schedules one single-flight :func:`pressure_reclaim` pa
 which:
 
 * collects every live session runtime from the session manager's map, with no skip
-  of persistent or channel sessions (this pass never recycles a session);
-* walks each runtime's descendants and detached leftovers OFF the loop, never
-  entering a protected pid (every runtime, warm-pool spare, companion runtime,
-  in-flight launch, the gateway itself) or an MCP root, and walking through a
-  managed agent harness without ever counting it in a tree;
+  of persistent or channel sessions (this pass never recycles a session), and every
+  runtime that only a sub-agent's claim holds;
+* walks each runtime's descendants and detached leftovers OFF the loop (those in
+  its session and, on Linux, those in its own cgroup scope), never entering a
+  protected pid (every runtime, warm-pool spare, companion runtime, in-flight
+  launch, the gateway itself) or an MCP root, and walking through a managed agent
+  harness without ever counting it in a tree;
 * picks ONE tree: the largest test-runner tree (tier 1), else the largest tree
   rooted at a shell the agent process itself started (tier 2), else the largest tree
   rooted at another tool process it started (tier 3: a marked command, or an ``rg``
   the engine runs), never one under :data:`TREE_FLOOR_MB`, preferring a
-  session not stopped in the last :data:`COOLDOWN_SECS`;
+  session not stopped in the last :data:`COOLDOWN_SECS`; the trees of a runtime
+  whose scope is over its own ``memory.high`` are chosen from first;
 * on Linux with pidfd support stops it leaf first through ``terminate_pids_pinned``
   (SIGTERM, SIGKILL after :data:`GRACE_SECS`), which re-identifies each pid before
   signalling it; elsewhere it stops nothing, because the pinned terminator signals
   nothing there;
 * writes one log line, and hands the owning chat's notice and, for a stop, the
-  ledger summary to ``SessionManager.on_memory_guard_stop``.
+  ledger summary to ``SessionManager.on_memory_guard_stop``; after a stop of a tree
+  one session's own runtime ran, it has that session's model told that no person
+  stopped it (``SessionManager.memory_guard_tell_model``).
 
 The next pass runs on the next notifier sample and only while the trigger holds,
 so one tree is stopped per pass and memory is re-read in between.
@@ -33,9 +38,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from kiro_crew import _process_group_supervisor, platform_compat
@@ -92,6 +99,12 @@ TRIGGER_FALL = "fall"
 GROWTH_REMEASURE_SECS = 1.0
 #: The least a tree must grow between the two measures to be stopped on ``fall``.
 GROWTH_TREE_MIN_MB = 256
+#: When the confirm after the re-measure finds the fall slowed, the pass reads free
+#: memory again this many times, :data:`FALL_CONFIRM_SECS` apart, before it gives
+#: up: a runaway that pauses for up to 3 s is stopped inside this pass instead of
+#: waiting a whole new signal and pass.
+FALL_CONFIRM_RETRIES = 3
+FALL_CONFIRM_SECS = 1.0
 #: How long a pass's view of a tree member names it for a later kernel OOM kill.
 SEEN_TTL_SECS = 300.0
 #: Members kept at most; the oldest view is dropped past it.
@@ -104,6 +117,7 @@ class ProcessView:
 
     children: Callable[[int], list[int]]
     cmdline: Callable[[int], bytes]
+    #: What *pid* adds to its tree's size: on Linux its share of shared pages (PSS).
     rss_mb: Callable[[int], float]
     start_id: Callable[[int], str | None]
     #: ``(pid, start_id)`` of each detached leftover, read with the session listing.
@@ -116,9 +130,11 @@ class ProcessView:
     #: an MCP server whose configured command is ``bash -c ...`` has the same shape
     #: and parent as the shell tool, but not its environment.
     is_shell_tool: Callable[[int], bool] = lambda _pid: False
-    #: The ACP session id a shell-tool root carries (``KIRO_SESSION_ID``), or None.
+    #: The ACP session id a shell-tool root carries (``KIRO_SESSION_ID``), empty or None.
     #: On a runtime several sessions share it names which of them started the tree.
     session_id: Callable[[int], str | None] = lambda _pid: None
+    #: Whether runtime *pid*'s own cgroup scope uses more than its ``memory.high``.
+    over_high: Callable[[int], bool] = lambda _pid: False
 
 
 @dataclass(frozen=True)
@@ -130,7 +146,8 @@ class Member:
     #: The basenames of argv0 and argv1, each cut to 15 bytes as the kernel's ``comm``
     #: is: a script run through its shebang has its own name as ``comm``.
     names: tuple[str, ...]
-    rss_mb: int
+    #: Not rounded: many small shares are summed again when a tree cannot be re-read.
+    rss_mb: float
 
 
 @dataclass(frozen=True)
@@ -148,8 +165,10 @@ class Candidate:
     #: ``(pid, start_id)`` leaf first, as ``terminate_pids_pinned`` takes them.
     targets: tuple[tuple[int, str], ...]
     members: tuple[Member, ...] = ()
-    #: The root's ``KIRO_SESSION_ID``, or None.
+    #: The root's ``KIRO_SESSION_ID``, empty or None.
     acp_session: str | None = None
+    #: The runtime's scope was over its own ``memory.high`` when the tree was read.
+    over_high: bool = False
 
 
 @dataclass(frozen=True)
@@ -183,6 +202,15 @@ class MemoryGuardState:
     seen: dict[int, Seen] = field(default_factory=dict)
     #: Kernel OOM reports still being told, held so the loop keeps them alive.
     oom_tasks: set[asyncio.Task[Any]] = field(default_factory=set)
+    #: Whether the last pass chose a tree or job to stop; None while one runs or
+    #: after one failed. The idle pressure recycle acts only on False.
+    last_found: bool | None = None
+    #: Whether free memory still falls, read fresh after a ``fall`` pass's re-measure
+    #: (``ResourcePressureNotifier.fall_continues``), passed whether this is the
+    #: pass's last read: True goes on, False slowed (retry), None gives up. It
+    #: reads procfs, so the pass calls it on the guard executor. None when not
+    #: wired: act anyway.
+    fall_continues: Callable[[bool], bool | None] | None = None
 
 
 def _safe_label(raw: bytes) -> str:
@@ -205,18 +233,30 @@ def _rss_mb(pid: int) -> float:
     return float(_process_mb(pid))
 
 
+def _linux_pss_mb(pid: int) -> float:
+    """*pid*'s proportional set size, or its resident size where that cannot be read.
+
+    A tree's members are summed, and resident pages count a page the members share once
+    in each of them, so a forked tree would read several times what stopping it frees.
+    """
+    kb = platform_compat._proc_pss_kb(pid)
+    return kb / 1024 if kb >= 0 else _rss_mb(pid)
+
+
 #: The variable kiro-cli sets on the commands its shell tool runs and on no MCP server
 #: it starts. shortcut: kiro-cli only; another harness's shell trees stay out of tier 2
 #: (its test runners stay in tier 1) until its own marker is listed here.
 SHELL_TOOL_MARKERS = (b"KIRO_SESSION_ID=",)
 
 
-def _linux_environ(pid: int) -> list[bytes] | None:
+def _linux_environ(pid: int, proc: str = "/proc") -> list[bytes] | None:
     try:
-        with open(f"/proc/{pid}/environ", "rb") as handle:
-            return handle.read().split(b"\x00")
+        with open(f"{proc}/{pid}/environ", "rb") as handle:
+            raw = handle.read()
     except OSError:
         return None
+    # An exiting process has no memory left: its environment and argv both read as empty.
+    return raw.split(b"\x00") if raw or _pid_cmdline(pid, Path(proc)) else None
 
 
 def _linux_is_shell_tool(pid: int) -> bool:
@@ -224,12 +264,18 @@ def _linux_is_shell_tool(pid: int) -> bool:
     return any(item.startswith(SHELL_TOOL_MARKERS) for item in env)
 
 
-def _linux_session_id(pid: int) -> str | None:
-    for item in _linux_environ(pid) or []:
-        if item.startswith(SHELL_TOOL_MARKERS[0]):
-            value = item[len(SHELL_TOOL_MARKERS[0]) :].decode("ascii", errors="ignore")
-            return value or None
-    return None
+def linux_session_id(pid: int, proc: str = "/proc") -> str | None:
+    """The ``KIRO_SESSION_ID`` *pid* was exec'd with; None when its environment cannot be read.
+
+    Empty when it carries none. A second entry, or a value that is not ASCII, reads as a
+    text that is no session's id: a signal follows from it, so a doubt names no chat.
+    """
+    env = _linux_environ(pid, proc)
+    if env is None:
+        return None
+    marker = SHELL_TOOL_MARKERS[0]
+    ids = [item[len(marker) :] for item in env if item.startswith(marker)]
+    return b"\x00".join(ids).decode("ascii", errors="backslashreplace")
 
 
 def _darwin_is_shell_tool(pid: int) -> bool:
@@ -242,6 +288,124 @@ def _darwin_cmdline(pid: int) -> bytes:
     return b"\x00".join(arg.encode("utf-8", errors="replace") for arg in argv or ())
 
 
+#: Where the cgroup v2 hierarchy is mounted.
+_CGROUP_ROOT = "/sys/fs/cgroup"
+
+
+def _proc_cgroup(pid: int) -> str:
+    """The text of ``/proc/<pid>/cgroup``, empty when it cannot be read."""
+    # Its own read: ``acp.scope_admission.read_proc_cgroup`` is in the ACP layer,
+    # which the agent-SDK import boundary keeps application code out of.
+    try:
+        with open(f"/proc/{pid}/cgroup", "rb") as handle:
+            return handle.read(8192).decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+def _cgroup_parts(pid: int) -> list[str] | None:
+    """The components of *pid*'s cgroup v2 path, or None when it cannot be read."""
+    for line in _proc_cgroup(pid).splitlines():
+        if line.startswith("0::/"):
+            # A cgroup path is POSIX on every host that has one.
+            return list(PurePosixPath(line[len("0::") :]).parts[1:])
+    return None
+
+
+def _scope_dir(pid: int) -> str | None:
+    """The cgroup directory of the scope Crew started agent process *pid* in, or None.
+
+    Read from the pid's cgroup v2 line: the path component that is a scope unit
+    ``sandbox_slice.scope_unit_name`` mints, for a runtime or a client. A process
+    spawned with no scope (no cgroup delegation) has none, and neither has one whose
+    scope this process is in too: that scope is not the runtime's own. A gateway
+    started from an agent's shell sits in that agent's scope, and a runtime it spawns
+    with no scope of its own inherits it.
+    """
+    # Deferred, as ``_leftover_pids`` defers its import: only a pass reads these,
+    # and this module's own import (``session_memory_guard_hold``) stays as it was.
+    from kiro_crew.sandbox_slice import _CLIENT_SCOPE_UNIT_PREFIX, _SCOPE_UNIT_PREFIX
+
+    parts = _cgroup_parts(pid) or []
+    for depth, part in enumerate(parts, 1):
+        if part.startswith((_SCOPE_UNIT_PREFIX, _CLIENT_SCOPE_UNIT_PREFIX)) and part.endswith(
+            ".scope"
+        ):
+            own = _cgroup_parts(os.getpid())
+            if own is None or own[:depth] == parts[:depth]:
+                return None
+            return os.path.join(_CGROUP_ROOT, *parts[:depth])
+    return None
+
+
+def _scope_member_pids(scope: str) -> set[int]:
+    """Every pid in the cgroup *scope* and in the cgroups below it; empty when unreadable."""
+    # Deferred for the reason ``_scope_dir`` gives.
+    from kiro_crew.session_scope_reap import _read_cgroup_procs
+
+    pids: set[int] = set()
+    for path, _dirs, _files in os.walk(scope):
+        pids.update(_read_cgroup_procs(Path(path)))
+    return pids
+
+
+def _scope_leftovers(root: int, child_map: dict[int, list[int]]) -> list[tuple[int, str]]:
+    """``(pid, start_id)`` of each process in *root*'s own scope that its tree does not reach.
+
+    A job a shell command left running stays in the scope after the shell exits, but
+    not always in *root*'s session: kiro-cli runs each command as a session of its
+    own. Read as ``find_session_leftovers`` reads the session: the scope is listed
+    against the tree in *child_map* (the pass's own reading), each start identity is
+    read, then the scope and the tree are read again, keeping only processes in both
+    listings and outside the second tree, and only while *root* is still the process
+    it was.
+    """
+    # Deferred for the reason ``_scope_dir`` gives.
+    from kiro_crew.session_pid_rss import _live_tree
+
+    scope = _scope_dir(root)
+    root_start = platform_compat.get_process_start_id(root)
+    if scope is None or root_start is None:
+        return []
+    tree = _live_tree(root, child_map)
+    if tree is None:
+        return []
+    outside = sorted(_scope_member_pids(scope) - tree - {root})
+    if not outside:
+        return []
+    starts = {pid: platform_compat.get_process_start_id(pid) for pid in outside}
+    again = _scope_member_pids(scope)
+    tree_after = _live_tree(root)
+    if tree_after is None or platform_compat.get_process_start_id(root) != root_start:
+        return []
+    return [
+        (pid, start)
+        for pid, start in starts.items()
+        if start and pid in again and pid not in tree_after
+    ]
+
+
+def _linux_leftovers(root: int, child_map: dict[int, list[int]]) -> list[tuple[int, str]]:
+    """*root*'s session leftovers, then the ones only its scope lists."""
+    found = dict(_leftover_pids(root))
+    for pid, start in _scope_leftovers(root, child_map):
+        found.setdefault(pid, start)
+    return list(found.items())
+
+
+def _linux_over_high(pid: int) -> bool:
+    """Whether the scope of agent process *pid* uses more memory than its ``memory.high``."""
+    # Deferred for the reason ``_scope_dir`` gives.
+    from kiro_crew.sandbox_slice import read_cgroup_int
+
+    scope = _scope_dir(pid)
+    if scope is None:
+        return False
+    high = read_cgroup_int(Path(scope) / "memory.high")
+    current = read_cgroup_int(Path(scope) / "memory.current")
+    return high is not None and current is not None and current > high
+
+
 def host_view() -> ProcessView | None:
     """This host's reads, or None where no process tree with argv can be read (Windows)."""
     if platform_compat.IS_LINUX:
@@ -249,13 +413,14 @@ def host_view() -> ProcessView | None:
         return ProcessView(
             children=lambda pid: list(child_map.get(pid, ())),
             cmdline=_pid_cmdline,
-            rss_mb=_rss_mb,
+            rss_mb=_linux_pss_mb,
             start_id=platform_compat.get_process_start_id,
-            leftovers=_leftover_pids,
+            leftovers=lambda root: _linux_leftovers(root, child_map),
             parent_of=platform_compat.parent_pid,
             verifies_parents=True,
             is_shell_tool=_linux_is_shell_tool,
-            session_id=_linux_session_id,
+            session_id=linux_session_id,
+            over_high=_linux_over_high,
         )
     if platform_compat.IS_MACOS:
         # Nothing is signalled here (``can_stop_trees``), so no parent re-read.
@@ -299,15 +464,71 @@ def can_stop_trees() -> bool:
     return platform_compat.IS_LINUX is True and _process_group_supervisor.can_reap()
 
 
+#: The Node test runners tier 1 knows, by the name of their bin.
+NODE_TEST_RUNNERS = (b"jest", b"vitest")
+
+#: Node options whose value can be the next argument (``--require x``, not only
+#: ``--require=x``), so that argument is not the entry script.
+# shortcut: the options a test-runner launch uses; add one if a runner is missed.
+_NODE_VALUE_OPTIONS = frozenset(
+    {
+        b"-r",
+        b"--require",
+        b"--import",
+        b"--loader",
+        b"--experimental-loader",
+        b"-C",
+        b"--conditions",
+        b"--env-file",
+        b"--input-type",
+        b"--title",
+    }
+)
+
+
+def _node_entry_script(args: list[bytes]) -> bytes:
+    """The first argument of a ``node`` argv that is neither an option nor an option's value."""
+    skip = False
+    for token in args:
+        if skip:
+            skip = False
+        elif token.startswith(b"-"):
+            skip = token in _NODE_VALUE_OPTIONS
+        else:
+            return token
+    return b""
+
+
+def node_test_runner(cmdline: bytes) -> str | None:
+    """``jest`` or ``vitest`` when *cmdline* runs that runner, else None.
+
+    The bin is argv0, or the first argument of a ``node`` argv0 that is not an
+    option: a ``node_modules/.bin`` shim runs through its ``#!/usr/bin/env node``
+    shebang, so argv0 names the interpreter. The bin may keep its ``.js`` or ``.mjs``
+    suffix (``jest/bin/jest.js``, ``vitest/vitest.mjs``).
+    """
+    tokens = _argv_tokens(cmdline)
+    if not tokens:
+        return None
+    script = tokens[0]
+    if _basename_of(script) == b"node":
+        script = _node_entry_script(tokens[1:])
+    name = _basename_of(script)
+    for runner in NODE_TEST_RUNNERS:
+        if name in (runner, runner + b".js", runner + b".mjs"):
+            return runner.decode()
+    return None
+
+
 def is_test_runner(cmdline: bytes) -> bool:
-    """The orphan sweep's three test-runner shapes, plus pytest's console script.
+    """The orphan sweep's three test-runner shapes, pytest's console script, jest and vitest.
 
     A ``pytest`` entry script exec'd through its shebang reads ``python /venv/bin/pytest
     ...`` in ``/proc/<pid>/cmdline``: argv0 names the interpreter and argv1 the script,
     so the sweep's argv0 test misses the most usual way pytest starts. Kept here, not in
     the sweep's classifier, because that one gates kills of detached orphans.
     """
-    if _work_sweep_cmdline_is_test_runner(cmdline):
+    if _work_sweep_cmdline_is_test_runner(cmdline) or node_test_runner(cmdline):
         return True
     tokens = _argv_tokens(cmdline)
     return (
@@ -355,8 +576,8 @@ def scan(runtimes: dict[int, str], protected: frozenset[int], view: ProcessView)
                 line
             ) in _MANAGED_AGENT_RUNTIME_BASENAMES or _cmdline_names_a_harness(line)
 
-        # The runtime's live tree, then its detached leftovers (same session id,
-        # reparented to init). A wall is neither kept nor entered. A harness is
+        # The runtime's live tree, then its detached leftovers (same session id, or on
+        # Linux in its own scope, outside its tree). A wall is neither kept nor entered. A harness is
         # walked through (the agent's tools hang below it) but is never in a target.
         kids: dict[int, list[int]] = {}
         left_start = dict(view.leftovers(runtime))
@@ -448,13 +669,14 @@ def scan(runtimes: dict[int, str], protected: frozenset[int], view: ProcessView)
             )
 
         roots += [(TIER_ENGINE_CHILD, pid) for pid in kids if is_engine_child(pid)]
+        over_high = bool(roots) and view.over_high(runtime)
         for tier, root in roots:
             candidate = _measure(
                 key, runtime, tier, root, kids, parent, left_start, seen_as, cmd, view
             )
             # A tree holding a harness is another agent's, never a tool to stop.
             if candidate is not None and not any(is_harness(p) for p, _ in candidate.targets):
-                out.append(candidate)
+                out.append(replace(candidate, over_high=over_high))
     return out
 
 
@@ -506,12 +728,12 @@ def _measure(
     assert root_start is not None
     targets = tuple((pid, starts[pid] or "") for pid in reversed(order))
     if tier == TIER_TEST:
-        label = "pytest"
+        label = node_test_runner(cmd(root)) or "pytest"
     else:
         heaviest = max(order, key=lambda pid: sizes[pid])
         label = _safe_label(_work_orphan_basename(cmd(heaviest)))
     members = tuple(
-        Member(pid, starts[pid] or "", _comm_names(cmd(pid)), int(sizes[pid])) for pid in order
+        Member(pid, starts[pid] or "", _comm_names(cmd(pid)), sizes[pid]) for pid in order
     )
     return Candidate(
         session_key=key,
@@ -539,10 +761,20 @@ def _comm_names(cmdline: bytes) -> tuple[str, ...]:
 def pick(candidates: list[Candidate], stopped_at: dict[str, float], now: float) -> Candidate | None:
     """The one tree to stop: tier 1, then 2, then 3, largest first, at or over the floor.
 
-    A session stopped within :data:`COOLDOWN_SECS` is skipped while another session
-    has an eligible tree in the same tier, and picked when it is the only one: the
-    host must not die to honour a cool-down.
+    The trees of runtimes whose scope is over its own ``memory.high`` are chosen from
+    first, by the same rules among themselves: that scope holds more than Crew set it
+    to, so it is where the memory went. A session stopped within :data:`COOLDOWN_SECS`
+    is skipped while another session in the same set has an eligible tree in the same
+    tier, and picked when it is the only one: the host must not die to honour a
+    cool-down, and a tree in a scope under its own ceiling waits while one over it runs.
     """
+    over = [c for c in candidates if c.over_high]
+    return _pick_in(over, stopped_at, now) or _pick_in(candidates, stopped_at, now)
+
+
+def _pick_in(
+    candidates: list[Candidate], stopped_at: dict[str, float], now: float
+) -> Candidate | None:
     for tier in (TIER_TEST, TIER_TOOL, TIER_ENGINE_CHILD):
         eligible = [c for c in candidates if c.tier == tier and c.rss_mb >= TREE_FLOOR_MB]
         if not eligible:
@@ -595,6 +827,28 @@ def owners(
     return candidate_sharers
 
 
+def model_owner(
+    candidate: Candidate,
+    tenants: dict[int, list[str]],
+    acp_ids: dict[str, str],
+    claims: frozenset[str],
+) -> str | None:
+    """The session whose model started *candidate*, or None when Crew's records name none.
+
+    The chat a notice goes to is not proof of that (:func:`owners` may pick it by the
+    root's own environment), so this asks the gateway's records: the runtime holds one
+    session, no sub-agent claims it (*claims*, ``RUNTIME_TENANCY.tenant_keys_on_pid``:
+    a sub-agent sharing a runtime is recorded only there), and the root's
+    ``KIRO_SESSION_ID`` is that session's ACP id. A sub-agent's job that outlived its
+    claim still names the sub-agent's session there, so it names no owner.
+    """
+    held = tenants.get(candidate.runtime_pid, [])
+    if len(held) != 1 or claims:
+        return None
+    acp_id = acp_ids.get(held[0])
+    return held[0] if acp_id and candidate.acp_session == acp_id else None
+
+
 def remember(
     state: MemoryGuardState,
     candidates: list[Candidate],
@@ -602,12 +856,13 @@ def remember(
     tenants: dict[int, list[str]] | None = None,
     acp_ids: dict[str, str] | None = None,
     items: dict[str, str | None] | None = None,
+    unheld: frozenset[int] = frozenset(),
 ) -> None:
     """Keep every member of *candidates* in ``state.seen``; drop views past their TTL.
 
     *tenants* and *acp_ids* are the pass's :func:`guard_inputs` reading, which
     settles who each member's kill is told to; *items* is each such chat's bound item
-    then (:func:`bound_items`).
+    then (:func:`bound_items`). A tree on an *unheld* engine (``Inputs.unheld``) has no item.
     """
     seen = {pid: item for pid, item in state.seen.items() if now - item.seen_at < SEEN_TTL_SECS}
     for candidate in candidates:
@@ -618,7 +873,8 @@ def remember(
                 acp_ids or {},
             )
         )
-        item = (items or {}).get(told[0]) if len(told) == 1 else None
+        known = len(told) == 1 and candidate.runtime_pid not in unheld
+        item = (items or {}).get(told[0]) if known else None
         for member in candidate.members:
             seen[member.pid] = Seen(member, told, now, item)
     if len(seen) > SEEN_MAX:
@@ -836,6 +1092,7 @@ async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> N
     loop = asyncio.get_running_loop()
     from kiro_crew import session_memory_guard_hold
 
+    state.last_found = None  # unknown until this pass ends on a verdict
     inputs = await guard_inputs(manager)
     # The loop watchdog's step reads these when this loop is the thing that is silent.
     session_memory_guard_hold.publish(inputs)
@@ -847,6 +1104,11 @@ async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> N
     executor = guard_executor()
     candidates = await loop.run_in_executor(executor, scan_host, runtimes, protected, spawned)
     if candidates is None:
+        relieve = getattr(manager, "memory_guard_job_relief", None)
+        if relieve is not None and trigger == "critical":
+            if await relieve(_was_low(status, trigger)):
+                state.last_found = True
+                return
         if not state.unsupported_warned:
             state.unsupported_warned = True
             logger.warning(
@@ -854,31 +1116,62 @@ async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> N
                 "read tool process trees, so nothing was stopped",
                 status.available_gb,
             )
+        state.last_found = False
         return
     now = time.monotonic()
     items = await loop.run_in_executor(executor, bound_items, manager, candidates, tenants, acp_ids)
-    remember(state, candidates, now, tenants, acp_ids, items)
+    remember(state, candidates, now, tenants, acp_ids, items, inputs.unheld)
     for key in [k for k, at in state.stopped_at.items() if now - at >= COOLDOWN_SECS]:
         del state.stopped_at[key]
     grew_mb: int | None = None
     if trigger == TRIGGER_FALL:
+
+        async def remeasure() -> list[Candidate]:
+            again = await loop.run_in_executor(executor, scan_host, runtimes, protected, spawned)
+            # A chat that started its first tool between the scans is read now too.
+            fresh = await loop.run_in_executor(
+                executor, bound_items, manager, again or [], tenants, acp_ids
+            )
+            items.update({k: v for k, v in fresh.items() if k not in items})
+            remember(state, again or [], time.monotonic(), tenants, acp_ids, items, inputs.unheld)
+            return again or []
+
         await asyncio.sleep(GROWTH_REMEASURE_SECS)
-        again = await loop.run_in_executor(executor, scan_host, runtimes, protected, spawned)
-        # A chat that started its first tool between the scans is read now too.
-        fresh = await loop.run_in_executor(
-            executor, bound_items, manager, again or [], tenants, acp_ids
-        )
-        items = {**fresh, **items}
-        remember(state, again or [], time.monotonic(), tenants, acp_ids, items)
-        growing = pick_growing(candidates, again or [])
+        again = await remeasure()
+        confirm = state.fall_continues
+        if confirm is not None:
+            held = 0
+            goes = await loop.run_in_executor(executor, confirm, not FALL_CONFIRM_RETRIES)
+            while goes is False and held < FALL_CONFIRM_RETRIES:
+                await asyncio.sleep(FALL_CONFIRM_SECS)
+                held += 1
+                goes = await loop.run_in_executor(executor, confirm, held == FALL_CONFIRM_RETRIES)
+            if not goes:
+                # Fresh reads show the fall slowed during the re-measure and stayed
+                # slow, or the confirm gave up (the guard is off, free memory rose,
+                # or it is under the critical line, which the ``critical`` trigger
+                # handles): the tree that grew in that second is not what made free
+                # memory fall, so nothing is stopped. The pass's trigger is gone, so
+                # its verdict stays unknown (None): the idle pressure recycle acts
+                # only on a pass that still held and found nothing.
+                state.last_found = None
+                return
+            if held:
+                # The fall resumed after a pause: measure growth over the whole wait,
+                # not over the second it paused in.
+                again = await remeasure()
+        growing = pick_growing(candidates, again)
         if growing is None:
+            state.last_found = False
             return  # memory falls, but no Crew tree is the one growing
         chosen, grew_mb = growing
     else:
         picked = pick(candidates, state.stopped_at, now)
         if picked is None:
+            state.last_found = False
             return
         chosen = picked
+    state.last_found = True
     identity = (chosen.root_pid, chosen.root_start)
     can_stop = can_stop_trees()
     first = identity not in state.handled
@@ -951,5 +1244,14 @@ async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> N
     notice = chat_notice(
         chosen, status, stopped=stopped, can_stop=can_stop, trigger=trigger, rate=rate
     )
-    summary = ledger_summary(chosen, status, trigger, rate) if stopped else None
+    reported = stopped and chosen.runtime_pid not in inputs.unheld
+    summary = ledger_summary(chosen, status, trigger, rate) if reported else None
     callback(sharers[0], notice, summary)
+    tell_model = getattr(manager, "memory_guard_tell_model", None)
+    if reported and tell_model is not None:
+        from kiro_crew.runtime_ownership import RUNTIME_TENANCY
+
+        claims = RUNTIME_TENANCY.tenant_keys_on_pid(chosen.runtime_pid)
+        owner = model_owner(chosen, tenants, acp_ids, claims)
+        if owner is not None:
+            tell_model(owner, acp_ids[owner], notice)

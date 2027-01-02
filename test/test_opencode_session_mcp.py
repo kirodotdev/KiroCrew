@@ -1393,7 +1393,7 @@ def test_real_opencode_the_version_gate_passes_the_pinned_binary(tmp_path):
         issue, remedy = asyncio.run(
             opencode_mod._opencode_version_refusal(
                 _VersionProbeSession(work),
-                str(_BIN),
+                [str(_BIN)],
                 sandbox_mode="auto",
                 hidden=hidden,
                 expose=expose,

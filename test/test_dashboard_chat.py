@@ -22,7 +22,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from chat_test_helpers import _make_state
-from dashboard_chat_helpers import _provider_mock
+from dashboard_chat_helpers import (
+    drain_background,
+    run_chat_client,
+    run_chat_state,
+    wire_run_chat_sessions,
+)
 from redaction_structured_cases import github_classic
 
 from kiro_crew.testing.wait import await_until, until_parked
@@ -149,70 +154,10 @@ class TestRunChatTransientRetry:
     _TRANSIENT = "Prompt error: {'message': 'Internal error: API Error: Internal server error'}"
     _AUTH = "Bedrock authentication failed. Run 'ada credentials update'"
 
-    @staticmethod
-    def _make_state(tmp_path, monkeypatch):
-        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-        state = _make_state(tmp_path)
-        state.broadcast_ws = MagicMock()
-        state.push_slots_update = MagicMock()
-        state.push_refresh = MagicMock()
-        state.context_builder = None
-        state.consolidator = None
-        state._hook_store = None
-        state._yolo = False
-        return state
-
-    @staticmethod
-    def _wire_sessions(state, client):
-        state.sessions.get_or_create = AsyncMock(return_value=(client, True, False))
-        state.sessions.get_pid = MagicMock(return_value=None)
-        state.sessions.check_context_usage = MagicMock()
-        state.sessions.record_success = MagicMock()
-        state.sessions.record_failure = AsyncMock()
-        state.sessions.release = MagicMock()
-        # reset is an AsyncMock so we can assert it is NEVER awaited — a
-        # transient 5xx must NOT reset the (still-alive) session.
-        state.sessions.reset = AsyncMock()
-        # discard_conversation is the poisoned-conversation escalation (clears
-        # the resume sid, keeps the session-map entry with its channel
-        # linkage); mocked so tests can assert exactly when it fires.
-        state.sessions.discard_conversation = AsyncMock()
-        state.sessions.get_slack_link = MagicMock(return_value=(None, None))
-
-    @staticmethod
-    def _client(stream):
-        client = _provider_mock()
-        client.context_usage_pct = MagicMock(return_value=0.0)
-        # These are sync accessors on the real provider client; _run_chat
-        # calls them without awaiting, so a bare AsyncMock attribute here
-        # would leave an unawaited coroutine per turn.
-        client.context_window_tokens = MagicMock(return_value=0)
-        client.context_used_tokens = MagicMock(return_value=0)
-        client.mcp_session_report = MagicMock(return_value=None)
-        client.pop_pending_oauth_requests = MagicMock(return_value=[])
-        client.available_models = MagicMock(return_value=[])
-        # _drain_session_init_oauth_requests reaches pop_pending_oauth_requests
-        # via client.client (the nested ACP client), not the front client
-        # itself; leaving client.client as a bare AsyncMock attribute would
-        # make that nested lookup resolve to another never-awaited coroutine.
-        client.client = None
-        client.stream = stream
-        client.stream_command = stream
-        # The poisoned-conversation canary reads the session's served model
-        # via the provider's PUBLIC served_model accessor — mock that public
-        # seam, not the provider internals it happens to be backed by.
-        client.served_model = "claude-test-model"
-        return client
-
-    @staticmethod
-    async def _drain_bg(state, limit=30):
-        """Drive the finally-block re-queue cascade (each retry spawns a
-        background _run_chat task) to completion. Bounded by the retry budget."""
-        for _ in range(limit):
-            pending = [t for t in list(state._background_tasks) if not t.done()]
-            if not pending:
-                return
-            await asyncio.gather(*pending, return_exceptions=True)
+    _make_state = staticmethod(run_chat_state)
+    _wire_sessions = staticmethod(wire_run_chat_sessions)
+    _client = staticmethod(run_chat_client)
+    _drain_bg = staticmethod(drain_background)
 
     def _err_texts(self, slot):
         return [m["content"] for m in slot.messages if m.get("role") == "error"]
@@ -393,6 +338,51 @@ class TestRunChatModelFallback:
         candidate = await _fallback_swap_for_turn(slot, client)
         assert candidate == "fallback-model"
         assert slot.served_model == "fallback-model"
+
+    @pytest.mark.asyncio
+    async def test_a_refusal_replay_on_the_fallback_still_reaches_auto(self, tmp_path, monkeypatch):
+        """The chat's own model is the refusal primary, not the fallback the replay runs on."""
+        from kiro_crew.dashboard.chat_runner import _fallback_swap_for_turn
+
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.chat_runner._agent_fallback_chain",
+            lambda: ("fallback-model", "auto"),
+        )
+        state = self._make_state(tmp_path, monkeypatch)
+        slot = state.get_or_create_slot("s1")
+        slot._refusal_fallback_primary = "primary-model"
+
+        class _Client:
+            served_model = "fallback-model"
+            _model = "fallback-model"
+
+            async def set_model(self, target):
+                self._model = target
+                self.served_model = target
+
+        assert await _fallback_swap_for_turn(slot, _Client()) == "auto"
+
+    @pytest.mark.asyncio
+    async def test_an_auto_chats_refusal_replay_still_falls_to_auto(self, tmp_path, monkeypatch):
+        """The model to skip is the one serving the replay, not the chat's own ``auto``."""
+        from kiro_crew.dashboard.chat_runner import _fallback_swap_for_turn
+
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.chat_runner._agent_fallback_chain", lambda: ("auto",)
+        )
+        state = self._make_state(tmp_path, monkeypatch)
+        slot = state.get_or_create_slot("s1")
+        slot._refusal_fallback_primary = "auto"
+
+        class _Client:
+            served_model = "refusal-model"
+            _model = "refusal-model"
+
+            async def set_model(self, target):
+                self._model = target
+                self.served_model = target
+
+        assert await _fallback_swap_for_turn(slot, _Client()) == "auto"
 
     @pytest.mark.asyncio
     async def test_fallback_swap_serialises_on_the_pick_lock(self, tmp_path, monkeypatch):

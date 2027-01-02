@@ -140,7 +140,10 @@ class ClaudeCodeMirror(AgentConfigMirror):
                 _D.WITHHELD,
                 "not a mirror concern on any backend: the prompt reaches every "
                 "harness as ordinary prompt text in the [AGENT SYSTEM PROMPT] "
-                "context block, which is backend-agnostic and already works",
+                "context block, which is backend-agnostic and already works. A "
+                "named agent outside a Bot's session gets its own prompt as the "
+                "envelope's _meta.systemPrompt (acp/claude_spec_prompt.py), and a "
+                "new conversation leaves that text out of the block",
             ),
             Concern.RESOURCES: Ruling(
                 _D.WITHHELD,
@@ -292,6 +295,7 @@ class ClaudeCodeMirror(AgentConfigMirror):
             # MCP tool limits ride the seed's deny rules
             # (``session_mcp_crewmate.crewmate_worker_deny_rules``).
             session_key=str(kwargs.get("session_key") or ""),
+            spec_policy_backend=self.backend,
             worker_mcp_tool_limits_honoured=self.backend
             in ACP_BACKENDS_MATE_WORKER_MCP_TOOL_LIMITS,
             worker_native_tool_limits_honoured=self.backend

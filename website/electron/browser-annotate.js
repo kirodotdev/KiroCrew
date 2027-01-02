@@ -122,13 +122,9 @@ const OVERLAY_SOURCE = `(() => {
 
   function inHost(node) { return !!(node && host.contains(node)); }
   function rectOf(el) { var r = el.getBoundingClientRect(); return { x: r.left, y: r.top, width: r.width, height: r.height }; }
-  function textOf(el) {
-    var t = (el.textContent || "").replace(/\\s+/g, " ").trim();
-    return t.length > CAP ? t.slice(0, CAP) + "\\u2026" : t;
-  }
   function describe(el) {
     var role = roleFor(el);
-    return { ref: assignRef(el), tag: el.tagName.toLowerCase(), role: role || "", name: accName(el), text: textOf(el), selector: selectorOf(el) };
+    return { ref: assignRef(el), tag: el.tagName.toLowerCase(), role: role || "", name: accName(el), selector: selectorOf(el) };
   }
   /** Deepest element at a point, descending open shadow roots; never our own host. */
   function deepElementAt(x, y) {
@@ -145,6 +141,9 @@ const OVERLAY_SOURCE = `(() => {
       if (!inner || inner === el) break;
       el = inner;
     }
+    // A point in a secret field picks the field: a part of it is part of its value, and
+    // the part's id or label would go out as its selector.
+    el = el && (secretAround(el) || el);
     if (!el || el === document.documentElement || el === document.body) return null;
     return el;
   }
@@ -152,7 +151,7 @@ const OVERLAY_SOURCE = `(() => {
   /** What crosses to the panel: identity, description, liveness. No note (the
    *  panel owns those), no element handle, no rect. */
   function publicItem(it) {
-    return { id: it.id, n: it.n, ref: it.ref, tag: it.tag, role: it.role, name: it.name, text: it.text, selector: it.selector, detached: !(it.el && it.el.isConnected) };
+    return { id: it.id, n: it.n, ref: it.ref, tag: it.tag, role: it.role, name: it.name, selector: it.selector, detached: !(it.el && it.el.isConnected) };
   }
 
   // ── hover highlight ──
@@ -232,7 +231,7 @@ const OVERLAY_SOURCE = `(() => {
       if (state.items[i].el === el) { state.editRequest = state.items[i].id; return; }
     }
     var d = describe(el);
-    var it = { id: ++state.idSeq, n: ++state.seq, el: el, ref: d.ref, tag: d.tag, role: d.role, name: d.name, text: d.text, selector: d.selector };
+    var it = { id: ++state.idSeq, n: ++state.seq, el: el, ref: d.ref, tag: d.tag, role: d.role, name: d.name, selector: d.selector };
     state.items.push(it);
     state.picked = it.id;
     renderMarks();
@@ -355,7 +354,7 @@ function callExpression(method, arg) {
       if (!it || typeof it !== "object") continue;
       out.items.push({
         id: N(it.id), n: N(it.n), ref: S(it.ref, 32), tag: S(it.tag, 32), role: S(it.role, 32),
-        name: S(it.name, ${REPLY_MAX_TEXT}), text: S(it.text, ${REPLY_MAX_TEXT}), selector: S(it.selector, ${REPLY_MAX_TEXT}),
+        name: S(it.name, ${REPLY_MAX_TEXT}), selector: S(it.selector, ${REPLY_MAX_TEXT}),
         detached: !!it.detached,
       });
     }
@@ -402,7 +401,6 @@ function sanitizeItem(it) {
     tag: typeof it.tag === "string" ? it.tag : "",
     role: typeof it.role === "string" ? it.role : "",
     name: typeof it.name === "string" ? it.name : "",
-    text: typeof it.text === "string" ? it.text : "",
     selector: typeof it.selector === "string" ? it.selector : "",
     detached: !!it.detached,
   };

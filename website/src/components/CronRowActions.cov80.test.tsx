@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
+import { cleanup, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import CronRowActions from './CronRowActions'
 import type { CronJob } from '../types'
 import type { CronFolder } from '../utils/cronFolders'
@@ -70,6 +70,17 @@ describe('CronRowActions', () => {
     expect(item('Run Now')).toHaveAttribute('data-disabled')
     // A paused job offers Resume instead of Pause.
     expect(screen.getByText('Resume')).toBeInTheDocument()
+  })
+
+  it('a job that only the owner starts can be paused and neither run nor resumed', async () => {
+    setup({}, { startHeld: true })
+    await screen.findByText('Run Now')
+    expect(item('Run Now')).toHaveAttribute('data-disabled')
+    expect(item('Pause')).not.toHaveAttribute('data-disabled')
+    cleanup()
+    setup({ enabled: false }, { startHeld: true })
+    await screen.findByText('Resume')
+    expect(item('Resume')).toHaveAttribute('data-disabled')
   })
 
   it('a running job offers Cancel running execution instead', async () => {

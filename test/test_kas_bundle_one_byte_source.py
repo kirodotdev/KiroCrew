@@ -7,7 +7,8 @@ pinned, only when the result has the pinned sha256 and passes ``node --check``.
 These tests pin that every other file, including the shapes where the escape would
 change or break the code, is left byte for byte as shipped, that a failure never
 stops the install, that the pinned engine release has a pair, and that the regex
-literals 0.66.157, 0.66.173, 0.66.177 and 0.66.178 carry match exactly what they matched before.
+literals 0.66.157, 0.66.173, 0.66.177, 0.66.178 and 0.66.179 carry match exactly what they matched
+before.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from node_vm_child import require_node
 
 from kiro_crew.acp import kas_bundle
 from kiro_crew.acp.kas_pin import KAS_PIN_ENGINE_RELEASE
@@ -28,9 +30,9 @@ from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 posix_only = pytest.mark.skipif(os.name == "nt", reason="a shell-script node and POSIX modes")
 
-#: The regex literals of KAS 0.66.157's, 0.66.173's, 0.66.177's and 0.66.178's ``acp-server.js``
-#: that hold a character above U+00FF (the same 10 in all four): all 42 such characters sit in
-#: these.
+#: The regex literals of KAS 0.66.157's, 0.66.173's, 0.66.177's, 0.66.178's and 0.66.179's
+#: ``acp-server.js`` that hold a character above U+00FF (the same 10 in all five): all 42 such characters
+#: sit in these.
 _ENGINE_REGEXES = [
     r"/^(ad(vertising|vertisement)?|pub(licité)?|werb(ung)?|广告|Реклама|Anuncio)$/iu",
     r"/^((loading|正在加载|Загрузка|chargement|cargando)(…|\.\.\.)?)$/iu",
@@ -81,8 +83,6 @@ _UNSAFE_SHAPES = {
     "wide char after an odd backslash": "module.exports=/\\•/;\n",
     "astral char": "module.exports='😀';\n",
 }
-
-_NODE = shutil.which("node")
 
 
 def _source(tmp_path: Path, text: str, mode: int = 0o755) -> Path:
@@ -137,7 +137,7 @@ def test_a_pinned_file_is_rewritten_to_the_pinned_sha(tmp_path, monkeypatch):
 #: Engine release -> (shipped, rewritten) sha256 of its ``acp-server.js``. Each pair
 #: was checked by a full acorn parse of both files: same token stream, all 42 changes
 #: inside regex tokens (0.66.157: 5,232,419 tokens; 0.66.173: 5,369,921 tokens;
-#: 0.66.177: 5,381,915 tokens; 0.66.178: 5,384,666 tokens).
+#: 0.66.177: 5,381,915 tokens; 0.66.178: 5,384,666 tokens; 0.66.179: 5,390,947 tokens).
 _CHECKED_PAIRS = {
     "0.66.157": (
         "e7ada0b49f8baf068a6d692fd624d05fa26a7aad2778fdf7f41a524bf18d2bec",
@@ -155,6 +155,10 @@ _CHECKED_PAIRS = {
         "409e646fe2c7f53b930be076bf8111f323f27ae57f18c5f3ade6dc483cc54720",
         "23c792d1021b7b34bdb847f553a9e885598450c81410e4ac625669f5f30e1316",
     ),
+    "0.66.179": (
+        "e1cf43edeb7051697c1d645ff358a0bf03b389be9828a75070196d8812b69d73",
+        "4e7c9301be99c7ab5208a1ea53bf28c1fd5f08234f91f6c688af2594da23bd48",
+    ),
 }
 
 
@@ -162,9 +166,44 @@ def test_the_pins_are_the_checked_pairs():
     assert kas_bundle._ONE_BYTE_SOURCES == dict(_CHECKED_PAIRS.values())
 
 
+#: Engine release -> sha256 of an ``acp-server.js`` it ships with no character above
+#: U+00FF, so the escape is a no-op and no pair exists. 0.66.191, 0.66.194, 0.66.197,
+#: 0.66.200 and 0.66.202: every tarball of both pins ships one such file; a scan found 0 such
+#: characters (each already holds over 118,000 ``\uXXXX`` escapes). The installer needs no entry for
+#: such a file: ``_store_source_one_byte`` leaves any digest not in
+#: ``_ONE_BYTE_SOURCES`` as shipped, so this map is the only record.
+_SHIPPED_ONE_BYTE_RELEASES = {
+    "0.66.191": "29d0d93162c1ba00f3ceea8e82418f36c611ecb69c0902387190495c18c403cc",
+    "0.66.194": "1507fd180740e29d790d4ea27692d1cbedd99ac37d134035a820d2ae081225e5",
+    "0.66.197": "045ed882b356a87f33c2a3b11085e649fa139ea13361201d85e993ef5a8fe324",
+    "0.66.200": "7fa1aa704f78801901a3b0bf722bff8bfefe4b44f19633ce6133c5b07df7239f",
+    "0.66.202": "f10e0164000e1832e60db65fbd92a2d578877676646991fe36a6792531af8091",
+}
+
+
+def test_a_shipped_one_byte_release_has_no_pair():
+    # A file is either rewritten or already one-byte, never both.
+    assert not set(_SHIPPED_ONE_BYTE_RELEASES.values()) & set(kas_bundle._ONE_BYTE_SOURCES)
+    assert not set(_SHIPPED_ONE_BYTE_RELEASES) & set(_CHECKED_PAIRS)
+
+
+def test_a_one_byte_source_is_left_as_shipped(tmp_path):
+    text = _engine_like().encode("ascii", "backslashreplace").decode("ascii")
+    assert not kas_bundle._WIDE_CHAR_RE.search(text)
+    assert _escaped(text) == text.encode("utf-8")  # the escape is a no-op
+    path = _source(tmp_path, text)
+    before = path.stat()
+    assert kas_bundle._store_source_one_byte(path, tmp_path / "no-node") is False
+    assert path.read_bytes() == text.encode("utf-8")
+    assert path.stat().st_ino == before.st_ino
+
+
 def test_the_pinned_engine_release_has_a_checked_pair():
     # Without a pair the pinned engine installs as shipped and every chat's engine
     # holds its source two bytes per character: about 18 MB more, with no error.
+    # A release that ships its source one-byte already needs none.
+    if KAS_PIN_ENGINE_RELEASE in _SHIPPED_ONE_BYTE_RELEASES:
+        return
     assert KAS_PIN_ENGINE_RELEASE in _CHECKED_PAIRS, (
         f"KAS {KAS_PIN_ENGINE_RELEASE} has no one-byte pair: install it, take the "
         "sha256 of its acp-server.js before and after _store_source_one_byte's escape, "
@@ -244,15 +283,15 @@ def test_a_failed_rename_keeps_the_original_and_no_temp_file(tmp_path, monkeypat
     assert [p.name for p in tmp_path.iterdir() if p.is_file()] == ["acp-server.js"]
 
 
-@pytest.mark.skipif(_NODE is None, reason="no node on this host")
 def test_each_engine_regex_matches_the_same_inputs(tmp_path, monkeypatch):
+    node = require_node()
     text = _engine_like()
     _pin(monkeypatch, text)
     old = _source(tmp_path, text)
     new = tmp_path / "new" / "acp-server.js"
     new.parent.mkdir()
     shutil.copy2(old, new)
-    assert kas_bundle._store_source_one_byte(new, Path(_NODE)) is True
+    assert kas_bundle._store_source_one_byte(new, Path(node)) is True
 
     probe = (
         "const [a,b]=process.argv.slice(1).map(p=>require(p));"
@@ -263,7 +302,8 @@ def test_each_engine_regex_matches_the_same_inputs(tmp_path, monkeypatch):
         "JSON.stringify(run(r))===JSON.stringify(run(b[i])),run(r).some(x=>!x.startsWith('null'))])))"
     )
     done = subprocess.run(
-        [_NODE, "-e", probe, str(old), str(new)],
+        [node, "-e", probe, str(old), str(new)],
+        cwd=tmp_path,
         capture_output=True,
         text=True,
         encoding="utf-8",

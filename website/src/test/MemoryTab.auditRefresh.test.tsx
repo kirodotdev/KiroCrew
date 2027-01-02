@@ -14,6 +14,7 @@ const { api } = vi.hoisted(() => ({ api: {
 vi.mock('../api/client', () => ({ api }))
 vi.mock('../pages/overview/EmbeddingModelCard', () => ({ default: () => null }))
 vi.mock('../pages/overview/memoryPage/MemoryEmbeddedLine', () => ({ MemoryEmbeddedLine: () => null }))
+vi.mock('../pages/overview/memoryPage/MemoryUndecodableNotice', () => ({ MemoryUndecodableNotice: () => null }))
 vi.mock('../pages/overview/memoryPage/MemoryGraphPanel', () => ({ MemoryGraphPanel: () => null }))
 // Keep the Audit tab unobserved, as when the user has left it to perform a write.
 vi.mock('../pages/overview/memoryPage/MemoryAudit', () => ({ default: () => null }))

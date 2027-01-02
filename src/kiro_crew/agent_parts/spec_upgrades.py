@@ -25,6 +25,7 @@ if TYPE_CHECKING:
         _read_agent_spec,
         _read_spec_capped,
         _refresh_dynamic_fields,
+        _set_aside_damaged_main_spec,
         _spec_path_is_safe,
         agent_spec_path,
         agent_state,
@@ -100,11 +101,15 @@ def _load_existing_config(
     *,
     gated_off: "frozenset[str] | None" = None,
     _raw_out: "list[bytes | None] | None" = None,
+    _set_aside_out: "list[bool] | None" = None,
 ) -> tuple[dict, bool]:
     """Load and refresh an existing kirocrew.json.
 
     Returns (config, fresh_install).  Falls back to build_agent_config()
-    when the file is missing, invalid JSON, or refresh fails. The read goes
+    when the file is missing or invalid JSON; a file that was read is first copied
+    to ``kirocrew.json.damaged``. When the refresh fails, the file is copied the
+    same way, its wrongly typed top-level fields take their defaults and the rest
+    is kept; only a spec that still cannot be refreshed is rebuilt from defaults. The read goes
     through :func:`read_bytes_with_retry`, so a Windows sharing violation while
     another writer replaces the file is retried first; a read that still fails
     on a present file raises :class:`_AgentSpecUnreadable`, because defaults
@@ -116,7 +121,15 @@ def _load_existing_config(
     *_raw_out*, when given, receives the exact bytes that were parsed (``None``
     for no file), so a caller comparing the file later compares against this
     read and not a second one a concurrent write could land before.
+
+    *_set_aside_out*, when given, receives ``True`` once the file is copied aside, so
+    the caller holds the write if the file changes before it lands.
     """
+    # Where a spec is built from defaults, an ``agent.json`` that cannot be read raises
+    # :class:`CrewConfigUnreadable` (:func:`build_agent_config`), before any copy is
+    # kept, so that rebuild holds. The refresh of a spec that parses takes only the
+    # model from it, so a torn ``agent.json`` leaves the model as it is and does not
+    # hold the refresh.
     raw = _read_existing_spec(path)
     if _raw_out is not None:
         _raw_out.append(raw)
@@ -124,16 +137,113 @@ def _load_existing_config(
         config = None if raw is None else loads_user_json(raw.decode("utf-8"))
     except ValueError:
         # Invalid UTF-8 (UnicodeDecodeError) or invalid JSON: the file was
-        # read and is damaged, so the rebuild starts from defaults as before.
+        # read and is damaged, so the rebuild starts from defaults once it is kept.
         config = None
     if not isinstance(config, dict):
-        return build_agent_config(gated_off=gated_off), True
+        fresh = build_agent_config(gated_off=gated_off)
+        if raw is not None:
+            damaged = _keep_damaged_copy(path, even_if_it_parses=False, raw=raw)
+            if _set_aside_out is not None:
+                _set_aside_out.append(True)
+            logger.warning(
+                "Agent config %s is not a JSON object; kept it as %s and rebuilding "
+                "it from defaults",
+                path,
+                damaged,
+            )
+        return fresh, True
     try:
         _refresh_dynamic_fields(config, gated_off=gated_off)
     except (AttributeError, TypeError, RuntimeError) as exc:
-        logger.error("Refresh failed, rebuilding from defaults: %s", exc)
-        return build_agent_config(gated_off=gated_off), True
+        fresh = build_agent_config(gated_off=gated_off)
+        kept = _keep_damaged_copy(path, even_if_it_parses=True, raw=raw)
+        if _set_aside_out is not None:
+            _set_aside_out.append(True)
+        # The refresh may have changed *config* before it raised: start again from
+        # the bytes that were read (they parsed as an object above).
+        original = loads_user_json(raw.decode("utf-8")) if raw is not None else {}
+        # A field whose type is not the one the defaults give it (``"model": [...]``,
+        # ``"mcpServers": null``, a ``tools`` list holding an object) takes the default; every other field is kept as
+        # the person wrote it, and a field they left out stays out. A spec that
+        # still cannot be refreshed -- a malformed always-on Kiro Crew server, say --
+        # is rebuilt from defaults, which is what restores that server.
+        salvaged = {
+            key: fresh[key] if key in fresh and not _same_shape(key, value, fresh[key]) else value
+            for key, value in original.items()
+        }
+        for key in _TOOL_NAME_LISTS:
+            # The refresh and the shared-server sync treat these as lists of names: a
+            # kept ``"*"`` becomes ``["*"]``, and an item that is not a name is dropped
+            # rather than trading the person's narrowed list for the default.
+            names = salvaged.get(key)
+            if names == "*":
+                salvaged[key] = ["*"]
+            elif isinstance(names, list):
+                salvaged[key] = [item for item in names if isinstance(item, str)]
+        try:
+            _refresh_dynamic_fields(salvaged, gated_off=gated_off)
+        except (AttributeError, TypeError, RuntimeError):
+            logger.error(
+                "Refresh failed, rebuilding from defaults: %s; the old file is kept as %s",
+                exc,
+                kept,
+            )
+            # Built again: the refresh above may have changed what *fresh* holds.
+            return build_agent_config(gated_off=gated_off), True
+        logger.error(
+            "Refresh failed: %s; reset the wrongly typed fields of %s to their defaults "
+            "and kept the old file as %s",
+            exc,
+            path,
+            kept,
+        )
+        return salvaged, False
     return config, False
+
+
+#: The fields whose items are tool names, so every item must be a string. Other lists
+#: hold mixed items by design (``resources`` takes URI strings and ``knowledgeBase``
+#: objects), so only their outer type is compared.
+_TOOL_NAME_LISTS = frozenset({"tools", "allowedTools"})
+
+
+def _same_shape(key: str, value: object, default: object) -> bool:
+    """Whether *value* is a form its field takes: *default*'s type, or for a tool-name
+    field a list (its non-string items are dropped by the caller) whatever *default* is,
+    and for ``tools`` the scalar ``"*"`` (every tool).
+    """
+    if key in _TOOL_NAME_LISTS:
+        return isinstance(value, list) or (key == "tools" and value == "*")
+    return type(value) is type(default)
+
+
+def _keep_damaged_copy(path: Path, *, even_if_it_parses: bool, raw: bytes | None = None) -> Path:
+    """Copy the main spec at *path* aside before the rebuild writes over it.
+
+    A symlink (a dotfiles link) is copied from its target like a plain spec, and
+    only when its target still holds *raw*, the bytes the rebuild read
+    (:func:`_set_aside_damaged_main_spec`). What the link held is then carried
+    into the new spec as a plain file's would be, as every refresh of a linked
+    spec that parses already does.
+
+    Raises :class:`_AgentSpecUnreadable` when no copy can be made (a spec that is
+    not a plain file in the agents directory, one the hardened reader refuses):
+    the rebuild then holds and leaves the file as it is, because writing over a
+    file nobody kept would lose it.
+    """
+    try:
+        kept = _set_aside_damaged_main_spec(
+            # A link can be repointed between reads; a plain file is checked later
+            # (``_carry_concurrent_spec_edits``).
+            path,
+            even_if_it_parses=even_if_it_parses,
+            expected=raw if path.is_symlink() else None,
+        )
+    except OSError as exc:
+        raise _AgentSpecUnreadable(f"no copy of {path} could be written: {exc}") from exc
+    if kept is None:
+        raise _AgentSpecUnreadable(f"no copy of {path} could be kept before rebuilding it")
+    return kept
 
 
 def migrate_agent_specs() -> int:
@@ -146,21 +256,25 @@ def migrate_agent_specs() -> int:
     agent loads. Idempotent and cheap (a handful of small JSON files); safe to
     run on every gateway start. Returns the number of spec files cleaned.
     """
+    from kiro_crew import spec_rebuild_memo  # noqa: PLC0415 - rebuild path
+    from kiro_crew.gate_walk import one_walk  # noqa: PLC0415 - not a facade name
+
     agents_dir = kiro_agents_dir_path()
     if not agents_dir.is_dir():
         return 0
     cleaned = 0
-    # JSON only, deliberately: this is a rewrite pass, and a markdown spec is
-    # never rewritten by Kiro Crew. A bookkeeping key in a markdown
-    # frontmatter is the author's to remove.
-    for spec_path in sorted(agents_dir.glob("*.json")):
+    bookkeeping = ("model_managed", "cc_model")
+
+    def screened_spec(spec_path: Path) -> dict | None:
         # This read is followed by a rewrite, so the hardened reader's
         # sensitive-target refusal is not sufficient on its own: refuse every
         # symlink, escape and sensitive path before reading to prevent copy-out.
         if not _spec_path_is_safe(spec_path, agents_dir):
-            continue
+            return None
+        # Taken before the read, so a write landing during it is not kept under it.
+        read_as = spec_rebuild_memo.file_identity(spec_path)
         # The hardened reader (size cap, AppleDouble/sensitive-symlink and
-        # non-object refusal). This site also WRITES below, and a spec the reader
+        # non-object refusal). This pass also WRITES below, and a spec the reader
         # refuses is skipped, never rewritten.
         data = _read_agent_spec(
             spec_path,
@@ -168,8 +282,27 @@ def migrate_agent_specs() -> int:
             source="unknown",
         )
         if data is None:
-            continue
-        if "model_managed" not in data and "cc_model" not in data:
+            return None
+        # For migrate_relocated_skill_uris, which asks every spec next.
+        spec_rebuild_memo.note_skill_uris(spec_path, read_as, data)
+        return data if any(key in data for key in bookkeeping) else None
+
+    # JSON only, deliberately: this is a rewrite pass, and a markdown spec is
+    # never rewritten by Kiro Crew. A bookkeeping key in a markdown
+    # frontmatter is the author's to remove.
+    specs = sorted(agents_dir.glob("*.json"))
+    # The walk only reads. A spec to rewrite, none on an ordinary start, is screened and
+    # read again outside it, right before its write.
+    with one_walk():
+        to_clean = [
+            spec_path
+            for spec_path in specs
+            if not spec_rebuild_memo.holds_none_of(spec_path, bookkeeping)
+            and screened_spec(spec_path) is not None
+        ]
+    for spec_path in to_clean:
+        data = screened_spec(spec_path)
+        if data is None:
             continue
         name = data.get("name") or spec_path.stem
         agent_state.lift_and_strip_bookkeeping(data, name)
@@ -223,9 +356,12 @@ def migrate_relocated_skill_uris() -> int:
     already maps the new path. A move counts only once the new ``SKILL.md`` is
     installed and the old one is gone, so a mapping is never pointed at a file
     that does not exist, and a skill still loadable at its old path keeps its
-    mapping. Idempotent and safe to run on every rebuild. Returns the number of
-    spec files rewritten.
+    mapping. Idempotent and safe to run on every rebuild. Inside a rebuild, a spec
+    :func:`migrate_agent_specs` just read is skipped without a second read when none of
+    the skills it maps has moved and the file is still that one; every spec this pass
+    rewrites is read here, under the lock. Returns the number of spec files rewritten.
     """
+    from kiro_crew import spec_rebuild_memo  # noqa: PLC0415 - rebuild path
     from kiro_crew.skills import _RELOCATED_SKILLS, skills_dir  # noqa: PLC0415
 
     agents_dir = kiro_agents_dir_path()
@@ -249,6 +385,9 @@ def migrate_relocated_skill_uris() -> int:
             # JSON only, for the same reason as migrate_agent_specs: a markdown spec is
             # never rewritten by Kiro Crew.
             for spec_path in sorted(agents_dir.glob("*.json")):
+                known = spec_rebuild_memo.known_skill_uris(spec_path)
+                if known is not None and not any(_relocated_skill_uri(u, moves) for u in known):
+                    continue
                 if not _spec_path_is_safe(spec_path, agents_dir):
                     continue
                 data = _read_agent_spec(

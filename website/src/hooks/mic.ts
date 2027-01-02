@@ -1,5 +1,6 @@
 import { safeSetItem } from '../utils/safeStorage'
 import { i18nT } from '../i18n/t'
+import { closeContext } from '../lib/audioContext'
 
 // Shared microphone helpers for voice input.
 //
@@ -57,6 +58,10 @@ function isDeviceUnavailable(name: string): boolean {
   }
 }
 
+/** The processing every capture asks for: the reply the speakers play is taken
+ *  out of what the microphone hears, and so is steady noise. */
+export const CAPTURE_PROCESSING = { echoCancellation: true, noiseSuppression: true, autoGainControl: true } as const
+
 /**
  * Acquire the microphone stream, honoring the device choice with `exact`
  * semantics so a chosen device is either truly opened or the failure is
@@ -83,17 +88,22 @@ function isDeviceUnavailable(name: string): boolean {
  *
  * Permission errors (NotAllowedError/SecurityError) always propagate — a
  * denial must never be retried into a different constraint.
+ *
+ * Every capture asks for the echo canceller, noise suppression and automatic
+ * gain ({@link CAPTURE_PROCESSING}) by name. They are the browser's defaults,
+ * so dictation hears what it always heard; naming them keeps them on for the
+ * desktop agent's hands-free session, which listens while a reply plays.
  */
 export async function acquireMicStream(exactId?: string): Promise<MediaStream> {
   const explicit = exactId !== undefined
   const id = explicit ? exactId : getPreferredMicId()
-  if (!id) return navigator.mediaDevices.getUserMedia({ audio: true })
+  if (!id) return navigator.mediaDevices.getUserMedia({ audio: { ...CAPTURE_PROCESSING } })
   try {
-    return await navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: id } } })
+    return await navigator.mediaDevices.getUserMedia({ audio: { ...CAPTURE_PROCESSING, deviceId: { exact: id } } })
   } catch (e) {
     if (explicit) throw e
     if (isDeviceUnavailable((e as { name?: string } | null)?.name || '')) {
-      return navigator.mediaDevices.getUserMedia({ audio: true })
+      return navigator.mediaDevices.getUserMedia({ audio: { ...CAPTURE_PROCESSING } })
     }
     throw e
   }
@@ -185,6 +195,68 @@ export function humanizeMicError(e: unknown): string {
       return i18nT('hooks.mic.microphone_is_unavailable_another_app_may_be_usi')
     default:
       return i18nT('hooks.mic.could_not_start_the_microphone')
+  }
+}
+
+/**
+ * How long a capture track may stay muted before it counts as withheld. WebKit
+ * mutes a fresh track for a moment before audio flows, so an immediate report
+ * would be a false alarm on every press.
+ */
+export const TRACK_MUTE_GRACE_MS = 1500
+
+/**
+ * Watch a capture stream's audio track for the browser ending it or keeping it
+ * muted past {@link TRACK_MUTE_GRACE_MS}. Either one means no audio is arriving
+ * while the level reads 0, which otherwise looks exactly like a silent speaker.
+ *
+ * Calls `onFailure` at most once, with the message to show. Returns the detach
+ * function; every teardown path must call it so a stale stream never reports
+ * into a newer capture. A track that cannot be listened to is not watched.
+ */
+export function watchTrackHealth(stream: MediaStream, onFailure: (message: string) => void): () => void {
+  const track = stream.getAudioTracks()[0]
+  if (typeof track?.addEventListener !== 'function') return () => {}
+  let muteTimer: ReturnType<typeof setTimeout> | null = null
+  const clearMuteTimer = () => {
+    if (muteTimer !== null) clearTimeout(muteTimer)
+    muteTimer = null
+  }
+  const detach = () => {
+    clearMuteTimer()
+    track.removeEventListener('mute', onMute)
+    track.removeEventListener('unmute', clearMuteTimer)
+    track.removeEventListener('ended', onEnded)
+  }
+  const fail = (message: string) => {
+    detach()
+    onFailure(message)
+  }
+  function onMute() {
+    clearMuteTimer()
+    muteTimer = setTimeout(() => fail(i18nT('hooks.mic.browser_muted_the_microphone')), TRACK_MUTE_GRACE_MS)
+  }
+  function onEnded() {
+    fail(i18nT('hooks.mic.microphone_disconnected_by_browser'))
+  }
+  track.addEventListener('mute', onMute)
+  track.addEventListener('unmute', clearMuteTimer)
+  track.addEventListener('ended', onEnded)
+  if (track.muted) onMute()
+  return detach
+}
+
+/**
+ * Whether the browser's microphone permission is still unanswered. A startup
+ * waiting on that prompt is the person deciding, not a stuck start. A browser
+ * that cannot say (no Permissions API, or no `microphone` name) reads `false`.
+ */
+export async function micPermissionPrompting(): Promise<boolean> {
+  try {
+    const status = await navigator.permissions?.query({ name: 'microphone' })
+    return status?.state === 'prompt'
+  } catch {
+    return false
   }
 }
 
@@ -283,11 +355,7 @@ export function createLevelMeter(
   return () => {
     stopped = true
     if (raf) cancelAnimationFrame(raf)
-    try {
-      ctx?.close()
-    } catch {
-      /* already closed */
-    }
+    closeContext(ctx)
     if (sampleRef) {
       sampleRef.current.level = 0
       sampleRef.current.onset = 0

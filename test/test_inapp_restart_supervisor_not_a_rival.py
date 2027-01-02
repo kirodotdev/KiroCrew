@@ -327,9 +327,9 @@ class TestTheStartPathWithASupervisorOwner:
 
     @pytest.mark.asyncio
     async def test_a_same_code_daemon_owned_by_the_supervisor_is_adopted(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, short_sock_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        manager = _manager(tmp_path)
+        manager = _manager(short_sock_dir)
         monkeypatch.setattr(
             manager,
             "_ping_payload",
@@ -350,12 +350,12 @@ class TestTheStartPathWithASupervisorOwner:
 
     @pytest.mark.asyncio
     async def test_a_previous_releases_daemon_owned_by_the_supervisor_is_replaced(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, short_sock_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # The restart that INSTALLS this code runs the previous release's restart,
         # which did not stop the broker. Its daemon is stale code owned by the
         # supervisor: it is stood down on the stale-code ground and replaced.
-        manager = _manager(tmp_path)
+        manager = _manager(short_sock_dir)
         monkeypatch.setattr(
             manager,
             "_ping_payload",

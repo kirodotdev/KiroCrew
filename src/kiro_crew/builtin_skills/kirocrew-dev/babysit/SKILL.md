@@ -2,7 +2,7 @@
 name: babysit
 description: Use when a user asks to babysit, monitor, keep checking, keep an eye on, or report when a pull request, CI run, ticket, deployment, or other changing target reaches an outcome.
 inject_on_trigger: false
-triggers: babysit, keep checking, keep an eye on, let me know when, monitor pull request, monitor pr, watch pull request, watch pr
+triggers: babysit, keep checking, keep an eye, let know when, monitor pull request, monitor pr, watch pull request, watch pr
 tags: [skill, kirocrew, monitor, babysit]
 ---
 
@@ -25,7 +25,8 @@ On Webex, use the finite legacy path even for a supported pull request.
 
 | Work | Driver |
 |---|---|
-| User is waiting, total work under 30 minutes | Bounded in-turn `wait` + poll |
+| A check the user wants at a time or after a delay, minutes included ("check in 3 minutes whether the build finished") | `schedule` (`in_seconds` or `at`) with the check as its text; end the turn once it says the check is set. If it refuses or you do not have it, use the next row |
+| User is waiting, no time named, total work under 30 minutes | Bounded in-turn `wait` + poll, or a poll job where your rules name `start_in_background` |
 | One supported pull request, readiness decided by typed provider facts | `monitor_watch` |
 | One GitHub pull request that waits on others | `monitor_watch`, up to 3 of them in `also_wake_on` |
 | PR comments/advisory findings | Finite `monitor_start`, `judge: false` |
@@ -34,7 +35,8 @@ On Webex, use the finite legacy path even for a supported pull request.
 | Act on a schedule, multiple subjects, unsupported ticket or deployment | Finite `monitor_start` |
 | Fresh-session work needing no approval-bound tools | `cron_add` |
 | Post-merge cleanup after verified merge | Script cron, roughly every 5 minutes |
-| External system calls back | `register_hook` |
+| A script, job or program on this computer should wake this chat | `webhook_connection` |
+| External system calls back into a separate session | `register_hook` |
 
 Never use an agent cron or `HEARTBEAT.md` to fix and push review findings. Cron
 has no owning chat slot's trust and can time out at tool approval while still
@@ -57,8 +59,9 @@ See [references/arming-preference.md](references/arming-preference.md).
 
 ### In-turn wait and poll
 
-For a user who is waiting and work that fits in about 30 minutes, stay in this
-turn rather than arming a loop:
+For a user who is waiting and work that fits in about 30 minutes, poll it yourself
+rather than arming a loop. Any message the user sends ends a `wait`, so a check
+they want at a set time goes to `schedule`, and here only if that cannot set it:
 
 1. Make the change and publish it (push the revision, submit the review).
 2. `wait(seconds=300, reason="Waiting for <what> on <target>")`.
@@ -67,6 +70,13 @@ turn rather than arming a loop:
 4. Stop with an open-findings report when three settled polls read the same
    progress key with no push between them (the stall tripwire below), or the
    30 minutes run out.
+
+Where your rules name `start_in_background: true` and a command can read the state
+you wait for, poll with that command instead of step 2's `wait`: start the one
+watch-loop job your rules give for an outside system, in the form they give for
+your platform, with a check that succeeds on any final state, failed included.
+Then go on, or end your turn. The job's end brings you its result, and that is step 3. Never `wait` on
+that job: `wait` holds the turn and only delays the result.
 
 ### Structured pull-request watch
 
@@ -105,7 +115,8 @@ plus `BITBUCKET_API_TOKEN`, or a `BITBUCKET_ACCESS_TOKEN`. A setup or authentica
 do not replace it with a legacy full-turn loop.
 
 The reply is a pending application request, not proof that the monitor armed.
-END THE TURN so the owning session can apply it. The operator can confirm it in
+Do not poll the pull request beside it: go on with work that does not need its
+answer, and with none left end the turn. The operator can confirm it in
 the dashboard; call `monitor_inspect()` at the start of a later user/wake turn,
 not after arming in the same turn. It takes no monitor id, target or session key.
 Its retained session-bound state is authoritative.
@@ -122,11 +133,14 @@ cannot stand in for missing evidence.
 Use `monitor_update` without an id for cadence, positive budgets or
 `wake_instructions`: these preserve the comparison baseline. Changing `target`
 or `objective` starts a new baseline. Terminal records are read-only; restarting
-requires an explicit new watch. Stop with `monitor_stop(reason=...)`, retaining
-`user_stop`; `autonudge_stop` is a compatibility alias, not the preferred path.
-A retained user stop cannot be replaced by rearming: ask its owner to use
-**Clear stopped monitor** (legacy **Clear stopped goal**) or the dashboard's
-explicit restart action. Never erase that evidence or retry the refusal.
+requires an explicit new watch. Stop with `monitor_stop(reason=...)`, which
+keeps the record as `agent_stop`; `autonudge_stop` is a compatibility alias, not
+the preferred path. After your own stop, this session may arm again with
+`monitor_watch` or `monitor_start`, for any target. A retained user stop cannot
+be replaced by rearming when a person made it from the dashboard (`user_stop`):
+ask its owner to use **Clear stopped monitor** (legacy **Clear stopped goal**)
+or the dashboard's explicit restart action. Never erase that evidence or retry
+the refusal.
 
 ## Example: legacy comment-aware recipe
 
@@ -153,7 +167,9 @@ Follow the execution steps below.
 
 The legacy timer binds to THIS session. Slot-less subagents, cron, webhook and
 task-runner turns cannot arm it; use bounded in-turn wait/poll instead.
-Loops persist in the data home's `autonudge.json`. User turns defer a due fire
+Loops persist in the data home: a plain dashboard loop as a loop job of the quiet-time
+schedule (`channel-host/scheduling-store/`), every other one in `autonudge.json`;
+`monitor_inspect` and `monitor_armed.py` read both. User turns defer a due fire
 until their end but do not restart its countdown. Each delivered cycle's next
 countdown starts after its own work, so cadence includes turn time. Busy cycles
 can be skipped, not queued, and skips do not spend `max_cycles`. Gateway restarts
@@ -173,13 +189,8 @@ security. Fix, commit and push only within the user's authorization.
   such as chasing a missing reviewer or tracking a moving base. `max_cycles`
   counts DELIVERED turns, including quiet-floor deliveries and fallbacks, not
   just useful changes.
-- A short `banner` keeps a long instruction out of stored transcript rows while
-  the model receives it whole. Dashboard only; channel loops refuse it with 400.
-  `monitor_update(banner="")` clears it.
-- `monitor_update(message?, interval_secs?, max_cycles?, max_runtime_secs?, banner?)`
-  preserves the count and omitted fields. Do not mix these with structured-only
-  `target`, `objective`, `max_agent_turns`, `max_tokens`, `max_provider_errors`
-  or `wake_instructions`. On Webex, stop and create a new finite loop instead.
+- Before setting a `banner` or calling `monitor_update` on a loop, read
+  [references/loop-fields.md](references/loop-fields.md): which fields go together.
 - One automation occupies a session. `monitor_start` is create-only; update an
   active loop rather than replacing it. A new arm replaces a cap/budget-stopped
   legacy loop, only with user authorization. Manual pauses and user
@@ -193,7 +204,8 @@ security. Fix, commit and push only within the user's authorization.
    pushes are authorized. Pass positive cycle and runtime bounds. For Kiro Crew
    preparation use kirocrew-prepare-pr's budget; never raise its cap yourself.
 2. Load the MCP tool by its exact id, as the `[TOOL NAMES]` block says, before calling it. Report only
-   that monitoring was REQUESTED and END YOUR TURN immediately. Application
+   that monitoring was REQUESTED, go on with work that does not need the
+   subject's answer, and with none left END YOUR TURN. Application
    happens when the turn's result is processed, not synchronously with the call.
 3. On a later turn, verify the applied transcript notice and session-bound state
    through `monitor_inspect()` where supported, the dashboard monitor/goal-loop
@@ -248,20 +260,9 @@ verdicts; duplicate dispatch can inflate failure counts. If conclusions are not
 trustworthy, use the current-head marker/comment body and needed job logs.
 Record that finding in the repo's own tracker, not this general skill.
 
-On GitHub, read the repo's aggregate commit status when present, otherwise the
-full `statusCheckRollup` (`gh pr view <n> --json
-state,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup`), and read
-review threads plus comments/reviews for the current head separately. The rollup
-is a `CheckRun | StatusContext` union: classify `.conclusion` AND `.state`,
-respecting the repo's named aggregate status. A same-named CheckRun is not that
-commit status.
-
-Other-host guidance is not live-verified here. On another host (GitLab, Bitbucket,
-an enterprise forge) derive the same two answers, lifecycle plus aggregate merge
-verdict and a separate review-thread axis, from that host's own verdict fields,
-using its CLI or API help rather than field names remembered from elsewhere. Wait
-states, hidden allowed-failure jobs and "no single merge verdict" hosts all fail
-closed until you have confirmed the mapping on the actual host.
+Before the first state read, on GitHub or any other host, read
+[references/host-reading.md](references/host-reading.md): which fields to read, and
+when to fail closed. Other-host guidance is not live-verified here.
 
 A conflict, `BEHIND` or `green_age.py` exit 30 needs an authorized sync, not
 another unchanged poll; a draft or `CHANGES_REQUESTED` hold also survives waiting.
@@ -300,9 +301,9 @@ only the provider facts above; it does not satisfy this comment-aware contract.
 ## Durable work state
 
 Record the workstream's goal, phase and concrete `next` with
-`session_ledger_record`, and resume with `session_ledger_read`. Its `[work ledger]`
-snapshot is re-injected after a compaction and into each cycle, and it outranks
-your recollection of earlier cycles. The stall key below is a separate file.
+`session_ledger_record`, and resume with `session_ledger_read`. Its `[session ledger]`
+snapshot is re-injected after a compaction and into each cycle, and says when it
+was last saved. The stall key below is a separate file.
 
 ## Stall tripwire
 
@@ -314,17 +315,10 @@ shell default does not expand. The engine does not track this streak for you.
 
 The key's fields are in [references/stall-key.md](references/stall-key.md).
 
-On a settled cycle (`0` or `20`), matching key increments the streak; a new key
-sets it to 1. Three byte-identical settled keys with no push means stop and
-escalate when nothing can be changed without a human. Apply a diagnosed fix
-within authorization instead of waiting for this tripwire. Running (`10`) cycles
-are skipped, not counted AND not reset; environment (`2`) escalates. The wall-clock
-budget bounds a wait that never settles.
-
-Exclude finding counts (rewording/rebuttals keep changing them) and thread counts
-(unknown API results are not progress). Preserve both key and count through
-compaction. A deliberate stop reason names success, the blocker or the terminal
-state; merely exhausting a cap is never success.
+Before counting a settled cycle, read
+[references/stall-counting.md](references/stall-counting.md): when the streak counts,
+when to stop and escalate, and what stays out of the key. Running (`10`) cycles
+are skipped, not counted AND not reset.
 
 With an active loop do not also wait/poll. On a deliberate early end of `wait`,
 read its end reason; do not reissue a wait the user stopped.

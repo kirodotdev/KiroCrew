@@ -13,6 +13,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+import os
 from pathlib import Path
 
 import pytest
@@ -1204,15 +1205,13 @@ def test_a_crewmate_shadowed_by_its_own_private_copy_moves_and_the_copy_is_retir
     layout, persisted, monkeypatch
 ):
     """The copy that shadows its file is the fork Kiro Crew made for it, so it is
-    retired (kept for a rollback) and its lineage dropped before the repoint."""
+    retired (kept for a rollback) and its lineage dropped with the move."""
     from kiro_crew import agent_state
 
     user, mates = layout
     fork = _template("rust", prompt="Write Rust.", mcpServers={"jira": JIRA}, tools=["@jira"])
     _write(user, "rust", fork)
-    lineage = {"rust": {"forked_from": "kirocrew", "private_to": "rust"}}
-    monkeypatch.setattr(agent_state, "get_fork_info", lambda n, strict=False: lineage.get(n))
-    monkeypatch.setattr(agent_state, "clear_fork_info", lambda n: lineage.pop(n, None))
+    agent_state.set_fork_info("rust", "kirocrew", "rust")
     cfg = _cfg(rust=KiroCrewAgentConfig(member_id="rust", kiro_agent="rust"))
     persisted(cfg)
 
@@ -1221,7 +1220,7 @@ def test_a_crewmate_shadowed_by_its_own_private_copy_moves_and_the_copy_is_retir
     assert report.migrated == ["rust"] and report.dry_run_failed == {}
     assert not (user / "rust.json").exists()
     assert json.loads((mates.parent / "retired" / "rust.json").read_text(encoding="utf-8")) == fork
-    assert lineage == {}
+    assert agent_state.get_fork_info("rust", strict=True) is None
     assert _file(mates, "rust")["prompt"] == "Write Rust."
 
 
@@ -1245,6 +1244,71 @@ def test_a_crewmate_shadowed_by_a_spec_crew_does_not_own_stays_and_it_is_untouch
     assert "user-level agent" in report.dry_run_failed["pkg"]
     assert (user / "pkg.json").read_text(encoding="utf-8") == raw
     assert not (mates / "pkg.json").exists()
+
+
+def test_a_spec_crew_does_not_own_is_read_once_to_keep_its_crewmate(layout, persisted, monkeypatch):
+    """A user-level spec under another file name declares the crewmate's id and has
+    no fork record: the one lookup that found it keeps the crewmate where it is."""
+    from kiro_crew import agent as agent_mod
+    from kiro_crew import agent_state
+
+    user, mates = layout
+    spec = user / "pkg-alias.json"
+    spec.write_text('{"name": "pkg", "allowedTools": ["execute_bash"]}\n', encoding="utf-8")
+    monkeypatch.setattr(agent_state, "get_fork_info", lambda n, strict=False: None)
+    reads: list[Path] = []
+    read = agent_mod._read_spec_capped
+
+    def counted(path: Path) -> dict | None:
+        reads.append(path)
+        return read(path)
+
+    # Patched on the facade: the scan's composed reader looks it up there.
+    monkeypatch.setattr(agent_mod, "_read_spec_capped", counted)
+    cfg = _cfg(pkg=KiroCrewAgentConfig(member_id="pkg", kiro_agent="pkg"))
+    persisted(cfg)
+
+    report = migrate_existing_crewmates(cfg)
+
+    assert report.migrated == []
+    assert "user-level agent" in report.dry_run_failed["pkg"]
+    assert reads.count(spec) == 1
+    assert not (mates / "pkg.json").exists()
+
+
+def test_a_shadowed_crewmate_on_its_own_file_has_its_shadow_read_once(
+    layout, persisted, monkeypatch
+):
+    """A crewmate already on its own file, whose id a user-level spec it does not own
+    also declares: the candidate check's lookup decides it, with no second scan."""
+    from kiro_crew import agent as agent_mod
+    from kiro_crew import agent_state
+
+    user, mates = layout
+    own = mates / "pkg.json"
+    own.write_text('{"name": "pkg"}\n', encoding="utf-8")
+    before = own.read_bytes()
+    spec = user / "pkg-alias.json"
+    spec.write_text('{"name": "pkg", "allowedTools": ["execute_bash"]}\n', encoding="utf-8")
+    monkeypatch.setattr(agent_state, "get_fork_info", lambda n, strict=False: None)
+    reads: list[Path] = []
+    read = agent_mod._read_spec_capped
+
+    def counted(path: Path) -> dict | None:
+        reads.append(path)
+        return read(path)
+
+    # Patched on the facade: the scan's composed reader looks it up there.
+    monkeypatch.setattr(agent_mod, "_read_spec_capped", counted)
+    cfg = _cfg(pkg=KiroCrewAgentConfig(member_id="pkg", kiro_agent="pkg"))
+    persisted(cfg)
+
+    report = migrate_existing_crewmates(cfg)
+
+    assert report.migrated == []
+    assert "user-level agent" in report.dry_run_failed["pkg"]
+    assert reads.count(spec) == 1
+    assert own.read_bytes() == before
 
 
 def test_an_unmigrated_row_on_a_package_spec_moves_and_leaves_that_spec_byte_identical(
@@ -1354,16 +1418,49 @@ def test_a_private_copy_that_changed_is_not_retired(layout, persisted, monkeypat
     """Retirement re-proves the copy is Crew's under the spec lock, so a copy the fork
     refresh or the user changed in between is left where it is."""
     from kiro_crew import agent_state
-    from kiro_crew.mate_config_migration import MateConfigError, _retire_shadow
+    from kiro_crew.mate_config_migration import (
+        MateConfigError,
+        _retire_shadow,
+        _spec_digest,
+    )
 
     user, mates = layout
     _write(user, "rust", _template("rust"))
+    path = user / "rust.json"
     monkeypatch.setattr(agent_state, "get_fork_info", lambda n, strict=False: None)
     cfg = _cfg(rust=KiroCrewAgentConfig(member_id="rust", kiro_agent="rust"))
 
     with pytest.raises(MateConfigError, match="changed"):
-        _retire_shadow(cfg, "rust", user / "rust.json")
-    assert (user / "rust.json").is_file()
+        _retire_shadow(cfg, "rust", path, _spec_digest(path), {})
+    assert path.is_file()
+
+
+def test_an_edit_made_while_the_move_runs_is_taken_up_by_the_next_start(
+    layout, persisted, monkeypatch
+):
+    """The crewmate's file was made from the older text, so the edited copy stays live."""
+    from kiro_crew import agent_state
+    from kiro_crew import mate_config_migration as migration
+
+    user, mates = layout
+    _write(user, "rust", _template("rust", prompt="Write Rust."))
+    agent_state.set_fork_info("rust", "kirocrew", "rust")
+    cfg = _cfg(rust=KiroCrewAgentConfig(member_id="rust", kiro_agent="rust"))
+    persisted(cfg)
+    write = migration._write_file
+
+    def edited_meanwhile(name, spec):
+        write(name, spec)
+        _write(user, "rust", _template("rust", prompt="Write safe Rust."))
+
+    with monkeypatch.context() as edit:
+        edit.setattr(migration, "_write_file", edited_meanwhile)
+        assert "changed" in migrate_existing_crewmates(cfg).repoint_failed["rust"]
+    assert "safe" in (user / "rust.json").read_text(encoding="utf-8")
+    assert agent_state.get_fork_info("rust", strict=True)
+
+    assert migrate_existing_crewmates(cfg).migrated == ["rust"]
+    assert _file(mates, "rust")["prompt"] == "Write safe Rust."
 
 
 def test_retirement_rescans_the_agent_snapshot(layout, persisted, monkeypatch):
@@ -1372,9 +1469,7 @@ def test_retirement_rescans_the_agent_snapshot(layout, persisted, monkeypatch):
 
     user, _mates = layout
     _write(user, "rust", _template("rust", prompt="Write Rust."))
-    lineage = {"rust": {"forked_from": "kirocrew", "private_to": "rust"}}
-    monkeypatch.setattr(agent_state, "get_fork_info", lambda n, strict=False: lineage.get(n))
-    monkeypatch.setattr(agent_state, "clear_fork_info", lambda n: lineage.pop(n, None))
+    agent_state.set_fork_info("rust", "kirocrew", "rust")
     scans: list[bool] = []
     monkeypatch.setattr(
         loader_snapshots, "refresh_materialized_agents", lambda **kw: scans.append(True)
@@ -1485,45 +1580,55 @@ def test_a_private_copy_with_a_markdown_twin_is_not_retired(layout, persisted, m
     assert lineage
 
 
-@pytest.mark.parametrize("step", ["lineage", "repoint"])
-def test_a_retirement_whose_move_fails_puts_the_copy_back(layout, persisted, monkeypatch, step):
-    """A lineage drop or a repoint that fails after the copy moved puts the copy and
-    its lineage back, so the crewmate keeps running where it was."""
-    from kiro_crew import agent_state
-    from kiro_crew import mate_config_migration as migration
+@pytest.mark.parametrize("step", ["repoint", "lineage", "removal"])
+def test_a_move_that_fails_leaves_the_private_copy_as_it_was(layout, persisted, monkeypatch, step):
+    """From the failed step on, no write works: the copy keeps its bytes, its change time (its
+    hooks stay whose they were) and its lineage, and the next start finishes the move."""
+    from kiro_crew import agent_state, host_import_ledger, memory_stores, sandbox_wrap
 
-    user, _mates = layout
-    fork = _template("rust", prompt="Write Rust.")
-    _write(user, "rust", fork)
-    original = {"forked_from": "kirocrew", "private_to": "rust"}
-    lineage = {"rust": dict(original)}
-    monkeypatch.setattr(agent_state, "get_fork_info", lambda n, strict=False: lineage.get(n))
-    monkeypatch.setattr(
-        agent_state,
-        "set_fork_info",
-        lambda n, f, p: lineage.__setitem__(n, {"forked_from": f, "private_to": p}),
-    )
-    if step == "lineage":
-
-        def unwritable(_name):
-            raise OSError(13, "Permission denied")
-
-        monkeypatch.setattr(agent_state, "clear_fork_info", unwritable)
-    else:
-        monkeypatch.setattr(agent_state, "clear_fork_info", lambda n: lineage.pop(n, None))
-
-        def refused(*_a, **_k):
-            raise OSError(28, "No space left on device")
-
-        monkeypatch.setattr(migration, "_repoint", refused)
+    user, mates = layout
+    path = user / "rust.json"
+    hooks = {"preToolUse": [{"command": "/hooks/guard.sh"}]}
+    _write(user, "rust", _template("rust", hooks=hooks))
+    agent_state.set_fork_info("rust", "kirocrew", "rust")
+    lineage = agent_state.get_fork_info("rust", strict=True)
+    monkeypatch.setattr(sandbox_wrap, "sealed_since", lambda: 0.0)
+    held, changed = path.read_bytes(), path.stat().st_ctime_ns
     cfg = _cfg(rust=KiroCrewAgentConfig(member_id="rust", kiro_agent="rust"))
     persisted(cfg)
 
-    report = migrate_existing_crewmates(cfg)
+    def no_space(*_a, **_k):
+        raise OSError(28, "No space left on device")
 
-    assert report.migrated == [] and "rust" in report.repoint_failed
-    assert json.loads((user / "rust.json").read_text(encoding="utf-8")) == fork
-    assert lineage == {"rust": original}
+    def disk_fills(*_a, **_k):
+        fill.setattr(host_import_ledger, "_update_row", no_space)
+        fill.setattr(agent_state, "_write", no_space)
+        no_space()
+
+    replace = os.replace
+
+    def full_for_the_move(src, dst, **kwargs):
+        if Path(dst).parent.name == "retired":
+            disk_fills()
+        return replace(src, dst, **kwargs)
+
+    with monkeypatch.context() as fill:
+        if step == "repoint":
+            fill.setattr(memory_stores, "persist_member_config", disk_fills)
+        elif step == "lineage":
+            fill.setattr(agent_state, "atomic_write", disk_fills)
+        else:
+            fill.setattr(os, "replace", full_for_the_move)
+        report = migrate_existing_crewmates(cfg)
+
+    assert report.migrated == [] and "No space" in report.repoint_failed["rust"]
+    assert path.exists() and (path.read_bytes(), path.stat().st_ctime_ns) == (held, changed)
+    assert agent_state.get_fork_info("rust", strict=True) == lineage
+    assert not list((mates.parent / "retired").glob("*"))
+
+    assert migrate_existing_crewmates(cfg).migrated == ["rust"]
+    assert not path.exists() and agent_state.get_fork_info("rust", strict=True) is None
+    assert (mates.parent / "retired" / "rust.json").read_bytes() == held
 
 
 # -- an old agent's `shell` toolsSettings entry is the same tool as `execute_bash` --
@@ -1642,3 +1747,52 @@ def test_a_denied_command_still_refuses_for_a_bot_whose_shell_entry_was_folded(l
     assert refused and "deniedCommands" in refused
     assert spec_denies_refusal(dataclasses.replace(ls, spec_denied_grant=grant), names) is None
     assert merged["toolsSettings"]["execute_bash"]["deniedCommands"] == _DENIES
+
+
+def test_a_start_with_nothing_to_move_reads_each_spec_once(layout, persisted, monkeypatch):
+    """However many crewmates run on their own file, and the unused rows cost no lookup."""
+    from kiro_crew import agent as agent_mod
+
+    user, mates = layout
+    for n in range(4):
+        _write(user, f"tool-{n}", _template(f"tool-{n}"))
+    agents = {}
+    for n in range(3):
+        _write(mates, f"mate{n}", {"name": f"mate{n}"})
+        agents[f"mate{n}"] = KiroCrewAgentConfig(member_id=f"mate{n}", kiro_agent=f"mate{n}")
+    # Synced rows nobody ever chatted with.
+    for n in range(3):
+        agents[f"row{n}"] = KiroCrewAgentConfig(kiro_agent=f"tool-{n}", source="package")
+    cfg = _cfg(**agents)
+    saved = persisted(cfg)
+    reads: list[str] = []
+    real = agent_mod._read_spec_capped
+
+    def _read(path):
+        reads.append(path.name)
+        return real(path)
+
+    monkeypatch.setattr(agent_mod, "_read_spec_capped", _read)
+    looked_up: list[str] = []
+    monkeypatch.setattr(
+        "kiro_crew.mate_config_migration._on_unowned_user_spec",
+        lambda agent: bool(looked_up.append(agent)),
+    )
+
+    report = migrate_existing_crewmates(cfg)
+
+    assert (report.migrated, saved, looked_up) == ([], {}, [])
+    assert sorted(reads) == [f"tool-{n}.json" for n in range(4)]
+
+
+def test_a_crewmate_a_user_level_spec_shadows_is_still_found(layout, persisted):
+    """The one read of the folder only rules names out; the lookup still decides."""
+    user, mates = layout
+    _write(mates, "scout", {"name": "scout"})
+    _write(user, "another-file", _template("scout"))
+    cfg = _cfg(scout=KiroCrewAgentConfig(member_id="scout", kiro_agent="scout"))
+    persisted(cfg)
+
+    report = migrate_existing_crewmates(cfg)
+
+    assert "its id is also the name of a user-level agent" in report.dry_run_failed["scout"]

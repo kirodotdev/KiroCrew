@@ -3,8 +3,8 @@
 
 pi mounts only what its sealed handoff file names (``harness.pi.pi_mcp_handoff_payload``),
 while the ``session/new`` array still carries every element. The array build leaves
-out a spec entry with no command and no url, and a server with a switched-off tool,
-which pi cannot refuse alone (``client_mcp_array._mirrorless_member_mounts``). The
+out a spec entry with no command and no url, and a server with a switched-off tool
+pattern pi has no spelling to hide (``client_mcp_array._mirrorless_member_mounts``). The
 handoff leaves out a name pi refuses and a transport or value pi would read
 differently, and a worker's start can lack the gateway stub its spec entry was
 withheld for (``_pooled_mcp_servers``). Each is recorded right after
@@ -83,7 +83,7 @@ def _client(tmp_path, key=_MEMBER_KEY) -> AcpClient:
     return client
 
 
-def test_the_pi_array_records_a_server_with_no_transport_or_a_switched_off_tool(
+def test_the_pi_array_records_a_server_with_no_transport_or_an_unhideable_tool(
     agents_dir, tmp_path  # noqa: F811
 ):
     _write_spec(
@@ -91,7 +91,7 @@ def test_the_pi_array_records_a_server_with_no_transport_or_a_switched_off_tool(
         servers={
             "foo": {"command": "/bin/foo"},
             "bare": {"args": ["--no-command"]},
-            "narrowed": {"command": "/bin/narrowed", "disabledTools": ["dangerous"]},
+            "narrowed": {"command": "/bin/narrowed", "disabledTools": ["dangerou?"]},
         },
         tools=["*"],
     )
@@ -110,14 +110,14 @@ def test_the_pi_array_records_a_server_with_no_transport_or_a_switched_off_tool(
         client._reset_state()
 
 
-def test_a_pooled_stub_withheld_for_a_switched_off_tool_is_recorded_not_failed(
+def test_a_pooled_stub_pi_cannot_narrow_is_recorded_not_failed(
     agents_dir, monkeypatch, tmp_path  # noqa: F811
 ):
-    # The spec entry gives way to the pooled stub, and the spec's allowlist mutes the
-    # stub for its switched-off tool: neither reaches pi, so it is a withhold.
+    # The spec entry gives way to the pooled stub, and the handoff leaves the stub out
+    # for a tool pattern it cannot spell: neither reaches pi, so it is a withhold.
     _write_spec(
         agents_dir,
-        servers={"jira": {"command": "/bin/jira", "disabledTools": ["delete_issue"]}},
+        servers={"jira": {"command": "/bin/jira", "disabledTools": ["delete_issu?"]}},
         tools=["*"],
     )
     stub = {"name": "jira", "type": "stdio", "command": "jira-stub", "args": [], "env": []}
@@ -134,30 +134,28 @@ def test_a_pooled_stub_withheld_for_a_switched_off_tool_is_recorded_not_failed(
         servers = [*client._resolve_session_mcp_servers(), *client._pooled_mcp_servers()]
         # The array build looked the stub up, so the spec entry gave way to it.
         assert asked
-        assert "jira" not in {e.get("name") for e in servers}
-        client._begin_session_report(servers)
-        assert client._mcp_report.payload()["withheld"] == {"jira": "tool_limit"}
-        # A start that also lacks that stub does not call it a failure a new session
-        # fixes: the next start would mute the stub again.
-        client._pi_worker_stub_names = frozenset({"jira"})
-        monkeypatch.setattr(client, "_pooled_broker_stubs", lambda: [])
-        client._begin_session_report(client._pooled_mcp_servers())
-        payload = client._mcp_report.payload()
-        assert payload["failed"] == [] and payload["withheld"] == {"jira": "tool_limit"}
+        assert [e for e in servers if e.get("name") == "jira"] == [stub]
+        held: dict[str, str] = {}
+        _payload, names = pi_mcp_handoff_payload(
+            servers,
+            "a" * 32,
+            bytes(32),
+            withheld_out=held,
+            switched_off=client._pi_switched_off_tools,
+        )
+        assert "jira" not in names and held == {"jira": "tool_limit"}
     finally:
         client._reset_state()
 
 
-def test_an_ordinary_pi_session_records_only_the_control_plane_it_carries(
-    agents_dir, tmp_path  # noqa: F811
-):
-    # It takes only the control plane from the spec, so a spec server it never
-    # carries is not a withhold of this session; a narrowed control plane is.
+def test_an_ordinary_pi_session_records_what_its_spec_withholds(agents_dir, tmp_path):  # noqa: F811
+    # It carries the spec's servers, so each one left out is a withhold of this session.
     _write_spec(
         agents_dir,
         servers={
             "bare": {"args": ["--no-command"]},
-            "kirocrew-core": {"command": "x", "disabledTools": ["send_message"]},
+            "kirocrew-core": {"command": "x", "disabledTools": ["send_messag?"]},
+            "kept": {"command": "y", "disabledTools": ["delete"]},
         },
         tools=["*"],
     )
@@ -165,7 +163,10 @@ def test_an_ordinary_pi_session_records_only_the_control_plane_it_carries(
     client.member_context = False
     try:
         client._begin_session_report(client._resolve_session_mcp_servers())
-        assert client._mcp_report.payload()["withheld"] == {"kirocrew-core": "tool_limit"}
+        assert client._mcp_report.payload()["withheld"] == {
+            "bare": "no_transport",
+            "kirocrew-core": "tool_limit",
+        }
     finally:
         client._reset_state()
 

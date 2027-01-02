@@ -8,6 +8,7 @@ import {
   type SoundSettings,
 } from '../hooks/useNotificationSound'
 import { MC_NOTIFICATION_EVENT } from '../hooks/notificationEvent'
+import { SMART_NOTIFICATION_CACHE_KEY } from '../utils/smartNotification'
 import { activeThemeSoundTriggers, publishThemeSoundTriggers } from '../hooks/themeSound'
 
 const STORAGE_KEY = 'mc-notification-sound'
@@ -22,7 +23,7 @@ const mockCtx = {
     type: '', frequency: { value: 0 }, onended: null,
   })),
   createGain: vi.fn(() => ({
-    gain: { setValueCurveAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() },
+    gain: { setValueAtTime: vi.fn(), linearRampToValueAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() },
     connect: vi.fn(),
     disconnect: vi.fn(),
   })),
@@ -82,6 +83,11 @@ describe('themeTriggerForNotification', () => {
     const generic = new Set(['notification'])
     expect(themeTriggerForNotification('cron', settings({ all: 'ding' }), generic)).toBe('notification')
     expect(themeTriggerForNotification('cron', settings({ all: 'chime' }), generic)).toBe('notification')
+  })
+
+  it("plays the theme's sound instead of Smart notification's own", () => {
+    localStorage.setItem(SMART_NOTIFICATION_CACHE_KEY, '1')
+    expect(themeTriggerForNotification('cron', settings(), new Set(['notification']))).toBe('notification')
   })
 
   it('stays silent for every category without its own choice when all is none', () => {

@@ -175,6 +175,7 @@ from kiro_crew.session_parts.claims import (  # noqa: F401
 from kiro_crew.session_parts.policy import (  # noqa: F401
     _AGENT_MODEL_CACHE_TTL,
     _BG_BLIND_RECYCLE_PROMPTS,
+    _BG_NEW_CONVERSATION_PROMPTS,
     _BG_RECYCLE_PCT,
     _CIRCUIT_BREAKER_THRESHOLD,
     _CLOSE_ALL_CONCURRENCY,
@@ -599,10 +600,13 @@ class SessionManager:
     _has_allocation_reservation = _claims._has_allocation_reservation
     restoring_start_in_flight = _claims.restoring_start_in_flight
     _spawn_in_flight = _claims._spawn_in_flight
+    past_spawn_door = _claims.past_spawn_door
     try_acquire = _claims.try_acquire
     is_retiring = _claims.is_retiring
     run_identity_check = _claims.run_identity_check
     _acquire_after_identity_check = _claims._acquire_after_identity_check
+    hold_starts_for = _claims.hold_starts_for
+    _starts_released = _claims._starts_released
     capability_runtime_view = _claims.capability_runtime_view
     active_providers = _claims.active_providers
     any_active_turn = _claims.any_active_turn
@@ -659,6 +663,7 @@ class SessionManager:
     touch = _claims.touch
     enqueue = _claims.enqueue
     has_queued = _claims.has_queued
+    turn_awaited = _claims.turn_awaited
     dequeue = _claims.dequeue
     cancel_queued = _claims.cancel_queued
     is_cancelled = _claims.is_cancelled
@@ -678,6 +683,7 @@ class SessionManager:
     _configured_bg_backend_raw = _runtimes._configured_bg_backend_raw
     _bg_backend_override = _runtimes._bg_backend_override
     _configured_bg_backend = _runtimes._configured_bg_backend
+    peek_background_runtime = _runtimes.peek_background_runtime
     _bg_backend_supports_runtime = _runtimes._bg_backend_supports_runtime
     _reap_drained_bg_runtimes_locked = _runtimes._reap_drained_bg_runtimes_locked
     _detach_bg_runtime_locked = _runtimes._detach_bg_runtime_locked
@@ -703,6 +709,7 @@ class SessionManager:
     _remove_pooled_providers_by_pid = _runtimes._remove_pooled_providers_by_pid
     _in_flight_pids = _runtimes._in_flight_pids
     _companion_runtime_pids = _runtimes._companion_runtime_pids
+    _companion_runtimes = _runtimes._companion_runtimes
     _POOL_HEALTH_INTERVAL = _runtimes._POOL_HEALTH_INTERVAL
     _pool_health_loop = _runtimes._pool_health_loop
     _sweep_warm_pool_once = _runtimes._sweep_warm_pool_once
@@ -713,11 +720,13 @@ class SessionManager:
     drain_warm_pool = _runtimes.drain_warm_pool
     warm_providers = _runtimes.warm_providers
     mark_mcp_config_changed = _runtimes.mark_mcp_config_changed
+    prestart_stamp = _runtimes.prestart_stamp
     # -- Context budget, compaction and owed history (session_parts.turn_context).
     compact_wait_budget_secs = _turn_context.compact_wait_budget_secs
     check_context_usage = _turn_context.check_context_usage
     effective_autocompact_pct = _turn_context.effective_autocompact_pct
     compaction_due_after_turn = _turn_context.compaction_due_after_turn
+    reaches_method_ladder = _turn_context.reaches_method_ladder
     agent_autocompact_default = _turn_context.agent_autocompact_default
     set_autocompact_pct = _turn_context.set_autocompact_pct
     compact_if_needed = _turn_context.compact_if_needed
@@ -727,6 +736,7 @@ class SessionManager:
     set_compacting_callback = _turn_context.set_compacting_callback
     is_compacting = _turn_context.is_compacting
     compaction_waits_for_turn = _turn_context.compaction_waits_for_turn
+    set_compaction_seed_probe = _turn_context.set_compaction_seed_probe
     mark_needs_reinjection = _turn_context.mark_needs_reinjection
     consume_needs_reinjection = _turn_context.consume_needs_reinjection
     note_reinjection_landed = _turn_context.note_reinjection_landed
@@ -741,8 +751,10 @@ class SessionManager:
     note_provider_switch_replay_delivered = _turn_context.note_provider_switch_replay_delivered
     consume_provider_switch_replay = _turn_context.consume_provider_switch_replay
     first_turn_history_owed_pending = _turn_context.first_turn_history_owed_pending
+    rotation_replay_owed = _turn_context.rotation_replay_owed
     unlanded_marker_pending = _turn_context.unlanded_marker_pending
     consume_first_turn_history_owed = _turn_context.consume_first_turn_history_owed
+    note_first_turn_history_held = _turn_context.note_first_turn_history_held
     note_session_head = _turn_context.note_session_head
     consume_replay_suppression = _turn_context.consume_replay_suppression
     _consume_persisted_replay_suppression = _turn_context._consume_persisted_replay_suppression
@@ -796,6 +808,7 @@ class SessionManager:
     get_channel = _links.get_channel
     find_key_by_sid = _links.find_key_by_sid
     reserve_generation = _links.reserve_generation
+    supersede = _links.supersede
     max_generation = _links.max_generation
     set_thread = _links.set_thread
     get_thread = _links.get_thread
@@ -806,6 +819,7 @@ class SessionManager:
     refresh_defaults = _config_apply.refresh_defaults
     _sync_autocompact_pct = _config_apply._sync_autocompact_pct
     reload_provider_factory = _config_apply.reload_provider_factory
+    install_provider_factory = _config_apply.install_provider_factory
     widen_cold_start_queues = _config_apply.widen_cold_start_queues
     # -- Reset, retirement, stop, drain and close (session_parts.teardown).
     _lifecycle_boundary = _teardown._lifecycle_boundary
@@ -836,8 +850,10 @@ class SessionManager:
     cancel_current = _teardown.cancel_current
     cancel_owned_turn = _teardown.cancel_owned_turn
     stop_turn = _teardown.stop_turn
+    start_in_flight = _teardown.start_in_flight
     stop_generation = _teardown.stop_generation
     note_stop = _teardown.note_stop
+    keep_stops_recordable = _teardown.keep_stops_recordable
     open_replay_gap = _teardown.open_replay_gap
     has_open_replay_gap = _teardown.has_open_replay_gap
     close_replay_gap = _teardown.close_replay_gap
@@ -870,6 +886,7 @@ class SessionManager:
     _stuck_turn_check = _sweeps._stuck_turn_check
     _cleanup_loop = _sweeps._cleanup_loop
     set_active_dashboard_slots = _sweeps.set_active_dashboard_slots
+    add_active_dashboard_slot = _sweeps.add_active_dashboard_slot
     _expire_idle = _sweeps._expire_idle
 
     @staticmethod
@@ -928,6 +945,8 @@ class SessionManager:
         # None means no identity store to check against -- CLI entry points and
         # tests -- and acquires run unchecked.
         self.identity_check_before_acquire: "Callable[[], Awaitable[None]] | None" = None
+        # Named by the gateway's start (hold_starts_for); None holds no session start.
+        self._start_hold: "asyncio.Future[Any] | None" = None
         # Installed by the gateway once it owns this manager (set_injection_probe);
         # None means "no gateway, so no completion injection can be in flight".
         self._injection_probe: "Callable[[str], bool] | None" = None
@@ -941,12 +960,12 @@ class SessionManager:
         # Installed by the dashboard (set_idle_compaction_probe); None means no
         # chat can be shown idle, so no idle compaction runs.
         self._idle_compaction_probe: "Callable[[str, float | None], str | None] | None" = None
-        # Both cold-start widths are restart settings. Built on the gateway boot
-        # path and the event loop, so "auto" is sized from the cached host
-        # reading only (the floors until it exists); widen_cold_start_queues
-        # grows both once the gateway's post-bind sizing has read the host.
-        # Kept so a later widening sizes from the settings this manager was built
-        # with: a config change replaces ``_cfg`` before a restart applies them.
+        # Built on the gateway boot path and the event loop, so "auto" is sized
+        # from the cached host reading only (the floors until it exists);
+        # widen_cold_start_queues grows both once the gateway's post-bind sizing
+        # has read the host. The settings the queues are sized from: a change to
+        # one of the three start widths replaces it and resizes both queues
+        # (``session_parts.config_apply._on_config_change``).
         self._cold_start_agent = getattr(cfg, "agent", None)
         configure_runtime_spawn_width(self._cold_start_agent)
         self._allocation_state = SessionRegistryState(
@@ -1009,9 +1028,25 @@ class SessionManager:
         # The work item a session key is bound to now (blocking), wired by the dashboard
         # so a kernel kill is reported on the item bound when the guard saw the tree.
         self.memory_guard_binding: Callable[[str], str | None] | None = None
+        # The chat a sub-agent's session key was started from, "" when unknown, wired by the
+        # dashboard: the one told about a tree on an engine only the sub-agent holds.
+        self.memory_guard_chat: Callable[[str], str] | None = None
+        # Fired by a guard pass after it stopped a tree that one session's own runtime
+        # ran, wired by the dashboard: tells that session's model that no person stopped
+        # it (``background_stop_notices.tell_model_guard_stop``). Args: (key, ACP session
+        # id, the chat's notice).
+        self.memory_guard_tell_model: Callable[[str, str, str], None] | None = None
+        # Awaited by a guard pass at critical memory on a host where it can read no tool
+        # tree, wired by the dashboard: stops one background job and answers whether one is
+        # stopping (``dashboard.background_job_relief``). Args: (the memory reading in words).
+        self.memory_guard_job_relief: "Callable[[str], Awaitable[bool]] | None" = None
         from kiro_crew.session_memory_guard import MemoryGuardState
 
         self._memory_guard = MemoryGuardState()
+        from kiro_crew.session_pressure_recycle import PressureRecycleState
+
+        # The idle session pressure recycle's episode (``session_pressure_recycle``).
+        self._pressure_recycle = PressureRecycleState()
         # Fired once when the RSS recycle stops recycling a session whose fresh
         # processes keep climbing straight back over the ceiling
         # (``session_rss_rebound``), so the chat can say which setting to raise.
@@ -1065,6 +1100,7 @@ class SessionManager:
                 acp_backend_kiro=ACP_BACKEND_KIRO,
                 bg_recycle_pct=_BG_RECYCLE_PCT,
                 bg_blind_recycle_prompts=_BG_BLIND_RECYCLE_PROMPTS,
+                bg_new_conversation_prompts=_BG_NEW_CONVERSATION_PROMPTS,
                 rss_max_mb=lambda: self._rss_max_mb,
                 tree_rss_mb=lambda pid: get_session_rss_mb(pid),
                 runtime_backends=lambda: _bg_runtime_backends(),

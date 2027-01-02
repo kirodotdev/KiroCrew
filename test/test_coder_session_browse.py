@@ -705,6 +705,8 @@ def test_the_panel_diff_uses_the_file_panels_git_argv():
     import ast
     from pathlib import Path
 
+    from kiro_crew.dashboard.file_diff.sides import GIT_HARDENED
+
     editor = Path(session_browse.__file__).parents[1] / "dashboard" / "file_api" / "editor.py"
     lists = [
         ast.literal_eval(node.value)
@@ -713,6 +715,8 @@ def test_the_panel_diff_uses_the_file_panels_git_argv():
         and any(isinstance(t, ast.Name) and t.id == "_git" for t in node.targets)
     ]
     assert lists == [list(session_browse._NO_INDEX_GIT)]
+    # The paged diff's engine runs the same prefix, so the three cannot drift apart.
+    assert GIT_HARDENED == tuple(session_browse._NO_INDEX_GIT)
 
 
 @pytest.mark.parametrize(

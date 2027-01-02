@@ -29,7 +29,7 @@ WeCom console.
 1. **Create an AI bot** — in the WeCom admin console, open **应用管理 → AI 智能体**
    and create a bot. Its settings page shows a **Bot ID** and a **Secret**.
 2. **Note the userids** — every WeCom member has a `userid` (账号). Collect the
-   ones you want to let in.
+   ones you want to let in, from each member's page in the admin console.
 3. **Save the credentials** to `~/.kiro/crew/.env`:
    ```
    WECOM_BOT_ID=your-bot-id
@@ -69,8 +69,8 @@ AI-bot API; they are not wired up yet.
   This is an explicit opt-in — an empty list never means "everyone" — and it
   works because a WeCom AI bot is only reachable inside your own org tenant.
   Members not on the list can chat but get no tools; the owner and
-  `allowed_users` keep theirs. Only the `kiro` (Kiro CLI) backend and the
-  default `kas` backend can run such a turn; on any other `agent.acp_backend` that member is answered
+  `allowed_users` keep theirs. Only the default `kas` backend can run such
+  a turn; on any other `agent.acp_backend` that member is answered
   "This account cannot answer you on its current setup. Ask its owner." Messages without a userid are still dropped.
 - **Direct messages only — one conversation per userid.** A message sent to the
   bot in a WeCom **group** is refused and recorded in the audit log, even from an
@@ -139,7 +139,7 @@ Everything lives in the `wecom` section of `config.json`:
 | `enabled` | `false` | Turns the channel on |
 | `allowed_users` | `[]` | `{ "userid", "name" }` entries allowed to chat (empty = owner only) |
 | `allow_all_users` | `false` | Allow every organization member to DM the bot |
-| `soft_threshold_pct` | `80` | Context % where the bot suggests `/compact` |
+| `soft_threshold_pct` | `80` | Context % where the bot can suggest `/compact` or `/new`, on a harness that can compact |
 | `hard_threshold_pct` | `95` | Context % hard cutoff |
 | `ws_url` | `wss://openws.work.weixin.qq.com` | WeCom AI-bot endpoint |
 | `session_folder` | `""` | Folder that WeCom sessions are filed under |
@@ -160,6 +160,84 @@ dashboard destinations above still work; only the unqualified owner DM does not.
 or `enabled` is `false`; a missing `channel started` line means a credential is
 unset; if it connects and then goes quiet, the bot may have been removed from
 the WeCom console — re-add it and restart.
+
+## Each Bot its own AI bot (WeCom v2, preview)
+
+The channel above is one AI bot all your Bots share. With the **WeCom v2** Feature
+Preview, each Bot can have its own AI bot instead, for one-to-one chats and the
+groups you list. It is off
+by default, and the built-in channel above does not change.
+
+1. Turn on **Settings → Developer → Feature previews → MCP events**, then **Give
+   each Bot its own WeCom Bot ID and full WeCom tools**, and restart.
+2. Make a new AI bot in the WeCom admin console (**安全与管理 → 管理工具 →
+   智能机器人**), turn on **API 模式** with **长连接**, and copy its **Bot ID** and
+   **Secret**. Use a bot that neither the built-in channel nor another Bot uses:
+   WeCom keeps one connection per bot, so Kiro Crew does not start a second one on
+   the same bot, and the Bots page says so.
+3. On the Bots page, open the Bot's Profile card → **Channels → Connect WeCom**.
+   Paste the Bot ID and Secret, and the WeCom user IDs it listens to. The values go
+   to Settings → Secrets, never into `config.json`. Don't know your ID? Leave the
+   list empty and save: the Bot then hears nobody. Send the bot a message, and the
+   row shows "Not on the list: <ID>, <how long ago>" with an **Add** button.
+
+How it behaves:
+
+- **One-to-one chats** go to the Bot's own chat.
+- **Groups** are taken only when you list them. A listed group's message goes to the
+  Bot's own chat too, naming who wrote it and which group, and the Bot decides
+  whether and where to answer. Any other group's message is dropped before anything
+  in it is read. In a group, WeCom hands the Bot only messages that @mention it, and
+  only text or text with pictures. Messages from WeCom's AI assistant and from
+  WeCom channels (频道) are dropped.
+- **Listing a group.** The Bots page has no field for it yet: add the group's chat ID
+  to the Bot's WeCom entry in `config.json`, under
+  `channel_servers.servers.<entry>.bots.<bot>.allow_conversations`, then restart. To
+  find the ID, add the AI bot to the group and @mention it once: the connection's
+  `server.log` (under `channel-host/servers/<entry>/` in the Kiro Crew data folder)
+  gets one line `"event": "dropped_unlisted_group", "group": "<ID>"`. It names the
+  group only, never the message.
+- **Who is heard in a group.** People on the list. A `*` in the list, written in
+  `config.json`, lets anyone in a listed group talk to the Bot, never in a
+  one-to-one chat.
+- **What a group can reach.** A group's messages go into the Bot's main chat, so people in the group may learn what the Bot knows from its other chats.
+- **User IDs.** The row under the connection names the last five people whose
+  messages were dropped because they are not on the list, by ID only (never their
+  text). **Add** puts one on the list.
+- **Strangers** (anyone not on the list by their own ID) are dropped.
+- **Tools follow the Bot chat's approval setting.** On **Trust**, a message from
+  anyone on the list runs ordinary tools without asking you, in a one-to-one chat or a
+  listed group, and under a `*` from anyone in a listed group, so list only people
+  you would let use the Bot as you do. On **Normal** it asks on the dashboard, except for
+  what you already set to always allow. On Trust, a question only you may answer still
+  asks, and a command one of your deny rules blocks is refused. A short reconnect
+  keeps a waiting message live, so it still follows Trust. If the server or Kiro Crew
+  restarts and reads the message back from its file, it asks instead. When Kiro
+  Workflows can run, that message waits without starting a turn until the chat is off
+  Trust and YOLO. Every WeCom message also asks if you started Kiro Crew with
+  `--approval yolo`.
+- **Replies.** The Bot's text reply to the person who wrote needs no approval in any
+  mode. On harnesses such as pi, which do not report their connected tools to the
+  approval check, text replies follow the approval setting too. A file, or a message to
+  someone else, follows the approval setting.
+- **On macOS and Windows** the approval setting works the same. The check that a message
+  really came from WeCom is weaker there than on Linux: a program on that computer that
+  tampers with the connection's memory could fake a message from someone on the list. On
+  Windows chats run without a sandbox, so that includes a program a chat runs.
+- **Files.** A file someone on the list sends is kept in memory as the message
+  arrives, so the Bot can open it later even though WeCom's link dies after about 5
+  minutes. It is gone 24 hours later, after a restart, or when newer files need the
+  room (about 200 MB in all); then ask the sender to send it again. A file that is too large (20 MB by default) or cannot
+  be fetched does not stop the message: the Bot reads which file is missing and
+  why. Each file the Bot sends arrives as its own message.
+- **Approvals**, when one is needed, are answered in the dashboard; WeCom shows none.
+- **Taken over.** If another program connects to the same AI bot, WeCom moves the
+  bot to it. Kiro Crew then stops this connection and does not fight back; the
+  Bots page shows it. Stop the other program, then press the connection's restart
+  button.
+- **Can't reach WeCom.** When the connection keeps failing for about a minute, the
+  Bots page says so instead of "Connected". Kiro Crew keeps trying, and the row goes
+  back to "Connected" on the next good connection.
 
 ## Related docs
 

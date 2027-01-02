@@ -17,6 +17,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from kiro_crew.dashboard import chat_yolo
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.history import ConversationLog
 
@@ -296,7 +297,9 @@ class TestApprovalCardGrantIsRevocable:
         assert state.sessions.get_approval_policy(CHANNEL_KEY) == ""
 
     @pytest.mark.asyncio
-    async def test_card_yolo_then_normal_clears_the_channel_session(self, tmp_path):
+    async def test_card_yolo_then_normal_clears_the_channel_session(self, tmp_path, monkeypatch):
+        # YOLO is on the whole gateway in Settings, so a pick may re-arm it.
+        monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)
         import asyncio
 
         state = _make_state(tmp_path)

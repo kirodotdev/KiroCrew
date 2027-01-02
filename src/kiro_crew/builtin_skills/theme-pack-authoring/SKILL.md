@@ -1,6 +1,6 @@
 ---
 name: theme-pack-authoring
-description: Build, validate, and install Kiro Crew theme packs -- pack anatomy, the 61-variable palette, role-tagged fonts, the overrides.css allowlist (what installs vs what actually renders), and the install-verify cycle. Use when the user wants to create or edit a theme pack.
+description: "Use when the user wants to create or edit a theme pack: build, validate and install Kiro Crew theme packs (anatomy, 61-variable palette, role-tagged fonts, overrides.css allowlist, install-verify)."
 triggers: theme pack, custom theme, theme.json, variables.json, overrides.css, install theme, theme font, dashboard theme, build a theme
 ---
 
@@ -66,12 +66,20 @@ dashboard bundles (Shiki's bundled schemes such as `one-dark-pro`, `dracula`,
 `github-light`), since a pack cannot ship a scheme file. A mode left out, or a
 name it does not bundle, keeps the stock `pierre-dark` / `pierre-light` scheme.
 
+`settingsTiles` is optional, at any level. Set `"settingsTiles": "palette"` to
+make the Settings section icon tiles use your palette roles (variables, below).
+Leave it out, or set `"fixed"`, to keep the fixed system hues every theme uses.
+Install refuses any other value.
+
 ## Fonts — the role system (the ONLY supported route)
 
 - Each face carries `role: "sans"` or `"mono"`. Absent role = `sans`.
 - `sans` faces feed the **Sans** Font Family option; `mono` faces feed **Mono**
-  AND code surfaces (code blocks, inline code, diffs) under every option.
-- **System always stays the OS font** — a pack cannot reach it. Unfilled roles
+  AND code surfaces (code blocks, inline code, diffs) under every option except
+  the two built-in accessibility fonts, OpenDyslexic and Atkinson Hyperlegible,
+  which draw code in their own mono face.
+- **System always stays the OS font**, and OpenDyslexic and Atkinson
+  Hyperlegible always stay their bundled fonts — a pack cannot reach them. Unfilled roles
   fall back to Kiro Crew's own stacks.
 - Max **6 faces across both roles**; pick weights deliberately. The UI uses
   400/500/600/700; with 3 sans slots ship 400/500/600 (`font-bold` resolves to
@@ -119,6 +127,12 @@ REJECTED (install fails), so do not invent variables; the allowlist is
   bar capsules) when Translucent panels is on. Omit it to keep the white (light)
   / smoked (dark) band; set a value lighter than the pane, because one darker
   than the pane turns the light into a shadow.
+- The Settings section icon tiles keep their fixed system hues unless your
+  `theme.json` sets `"settingsTiles": "palette"` (see above). With it, each tile
+  fills with `--muted`, `--info`, `--ok`, `--accent`, `--warn`, `--aim` or
+  `--danger`, and its glyph uses the matching `-fg` ink. There is no tile
+  variable to set. A `-fg` you omit is derived to read on its fill (below); one
+  you declare is used as written, so check it against that fill.
 
 ### Omitted tokens are derived from your palette
 
@@ -216,7 +230,11 @@ of `persona.md`. A `branding.botName` (Level 1) is truncated to 48 characters.
 (local folder path or a `github.com` repo URL). A refusal message names exactly
 what to change; re-install overwrites, which is the update path. Iterate by
 editing the pack source and re-installing — do not hand-edit the installed copy
-under the data directory, which bypasses validation.
+under the data directory, which bypasses validation. Once a pack is installed
+from a folder or a GitHub repo, the **Refresh** button on its row in the
+Custom & Installed Themes list re-installs it from that same source (the same
+validation, no re-typing); a pack uploaded as a `.zip` has no source to refresh
+from and is re-installed by uploading again.
 
 In a Kiro Crew dev checkout, `_validate_theme_dir(pack_dir, installing=True)`
 from `kiro_crew.dashboard.theme_validate` runs the same check programmatically.

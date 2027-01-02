@@ -9,6 +9,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactElement } from 'react'
+import { ApiError } from '../../api/apiError'
 import { api } from '../../api/client'
 import type { ConfirmOptions } from '../../components/ConfirmDialog'
 
@@ -66,6 +67,22 @@ describe('CrewBotPauseControl', () => {
     ].join('\n\n'))
   })
 
+  it('does not count a running app wake turn among the workers Pause stops', async () => {
+    summary.byRoot['member-ada'] = { paused: false, workers: [{ status: 'working' }, { status: 'working', woken_by: 'Kiro Software Factory' } as { status: string }] }
+    show(<CrewBotPauseControl slug="ada" threadKey="member-ada" threadOpen />)
+    fireEvent.click(screen.getByTestId('crew-profile-pause-button'))
+    await waitFor(() => expect(confirm.asked).toHaveLength(1))
+    expect(confirm.asked[0].body).toContain('It stops its current turn and 1 running worker now.')
+  })
+
+  it('counts the workers whose turn or background command Pause stops', async () => {
+    summary.byRoot['member-ada'] = { paused: false, workers: [{ status: 'working', pause_stops: true }, { status: 'working', pause_stops: false }] as { status: string }[] }
+    show(<CrewBotPauseControl slug="ada" threadKey="member-ada" threadOpen />)
+    fireEvent.click(screen.getByTestId('crew-profile-pause-button'))
+    await waitFor(() => expect(confirm.asked).toHaveLength(1))
+    expect(confirm.asked[0].body).toContain('It stops its current turn and 1 running worker now.')
+  })
+
   it('pauses nothing when the person cancels', async () => {
     confirm.answer = false
     show(<CrewBotPauseControl slug="ada" threadKey="member-ada" threadOpen />)
@@ -114,6 +131,20 @@ describe('CrewBotPauseControl', () => {
       .toContain('Could not check whether this bot is paused.')
     expect(screen.queryByTestId('crew-profile-pause-button')).toBeNull()
     expect(screen.queryByTestId('crew-profile-resume')).toBeNull()
+  })
+
+  it('asks for another press while the work of an ended credential still stops, and for no agent', async () => {
+    summary.byRoot['member-ada'] = { paused: true, workers: [] }
+    const still = new ApiError(503, 'still stopping', JSON.stringify({ error: 'still stopping', code: 'still_stopping' }))
+    vi.spyOn(api, 'crewResume').mockRejectedValueOnce(still).mockRejectedValueOnce(new Error('boom'))
+    show(<CrewBotPauseControl slug="ada" threadKey="member-ada" threadOpen />)
+    fireEvent.click(screen.getByTestId('crew-profile-resume'))
+    const notice = await screen.findByTestId('crew-profile-pause-error')
+    expect(notice.textContent).toBe("This bot's earlier work is still being stopped. Press Resume again in a moment.")
+    expect(notice.querySelector('button')).toBeNull()
+    await waitFor(() => expect(screen.getByTestId('crew-profile-resume')).not.toBeDisabled())
+    fireEvent.click(screen.getByTestId('crew-profile-resume'))
+    await waitFor(() => expect(screen.getByText('Could not resume this bot.')).toBeTruthy())
   })
 })
 

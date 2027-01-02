@@ -79,14 +79,14 @@ _MEMBERS: dict[str, tuple[str, str | None, str]] = {
     "_bundle_membership_ids": ("function", "e847919a7039", "bundle_transfer"),
     "_claimed_item_ids": ("function", "c7985e186c11", "bundle_ownership"),
     "_close_all_for_tests": ("function", "f4ca892d9e9f", "store"),
-    "_connect": ("function", "55cc4a2df3bc", "store"),
+    "_connect": ("function", "e21934a2dfad", "store"),
     "_contested_claims": ("function", "efe932043d33", "bundle_ownership"),
     "_delete_item_cascade": ("function", "c968aad76a4e", "item_rows"),
     "_ensure_entity_alias_index": ("function", "b60c5fea256e", "schema_migrations"),
     "_ensure_search_indexes_if_empty": ("function", "b60c5fea256e", "schema_migrations"),
     "_ensure_vector_generation": ("function", "b60c5fea256e", "schema_migrations"),
-    "_fts_index": ("function", "c959edb5238b", "fulltext_index"),
-    "_fts_terms": ("function", "6dfaa9bbf8bd", "fulltext_index"),
+    "_fts_index": ("function", "4e2f2dbfae22", "fulltext_index"),
+    "_fts_terms": ("function", "f94a77faebdb", "fulltext_index"),
     "_fts_terms_segmented": ("function", "a6632a57e602", "fulltext_index"),
     "_fts_unindex": ("function", "c959edb5238b", "fulltext_index"),
     "_import_bundle_state": ("function", "fce7c08a08a2", "bundle_ownership"),
@@ -97,13 +97,15 @@ _MEMBERS: dict[str, tuple[str, str | None, str]] = {
     "_load_graph": ("function", "f4ca892d9e9f", "entity_graph"),
     "_migrate": ("function", "f4ca892d9e9f", "schema_migrations"),
     "_migrate_fts_index": ("function", "b60c5fea256e", "fulltext_index"),
+    "_open": ("function", "1c7aa89c1368", "store"),
     "_prune_orphan_entities": ("function", "b60c5fea256e", "entity_graph"),
     "_retire_one_in_txn": ("function", "d4597982558d", "source_rows"),
     "_sanitize_fts5": ("staticmethod", "8c2eaa320050", "fulltext_index"),
     "_serialize_item": ("staticmethod", "90e88c4040d7", "item_rows"),
     "_state_row_owns_items": ("function", "593e5b9fd8ff", "bundle_ownership"),
-    "add_entity": ("function", "fc113ff01d75", "entity_graph"),
-    "add_entity_aliases": ("function", "dc8cff7ac442", "entity_graph"),
+    "_with_side_files_named": ("function", "f3a67762f0f7", "store"),
+    "add_entity": ("function", "c35aaf3b3f11", "entity_graph"),
+    "add_entity_aliases": ("function", "60eea67fc434", "entity_graph"),
     "add_entity_relation": ("function", "dd9f11760b73", "entity_graph"),
     "add_item": ("function", "288481ecd0c6", "item_rows"),
     "add_mention": ("function", "123c2662e807", "entity_graph"),
@@ -128,7 +130,7 @@ _MEMBERS: dict[str, tuple[str, str | None, str]] = {
     "export_all": ("function", "07128394bed8", "bundle_transfer"),
     "export_item": ("function", "7e52befa88f7", "bundle_transfer"),
     "find_doc_by_content_hash": ("function", "4ae4f07bd6e4", "item_rows"),
-    "find_entity": ("function", "88e313dd364c", "entity_graph"),
+    "find_entity": ("function", "5d5db4538bae", "entity_graph"),
     "get_entity_subgraph": ("function", "e16a0a6a1be5", "entity_graph"),
     "get_item": ("function", "c968aad76a4e", "item_rows"),
     "get_neighbors": ("function", "40ac2c67dd9c", "entity_graph"),
@@ -161,6 +163,7 @@ _MEMBERS: dict[str, tuple[str, str | None, str]] = {
     "_refuse_live_source": ("function", "abf534c1cf14", "item_ownership"),
     "_reassignment_candidates": ("function", "ca98b671cebb", "item_ownership"),
     "surviving_group_in_txn": ("function", "90373a793d37", "item_ownership"),
+    "tell_when_log_is_lost": ("function", "a1264e481541", "store"),
     "update_item": ("function", "f074042316f2", "item_rows"),
     "update_source": ("function", "dfb808fc1ab1", "source_rows"),
     "vector_generation": ("function", "8dc15be1dfda", "schema_migrations"),
@@ -182,7 +185,7 @@ _BASE_MODULE_NAMES = frozenset("""
     _BUNDLE_STATE_CARRIED_COLS _BUNDLE_STATE_REQUIRED_COLS _BUNDLE_STATE_RESTORED_TABLES
     _DOC_STATE_KEY_COL _DOC_STATE_TABLES _EdgeView _MAX_ITEM_GROUP_MEMBERS
     _MAX_ITEM_ID_CHARS _MAX_SQL_PARAMS _NodeView _ON_LOOP_DB_GUARD _OWNERSHIP_HASH_COL
-    _RECLAIM_CHUNK _ThreadAffineTestConnection _WALKING_SOURCE_TYPES _bundle_item_group
+    _RECLAIM_CHUNK _WALKING_SOURCE_TYPES _bundle_item_group
     _bundle_state_restores _bundle_state_text _sql_param_chunks _validated_aliases
     _validated_embedding_sig _validated_json_column _validated_properties
     _without_sync_status annotations base64 contextmanager dataclass datetime defaultdict

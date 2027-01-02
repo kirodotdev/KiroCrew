@@ -159,6 +159,7 @@ class TestDenyChannelAgentDispatch:
             "workflow_rerun_subtree",
             "task_run",
             "register_hook",
+            "webhook_connection",
             "pod_up",
         ],
     )
@@ -1092,21 +1093,46 @@ class TestTaskRunTool:
     def test_a_cron_caller_is_attributed_as_cron(self) -> None:
         with patch.object(mcp_core, "_resolve_session_key", return_value="cron:nightly"):
             with patch.object(mcp_core, "_post", return_value={"ok": True}) as p:
-                out = _call_tool_inner("task_run", {"spec": "do the thing", "name": "Nightly"})
+                out = _call_tool_inner(
+                    "task_run", {"spec": "__inline__:do the thing", "name": "Nightly"}
+                )
         assert out == "Task runner started: Nightly"
         assert p.call_args.args[1]["source"] == "cron"
 
     def test_an_unnamed_task_is_labelled_from_the_spec_head(self) -> None:
         with patch.object(mcp_core, "_resolve_session_key", return_value="dashboard:c"):
             with patch.object(mcp_core, "_post", return_value={"ok": True}) as p:
-                out = _call_tool_inner("task_run", {"spec": "s" * 200})
+                out = _call_tool_inner("task_run", {"spec": "__inline__:" + "s" * 200})
         assert p.call_args.args[1]["source"] == "mcp"
-        assert out == "Task runner started: " + "s" * 80
+        assert out == "Task runner started: " + "__inline__:" + "s" * 69
+
+    def test_the_reply_names_the_folder_the_run_was_started_for(self) -> None:
+        reply = {"ok": True, "work_dir": "/crew/work/spec"}
+        with patch.object(mcp_core, "_resolve_session_key", return_value="dashboard:c"):
+            with patch.object(mcp_core, "_post", return_value=reply):
+                out = _call_tool_inner("task_run", {"spec": "__inline__:do it"})
+        assert out.startswith("Task runner started: __inline__:do it\n")
+        assert "started for this folder: /crew/work/spec\n" in out
+        assert "not the spec's folder" in out
+        assert "at the top of a separate checkout of the whole repository, on a new branch" in out
+
+    def test_the_reply_asks_for_no_promise_that_the_chat_hears_the_end(self) -> None:
+        from kiro_crew.dashboard.task_run_notices import reaches_origin
+
+        # Nothing posts the end of a run to its chat, so the agent must not promise it.
+        assert not reaches_origin("[n] Task completed")
+        assert not reaches_origin("[n] Error: Task failed")
+        reply = {"ok": True, "work_dir": "/crew/work/spec"}
+        with patch.object(mcp_core, "_resolve_session_key", return_value="dashboard:c"):
+            with patch.object(mcp_core, "_post", return_value=reply):
+                out = _call_tool_inner("task_run", {"spec": "__inline__:do it"})
+        assert "No message comes to this conversation when the run ends" in out
+        assert "Task Runner page shows when and how it ends" in out
 
     def test_a_backend_error_is_surfaced(self) -> None:
         with patch.object(mcp_core, "_resolve_session_key", return_value="dashboard:c"):
             with patch.object(mcp_core, "_post", return_value={"error": "no runner"}):
-                assert _call_tool_inner("task_run", {"spec": "x"}) == "Error: no runner"
+                assert _call_tool_inner("task_run", {"spec": "__inline__:x"}) == "Error: no runner"
 
 
 # ── resource_status ─────────────────────────────────────────────────────
@@ -1128,7 +1154,11 @@ class TestResourceStatusTool:
 
         rstatus = SimpleNamespace(
             posture=posture,
+            under_pressure=posture in ("critical", "tight"),
+            available_gb=3.0,
+            critical_gb=2.0,
             memory_pressure_held=pressure_held,
+            memory_pressure_level=platform_compat.MEMORY_PRESSURE_WARN if pressure_held else None,
             summary_lines=lambda: list(lines or ["Memory: 19G free", "Load: 1.2"]),
         )
         # The gate's own figure, pinned so no case turns on the CI host's memory.
@@ -1432,29 +1462,68 @@ class TestSpawnCapHint:
     """
 
     @staticmethod
-    def _spawn_run_description(*, live: int, ceiling: int) -> str:
+    def _descriptions(*, live: int, ceiling: int | None) -> dict[str, str]:
+        """Each spawn tool's description; a *ceiling* of None is a config that
+        cannot be read."""
         from kiro_crew.mcp_tools import spawn
+
+        def _load() -> object:
+            if ceiling is None:
+                raise OSError("config unreadable")
+            return object()
 
         with (
             patch("kiro_crew.resource_status.adaptive_exec_cap", return_value=live),
             patch.object(spawn, "resolve_max_subagents", return_value=ceiling),
-            patch.object(spawn.KiroCrewConfig, "load", staticmethod(lambda: object())),
+            patch.object(spawn.KiroCrewConfig, "load", staticmethod(_load)),
         ):
-            return next(s for s in spawn.schemas() if s["name"] == "spawn_run")["description"]
+            return {s["name"]: s["description"] for s in spawn.schemas()}
+
+    @classmethod
+    def _spawn_run_description(cls, *, live: int, ceiling: int) -> str:
+        return cls._descriptions(live=live, ceiling=ceiling)["spawn_run"]
 
     def test_the_cap_in_force_is_advertised_when_this_process_owns_it(self) -> None:
         desc = self._spawn_run_description(live=8, ceiling=64)
         assert "up to 8 sub-agents concurrently right now" in desc
         assert "64" not in desc
-        # The queue-and-drain rule still rides the live figure.
-        assert "Overflow queues automatically" in desc
+        # The queue rule is the description's own, beside the live figure too.
+        assert "past the cap it queues" in desc
+
+    def test_each_spawn_tool_states_the_queue_rule_once(self) -> None:
+        descs = self._descriptions(live=8, ceiling=64)
+        for tool, rule in (
+            ("spawn_run", "past the cap it queues"),
+            ("spawn_sub_agents", "past the cap they queue"),
+        ):
+            assert descs[tool].count(rule) == 1, tool
+            assert "Overflow queues automatically" not in descs[tool], tool
+
+    def test_with_no_cap_to_print_the_queue_rule_still_rides(self) -> None:
+        """An unreadable config prints no cap and no cap note, and each tool still
+        says that work past the cap queues."""
+        descs = self._descriptions(live=0, ceiling=None)
+        assert "past the cap it queues" in descs["spawn_run"]
+        assert "past the cap they queue" in descs["spawn_sub_agents"]
+        for tool in ("spawn_run", "spawn_sub_agents"):
+            assert "sub-agent ceiling is" not in descs[tool], tool
+            assert "concurrently right now" not in descs[tool], tool
+
+    def test_the_live_cap_also_names_the_memory_wait(self) -> None:
+        """The cap in force bounds the count; free host memory still bounds each
+        start beneath it, so the live sentence carries the memory wait too."""
+        desc = self._spawn_run_description(live=8, ceiling=64)
+        assert (
+            "(the cap in force, at most your configured max); each start also waits "
+            "until host memory can hold it"
+        ) in desc
 
     def test_without_a_live_cap_the_ceiling_is_labelled_as_one(self) -> None:
         desc = self._spawn_run_description(live=0, ceiling=64)
         assert "configured sub-agent ceiling is 64" in desc
         assert "cap actually in force may be lower" in desc
         assert "You can run up to 64" not in desc
-        assert "Overflow queues automatically" in desc
+        assert "past the cap it queues" in desc
 
     def test_the_live_read_is_the_registry_and_never_a_request(self) -> None:
         """``schemas()`` runs on the gateway's own discovery cycle, where a loopback

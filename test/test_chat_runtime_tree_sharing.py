@@ -71,7 +71,7 @@ def _place_all(
     placements,
     cap: int = 10,
     native=lambda w, a, b="": False,
-    pins=lambda w, a, t: False,
+    pins=lambda w, a, t, **_kw: False,
 ) -> list[_Runtime]:
     spawn, made = _spawner()
 
@@ -145,6 +145,23 @@ def test_an_agent_without_a_tool_search_loader_never_joins_another_agents_proces
     assert bare.key.agent == "no-loader" and bare.key.spec_generation == "nl"
 
 
+def test_a_pinned_bot_worker_never_shares_its_process():
+    # The Bot's own file decides the worker's tool surface per session, and the
+    # key's spec generation reads only the stock worker spec.
+    from kiro_crew import mate_worker
+
+    worker = mate_worker.MATE_WORKER_AGENT
+    first = _kas_placement(
+        WORKER_A, LEAD, agent=worker, spec_generation="w", tool_surface_pinned=True
+    )
+    twin = _kas_placement(
+        WORKER_B, LEAD, agent=worker, spec_generation="w", tool_surface_pinned=True
+    )
+    placed = _place_all([first, twin])
+    assert placed[0].pid != placed[1].pid
+    assert twin.joined is False and twin.joinable is False
+
+
 def _tool_search(enabled: bool):
     return SimpleNamespace(enabled=enabled)
 
@@ -164,7 +181,7 @@ def test_a_spec_that_loses_its_loader_during_placement_takes_its_own_process():
     # read again once the process is in hand.
     lead = _kas_placement(LEAD, LEAD, agent="kirocrew-team-lead")
     worker = _kas_placement(WORKER_A, LEAD, agent="kirocrew-worker")
-    placed = _place_all([lead, worker], pins=lambda w, a, t: a == "kirocrew-worker")
+    placed = _place_all([lead, worker], pins=lambda w, a, t, **_kw: a == "kirocrew-worker")
     assert placed[0].pid != placed[1].pid
     assert worker.joinable is False and worker.joined is False
 
@@ -238,6 +255,41 @@ def test_an_unreadable_spec_pins_its_process():
         patch("kiro_crew.acp.harness.kas.resolve_projected_spec", side_effect=OSError("x")),
     ):
         assert sharing.agent_pins_tool_surface("/w", "a", _tool_search(True)) is True
+
+
+def test_a_bot_worker_is_pinned_on_the_spec_its_session_runs(tmp_path, monkeypatch):
+    # The stock worker grants the loader; the Bot's own file, merged in for the
+    # session, excludes it. Judged on the stock spec it would join a process
+    # whose wire offers a loader its session cannot reach.
+    from kiro_crew import mate_worker
+    from kiro_crew.config import paths
+
+    worker = mate_worker.MATE_WORKER_AGENT
+    stock = {"name": worker, "prompt": "You are the worker.", "tools": ["*"]}
+    bot = {"name": "pixel", "prompt": "", "excludedTools": ["tool_search"]}
+    mates = tmp_path / "mates"
+    mates.mkdir()
+    (mates / "pixel.json").write_text(
+        '{"name": "pixel", "prompt": "", "excludedTools": ["tool_search"]}', encoding="utf-8"
+    )
+    monkeypatch.setattr(paths, "mate_agents_dir", lambda: mates)
+    monkeypatch.setattr(
+        "kiro_crew.acp.kas_agents.load_agent_spec",
+        lambda _dir, agent_id, *a, **_kw: dict(bot if agent_id == "pixel" else stock),
+    )
+    monkeypatch.setattr(mate_worker, "mate_file_for_member", lambda member_id, config=None: "pixel")
+    monkeypatch.setattr(
+        "kiro_crew.execution_context.read_session_execution",
+        lambda key: SimpleNamespace(member_id="pixel"),
+    )
+    with patch(
+        "kiro_crew.acp.harness.kas.resolve_projected_spec",
+        side_effect=lambda *a, **_kw: (dict(stock), tmp_path),
+    ):
+        assert sharing.agent_pins_tool_surface(
+            "/w", worker, _tool_search(True), session_key=WORKER_A
+        )
+        assert not sharing.agent_pins_tool_surface("/w", worker, _tool_search(True))
 
 
 @pytest.mark.parametrize("field", sorted(sharing.KAS_PER_SESSION_FIELDS))
@@ -321,7 +373,7 @@ def test_a_claude_lead_and_workers_with_different_agents_land_on_one_process():
             WORKER_B, LEAD, agent="kirocrew-worker", configured_model="", spec_generation="w2"
         ),
     ]
-    placed = _place_all(tree, pins=lambda w, a, t: True)
+    placed = _place_all(tree, pins=lambda w, a, t, **_kw: True)
     assert len({rt.pid for rt in placed}) == 1
     assert [p.joined for p in tree] == [False, True, True]
 

@@ -28,6 +28,9 @@ export default defineConfig({
   retries: process.env.CI ? 2 : 0,
   workers: process.env.CI ? 1 : undefined, // Use default workers (parallel) except in CI
   reporter: process.env.CI ? 'html' : 'list', // 'list' shows test names as they run
+  // On a GitHub Actions pull request the default diff capture runs `git fetch` before any test
+  // (docs/ci/e2e-gate.md).
+  captureGitInfo: { diff: false },
   timeout: 30000, // 30 second timeout per test
   // Assertion (expect/poll) timeout stays at Playwright's 5s default globally.
   // Only the load-sensitive session-tags-folders "Folders inside columns (deep)"

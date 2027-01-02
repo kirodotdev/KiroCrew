@@ -15,8 +15,9 @@
  * dismissed), the row's recorded status is drawn as a one-line result with no
  * actions. A repeated proposal of a pending card appends its row again at the end
  * of the chat; every earlier row of that card then draws "Shown again below". The
- * transcript is agent-writable, so a row is only ever matched to a card of THIS
- * slot; a row naming another slot draws its record line only.
+ * transcript is agent-writable, so a row is only ever matched to a card THIS slot
+ * shows: its own, or a restart card this chat asked for (`cardSlots`); a row naming
+ * another slot draws its record line only.
  *
  * A third surface, `self`, is a change the crewmate made to its own record
  * (`update_self`): already applied, so it draws as one quiet line with an Undo
@@ -39,11 +40,11 @@ import type { ChatMessage } from '../types'
 import { useAppSelector } from '../store'
 import { i18nT } from '../i18n/t'
 import { CheckCircle2, AlertTriangle, RotateCcw, X, Clock, ArrowDown } from 'lucide-react'
-import { CARD_FINISHED_STATUSES, type CardStatus } from '../api/cards'
+import { CARD_FINISHED_STATUSES, cardSlots, type CardStatus } from '../api/cards'
 import { useQuery } from '@tanstack/react-query'
 import { membersRosterQuery } from '../api/membersQuery'
 import { useChangeCards } from './useChangeCards'
-import ChangeCard from './ChangeCard'
+import ChangeCard from './lazyChangeCard'
 import { CardAuthorContext, cardProposer, useCardAuthor } from './cardAuthor'
 import { useCardCorners } from './cardCorners'
 import GuideOfferCard from '../guide/GuideOfferCard'
@@ -64,6 +65,8 @@ export interface CardRef {
   status: string
   /** A guide's recorded end reason, when it changes the result line. */
   reason?: string
+  /** The gateway's recorded summary of how a change card ended. */
+  summary?: string
 }
 
 const str = (v: unknown, max = 300) => (typeof v === 'string' ? v.slice(0, max) : '')
@@ -165,7 +168,8 @@ export function readCardRef(m: Pick<ChatMessage, 'role' | 'meta'>): CardRef | nu
   const id = str(c.id, 64)
   if (!surface || !id) return null
   const reason = str(c.reason, 32)
-  return { surface, id, slot: str(c.slot, 256), kind: str(c.kind, 64), title: str(c.title), status: str(c.status, 32), ...(reason ? { reason } : {}) }
+  const summary = str(c.summary)
+  return { surface, id, slot: str(c.slot, 256), kind: str(c.kind, 64), title: str(c.title), status: str(c.status, 32), ...(reason ? { reason } : {}), ...(summary ? { summary } : {}) }
 }
 
 /** Whether a later row of *messages* draws the same change card again (a repeated proposal). */
@@ -188,7 +192,7 @@ export function CardRecordLine({ card, moved = false }: { card: CardRef; moved?:
   const title = card.title || card.kind
   const text = status === 'moved' ? i18nT('components.changeCards.result_moved', { title })
     : status === 'applied' ? i18nT('components.changeCards.result_applied', { title })
-    : status === 'partial' ? i18nT('components.changeCards.result_partial', { title })
+    : status === 'partial' ? card.summary || i18nT('components.changeCards.result_partial', { title })
     : status === 'undone' ? i18nT('components.changeCards.result_undone', { title })
     : status === 'cancelled' ? i18nT('components.changeCards.result_cancelled', { title })
     : status === 'failed' ? i18nT('components.changeCards.result_failed', { title })
@@ -214,7 +218,9 @@ export function CardRecordLine({ card, moved = false }: { card: CardRef; moved?:
 function ChangeCardRow({ card, slot }: { card: CardRef; slot: string | null }) {
   const own = !!slot && card.slot === slot
   const { cards, error, isSuccess: cardsRead, store, refresh, remove } = useChangeCards(own ? slot : null)
-  const live = own ? cards.find(c => c.id === card.id && c.slot_key === slot) : undefined
+  // A card of this chat: its own, or a restart card this chat asked for, which is
+  // shown in every asking chat (`cardSlots`) and pressed from any of them.
+  const live = own ? cards.find(c => c.id === card.id && cardSlots(c).includes(card.slot)) : undefined
   // The reason is labelled with whoever proposed the card: the crewmate whose
   // chat it came from, on any page, else the name this page already gives.
   const rosterRead = useQuery({ ...membersRosterQuery, enabled: !!live })
@@ -231,7 +237,7 @@ function ChangeCardRow({ card, slot }: { card: CardRef; slot: string | null }) {
     return (
       <>
         <CardAuthorContext.Provider value={proposer ?? pageAuthor}>
-          <ChangeCard card={live} store={store} refresh={() => void refresh()} remove={remove} />
+          <ChangeCard card={live} store={store} refresh={() => void refresh()} remove={remove} slot={card.slot} />
         </CardAuthorContext.Provider>
         {/* No hand-off: the card may hold a typed secret, and the composer beside it an unsent draft. */}
         <ErrorNotice

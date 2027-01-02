@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { Provider } from 'react-redux'
 import { createTestStore } from './helpers'
+import { stubPlainHttpCrypto } from './plainHttpCrypto'
 import { http, HttpResponse } from 'msw'
 import { server } from '../../integration/mocks/server'
 import { api } from '../api/client'
@@ -173,7 +174,7 @@ describe('Session Environments configuration preview', () => {
     // It says what happens to the files either way, that it wins over the global
     // shutdown switch, and what to do when unsure.
     // The data-loss line stays in view.
-    expect(screen.getByText(/Off: files are lost when a workspace stops, so .* never stops them, even when “Stop workspaces when .* shuts down” below is on/)).toBeInTheDocument()
+    expect(screen.getByText(/Off: files are lost when a workspace stops, and .* never stops them, even when “Stop workspaces when .* shuts down” below is on/)).toBeInTheDocument()
     expect(screen.getByText("Not sure? Leave it on unless this template's files are lost when a workspace stops.")).toBeInTheDocument()
     fireEvent.click(survives())
     expect(survives()).not.toBeChecked()
@@ -233,7 +234,7 @@ describe('Session Environments configuration preview', () => {
     expect(screen.getByLabelText('Coder template')).toHaveValue(profile.template)
     expect(screen.queryByRole('button', { name: 'Coder template' })).toBeNull()
     // Says why, under the field, with no hand-off (the card may hold a draft).
-    const notice = await screen.findByText("Couldn't load your Coder templates, so type the template's name.")
+    const notice = await screen.findByText("Couldn't load your Coder templates. Type the template's name.")
     expect(within(notice.closest('[role="alert"]') as HTMLElement).queryByRole('button', { name: /Ask the agent/ })).toBeNull()
     // Coder's own words are kept for diagnosing, folded under Details, not in the sentence.
     expect(notice).not.toHaveTextContent('not logged in')
@@ -272,6 +273,28 @@ describe('Session Environments configuration preview', () => {
     expect(screen.getAllByLabelText('Profile ID')).toHaveLength(2)
     expect(writes).toEqual([])
   })
+
+  it('adds a profile draft on a plain-HTTP dashboard, which has no crypto.randomUUID', async () => {
+    stubPlainHttpCrypto()
+    await mounted()
+    fireEvent.click(screen.getByRole('button', { name: 'Add Coder profile' }))
+    expandAll()
+    expect(screen.getAllByLabelText('Profile ID').map(input => (input as HTMLInputElement).value)).toEqual(['dev', 'profile-1'])
+  })
+
+  it.each([['Coder', ''], ['Sprites', 'Fly.io Sprites'], ['boxd', 'boxd']])(
+    'gives two new %s profiles their own row ids on a plain-HTTP dashboard', async (_provider, radio) => {
+      stubPlainHttpCrypto()
+      stored = { session_environments: { coder_url: 'https://coder.example.test', profiles: [], sprites_profiles: [], boxd_profiles: [] } }
+      await mounted()
+      if (radio) fireEvent.click(screen.getByRole('radio', { name: radio }))
+      addVisible()
+      addVisible()
+      const rows = [...document.querySelectorAll('[data-profile-row]')].map(row => row.getAttribute('data-profile-row'))
+      expect(rows).toHaveLength(2)
+      expect(rows.every(id => typeof id === 'string' && id.length > 0)).toBe(true)
+      expect(new Set(rows).size).toBe(2)
+    })
 
   it('says which live chats a removed profile strands, before saving', async () => {
     // Named as the list shows it, with the ID the chats are bound by.
@@ -631,7 +654,7 @@ describe('Coder setup and saved profile management', () => {
     expect(stop()).not.toBeChecked()
     fireEvent.click(screen.getByRole('button', { name: 'Add Coder profile' }))
     expect(stop()).not.toHaveAttribute('aria-disabled', 'true')
-    expect(screen.getByTitle(/Off: they keep running, so chats reconnect faster/)).toBeInTheDocument()
+    expect(screen.getByTitle(/Off: they keep running, and chats reconnect faster/)).toBeInTheDocument()
     expect(stop()).not.toBeChecked()
     expect(writes).toEqual([])
   })
@@ -644,7 +667,7 @@ describe('Coder setup and saved profile management', () => {
     const stop = () => screen.getByRole('switch', { name: 'Stop workspaces when Kiro Crew shuts down' })
     expect(stop()).toBeChecked()
     expect(stop()).not.toHaveAttribute('aria-disabled', 'true')
-    expect(screen.getByTitle(/Off: they keep running, so chats reconnect faster/)).toBeInTheDocument()
+    expect(screen.getByTitle(/Off: they keep running, and chats reconnect faster/)).toBeInTheDocument()
     fireEvent.click(stop())
     expect(stop()).not.toBeChecked()
     fireEvent.click(save())
@@ -715,7 +738,7 @@ describe('Session Environments readiness and workspaces', () => {
     fireEvent.click(check())
     const results = await screen.findByRole('list', { name: 'Check results' })
     within(results).getByText(
-      "This machine can't verify its own Windows account, so its git logins aren't shared with remote sessions. Each workspace uses its own git login.",
+      "This machine can't verify its own Windows account and does not share its git logins with remote sessions. Each workspace uses its own git login.",
     )
     expect(within(results).getAllByRole('listitem')).toHaveLength(2)
     expect(results).not.toHaveTextContent(/GitHub|GitLab|Bitbucket|Azure DevOps|signed in on this machine/)
@@ -1074,7 +1097,7 @@ describe('Sprites and boxd providers', () => {
     const shutdown = () => screen.getByRole('switch', { name: 'Stop workspaces when Kiro Crew shuts down' })
     const coder = /^On: Kiro Crew stops your workspaces when it shuts down\..*Coder's own auto-stop still applies\.$/
     const sprites = 'Sprites are not stopped when Kiro Crew shuts down: a sprite hibernates on its own when idle and keeps its files.'
-    const boxd = 'boxd: when this is on, the machines this computer created are hibernated, so they keep their files.'
+    const boxd = 'boxd: when this is on, the machines this computer created are hibernated and keep their files.'
     for (const tab of ['Coder', 'Fly.io Sprites', 'boxd']) {
       fireEvent.click(screen.getByRole('radio', { name: tab, exact: true }))
       // One switch, one label and one Coder tip on every tab, never a per-tab
@@ -1305,7 +1328,7 @@ describe('Sprites and boxd providers', () => {
     fireEvent.change(screen.getByLabelText('Profile name'), { target: { value: 'Renamed' } })
     fireEvent.click(save())
     expect(await screen.findByText('the vault is locked')).toBeVisible()
-    expect(screen.getByText(/any token already saved as SPRITES_TOKEN is unchanged/)).toBeVisible()
+    expect(screen.getByText(/Any token already saved as SPRITES_TOKEN is unchanged/)).toBeVisible()
     // The server's own reason stands in for the retry advice: retrying would meet it again.
     expect(screen.queryByText(/Choose Save settings to try again/)).toBeNull()
     // ...and the fix that is on this card comes first: another secret name.
@@ -1575,7 +1598,7 @@ describe('Profile draft identity', () => {
     // The configuration is stored first, so a refused token keeps it saved and
     // leaves only the token typed for the next Save.
     fireEvent.click(save())
-    await screen.findByText(/^The token was not saved, so any token already saved as/)
+    await screen.findByText(/^The token was not saved\. Any token already saved as/)
     expect(writes).toHaveLength(1)
     expect(JSON.stringify(writes)).not.toContain('unsaved-token')
     expect(screen.queryByText('Settings saved.')).toBeNull()

@@ -272,9 +272,12 @@ def discard_mailbox(request: MailboxRequest, worker_slot_key: str) -> None:
         logger.warning("remote work item %s: could not undo the mailbox", request.item_id)
 
 
-def bound_mailbox(worker_slot_key: str) -> tuple[str, str] | None:
-    """``(board, item_id)`` when *worker_slot_key* is bound to a hub mailbox item."""
-    binding = read_binding(ledger_key(worker_slot_key))
+def bound_mailbox(worker_slot_key: str, *, strict: bool = False) -> tuple[str, str] | None:
+    """``(board, item_id)`` when *worker_slot_key* is bound to a hub mailbox item.
+
+    With *strict*, a binding file that is present but unreadable raises ``OSError``.
+    """
+    binding = read_binding(ledger_key(worker_slot_key), strict=strict)
     if binding is None or not is_mailbox(binding[0]):
         return None
     return binding

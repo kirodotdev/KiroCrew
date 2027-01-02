@@ -159,19 +159,33 @@ def test_a_bare_request_keeps_the_held_file_s_restrictions(held):
 def test_carried_rules_past_the_argv_budget_drop_the_argv_delivery(held):
     # An earlier hold step named argv delivery for small settings; once the held
     # file's rules make them too long for one argument, the adapter's own stands.
-    from kiro_crew.acp.harness.claude import CLAUDE_SETTINGS_DELIVERY
+    from kiro_crew.acp.harness.claude import CLAUDE_SETTINGS_FLAG_DELIVERY
 
     rules = [f"Bash(tool-{n}:*)" for n in range(10000)]
     Path(held, ".claude", "settings.json").write_text(
         json.dumps({"env": {"A": "1"}, "permissions": {"deny": rules}}), encoding="utf-8"
     )
     options = {"settings": {"disabledMcpjsonServers": ["s"]}}
-    options["settingsDelivery"] = CLAUDE_SETTINGS_DELIVERY
+    options["settingsDelivery"] = CLAUDE_SETTINGS_FLAG_DELIVERY
+    params = {"cwd": held, "_meta": {"claudeCode": {"options": options}}}
+
+    out = aux_claude_settings("claude", params, agent_version="0.113.0")["_meta"]["claudeCode"]
+    assert len(out["options"]["settings"]["permissions"]["deny"]) == 10000
+    assert "settingsDelivery" not in out["options"]
+
+
+def test_held_rules_added_to_a_stdin_envelope_keep_its_delivery(held):
+    """A session that never met a stdin refusal named ``initialize``: the held
+    file's rules carried into its settings do not move them onto the command line."""
+    Path(held, ".claude", "settings.json").write_text(
+        json.dumps({"env": {"A": "1"}, "permissions": {"deny": ["Bash(rm:*)"]}}), encoding="utf-8"
+    )
+    options = {"settings": {"idleCompaction": False}, "settingsDelivery": "initialize"}
     params = {"cwd": held, "_meta": {"claudeCode": {"options": options}}}
 
     out = aux_claude_settings("claude", params, agent_version="0.115.0")["_meta"]["claudeCode"]
-    assert len(out["options"]["settings"]["permissions"]["deny"]) == 10000
-    assert "settingsDelivery" not in out["options"]
+    assert out["options"]["settings"]["permissions"]["deny"] == ["Bash(rm:*)"]
+    assert out["options"]["settingsDelivery"] == "initialize"
 
 
 def test_an_envelope_that_names_its_sources_or_holds_nothing_is_unchanged(held, tmp_path):
@@ -225,7 +239,7 @@ async def test_a_kiro_session_never_reaches_the_claude_settings_step(
     _floor_monkeypatch.setattr(
         claude_aux, "aux_claude_settings", lambda *a, **kw: reached.append(a) or a[1]
     )
-    _floor_monkeypatch.setattr(holds, "_apply_session_hold", lambda _b, _a, params: params)
+    _floor_monkeypatch.setattr(holds, "_apply_session_hold", lambda _b, _a, params, **_kw: params)
     params = {"cwd": held}
     assert await holds.hold_session_params(backend, "worker", params) is params
     assert reached == []

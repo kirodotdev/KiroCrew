@@ -18,7 +18,18 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from kiro_crew.subagent import SpawnApprovalUnreachable, SubagentManager
+from kiro_crew.constants import DENY_CAUSE_APPROVAL_TIMEOUT
+from kiro_crew.subagent import (
+    HostSpawnDecision,
+    SpawnApprovalUnreachable,
+    SubagentManager,
+    _injection_notice_outcome,
+)
+
+PERSON_SAID_NO = (
+    "The person rejected the start of this sub-agent. It did not run. Do not start it, "
+    "or another sub-agent for the same work, again unless the person asks for it."
+)
 
 pytestmark = pytest.mark.usefixtures("healthy_host_memory")
 
@@ -110,7 +121,7 @@ class TestUnansweredablePromptIsRefusedNow:
 
     @pytest.mark.asyncio
     async def test_refusal_is_immediate_and_actionable(self) -> None:
-        """The refusal is terminal and distinct from a human decline's ``"spawn rejected"``."""
+        """The refusal is terminal and distinct from a human decline."""
         mgr = _manager(_unreachable)
         info = mgr.spawn("Return only the result of 1+1", parent_session_key="telegram:1")
         assert info is not None
@@ -279,14 +290,53 @@ class TestTheOtherTwoOutcomesAreUnchanged:
     """The refusal must not swallow a human decline, nor a prompt that landed."""
 
     @pytest.mark.asyncio
-    async def test_a_human_decline_keeps_its_plain_refusal(self) -> None:
+    async def test_a_human_decline_is_a_neutral_stop(self) -> None:
         mgr = _manager(_declined)
         info = mgr.spawn("Return only the result of 1+1")
         assert info is not None
         await _settle(mgr, info)
         assert info.done is True
-        assert info.error == "spawn rejected"
+        assert (info.outcome, info.start_rejected, info.error) == ("stopped", True, "")
         assert info.error_code == "", "a decline is a decision, not a misconfiguration"
+
+    @pytest.mark.asyncio
+    async def test_the_parent_is_told_the_person_said_no_and_not_to_start_another(self) -> None:
+        """Red before: the event read ``failed`` / ``Error: spawn rejected``, and the parent
+        started another sub-agent for the same work."""
+        from kiro_crew.slack import gateway
+
+        mgr = _manager(_declined)
+        info = mgr.spawn("Return only the result of 1+1")
+        assert info is not None
+        await _settle(mgr, info)
+
+        report = gateway._compose_subagent_completion(info, _flush_only=False)
+        assert f"Agent `{info.id}` stopped: the person rejected its start" in report.announce
+        assert "Do not start it, or another sub-agent for the same work" in report.announce
+        assert "failed" not in report.announce and "Error:" not in report.announce
+        assert report.sub_meta["outcome"] == "stopped"
+        assert report.sub_meta["startRejected"] is True
+        assert _injection_notice_outcome(info) == PERSON_SAID_NO
+
+    @pytest.mark.asyncio
+    async def test_a_no_nobody_gave_still_reads_as_a_failure(self) -> None:
+        """A closed window or a callback that raised is not the person's answer."""
+        from kiro_crew.slack import gateway
+
+        async def _expired(_r: str, _d: str, _p: str = "") -> HostSpawnDecision:
+            return HostSpawnDecision(False, DENY_CAUSE_APPROVAL_TIMEOUT)
+
+        async def _raises(_r: str, _d: str, _p: str = "") -> bool:
+            raise RuntimeError("approval service down")
+
+        for callback in (_expired, _raises, _unreachable):
+            mgr = _manager(callback)
+            info = mgr.spawn("Return only the result of 1+1")
+            assert info is not None
+            await _settle(mgr, info)
+            assert (info.outcome, info.start_rejected) == ("failed", False)
+            report = gateway._compose_subagent_completion(info, _flush_only=False)
+            assert "failed" in report.announce and "The person rejected" not in report.announce
 
     @pytest.mark.asyncio
     async def test_a_delivered_prompt_still_waits_for_its_answer(self) -> None:

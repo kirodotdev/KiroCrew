@@ -18,11 +18,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
-import time
 from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Optional
 
+from kiro_crew import platform_compat
 from kiro_crew.platform.context import current_context
 from kiro_crew.safety_override_breadcrumb import (
     _breadcrumb_io_lock,
@@ -128,10 +128,10 @@ class SafetyOverride:
         # the next activation instead of only after a restart.
         self._duration_resolver: Optional[Callable[[], tuple[int, bool]]] = None
         # Task-scoped auto-approve grants: scope key -> (activated_at, expires_at)
-        # monotonic. Independent of the global override; each grant is TTL-bounded,
-        # audited on activation, and slide-renewable up to a 24h ceiling from first
-        # activation, so a caller (e.g. the task runner) can hold a narrow, expiring
-        # grant without flipping the session-wide override.
+        # on ``platform_compat.deadline_now()``. Independent of the global override;
+        # each grant is TTL-bounded, audited on activation, and slide-renewable up to
+        # a 24h ceiling from first activation, so a caller (e.g. the task runner) can
+        # hold a narrow, expiring grant without flipping the session-wide override.
         self._scoped: dict[str, tuple[float, float]] = {}
         # Orders breadcrumb publishes against overlapping transitions -- see
         # ``_sync_breadcrumb``. Bumped under ``_lock`` by every transition;
@@ -345,7 +345,14 @@ class SafetyOverride:
 
     # ── Public API ───────────────────────────────────────────────────────────
 
-    def activate(self, source: str, ttl: Optional[int] = None) -> ActivationResult:
+    @property
+    def off_epoch(self) -> int:
+        """Counts off-switches. An arm sampled before one is refused (``off_fence``)."""
+        return self._off_epoch
+
+    def activate(
+        self, source: str, ttl: Optional[int] = None, *, off_fence: Optional[int] = None
+    ) -> ActivationResult:
         """Activate a TTL-bounded (ad-hoc) override for the given source.
 
         Every ad-hoc surface gets the SAME duration — see ``_ADHOC_TTL_DEFAULT``.
@@ -360,6 +367,9 @@ class SafetyOverride:
             ttl: Explicit TTL in seconds. Defaults to the in-force ad-hoc
                  duration. Capped at ``_MAX_TTL``. Passing an explicit ttl always
                  produces a timed grant, even under ``until_shutdown``.
+            off_fence: :attr:`off_epoch` as read when the request arrived. The arm
+                 is refused when an off-switch ran since, so a stale request never
+                 turns auto-approval back on.
 
         Returns:
             ActivationResult with effective TTL and wall-clock activation time.
@@ -367,9 +377,13 @@ class SafetyOverride:
         if ttl is None:
             ttl, until_shutdown = self.current_adhoc_duration()
             if until_shutdown:
-                return self._commit_activation(source, ttl=0, permanent=True)
+                return self._commit_activation(
+                    source, ttl=0, permanent=True, keep=True, off_fence=off_fence
+                )
         ttl = min(ttl, self._MAX_TTL)
-        return self._commit_activation(source, ttl=ttl, permanent=False)
+        return self._commit_activation(
+            source, ttl=ttl, permanent=False, keep=True, off_fence=off_fence
+        )
 
     def activate_declared(self, source: str = _DECLARED_SOURCE) -> ActivationResult:
         """Activate a NON-EXPIRING override for an operator-declared grant.
@@ -385,8 +399,10 @@ class SafetyOverride:
         """
         return self._commit_activation(source, ttl=0, permanent=True)
 
-    def _log_policy_refusal(self, source: str, *, scope: str) -> None:
-        """Audit an arming refused by an ``approval_modes`` deny of ``yolo``.
+    def _log_policy_refusal(
+        self, source: str, *, scope: str, reason: str = "approval_modes_policy_denies_yolo"
+    ) -> None:
+        """Audit a refused arming: an ``approval_modes`` deny of ``yolo`` unless *reason* says else.
 
         Non-critical by design: an SEL write failure must never turn a refusal
         into a grant, so ``_log_sel`` swallows and warns here. It is the mirror
@@ -397,8 +413,7 @@ class SafetyOverride:
             caller="safety_override",
             operation="safety_override:activate",
             outcome="denied",
-            resources=f"source:{source}, scope:{scope or 'session'}, "
-            "reason:approval_modes_policy_denies_yolo",
+            resources=f"source:{source}, scope:{scope or 'session'}, " f"reason:{reason}",
         )
 
     def _commit_activation(
@@ -409,8 +424,23 @@ class SafetyOverride:
         permanent: bool,
         fence: int | None = None,
         age: float = 0.0,
+        keep: bool = False,
+        now_mono: float | None = None,
+        off_fence: int | None = None,
     ) -> ActivationResult:
-        """Shared activation commit: audit fail-closed, then install the grant."""
+        """Shared activation commit: audit fail-closed, then install the grant.
+
+        *keep* is an ad-hoc arm's: its kept record (``kept_yolo``) is made durable
+        before the grant is installed, and a record that cannot be saved refuses it.
+        A declared grant and a boot restore do not pass it; the declared grant is
+        armed again by every boot, and a restore puts back a record already on disk.
+        The wall clock is read first, so a suspend only shortens; a restore passes *now_mono*.
+        *off_fence* is :meth:`activate`'s.
+        """
+
+        def _turned_off() -> bool:
+            return off_fence is not None and off_fence != self._off_epoch
+
         # Policy gate: an ``approval_modes`` deny of ``yolo`` disables YOLO
         # entirely, so arming is refused here BEFORE any commit — this covers the
         # session-wide ad-hoc and declared grants that both funnel through here,
@@ -427,6 +457,9 @@ class SafetyOverride:
         # The policy's ``yolo_max_seconds`` bounds every grant, so a permanent or
         # longer one is installed as a timed grant of the cap.
         cap = self._bounded_cap()
+        if _turned_off():
+            self._log_policy_refusal(source, scope="", reason="turned_off_since_request")
+            return ActivationResult(active=False, ttl=0, source=source, activated_at_iso="")
         # A kept grant (``age`` > 0) counts its life from its ORIGINAL activation.
         left = int(cap - age) if cap else 0
         if cap and left <= 0:
@@ -435,8 +468,8 @@ class SafetyOverride:
         if cap and (permanent or ttl <= 0 or ttl > left):
             permanent = False
             ttl = left
-        now_mono = time.monotonic()
         now_wall = datetime.now(tz=timezone.utc)
+        now_mono = platform_compat.deadline_now() if now_mono is None else now_mono
         activated_at_iso = now_wall.isoformat()
         ttl_desc = "permanent" if permanent else f"{ttl}s"
 
@@ -488,22 +521,45 @@ class SafetyOverride:
         # observes the committed grant; if the revoke got the lock first, the flag is
         # already denied and this read refuses. The read itself is pure memory, so
         # holding the lock across it costs nothing.
-        committed = False
-        with self._lock:
-            cap = self._bounded_cap()
-            left = int(cap - age) if cap else 0
-            if (
-                _yolo_policy_permitted_now()
-                and (fence is None or (fence == self._off_epoch and not self._active))
-                and not (cap and left <= 0)
-            ):
+        from kiro_crew import kept_yolo
+
+        kept = keep and kept_yolo.keeps(source)
+
+        #: Why the commit refused, for its audit row.
+        refused = "approval_modes_policy_denies_yolo"
+
+        def _install() -> bool:
+            nonlocal permanent, ttl, refused
+            with self._lock:
+                cap = self._bounded_cap()
+                left = int(cap - age) if cap else 0
+                if not _yolo_policy_permitted_now():
+                    return False
+                if _turned_off():
+                    refused = "turned_off_since_request"
+                    return False
+                if fence is not None and (fence != self._off_epoch or self._active):
+                    refused = "grant_changed_since_restore_began"
+                    return False
+                if cap and left <= 0:
+                    refused = "yolo_max_seconds"
+                    return False
                 # Re-read under the lock ``clamp_to_cap`` takes: a smaller cap
                 # installed during the audit above must bound this grant too,
                 # counted from the grant's original activation.
                 if cap and (permanent or ttl <= 0 or ttl > left):
+                    if kept:
+                        # The saved record holds the terms read before the save; a
+                        # cap that now shortens them would leave a record longer
+                        # than the grant, so the arm is refused and retried.
+                        refused = "cap_shortened_the_saved_terms"
+                        return False
                     permanent = False
                     ttl = left
-                committed = True
+                if kept and not permanent and now_mono + ttl <= platform_compat.deadline_now():
+                    # The save outlasted the grant's whole life: nothing to arm.
+                    refused = "grant_expired_while_saved"
+                    return False
                 self._active = True
                 self._source = source
                 self._permanent = permanent
@@ -515,13 +571,49 @@ class SafetyOverride:
                 self._last_renewed_at = 0.0
                 self._last_renewed_by = ""
                 self._breadcrumb_gen += 1
+                return True
+
+        if kept:
+            # Saved before it is published: the grant goes in only once its signed
+            # record is durable, so a restart keeps every grant the owner was told
+            # is on. A record the disk refused, or a newer change to the grant while
+            # it was written, arms nothing and refuses the activation.
+            tried: list[bool] = []
+
+            def _install_kept() -> bool:
+                tried.append(True)
+                return _install()
+
+            committed = (
+                kept_yolo.commit_grant(
+                    source,
+                    permanent=permanent,
+                    ttl=ttl,
+                    at=now_wall.timestamp(),
+                    install=_install_kept,
+                    current=lambda: not _turned_off(),
+                )
+                is True
+            )
+            if not committed and not tried:
+                # Audited "enabled" above, so the trail reads "enabled, then denied".
+                self._log_sel(
+                    caller="safety_override",
+                    operation="safety_override:activate",
+                    outcome="denied",
+                    resources=f"source:{source}, scope:session, reason:"
+                    + ("turned_off_since_request" if _turned_off() else "kept_record_not_saved"),
+                )
+                return ActivationResult(active=False, ttl=0, source=source, activated_at_iso="")
+        else:
+            committed = _install()
 
         if not committed:
             # Audited outside the lock (it writes to the SEL). The trail reads
             # "enabled, then denied": the enabled event is written before the commit
             # by design, so a refusal after it is the honest record of an arm that
             # was audited and then refused rather than one that took effect.
-            self._log_policy_refusal(source, scope="")
+            self._log_policy_refusal(source, scope="", reason=refused)
             return ActivationResult(active=False, ttl=0, source=source, activated_at_iso="")
 
         # Record that a grant is live so a restart can TELL the operator it is
@@ -545,7 +637,8 @@ class SafetyOverride:
         # callback -- so this only corrects the report, and the ``on_activated``
         # callback below is skipped along with it.
         if not self._committed_grant_survives():
-            self._log_policy_refusal(source, scope="")
+            reason = "turned_off_since_request" if _turned_off() else refused
+            self._log_policy_refusal(source, scope="", reason=reason)
             return ActivationResult(active=False, ttl=0, source=source, activated_at_iso="")
 
         cb = self._on_activated
@@ -579,7 +672,26 @@ class SafetyOverride:
         Returns:
             RenewResult.renewed=True on success, False otherwise.
         """
-        now_mono = time.monotonic()
+
+        # Policy gate, as in ``renew_scoped``. A deny of ``yolo`` revokes a LIVE
+        # grant at install, but a grant that had already lapsed is not one to
+        # revoke (``revoke_for_policy`` reads ``_active``), so its grace window
+        # outlives the deny. Renewing it would arm a grant that never passed the
+        # gate: masked while the deny holds, live once a ceiling permits again.
+        # Reported as not-active, the same shape as an absent grant, so no caller
+        # needs a branch; audited like every other policy refusal.
+        def _refused_by_policy() -> RenewResult:
+            self._log_sel(
+                caller="safety_override",
+                operation="safety_override:renew",
+                outcome="denied",
+                resources=f"source:{source}, reason:approval_modes_policy_denies_yolo",
+            )
+            return RenewResult(renewed=False, ttl=0, source=source, reason="not_active")
+
+        if not yolo_policy_permits():
+            return _refused_by_policy()
+
         # Resolved BEFORE taking the lock: the resolver reads config from disk,
         # and holding the state lock across that I/O would stall every concurrent
         # is_active() check.
@@ -599,14 +711,22 @@ class SafetyOverride:
             return currently_active, in_grace
 
         with self._lock:
+            now_mono = platform_compat.deadline_now()
+            # The duration read above is disk I/O, so the verdict is read again
+            # here: a deny installed during it must not be answered "renewed" for
+            # a permanent grant its revocation has not reached yet.
+            policy_denies = not _yolo_policy_permitted_now()
             # A permanent grant has nothing to extend and must never be
             # downgraded to a finite deadline by a renew.
-            if self._active and self._permanent:
+            if not policy_denies and self._active and self._permanent:
                 return RenewResult(renewed=True, ttl=-1, source=source)
             began_active, began_in_grace = _arms(now_mono)
             # Every activation bumps the count, so an unchanged count proves no
             # new grant was installed while the audit ran with the lock released.
             count_snapshot = self._activation_count
+
+        if policy_denies:
+            return _refused_by_policy()
 
         if not (began_active or began_in_grace):
             self._log_sel(
@@ -636,10 +756,10 @@ class SafetyOverride:
         # a concurrent deactivate() during that window must not be undone here,
         # and a concurrent activate() (which re-audits its own grant) must not
         # have its fresh deadline overwritten by this stale renewal.
-        commit_mono = time.monotonic()
         commit_refused = False
         refusal_reason = ""
         with self._lock:
+            commit_mono = platform_compat.deadline_now()
             still_active, still_in_grace = _arms(commit_mono)
             # The commit must hold on the ARM the renewal began on. A renewal
             # that began active may not slide into the grace arm: a grant that
@@ -651,11 +771,20 @@ class SafetyOverride:
             # undoing an operator's explicit off. A renewal that began in grace
             # may still commit from grace: nothing new lapsed in the window.
             arm_holds = still_active if began_active else (still_active or still_in_grace)
+            if not _yolo_policy_permitted_now():
+                # Policy is re-read under ``_lock``, as in ``_commit_activation``:
+                # a deny installed during the audit finds no grant to revoke when
+                # this renewal began in grace, so committing would arm one nothing
+                # tears down. The push writes the verdict before it looks for a
+                # grant under this lock, so either this read refuses or the push
+                # sees the commit and revokes it.
+                commit_refused = True
+                refusal_reason = "approval_modes_policy_denies_yolo"
             # Every activation bumps the count, and a permanent grant can only
             # appear via an activation, so this one guard also covers a
             # permanent grant installed during the audit window — the refusal
             # below keeps it untouched.
-            if self._activation_count != count_snapshot:
+            elif self._activation_count != count_snapshot:
                 commit_refused = True
                 refusal_reason = "superseded_by_activation"
             elif arm_holds and _past_life_cap(self._activated_at, commit_mono + 1):
@@ -715,7 +844,7 @@ class SafetyOverride:
         subsequent ``renew()`` — regardless of whether it was live or lapsed
         at the time of the call.
         """
-        now_mono = time.monotonic()
+        now_mono = platform_compat.deadline_now()
         with self._lock:
             self._off_epoch += 1
             nothing = not self._active and self._expires_at <= 0.0
@@ -781,7 +910,6 @@ class SafetyOverride:
         if ttl is None:
             ttl = self._adhoc_ttl
         ttl = _capped(min(ttl, self._MAX_TTL))
-        now_mono = time.monotonic()
         activated_at_iso = datetime.now(tz=timezone.utc).isoformat()
 
         # Policy gate: an ``approval_modes`` deny of ``yolo`` disables
@@ -812,6 +940,7 @@ class SafetyOverride:
         # gate and here is filesystem I/O, and a deny installed in that gap would have
         # revoked before this entry existed.
         with self._lock:
+            now_mono = platform_compat.deadline_now()
             committed = _yolo_policy_permitted_now()
             if committed:
                 ttl = _capped(ttl)  # re-read under the lock, as in _commit_activation
@@ -841,7 +970,7 @@ class SafetyOverride:
         actively-progressing run does not lose trust at the base TTL, while the
         absolute 24h hard ceiling from first activation is still honored (an
         abandoned run with no activity simply lapses). No-op / not-renewed if the
-        grant is absent or the ceiling is already reached. Intentionally NOT
+        grant is absent, past its deadline, or the ceiling is already reached. Intentionally NOT
         SEL-logged per call — it extends an already-audited grant within its
         audited ceiling, and per-tool-call logging would flood the SEL.
         """
@@ -860,8 +989,8 @@ class SafetyOverride:
         if ttl is None:
             ttl = self._adhoc_ttl
         ttl = min(ttl, self._MAX_TTL)
-        now_mono = time.monotonic()
         with self._lock:
+            now_mono = platform_compat.deadline_now()
             entry = self._scoped.get(scope)
             if entry is None:
                 return RenewResult(renewed=False, ttl=0, source=source, reason="not_active")
@@ -872,6 +1001,10 @@ class SafetyOverride:
             ceiling = activated_at + (min(cap, self._MAX_TTL) if cap else self._MAX_TTL)
             if now_mono >= ceiling:
                 return RenewResult(renewed=False, ttl=0, source=source, reason="ceiling_reached")
+            # A grant past its deadline is over even while no read has removed it yet (the
+            # host slept between a caller's check and this renewal): it is not slid forward.
+            if now_mono >= entry[1]:
+                return RenewResult(renewed=False, ttl=0, source=source, reason="not_active")
             new_expiry = min(now_mono + ttl, ceiling)
             self._scoped[scope] = (activated_at, new_expiry)
             remaining = max(0, int(new_expiry - now_mono))
@@ -901,8 +1034,8 @@ class SafetyOverride:
         if not yolo_policy_permits():
             return False
 
-        now_mono = time.monotonic()
         with self._lock:
+            now_mono = platform_compat.deadline_now()
             entry = self._scoped.get(scope)
             if entry is None:
                 return False
@@ -937,7 +1070,7 @@ class SafetyOverride:
         enforcement path's job via ``is_scope_active``), so a status/UI poll can
         never emit a ``scope_expired`` event or mutate state.
         """
-        now_mono = time.monotonic()
+        now_mono = platform_compat.deadline_now()
         with self._lock:
             entry = self._scoped.get(scope)
             if entry is None:
@@ -981,9 +1114,8 @@ class SafetyOverride:
         if not yolo_policy_permits():
             return False
 
-        now_mono = time.monotonic()
-
         with self._lock:
+            now_mono = platform_compat.deadline_now()
             if not self._active:
                 return False
 
@@ -1080,10 +1212,10 @@ class SafetyOverride:
         if cap <= 0:
             return False
         cap = min(cap, self._MAX_TTL)
-        now = time.monotonic()
         moved = False
         past = False
         with self._lock:
+            now = platform_compat.deadline_now()
             if self._active:
                 limit = self._activated_at + cap
                 if self._permanent or self._expires_at > limit:
@@ -1149,7 +1281,7 @@ class SafetyOverride:
     def remaining_secs(self) -> int:
         """Return seconds remaining; 0 if inactive, -1 if it never expires."""
         self.is_active()
-        now_mono = time.monotonic()
+        now_mono = platform_compat.deadline_now()
         with self._lock:
             if not self._active:
                 return 0
@@ -1161,12 +1293,12 @@ class SafetyOverride:
     def status(self) -> OverrideStatus:
         """Return a point-in-time status snapshot.
 
-        Monotonic timestamps are converted to wall-clock ISO 8601 UTC by
-        computing the offset from ``time.monotonic()`` to ``datetime.now()``.
+        Deadline-clock timestamps are converted to wall-clock ISO 8601 UTC by
+        computing the offset from ``platform_compat.deadline_now()`` to ``datetime.now()``.
         """
         self.is_active()
 
-        now_mono = time.monotonic()
+        now_mono = platform_compat.deadline_now()
         now_wall = datetime.now(tz=timezone.utc).timestamp()
 
         with self._lock:
@@ -1227,7 +1359,7 @@ class SafetyOverride:
         The I/O itself is handed to a worker thread, because these callers sit on
         the gateway's event loop (found in review).
         """
-        now_mono = time.monotonic()
+        now_mono = platform_compat.deadline_now()
         with self._lock:
             gen = self._breadcrumb_gen
             permanent = self._permanent
@@ -1520,6 +1652,27 @@ def _push_yolo_policy() -> None:
     # same state (idempotently) and the shared channel-trust mapping with it, so the
     # restore callable is simply dropped.
     _revoke_grants_for_policy_deny()
+    _notify_policy_deny_listeners()
+
+
+#: Called once per resolved deny of ``yolo``, never for the mask an install holds
+#: while it resolves: grants kept outside this module (a dashboard chat's own YOLO,
+#: ``dashboard.chat_yolo``) end there too. Filled at import by their owners.
+_policy_deny_listeners: list[Callable[[], None]] = []  # process-cache-ok: import-time hooks
+
+
+def add_policy_deny_listener(listener: Callable[[], None]) -> None:
+    """Call *listener* after each resolved deny of ``yolo``. Never called for a mask."""
+    if listener not in _policy_deny_listeners:
+        _policy_deny_listeners.append(listener)
+
+
+def _notify_policy_deny_listeners() -> None:
+    for listener in list(_policy_deny_listeners):
+        try:
+            listener()
+        except Exception:
+            logger.warning("a policy-deny listener raised; its grants may stay", exc_info=True)
 
 
 def _revoke_grants_for_policy_deny() -> None:
@@ -1634,7 +1787,7 @@ def yolo_policy_permits() -> bool:
     """Whether policy PERMITS YOLO, from memory. Safe on the event loop.
 
     The single read every consumer uses -- the arming gates, ``is_active``,
-    ``is_scope_active``, ``renew_scoped`` and the dashboard status field -- so the
+    ``is_scope_active``, ``renew``, ``renew_scoped`` and the dashboard status field -- so the
     status the picker renders and the predicate that enforces it cannot disagree.
 
     Bootstraps once if no ceiling has been pushed yet (see ``_yolo_policy_resolved``),
@@ -1657,7 +1810,7 @@ def _yolo_policy_permitted_now() -> bool:
     :func:`yolo_policy_permits` resolves when nothing has been pushed yet, and that
     resolve installs a context, which fires the facade's own install hook, which can call
     ``revoke_for_policy`` -- so calling it under ``SafetyOverride._lock`` would
-    re-enter that non-reentrant lock on the same thread and deadlock. The two commit
+    re-enter that non-reentrant lock on the same thread and deadlock. The commit
     points that must re-read the verdict inside the lock use this instead, and they
     can: their own gate already went through ``yolo_policy_permits`` a few lines
     earlier, so the verdict is resolved by the time they look again.

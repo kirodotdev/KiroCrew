@@ -17,9 +17,12 @@ from kiro_crew.agent_sdk import backends as acp_backends
 from kiro_crew.platform import context as ctx_mod
 from kiro_crew.platform import governance_profiles as gp
 from kiro_crew.platform.bootstrap import build_default_context
-from kiro_crew.platform.governance import SCOPE_CATALOG, parse_policy
+from kiro_crew.platform.governance import SCOPE_CATALOG, Decision, parse_policy
 
 FLOOR = acp_backends.GOVERNANCE_FLOOR_BACKEND
+#: Where a choice lands when a policy denies KAS and claude is the one other
+#: selectable harness (``agent_sdk.backends._fallback_backend``).
+DENIED_KAS_LANDS_ON = "claude"
 
 
 @pytest.fixture(autouse=True)
@@ -60,7 +63,7 @@ def _registered(monkeypatch, *backends):
     """Pin what the BUILD serves, so a test states its own capability premise.
 
     Sets the baseline and the effective set, as ``register_selectable_backend`` does;
-    the public baseline is ``{"", "kas"}``, so a claude test must widen it.
+    a test that needs a harness beside the floor names it.
     """
     monkeypatch.setattr(acp_backends, "_baseline", set(backends))
     monkeypatch.setattr(acp_backends, "_selectable", set(backends))
@@ -74,9 +77,10 @@ class TestScopeRegistration:
 
     def test_kiro_has_a_policy_spelling_that_is_not_the_empty_string(self):
         # An identifier matcher cannot carry "", and a blank allow/deny entry is
-        # indistinguishable from a typo, so the wire name has to differ.
-        assert FLOOR == ""
-        assert acp_backends.POLICY_ID_BY_BACKEND[FLOOR] == "kiro"
+        # indistinguishable from a typo, so the wire name has to differ. The floor is
+        # KAS now that the Kiro CLI harness is removed.
+        assert FLOOR == "kas"
+        assert acp_backends.POLICY_ID_BY_BACKEND[acp_backends.ACP_BACKEND_KIRO] == "kiro"
 
     def test_every_known_backend_has_a_policy_id(self):
         # A backend with no wire spelling could never be named in a rule, so it would
@@ -88,22 +92,36 @@ class TestRegistryRecompute:
     """``baseline - denied``, assigned whole — the property the runtime path needs."""
 
     def test_denials_are_recomputed_not_subtracted(self, monkeypatch):
-        _registered(monkeypatch, FLOOR, "kas", "claude")
-        assert acp_backends.apply_selectable_denials({"kas", "claude"}) == frozenset(
-            {"kas", "claude"}
+        _registered(monkeypatch, FLOOR, "codex", "claude")
+        assert acp_backends.apply_selectable_denials({"codex", "claude"}) == frozenset(
+            {"codex", "claude"}
         )
         assert acp_backends.selectable_backends() == frozenset({FLOOR})
         # The point of assigning rather than subtracting: a LATER, looser policy
         # restores what an earlier one removed. A destructive remove cannot.
         assert acp_backends.apply_selectable_denials({"claude"}) == frozenset({"claude"})
-        assert acp_backends.selectable_backends() == frozenset({FLOOR, "kas"})
+        assert acp_backends.selectable_backends() == frozenset({FLOOR, "codex"})
 
     def test_it_is_idempotent(self, monkeypatch):
-        _registered(monkeypatch, FLOOR, "kas")
-        first = acp_backends.apply_selectable_denials({"kas"})
-        second = acp_backends.apply_selectable_denials({"kas"})
-        assert first == second == frozenset({"kas"})
+        _registered(monkeypatch, FLOOR, "claude")
+        first = acp_backends.apply_selectable_denials({"claude"})
+        second = acp_backends.apply_selectable_denials({"claude"})
+        assert first == second == frozenset({"claude"})
         assert acp_backends.selectable_backends() == frozenset({FLOOR})
+
+    def test_a_named_floor_goes_only_where_something_else_is_left(self, monkeypatch):
+        # Outside LTS an explicit deny of KAS removes it, unless nothing would be left.
+        _registered(monkeypatch, FLOOR, "claude")
+        assert acp_backends.apply_selectable_denials({FLOOR}) == frozenset({FLOOR})
+        assert acp_backends.selectable_backends() == frozenset({"claude"})
+        assert acp_backends.apply_selectable_denials({FLOOR, "claude"}) == frozenset({"claude"})
+        assert acp_backends.selectable_backends() == frozenset({FLOOR})
+
+    def test_an_lts_floor_is_kept_even_when_named(self, monkeypatch):
+        monkeypatch.setattr("kiro_crew.edition.EDITION", "lts")
+        _registered(monkeypatch, FLOOR, "claude")
+        acp_backends.apply_selectable_denials({FLOOR})
+        assert FLOOR in acp_backends.selectable_backends()
 
     def test_the_floor_is_force_kept_even_when_named(self, monkeypatch):
         # Not defence against the governance caller (which never submits the floor)
@@ -152,12 +170,19 @@ class TestUngoverned:
 
 class TestAdditiveAllow:
     def test_allow_adds_to_the_floor_instead_of_replacing_the_set(self, monkeypatch):
-        # THE semantics decision. Under the exclusive reading kiro would be denied by
+        # THE semantics decision. Under the exclusive reading KAS would be denied by
         # omission and removed here.
-        _registered(monkeypatch, FLOOR, "kas", "claude")
+        _registered(monkeypatch, FLOOR, "codex", "claude")
         _install(_policy({"mode": "allow", "allow": ["claude"]}))
-        assert abg.narrow_selectable_backends() == ["kas"]
+        assert abg.narrow_selectable_backends() == ["codex"]
         assert acp_backends.selectable_backends() == frozenset({FLOOR, "claude"})
+
+    def test_an_allow_of_kiro_allows_kas(self, monkeypatch):
+        # Maintainer ruling: a policy that names "kiro" names KAS, for allow too.
+        _registered(monkeypatch, FLOOR, "claude")
+        _install(_policy({"mode": "allow", "allow": ["kiro"]}))
+        assert abg.narrow_selectable_backends() == ["claude"]
+        assert acp_backends.selectable_backends() == frozenset({FLOOR})
 
     def test_an_empty_allow_list_still_leaves_the_floor(self, monkeypatch):
         # mode=allow with nothing allowed is deny-all for an ordinary scope. Here it
@@ -175,14 +200,54 @@ class TestDeny:
         assert abg.narrow_selectable_backends() == ["claude"]
         assert acp_backends.selectable_backends() == frozenset({FLOOR, "kas"})
 
-    def test_denying_kiro_is_inert(self, monkeypatch):
-        # The floor is never submitted to the scope, so a rule naming it has nothing
-        # to act on — stated as a test because "the deny silently did nothing" is
-        # exactly what an operator would otherwise report as a bug.
-        _registered(monkeypatch, FLOOR, "kas")
+    def test_a_kiro_deny_is_kept_as_written_and_denies_kas_with_a_warning(
+        self, monkeypatch, caplog
+    ):
+        raw = _policy({"mode": "deny", "deny": ["kiro", "claude"]})
+        # The policy is parsed as written; only the floor check reads "kiro" as KAS.
+        assert parse_policy(raw).controls["agent_backend"].deny == ("kiro", "claude")
+        _registered(monkeypatch, FLOOR, "claude", "codex")
+        _install(raw)
+        with caplog.at_level("WARNING", logger=abg.__name__):
+            abg.narrow_selectable_backends()
+        assert acp_backends.selectable_backends() == frozenset({"codex"})
+        assert (
+            sum(r.name == abg.__name__ and "'kiro'" in r.getMessage() for r in caplog.records) == 1
+        )
+
+    @pytest.mark.parametrize("entry", ["KIRO", " Kiro ", "kir*"])
+    def test_a_kiro_deny_in_any_spelling_the_matcher_reads_denies_kas(self, monkeypatch, entry):
+        # Asked through the scope's own matcher, so no spelling it matches escapes.
+        _registered(monkeypatch, FLOOR, "claude")
+        _install(_policy({"mode": "deny", "deny": [entry]}))
+        abg.narrow_selectable_backends()
+        assert acp_backends.selectable_backends() == frozenset({"claude"})
+
+    def test_denying_kiro_denies_kas(self, monkeypatch):
+        # Maintainer ruling: "kiro" is read as "kas" for deny too, so a policy that
+        # denied the Kiro CLI harness now denies the Kiro harness that replaced it.
+        _registered(monkeypatch, FLOOR, "claude")
         _install(_policy({"mode": "deny", "deny": ["kiro"]}))
-        assert abg.narrow_selectable_backends() == []
-        assert FLOOR in acp_backends.selectable_backends()
+        assert abg.narrow_selectable_backends() == ["kas"]
+        assert acp_backends.selectable_backends() == frozenset({"claude"})
+
+    def test_a_lone_string_kiro_deny_denies_kas(self, monkeypatch):
+        # The ruleset reads a lone string as a one-entry list, so the alias must too.
+        _registered(monkeypatch, FLOOR, "claude")
+        _install(_policy({"mode": "deny", "deny": "kiro"}))
+        assert abg.narrow_selectable_backends() == ["kas"]
+        assert acp_backends.selectable_backends() == frozenset({"claude"})
+
+    def test_a_floor_denied_with_nothing_else_left_stays_listed_but_refuses(self, monkeypatch):
+        # The set is never emptied, and the deny still holds: the floor's spawn refuses.
+        _registered(monkeypatch, FLOOR, "claude")
+        _install(_policy({"mode": "deny", "deny": ["kas", "claude"]}))
+        abg.narrow_selectable_backends()
+        assert acp_backends.selectable_backends() == frozenset({FLOOR})
+        assert acp_backends.floor_denied_by_policy() is True
+        _install(_policy({"mode": "deny", "deny": ["claude"]}))
+        abg.narrow_selectable_backends()
+        assert acp_backends.floor_denied_by_policy() is False
 
 
 class TestHostIdentity:
@@ -200,20 +265,21 @@ class TestHostIdentity:
 
         monkeypatch.setattr(gp, "governance_permits", _spy)
         abg.narrow_selectable_backends()
-        assert seen == [gp.HOST_SESSION_KEY]
+        # The floor is asked under both of its ids ("kas" and the removed "kiro").
+        assert seen and set(seen) == {gp.HOST_SESSION_KEY}
 
     def test_a_host_bound_profile_deny_actually_removes_the_backend(self, tmp_path, monkeypatch):
         # The end-to-end consequence of the sentinel: bind a profile to the host
         # surface and it must bite. With an empty key this test fails.
-        _registered(monkeypatch, FLOOR, "kas")
+        _registered(monkeypatch, FLOOR, "codex")
         (gp._PROFILES_DIR / "host.json").write_text(
             '{"version": 1, "bind": {"type": "surface", "id": "host"}, '
-            '"scopes": {"agent_backend": {"mode": "deny", "deny": ["kas"]}}}',
+            '"scopes": {"agent_backend": {"mode": "deny", "deny": ["codex"]}}}',
             encoding="utf-8",
         )
         gp.reset_store()
         _install(None)
-        assert abg.narrow_selectable_backends() == ["kas"]
+        assert abg.narrow_selectable_backends() == ["codex"]
 
 
 class TestAudit:
@@ -239,8 +305,82 @@ class TestAudit:
         assert {r["scope"] for r in records} == {"agent_backend"}
         assert {r["session_key"] for r in records} == {gp.HOST_SESSION_KEY}
 
+    def test_a_kiro_deny_records_kas_once_and_as_denied(self, monkeypatch):
+        _registered(monkeypatch, FLOOR, "claude")
+        _install(_policy({"mode": "deny", "deny": ["kiro"]}))
+        records: list[dict] = []
+
+        class _Sel:
+            def log_governance_decision(self, **kw):
+                records.append(kw)
+
+        monkeypatch.setattr("kiro_crew.sel.sel", lambda: _Sel())
+        abg.narrow_selectable_backends()
+        assert [r["outcome"] for r in records if r["item"] == "kas"] == ["denied"]
+
+    def test_an_allowed_floor_is_recorded_with_its_own_decision(self, monkeypatch):
+        _registered(monkeypatch, FLOOR, "claude")
+        _install(_policy({"mode": "allow", "allow": ["kas"]}))
+        records: list[dict] = []
+
+        class _Sel:
+            def log_governance_decision(self, **kw):
+                records.append(kw)
+
+        monkeypatch.setattr("kiro_crew.sel.sel", lambda: _Sel())
+        abg.narrow_selectable_backends()
+        kas = [r for r in records if r["item"] == "kas"]
+        assert [r["outcome"] for r in kas] == ["allowed"]
+        assert "kiro" not in str(kas[0].get("reason", ""))
+
+    def test_a_floor_an_allow_list_omits_is_recorded_as_kept_by_the_floor_rule(self, monkeypatch):
+        _registered(monkeypatch, FLOOR, "claude")
+        _install(_policy({"mode": "allow", "allow": ["claude"]}))
+        records: list[dict] = []
+
+        class _Sel:
+            def log_governance_decision(self, **kw):
+                records.append(kw)
+
+        monkeypatch.setattr("kiro_crew.sel.sel", lambda: _Sel())
+        abg.narrow_selectable_backends()
+        kas = [r for r in records if r["item"] == "kas"]
+        assert len(kas) == 1
+        assert kas[0]["outcome"] == "allowed"
+        # The keep's own rule, not the allow list's refusing "rule1-allow" fields.
+        assert (kas[0]["rule"], kas[0]["layer"]) == ("floor-kept", "floor")
+        assert "no rule denies 'kas' or 'kiro' by name" in kas[0]["reason"]
+
+    @pytest.mark.parametrize("raises", [False, True], ids=["fail-closed-deny", "raised"])
+    def test_a_floor_kept_on_an_evaluation_error_is_recorded_with_that_reason(
+        self, monkeypatch, raises
+    ):
+        _registered(monkeypatch, FLOOR, "claude")
+        _install(None)
+        records: list[dict] = []
+
+        class _Sel:
+            def log_governance_decision(self, **kw):
+                records.append(kw)
+
+        def _error(*_a, **_k):
+            if raises:
+                raise RuntimeError("policy store unreadable")
+            return Decision(
+                False, f"{gp.GOVERNANCE_ERROR_REASON}; denied (fail-closed)", rule="default"
+            )
+
+        monkeypatch.setattr("kiro_crew.sel.sel", lambda: _Sel())
+        monkeypatch.setattr(gp, "governance_permits", _error)
+        abg.narrow_selectable_backends()
+        kas = [r for r in records if r["item"] == "kas"]
+        assert [(r["outcome"], r["rule"], r["layer"]) for r in kas] == [
+            ("allowed", "floor-kept", "floor")
+        ]
+        assert "could not be evaluated" in kas[0]["reason"]
+
     def test_an_audit_failure_never_breaks_the_narrowing(self, monkeypatch):
-        _registered(monkeypatch, FLOOR, "kas")
+        _registered(monkeypatch, FLOOR, "claude")
         _install(_policy({"mode": "deny", "deny": ["kas"]}))
 
         def _boom():
@@ -340,10 +480,10 @@ class TestNoSecondGate:
         # path. The narrowed registry is the whole answer.
         from kiro_crew.dashboard.handlers import core as core_mod
 
-        _registered(monkeypatch, FLOOR, "kas", "claude")
+        _registered(monkeypatch, FLOOR, "codex", "claude")
         _install(_policy({"mode": "deny", "deny": ["claude"]}))
         abg.narrow_selectable_backends()
-        assert core_mod._selectable_acp_backends() == [FLOOR, "kas"]
+        assert core_mod._selectable_acp_backends() == ["codex", FLOOR]
 
     def test_the_single_gate_degrades_a_policy_denied_persisted_value(self, monkeypatch):
         # No new gate is needed for the "config.json written before the policy
@@ -385,16 +525,18 @@ class TestNoSecondGate:
         # KAS is still servable, so an absent choice keeps its default.
         assert acp_backends.resolve_selected_backend(None) == "kas"
 
-    def test_masked_config_reports_the_floor_when_policy_removes_kas(self, monkeypatch, tmp_path):
-        # Absent on disk + KAS denied: the dashboard must be told Kiro CLI, not KAS,
-        # and save() must still keep the key absent rather than store the floor.
+    def test_masked_config_reports_the_fallback_when_policy_removes_kas(
+        self, monkeypatch, tmp_path
+    ):
+        # Absent on disk + KAS denied: the dashboard must be told what runs, not KAS,
+        # and save() must still keep the key absent rather than store the fallback.
         import json
         from unittest.mock import patch
 
         from kiro_crew.config.loader import KiroCrewConfig
         from kiro_crew.dashboard.handlers.core import _masked_config_dict
 
-        _registered(monkeypatch, FLOOR, "kas")
+        _registered(monkeypatch, FLOOR, "claude")
         _install(_policy({"mode": "deny", "deny": ["kas"]}))
         abg.narrow_selectable_backends()
 
@@ -410,11 +552,8 @@ class TestNoSecondGate:
         ):
             cfg = KiroCrewConfig.load()
 
-            assert cfg.agent.acp_backend == FLOOR
-            # The response speaks the config-file vocabulary: Kiro CLI is "kiro".
-            assert (
-                _masked_config_dict(cfg)["agent"]["acp_backend"] == acp_backends.STORED_BACKEND_KIRO
-            )
+            assert cfg.agent.acp_backend == "claude"
+            assert _masked_config_dict(cfg)["agent"]["acp_backend"] == "claude"
             cfg.save()
 
         assert "acp_backend" not in json.loads(cfg_file.read_text(encoding="utf-8"))["agent"]
@@ -432,8 +571,8 @@ class TestNoSecondGate:
         cfg_file = tmp_path / "config.json"
         stored = {"acp_backend": "kas", "member_acp_backend": "kas", "streaming": False}
         cfg = self._load_with_kas_denied(monkeypatch, tmp_path, stored)
-        assert cfg.agent.acp_backend == FLOOR
-        assert cfg.agent.member_acp_backend == FLOOR
+        assert cfg.agent.acp_backend == DENIED_KAS_LANDS_ON
+        assert cfg.agent.member_acp_backend == DENIED_KAS_LANDS_ON
         with (
             patch("kiro_crew.config.loader.config_path", return_value=cfg_file),
             patch(
@@ -456,7 +595,7 @@ class TestNoSecondGate:
 
         from kiro_crew.config.loader import KiroCrewConfig
 
-        _registered(monkeypatch, FLOOR, "kas")
+        _registered(monkeypatch, FLOOR, DENIED_KAS_LANDS_ON)
         _install(_policy({"mode": "deny", "deny": ["kas"]}))
         abg.narrow_selectable_backends()
 
@@ -477,7 +616,7 @@ class TestNoSecondGate:
         # gate judges 'kas' and takes the floor.
         caplog.set_level("WARNING")
         cfg = self._load_with_kas_denied(monkeypatch, tmp_path, {"member_acp_backend": "kiro"})
-        assert cfg.agent.member_acp_backend == FLOOR
+        assert cfg.agent.member_acp_backend == DENIED_KAS_LANDS_ON
         assert "Ignoring agent.acp_backend 'kas'" in caplog.text
 
     def test_an_absent_key_loads_the_floor_without_a_warning(self, monkeypatch, tmp_path, caplog):
@@ -485,8 +624,8 @@ class TestNoSecondGate:
         # default as an explicit 'kas' warns on every load about a value nobody wrote.
         caplog.set_level("WARNING")
         cfg = self._load_with_kas_denied(monkeypatch, tmp_path, {})
-        assert cfg.agent.acp_backend == FLOOR
-        assert cfg.agent.member_acp_backend == FLOOR
+        assert cfg.agent.acp_backend == DENIED_KAS_LANDS_ON
+        assert cfg.agent.member_acp_backend == DENIED_KAS_LANDS_ON
         assert "Ignoring agent.acp_backend" not in caplog.text
 
     @pytest.mark.parametrize("deny_kas", [True, False], ids=["kas-denied", "no-policy"])
@@ -517,7 +656,7 @@ class TestNoSecondGate:
     ):
         caplog.set_level("WARNING")
         cfg = self._load_with_kas_denied(monkeypatch, tmp_path, {"acp_backend": "kas"})
-        assert cfg.agent.acp_backend == FLOOR
+        assert cfg.agent.acp_backend == DENIED_KAS_LANDS_ON
         assert "Ignoring agent.acp_backend 'kas'" in caplog.text
 
     @staticmethod
@@ -526,7 +665,7 @@ class TestNoSecondGate:
         from kiro_crew.config import loader as loader_mod
         from kiro_crew.platform import bootstrap as bootstrap_mod
 
-        _registered(monkeypatch, FLOOR, "kas")
+        _registered(monkeypatch, FLOOR, DENIED_KAS_LANDS_ON)
 
         def _narrow():
             return sorted(acp_backends.apply_selectable_denials({"kas"}))
@@ -543,14 +682,14 @@ class TestNoSecondGate:
         # treat it as absent: the floor, with no warning about a value nobody wrote.
         caplog.set_level("WARNING")
         cfg = self._boot_with_kas_denied(monkeypatch, declared=False)
-        assert cfg.agent.acp_backend == FLOOR
+        assert cfg.agent.acp_backend == DENIED_KAS_LANDS_ON
         assert "Ignoring agent.acp_backend" not in caplog.text
 
     def test_boot_reresolve_of_a_declared_denied_choice_warns(self, monkeypatch, caplog):
         # An explicit KAS choice the policy denied still degrades with the reason (H3).
         caplog.set_level("WARNING")
         cfg = self._boot_with_kas_denied(monkeypatch, declared=True)
-        assert cfg.agent.acp_backend == FLOOR
+        assert cfg.agent.acp_backend == DENIED_KAS_LANDS_ON
         assert "Ignoring agent.acp_backend 'kas'" in caplog.text
 
     def test_the_provider_factory_path_gained_no_governance_call(self):

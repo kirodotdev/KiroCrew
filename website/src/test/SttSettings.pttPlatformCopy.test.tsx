@@ -61,7 +61,7 @@ async function renderPanel() {
   // Opened here rather than asserted shallower, because the copy this spec guards
   // is exactly the copy a user reads AFTER choosing to configure a key.
   fireEvent.click(await screen.findByRole('button', { name: /fine-tuning/i }))
-  fireEvent.click(await screen.findByRole('button', { name: /start dictation with a key/i }))
+  fireEvent.click(await screen.findByRole('button', { name: /dictation key/i }))
 }
 
 describe('push-to-talk panel copy follows the platform', () => {
@@ -73,8 +73,6 @@ describe('push-to-talk panel copy follows the platform', () => {
       expect(screen.queryByText(/Right Option/i)).toBeNull()
     })
     expect(screen.queryByTitle(/Right Option/i)).toBeNull()
-    // And the heading's tip names what actually works here, matching the test strip.
-    expect(screen.getByTitle(/Alt \+ Shift \+ Space works out of the box/i)).toBeTruthy()
   })
 
   it('keeps the stored setting and shows an error when storage refuses the save', async () => {
@@ -91,12 +89,5 @@ describe('push-to-talk panel copy follows the platform', () => {
     expect(await screen.findByTestId('ptt-save-error')).toBeTruthy()
     expect(screen.getByRole('switch', { name: /use a key to start dictation/i }).getAttribute('aria-checked')).toBe('true')
     expect(localStorage.getItem('mc-ptt-config')).toBeNull()
-  })
-
-  it('does not offer Option as an example key on non-mac', async () => {
-    await renderPanel()
-    // "a key like Option, Control or Shift" named a key these keyboards lack.
-    expect(screen.queryByText(/a key like Option/i)).toBeNull()
-    expect(screen.queryByTitle(/a key like Option/i)).toBeNull()
   })
 })

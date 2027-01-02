@@ -256,13 +256,17 @@ class SlackConfig:
         ),
     )
     trusted_bot_turn_limit: int = field(
-        default=5,
+        default=200,
         metadata=_meta(
             "Trusted Bot Turn Limit",
             "Maximum consecutive turns a thread may run on trusted-bot messages "
             "before a human message is required (loop guard for mutually trusted "
             "gateways). A message from an allowed human resets the count. "
-            "Minimum 1; values below 1 are treated as 1.",
+            "Minimum 1; values below 1 are treated as 1. On a Bot connected to Slack "
+            "through a channel server, the same limit bounds the turns in a row a "
+            "thread takes from bots heard only through * in allow_senders. The first "
+            "bot post refused at the limit posts one line in the thread saying so, and "
+            "on a channel server also sends a dashboard notification.",
             tags=["slack"],
         ),
     )
@@ -550,7 +554,7 @@ class SlackConfig:
             "lists); off, the manifest is unchanged. "
             "PKCE cannot be turned off again in Slack without Slack support, the "
             "app must stay internal (not publicly distributed), each person still "
-            "connects on the Slack card under Settings > Connections with the "
+            "connects on the Slack card under Settings > Connections & MCP with the "
             "app's Client ID and Client Secret, and Slack ends those "
             "sign-ins after 30 days. The settings page shows this switch only "
             "while Connections offers the Slack card, or while it is on. The "

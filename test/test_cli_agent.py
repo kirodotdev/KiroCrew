@@ -1009,6 +1009,26 @@ class TestAgentModel:
         saved = json.loads(cfg_path.read_text(encoding="utf-8"))
         assert saved["agents"]["research"]["model"] == "claude-fable-5.1"
 
+    @pytest.mark.parametrize("pin", ["claude-opus-5.6", "claude-sonnet-5.6"])
+    def test_a_5_6_pin_is_stored_on_the_default_backend(self, tmp_path: Path, pin: str) -> None:
+        # Kiro lists both 5.6 models, so the offline CLI must not refuse them.
+        cfg_path = _write_config(tmp_path, _labelled_config())
+
+        _run_agent_cli(cfg_path, "update", "research", "--model", pin)
+
+        saved = json.loads(cfg_path.read_text(encoding="utf-8"))
+        assert saved["agents"]["research"]["model"] == pin
+
+    def test_a_5_6_pin_is_stored_on_the_claude_backend(self, tmp_path: Path) -> None:
+        config = _labelled_config()
+        config["agent"] = {"acp_backend": "claude", "member_acp_backend": "claude"}
+        cfg_path = _write_config(tmp_path, config)
+
+        _run_agent_cli(cfg_path, "update", "research", "--model", "claude-opus-5-6")
+
+        saved = json.loads(cfg_path.read_text(encoding="utf-8"))
+        assert saved["agents"]["research"]["model"] == "claude-opus-5-6"
+
     def test_a_display_only_canonical_key_is_refused(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch
     ) -> None:

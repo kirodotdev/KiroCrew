@@ -83,6 +83,7 @@ def _state_files() -> list[Path]:
     return [
         mate_config._owners_path(),
         mate_approval_revocations._path(),
+        mate_approval_revocations._journal(),
         # No writer now; an older build's store can still sit on disk.
         paths_mod.mate_agents_dir().parent / "tool-access.json",
         _ledger_path(),

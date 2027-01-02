@@ -132,8 +132,9 @@ export function isHealthSignal(job: CronJob): boolean {
  */
 function jobState(job: CronJob, nowMs: number): AppRunState | null {
   if (job.is_running === true) return 'running'
-  // A run the user cancelled is not a failure to flag.
-  if (job.last_status === 'error') return isCancelledByUser(job) ? null : 'error'
+  // A run the user cancelled, or one that met a spent usage limit and waits for
+  // its reset, is not a failure to flag.
+  if (job.last_status === 'error') return isCancelledByUser(job) || job.usage_limit_held === true ? null : 'error'
   if (job.last_status !== 'ok') return null
   // `toDate` owns the seconds-vs-milliseconds question for the whole dashboard
   // (`i18n/format.ts` documents a value below SECONDS_CEILING as seconds), so

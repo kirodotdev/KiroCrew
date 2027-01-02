@@ -4,6 +4,8 @@ import { Square, Volume2 } from 'lucide-react'
 
 import { DropdownMenuItem } from '../../components/ui/dropdown-menu'
 import { i18nT } from '../../i18n/t'
+import { usePaneOnline } from '../../lib/offlineReading'
+import { offlineMenuRow } from '../../utils/offline'
 import type { AppStore } from '../../store'
 
 const subscribeToNothing = () => () => {}
@@ -29,13 +31,17 @@ function useVoicePlaying(): boolean {
  *  reading "Read aloud" until playback begins. */
 export default function SpeakMenuItem({ onSelect }: { onSelect: () => void }) {
   const playing = useVoicePlaying()
+  // Stop reading stays local; a new reading asks the gateway, so an embedded
+  // pane offline holds the row and keeps the menu open.
+  const paneOnline = usePaneOnline()
+  const held = playing ? { onSelect } : offlineMenuRow(paneOnline, i18nT('utils.offline.use_voice'), i18nT('pages.chat.assistantMessage.speak'), onSelect)
   return (
     <DropdownMenuItem
       className="[@media(hover:none)]:min-h-10"
       data-testid="speak-message"
       data-playing={playing ? 'true' : undefined}
       aria-description={playing ? undefined : i18nT('pages.chat.assistantMessage.speak_message')}
-      onSelect={onSelect}
+      {...held}
     >
       <span className="flex items-center gap-2">
         {playing

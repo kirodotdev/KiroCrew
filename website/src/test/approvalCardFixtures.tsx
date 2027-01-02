@@ -25,6 +25,14 @@ export function reduceMotion() {
   onTestFinished(() => { vi.unstubAllGlobals() })
 }
 
+/** Report every reason of a flagged call as longer than its two lines, for this test only. */
+export function cutReasons() {
+  const cut = vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) {
+    return this.className.includes('line-clamp-2') ? 96 : 0
+  })
+  onTestFinished(() => cut.mockRestore())
+}
+
 /** How long a fade test waits for the card's 0.45s fade-in to end, by name. */
 export const CARD_FADE_SETTLED = namedCeiling('CARD_FADE_SETTLED', 5000)
 
@@ -62,10 +70,10 @@ export function chooseDuration(label: '1 hour' | 'Today' | 'This chat') {
 
 /** Click the open Trust menu's row with exactly this text. */
 /** A Trust row's label, without the exact command the row prints in its box
- *  or the All tools row's caption. */
+ *  or the All tools and Always allow rows' captions. */
 export function rowLabel(row: Element): string {
   const copy = row.cloneNode(true) as Element
-  copy.querySelectorAll('[data-testid="trust-command-full"], [data-testid="trust-all-caption"]').forEach(n => n.remove())
+  copy.querySelectorAll('[data-testid="trust-command-full"], [data-testid="trust-all-caption"], [data-testid="trust-always-undo"]').forEach(n => n.remove())
   return copy.textContent ?? ''
 }
 

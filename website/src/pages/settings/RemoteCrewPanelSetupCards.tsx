@@ -8,27 +8,33 @@
  */
 import type { UseQueryResult } from '@tanstack/react-query'
 import { Trans } from 'react-i18next'
-import { AlertTriangle, Check, CheckCircle, ChevronDown, Copy, ExternalLink, RefreshCw, Rocket } from 'lucide-react'
+import { AlertTriangle, CheckCircle, ChevronDown, ExternalLink, RefreshCw, Rocket } from 'lucide-react'
 import { ApiError, type CloudIdentity, type CloudPreflight } from '../../api/client'
 import { Card, Btn } from '../../components/ui'
 import { useConnected, useGatewayConnecting } from '../../hooks/useConnected'
 import { offlineProps } from '../../utils/offline'
 import ErrorNotice from '../../components/ErrorNotice'
 import InfoTip from '../../components/InfoTip'
+import { ssoStartUrlRefusalText } from '../../components/ssoStartUrlRefusal'
+import { ContainerHostProfile } from '../../components/agentHarness/ContainerHostProfile'
 import { CopyCommand } from '../../components/agentHarness/CopyCommand'
 import { parseErrorCode, parseErrorField, reportForError, type ErrorReport } from '../../utils/errorReport'
 import { i18nT } from '../../i18n/t'
 import {
   awsCliRefusalCopy, awsCliRefusalReport, awsCredentialCauseCopy, credentialHelperMissingSentence, envCredentialsSentence, pluginLeftOffSentence, pluginMissingSteps, pluginRefusalCopy, pluginRefusalReport,
 } from './remoteCrewPluginRefusal'
-import { PRICE_REGION, PRICING_CALCULATOR_URL, SIZE_TIERS, X86_TIERS, type SizeTier } from './remoteCrewPanelModel'
-import { PrereqRow, SizeCard } from './RemoteCrewPanelLaunch'
+import { PRICE_REGION, PRICING_CALCULATOR_URL, SIZE_TIERS, X86_TIERS, type LauncherPolicy, type SizeTier } from './remoteCrewPanelModel'
+import { CopyPolicyAction, PrereqRow, SizeCard, type CopyAnswer } from './RemoteCrewPanelLaunch'
 import { CustomInstanceTypePicker } from './RemoteCrewPanelCustomType'
+
+/** The copy button pressed: a checklist row's, or the card's of the launch with that id. */
+export type CopyTarget = 'command' | 'policy' | `launch:${string}`
+export type CopyAnswers = Partial<Record<CopyTarget, CopyAnswer>>
 
 /** The AWS prerequisites card: profile and Region inputs, then the checklist they produce. */
 export function PrereqCard({
   profile, setProfile, region, setRegion, regionOk, runCheck, checkedProfile, checkedRegion, checkStale,
-  preflightQuery, errMsg, copyPolicy, copyCommand, copied, policyNotice, copyErr,
+  preflightQuery, errMsg, copyPolicy, copyCommand, copies,
 }: {
   profile: string
   setProfile: (v: string) => void
@@ -41,11 +47,9 @@ export function PrereqCard({
   checkStale: boolean
   preflightQuery: UseQueryResult<CloudPreflight>
   errMsg: (e: unknown, fallback: string) => string
-  copyPolicy: () => void
+  copyPolicy: (policy: LauncherPolicy) => void
   copyCommand: (command: string) => Promise<void>
-  copied: 'command' | 'policy' | null
-  policyNotice: string
-  copyErr: { target: 'command' | 'policy'; message: string } | null
+  copies: CopyAnswers
 }) {
   const preflight = preflightQuery.data
   // The gateway could not run the `aws` CLI at all: this host has no sandbox
@@ -68,6 +72,8 @@ export function PrereqCard({
   const preflightFixCommand = preflightSandboxRemedy === 'apparmor_userns' && preflightQuery.error instanceof ApiError
     ? parseErrorField(preflightQuery.error.body, 'fix_command')
     : undefined
+  // In a container the fix is on its host, so the alert carries the setup screen's steps.
+  const preflightHostProfile = preflightSandboxRemedy === 'container_apparmor_userns'
   // Found but refused is not "not installed": the install command would put the
   // same refused file back, so the plugin row says why it was refused instead.
   const pluginRefusal = preflight ? pluginRefusalCopy(preflight) : null
@@ -194,9 +200,13 @@ export function PrereqCard({
                   ? i18nT('pages.settings.remoteCrewPanel.aws_check_outer_sandbox')
                   : preflightFixCommand
                     ? i18nT('pages.settings.remoteCrewPanel.aws_check_apparmor_userns')
-                    : i18nT('pages.settings.remoteCrewPanel.aws_check_no_sandbox')
+                    : preflightHostProfile
+                      ? i18nT('pages.settings.remoteCrewPanel.aws_check_container_apparmor_userns')
+                      : i18nT('pages.settings.remoteCrewPanel.aws_check_no_sandbox')
             : errMsg(preflightQuery.error, i18nT('pages.settings.remoteCrewPanel.credentials_bad'))}
-          footer={preflightFixCommand ? <CopyCommand><code>{preflightFixCommand}</code></CopyCommand> : undefined}
+          footer={preflightFixCommand
+            ? <CopyCommand><code>{preflightFixCommand}</code></CopyCommand>
+            : preflightHostProfile ? <ContainerHostProfile /> : undefined}
           report={preflightNoSandbox ? reportForError(preflightQuery.error) : undefined}
           askAgent
         />
@@ -237,7 +247,7 @@ export function PrereqCard({
             rechecking={preflightQuery.isFetching}
           />
           <PrereqRow {...serviceRow(preflight.ec2_reachable, 'ec2_reachable')} stale={checkStale} title={i18nT('pages.settings.remoteCrewPanel.prereq_ec2')} />
-          <PrereqRow {...cloudformationRow} stale={checkStale} title={i18nT('pages.settings.remoteCrewPanel.prereq_cloudformation')} extraAction={cloudformationRow.ok !== false ? undefined : <><Btn onClick={copyPolicy}>{copied === 'policy' ? <Check className="lucide-inline" /> : <Copy className="lucide-inline" />} {copied === 'policy' ? i18nT('pages.settings.remoteCrewPanel.copied') : i18nT('pages.settings.remoteCrewPanel.copy_policy_json')}</Btn>{policyNotice ? <span role="status" className="text-[12px] text-muted">{policyNotice}</span> : null}</>} error={copyErr?.target === 'policy' ? copyErr.message : undefined} />
+          <PrereqRow {...cloudformationRow} stale={checkStale} title={i18nT('pages.settings.remoteCrewPanel.prereq_cloudformation')} extraAction={cloudformationRow.ok !== false ? undefined : <CopyPolicyAction answer={copies.policy} onCopy={copyPolicy} />} error={copies.policy?.error} />
           <PrereqRow {...serviceRow(preflight.ssm_reachable, 'ssm_reachable')} stale={checkStale} title={i18nT('pages.settings.remoteCrewPanel.prereq_ssm')} />
           <PrereqRow
             ok={preflight.session_manager_plugin}
@@ -258,8 +268,8 @@ export function PrereqCard({
                 ? undefined
                 : () => { void copyCommand(preflight.session_manager_plugin_command as string) }
             }
-            copied={copied === 'command'}
-            error={copyErr?.target === 'command' ? copyErr.message : undefined}
+            copied={copies.command?.copied}
+            error={copies.command?.error}
             onRecheck={preflight.session_manager_plugin ? undefined : runCheck}
             rechecking={preflightQuery.isFetching}
           />
@@ -285,13 +295,21 @@ export function PrereqCard({
 const SUBNET_ERROR_ID = 'remote-crew-subnet-error'
 const SUBNET_INPUT_ID = 'remote-crew-subnet'
 const IDENTITY_REGION_INPUT_ID = 'remote-crew-identity-region'
+const IDENTITY_START_URL_ERROR_ID = 'remote-crew-identity-start-url-error'
+
+/** The backend start-URL rule (login_target.normalize_start_url's `reason`) a
+ *  typed URL breaks, or 'empty' while the field holds nothing. */
+export type StartUrlProblem = 'empty' | 'characters' | 'not_https' | 'credentials' | 'port' | 'not_a_url'
+
+/** Why the server suggests no Kiro identity for the crew. */
+export type IdentityUnknownCause = 'no_answer' | 'no_portal' | 'work_account'
 
 /** The launch form: size (a tier or a custom instance type), subnet, the Kiro identity the
  *  crew signs in as, billing note and Launch. */
 export function LaunchFormCard({
   profile, region, customType, customTypeOffered, setCustomType, sizeKey, setSizeKey, showMoreSizes, setShowMoreSizes, subnetId, setSubnetId, subnetErr,
   identityQuery, identityChosen, identityUnknownCause, identityRadioShown, identityMode,
-  identityStartUrl, identityStartUrlOk, identityRegion, identityRegionOk, onIdentity,
+  identityStartUrl, identityStartUrlProblem, identityRegion, identityRegionOk, onIdentity,
   launchBuiltin, launchReady, alreadyLaunched, launching, setupRunning, launchFailed,
   launchFailedNothingCreated, launchFailedCrewListed, launchCancelled, identityResolving, identityUnknown,
   identityOk, regionOk, blockingOk, blockingCheck, signinOnLaunch, setSigninOnLaunch,
@@ -313,11 +331,12 @@ export function LaunchFormCard({
   subnetErr: string | null
   identityQuery: UseQueryResult<CloudIdentity>
   identityChosen: boolean
-  identityUnknownCause: 'no_answer' | 'no_portal' | null
+  identityUnknownCause: IdentityUnknownCause | null
   identityRadioShown: boolean
   identityMode: 'builder_id' | 'identity_center'
   identityStartUrl: string
-  identityStartUrlOk: boolean
+  /** Why the start URL cannot launch, or null when it can. */
+  identityStartUrlProblem: StartUrlProblem | null
   identityRegion: string
   identityRegionOk: boolean
   /** The reader's own sign-in choice: marks it chosen and sets the field. */
@@ -346,6 +365,8 @@ export function LaunchFormCard({
   // which is the same account this launches into.
   // A tier and a custom type are one choice: picking either clears the other.
   const pickTier = (k: SizeTier['key']) => { setCustomType(''); setSizeKey(k) }
+  // '' for an empty field, which the Launch hint already names.
+  const startUrlRefusal = ssoStartUrlRefusalText(identityStartUrlProblem)
   // Launching writes to the gateway, so both launch buttons are refused while
   // the dashboard is offline. The form's own choices stay live.
   const online = useConnected()
@@ -450,13 +471,14 @@ export function LaunchFormCard({
                 askAgent
               />
             </>
-          ) : identityUnknownCause !== null ? (
+          ) : identityUnknownCause !== null && !(identityChosen && identityUnknownCause === 'work_account') ? (
             <>
               {/* askAgent ON, as above. The server suggests nothing, so no radio
                   is checked until the user picks, and Launch waits for that pick.
                   The notice names the cause the server reported: whoami did not
                   answer, or an Identity Center sign-in was read without its
-                  portal address; after a pick it says the choice is theirs.
+                  portal address; after a pick it says the choice is theirs. A
+                  Work account was read, so after a pick nothing is left to say.
                   `partial`, not red: the form still works, only the preselect
                   is missing. A signed-out kiro-cli no longer lands here. */}
               <ErrorNotice
@@ -466,9 +488,11 @@ export function LaunchFormCard({
                 message={i18nT(
                   identityChosen
                     ? 'pages.settings.remoteCrewPanel.identity_unknown_chosen'
-                    : identityUnknownCause === 'no_portal'
-                      ? 'pages.settings.remoteCrewPanel.identity_unknown_no_portal'
-                      : 'pages.settings.remoteCrewPanel.identity_unknown_no_answer',
+                    : identityUnknownCause === 'work_account'
+                      ? 'pages.settings.remoteCrewPanel.identity_work_account'
+                      : identityUnknownCause === 'no_portal'
+                        ? 'pages.settings.remoteCrewPanel.identity_unknown_no_portal'
+                        : 'pages.settings.remoteCrewPanel.identity_unknown_no_answer',
                 )}
                 askAgent
               />
@@ -522,9 +546,16 @@ export function LaunchFormCard({
                     onChange={e => { onIdentity({ startUrl: e.target.value }) }}
                     placeholder="https://example.awsapps.com/start"
                     spellCheck={false}
-                    aria-invalid={identityStartUrl !== '' && !identityStartUrlOk}
-                    className="mt-1 w-full px-2 py-1.5 text-[13px] font-mono bg-bg border border-border rounded text-text outline-hidden focus-visible:border-accent"
+                    aria-invalid={startUrlRefusal !== ''}
+                    aria-describedby={startUrlRefusal ? IDENTITY_START_URL_ERROR_ID : undefined}
+                    className="mt-1 w-full px-2 py-1.5 text-[13px] font-mono bg-bg border border-border rounded text-text outline-hidden focus-visible:border-accent aria-invalid:border-danger"
                   />
+                  {/* A typing-time validation hint, not a failed action: a plain line, no alert (AUTOSDE errors-use-error-notice). */}
+                  {startUrlRefusal && (
+                    <span id={IDENTITY_START_URL_ERROR_ID} className="block mt-1 text-danger">
+                      {startUrlRefusal}
+                    </span>
+                  )}
                 </label>
                 <div className="block text-[12px] text-muted">
                   <span className="inline-flex items-center gap-1.5">
@@ -607,7 +638,9 @@ export function LaunchFormCard({
               ? i18nT('pages.settings.remoteCrewPanel.identity_choose')
               : i18nT('pages.settings.remoteCrewPanel.identity_resolving')
             : signinOnLaunch && !identityOk
-              ? i18nT('pages.settings.remoteCrewPanel.identity_incomplete')
+              ? identityMode === 'identity_center' && startUrlRefusal
+                ? startUrlRefusal
+                : i18nT('pages.settings.remoteCrewPanel.identity_incomplete')
               : !regionOk
                 ? i18nT('pages.settings.remoteCrewPanel.region_required')
                 : blockingOk

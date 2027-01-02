@@ -413,7 +413,13 @@ async def permission_pre_tool_block(
             return f"{r.hook_name}: {r.stderr[:HOOK_DENY_REASON_MAX_CHARS] if r.stderr else 'hook denied'}"
         if r.refused and on_policy_refused is not None:
             on_policy_refused()
-        return f"{r.hook_name}: {r.failure_detail}"
+        why = f"{r.hook_name}: {r.failure_detail}"
+        if r.refused:
+            return why
+        # It crashed or timed out, so nothing judged the call.
+        from kiro_crew.deny_notice import DENY_CAUSE_CHECK_FAILED, HostSaid
+
+        return HostSaid(why, DENY_CAUSE_CHECK_FAILED)
     return None
 
 
@@ -577,9 +583,7 @@ async def dispatch_session_lane_changed_bulk(
         added = sorted(now - prior)
         removed = sorted(prior - now)
         # The fire gate compares the status-only sets, so the symmetric difference
-        # here always holds at least one id. That is load-bearing rather than
-        # incidental: a matcher is consulted only when the context is non-empty, so
-        # an empty delta would skip filtering and run EVERY registered hook.
+        # here always holds at least one id, and a matcher always has a token to match.
         context = _session_lane_matcher_context(added, removed)
         payload = {
             "hook_event_name": HOOK_EVENT_SESSION_LANE_CHANGED,

@@ -512,7 +512,8 @@ async def test_babysit_user_stop_uses_real_tool_and_retains_terminal_state(monit
     assert inspection["active"] is False
     assert isinstance(monitor, dict)
     assert monitor["outcome"] == MonitorOutcome.USER_STOP.value
-    assert monitor["stopped_reason"] == "user_stop"
+    # The agent's own monitor_stop tool made this stop, and the record says so.
+    assert monitor["stopped_reason"] == "agent_stop"
 
     provider = _Provider([_probe_result(MonitorObservationStatus.ACTIONABLE)])
     dispatch = AsyncMock(return_value=MonitorDispatchResult.DISPATCHED)

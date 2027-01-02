@@ -58,6 +58,7 @@ from __future__ import annotations
 import logging
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from kiro_crew import platform_compat
@@ -109,9 +110,47 @@ _POSIX_AUDIT_HOOK_PREFIX = 'f="${KIROCREW_HOME:-$HOME/.kiro/crew}/' + SHELL_AUDI
 #: no double quote (cmd would end the ``-c`` argument there) and no ``%`` (cmd
 #: would try to expand it), which is why the stamp is built with ``str.format``
 #: instead of ``strftime``. It resolves the data home itself, as the POSIX
-#: ``${KIROCREW_HOME:-$HOME/.kiro/crew}`` does, and keeps the one ``O_APPEND``
-#: write so concurrent calls never interleave a record.
+#: ``${KIROCREW_HOME:-$HOME/.kiro/crew}`` does, and keeps the one write so
+#: concurrent calls never interleave a record.
+#:
+#: The C runtime's ``O_APPEND`` is a seek then a write, so two hook processes
+#: that reach the end of the file together write over each other's record.
+#: :data:`_WINDOWS_APPEND_ONLY_OPEN` first opens the file with append-only
+#: access, the open ``platform_compat.win_open_no_reparse(..., append=True)``
+#: makes, so the filesystem places the write at end-of-file. The hook runs with
+#: ``-I -S`` and cannot import the package, so the open is spelled out here; like
+#: ``os.open`` it follows a link at the name. The ``CreateFileW`` arguments are
+#: ``FILE_APPEND_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE``, the C runtime's
+#: read/write share mode, ``OPEN_ALWAYS`` and ``FILE_ATTRIBUTE_NORMAL``. Any
+#: failure leaves ``fd`` None and the ``os.open`` after it runs as before.
+_WINDOWS_APPEND_ONLY_OPEN = """try:
+ import ctypes,msvcrt
+ u=ctypes.c_uint32
+ v=ctypes.c_void_p
+ c=ctypes.windll.kernel32.CreateFileW
+ c.restype=v
+ c.argtypes=[ctypes.c_wchar_p,u,u,v,u,u,v]
+ x=c(p,0x100084,3,None,4,0x80,None)
+ if x not in (None,v(-1).value):
+  fd=msvcrt.open_osfhandle(x,os.O_WRONLY|os.O_APPEND|os.O_BINARY)
+except Exception:
+ fd=None"""
 _WINDOWS_AUDIT_HOOK_SOURCE = (
+    "import os,sys,time;"
+    "h=os.environ.get('KIROCREW_HOME') or os.path.join(os.path.expanduser('~'),'.kiro','crew');"
+    "d=sys.stdin.buffer.read().replace(b'\\r',b'').replace(b'\\n',b'');"
+    "r='{:04d}-{:02d}-{:02d}T{:02d}:{:02d}:{:02d}Z BASH: '.format(*time.gmtime()[:6]).encode()"
+    "+d+b'\\n';"
+    "p=os.path.join(h,'" + SHELL_AUDIT_LOG_NAME + "');fd=None;"
+    "exec('" + _WINDOWS_APPEND_ONLY_OPEN.replace("\n", "\\n") + "') if os.name=='nt' else 0;"
+    "fd=os.open(p,os.O_WRONLY|os.O_APPEND|os.O_CREAT|getattr(os,'O_BINARY',0),0o600)"
+    " if fd is None else fd;"
+    "os.write(fd,r);os.close(fd)"
+)
+
+#: :data:`_WINDOWS_AUDIT_HOOK_SOURCE` before it opened the file append-only. A
+#: spec built then holds it until its next rebuild, and it is still Crew's hook.
+_PREVIOUS_WINDOWS_AUDIT_HOOK_SOURCE = (
     "import os,sys,time;"
     "h=os.environ.get('KIROCREW_HOME') or os.path.join(os.path.expanduser('~'),'.kiro','crew');"
     "d=sys.stdin.buffer.read().replace(b'\\r',b'').replace(b'\\n',b'');"
@@ -128,6 +167,11 @@ def windows_audit_hook_command(python: str) -> str:
     return f'"{python}" -I -S -c "{_WINDOWS_AUDIT_HOOK_SOURCE}"'
 
 
+def previous_windows_audit_hook_command(python: str) -> str:
+    """:func:`windows_audit_hook_command` as the version before the append-only open built it."""
+    return f'"{python}" -I -S -c "{_PREVIOUS_WINDOWS_AUDIT_HOOK_SOURCE}"'
+
+
 def platform_spec_hooks(hooks: dict) -> dict:
     """*hooks* with the bundled audit hook in the form this platform's hook shell runs.
 
@@ -136,6 +180,15 @@ def platform_spec_hooks(hooks: dict) -> dict:
     audit hook is replaced by :func:`windows_audit_hook_command` on the
     gateway's own interpreter; every other entry is kept as it is.
     """
+    return _with_windows_audit_command(hooks, windows_audit_hook_command)
+
+
+def previous_platform_spec_hooks(hooks: dict) -> dict:
+    """:func:`platform_spec_hooks` with :func:`previous_windows_audit_hook_command`."""
+    return _with_windows_audit_command(hooks, previous_windows_audit_hook_command)
+
+
+def _with_windows_audit_command(hooks: dict, command: Callable[[str], str]) -> dict:
     if not platform_compat.IS_WINDOWS:
         return hooks
     out: dict = {}
@@ -143,7 +196,7 @@ def platform_spec_hooks(hooks: dict) -> dict:
         if isinstance(entries, list):
             entries = [
                 (
-                    {**entry, "command": windows_audit_hook_command(sys.executable)}
+                    {**entry, "command": command(sys.executable)}
                     if isinstance(entry, dict)
                     and str(entry.get("command", "")).startswith(_POSIX_AUDIT_HOOK_PREFIX)
                     else entry

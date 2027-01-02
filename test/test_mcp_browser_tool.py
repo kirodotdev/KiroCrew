@@ -198,7 +198,7 @@ def test_navigate_to_non_public_target_is_refused_without_posting(
     monkeypatch.setattr(mod, "_post_command", _must_not_post)
     monkeypatch.setattr(mod, "_allowed_local_origins", lambda: frozenset())
     monkeypatch.setattr(mod.mcp_core, "_api_port", lambda: 5476)
-    for url in ("http://localhost:5173/", "http://169.254.169.254/", "file:///etc/passwd", 5):
+    for url in ("http://app.localhost/", "http://169.254.169.254/", "file:///etc/passwd", 5):
         out = mod.browser("browser", {"op": "navigate", "args": {"url": url}})
         assert out == mod._URL_GATE_TEXT, url
     assert "playwright" not in mod._URL_GATE_TEXT
@@ -209,7 +209,7 @@ def test_new_tab_url_runs_through_the_same_gate(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(mod.mcp_core, "_api_port", lambda: 5476)
     monkeypatch.setattr(mod, "_post_command", _must_not_post)
     out = mod.browser(
-        "browser", {"op": "tabs", "args": {"action": "new", "url": "http://127.0.0.1:9/"}}
+        "browser", {"op": "tabs", "args": {"action": "new", "url": "http://169.254.169.254/"}}
     )
     assert out == mod._URL_GATE_TEXT
     sent: list[tuple[str, str, dict, str, float]] = []
@@ -250,6 +250,7 @@ def test_navigate_classifier_rejects_alternate_ip_encodings() -> None:
         "http://[::ffff:7f00:1]/",
         "http://0xa9.0xfe.0xa9.0xfe/",  # IMDS in hex
         "http://2852039166/",  # IMDS decimal
+        "http://127.0x.0.1/",  # a bare 0x part is 0 to a browser
     ):
         assert not mod._navigate_target_is_public(url), url
 
@@ -709,7 +710,7 @@ def test_post_command_maps_transport_errors_to_none(monkeypatch: pytest.MonkeyPa
     import urllib.error
 
     def _refused(req: Any, timeout: float) -> _Resp:
-        raise urllib.error.URLError("refused")
+        raise urllib.error.URLError(ConnectionRefusedError(111, "refused"))
 
     monkeypatch.setattr(mod.mcp_core, "_api_base", lambda: "http://127.0.0.1:1")
     monkeypatch.setattr(mod.mcp_core, "_internal_secret", lambda: "s")

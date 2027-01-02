@@ -182,6 +182,7 @@ async def test_dashboard_pin_tells_the_user_a_missing_member_database_starts_emp
     assert looked_up_with_database == [False]
     [(args, kwargs)] = notes
     assert args[1] == "A Bot's memory was not found"
+    assert kwargs["waits_on_person"] is True
     assert "writer now starts from an empty memory" in args[2]
     # The pre-repair backup is named, quoted for this platform's shell, so a later
     # daily backup of the empty replacement is not what the restore picks.

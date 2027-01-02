@@ -65,6 +65,22 @@ def _fresh_catalog_cache(_floor_monkeypatch: pytest.MonkeyPatch):
     _floor_monkeypatch.setattr(agents, "_catalog_cache", agents._CatalogCache())
 
 
+@pytest.fixture(autouse=True)
+def _kiro_cli_selected(_floor_monkeypatch: pytest.MonkeyPatch):
+    """Select the Kiro CLI backend for both roles: the harness these spawn sites run.
+
+    The default backend, KAS, runs Kiro Crew's own engine and never kiro-cli, so on
+    it neither handler reaches the gate this module pins.
+    """
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KIRO
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    cfg = KiroCrewConfig()
+    cfg.agent.acp_backend = ACP_BACKEND_KIRO
+    cfg.agent.member_acp_backend = ACP_BACKEND_KIRO
+    _floor_monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: cfg))
+
+
 class _SignedOutKiroPrerequisiteService(KiroPrerequisiteService):
     """Not-ready latch: the guard's ``isinstance`` check must still accept it."""
 

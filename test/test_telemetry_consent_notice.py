@@ -459,6 +459,29 @@ def test_cli_disable_turns_both_off_and_survives_a_reload(
     assert "DISABLED" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("sends", [True, False])
+def test_cli_disable_says_recording_stays_on_while_the_environment_pins_it_on(
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    sends: bool,
+) -> None:
+    """The write cannot stop recording there, so the text must not say it did."""
+    monkeypatch.setenv("KIROCREW_TELEMETRY", "1")
+    monkeypatch.setattr(provider, "otlp_egress_active", lambda tel: sends)
+    _write_config(home, {})
+    cc._telemetry(_ns("disable"))
+    assert _read_config(home)["telemetry"] == {"enabled": False, "beacon_enabled": False}
+    assert provider._consent_enabled(KiroCrewConfig.load().telemetry) is True
+    captured = capsys.readouterr()
+    assert captured.out == "Anonymous usage beacon DISABLED.\n"
+    # On stderr, so ``disable >/dev/null`` still shows what did not take effect.
+    assert "local metric recording stays ON" in captured.err
+    assert "KIROCREW_TELEMETRY is set in this command's environment" in captured.err
+    assert "set DO_NOT_TRACK=1" in captured.err
+    assert ("Metrics are still sent" in captured.err) is sends
+
+
 def test_cli_enable_turns_both_on(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(beacon, "is_governance_pinned_off", lambda **kw: False)
     _write_config(home, {"telemetry": {"enabled": False, "beacon_enabled": False}})

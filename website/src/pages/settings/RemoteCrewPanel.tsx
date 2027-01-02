@@ -40,7 +40,6 @@ import {
   Stethoscope,
   AlertTriangle,
   Plus,
-  Power,
   X,
 } from 'lucide-react'
 import {
@@ -61,7 +60,6 @@ import {
 } from '../../utils/remoteCrew'
 import { Card, Btn } from '../../components/ui'
 import ErrorNotice, { HiddenWhileWaiting } from '../../components/ErrorNotice'
-import InfoTip from '../../components/InfoTip'
 import StatusNotice from '../../components/StatusNotice'
 import { useViewerIsNotOwner } from '../../hooks/sharedCrew/useSharedCrew'
 import ErrorBoundary from '../../components/ErrorBoundary'
@@ -78,6 +76,7 @@ import {
 } from '../../components/remoteProvisionerRenderers'
 import type { ErrorReport } from '../../utils/errorReport'
 import { parseErrorCode, parseErrorField, reportForError } from '../../utils/errorReport'
+import { saveFailureText } from '../../api/apiError'
 import { RawTunnelError, tunnelErrorReport, tunnelErrorSummary } from './remoteCrewTunnelError'
 import { reportInstanceFailure } from '../../utils/instanceFailureReport'
 import { isInstancesDisabledError } from '../../utils/instancesDisabled'
@@ -88,7 +87,7 @@ import { useSelectInstance } from '../../hooks/useSelectInstance'
 import { RemoteCrewWindowsNotice } from './RemoteCrewWindowsNotice'
 import { copyToClipboard } from '../../utils/clipboard'
 import { useAppDispatch, useAppSelector, useAppStore } from '../../store'
-import { removeWarm, setCrewEditForm, setCrewLaunchDraft, dropLaunchedCrewDraft, type CrewLaunchDraft } from '../../store/instancesSlice'
+import { removeWarm, setActiveId, setCrewEditForm, setCrewLaunchDraft, dropLaunchedCrewDraft, type CrewLaunchDraft } from '../../store/instancesSlice'
 import { setCrewEnabled } from '../../lib/crewEnabled'
 import { clearConnectBackoff } from '../../lib/connectBackoff'
 import { i18nT } from '../../i18n/t'
@@ -101,21 +100,27 @@ import {
 } from './InstanceFormFields'
 import {
   isInProgress, CLOUD_PROFILE_KEY, CLOUD_REGION_KEY, CLOUD_SIZE_KEY, CLOUD_PROVISIONER_KEY,
-  DEFAULT_REGION, launchGuardKey, isTerminal, isRemoving, isRegistered, needsSignin, type SizeTier, SIZE_TIERS, X86_TIERS,
+  DEFAULT_REGION, launchGuardKey, isTerminal, isRemoving, isRegistered, needsSignin, hostIsGoing, type SizeTier, SIZE_TIERS, X86_TIERS,
+  hostBeingRemoved, readSeenSourceLeft, writeSeenSourceLeft,
   type SigninNotice, cancelledRowShown,
   LAUNCH_CARD_SHOWN_MS, launchCardClosable, launchCardDismissable, readDismissedLaunches, writeDismissedLaunches,
-  readLaunchesClosedBefore, writeLaunchesClosedBefore,
+  readLaunchesClosedBefore, writeLaunchesClosedBefore, type LauncherPolicy,
 } from './remoteCrewPanelModel'
 import {
-  ProvisionerCard, SettingUpRow, LaunchProgressCard,
+  CopyPolicyAction, ProvisionerCard, SettingUpRow, LaunchProgressCard, type CopyAnswer,
 } from './RemoteCrewPanelLaunch'
 import { CREW_SWITCH_HINT_ID, CrewRow } from './RemoteCrewPanelCrewRow'
-import { LaunchFormCard, PrereqCard } from './RemoteCrewPanelSetupCards'
-import { AddCrewModal, CrewSection, RemoteCrewSettingsSection, type AddCrewMode } from './RemoteCrewPanelSections'
+import { LaunchFormCard, PrereqCard, type CopyAnswers, type CopyTarget, type IdentityUnknownCause, type StartUrlProblem } from './RemoteCrewPanelSetupCards'
+import { AddCrewModal, CrewSection, RemoteCrewSettingsSection, UseRemoteCrewToggle, type AddCrewMode } from './RemoteCrewPanelSections'
 export { TurnUrlField } from './RemoteCrewPanelCrewRow'
 
 /** The shape of an AWS Region name, e.g. us-east-1 or us-gov-west-1. The gateway validates it again. */
 const AWS_REGION_RE = /^[a-z]{2}(-[a-z]+)+-\d{1,2}$/
+/** Account types the server reads but suggests no identity for; any other is 'no_answer'. */
+const IDENTITY_UNKNOWN_CAUSES: Partial<Record<string, IdentityUnknownCause>> = {
+  IamIdentityCenter: 'no_portal',
+  ExternalIdP: 'work_account',
+}
 
 export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange }: {
   /** Open with Add a Crew's first step on top. */
@@ -188,7 +193,8 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   // The provisioner the setup tab draws. '' means "not chosen yet", which resolves
   // to the first renderable row below.
   const [persistedProvisioner, setProvisionerId] = usePersistedString(CLOUD_PROVISIONER_KEY, '')
-  const [copied, setCopied] = useState<'command' | 'policy' | null>(null)
+  /** What each copy button answered; a press replaces its own answer alone. */
+  const [copies, setCopies] = useState<CopyAnswers>({})
   // The Kiro identity the crew signs in as. Preselected from the launching
   // machine's own sign-in (an Identity Center user gets their organization's
   // portal, not the Builder ID one) and overridable; the server re-validates.
@@ -253,11 +259,15 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   const identityQuery = useQuery({
     queryKey: ['cloud-identity'],
     queryFn: api.cloudIdentity,
-    staleTime: 60_000,
+    // The account can change between two visits, or in a terminal while the form is
+    // open: an old answer would keep Builder ID picked for a Work account.
+    gcTime: 0,
+    staleTime: 0,
+    refetchOnWindowFocus: true,
     retry: false,
   })
   useEffect(() => {
-    // Seed ONCE from the inherited identity; never overwrite a user's edits.
+    // Follow the inherited identity until the user makes a choice.
     if (identityTouched.current) return
     const suggested = identityQuery.data?.suggested_target
     if (suggested?.start_url) {
@@ -267,20 +277,30 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
       // computer names a different portal, that region would be a guess, so
       // the field goes back to empty and Launch waits for the right one.
       if (!sameCompanyPortal(suggested.start_url, readCompanySignIn().startUrl)) setIdentityRegion('')
+    } else if (suggested) {
+      setIdentityMode('builder_id')
     }
   }, [identityQuery.data])
   // Mirrors normalize_start_url on the backend, which is the authority: the
   // scheme may be omitted (https is assumed), the host is any valid DNS name
   // (Identity Center portals live in other partitions and on custom domains,
   // not only <org>.awsapps.com), and characters that would be unsafe on the
-  // remote shell are refused. The form only decides whether Launch is enabled.
-  const identityStartUrlOk = (() => {
+  // remote shell are refused. The form decides whether Launch is enabled, and
+  // names the backend rule a typed URL breaks so the field can say why.
+  const identityStartUrlProblem = ((): StartUrlProblem | null => {
     const v = identityStartUrl.trim()
-    if (!v || /[\s"'`$\\;&|<>(){}[\]*?!~#]/.test(v)) return false
-    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(v) && !/^https:\/\//i.test(v)) return false // http:, ftp:, ...
+    if (!v) return 'empty'
+    if (/[\s"'`$\\;&|<>(){}[\]*?!~#]/.test(v)) return 'characters'
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(v) && !/^https:\/\//i.test(v)) return 'not_https' // http:, ftp:, ...
     const bare = v.replace(/^https:\/\//i, '')
+    const authority = bare.split('/')[0]
+    if (authority.includes('@')) return 'credentials'
+    if (/:\d+$/.test(authority)) return 'port'
     return /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+(\/[^?#]*)?$/i.test(bare)
+      ? null
+      : 'not_a_url'
   })()
+  const identityStartUrlOk = identityStartUrlProblem === null
   const identityRegionOk = AWS_REGION_RE.test(identityRegion.trim())
   // The EC2 region is checked the same way before Launch: an empty field would
   // otherwise go out as '' and the gateway would quietly pick its own default,
@@ -302,9 +322,10 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   // when whoami did not answer, and carries the Identity Center account type
   // when the sign-in was read but its portal address was not. The notice names
   // the one that happened rather than handing the user the disjunction.
-  const identityUnknownCause: 'no_answer' | 'no_portal' | null =
+  // A Work account was read too, but no new Crew can sign in with one.
+  const identityUnknownCause: IdentityUnknownCause | null =
     identityQuery.data?.discovery === 'unknown'
-      ? identityQuery.data.identity?.account_type === 'IamIdentityCenter' ? 'no_portal' : 'no_answer'
+      ? IDENTITY_UNKNOWN_CAUSES[identityQuery.data.identity?.account_type ?? ''] ?? 'no_answer'
       : null
   const identityResolving = (identityQuery.isPending || identityUnknown) && !identityChosen
   // While nothing is known and the user has not chosen, no radio renders
@@ -316,10 +337,6 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   const loginTargetBody = identityMode === 'identity_center'
     ? { login_target: { license: 'pro', start_url: identityStartUrl.trim(), region: identityRegion.trim() } }
     : {}
-  /** A failed copy, pinned to the checklist row whose button was pressed. */
-  const [copyErr, setCopyErr] = useState<{ target: 'command' | 'policy'; message: string } | null>(null)
-  // The gateway's note that a second launcher policy is needed; status, not an error.
-  const [policyNotice, setPolicyNotice] = useState('')
   const [activeLaunchId, setActiveLaunchId] = useState<string | null>(null)
   const [confirmDeleteTag, setConfirmDeleteTag] = useState<string | null>(null)
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null)
@@ -379,13 +396,21 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   // has not gone wrong — healthy, or simply not connected yet — and render as a
   // status note, never as a red ErrorNotice with an agent hand-off. Mirrors
   // InstancesPanel's classification.
-  const [diagNote, setDiagNote] = useState<{ kind: 'ok' | 'info' | 'warn'; text: string } | null>(null)
+  // `id`, `wasConnected` and `listAt` (the list's `dataUpdatedAt` when the verdict
+  // landed) let the note go once that crew connects after it was taken
+  // (auto-connect included): a "not installed" verdict beside a Connected row tells
+  // the user to fix what is already fixed.
+  const [diagNote, setDiagNote] = useState<{ kind: 'ok' | 'info' | 'warn'; text: string; id: string; wasConnected: boolean; listAt: number } | null>(null)
   // The diagnosis note's own report, so the hand-off carries the ladder's verdict
   // code and probe chain rather than the `id: reason` string on screen. Held as an
   // object because message text is not an identity: two crews unreachable the same
   // way produce byte-identical prose.
   const [diagReport, setDiagReport] = useState<ErrorReport | null>(null)
   const [restartPending, setRestartPending] = useState(false)
+  // Set by a turn-off or turn-on made here, so the other state's copy of the switch takes focus.
+  const focusSwitch = useRef(false)
+  const offSettings = useRef<HTMLDivElement>(null)
+  const onSettings = useRef<HTMLDivElement>(null)
 
   const errMsg = useCallback(
     (e: unknown, fallback: string) => (e instanceof ApiError ? e.message : e instanceof Error ? e.message : fallback),
@@ -507,6 +532,14 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
       return job && (launchIsInFlight(job.status) || isRemoving(job)) ? 3000 : false
     },
   })
+  // The one copy of that launch the whole panel reads: whichever of the polled detail
+  // and the list was written later. The poll stops when a launch ends, so what happens
+  // to its host after that (a removal) shows in the list alone.
+  const launchDetail = useMemo(() => {
+    const polled = launchStatusQuery.data ?? null
+    const listed = polled ? launches.find(j => j.id === polled.id) : undefined
+    return listed && polled && listed.updated_at > polled.updated_at ? listed : polled
+  }, [launches, launchStatusQuery.data])
 
   // Which provisioners this gateway offers, and which of them this frontend can
   // draw. The stock build gets exactly one row (`aws_ec2`, drawn by the cards
@@ -579,6 +612,17 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   // Open on a row switches to that crew exactly as its switcher entry does.
   const { selectInstance } = useSelectInstance(instances)
   const warmCap = instancesQuery.data?.warm_set_cap || WARM_SET_CAP_AUTO_CEILING
+  // A verdict taken on a connected crew stays: it describes that live connection.
+  // Only a list fetched after the verdict counts: the cached one can still say
+  // Connected for a tunnel the verdict has just found down.
+  const diagCrewNowConnected = !!diagNote && !diagNote.wasConnected
+    && instancesQuery.dataUpdatedAt > diagNote.listAt
+    && instances.some(i => i.id === diagNote.id && i.status.state === 'connected')
+  useEffect(() => {
+    if (!diagCrewNowConnected) return
+    setDiagNote(null)
+    setDiagReport(null)
+  }, [diagCrewNowConnected])
 
   // A draft outlives its form ON PURPOSE, which means it can also outlive the CREW
   // it belongs to: Remove a crew mid-edit and the draft stays keyed by that id, so
@@ -609,12 +653,14 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   }, [editDraft, instances])
 
   useEffect(() => {
-    if (!instancesQuery.isSuccess) return
+    // Not while off or re-reading, paused offline included: turning off empties the cached rows,
+    // which is not a crew removed.
+    if (!instancesQuery.isSuccess || instancesQuery.fetchStatus !== 'idle' || disabled) return
     const live = new Set(instances.map(i => i.id))
     if (editingId !== null && !live.has(editingId)) setEditingId(null)
     if (editDraft !== null && !live.has(editDraft.id)) dispatch(setCrewEditForm(null))
     setEditBlockedId(prev => (prev !== null && !live.has(prev) ? null : prev))
-  }, [instances, instancesQuery.isSuccess, editingId, editDraft, dispatch])
+  }, [instances, instancesQuery.isSuccess, instancesQuery.fetchStatus, disabled, editingId, editDraft, dispatch])
 
   // Re-open the row whose edit is still held: a draft nobody re-mounts is the same
   // loss with an extra step. Runs whenever an unsaved edit exists with no form open
@@ -644,24 +690,36 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
     }
     return m
   }, [launches])
+  // Crews an app (or a lifetime end) is deleting: their rows say so, as for the owner's Delete.
+  const removingInstanceIds = useMemo(
+    () => new Set(launches.filter(hostBeingRemoved).map(j => j.instance_id).filter(Boolean)),
+    [launches],
+  )
+  // A source archive a cleanup could not delete is said once, until closed.
+  const [seenSourceLeft, setSeenSourceLeft] = useState(readSeenSourceLeft)
+  const closeSourceLeft = useCallback((id: string) => setSeenSourceLeft(prev => {
+    const next = [...prev, id]
+    writeSeenSourceLeft(next)
+    return next
+  }), [])
   // instance_id → its launch job while the Kiro sign-in is missing or being
   // redone. Only the newest job per instance counts (the list is created-at
   // descending), whatever its state: a re-launch onto the same stack that signed
   // in or skipped the sign-in must not let an older unsigned job, with its stale
-  // code, stand in for it. The polled copy of the active job outranks the list's
-  // snapshot of it: the list is refetched on demand, the poll every few seconds,
-  // and the row must show the code the moment the gateway publishes it.
+  // code, stand in for it. The active job is read from `launchDetail`: the list is
+  // refetched on demand, the poll every few seconds, and the row must show the code
+  // the moment the gateway publishes it.
   const signinJobByInstanceId = useMemo(() => {
     const seen = new Set<string>()
     const m = new Map<string, LaunchJob>()
     for (const j of launches) {
       if (!j.instance_id || seen.has(j.instance_id)) continue
       seen.add(j.instance_id)
-      const live = launchStatusQuery.data?.id === j.id ? launchStatusQuery.data : j
-      if (needsSignin(live) || (!isTerminal(live) && isRegistered(live))) m.set(j.instance_id, live)
+      const live = launchDetail?.id === j.id ? launchDetail : j
+      if (needsSignin(live) || (!isTerminal(live) && !hostIsGoing(live) && isRegistered(live))) m.set(j.instance_id, live)
     }
     return m
-  }, [launches, launchStatusQuery.data])
+  }, [launches, launchDetail])
 
   const reloadInstances = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: ['instances'] })
@@ -836,7 +894,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
       // A benign verdict is only benign while the tunnel has no error of its own.
       const kind: 'ok' | 'info' | 'warn' =
         st.error || failing ? 'warn' : code === 'ok' ? 'ok' : code === 'not_connected' ? 'info' : 'warn'
-      if (reason) setDiagNote({ kind, text: `${id}: ${reason}` })
+      if (reason) setDiagNote({ kind, text: `${id}: ${reason}`, id, wasConnected: st.state === 'connected', listAt: instancesQuery.dataUpdatedAt })
       // Journal unconditionally, healthy verdict included: the recorder's
       // no-failure path is what clears its de-dup signature, so skipping the call
       // on a healthy diagnose would leave the signature standing and suppress the
@@ -992,8 +1050,16 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   })
   const enableMutation = useMutation({
     mutationFn: () => api.patchConfig('instances.enabled', true),
-    onSuccess: () => { setRestartPending(true); reloadInstances() },
-    onError: e => setActionErr(errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error'))),
+    // Returned, so the switch stays busy until the re-read answers.
+    onSuccess: () => {
+      setRestartPending(true)
+      focusSwitch.current = true
+      // The focus request belongs to this turn-on only: dropped unless its re-read says on.
+      return queryClient.invalidateQueries({ queryKey: ['instances'] }).finally(() => {
+        if (queryClient.getQueryState(['instances'])?.status !== 'success') focusSwitch.current = false
+      })
+    },
+    onError: e => setActionErr(saveFailureText(e, errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error')))),
   })
 
   const busy = connectMutation.isPending
@@ -1024,8 +1090,13 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   // is keyed to its own button so it renders beside it (the checklist sits well
   // below the page-level notices), and the two messages differ because the
   // command IS on screen to select by hand while the policy JSON never is.
+  const answerCopy = useCallback((target: CopyTarget, answer: CopyAnswer) => {
+    setCopies(all => ({ ...all, [target]: answer }))
+    // Only this answer's "Copied" ends: a later press has an answer of its own.
+    if (answer.copied) setTimeout(() => setCopies(all => all[target] === answer ? { ...all, [target]: { ...answer, copied: false } } : all), 1500)
+  }, [])
   const copyCommand = useCallback(async (command: string) => {
-    setCopyErr(null)
+    answerCopy('command', {})
     // try/catch as well as the boolean: the helper resolves `false` when the
     // `execCommand` fallback reports failure, but REJECTS when that fallback
     // throws, and this callback is fire-and-forget at its call site — an
@@ -1037,37 +1108,31 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
       ok = false
     }
     if (!ok) {
-      setCopyErr({ target: 'command', message: i18nT('pages.settings.remoteCrewPanel.copy_failed') })
+      answerCopy('command', { error: i18nT('pages.settings.remoteCrewPanel.copy_failed') })
       return
     }
-    setCopied('command')
-    setTimeout(() => setCopied(null), 1500)
-  }, [])
-  const copyPolicy = useCallback(async () => {
-    setCopyErr(null)
-    setPolicyNotice('')
+    answerCopy('command', { copied: true })
+  }, [answerCopy])
+  const copyPolicy = useCallback(async (target: CopyTarget, {
+    policy,
+    host_policies_notice: hostPoliciesNotice,
+    host_policies_error: hostPoliciesError,
+  }: LauncherPolicy) => {
+    answerCopy(target, {})
     try {
-      const {
-        policy,
-        host_policies_notice: hostPoliciesNotice,
-        host_policies_error: hostPoliciesError,
-      } = await api.cloudIamPolicy()
       if (!(await copyToClipboard(policy))) {
-        setCopyErr({ target: 'policy', message: i18nT('pages.settings.remoteCrewPanel.copy_policy_failed') })
+        answerCopy(target, { error: i18nT('pages.settings.remoteCrewPanel.copy_policy_failed') })
         return
       }
-      setCopied('policy')
-      setTimeout(() => setCopied(null), 1500)
       // An edition that attaches host policies needs a second launcher policy the
       // main one has no room for. The gateway's line saying how to get it is
       // status text beside the button; a second policy it could not build is an
       // error.
-      if (hostPoliciesError) setCopyErr({ target: 'policy', message: hostPoliciesError })
-      setPolicyNotice(hostPoliciesNotice ?? '')
+      answerCopy(target, { copied: true, error: hostPoliciesError, notice: hostPoliciesNotice })
     } catch (e) {
-      setCopyErr({ target: 'policy', message: errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error')) })
+      answerCopy(target, { error: errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error')) })
     }
-  }, [errMsg])
+  }, [answerCopy, errMsg])
 
   const preflight: CloudPreflight | undefined = preflightQuery.data
   // The platform signal can be missing (still loading, or an older gateway), so
@@ -1097,7 +1162,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   // Prefer the polled detail, but fall back to the list's copy so the card (and its
   // device code) is present on the very first render after a remount, before the
   // status query has resolved.
-  const activeJob = launchStatusQuery.data ?? inProgress[0] ?? null
+  const activeJob = launchDetail ?? inProgress[0] ?? null
 
   // A finished launch's card (it needs nothing more) closes by its button, or by
   // itself LAUNCH_CARD_SHOWN_MS after its last write, and stays closed after a
@@ -1116,13 +1181,16 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   const [closedBefore, setClosedBefore] = useState<number>(readLaunchesClosedBefore)
   const cardJob =
     activeJob && (
-      (launchCardClosable(activeJob) && dismissedLaunches.includes(activeJob.id))
+      // An app's host that is going: its record stays for the app, not for a card.
+      hostIsGoing(activeJob)
+      || (launchCardClosable(activeJob) && dismissedLaunches.includes(activeJob.id))
       || (closedBefore > 0 && isTerminal(activeJob) && activeJob.created_at <= closedBefore)
     ) ? null : activeJob
-  // Closing a failed launch that left nothing also drops its record. The card is
-  // closed either way; a delete that fails is said in the panel's closable notice,
-  // and the next launch's own cleanup removes the record. A 404 means another close
-  // or that cleanup removed it first.
+  // Closing a failed launch that left nothing also drops its record, unless an app
+  // launched it: the app reads why it failed there. The card is closed either way; a
+  // delete that fails is said in the panel's closable notice, and the next launch's own
+  // cleanup removes the record. A 404 means another close or that cleanup removed it
+  // first.
   const closeLaunchCard = useCallback((id: string) => {
     if (cardJob?.id !== id || cardJob.status !== 'failed') {
       dismissLaunch(id)
@@ -1131,7 +1199,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
     const at = Math.max(closedBefore, cardJob.created_at)
     setClosedBefore(at)
     writeLaunchesClosedBefore(at)
-    if (cardJob.left_nothing) {
+    if (cardJob.left_nothing && !cardJob.launched_by) {
       api.cloudLaunchDelete(id)
         .catch((e: unknown) => {
           if (e instanceof ApiError && e.status === 404) return
@@ -1229,8 +1297,23 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
         .filter((t): t is string => !!t),
     )
     const next = new Set([...deletingTags].filter(t => liveTags.has(t)))
-    if (next.size !== deletingTags.size) setDeletingTags(next)
-  }, [instances, cloudTagByInstanceId, deletingTags])
+    if (next.size !== deletingTags.size) {
+      setDeletingTags(next)
+      // What the teardown recorded before the row went, such as an archive left in S3.
+      reloadLaunches()
+    }
+  }, [instances, cloudTagByInstanceId, deletingTags, reloadLaunches])
+
+  useEffect(() => {
+    if (!focusSwitch.current) return
+    // Kept until the other state's switch is drawn: a first visit's turn-on passes the loading card.
+    const target = (disabled ? offSettings : onSettings).current?.querySelector<HTMLElement>('[data-setting-key="instances.enabled"] [role="switch"]')
+    if (!target) return
+    focusSwitch.current = false
+    // Only focus the switch took with it: a control the person moved to keeps theirs.
+    if (document.activeElement && document.activeElement !== document.body) return
+    target.focus()
+  }, [disabled, instancesQuery.isLoading, instancesQuery.isSuccess])
 
   // ── Initial load: don't render the full UI until we know whether the
   //    feature is enabled. Without this the panel flashes the tabbed form
@@ -1260,7 +1343,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
     return (
       <div className="space-y-4">
         <Card>
-          <div className="flex items-center gap-2 text-text font-medium mb-1" data-setting-label={i18nT('pages.settings.instancesPanel.enable_remote_crew_management')}>
+          <div className="flex items-center gap-2 text-text font-medium mb-1" data-setting-label={i18nT('pages.settings.remoteCrewPanel.use_remote_crew')}>
             <Server className="lucide-inline" /> {i18nT('pages.settings.instancesPanel.multi_instance_management_is_off')}
           </div>
           {restartPending && (
@@ -1269,15 +1352,16 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
               <span><Trans i18nKey="pages.settings.instancesPanel.disabled_restart_to_tear_down_tunnels" components={{ cmd: <code className="text-text">{i18nT('pages.settings.instancesPanel.kirocrew_restart')}</code> }} /></span>
             </div>
           )}
-          <div className="mt-3 flex items-center gap-1.5">
-            <Btn primary onClick={() => enableMutation.mutate()} disabled={enableMutation.isPending}>
-              <Power className="lucide-inline" /> {enableMutation.isPending ? i18nT('pages.settings.instancesPanel.enabling') : i18nT('pages.settings.instancesPanel.enable_remote_crew_management')}
-            </Btn>
-            <InfoTip text={i18nT('pages.settings.instancesPanel.enable_it_to_let_this_gateway_open_ssh_tunnels_t')} />
-          </div>
-          <ErrorNotice message={actionErr} askAgent className="mt-2" />
         </Card>
         <SharedCrewsCards />
+        <CrewSection label={i18nT('pages.settings.remoteCrewPanel.settings_section')} testId="remote-crew-settings">
+          <Card className="divide-y divide-border">
+            <div ref={offSettings}>
+              <UseRemoteCrewToggle checked={false} busy={enableMutation.isPending || (enableMutation.isSuccess && instancesQuery.fetchStatus === 'paused')} onChange={next => { if (next) enableMutation.mutate() }} />
+              <ErrorNotice message={actionErr} askAgent className="mb-2" />
+            </div>
+          </Card>
+        </CrewSection>
       </div>
     )
   }
@@ -1302,6 +1386,15 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
           footer={actionErrRaw?.for === actionErr ? <RawTunnelError text={actionErrRaw.text} /> : undefined}
         />
       )}
+      {launches.filter(j => j.source_left && !seenSourceLeft.includes(j.id)).map(j => (
+        <ErrorNotice
+          key={j.id}
+          message={j.source_left}
+          onDismiss={() => closeSourceLeft(j.id)}
+          className="mb-3"
+          askAgent
+        />
+      ))}
       {chainRefusal && (
         // askAgent on: the reason names a limit of the arrangement (too deep, a
         // loop) rather than something to retype here, so the next step is a
@@ -1412,15 +1505,15 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
         <PrereqCard
           profile={profile} setProfile={setProfile} region={region} setRegion={setRegion} regionOk={regionOk}
           runCheck={runCheck} checkedProfile={checkedProfile} checkedRegion={checkedRegion} checkStale={checkStale}
-          preflightQuery={preflightQuery} errMsg={errMsg} copyPolicy={copyPolicy} copyCommand={copyCommand}
-          copied={copied} policyNotice={policyNotice} copyErr={copyErr}
+          preflightQuery={preflightQuery} errMsg={errMsg} copyPolicy={policy => copyPolicy('policy', policy)} copyCommand={copyCommand}
+          copies={copies}
         />
 
         <LaunchFormCard
           profile={profile} region={region} customType={launchCustomType} customTypeOffered={customTypeOffered} setCustomType={setCustomType} sizeKey={sizeKey} setSizeKey={setSizeKey} showMoreSizes={showMoreSizes} setShowMoreSizes={setShowMoreSizes}
           subnetId={subnetId} setSubnetId={v => { setSubnetId(v); setSubnetErr(null) }} subnetErr={subnetErr} identityQuery={identityQuery} identityChosen={identityChosen}
           identityUnknownCause={identityUnknownCause} identityRadioShown={identityRadioShown} identityMode={identityMode}
-          identityStartUrl={identityStartUrl} identityStartUrlOk={identityStartUrlOk} identityRegion={identityRegion}
+          identityStartUrl={identityStartUrl} identityStartUrlProblem={identityStartUrlProblem} identityRegion={identityRegion}
           identityRegionOk={identityRegionOk} onIdentity={chooseIdentity} launchBuiltin={launchBuiltin}
           launchReady={launchReady} alreadyLaunched={alreadyLaunched} launching={launchMutation.isPending}
           setupRunning={setupRunning} launchFailed={launchFailed} launchFailedNothingCreated={launchFailedNothingCreated}
@@ -1490,6 +1583,18 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
             signinNotice={signinNotice && signinNotice.jobId === cardJob.id ? signinNotice : null}
             onSkipSignin={id => signinSkipMutation.mutate(id)}
             skippingSignin={signinSkipMutation.isPending}
+            // A gateway that cannot launch refuses the policy read as well.
+            policyHelp={launcherNeedsPosix ? undefined : (
+              <div className="mt-3">
+                <p className="m-0 text-[13px] text-text">{i18nT('pages.settings.remoteCrewPanel.launch_denied_policy', { profile: cardJob.profile || i18nT('pages.settings.instancesPanel.default_credential_chain') })}</p>
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <CopyPolicyAction answer={copies[`launch:${cardJob.id}`]} onCopy={policy => copyPolicy(`launch:${cardJob.id}`, policy)} />
+                </div>
+                {/* No hand-off: like the card's own error, it sits beside the live
+                    launch form (profile, size, subnet), which navigating away discards. */}
+                <ErrorNotice variant="inline" className="mt-1.5" message={copies[`launch:${cardJob.id}`]?.error} />
+              </div>
+            )}
           />
         )}
       </div>
@@ -1566,7 +1671,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
                   signinNotice={signinNotice && signinNotice.jobId === signinJobIdFor(inst) ? signinNotice : null}
                   busy={busy}
                   connectBlocked={needsRestart}
-                  deleting={inst.ssm_target ? deletingTags.has(cloudTagByInstanceId.get(inst.ssm_target) ?? '') : false}
+                  deleting={inst.ssm_target ? deletingTags.has(cloudTagByInstanceId.get(inst.ssm_target) ?? '') || removingInstanceIds.has(inst.ssm_target) : false}
                   confirmDelete={confirmDeleteTag !== null && confirmDeleteTag === (inst.ssm_target ? cloudTagByInstanceId.get(inst.ssm_target) : null)}
                   confirmRemove={confirmRemoveId === inst.id}
                   onConnect={id => connectMutation.mutate(id)}
@@ -1661,7 +1766,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
               {launchRows.map(listed => {
                 // The polled copy outranks the list's snapshot, as for a crew
                 // row: the sign-in code must show the moment the gateway has it.
-                const job = launchStatusQuery.data?.id === listed.id ? launchStatusQuery.data : listed
+                const job = launchDetail?.id === listed.id ? launchDetail : listed
                 return (
                   <SettingUpRow
                     key={job.id}
@@ -1689,7 +1794,28 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
 
       <SharedCrewsCards pageListsPersonalCrews />
 
-      <RemoteCrewSettingsSection instances={instances} defaultDestination={instancesQuery.data?.default_destination ?? ''} />
+      <div ref={onSettings} className="contents"><RemoteCrewSettingsSection
+        instances={instances}
+        defaultDestination={instancesQuery.data?.default_destination ?? ''}
+        listRead={instancesQuery.isSuccess}
+        readPaused={instancesQuery.fetchStatus === 'paused'}
+        // Empty the rows first: a refused re-read keeps the last list, whose rows would stay
+        // selectable. The query stays settled, so the page never falls back to its loading card.
+        onTurnedOff={() => {
+          setActionErr(null)
+          setRestartPending(true)
+          focusSwitch.current = true
+          // A crew pane left in front would have no tab or host bar to leave it by: the local Crew comes
+          // forward. Warm entries are left to the warm keeper, which keeps relayed panes and their drafts.
+          const activeId = appStore.getState().instances.activeId
+          if (activeId && instances.some(i => i.id === activeId)) dispatch(setActiveId(null))
+          queryClient.setQueryData<typeof instancesQuery.data>(['instances'], d => d && { ...d, instances: [] })
+          // The focus request belongs to this turn-off only: dropped unless its re-read says off.
+          return queryClient.invalidateQueries({ queryKey: ['instances'] }).finally(() => {
+            if (!isInstancesDisabledError(queryClient.getQueryState(['instances'])?.error)) focusSwitch.current = false
+          })
+        }}
+      /></div>
 
       {addMode !== null && (
         <AddCrewModal

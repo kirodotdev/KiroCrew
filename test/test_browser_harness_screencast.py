@@ -1081,6 +1081,35 @@ async def test_an_opaque_frame_that_moved_or_went_between_queries_is_not_kept(
 
 
 @pytest.mark.asyncio
+async def test_a_page_with_a_frame_to_enter_gives_the_mask_world_the_walkers_rule_once() -> None:
+    """The mask query says when it met a same-origin frame in a world without the rule: the
+    world gets it and is asked again, that late answer keeps no frame, and later queries
+    send the short query only."""
+    stream, relay, _clock, _sink = make_stream()
+    ruled = False
+
+    def _evaluate() -> dict[str, Any]:
+        nonlocal ruled
+        if relay.calls[-1][1]["expression"] == sc.mask_rule():
+            ruled = True
+            return {"result": {"type": "undefined"}}
+        value = {"boxes": [], "frames": [] if ruled else [[1, 1, 9, 9]], "named": []}
+        return {"result": {"value": {**value, "ruled": ruled, "sx": 0, "sy": 0}}}
+
+    relay.answers["Runtime.evaluate"] = _evaluate
+    await stream.start()
+    relay.calls.clear()
+    ruled = False
+    reply, late = await stream._mask_query(stream.session_id)
+    assert late is True and reply["result"]["value"]["frames"] == []
+    asked = [call[1]["expression"] for call in relay.calls if call[0] == "Runtime.evaluate"]
+    assert asked == [sc._MASK_JS, sc.mask_rule(), sc._MASK_JS]
+    relay.calls.clear()
+    assert (await stream._mask_query(stream.session_id))[1] is False
+    assert len(relay.calls) == 1
+
+
+@pytest.mark.asyncio
 async def test_chrome_hiding_the_tab_is_logged_once_and_a_shown_report_is_not(caplog) -> None:
     """Chrome draws no frame of a hidden tab (a covered or minimised window), so the
     card waits whatever it asks; the log line is how a report of that is traced."""

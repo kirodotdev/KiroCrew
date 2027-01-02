@@ -8,18 +8,37 @@ print, so no real ssh, network or user config is touched.
 from __future__ import annotations
 
 import glob as globlib
+import io
 import os
+import re
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
+import threading
 
 import pytest
 
-from kiro_crew import platform_compat, sandbox, sandbox_spawn, sandbox_tiers
-from kiro_crew.security import argv_floor_hosts, ssh_config_route
+from kiro_crew import (
+    platform_compat,
+    sandbox,
+    sandbox_spawn,
+    sandbox_tiers,
+    security,
+    windows_acl,
+)
+from kiro_crew.security import (
+    argv_floor_hosts,
+    call_views,
+    shell_normalizer,
+    ssh_config_route,
+)
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 HOST = "proxy-only.example"
+# Kept before the suite's conftest pins every host to "not this machine".
+_REAL_RESOLVED_HOST_VERDICT = argv_floor_hosts._resolved_host_verdict
 
 
 @pytest.fixture
@@ -40,7 +59,11 @@ def config_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(argv_floor_hosts, "_NETLINK_ADDRS_PUBLISHED", True)
     monkeypatch.setattr(argv_floor_hosts, "_kernel_says_own_address", lambda *_a, **_k: False)
     # A hop's own lookup: these names resolve, every other name does not exist.
-    dns = {"jump.example": "198.51.100.7", "loopalias.example": "127.0.0.1"}
+    dns = {
+        "jump.example": "198.51.100.7",
+        "bastion-east.corp.example": "198.51.100.7",
+        "loopalias.example": "127.0.0.1",
+    }
 
     def _gai(name, *_args, **_kwargs):
         if name not in dns:
@@ -62,6 +85,7 @@ def ssh_g(monkeypatch):
 
     class _Stub:
         stdout = ""
+        stdout_by_host: "dict[str, str]" = {}
         returncode = 0
         backend = "namespace"
         mode = "auto"
@@ -76,6 +100,7 @@ def ssh_g(monkeypatch):
         read_modes: "list[str]" = []
 
     stub = _Stub()
+    stub.stdout_by_host = {}
     stub.hidden, stub.calls, stub.wraps, stub.snapshots, stub.bare = {}, [], [], [], []
     stub.reads, stub.globs, stub.read_modes = [], [], []
 
@@ -123,7 +148,8 @@ def ssh_g(monkeypatch):
             stub.on_run()
         stub.snapshots.append(kwargs["input"].decode("utf-8"))
         stub.calls.append({"argv": inner, **kwargs})
-        return subprocess.CompletedProcess(inner, stub.returncode, stub.stdout.encode(), b"")
+        out = stub.stdout_by_host.get(inner[-1], stub.stdout)
+        return subprocess.CompletedProcess(inner, stub.returncode, out.encode(), b"")
 
     def _bare(*args, **_kwargs):
         stub.bare.append(args)
@@ -367,14 +393,6 @@ def test_ssh_g_uses_stdin_without_a_named_snapshot(ssh_g, monkeypatch, snapshot)
     assert call["input"] == snapshot.encode("utf-8")
     assert call["stdin"] is None
     assert ssh_g.snapshots == [snapshot]
-
-
-def test_ssh_g_refuses_windows_without_spawning(ssh_g, monkeypatch):
-    monkeypatch.setattr(ssh_config_route, "IS_WINDOWS", True)
-    ssh_g.stdout = _effective()
-    assert ssh_config_route._ssh_g(HOST, "Host other.example\n", "auto") is None
-    assert ssh_g.wraps == []
-    assert ssh_g.calls == []
 
 
 def test_ssh_g_reads_exactly_the_scanned_bytes(config_dir, ssh_g):
@@ -856,6 +874,80 @@ def test_a_block_that_sets_a_destination_key_for_the_hop_refuses(config_dir, ssh
         _STOCK_SYSTEM_CONFIGS["debian"] + section
     )
     ssh_g.stdout = _effective(**{form: _FORM_VALUES[form]})
+    # An `ssh -W` hop whose own route is one plain ProxyCommand is the supported
+    # bastion route, so it clears once the hop is answered with that route. The stub
+    # otherwise answers the hop with the target's route, a chain, which stays refused.
+    hop_is_plain_proxy = form == "proxycommand" and "ProxyCommand" in section and "%h %p" in section
+    if hop_is_plain_proxy:
+        ssh_g.stdout_by_host = {
+            "jump.example": _effective(hostname="jump.example", proxycommand="dial %h %p")
+        }
+    assert ssh_config_route.route_is_not_self(HOST) is hop_is_plain_proxy
+
+
+def test_a_bastion_layout_that_marks_its_bastions_proxycommand_none_clears(config_dir, ssh_g):
+    # The broad "do not proxy" block also matches the bastion: `!bastion-???` skips
+    # only three-letter names. `ProxyCommand none` there is a direct connection.
+    target = "gamma-1.us-east-1.example"
+    (config_dir / "config").write_text(
+        "Host *\n    PubkeyAcceptedKeyTypes +ssh-rsa-cert-v01@openssh.com\n"
+        "Host bastion-??? bastion-???.corp.example\n    ProxyCommand none\n"
+        "Host *.corp.example *corp*.example !bastion-???.corp.example\n    ProxyCommand none\n"
+        "Host *.us-east-1.example *.us-east-1.example.\n"
+        "    ProxyCommand ssh -W %h:%p bastion-east.corp.example\n"
+    )
+    ssh_g.stdout = _effective(
+        hostname=target, proxycommand="ssh -W %h:%p bastion-east.corp.example"
+    )
+    assert ssh_config_route.route_is_not_self(target) is True
+
+
+@pytest.mark.parametrize(
+    ("config", "cleared"),
+    [
+        pytest.param("Host jump.example\n  ProxyCommand none\n", True, id="space"),
+        pytest.param("Host jump.example\n  ProxyCommand=none\n", True, id="equals"),
+        pytest.param("Host jump.example\n  ProxyCommand = none\n", True, id="spaced-equals"),
+        pytest.param("Host jump.example\n  PROXYCOMMAND none\n", True, id="keyword-case"),
+        # OpenSSH 7.x reads it as a jump through a host named `none`.
+        pytest.param("Host jump.example\n  ProxyJump none\n", False, id="proxyjump-none"),
+        pytest.param('Host jump.example\n  ProxyCommand "none"\n', False, id="quoted-value"),
+        pytest.param("Host jump.example\n  ProxyCommand NONE\n", False, id="value-case"),
+        pytest.param("Host jump.example\n  ProxyCommand none # x\n", False, id="comment"),
+        pytest.param("Host jump.example\n  HostName none\n", False, id="hostname-none"),
+        pytest.param(
+            "Host jump.example\n  ProxyCommand none\n  HostName 127.0.0.1\n",
+            False,
+            id="with-hostname",
+        ),
+        pytest.param(
+            "Host jump.example\n  ProxyJump 127.0.0.1\nHost jump.*\n  ProxyCommand none\n",
+            False,
+            id="route-before",
+        ),
+        pytest.param(
+            "Host jump.*\n  ProxyCommand none\nHost jump.example\n  ProxyJump 127.0.0.1\n",
+            False,
+            id="route-after",
+        ),
+    ],
+)
+def test_only_an_exact_proxycommand_none_leaves_the_hop_unrouted(
+    config_dir, ssh_g, config, cleared
+):
+    (config_dir / "config").write_text(config)
+    ssh_g.stdout = _effective(proxycommand="ssh -W %h:%p jump.example")
+    assert ssh_config_route.route_is_not_self(HOST) is cleared
+
+
+def test_a_proxycommand_none_block_some_target_spellings_skip_still_refuses(config_dir, ssh_g):
+    # ssh keeps the first ProxyCommand it reads: the none block makes the checked
+    # spelling direct, while `ssh proxy-only.example.` skips it and takes the nc route.
+    (config_dir / "config").write_text(
+        f"Host {HOST}\n  ProxyCommand none\n"
+        "Host *.example *.example.\n  HostName 198.51.100.9\n  ProxyCommand nc 127.0.0.1 22\n"
+    )
+    ssh_g.stdout = _effective()
     assert ssh_config_route.route_is_not_self(HOST) is False
 
 
@@ -1040,3 +1132,716 @@ def test_a_route_every_spelling_shares_is_still_cleared(config_dir, ssh_g, confi
     (config_dir / "config").write_text(config, encoding="utf-8")
     ssh_g.stdout = effective
     assert ssh_config_route.route_is_not_self(HOST) is True
+
+
+_BASTION = "bastion-iad.corp.example"
+_BASTION_CONFIG = (
+    "Host *.us-east-1.example\n    ProxyCommand ssh -W %h:%p bastion-iad.corp.example\n"
+    "Host bastion-iad.corp.example\n    ProxyCommand /usr/local/bin/hopproxy proxy %h\n"
+)
+
+
+@pytest.fixture
+def bastion_route(config_dir, ssh_g):
+    """A host behind a bastion that only a proxy program reaches (no DNS answer)."""
+    (config_dir / "config").write_text(_BASTION_CONFIG)
+    target = "gamma-1.us-east-1.example"
+    ssh_g.stdout_by_host = {
+        target: _effective(hostname=target, proxycommand=f"ssh -W %h:%p {_BASTION}"),
+        _BASTION: _effective(hostname=_BASTION, proxycommand="/usr/local/bin/hopproxy proxy %h"),
+    }
+    return target
+
+
+def test_a_bastion_reached_by_a_plain_proxy_command_clears(bastion_route):
+    assert ssh_config_route.route_is_not_self(bastion_route) is True
+
+
+@pytest.mark.parametrize(
+    "hop_route",
+    [
+        pytest.param(
+            _effective(hostname=_BASTION, proxycommand="/usr/local/bin/hopproxy proxy %h; id"),
+            id="shell-syntax",
+        ),
+        pytest.param(
+            _effective(hostname=_BASTION, proxycommand="ssh -W %h:%p other.example"),
+            id="hop-chain",
+        ),
+        pytest.param(
+            _effective(
+                hostname=_BASTION, proxycommand="/usr/local/bin/hopproxy proxy %h", proxyjump="j"
+            ),
+            id="also-a-jump",
+        ),
+        pytest.param(
+            _effective(hostname="crew-host", proxycommand="/usr/local/bin/hopproxy proxy %h"),
+            id="non-network-hostname",
+        ),
+        pytest.param(
+            _effective(hostname="203.0.113.55", proxycommand="/usr/local/bin/hopproxy proxy %h"),
+            id="own-address",
+        ),
+        pytest.param(
+            _effective(hostname="loopalias.example", proxycommand="/usr/local/bin/hopproxy %h"),
+            id="resolves-to-loopback",
+        ),
+        pytest.param(
+            _effective(hostname=_BASTION, proxycommand="/usr/local/bin/hopproxy proxy"),
+            id="no-destination",
+        ),
+    ],
+)
+def test_a_bastion_route_that_is_not_a_plain_proxy_command_refuses(bastion_route, ssh_g, hop_route):
+    ssh_g.stdout_by_host[_BASTION] = hop_route
+    assert ssh_config_route.route_is_not_self(bastion_route) is False
+
+
+def test_a_bastion_that_is_this_machine_by_name_refuses(bastion_route, ssh_g, monkeypatch):
+    monkeypatch.setattr(argv_floor_hosts, "_own_host_names", lambda: frozenset({_BASTION}))
+    assert ssh_config_route.route_is_not_self(bastion_route) is False
+
+
+def test_a_bastion_with_no_proxy_and_no_dns_answer_still_refuses(bastion_route, ssh_g):
+    ssh_g.stdout_by_host[_BASTION] = _effective(hostname=_BASTION)
+    assert ssh_config_route.route_is_not_self(bastion_route) is False
+
+
+_WINDOWS_SSH = r"C:\Windows\System32\OpenSSH\ssh.exe"
+_WINDOWS_SSH_SLASHES = _WINDOWS_SSH.replace("\\", "/")
+_WINDOWS_BASTION_CONFIG = f"""Host bastion-??? *.corp.example
+    ProxyCommand none
+Host {HOST}
+    ProxyCommand ssh -W %h:%p bastion-east.corp.example
+"""
+
+
+@pytest.fixture
+def windows(config_dir, monkeypatch):
+    """Native Windows with the unsandboxed-exec setting on; only ``ssh`` is a stub.
+
+    The config readers' own program text runs here, in this process. ``spawned``
+    holds every argv handed to the spawn chokepoint.
+    """
+
+    class _Windows:
+        allowed = True
+        network_drive = None  # a path prefix that stands for a mapped network drive
+        on_spawn = None
+        mode = "auto"
+        stdout = _effective(hostname=HOST, proxycommand="ssh -W %h:%p bastion-east.corp.example")
+        spawned: "list[list[str]]" = []
+        snapshots: "list[str]" = []
+        snapshot_files: "list[str]" = []
+
+    stub = _Windows()
+    stub.spawned, stub.snapshots, stub.snapshot_files = [], [], []
+
+    def _reader(argv):
+        assert argv[1:4] == ["-I", "-S", "-c"], argv
+        out, code = io.BytesIO(), 0
+        with monkeypatch.context() as child:
+            child.setattr(sys, "argv", ["-c", *argv[5:]])
+            child.setattr(sys, "stdout", io.TextIOWrapper(out, write_through=True))
+            try:
+                # nosemgrep: python.lang.security.audit.exec-detected.exec-detected
+                exec(compile(argv[4], "reader", "exec"), {})
+            except SystemExit as exc:
+                code = exc.code
+            return subprocess.CompletedProcess(argv, code, out.getvalue(), b"")
+
+    def _wrap(argv, _mode, *, env=None, **_kwargs):
+        stub.spawned.append(list(argv))
+        if stub.on_spawn is not None:
+            stub.on_spawn()
+        return list(argv), dict(env or {}), None
+
+    def _run(argv, **_kwargs):
+        if argv[0] == sys.executable:
+            return _reader(argv)
+        assert argv[:3] == [_WINDOWS_SSH, "-G", "-F"], argv
+        with open(argv[3], encoding="utf-8", newline="") as fh:
+            stub.snapshots.append(fh.read())
+        stub.snapshot_files.append(argv[3])
+        return subprocess.CompletedProcess(argv, 0, stub.stdout.encode(), b"")
+
+    (config_dir / "config").write_text(_WINDOWS_BASTION_CONFIG, encoding="utf-8")
+    monkeypatch.setattr(ssh_config_route, "IS_WINDOWS", True)
+    monkeypatch.setenv("HOME", os.path.expanduser("~"))
+    monkeypatch.delenv("HOMEDRIVE", raising=False)
+    monkeypatch.delenv("HOMEPATH", raising=False)
+    if os.name != "nt":
+        # Stands in for a drive letter path: this host's temporary paths have none.
+        monkeypatch.setattr(
+            ssh_config_route,
+            "_WINDOWS_DRIVE_PATH_RE",
+            re.compile(r"/[^/:][^:]*"),
+            raising=False,  # so the tests fail on an answer, not in setup, without the fix
+        )
+    monkeypatch.setattr(
+        platform_compat, "trusted_system_bin", lambda name: _WINDOWS_SSH if name == "ssh" else None
+    )
+
+    def _is_local(path):
+        if stub.network_drive is None:
+            return True
+        return not os.path.normcase(path).startswith(os.path.normcase(stub.network_drive))
+
+    monkeypatch.setattr(windows_acl, "volume_is_local", _is_local)
+    monkeypatch.setattr(
+        platform_compat,
+        "trusted_system_bin_quiet",
+        lambda name: _WINDOWS_SSH if name == "ssh" else None,
+    )
+    monkeypatch.setattr(sandbox, "_allow_unsandboxed_exec", lambda: stub.allowed)
+    monkeypatch.setattr(sandbox_tiers, "configured_sandbox_mode", lambda: stub.mode)
+    monkeypatch.setattr(sandbox, "effective_sandbox_mode", lambda mode: mode)
+    monkeypatch.setattr(sandbox, "detect_backend", lambda _mode="auto": "none")
+    monkeypatch.setattr(sandbox_spawn, "sandboxed_spawn_argv", _wrap)
+    monkeypatch.setattr(sandbox, "run_limited", _run)
+    return stub
+
+
+@pytest.mark.parametrize("mode", ["auto", "off"])
+def test_windows_with_the_setting_on_clears_a_bastion_route(windows, mode):
+    windows.mode = mode
+    assert ssh_config_route.route_is_not_self(HOST) is True
+    assert windows.snapshots == [_WINDOWS_BASTION_CONFIG + "Match all\n"]
+
+
+def test_windows_keeps_the_snapshot_in_the_ssh_folder_and_deletes_it(
+    windows, config_dir, monkeypatch
+):
+    def _no_temp_folder():
+        raise AssertionError("the temporary folder may be shared or on the network")
+
+    private = []
+    monkeypatch.setattr(tempfile, "gettempdir", _no_temp_folder)
+    monkeypatch.setattr(
+        platform_compat,
+        "restrict_dir_to_owner",
+        lambda folder: private.append((folder, os.listdir(folder))),
+    )
+    assert ssh_config_route.route_is_not_self(HOST) is True
+    (name,) = windows.snapshot_files
+    assert private == [(os.path.dirname(name), [])]  # locked before the text was written
+    assert os.path.dirname(os.path.dirname(name)) == str(config_dir)
+    assert os.path.basename(os.path.dirname(name)).startswith(".")  # no ``*`` Include matches it
+    assert os.listdir(config_dir) == ["config"]
+
+
+@pytest.mark.parametrize("mode", ["auto", "standard", "strict", "off"])
+def test_windows_with_the_setting_off_reads_and_runs_nothing(windows, monkeypatch, mode):
+    windows.allowed = False
+    windows.mode = mode
+    looked = []
+    monkeypatch.setattr(ssh_config_route.os.path, "lexists", lambda path: looked.append(path))
+    assert ssh_config_route.route_is_not_self(HOST) is False
+    assert (looked, windows.spawned) == ([], [])
+
+
+@pytest.mark.parametrize("mode", ["auto", "off"])
+def test_windows_stops_when_the_setting_goes_off_during_the_proof(windows, mode):
+    windows.mode = mode
+    windows.on_spawn = lambda: setattr(windows, "allowed", False)
+    assert ssh_config_route.route_is_not_self(HOST) is False
+    assert len(windows.spawned) == 1
+
+
+@pytest.mark.parametrize("name", ["config", "*.conf"])
+def test_windows_opens_no_include_on_a_mapped_network_drive(windows, config_dir, tmp_path, name):
+    drive = tmp_path / "mapped"
+    drive.mkdir()
+    (drive / "config").write_text("User x\n", encoding="utf-8")
+    windows.network_drive = str(drive)
+    include = (drive / name).as_posix()
+    (config_dir / "config").write_text(f"Include {include}\n", encoding="utf-8")
+    assert ssh_config_route.route_is_not_self(HOST) is False
+    assert [argv[5] for argv in windows.spawned] == [str(config_dir / "config")]
+
+
+def test_windows_does_not_look_for_a_config_on_a_network_home(windows, config_dir, monkeypatch):
+    windows.network_drive = str(config_dir)
+    looked = []
+    monkeypatch.setattr(ssh_config_route.os.path, "lexists", lambda path: looked.append(path))
+    assert ssh_config_route.route_is_not_self(HOST) is False
+    assert (looked, windows.spawned) == ([], [])
+
+
+def test_windows_refuses_a_linked_config_file(windows, config_dir, monkeypatch):
+    config = str(config_dir / "config")
+    monkeypatch.setattr(platform_compat, "is_link_or_junction", lambda path: path == config)
+    assert ssh_config_route.route_is_not_self(HOST) is False
+    assert windows.spawned == []
+
+
+def test_windows_does_not_probe_through_a_linked_ssh_folder(windows, config_dir, monkeypatch):
+    target = config_dir.with_name("target")
+    target.mkdir()
+    (target / "config").write_text(_WINDOWS_BASTION_CONFIG, encoding="utf-8")
+    shutil.rmtree(config_dir)
+    platform_compat.symlink_or_junction(target, config_dir)
+    looked = []
+    monkeypatch.setattr(os.path, "lexists", lambda path: looked.append(path))
+    assert ssh_config_route.route_is_not_self(HOST) is False
+    assert (looked, windows.spawned) == ([], [])
+
+
+@pytest.mark.parametrize("pattern", ["linked/x.conf", "*/x.conf"])
+def test_windows_refuses_before_reading_a_linked_or_wildcard_folder(windows, config_dir, pattern):
+    target = config_dir.with_name("target")
+    target.mkdir()
+    (target / "x.conf").write_text("User x\n", encoding="utf-8")
+    platform_compat.symlink_or_junction(target, config_dir / "linked")
+    config = config_dir / "config"
+    config.write_text(f"Include {pattern}\n", encoding="utf-8")
+    assert ssh_config_route.route_is_not_self(HOST) is False
+    assert [argv[5] for argv in windows.spawned] == [str(config)]
+
+
+def test_a_host_without_a_backend_off_windows_ignores_the_setting(windows, monkeypatch):
+    monkeypatch.setattr(ssh_config_route, "IS_WINDOWS", False)
+    assert ssh_config_route.route_is_not_self(HOST) is False
+    assert windows.spawned == []
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    [
+        _effective(hostname="127.0.0.1", proxycommand="ssh -W %h:%p bastion-east.corp.example"),
+        _effective(hostname="203.0.113.55", proxycommand="ssh -W %h:%p bastion-east.corp.example"),
+        _effective(hostname=HOST, proxycommand="ssh -W %h:%p loopalias.example"),
+        _effective(hostname="localhost"),
+    ],
+    ids=["loopback", "own-address", "own-bastion", "rewrite-to-localhost"],
+)
+def test_windows_still_refuses_a_route_to_this_machine(windows, stdout):
+    windows.stdout = stdout
+    assert ssh_config_route.route_is_not_self(HOST) is False
+    assert len(windows.snapshots) == 1
+
+
+def test_windows_reads_an_include_glob(windows, config_dir):
+    (config_dir / "conf.d").mkdir()
+    (config_dir / "conf.d" / "b.conf").write_text("User b\n", encoding="utf-8")
+    (config_dir / "conf.d" / "a.conf").write_text("User a\n", encoding="utf-8")
+    (config_dir / "config").write_text("Include conf.d/*\n", encoding="utf-8")
+    assert ssh_config_route.route_is_not_self(HOST) is True
+    assert windows.snapshots == ["User a\nMatch all\nUser b\nMatch all\nMatch all\n"]
+
+
+@pytest.mark.parametrize("line", ['Match exec "calc.exe"', 'Match host x !"ex"ec calc.exe'])
+def test_windows_never_hands_ssh_a_config_that_runs_a_command(windows, config_dir, line):
+    (config_dir / "config").write_text(f"{line}\n  User x\n", encoding="utf-8")
+    assert ssh_config_route.route_is_not_self(HOST) is False
+    assert windows.snapshots == []
+
+
+@pytest.mark.parametrize("included", [False, True])
+@pytest.mark.parametrize("marks", [1, 2])
+def test_windows_sees_match_exec_behind_a_byte_order_mark(windows, config_dir, included, marks):
+    # Windows OpenSSH skips the mark and would run the command.
+    target = config_dir / "config"
+    if included:
+        target.write_text("Include extra.conf\n", encoding="utf-8")
+        target = config_dir / "extra.conf"
+    target.write_text("\ufeff" * marks + "Match exec calc.exe\n  User x\n", encoding="utf-8")
+    assert ssh_config_route.route_is_not_self(HOST) is False
+    assert windows.snapshots == []
+
+
+def test_windows_reads_a_config_saved_with_a_byte_order_mark(windows, config_dir):
+    (config_dir / "config").write_text("\ufeff" + _WINDOWS_BASTION_CONFIG, encoding="utf-8")
+    assert ssh_config_route.route_is_not_self(HOST) is True
+    assert windows.snapshots == [_WINDOWS_BASTION_CONFIG + "Match all\n"]
+
+
+def test_windows_refuses_a_config_openssh_would_stop_reading_early(windows, config_dir):
+    text = _WINDOWS_BASTION_CONFIG + "\x1a\nUser x\n"
+    (config_dir / "config").write_text(text, encoding="utf-8")
+    assert ssh_config_route.route_is_not_self(HOST) is False
+    assert windows.snapshots == []
+
+
+def test_windows_refuses_a_glob_match_openssh_would_skip_for_its_case(windows, monkeypatch):
+    found = subprocess.CompletedProcess([], 0, b"C:\\conf.d\\A.CONF\0", b"")
+    monkeypatch.setattr(ssh_config_route, "_windows_reader", lambda *_args: [])
+    monkeypatch.setattr(ssh_config_route, "_run_sandboxed", lambda *_args: found)
+    assert ssh_config_route._glob_in_sandbox("C:/conf.d/*.CONF", "auto") == ["C:\\conf.d\\A.CONF"]
+    for pattern in ("C:/conf.d/*.conf", "C:/conf.d/[!B]*.CONF", "C:/conf.d/?.CONF"):
+        with pytest.raises(ssh_config_route._Unknowable):
+            ssh_config_route._glob_in_sandbox(pattern, "auto")
+
+
+def test_windows_writes_no_snapshot_into_a_folder_it_cannot_lock(windows, config_dir, monkeypatch):
+    def _refused(_folder):
+        raise OSError("access list not set")
+
+    monkeypatch.setattr(platform_compat, "restrict_dir_to_owner", _refused)
+    assert ssh_config_route.route_is_not_self(HOST) is False
+    assert (windows.snapshots, os.listdir(config_dir)) == ([], ["config"])
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "//files.example/share/config",
+        "//files.example/share/*",
+        r"\\\\files.example\\share\\config",
+        r"\\\\.\\pipe\\config",
+        r"\\\\?\\C:\\config",
+        "C:config",
+        "config:stream",
+    ],
+)
+def test_windows_opens_no_include_that_names_no_drive_path(windows, config_dir, target):
+    (config_dir / "config").write_text(f"Include {target}\n", encoding="utf-8")
+    assert ssh_config_route.route_is_not_self(HOST) is False
+    # The one config file that holds the line was read, and nothing after it.
+    assert [argv[5] for argv in windows.spawned] == [str(config_dir / "config")]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "ForwardAgent //files.example/share/agent",
+        "ForwardAgent C:/agent.sock",
+        "ForwardAgent $SSH_AUTH_SOCK",
+        "ForwardAgent = Z:/agent",
+        '"ForwardAgent" "yes/agent"',
+        r"IdentityFile \\files.example\share\key",
+        'UserKnownHostsFile ~/.ssh/known "//files.example/share/known"',
+        "IdentityAgent=//files.example/share/agent",
+        "ControlPath ~corp/agent/%C",
+        'RevokedHostKeys "~"corp/keys',
+        r"ForwardAgent ye\s",
+        'ForwardAgent "yes"',
+        '"ForwardAgent"C:/agent',
+        '"Include"C:/other.conf',
+        'Include"C:/other.conf"',
+        r"Inclu\de C:/other.conf",
+        r"Include C:/a\ b.conf",
+    ],
+)
+def test_windows_asks_ssh_nothing_about_a_config_that_makes_it_look_up_a_path(
+    windows, config_dir, line
+):
+    (config_dir / "config").write_text(
+        f"Host other.example\n    {line}\n{_WINDOWS_BASTION_CONFIG}", encoding="utf-8"
+    )
+    assert ssh_config_route.route_is_not_self(HOST) is False
+    assert windows.snapshots == []
+
+
+def test_windows_allows_the_config_lines_that_look_up_nothing(windows, config_dir):
+    lines = (
+        "# ForwardAgent //files.example/share\nForwardAgent yes\nForwardAgent No\n"
+        "IdentityFile ~/.ssh/id_rsa\nIdentityFile C:\\keys\\id\nUserKnownHostsFile ~\\known\n"
+    )
+    (config_dir / "config").write_text(lines + _WINDOWS_BASTION_CONFIG, encoding="utf-8")
+    assert ssh_config_route.route_is_not_self(HOST) is True
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "__PROGRAMDATA__/ssh/*.conf",
+        "__programdata__/ssh/*",
+        "__PROGRAMDATA__/ssh/one.conf",
+        "~corp/.ssh/*.conf",
+    ],
+)
+def test_windows_refuses_an_include_ssh_reads_from_another_folder(windows, config_dir, pattern):
+    (config_dir / "config").write_text(
+        f"Include {pattern}\n{_WINDOWS_BASTION_CONFIG}", encoding="utf-8"
+    )
+    assert ssh_config_route.route_is_not_self(HOST) is False
+    assert windows.snapshots == []
+
+
+@pytest.mark.parametrize("moved", ["HOME", "HOMEPATH"])
+@pytest.mark.parametrize(
+    "pattern, cleared", [("conf.d/*.conf", False), ("~/none/*.conf", False), ("{dir}/*.conf", True)]
+)
+def test_windows_refuses_an_include_from_a_home_that_is_not_the_profile(
+    windows, config_dir, tmp_path, monkeypatch, moved, pattern, cleared
+):
+    (config_dir / "config").write_text(
+        f"Include {pattern.format(dir=config_dir.as_posix())}\n{_WINDOWS_BASTION_CONFIG}",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("USERPROFILE", os.path.expanduser("~"))
+    if moved == "HOME":
+        # The profile is asked through ``expanduser``, which reads HOME off Windows.
+        profile = os.path.expanduser("~")
+        monkeypatch.setattr(
+            ssh_config_route.os.path,
+            "expanduser",
+            lambda p: profile + p[1:] if p.startswith("~") else p,
+        )
+    monkeypatch.setenv(moved, str(tmp_path / "other-home"))
+    assert ssh_config_route.route_is_not_self(HOST) is cleared
+
+
+@pytest.mark.parametrize("same", [True, False])
+def test_windows_needs_the_profile_folder_ssh_itself_uses(monkeypatch, tmp_path, same):
+    home = os.path.expanduser("~")
+    monkeypatch.setattr(ssh_config_route, "IS_WINDOWS", True)
+    monkeypatch.setattr(
+        ssh_config_route, "_windows_profile", lambda: home if same else str(tmp_path)
+    )
+    if same:
+        assert ssh_config_route._config_roots()[0][1] == os.path.join(home, ".ssh")
+    else:
+        with pytest.raises(ssh_config_route._Unknowable):
+            ssh_config_route._config_roots()
+
+
+_PROVEN_COMMANDS = [
+    f"{_WINDOWS_SSH_SLASHES} {HOST} hostname",
+    f"c:/windows/system32/openssh/ssh.exe {HOST}",
+    f'"{_WINDOWS_SSH}" {HOST}',
+    f'& "{_WINDOWS_SSH}" -o BatchMode=yes -o ConnectTimeout=10 me@{HOST} "uname -a"',
+    f"{_WINDOWS_SSH_SLASHES} -p 22 -i ~/.ssh/id -v {HOST} -T ls -la /tmp",
+    f"{_WINDOWS_SSH_SLASHES} {HOST}. hostname",
+]
+_UNPROVEN_COMMANDS = [
+    f"ssh {HOST} hostname",
+    f"ssh.exe {HOST} hostname",
+    f"{_WINDOWS_SSH} {HOST} hostname",  # Git Bash drops these backslashes
+    f"C:\\Windows/System32/OpenSSH/ssh.exe {HOST} hostname",
+    rf"{_WINDOWS_SSH_SLASHES} -l a\ other.example {HOST}",
+    f'& "C:/Program Files/Git/usr/bin/ssh.exe" {HOST} hostname',
+    f"scp f {HOST}:f",
+    f"git clone ssh://{HOST}/repo.git",
+    f'git -c core.sshCommand="{_WINDOWS_SSH}" clone ssh://{HOST}/repo.git',
+    f"cd x; {_WINDOWS_SSH_SLASHES} {HOST} hostname",
+    f"{_WINDOWS_SSH_SLASHES} other.example; ssh {HOST}",
+    f"{_WINDOWS_SSH_SLASHES} other.example && ssh {HOST}",
+    f"{_WINDOWS_SSH_SLASHES} other.example\nssh {HOST}",
+    f"{_WINDOWS_SSH_SLASHES} -F other.conf {HOST}",
+    f"{_WINDOWS_SSH_SLASHES} {HOST} -F other.conf",
+    f'{_WINDOWS_SSH_SLASHES} {HOST} "-Fother.conf"',
+    f"{_WINDOWS_SSH_SLASHES} -vFother.conf {HOST}",
+    f"{_WINDOWS_SSH_SLASHES} -Fc@x {HOST}",  # a file named c@x, not a user
+    f"{_WINDOWS_SSH_SLASHES} {HOST}.. hostname",  # a Host block can name this spelling
+    f"{_WINDOWS_SSH_SLASHES} other.example {HOST}",
+    f"{_WINDOWS_SSH_SLASHES} -o ProxyCommand=x {HOST}",
+    f"{_WINDOWS_SSH_SLASHES} -J jump.example {HOST}",
+    f"{_WINDOWS_SSH_SLASHES} -6 {HOST}",
+    f"{_WINDOWS_SSH_SLASHES} -v4 {HOST}",
+    f"{_WINDOWS_SSH_SLASHES} -l @args other.example {HOST}",  # PowerShell drops an empty @args
+    f"{_WINDOWS_SSH_SLASHES} -L 22:{HOST}:22 other.example",
+    f"{_WINDOWS_SSH_SLASHES} -S C:/mux {HOST}",
+    f"{_WINDOWS_SSH_SLASHES} -W {HOST}:22 other.example",
+    f"{_WINDOWS_SSH_SLASHES} {HOST} $(ssh {HOST})",
+    f'wsl ssh {HOST} "{_WINDOWS_SSH}"',
+]
+
+
+@pytest.fixture
+def gate(monkeypatch, windows):
+    """The real host verdicts on Windows with empty caches; every worker ends in the test."""
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(argv_floor_hosts, "_resolved_host_verdict", _REAL_RESOLVED_HOST_VERDICT)
+    for name in ("_HOST_VERDICT_CACHE", "_HOST_VERDICT_STAMP"):
+        monkeypatch.setattr(argv_floor_hosts, name, {})
+    monkeypatch.setattr(argv_floor_hosts, "_HOST_VERDICT_PENDING", set())
+    monkeypatch.setattr(argv_floor_hosts, "_HOST_VERDICT_PROVING", set())
+    # Long enough that a check always sees its worker end, so no thread outlives the test.
+    monkeypatch.setattr(argv_floor_hosts, "_HOST_VERDICT_WAIT_SECS", FALLBACK_TIMEOUT_SECS)
+    monkeypatch.setattr(argv_floor_hosts, "_HOST_ROUTE_PROOF_WAIT_SECS", FALLBACK_TIMEOUT_SECS)
+    return argv_floor_hosts
+
+
+def _judged_as_self(gate, command):
+    """The verdict on HOST while the rule judges *command*."""
+    before = call_views._CALL_VIEWS.get()
+    call_views._CALL_VIEWS.set({shell_normalizer._SUBMITTED_KEY: command})
+    try:
+        return gate._host_is_self(HOST)
+    finally:
+        call_views._CALL_VIEWS.set(before)
+
+
+@pytest.mark.parametrize(
+    "command, proven",
+    [(c, True) for c in _PROVEN_COMMANDS] + [(c, False) for c in _UNPROVEN_COMMANDS],
+)
+def test_on_windows_a_route_clears_only_the_client_that_was_asked(gate, command, proven):
+    assert _judged_as_self(gate, command) is not proven
+    assert _judged_as_self(gate, command) is not proven
+    assert gate._HOST_VERDICT_CACHE == ({HOST: gate._CLIENT_ROUTE} if proven else {})
+    assert gate._HOST_VERDICT_PENDING == set()
+
+
+def test_on_windows_a_proven_route_stays_a_refusal_for_every_other_command(gate):
+    assert _judged_as_self(gate, _PROVEN_COMMANDS[0]) is False
+    assert bool(gate._HOST_VERDICT_CACHE[HOST]) is True  # a reader that knows no routes refuses
+    for command in (f"ssh {HOST} hostname", f"scp f {HOST}:f", f"git clone ssh://{HOST}/repo.git"):
+        assert _judged_as_self(gate, command) is True, command
+    assert _judged_as_self(gate, _PROVEN_COMMANDS[0]) is False
+
+
+@pytest.mark.parametrize("asked_by", [_PROVEN_COMMANDS[0], _UNPROVEN_COMMANDS[0]])
+def test_on_windows_a_proven_route_does_not_hide_a_new_dns_address(gate, monkeypatch, asked_by):
+    assert _judged_as_self(gate, _PROVEN_COMMANDS[0]) is False
+    answer = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("140.82.112.3", 0))]
+    monkeypatch.setattr(ssh_config_route.socket, "getaddrinfo", lambda *_a, **_k: answer)
+    assert _judged_as_self(gate, asked_by) is False
+
+    # That answer is kept for every command, also while DNS is down.
+    def _down(*_args, **_kwargs):
+        raise socket.gaierror(socket.EAI_AGAIN, "try again")
+
+    monkeypatch.setattr(ssh_config_route.socket, "getaddrinfo", _down)
+    assert _judged_as_self(gate, _UNPROVEN_COMMANDS[0]) is False
+
+
+def test_on_windows_a_proven_route_is_proven_once_and_outlives_a_dns_failure(gate, monkeypatch):
+    assert _judged_as_self(gate, _PROVEN_COMMANDS[0]) is False
+
+    def _no_proof(_host):
+        raise AssertionError("a fresh route needs no new proof")
+
+    monkeypatch.setattr(ssh_config_route, "route_is_not_self", _no_proof)
+    assert _judged_as_self(gate, _PROVEN_COMMANDS[0]) is False
+
+    def _down(*_args, **_kwargs):
+        raise socket.gaierror(socket.EAI_AGAIN, "try again")
+
+    monkeypatch.setattr(ssh_config_route.socket, "getaddrinfo", _down)
+    assert _judged_as_self(gate, _PROVEN_COMMANDS[0]) is False
+    assert gate._HOST_VERDICT_CACHE == {HOST: gate._CLIENT_ROUTE}
+
+
+@pytest.mark.parametrize("dns_says_self", [True, False])
+def test_on_windows_a_dns_verdict_outranks_a_proven_route(gate, dns_says_self):
+    gate._HOST_VERDICT_CACHE[HOST] = dns_says_self
+    gate._HOST_VERDICT_STAMP[HOST] = float("inf")
+    for command in (_PROVEN_COMMANDS[0], _UNPROVEN_COMMANDS[0]):
+        assert _judged_as_self(gate, command) is dns_says_self
+    # A later proof does not replace the DNS answer, which holds for every command.
+    gate._resolve_host_verdict_into_cache(HOST, gate._CLIENT_ROUTE)
+    assert gate._HOST_VERDICT_CACHE[HOST] is dns_says_self
+
+
+def test_on_windows_a_route_withdrawn_during_the_lookup_allows_nothing(gate, monkeypatch):
+    assert _judged_as_self(gate, _PROVEN_COMMANDS[0]) is False
+
+    def _withdrawn(*_args, **_kwargs):
+        gate._HOST_VERDICT_CACHE.pop(HOST)
+        raise socket.gaierror(socket.EAI_AGAIN, "try again")
+
+    monkeypatch.setattr(ssh_config_route.socket, "getaddrinfo", _withdrawn)
+    assert _judged_as_self(gate, _PROVEN_COMMANDS[0]) is True
+
+
+@pytest.mark.parametrize("no_wait", ["event-loop", "budget-spent"])
+@pytest.mark.parametrize("published", [None, True])
+def test_on_windows_an_answer_without_a_wait_reads_the_route_again(
+    gate, monkeypatch, no_wait, published
+):
+    assert _judged_as_self(gate, _PROVEN_COMMANDS[0]) is False
+
+    def _meanwhile(answer):
+        for worker in threading.enumerate():
+            if worker.name == "kirocrew-host-verdict":
+                worker.join()
+        if published is not None:
+            gate._HOST_VERDICT_CACHE[HOST] = published
+        return answer
+
+    if no_wait == "event-loop":
+        monkeypatch.setattr(gate, "_event_loop_running", lambda: _meanwhile(True))
+    else:
+        monkeypatch.setattr(gate, "_host_verdict_wait_left", lambda *_a: _meanwhile(0.0))
+    assert _judged_as_self(gate, _PROVEN_COMMANDS[0]) is bool(published)
+
+
+def test_on_windows_a_dns_answer_of_this_machine_beats_a_fresh_route(gate, monkeypatch):
+    assert _judged_as_self(gate, _PROVEN_COMMANDS[0]) is False
+    answer = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 0))]
+    monkeypatch.setattr(ssh_config_route.socket, "getaddrinfo", lambda *_a, **_k: answer)
+    assert _judged_as_self(gate, _PROVEN_COMMANDS[0]) is True
+
+
+def test_on_windows_a_route_costs_no_dns_answer_its_place(gate, monkeypatch):
+    """The DNS answers kept in a full cache are the ones kept with no route at all."""
+    no_such_name = ssh_config_route.socket.getaddrinfo
+    answer = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("140.82.112.3", 0))]
+
+    def _dns(host):
+        monkeypatch.setattr(ssh_config_route.socket, "getaddrinfo", lambda *_a, **_k: answer)
+        gate._resolve_host_verdict_into_cache(host, "")
+        monkeypatch.setattr(ssh_config_route.socket, "getaddrinfo", no_such_name)
+
+    monkeypatch.setattr(gate, "_HOST_VERDICT_CACHE_CAP", 2)
+    _dns("a.example")
+    assert _judged_as_self(gate, _PROVEN_COMMANDS[0]) is False
+    _dns("b.example")  # the route leaves, not the older answer
+    assert list(gate._HOST_VERDICT_CACHE.items()) == [("a.example", False), ("b.example", False)]
+    assert _judged_as_self(gate, _PROVEN_COMMANDS[0]) is True  # no free place
+    assert list(gate._HOST_VERDICT_CACHE) == ["a.example", "b.example"]
+    _dns("c.example")
+    assert list(gate._HOST_VERDICT_CACHE) == ["b.example", "c.example"]
+
+
+def test_on_windows_a_dns_answer_after_a_route_counts_as_new(gate, monkeypatch):
+    assert _judged_as_self(gate, _PROVEN_COMMANDS[0]) is False
+    gate._HOST_VERDICT_CACHE["a.example"] = False
+    answer = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("140.82.112.3", 0))]
+    monkeypatch.setattr(ssh_config_route.socket, "getaddrinfo", lambda *_a, **_k: answer)
+    gate._resolve_host_verdict_into_cache(HOST, "")
+    assert list(gate._HOST_VERDICT_CACHE.items()) == [("a.example", False), (HOST, False)]
+
+
+@pytest.mark.parametrize("failure", ["temporary", "self-route", "aged"])
+def test_on_windows_a_route_needs_no_such_name_and_a_fresh_proof(gate, monkeypatch, failure):
+    if failure == "temporary":
+
+        def _gai(*_args, **_kwargs):
+            raise socket.gaierror(socket.EAI_AGAIN, "try again")
+
+        monkeypatch.setattr(ssh_config_route.socket, "getaddrinfo", _gai)
+    else:
+        monkeypatch.setattr(ssh_config_route, "route_is_not_self", lambda _host: False)
+    if failure == "aged":
+        gate._HOST_VERDICT_CACHE[HOST] = gate._CLIENT_ROUTE
+        gate._HOST_VERDICT_STAMP[HOST] = float("-inf")
+    assert _judged_as_self(gate, _PROVEN_COMMANDS[0]) is True
+    assert gate._HOST_VERDICT_CACHE == {}
+
+
+@pytest.mark.parametrize(
+    "command, refused", [(_PROVEN_COMMANDS[0], False), (_UNPROVEN_COMMANDS[0], True)]
+)
+def test_on_windows_the_gate_allows_a_proven_route_only_for_that_client(gate, command, refused):
+    assert bool(security.is_denied(command)) is refused
+    # In a remote workspace the same words name another machine's program.
+    assert bool(security.is_denied(command, posix_shell_only=True)) is True
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="runs the OpenSSH client Windows ships")
+@pytest.mark.parametrize(
+    ("rewrite", "allowed", "cleared"),
+    [("", True, True), ("", False, False), ("    HostName 127.0.0.1\n", True, False)],
+    ids=["setting-on", "setting-off", "this-machine"],
+)
+def test_the_windows_openssh_client_proves_the_route(
+    config_dir, monkeypatch, rewrite, allowed, cleared
+):
+    if platform_compat.trusted_system_bin("ssh") is None:
+        pytest.skip("the Windows OpenSSH client is not installed")
+    (config_dir / "conf.d").mkdir()
+    (config_dir / "conf.d" / "route.conf").write_text(
+        _WINDOWS_BASTION_CONFIG + rewrite, encoding="utf-8"
+    )
+    monkeypatch.setenv("HOME", os.path.expanduser("~"))
+    monkeypatch.delenv("HOMEDRIVE", raising=False)
+    monkeypatch.delenv("HOMEPATH", raising=False)
+    # Notepad can save a byte order mark, which the client skips.
+    (config_dir / "config").write_text("\ufeffInclude conf.d/*.conf\n", encoding="utf-8")
+    monkeypatch.setattr(sandbox, "_allow_unsandboxed_exec", lambda: allowed)
+    monkeypatch.setattr(sandbox_tiers, "configured_sandbox_mode", lambda: "auto")
+    assert ssh_config_route.route_is_not_self(HOST) is cleared

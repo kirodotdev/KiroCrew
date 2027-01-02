@@ -577,6 +577,54 @@ class TestUpdateWheelCli:
         assert f"  ❌ Could not reach release feed: {shown}\n" in out
         assert "cli.sh" in out  # the manual command still follows
 
+    def test_a_feed_that_never_answers_is_given_up_at_the_deadline(
+        self, monkeypatch, tmp_path, capsys
+    ) -> None:
+        # A stalled name lookup sits before the socket timeout, so only the whole-fetch
+        # deadline ends the wait.
+        monkeypatch.delenv("KIROCREW_PROJECT_DIR", raising=False)
+        monkeypatch.setattr("kiro_crew.platform.update_layout.distribution", lambda: "wheel")
+        monkeypatch.setattr("kiro_crew.platform.update_layout.data_home", lambda: tmp_path)
+        monkeypatch.delenv("KIROCREW_CDN_BASE", raising=False)
+        (tmp_path / "channel").write_text("stable\n")
+
+        import threading
+
+        import kiro_crew.cli_server as cs
+        from kiro_crew.platform.update_layout import InstallLayout
+
+        layout = InstallLayout(
+            kind="wheel", proj="", is_git=False, is_externally_managed=False, guidance=""
+        )
+        entered = threading.Event()
+        release = threading.Event()
+        left = threading.Event()
+
+        def stalled(*a, **k):
+            entered.set()
+            try:
+                if not release.wait(5):
+                    raise AssertionError("the test never released the stalled fetch")
+                raise OSError("released")
+            finally:
+                left.set()
+
+        monkeypatch.setattr("urllib.request.urlopen", stalled)
+        monkeypatch.setattr(cs, "_FEED_TIMEOUT_SECS", 0)
+
+        try:
+            with pytest.raises(SystemExit):
+                cs._update_wheel(layout)
+            # The worker is parked in the stub, so it cannot reach the real urlopen.
+            assert entered.wait(5)
+        finally:
+            release.set()
+            # Held until the worker leaves the stub, before the patch is undone.
+            assert left.wait(5)
+        out = capsys.readouterr().out
+        assert "  ❌ Could not reach release feed: timed out\n" in out
+        assert "cli.sh" in out
+
     def test_schema_mismatch_exits(self, monkeypatch, tmp_path, capsys) -> None:
         """Feed with wrong schema prints guidance and exits."""
         monkeypatch.delenv("KIROCREW_PROJECT_DIR", raising=False)

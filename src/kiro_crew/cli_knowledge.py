@@ -30,6 +30,7 @@ from kiro_crew.messaging.tables import display_width
 from kiro_crew.sel import sel
 from kiro_crew.session import SessionManager
 from kiro_crew.skills import SkillsLoader
+from kiro_crew.terminal_safe import safe_terminal_line
 
 # The facade's logger, by name: records from here carry ``kiro_crew.cli``.
 logger = logging.getLogger("kiro_crew.cli")
@@ -166,6 +167,15 @@ def _knowledge(args) -> int:
         )
         print("Knowledge Library is not configured (no knowledge.db). Ingest documents first.")
         return 1
+    if apply and (wait := knowledge_store.waits_for_restart(str(db_path))):
+        sel().log_tool_invocation(
+            session_key="cli",
+            source="cli",
+            tool_name="knowledge_dedup",
+            outcome="waits_for_restart",
+        )
+        print(f"Nothing was deleted: {wait}")
+        return 1
     store: KnowledgeStore | None = None
     try:
         if apply:
@@ -219,9 +229,12 @@ def _knowledge(args) -> int:
         return 0
     verb = "Deleted" if apply else "Would delete"
     print(f"[{mode}] {len(results)} duplicate document(s):\n")
+    # A stored file name can carry terminal control codes, so each printed value
+    # is confined to one line with none live.
     for r in results:
-        print(f"  {verb}: {r['loser']}  ({r['items_deleted']} chunks)")
-        print(f"      keep: {r['winner']}   [{r['reason']}]")
+        loser, winner = safe_terminal_line(str(r["loser"])), safe_terminal_line(str(r["winner"]))
+        print(f"  {verb}: {loser}  ({r['items_deleted']} chunks)")
+        print(f"      keep: {winner}   [{safe_terminal_line(str(r['reason']))}]")
     return 0
 
 
@@ -256,19 +269,14 @@ def _consolidate_cmd(args) -> None:
     mem = MemoryStore()
     mem.init()
     skills = SkillsLoader()
-    # A stored Kiro CLI pick runs on KAS where kiro-cli offers v3; this process
-    # never ran the gateway's KAS floor, so establish that evidence (probes only
-    # for a Kiro CLI pick) and reload, so the factory reads the pick as KAS. Only
-    # on the consolidation path, so the list-only branch above spends no spawn.
-    from kiro_crew.agent_sdk.backends import ensure_kiro_cli_kas_verdict
     from kiro_crew.embeddings import make_sync_embed_fn, model_file_present, ollama_backend_selected
 
     # Local, like the import above: the one helper consolidate_now's own
     # sensitive-session skip uses, kept off the cli facade's served names.
     from kiro_crew.history import _session_touched_sensitive
+    from kiro_crew.history_consolidation import _rotated_session_touched_sensitive
     from kiro_crew.vector_memory import VectorMemoryStore
 
-    ensure_kiro_cli_kas_verdict()
     cfg = KiroCrewConfig.load()
     sessions = SessionManager(cfg, provider_factory=build_provider_factory(cfg))
 
@@ -277,7 +285,13 @@ def _consolidate_cmd(args) -> None:
     # does. Embeddings are wired like a named store's: no download is started, and
     # the store itself embeds nothing into a vector space another model built.
     vector_memory = VectorMemoryStore(embedding_dim=cfg.memory.embedding_dim, config=cfg)
-    vector_memory.init()
+    try:
+        vector_memory.init()
+    except Exception as exc:
+        from kiro_crew.memory_startup import exit_if_memory_db_damaged
+
+        exit_if_memory_db_damaged(vector_memory._db_path, exc)
+        raise
     vector_memory.embed_fn_factory = make_sync_embed_fn
     if model_file_present() or ollama_backend_selected():
         vector_memory.embed_fn = make_sync_embed_fn()
@@ -375,8 +389,11 @@ def _consolidate_cmd(args) -> None:
                 # remainder, so a bare "done" would be the last word on messages
                 # nothing has read.
                 left = await asyncio.to_thread(conv_log.unconsolidated_count, key)
-                if left and _session_touched_sensitive(
-                    await asyncio.to_thread(conv_log._read_messages, key)
+                if left and (
+                    _session_touched_sensitive(
+                        await asyncio.to_thread(conv_log._read_messages, key)
+                    )
+                    or await asyncio.to_thread(_rotated_session_touched_sensitive, conv_log, key)
                 ):
                     # consolidate_now skips a sensitive session on purpose (before
                     # the first pass, or once it turns sensitive mid-drain) and

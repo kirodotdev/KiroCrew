@@ -8,7 +8,8 @@
  *  WHY ISOLATED: the full SPA shell needs a live gateway and a dashboard
  *  credential; the pages under test mount here against the real stylesheet.
  *
- *  Query string: ?scene=home-row|home-card|table|gallery|viewer&broken=0|1&theme=light|dark */
+ *  Query string: ?scene=home-row|home-card|table|gallery|viewer&broken=0|1&theme=light|dark
+ *  &guide=1 shows the page guide, on the page as the stock build has it. */
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
@@ -24,6 +25,7 @@ import ArtifactsPage from '../src/pages/ArtifactsPage'
 import ArtifactDetailPage from '../src/pages/ArtifactDetailPage'
 import { DropdownMenuItem } from '../src/components/ui/dropdown-menu'
 import { registerArtifactActions, type ArtifactActionProps } from '../src/components/library/artifactActions'
+import { PREVIEW_FIRST_RUN_CARDS } from '../src/utils/previewFlags'
 import '../src/index.css'
 
 const params = new URLSearchParams(location.search)
@@ -53,7 +55,8 @@ function ExampleDetail({ artifact }: ArtifactActionProps) {
 function Broken(): never {
   throw new Error('Example contribution failed to render')
 }
-registerArtifactActions({ id: 'example', menuItems: ExampleItems, detail: ExampleDetail })
+if (params.get('guide') === '1') localStorage.setItem(PREVIEW_FIRST_RUN_CARDS, '1')
+else registerArtifactActions({ id: 'example', menuItems: ExampleItems, detail: ExampleDetail })
 if (params.get('broken') === '1') registerArtifactActions({ id: 'broken', menuItems: Broken, detail: Broken })
 
 const at = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()

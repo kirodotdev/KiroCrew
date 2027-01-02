@@ -1,4 +1,5 @@
 import { useMemo, useCallback, useState, useRef, useEffect, type MutableRefObject, type RefObject, type Dispatch, type SetStateAction } from 'react'
+import { flushSync } from 'react-dom'
 import type { MarkJump, MarkStep } from './jumpMark'
 import type { AppDispatch } from '../../../store'
 import { loadOlderMessages, isSupersededPagingRejection, openActivityPanel } from '../../../store/chatSlice'
@@ -10,12 +11,16 @@ import { useTurnStepper } from '../useTurnStepper'
 import { offerPanelView, openPanelView } from '../../../hooks/usePanelTabs'
 import { useChatNavigation } from '../../../hooks/useChatNavigation'
 import { useChatPins } from '../../../hooks/useChatPins'
+import { usePaneOnline } from '../../../lib/offlineReading'
 import type { ChatMessage } from '../../../types'
 import { i18nT } from '../../../i18n/t'
 import { buildMessageToDisplayIdx, supersededSuccessorIdx } from '../groupDisplayItems'
 import { userResendText } from '../userMessageText'
 import { findQuotedReply } from '../quotedReply'
 import { mayEdit } from '../../../api/editRule'
+import { answersDecisionCard } from '../../../utils/decisionCardAnswer'
+import { isKasMarkerRow } from '../../../utils/kasMarkerRow'
+import { pinNoticeText } from '../pinNotices'
 import { useEditRuleViewer } from '../../../hooks/sharedCrew/useSharedCrew'
 
 /**
@@ -173,6 +178,9 @@ export function useTranscriptPins({
     unpinMessage,
     unpinById,
   } = useChatPins(activeSlot ?? undefined)
+  const paneOnline = usePaneOnline()
+  const paneOnlineRef = useRef(paneOnline)
+  paneOnlineRef.current = paneOnline
   const [pinNotice, setPinNotice] = useState<string | null>(null)
   // The words a jump from a sent `>` quote marks in the reply it landed on.
   const [quoteMark, setQuoteMark] = useState<{ ts: string; mid: string | null; quoted: string } | null>(null)
@@ -230,7 +238,8 @@ export function useTranscriptPins({
     markJump(messages[msgIdx].ts ?? messageTs, landed, typeof markedMid === 'string' ? markedMid : undefined)
     // A legacy pin resolves by ts, which can land on a same-tick reply: fill from user rows only.
     const m = messages[msgIdx]
-    if (fill && m.role === 'user') insertIntoComposer(userResendText(m.content, m.meta))
+    // A card's answer is the gateway's words: never refilled for a second send.
+    if (fill && m.role === 'user' && !answersDecisionCard(m.meta)) insertIntoComposer(userResendText(m.content, m.meta))
     return true
   }, [messagesRef, navToMessage, rowOfMessage, scrollToPinnedPrompt, markJump, insertIntoComposer])
   // ⌘↑ / Ctrl+Up target resolution, placed next to the virtualizer seam it
@@ -244,8 +253,10 @@ export function useTranscriptPins({
     const msgs = messagesRef.current
     for (let i = msgs.length - 1; i >= 0; i--) {
       if (msgs[i].role !== 'user') continue
-      // A steer taken back draws no bubble, so it has nothing to edit.
-      if (msgs[i].meta?.steerState === 'retracted') continue
+      // A steer taken back, and a workflow's marker row, draw no bubble to edit.
+      if (msgs[i].meta?.steerState === 'retracted' || isKasMarkerRow(msgs[i])) continue
+      // A decision card's answer is not the owner's to edit (`utils/decisionCardAnswer`).
+      if (answersDecisionCard(msgs[i].meta)) continue
       // Only the viewer's own rows are editable (`api/editRule`): the newest of those.
       if (!mayEdit(editViewer, msgs[i].meta as Record<string, unknown> | undefined)) continue
       if (!navToMessage(msgs[i], { behavior: 'auto', align: 'center' })) return
@@ -430,6 +441,9 @@ export function useTranscriptPins({
     splitMode,
   ])
   const handleTogglePinForMessage = useCallback((mid: string, messageTs: string, role: 'user' | 'assistant', content: string) => {
+    // Offline every Pin entry is refused; this catches one that slips past,
+    // before the optimistic pin or the first-pin Pins tab.
+    if (!paneOnlineRef.current) return
     if (isPinned(mid)) {
       void unpinMessage(mid).catch(() => {}) // useChatPins exposes the localized error state.
       return
@@ -474,10 +488,19 @@ export function useTranscriptPins({
   // a pin/unpin request the server rejected (useChatPins keeps that state, so
   // the `.catch(() => {})` at the call sites is not a swallow). `pinStatus` is
   // an answer — the message is not in this history, the pin limit is reached.
-  const pinError = pinLoadError ?? (chatPinsError && chatPinsError !== 'pin_limit'
-    ? i18nT(chatPinsError === 'pin' ? 'pages.chat.pins.pin_failed' : 'pages.chat.pins.unpin_failed')
-    : null)
-  const pinStatus = pinNotice ?? (chatPinsError === 'pin_limit' ? i18nT('pages.chat.pins.pin_limit_reached') : null)
+  const pinText = pinNoticeText(chatPinsError)
+  const pinError = pinLoadError ?? pinText.pinError
+  const pinStatus = pinNotice ?? pinText.pinStatus
+  // While any jump (the pinned card, a search hit, a quote, a link, a pin)
+  // waits for older messages and their rows (a far one can take many pages),
+  // the transcript's older-messages spinner shows; the reader's own
+  // deliberate scroll ends the jump.
+  const pageWalkShown = !!pendingPinnedJump
+  // Committed at once: the caller aborts the jump's page right after, and the
+  // store's update of that abort renders on its own, ahead of a state update a
+  // scroll event queued. Left queued, that render still saw the jump waiting
+  // with no page in flight and asked for the same page again.
+  const cancelPageWalk = useCallback(() => { flushSync(() => setPendingPinnedJump(null)) }, [])
   const dismissPinStatus = useCallback(() => {
     setPinNotice(null)
     setPinLoadError(null)
@@ -497,6 +520,6 @@ export function useTranscriptPins({
 
   return {
     messageToDisplayIdx, navigateToTurn, chatNav, turnStepAnnouncement, chatPins, chatPinsLoading, isPinned, setPendingPinnedJump, handleEditLastRequest, handleJumpToPinnedMessage, handleJumpToQuote,
-    handleJumpToPin, handleJumpToSearchHit, handlePutPinInComposer, handleTogglePinForMessage, handleUnpinById, handleShowPins, pinError, pinStatus, dismissPinStatus, quoteJumpFor, quoteMark,
+    handleJumpToPin, handleJumpToSearchHit, handlePutPinInComposer, handleTogglePinForMessage, handleUnpinById, handleShowPins, pinError, pinStatus, dismissPinStatus, pageWalkShown, cancelPageWalk, quoteJumpFor, quoteMark,
   }
 }

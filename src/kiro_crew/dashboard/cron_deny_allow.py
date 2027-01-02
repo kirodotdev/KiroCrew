@@ -33,10 +33,10 @@ import json
 import logging
 import math
 import threading
-import time
 import weakref
 from typing import Any
 
+from kiro_crew import platform_compat
 from kiro_crew.cron_service.model import DENY_ALLOW_EPOCH_PREFIX, DENY_ALLOW_GEN_PREFIX
 from kiro_crew.security.deny_waiver import deny_reason_key
 
@@ -53,8 +53,9 @@ _MARKS = str.maketrans("", "", "*`~")
 
 #: How long an allow-once waits for the run it was given for to start.
 _ONCE_TTL_SECS = 600.0
-#: The clock an allow-once deadline is read on (a test sets its own).
-_clock = time.monotonic
+#: The clock an allow-once deadline is read on (a test sets its own). It keeps counting
+#: while the host is suspended, so an allow-once ends after its length of real time.
+_clock = platform_compat.deadline_now
 _ONCE_LOCK = threading.Lock()
 # job id -> (what the job ran when the owner allowed it, deadline, keys, grant
 # token, claimed by a run). Kept for the whole run the owner started, its retries
@@ -236,8 +237,8 @@ def allow_once(job: Any, key: str) -> int:
     ends (``end_run``) or after ``_ONCE_TTL_SECS`` if the run never starts.
     """
     work = _job_work(job)
-    now = _clock()
     with _ONCE_LOCK:
+        now = _clock()
         entry = _ONCE.get(job.id)
         # Only a live entry for the same work is extended: a lapsed one stays lapsed.
         live = entry is not None and entry[0] == work and now < entry[1]
@@ -331,12 +332,10 @@ def session_launch_ok(runtime: Any, cwd: str | None, job: Any, fresh: bool) -> b
 def _launched_with_env(runtime: Any, job: Any) -> bool:
     """Whether *runtime* was started with every variable of *job*'s env, read
     off the environment the runtime itself holds for its process."""
-    from kiro_crew.cron_reserved_env import CRON_RESERVED_ENV_KEYS
+    from kiro_crew.slack.gateway import cron_job_env_without_reserved
 
-    # The env a cron session is launched with: the job's, minus the reserved keys
-    # (``cron_dispatch.cron_job_env_without_reserved`` strips the same set).
-    env = getattr(job, "env", None) or {}
-    want = {k: v for k, v in env.items() if k.upper() not in CRON_RESERVED_ENV_KEYS}
+    # The env a cron session is launched with: the job's, through the same strip.
+    want = cron_job_env_without_reserved(getattr(job, "env", None))
     if not want:
         return True
     from kiro_crew.agent_sdk.codex_transcripts import spawn_env_overrides
@@ -570,6 +569,14 @@ def refusal_offered(state: Any, job_id: str, ref: str) -> bool:
     return False
 
 
+def settle_refusal(state: Any, job_id: str, ref: str) -> None:
+    """Take the refusal notes *ref* answers for *job_id* off the bell: the person allowed it."""
+    from kiro_crew.dashboard.inbox_settle import settle_refused_rule
+
+    for key in waiver_keys(ref):
+        settle_refused_rule(state, _note_key(job_id, key))
+
+
 def notify_refused(
     state: Any,
     job: Any,
@@ -643,6 +650,9 @@ def notify_refused(
                 key=_note_key(job.id, key),
                 actions=actions,
                 meta={"deny_job": job.id},
+                # The rule refuses this job's every run until the person allows it or
+                # changes the job, and this is said once per job and rule.
+                waits_on_person=True,
                 i18n={
                     "id": "cron_deny_refused_offer" if offer else "cron_deny_refused",
                     "params": {

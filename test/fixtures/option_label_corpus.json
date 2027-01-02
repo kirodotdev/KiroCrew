@@ -1,0 +1,36 @@
+{
+  "_comment": [
+    "Shared corpus for how an [OPTIONS:] marker's label text splits into choices:",
+    "backend option_marker_scan.option_labels (Python) and frontend",
+    "website/src/app-sdk/protocol/optionMarker.ts optionsOf (TypeScript).",
+    "Both suites assert every case (test/test_options_marker_same_line.py and",
+    "website/src/test/optionMarkerSeparator.test.ts), each on the marker",
+    "'Pick [OPTIONS: <labels>]', so a rule edited on one side goes red on the other.",
+    "Rule: '|' separates choices when present. Otherwise the text splits at its commas",
+    "only when every part starts with a capital letter and has at most 8 words;",
+    "else the whole text is one choice. Whitespace, around a part and between its",
+    "words, is what Python's str.isspace accepts, on both sides."
+  ],
+  "cases": [
+    {"name": "pipes split", "labels": "Merge | Rebase | Hold", "options": ["Merge", "Rebase", "Hold"]},
+    {"name": "a pipe keeps a comma inside a choice", "labels": "Yes, proceed | No, wait", "options": ["Yes, proceed", "No, wait"]},
+    {"name": "a trailing pipe keeps one comma-bearing choice", "labels": "Rebase, then merge |", "options": ["Rebase, then merge"]},
+    {"name": "short capitalized parts split at commas", "labels": "Merge, Rebase, Hold", "options": ["Merge", "Rebase", "Hold"]},
+    {"name": "single-letter parts split", "labels": "A, B", "options": ["A", "B"]},
+    {"name": "a blank part is dropped", "labels": "Merge, , Hold", "options": ["Merge", "Hold"]},
+    {"name": "a part of exactly eight words still splits", "labels": "Merge, Rebase onto main and then rerun every test", "options": ["Merge", "Rebase onto main and then rerun every test"]},
+    {"name": "a non-ASCII capital splits", "labels": "Ändern, Behalten", "options": ["Ändern", "Behalten"]},
+    {"name": "a lowercase part keeps the whole text", "labels": "Updated it, check the install", "options": ["Updated it, check the install"]},
+    {"name": "a lowercase part after a short first part keeps the whole text", "labels": "Yes, reset to main", "options": ["Yes, reset to main"]},
+    {"name": "a part that starts with a digit keeps the whole text", "labels": "Merge, 2 more later", "options": ["Merge, 2 more later"]},
+    {"name": "a part that starts with a symbol keeps the whole text", "labels": "Merge, #42 first", "options": ["Merge, #42 first"]},
+    {"name": "a part of nine words keeps the whole text", "labels": "Merge, Rebase onto main and then rerun every test there", "options": ["Merge, Rebase onto main and then rerun every test there"]},
+    {"name": "a caseless script keeps the whole text", "labels": "合并, 变基", "options": ["合并, 变基"]},
+    {"name": "a lowercase label with no comma is one choice", "labels": "check the install", "options": ["check the install"]},
+    {"name": "a piped label keeps a leading U+FEFF", "labels": "Merge | \ufeffRebase", "options": ["Merge", "\ufeffRebase"]},
+    {"name": "a trailing pipe keeps a leading U+FEFF on its one choice", "labels": "\ufeffRebase, then merge |", "options": ["\ufeffRebase, then merge"]},
+    {"name": "a leading U+FEFF is not whitespace, so the part has no capital first", "labels": "Merge, \ufeffRebase", "options": ["Merge, \ufeffRebase"]},
+    {"name": "a U+001F beside a part is whitespace and is stripped", "labels": "Merge,\u001fRebase", "options": ["Merge", "Rebase"]},
+    {"name": "a U+001F separates words when counting them", "labels": "Merge, Rebase\u001fonto\u001fmain\u001fand\u001fthen\u001frerun\u001fevery\u001ftest\u001fthere", "options": ["Merge, Rebase\u001fonto\u001fmain\u001fand\u001fthen\u001frerun\u001fevery\u001ftest\u001fthere"]}
+  ]
+}

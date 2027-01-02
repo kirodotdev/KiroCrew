@@ -309,13 +309,13 @@ class TestAgentCeilingAttribution:
         assert ceiling == rs.AgentCeiling(ceiling_gb=370.0, host_available_gb=165.0, shmem_gb=89.0)
         assert ceiling.shmem_notable
 
-    def test_host_tighter_than_the_slice_is_not(self, monkeypatch):
-        monkeypatch.setattr(sa, "_agents_slice_available_gb", lambda: 3.0)
+    def test_host_tighter_than_the_slice_is_not(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(sa, "_agents_slice_binding", lambda: (tmp_path, 3.0))
         monkeypatch.setattr(rs.platform_compat, "host_available_mib", lambda: 1024)
         assert rs._read_agent_ceiling() is None
 
-    def test_container_tighter_than_the_slice_is_not(self, monkeypatch):
-        monkeypatch.setattr(sa, "_agents_slice_available_gb", lambda: 3.0)
+    def test_container_tighter_than_the_slice_is_not(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(sa, "_agents_slice_binding", lambda: (tmp_path, 3.0))
         monkeypatch.setattr(sa, "_container_cgroup_available_gb", lambda **_: 1.0)
         assert rs._read_agent_ceiling() is None
 
@@ -324,7 +324,7 @@ class TestAgentCeilingAttribution:
         assert rs._read_agent_ceiling() is None
 
     def test_a_slice_without_a_ceiling_is_not_attributed(self, monkeypatch):
-        monkeypatch.setattr(sa, "_agents_slice_available_gb", lambda: -1.0)
+        monkeypatch.setattr(sa, "_agents_slice_binding", lambda: (None, -1.0))
         assert rs._read_agent_ceiling() is None
 
     def test_the_incident_note_names_the_agent_ceiling(self):

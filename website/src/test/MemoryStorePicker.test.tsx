@@ -292,6 +292,18 @@ describe('memory store picker — the listing', () => {
     expect(api.memoryPreferences).not.toHaveBeenCalledWith(expect.any(String))
     expect(api.memoryBackups).not.toHaveBeenCalledWith(expect.any(String))
   })
+
+  it.each([
+    { reason: 'zzq-damaged-row', shown: 'This database could not be opened. Nothing is shown from another store.', hidden: /^No database yet/ },
+    { reason: undefined, shown: /^No database yet/, hidden: 'This database could not be opened. Nothing is shown from another store.' },
+  ])('tells a store that could not be read from one never written: $reason', async ({ reason, shown, hidden }) => {
+    api.memoryStores.mockResolvedValue({ stores: [{ ...STORES[0], exists: false, unavailable_reason: reason }], active: 'default' })
+    renderWithProviders(<MemoryTab refreshTrigger={0} />)
+    expect(await screen.findByText(shown)).toBeInTheDocument()
+    expect(screen.queryByText(hidden)).toBeNull()
+    // The error's own words stay out of this notice.
+    expect(screen.queryByText(/zzq-damaged-row/)).toBeNull()
+  })
 })
 
 describe('memory store picker — a store whose schema has no facets', () => {

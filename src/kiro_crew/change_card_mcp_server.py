@@ -15,8 +15,8 @@ the page's kiro-cli toggle on (``kiroGlobal``), and the card names that file. An
 (``POST /api/mcp/project-file``), and the card names that file. With **Use in open chats now** checked
 (``use_now``, the default), ``POST /api/sessions/restart`` follows, so open chats
 load the change now; unchecked, new chats get it and open chats keep what they
-started with unless Apply restarts the broker or removes a served target. Those
-changes reset open chats when idle because subscribed stubs cannot reconnect.
+started with unless Apply shares the server or stops sharing it, which resets the open
+chats that need that change when idle.
 
 This module is pure: it validates the card's parameters and builds its preview
 from the snapshot the dashboard reader takes. It has no Undo
@@ -33,6 +33,7 @@ import re
 import shlex
 import string
 import urllib.parse
+from collections.abc import Iterable
 from typing import Any
 
 # The catalog's helpers are imported where they are used: ``change_card_catalog_kinds``
@@ -357,13 +358,8 @@ def params_schema() -> dict[str, Any]:
 
 def clean_params(p: dict[str, Any]) -> dict[str, Any]:
     """Normalize the card's parameters. Raises ``CardCatalogError``."""
-    from kiro_crew.change_card_catalog_kinds import (
-        _check_mcp_spec_shapes,
-        _clean_bool,
-        _fail,
-        _only,
-        valid_mcp_name,
-    )
+    from kiro_crew.change_card_catalog_kinds import _clean_bool, _fail, _only
+    from kiro_crew.change_card_catalog_params import _check_mcp_spec_shapes, valid_mcp_name
 
     _only(
         p,
@@ -562,6 +558,29 @@ def _env_changed(before: dict[str, Any] | None, after: dict[str, Any] | None) ->
     return (old if isinstance(old, dict) else {}) != (new if isinstance(new, dict) else {})
 
 
+#: An env or headers row's key naming each entry it touches and how: ``added``,
+#: ``changed`` or ``removed``. The row's ``add`` and ``remove`` keep the values for the
+#: owner's dashboard; a channel card, which everyone in the conversation reads, draws
+#: the names alone (``change_card_channel_rows``).
+PAIR_NAMES_KEY = "pair_names"
+
+
+def pair_names(added: Iterable[Any], removed: Iterable[Any]) -> list[dict[str, str]]:
+    """The ``PAIR_NAMES_KEY`` value for entries *added* and *removed*, sorted by name.
+
+    A name on both sides changed its value. Every env and headers row of every card
+    that lists entries builds it here, so a channel never needs a value to say one.
+    """
+    new, old = {str(k) for k in added}, {str(k) for k in removed}
+    return [
+        {
+            "name": k,
+            "change": "changed" if k in new and k in old else "added" if k in new else "removed",
+        }
+        for k in sorted(new | old)
+    ]
+
+
 def entry_rows(before: dict[str, Any] | None, after: dict[str, Any] | None) -> list[dict[str, Any]]:
     """The rows that show how one server entry changes, field by field.
 
@@ -597,13 +616,17 @@ def entry_rows(before: dict[str, Any] | None, after: dict[str, Any] | None) -> l
         added = [k for k in new if k not in old or new[k] != old[k]]
         if not removed and not added:
             continue
-        diff: dict[str, Any] = {"label": label}
+        diff: dict[str, Any] = {"label": label, PAIR_NAMES_KEY: pair_names(added, removed)}
         if added:
             diff["add"] = [_display(f"{k}{sep}{_plain(new[k])}") for k in sorted(added)]
         if removed:
             diff["remove"] = [_display(f"{k}{sep}{_plain(old[k])}") for k in sorted(removed)]
         rows.append(diff)
+    from kiro_crew.mcp_provenance import ASK_TOOLS_KEY, CHOSEN_TOOLS_KEY, MOUNT_ONLY_KEY
+
+    # The mount-only stamp and the page's tool lists are bookkeeping, not fields anyone typed.
     skip = {"command", "args", "url", "env", "headers"}
+    skip |= {MOUNT_ONLY_KEY, ASK_TOOLS_KEY, CHOSEN_TOOLS_KEY}
     for field in sorted((set(before or {}) | set(after or {})) - skip):
         old_v, new_v = (before or {}).get(field), (after or {}).get(field)
         if old_v == new_v:
@@ -619,13 +642,77 @@ def entry_rows(before: dict[str, Any] | None, after: dict[str, Any] | None) -> l
     return rows
 
 
+#: How a change refusal names each scope ``server_state`` reports for a server it
+#: cannot change (``change_cards_readers._mcp_scopes`` labels). Any other label is
+#: an edition's provider file.
+_SCOPE_NAMES = {
+    "kirocrew": "Kiro Crew's own mcp.json",
+    "kiroGlobal": "kiro-cli's settings/mcp.json in the Kiro home folder",
+}
+
+
+def _not_editable_reason(name: str, snapshot: dict[str, Any]) -> str:
+    """Why a ``change`` cannot apply, naming the files that hold an entry for it.
+
+    Only the scope labels and the unreadable marker are read, never a
+    fingerprint's value, so nothing from the entry reaches the text. The text is
+    addressed to the person: an agent cannot write those files.
+    """
+    from kiro_crew.dashboard.change_cards import _MCP_SCOPE_UNREADABLE
+
+    scopes = snapshot.get("scopes")
+    held: list[str] = []
+    unread: list[str] = []
+    for label, digest in (scopes if isinstance(scopes, dict) else {}).items():
+        place = _SCOPE_NAMES.get(label, "another tool's MCP settings file")
+        places = unread if digest == _MCP_SCOPE_UNREADABLE else held
+        if place not in places:
+            places.append(place)
+    exists = bool(snapshot.get("exists"))
+    check = f"could not be read as JSON, so a person can check whether '{name}' is declared there"
+    store = _SCOPE_NAMES["kirocrew"]
+    store_unread = store in unread
+    if store_unread:
+        unread.remove(store)
+        parts = [f"{store}, the only file this card changes, {check}"]
+    elif exists:
+        parts = [f"'{name}' is not in Kiro Crew's own store, the only place this card changes"]
+    elif held:
+        parts = [f"no command or url for '{name}' was found"]
+    else:
+        parts = [f"no MCP server '{name}' was found"]
+    origin = "it comes from an installed app or Kiro Crew's own agent setup and is changed there"
+    if held:
+        where = " and ".join(held)
+        # A tool or switch turned off on the MCP page leaves an entry with no
+        # launch line, and the scope labels cannot tell the two apart.
+        parts.append(
+            f"it has an entry in {where}, which may hold only its tool or switch settings;"
+            " if an entry there has a command or url, a person can change it there or with"
+            f" the tool that installed it, and if not, {origin}"
+            if exists
+            else f"{where} has an entry for it with no command or url, such as tool or switch"
+            " settings alone or a pointer to a registry an administrator manages"
+        )
+    if unread:
+        parts.append(f"{' and '.join(unread)} {check}")
+    if exists and not held:
+        parts.append(
+            f"if no file declares it, {origin}"
+            if unread or store_unread
+            else f"no MCP settings file declares it under that name, so {origin}"
+        )
+    return "; ".join(parts)
+
+
 def build_preview(p: dict[str, Any], snapshot: dict[str, Any], out: dict[str, Any]) -> None:
     """Fill *out* (title, changes, risk, apply) for one ``mcp.server`` card.
 
     *snapshot* is :func:`dashboard.handlers.request_server_page.server_state`:
     ``exists`` (the name is on the MCP page anywhere), ``editable`` (it is in the
-    Kiro Crew store, the one store a change writes) and ``entry`` (that stored
-    entry). Raises ``CardCatalogError`` for a card that cannot apply.
+    Kiro Crew store, the one store a change writes), ``entry`` (that stored
+    entry) and ``scopes`` (the files that hold an entry for it, or could not be
+    read, which a refused change names). Raises ``CardCatalogError`` for a card that cannot apply.
     """
     from kiro_crew.change_card_catalog_kinds import RISK_CODE_EXEC, RISK_TIGHTEN, _fail
     from kiro_crew.change_card_catalog_plans import step
@@ -642,7 +729,15 @@ def build_preview(p: dict[str, Any], snapshot: dict[str, Any], out: dict[str, An
 
         after: dict[str, Any] | None = _clean_spec(p["entry"])
         rows = entry_rows(None, after)
-        apply = [step("POST", "/api/mcp/custom", {"servers": {name: p["entry"]}, "enable": True})]
+        # Mount-only: the card shows a launch line, not an approval, so the
+        # rebuild withholds the whole-server grant a page add gets.
+        apply = [
+            step(
+                "POST",
+                "/api/mcp/custom",
+                {"servers": {name: p["entry"]}, "enable": True, "mount_only": True},
+            )
+        ]
         if p.get(PARAM_TARGET) == TARGET_KIRO_CLI:
             # The MCP page's own toggle: copy the entry just stored into kiro-cli's file.
             rows.append(dict(KIRO_CLI_FILE_ROW))
@@ -653,7 +748,7 @@ def build_preview(p: dict[str, Any], snapshot: dict[str, Any], out: dict[str, An
         if not snapshot.get("editable") or stored is None:
             raise _fail(
                 "not_found" if not snapshot.get("exists") else "not_editable",
-                f"'{name}' is not a server this card can change; change it on the MCP page",
+                _not_editable_reason(name, snapshot),
             )
         # Build the same spec the PUT stores, including carried fields and OAuth hints.
         from kiro_crew.dashboard.handlers.mcp_custom import _build_update_spec
@@ -697,6 +792,21 @@ def build_preview(p: dict[str, Any], snapshot: dict[str, Any], out: dict[str, An
     out["title"] = _TITLES[action].format(name=name)
     out["changes"] = rows
     out["apply"] = apply
+
+
+def legacy_add_apply(apply: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*apply*, an add card's current plan, in the shape stored before ``mount_only``.
+
+    An ``mcp.server`` add card persisted before the add stamped its entry
+    mount-only carries the same ``POST /api/mcp/custom`` step without that key.
+    ``rebuild_record`` accepts exactly that shape so the card is not dropped.
+    """
+    legacy = copy.deepcopy(apply)
+    for s in legacy:
+        body = s.get("body")
+        if s.get("path") == "/api/mcp/custom" and isinstance(body, dict):
+            body.pop("mount_only", None)
+    return legacy
 
 
 def _build_project_preview(

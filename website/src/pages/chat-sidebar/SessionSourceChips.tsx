@@ -137,8 +137,8 @@ export function SessionSourceChips({ slotKey, links, total, connected, isActive,
   // click IS the retry.
   const { data: fetchedLinks, isFetching, isError, refetch } = useQuery<SidebarSourceLink[]>({
     queryKey: ['session-source-links', slotKey, signature],
-    queryFn: async () => {
-      const payload = await api.chatSlotSourceLinks(slotKey)
+    queryFn: async ({ signal }) => {
+      const payload = await api.chatSlotSourceLinks(slotKey, signal)
       // Shape-check rather than trust: a malformed 200 (a proxy, an older
       // gateway) would otherwise put `undefined` where the render filters an
       // array, and an exception in render unmounts the whole sidebar.

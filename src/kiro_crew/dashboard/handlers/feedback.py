@@ -24,10 +24,10 @@ misconfigured endpoint cannot OOM the gateway.
 **Egress consent.** The survey sends survey answers plus a stable per-install
 id to a third party (Aperture), so it is not a display feature — it is
 telemetry, and it rides the SAME consent gate as the usage beacon
-(``beacon.telemetry_permitted``). When that gate says no (``KIROCREW_TELEMETRY_DISABLED``,
-an enterprise ``capabilities.telemetry`` policy, ``telemetry.beacon_enabled``
-off, CI, a non-default data home, or the first-run privacy disclosure not yet
-acknowledged) the survey never reaches Aperture: eligibility fails closed and
+(``beacon.telemetry_permitted``). When that gate says no (``DO_NOT_TRACK``,
+``KIROCREW_TELEMETRY_DISABLED``, an enterprise ``capabilities.telemetry`` policy,
+``telemetry.beacon_enabled`` off, CI, or a non-default data home; no first-run
+acknowledgement is waited for) the survey never reaches Aperture: eligibility fails closed and
 submit is refused. This keeps the beacon family the
 repo's only default-on egress family (``governance.md``) rather than adding a
 second one.

@@ -39,8 +39,8 @@ def _cmd_plan(crew_name: str, out: Path, allow: list[Path], source: Path | None)
     candidates = _candidates.enumerate_all(crew, agent_spec)
 
     plan_path = out / PLAN_FILENAME
-    # No ``is_file()`` check before the write: that check and the write were not atomic, so a
-    # plan created by a racer in between was truncated. ``write_plan`` now claims the name with
+    # No ``is_file()`` check before the write: a check and a write are not atomic, so a plan a
+    # racer created between them would be truncated. ``write_plan`` claims the name with
     # ``O_EXCL`` and reports whether THIS call created it, which is the same no-replace-on-
     # creation rule the promote transaction uses -- a name this command did not claim is not
     # its own to overwrite.
@@ -73,25 +73,23 @@ def _cmd_build(crew_name: str, out: Path, allow: list[Path], source: Path | None
     else:
         drift = Drift()
 
-    # The report path is validated BEFORE build_bundle, not after it.
+    # The report path is validated BEFORE build_bundle, not after it. Once the new bundle is
+    # promoted, build_bundle replaces a plain file that was at that path when it started,
+    # checking only that its bytes did not change during the build, not who wrote it. An
+    # ownership check that ran after build_bundle would find this build's own report, with the
+    # operator's file already gone. A preflight that runs after the thing it guards is a
+    # message, not a guard.
     #
-    # The check itself landed last round, at the write -- which is after build_bundle has
-    # staged, moved the previous bundle aside, renamed staging into place and deleted the
-    # aside copy. So it refused a foreign report only once every destructive step had already
-    # run: the operator's file was intact and their bundle directory had been replaced anyway.
-    # A preflight that runs after the thing it guards is a message, not a guard.
-    #
-    # Derived here rather than passed down, because it is derived from --out the same way the
-    # writer derives it, and two spellings of one derivation is how the staging marker and
-    # this path came to have different rules in the first place.
+    # Derived from --out exactly as ``build_bundle`` derives the path it publishes to, so the
+    # two spellings must change together.
     json_path = out.parent / f"{out.name}.smc-bundle.json"
     _report._refuse_unless_our_report(json_path, out)
 
     report = _transaction.build_bundle(crew, agent_spec, candidates, plan, out)
 
-    # The report itself is written by ``build_bundle``, before the swap, so a failure there
-    # cannot land after the previous bundle is gone. What stays here is the ownership check
-    # above (which has to run before anything is built) and the human output below.
+    # The report itself is published by ``build_bundle``, after promotion (its docstring says
+    # why). What stays here is the ownership check above (which has to run before anything is
+    # built) and the human output below.
 
     # Human-readable progress first; the machine marker is the LAST line.
     print(f"bundle:  {report.bundle_dir}")
@@ -153,9 +151,7 @@ def main(
     # required args on the top parser, which would make argparse demand them before
     # the subcommand token and reject `plan --crew ...`.
     raw = list(sys.argv[1:] if argv is None else argv)
-    if raw and raw[0] in ("plan", "build", "-h", "--help"):
-        pass
-    else:
+    if not raw or raw[0] not in ("plan", "build", "-h", "--help"):
         raw = ["build"] + raw
 
     args = parser.parse_args(raw)

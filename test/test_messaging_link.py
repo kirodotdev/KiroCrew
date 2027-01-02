@@ -86,6 +86,22 @@ class TestBuildDmSessionKey:
         assert split_dm_session_key("unified::gen2") is None
         assert split_dm_session_key("unified:a:extra:gen2") is None
 
+    @pytest.mark.parametrize(
+        "key,agent",
+        [
+            ("whatsapp:shop-helper:direct:447700900000@s.whatsapp.net", "shop-helper"),
+            ("whatsapp:kirocrew-guest:forum:12345-67890@g.us:guest:gen2", "kirocrew-guest"),
+            ("unified:sales:gen4", "sales"),
+            ("slack:1785370133.085469", ""),
+            ("dashboard:chat-1-1", ""),
+            ("", ""),
+        ],
+    )
+    def test_the_key_names_the_agent_it_was_built_under(self, key: str, agent: str) -> None:
+        from kiro_crew.messaging.link import session_key_agent
+
+        assert session_key_agent(key) == agent
+
     def test_unknown_scope_falls_back_to_per_channel_peer(self) -> None:
         assert build_dm_session_key(
             "telegram", "a", "1", dm_scope="bogus"

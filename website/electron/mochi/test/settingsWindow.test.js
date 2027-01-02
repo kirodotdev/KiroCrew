@@ -13,6 +13,7 @@ const test = require("node:test");
 const assert = require("node:assert");
 const path = require("path");
 const Module = require("module");
+const { isAppOrigin } = require("../../permission-handler");
 
 function stubElectron() {
   const created = [];
@@ -315,4 +316,20 @@ test("a pending request from a destroyed window cannot leak into its successor",
   ipcHandlers["mochi-settings:close-request-ack"]({ sender: first.webContents });
   t.mock.timers.tick(mod.CLOSE_ACK_TIMEOUT_MS + 1);
   assert.strictEqual(second.destroyed, true);
+});
+
+test("the settings window is not fullscreenable, so it gets no full-screen Space of its own", () => {
+  const { mod, created } = loadModule();
+  mod.openSettingsWindow("http://127.0.0.1:5476");
+
+  assert.strictEqual(created[0].opts.fullscreenable, false);
+});
+
+test("a remote crew's settings keep their permissions on the crew's address, and on no other", () => {
+  const { mod, created } = loadModule();
+  mod.openSettingsWindow("http://127.0.0.1:7778", "tok");
+
+  const wc = created[0].webContents;
+  assert.strictEqual(isAppOrigin(wc, "http://127.0.0.1:7778"), true);
+  assert.strictEqual(isAppOrigin(wc, "http://127.0.0.1:7779"), false);
 });

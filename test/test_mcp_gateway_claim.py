@@ -190,6 +190,8 @@ class _FakePool:
     commit), so a bare ``object()`` would raise AttributeError. Nothing else on
     the pool is reached (hot_keys=None skips ``pool.get``)."""
 
+    dropped_servers: frozenset[str] = frozenset()
+
     def unreserve(self, _key: object) -> None:
         pass
 
@@ -1082,13 +1084,42 @@ async def test_send_claim_noop_is_pending_at_info(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("updated", "level"),
+    [pytest.param(0, "DEBUG", id="changed-nothing"), pytest.param(2, "INFO", id="retargeted")],
+)
+async def test_send_claim_ack_logs_info_only_when_it_retargeted(
+    short_sock_dir, caplog: pytest.LogCaptureFixture, updated: int, level: str
+) -> None:
+    """The per-turn ``reclaim()`` re-sends the binding gatewayd already holds,
+    so its ``claimed`` ack usually carries ``updated: 0``. That ack still
+    returns True but logs at DEBUG: at INFO it wrote two lines per turn that
+    record no change. An ack that retargeted a connection stays at INFO."""
+    sock = short_sock_dir / "ack.sock"
+    reply = (
+        json.dumps({"type": "claimed", "updated": updated, "connections": 2, "skipped": 0}).encode()
+        + b"\n"
+    )
+    server = await _serve_one_reply(sock, reply)
+    try:
+        with caplog.at_level("DEBUG", logger="kiro_crew.mcp_gateway.claim"):
+            ok = await claim_mod.send_claim(str(sock), 7, "dashboard:x")
+    finally:
+        server.close()
+        await server.wait_closed()
+    assert ok is True
+    records = [r for r in _sender_records(caplog) if "claim-push acknowledged" in r.message]
+    assert [r.levelname for r in records] == [level]
+    assert f"updated={updated}" in records[0].message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "reply",
     [
         pytest.param(
             json.dumps({"type": "claim-rejected", "reason": "test"}).encode() + b"\n",
             id="claim-rejected",
         ),
-        pytest.param(b"", id="empty-reply"),
         pytest.param(json.dumps({"updated": 0}).encode() + b"\n", id="no-type"),
         pytest.param(json.dumps(["claimed"]).encode() + b"\n", id="non-dict"),
         pytest.param(json.dumps({"type": "claim-later"}).encode() + b"\n", id="unknown-type"),
@@ -1097,7 +1128,7 @@ async def test_send_claim_noop_is_pending_at_info(
 async def test_send_claim_non_ack_replies_return_false_at_warning(
     short_sock_dir, caplog: pytest.LogCaptureFixture, reply: bytes
 ) -> None:
-    """A rejection, an empty reply and every malformed shape stay a failure:
+    """A rejection and every malformed shape stay a failure:
     ``send_claim`` returns False and logs ONE ``not acknowledged`` WARNING, so
     the noop log downgrade never widens into hiding a real refusal."""
     sock = short_sock_dir / "nak.sock"
@@ -1112,6 +1143,26 @@ async def test_send_claim_non_ack_replies_return_false_at_warning(
     records = _sender_records(caplog)
     assert [r.levelname for r in records] == ["WARNING"]
     assert "claim-push not acknowledged" in records[0].message
+
+
+@pytest.mark.asyncio
+async def test_send_claim_empty_reply_is_a_transport_failure(
+    short_sock_dir, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A connection closed with no answer is a reset the replay retries: ONE
+    ``claim-push failed`` WARNING, and ``send_claim`` still returns False."""
+    sock = short_sock_dir / "eof.sock"
+    server = await _serve_one_reply(sock, b"")
+    try:
+        with caplog.at_level("INFO", logger="kiro_crew.mcp_gateway.claim"):
+            ok = await claim_mod.send_claim(str(sock), 7, "dashboard:x")
+    finally:
+        server.close()
+        await server.wait_closed()
+    assert ok is False
+    records = _sender_records(caplog)
+    assert [r.levelname for r in records] == ["WARNING"]
+    assert "claim-push failed" in records[0].message
 
 
 @pytest.mark.asyncio

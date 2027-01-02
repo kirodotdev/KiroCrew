@@ -937,7 +937,7 @@ _DECISION_CASES = [
     ),
     (
         MonitorDecision.STOP_BUDGET,
-        _state(provider_error_count=3, budgets=MonitorBudgets(max_provider_errors=3)),
+        _state(agent_turns=1, budgets=MonitorBudgets(max_agent_turns=1)),
         MonitorObservation("pending-a", MonitorObservationStatus.PENDING),
     ),
 ]

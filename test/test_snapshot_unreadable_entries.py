@@ -26,6 +26,7 @@ from test_snapshot import _setup_fake_kirocrew, unpinnable_argv
 from conftest import make_dir_link
 from kiro_crew import pinned_fs
 from kiro_crew import snapshot as snap
+from kiro_crew import snapshot_build
 from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.deploy.transfer_staging import STAGING_DIR_LEAF
 from kiro_crew.staging import STAGING_DIRNAME
@@ -122,8 +123,10 @@ def deny_open_only(home, monkeypatch):
     Distinct from :func:`deny_victim` on purpose: when the stat is refused too, the
     walk classifies the entry and skips it before it ever tries to copy, so the copy's
     own handler is never reached and a mutation to it survives.
+    ``os.access`` refuses it too, as it refuses a real mode 000 file.
     """
     real = os.open
+    real_access = os.access
     monkeypatch.setattr(pinned_fs, "supports_pinned_tree_walk", lambda: PINNED_TREE_WALK)
 
     def _fn(path, *args, **kwargs):
@@ -131,7 +134,13 @@ def deny_open_only(home, monkeypatch):
             raise PermissionError(errno.EACCES, "Permission denied", str(path))
         return real(path, *args, **kwargs)
 
+    def _access(path, mode, *args, **kwargs):
+        if _is_denied(path, VICTIM, home):
+            return False
+        return real_access(path, mode, *args, **kwargs)
+
     monkeypatch.setattr(os, "open", _fn)
+    monkeypatch.setattr(os, "access", _access)
 
 
 @pytest.fixture
@@ -423,6 +432,32 @@ class TestAnUnreadableEntryInsideASelectedTree:
         omitted = [s for s in manifest.get("skipped", []) if s["path"].endswith(VICTIM)]
         assert omitted, f"manifest does not record the omission: {manifest.get('skipped')}"
         assert omitted[0]["reason"] == "unreadable_entry"
+
+    def test_files_whose_bytes_alone_are_refused_do_not_count_toward_the_entry_bound(
+        self, home, deny_open_only, tmp_path, monkeypatch, capsys
+    ):
+        """Staging copies none of them, so the estimate must not refuse the run for them."""
+        for folder in ("a", "b", "c"):
+            (home / "workspace" / folder).mkdir()
+            (home / "workspace" / folder / "kept.md").write_text("readable\n")
+            (home / "workspace" / folder / VICTIM).write_text("readable metadata, refused bytes\n")
+        argv = ["--components", "workspace", *unpinnable_argv()]
+        staged: list[int] = []
+        real = snapshot_build._refuse_oversized_tree
+
+        def _measure(stage, *, max_bytes=None):
+            staged.append(1 + sum(len(d) + len(f) for _, d, f in os.walk(stage)))
+            real(stage, max_bytes=max_bytes)
+
+        monkeypatch.setattr(snapshot_build, "_refuse_oversized_tree", _measure)
+        assert snap.snapshot_main([str(tmp_path / "first"), *argv]) == 0
+        # The bound sits at what staging carries; the three refused files are not in it.
+        monkeypatch.setattr(snap, "_MAX_ARCHIVE_MEMBERS", staged[0])
+        capsys.readouterr()
+
+        out = tmp_path / "second"
+        assert snap.snapshot_main([str(out), *argv]) == 0, capsys.readouterr().out
+        assert len(list(out.glob("kirocrew-*.tar.gz"))) == 1
 
     def test_the_snapshot_still_completes_and_says_how_many(self, home, deny_victim, tmp_path):
         (home / "workspace" / VICTIM).write_text("wanted, but unreadable\n")

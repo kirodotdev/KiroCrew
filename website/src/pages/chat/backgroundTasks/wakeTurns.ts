@@ -62,6 +62,8 @@ export function pendingWakeApproval(messages: readonly ChatMessage[], tasks: rea
     const wake = currentWake(messages, k) ?? announcedWake(messages, live, k)
     if (!wake) return null
     const named = wake.taskId ? tasks.find(t => t.id === wake.taskId) : undefined
+    // A check-in names no task (its job still runs), so no ended task is its own.
+    if (!named && wake.reason === 'check_in') return null
     const task = named ?? [...tasks].filter(t => t.status !== 'running' && t.ended_at)
       // ISO-8601 UTC stamps: a byte compare orders them by time (no locale collation).
       .sort((a, b) => { const x = b.ended_at ?? '', y = a.ended_at ?? ''; return x < y ? -1 : x > y ? 1 : 0 })[0]

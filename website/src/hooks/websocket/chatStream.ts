@@ -5,7 +5,7 @@ import { useMemo, type MutableRefObject } from 'react'
 import type { QueryClient } from '@tanstack/react-query'
 import { store, type AppDispatch } from '../../store'
 import { markSlotUnread } from '../../store/dashboardSlice'
-import { sseChatMessage, appendSlotMessage, setSlotStatusDetail, sseToolActivity, markToolReturned, queueEntryQuote, queueEntryBanner, queueEntryKnowledgeEnvelope, selectSlotToolLog } from '../../store/chatSlice'
+import { sseChatMessage, appendSlotMessage, setSlotStatusDetail, sseToolActivity, markToolReturned, queueEntryQuote, queueEntryBanner, queueEntryDecisionCard, queueEntryKnowledgeEnvelope, selectSlotToolLog } from '../../store/chatSlice'
 import { dispatchMcNotification, APPROVAL_KIND, shouldChimeOnPermissionRow } from '../notificationEvent'
 import { chatMessageMarksUnread, isMemberThreadSlot, memberThreadRowMarksUnread, noteMemberThreadRow, unreadWatermarkTs } from '../unreadOnAttention'
 import { appsMutingSessions, isSlotMuted } from '../sessionMute'
@@ -14,6 +14,7 @@ import { noteUnsavedRowTs } from '../../lib/slotReadRelay'
 import { emitThemeSound } from '../themeSound'
 import { isWindowAway } from '../windowAway'
 import { nativeNotificationPermitted, postNativeNotification } from '../../lib/nativeNotify'
+import { approvalBannerKey } from '../../types/approvalTarget'
 import { i18nT } from '../../i18n/t'
 import { isReconcileNote } from '../../lib/noteContract'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
@@ -96,6 +97,9 @@ export function useChatStream({ dispatch, queryClient, buffers, voice, reconnect
             body: i18nT('hooks.useWebSocket.approval_waiting', { name: data.content || i18nT('hooks.useWebSocket.unknown') }),
             silent: true,
             tag: `kirocrew-approval:${data.slot}:${requestId}`,
+            closeKey: approvalBannerKey({ origin: 'native', slot: data.slot, id: requestId }),
+            // A new request can reuse a retired card's id (deferred_approvals.retire).
+            closeVersion: typeof data.meta?.mid === 'string' ? data.meta.mid : undefined,
           })
         }
       }
@@ -160,7 +164,10 @@ export function useChatStream({ dispatch, queryClient, buffers, voice, reconnect
       // A note breadcrumb starts no turn, so no chat_done arrives to undo either
       // effect: cutting speech would strand it and a thinking status would never clear.
       const isPassiveNote = data.role === 'inject' && isReconcileNote(data.cls)
-      if (!isPassiveNote && data.slot === storeFocusedSlot() && (data.role === 'user' || data.role === 'inject' || data.role === 'subagent')) {
+      // A sub-agent result steered into the running turn (`meta.steer`) joins that
+      // turn, so the reply being spoken goes on.
+      const joinsRunningTurn = data.role === 'subagent' && data.meta?.steer === true
+      if (!isPassiveNote && !joinsRunningTurn && data.slot === storeFocusedSlot() && (data.role === 'user' || data.role === 'inject' || data.role === 'subagent')) {
         voice.resetForNewTurn()
       }
       if (!isPassiveNote && data.slot && (data.role === 'user' || data.role === 'inject' || data.role === 'subagent')) {
@@ -219,7 +226,7 @@ export function useChatStream({ dispatch, queryClient, buffers, voice, reconnect
       const steerAuthor = messageAuthor(steerMeta && typeof steerMeta === 'object' ? (steerMeta as Record<string, unknown>) : undefined)
       dispatch(appendSlotMessage({
         slot: (data as { slot?: string }).slot || store.getState().chat.activeSlot || '',
-        message: { role: 'user', content: (data as { content?: string }).content || '', cls: 'msg msg-u', meta: { steer: true, ...(typeof steerSid === 'string' && steerSid ? { sendId: steerSid } : {}), ...(typeof steerState === 'string' && steerState ? { steerState } : {}), ...(typeof steerMid === 'string' && steerMid ? { mid: steerMid } : {}), ...(steerRetract ? { steerRetract: true } : {}), ...(Array.isArray(steerFiles) ? { files: steerFiles } : {}), ...(Array.isArray(steerDirs) ? { dirs: steerDirs } : {}), ...(steerQuote ? { quote: steerQuote } : {}), ...(steerBanner ? { banner: steerBanner } : {}), ...(Array.isArray(steerPastes) && steerPastes.length ? { pastes: steerPastes } : {}), ...steerKnowledge, ...(steerRelay ? { relay: steerRelay } : {}), ...(steerAuthor ? { author: steerAuthor } : {}) }, ts: (data as { ts?: string }).ts },
+        message: { role: 'user', content: (data as { content?: string }).content || '', cls: 'msg msg-u', meta: { steer: true, ...(typeof steerSid === 'string' && steerSid ? { sendId: steerSid } : {}), ...(typeof steerState === 'string' && steerState ? { steerState } : {}), ...(typeof steerMid === 'string' && steerMid ? { mid: steerMid } : {}), ...(steerRetract ? { steerRetract: true } : {}), ...(Array.isArray(steerFiles) ? { files: steerFiles } : {}), ...(Array.isArray(steerDirs) ? { dirs: steerDirs } : {}), ...(steerQuote ? { quote: steerQuote } : {}), ...(steerBanner ? { banner: steerBanner } : {}), ...(Array.isArray(steerPastes) && steerPastes.length ? { pastes: steerPastes } : {}), ...steerKnowledge, ...queueEntryDecisionCard(steerMeta), ...(steerRelay ? { relay: steerRelay } : {}), ...(steerAuthor ? { author: steerAuthor } : {}) }, ts: (data as { ts?: string }).ts },
       }))
       // Steering is the other way to type into a busy session, so it
       // settles the rank exactly like a queued send. The server appends a

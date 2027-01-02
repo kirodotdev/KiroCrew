@@ -85,20 +85,14 @@ def _clean(raw: object) -> dict[str, object] | None:
     return tip
 
 
-@functools.lru_cache(maxsize=1)
-def load_exploratory_tips() -> tuple[dict[str, object], ...]:
-    """The shipped exploratory tips, each validated. Empty when the file is unreadable.
+def clean_exploratory_tips(raw: object) -> tuple[dict[str, object], ...]:
+    """The valid entries of *raw*, in order. Never raises.
 
-    A malformed entry, or a second entry reusing an id, is dropped rather than
-    served: a bad bank file must never take down the tips endpoints.
+    A malformed entry, or a later entry reusing an id, is dropped rather than
+    served. The shipped bank and an edition pool's bank go through this one
+    check, so both follow the same rules.
     """
-    try:
-        data = json.loads(_FILE.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        logger.debug("exploratory tips file unreadable", exc_info=True)
-        return ()
-    raw = data.get("tips") if isinstance(data, dict) else None
-    if not isinstance(raw, list):
+    if not isinstance(raw, (list, tuple)):
         return ()
     out: list[dict[str, object]] = []
     seen: set[str] = set()
@@ -109,6 +103,20 @@ def load_exploratory_tips() -> tuple[dict[str, object], ...]:
         seen.add(str(tip["id"]))
         out.append(tip)
     return tuple(out)
+
+
+@functools.lru_cache(maxsize=1)
+def load_exploratory_tips() -> tuple[dict[str, object], ...]:
+    """The shipped exploratory tips, each validated. Empty when the file is unreadable.
+
+    A bad bank file must never take down the tips endpoints.
+    """
+    try:
+        data = json.loads(_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        logger.debug("exploratory tips file unreadable", exc_info=True)
+        return ()
+    return clean_exploratory_tips(data.get("tips") if isinstance(data, dict) else None)
 
 
 def exploratory_tip_ids() -> frozenset[str]:

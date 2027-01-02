@@ -58,6 +58,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Callable, Iterable, Iterator, TypeVar
 
+from kiro_crew.acp.kas_engine_subagent_target import _ENGINE_TAGS
 from kiro_crew.agent_spec_format import is_app_agent_launch_name, is_native_skill_alias_name
 from kiro_crew.dashboard.side_readonly_spec import is_readonly_spec_description
 from kiro_crew.user_json import copy_json_document
@@ -345,6 +346,26 @@ def kas_tag_names() -> frozenset[str]:
 
     refs = (*_KAS_MCP_WILDCARD_EXCLUSIONS, *_SUBAGENT_TOOL_NAMES)
     return frozenset(ref[1:] for ref in refs if ref.startswith("@"))
+
+
+def kas_server_exclusion(name: str) -> str:
+    """The ``excludedTools`` entry that withholds every tool of server *name* on KAS.
+
+    ``@<name>``, unless KAS reads that as a tag of its own
+    (``kas_engine_subagent_target._ENGINE_TAGS``): then ``@<name>/*``, which only the
+    server's own tools carry, because ``@mcp`` would withhold every MCP tool of the
+    session. ``builtin`` stays ``@builtin``, which also withholds the built-in tools:
+    Crew's own readers take ``@builtin/*`` as every built-in tool
+    (``tool_names._ALL_BUILTINS_REFS``), and no entry at all would let the server's
+    tools through.
+
+    shortcut: KAS's ``*`` also crosses ``/``, so ``@<name>/*`` also hides a server
+    named ``<name>/<more>``. No KAS pattern names one server exactly then, and
+    ``@<name>`` is broader; upgrade once KAS can exclude by server identity.
+    """
+    if name != "builtin" and name in _ENGINE_TAGS:
+        return f"@{name}/*"
+    return f"@{name}"
 
 
 def _named_server(ref: object) -> str:

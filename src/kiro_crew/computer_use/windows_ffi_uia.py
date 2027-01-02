@@ -6,6 +6,9 @@ VARIANT and BSTR marshalling and the property reads built on it, including the f
 (:func:`create_cache_request`, :func:`walk_bounded`, :func:`cached_prop`) with the budgets
 that bound it.
 
+Each write asks ``served_call.check`` right before its native call, after its own reads: a
+read can wait for the app, and a person can press Stop meanwhile.
+
 :mod:`kiro_crew.computer_use.windows_ffi` stays the import path and the patch surface for
 every name defined here.
 """
@@ -18,13 +21,14 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator, Sequence
 
-from kiro_crew.computer_use import walk_stop
+from kiro_crew.computer_use import served_call, walk_stop
 from kiro_crew.computer_use.types import ComputerUseError, ComputerUseUnsupported
 from kiro_crew.computer_use.windows_ffi_com import (
     E_ACCESSDENIED,
     S_OK,
     UIA_E_TIMEOUT,
     VARIANT,
+    VT_ARRAY_I4,
     VT_ARRAY_R8,
     VT_BOOL,
     VT_BSTR,
@@ -55,6 +59,7 @@ from kiro_crew.computer_use.windows_ffi_com import (
     UIA_LegacyIAccessiblePatternId,
     UIA_NamePropertyId,
     UIA_NativeWindowHandlePropertyId,
+    UIA_RuntimeIdPropertyId,
     UIA_ScrollPatternId,
     UIA_ScrollPatternNoScroll,
     UIA_SelectionItemIsSelectedPropertyId,
@@ -84,9 +89,10 @@ class UiaTimedOut(ComputerUseError):
     Raised by the reads an action or a walk makes BEFORE it sends anything: resolving
     the window, a cache refresh, a live property, a pattern lookup, a point click's hit
     test and its climb, and the read-only, enabled and scroll-position pre-reads. The
-    caller refuses the call as not responding, because nothing was sent. The one read
-    after an action that can raise it, a scroll's position read after its pages, is
-    caught by the scroll, which reports that the app stopped answering. An action's own
+    caller refuses the call as not responding, because nothing was sent. The reads after
+    an action that can raise it are caught by their callers: a scroll's position after
+    its pages, which reports that the app stopped answering, what a drop-down shows after
+    a write, and whether a field masks its value once it has the focus. An action's own
     HRESULT is never raised: an action that times out may have landed, so its
     ``UIA_E_TIMEOUT`` is returned like any other verdict.
     """
@@ -140,7 +146,9 @@ def variant_value(var: VARIANT) -> Any:
         return bstr_value(var.u.bstrVal)
     if vt == VT_ARRAY_R8:
         # BoundingRectangle. The SAFEARRAY* lives in the union's pointer slot.
-        return _safearray_doubles(var.u.punkVal)
+        return _safearray_numbers(var.u.punkVal, ctypes.c_double)
+    if vt == VT_ARRAY_I4:
+        return _safearray_numbers(var.u.punkVal, ctypes.c_int32)
     if vt == VT_UNKNOWN:
         return var.u.punkVal
     if vt in (VT_EMPTY, VT_NULL):
@@ -148,8 +156,12 @@ def variant_value(var: VARIANT) -> Any:
     return None
 
 
-def _safearray_doubles(arr: Any) -> "list[float] | None":
-    """Copy a ONE-dimensional SAFEARRAY of doubles into a Python list.
+#: The most numbers one property gives. A rectangle has 4, and a runtime id a handful.
+MAX_NUMBERS = 64
+
+
+def _safearray_numbers(arr: Any, kind: Any) -> "list[Any] | None":
+    """Copy a ONE-dimensional SAFEARRAY of *kind*, its C number type, into a Python list.
 
     The array's own RANK and bounds are both queried rather than assumed to be a
     ``[0, 3]`` vector: a provider that returns a differently-shaped array must
@@ -164,6 +176,9 @@ def _safearray_doubles(arr: Any) -> "list[float] | None":
     ``S_OK`` on a 2-D array, so they bound the element COUNT while the RANK is what
     is wrong.
 
+    An array of more than :data:`MAX_NUMBERS` is ``None`` too, before any of it is copied: the
+    provider is another program, and what it answers can be kept while a card is open.
+
     Ownership stays with the VARIANT — ``VariantClear`` frees the array — so nothing
     is released here.
     """
@@ -177,8 +192,10 @@ def _safearray_doubles(arr: Any) -> "list[float] | None":
         return None
     if libs["oleaut32"].SafeArrayGetUBound(arr, 1, ctypes.byref(upper)) != S_OK:
         return None
-    out: list[float] = []
-    value = ctypes.c_double()
+    if upper.value - lower.value >= MAX_NUMBERS:
+        return None
+    out: list[Any] = []
+    value = kind()
     for i in range(lower.value, upper.value + 1):
         index = ctypes.c_long(i)
         if (
@@ -186,7 +203,7 @@ def _safearray_doubles(arr: Any) -> "list[float] | None":
             != S_OK
         ):
             return None
-        out.append(float(value.value))
+        out.append(value.value)
     return out
 
 
@@ -221,6 +238,15 @@ def prop_value_ex(elem: Any, prop_id: int) -> "tuple[int, int, Any]":
         )
         _answered(hr, "a property read")
         return hr, int(var.vt), (variant_value(var) if hr == S_OK else None)
+
+
+def runtime_id(elem: Any) -> "tuple[int, ...] | None":
+    """What UI Automation tells *elem* from every other element by, now, or ``None``.
+
+    Raises :class:`UiaTimedOut` when the provider does not answer in time.
+    """
+    _hr, vt, value = prop_value_ex(elem, UIA_RuntimeIdPropertyId)
+    return tuple(value) if vt == VT_ARRAY_I4 and value else None
 
 
 def is_secure_element(elem: Any) -> bool:
@@ -351,6 +377,7 @@ def pattern_action(elem: Any, pattern_id: int, iface: str, method: str) -> "int 
     if pat is None:
         return None
     try:
+        served_call.check()
         return int(vcall(pat, iface, method)(pat))
     finally:
         release(pat)
@@ -428,6 +455,7 @@ def set_element_value(elem: Any, value: str) -> "int | None":
         if not bstr:
             raise ComputerUseUnsupported("SysAllocString failed (out of memory)")
         try:
+            served_call.check()
             return int(vcall(pat, "IUIAutomationValuePattern", "SetValue")(pat, bstr))
         finally:
             libs["oleaut32"].SysFreeString(bstr)
@@ -496,6 +524,7 @@ def scroll_element(elem: Any, *, horizontal: int, vertical: int) -> "int | None"
         _answered(hr, "the scroll position read")
         if hr == S_OK and percent.value == UIA_ScrollPatternNoScroll:
             return E_ACCESSDENIED
+        served_call.check()
         return int(vcall(pat, "IUIAutomationScrollPattern", "Scroll")(pat, horizontal, vertical))
     finally:
         release(pat)
@@ -573,6 +602,7 @@ def set_element_focus(elem: Any) -> int:
     gesture that did not require it. It exists for the keyboard verbs, which have
     no focus-free route on Windows at all.
     """
+    served_call.check()
     return int(vcall(elem, "IUIAutomationElement", "SetFocus")(elem))
 
 
@@ -730,6 +760,10 @@ class WalkResult:
     #: of the walk's root (which is not in ``elements``). Breadth-first, so a parent's
     #: position is always below its child's, and a parent's children keep their order.
     parents: "list[int | None]" = field(default_factory=list)
+    #: Each element's place in the app's own tree: which child it is at every level below
+    #: the root. In a list past the child cap the walk reads other rows once it is
+    #: scrolled, so there a position in ``elements`` does not say which row it was.
+    places: "list[tuple[int, ...]]" = field(default_factory=list)
     #: Why the walk was cut, a ``walk_stop`` code, and for a time cut how many
     #: elements had children it never read.
     stop: str = ""
@@ -852,9 +886,17 @@ def walk_bounded(
                     result.time_truncated = True
                     result.pending = len(frontier) - read + len(next_frontier)
                     break
+                places: list[int] = []
                 children, capped, failed = _cached_children(
-                    parent, cache, max_children_per_node, scratch
+                    parent,
+                    cache,
+                    max_children_per_node,
+                    scratch,
+                    scan_until=deadline,
+                    places=places,
                 )
+                above = () if parent_at is None else result.places[parent_at]
+                left_out = 0
                 if capped or failed:
                     # A provider failure means this parent's subtree was never
                     # scanned, so the secure-field scan cannot have covered it.
@@ -864,6 +906,7 @@ def walk_bounded(
                 for position, child in enumerate(children):
                     if keeps is not None and not keeps(child):
                         release(child)
+                        left_out += 1
                         continue
                     if len(result.elements) >= max_nodes:
                         result.truncated = True
@@ -879,6 +922,7 @@ def walk_bounded(
                         break
                     result.elements.append(child)
                     result.parents.append(parent_at)
+                    result.places.append((*above, places[position] - left_out))
                     next_frontier.append(child)
                     next_frontier_at.append(len(result.elements) - 1)
                     spent = spends_depth is None or spends_depth(child)
@@ -917,9 +961,20 @@ def walk_bounded(
 
 
 def _cached_children(
-    parent: Any, cache: Any, limit: int, scratch: list[Any]
+    parent: Any,
+    cache: Any,
+    limit: int,
+    scratch: list[Any],
+    *,
+    scan_until: "float | None" = None,
+    places: "list[int] | None" = None,
 ) -> "tuple[list[Any], bool, bool]":
     """Children of *parent* via one cached refresh. ``(children, capped, failed)``.
+
+    At most *limit* of them: the first ones, except that with *scan_until* given, a child
+    past the limit that is in *parent*'s view takes the place of one that is not
+    (:func:`_with_children_in_view`), until ``time.monotonic()`` reaches it. *places*
+    gets which child of *parent* each child in the answer is.
 
     ``capped`` is detected as ``count >= limit`` rather than by re-reading the
     array for a true count: re-reading would reintroduce the cost the cap exists
@@ -974,6 +1029,7 @@ def _cached_children(
         total = int(count.value)
         capped = total >= limit
         out: list[Any] = []
+        at: list[int] = []
         # A PER-CHILD failure counts as ``failed`` too. Skipping one silently and
         # still answering ``failed=False`` says "these are all the children" about a
         # list that is missing one — and if the missing node was a password field, the
@@ -994,11 +1050,90 @@ def _cached_children(
                 and child
             ):
                 out.append(child)
+                at.append(i)
             else:
                 missed = True
+        if scan_until is not None and total > limit:
+            out, at = _with_children_in_view(out, at, arr, total, parent, limit, scan_until)
+        if places is not None:
+            places.extend(at)
         return out, capped, missed
     finally:
         release(arr)
+
+
+#: How long one read looks for the rows in view of a list past its cap. A row took 0.07 ms,
+#: so this reaches about 28,000 rows and leaves the rest of the window its share of
+#: :data:`MAX_WALK_SECS`.
+_VIEW_SCAN_SECS = 2.0
+
+
+def _with_children_in_view(
+    first: list[Any],
+    places: list[int],
+    arr: Any,
+    total: int,
+    parent: Any,
+    limit: int,
+    until: float,
+) -> "tuple[list[Any], list[int]]":
+    """*first*, with the children past it that *parent* shows now in place of hidden ones.
+
+    *places* says which child of *parent* each one of *first* is, and the second value
+    says it for the answer.
+
+    A list box lists every row it holds, so the first *limit* rows of a long one never
+    include those it was scrolled to, and nothing could read or click them. The ones past
+    *limit* are read from the cache already fetched, with no call into the app, and
+    *parent*'s own rectangle from the cache of the walk's level above, so the window's own
+    children, whose parent no level read, stay the first ones. The hidden children given up
+    are the last of *first*, so the order stays the app's and the result holds at most
+    *limit*. A child that cannot be read is passed over: the caller has the read marked as
+    cut already.
+    """
+    view = cached_prop(parent, UIA_BoundingRectanglePropertyId)
+    if not _overlaps(view, view):
+        return first, places
+    hidden = [
+        position
+        for position in reversed(range(len(first)))
+        if not _overlaps(cached_prop(first[position], UIA_BoundingRectanglePropertyId), view)
+    ]
+    until = min(until, time.monotonic() + _VIEW_SCAN_SECS)
+    shown: list[Any] = []
+    shown_at: list[int] = []
+    for i in range(limit, total):
+        if len(shown) >= len(hidden) or time.monotonic() >= until:
+            break
+        child = ctypes.c_void_p()
+        hr = int(vcall(arr, "IUIAutomationElementArray", "GetElement")(arr, i, ctypes.byref(child)))
+        if hr != S_OK or not child:
+            continue
+        if _overlaps(cached_prop(child, UIA_BoundingRectanglePropertyId), view):
+            shown.append(child)
+            shown_at.append(i)
+        else:
+            release(child)
+    given_up = set(hidden[: len(shown)])
+    release_all([first[position] for position in given_up])
+    kept = [position for position in range(len(first)) if position not in given_up]
+    return [first[p] for p in kept] + shown, [places[p] for p in kept] + shown_at
+
+
+def _overlaps(rect: object, view: object) -> bool:
+    """Whether UIA's ``[left, top, width, height]`` *rect* has an area inside *view*."""
+    if not (isinstance(rect, (list, tuple)) and isinstance(view, (list, tuple))):
+        return False
+    if len(rect) != 4 or len(view) != 4:
+        return False
+    left, top, width, height = rect
+    x, y, w, h = view
+    return (
+        min(left + width, x + w) > max(left, x)
+        and min(top + height, y + h) > max(top, y)
+        and width > 0
+        and height > 0
+    )
 
 
 def _any_has_children(frontier: "Sequence[Any]", cache: Any, scratch: list[Any]) -> bool:

@@ -27,6 +27,9 @@ import json
 import os
 from pathlib import Path
 
+import pytest
+
+from kiro_crew import platform_compat
 from kiro_crew.config.loader import (
     LOOP_STALL_EXIT_AFTER_MANAGED_DEFAULT,
     LOOP_STALL_EXIT_AFTER_MAX,
@@ -34,6 +37,7 @@ from kiro_crew.config.loader import (
     KiroCrewConfig,
     _clamp_security_bounds,
     consume_managed_service_launch_environment,
+    launched_as_managed_service,
     load_loop_stall_exit_after,
     resolve_loop_stall_exit_after,
 )
@@ -89,6 +93,13 @@ class TestClaimDumpNotification:
         assert claim_dump_notification(dump, missing) is True
 
 
+#: Two moments in 2020, a thousand seconds apart, for the stamps TestDumpSuperseded sets by
+#: hand. A volume that stores no date before 1980 keeps a stamp set in 1970 as that first
+#: date, so an earlier and a later file would tie there.
+_EARLY = 1_600_001_000
+_LATE = 1_600_002_000
+
+
 class TestDumpSuperseded:
     """A stall a healthy LOCAL session has already replaced is history, not a fault."""
 
@@ -116,50 +127,50 @@ class TestDumpSuperseded:
         return p
 
     def test_a_lone_stall_dump_is_not_superseded(self, tmp_path) -> None:
-        dump = self._write(tmp_path, "loopstall-20260901T000000Z.txt", stacks=True, mtime=1_000)
+        dump = self._write(tmp_path, "loopstall-20260901T000000Z.txt", stacks=True, mtime=_EARLY)
         assert dump_superseded(dump, tmp_path) is False
 
     def test_a_later_local_session_supersedes_it(self, tmp_path) -> None:
         """The next gateway's own header-only file is the proof it started."""
-        dump = self._write(tmp_path, "loopstall-20260901T000000Z.txt", stacks=True, mtime=1_000)
-        self._write(tmp_path, "loopstall-20260902T000000Z.txt", stacks=False, mtime=2_000)
+        dump = self._write(tmp_path, "loopstall-20260901T000000Z.txt", stacks=True, mtime=_EARLY)
+        self._write(tmp_path, "loopstall-20260902T000000Z.txt", stacks=False, mtime=_LATE)
         assert dump_superseded(dump, tmp_path) is True
 
     def test_an_earlier_session_does_not_supersede_it(self, tmp_path) -> None:
-        self._write(tmp_path, "loopstall-20260831T000000Z.txt", stacks=False, mtime=1_000)
-        dump = self._write(tmp_path, "loopstall-20260901T000000Z.txt", stacks=True, mtime=2_000)
+        self._write(tmp_path, "loopstall-20260831T000000Z.txt", stacks=False, mtime=_EARLY)
+        dump = self._write(tmp_path, "loopstall-20260901T000000Z.txt", stacks=True, mtime=_LATE)
         assert dump_superseded(dump, tmp_path) is False
 
     def test_a_later_dump_carrying_stacks_does_not_supersede_it(self, tmp_path) -> None:
         """A newer file with stacks is a SECOND stall, not a session that survived."""
-        dump = self._write(tmp_path, "loopstall-20260901T000000Z.txt", stacks=True, mtime=1_000)
-        self._write(tmp_path, "loopstall-20260902T000000Z.txt", stacks=True, mtime=2_000)
+        dump = self._write(tmp_path, "loopstall-20260901T000000Z.txt", stacks=True, mtime=_EARLY)
+        self._write(tmp_path, "loopstall-20260902T000000Z.txt", stacks=True, mtime=_LATE)
         assert dump_superseded(dump, tmp_path) is False
 
     def test_a_foreign_domains_file_does_not_supersede_it(self, tmp_path) -> None:
         """A shared data home collects files whose existence says nothing about a
         LOCAL restart -- the case rotate_dumps and sweep_stale_dumps already model."""
-        dump = self._write(tmp_path, "loopstall-20260901T000000Z.txt", stacks=True, mtime=1_000)
+        dump = self._write(tmp_path, "loopstall-20260901T000000Z.txt", stacks=True, mtime=_EARLY)
         self._write(
             tmp_path,
             "loopstall-20260902T000000Z.txt",
             stacks=False,
-            mtime=2_000,
+            mtime=_LATE,
             domain="some-other-host/pid:[4026531836]",
         )
         assert dump_superseded(dump, tmp_path) is False
 
     def test_an_unattributable_successor_does_not_supersede_it(self, tmp_path) -> None:
         """No parseable owner is not evidence of anything; keep the stall visible."""
-        dump = self._write(tmp_path, "loopstall-20260901T000000Z.txt", stacks=True, mtime=1_000)
+        dump = self._write(tmp_path, "loopstall-20260901T000000Z.txt", stacks=True, mtime=_EARLY)
         self._write(
-            tmp_path, "loopstall-20260902T000000Z.txt", stacks=False, mtime=2_000, pid_line=False
+            tmp_path, "loopstall-20260902T000000Z.txt", stacks=False, mtime=_LATE, pid_line=False
         )
         assert dump_superseded(dump, tmp_path) is False
 
     def test_an_unlistable_directory_keeps_the_stall_visible(self, tmp_path) -> None:
         """Hiding a real stall is the expensive direction; fail toward reporting."""
-        dump = self._write(tmp_path, "loopstall-20260901T000000Z.txt", stacks=True, mtime=1_000)
+        dump = self._write(tmp_path, "loopstall-20260901T000000Z.txt", stacks=True, mtime=_EARLY)
         assert dump_superseded(dump, tmp_path / "does-not-exist") is False
 
 
@@ -223,6 +234,71 @@ class TestLoopStallBudgetConfig:
         # Every descendant of a pod gateway is still in that pod.
         assert environment["KIROCREW_POD"] == "1"
         assert "KIROCREW_SERVICE_MANAGED" not in launch_environment
+
+    @pytest.mark.parametrize(
+        ("marker", "expected"),
+        [
+            ("1", LOOP_STALL_EXIT_AFTER_MANAGED_DEFAULT),
+            ("0", 25),
+            ("", 25),
+            ("true", 25),
+            (None, 25),
+        ],
+    )
+    def test_supervised_marker_selects_the_managed_budget(
+        self, marker: str | None, expected: int
+    ) -> None:
+        environment = {} if marker is None else {"KIROCREW_SUPERVISED": marker}
+
+        launch_environment = consume_managed_service_launch_environment(environment)
+
+        assert resolve_loop_stall_exit_after({}, launch_environment) == expected
+        assert launch_environment.get("KIROCREW_SUPERVISED") == marker
+        assert "KIROCREW_SUPERVISED" not in environment
+        assert "KIROCREW_SUPERVISED" not in platform_compat.kept_for_reexec()
+
+    def test_supervised_marker_beside_the_other_markers(self) -> None:
+        environment = {
+            "KIROCREW_SERVICE_MANAGED": "1",
+            "KIROCREW_POD": "1",
+            "KIROCREW_SUPERVISED": "1",
+        }
+
+        launch_environment = consume_managed_service_launch_environment(environment)
+
+        assert launch_environment == {
+            "KIROCREW_SERVICE_MANAGED": "1",
+            "KIROCREW_POD": "1",
+            "KIROCREW_SUPERVISED": "1",
+        }
+        assert environment == {"KIROCREW_POD": "1"}
+        kept = platform_compat.kept_for_reexec()
+        assert "KIROCREW_SERVICE_MANAGED" not in kept
+        assert "KIROCREW_SUPERVISED" not in kept
+        assert resolve_loop_stall_exit_after({}, launch_environment) == 90
+
+    def test_supervised_marker_leaves_explicit_budget_and_service_identity(
+        self, tmp_path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.config.loader import _invalidate_config_cache
+
+        (tmp_path / "config.json").write_text(
+            json.dumps({"dashboard": {"loop_stall_exit_after_secs": 25}}),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr("kiro_crew.config.loader.config_dir", lambda: tmp_path)
+        monkeypatch.delenv("KIROCREW_SERVICE_MANAGED", raising=False)
+        monkeypatch.setenv("KIROCREW_SUPERVISED", "1")
+        _invalidate_config_cache()
+        try:
+            launch_environment = consume_managed_service_launch_environment()
+
+            assert load_loop_stall_exit_after(launch_environment) == 25
+            assert "KIROCREW_SUPERVISED" not in os.environ
+            assert platform_compat.kept_for_reexec()["KIROCREW_SUPERVISED"] == "1"
+            assert launched_as_managed_service() is False
+        finally:
+            _invalidate_config_cache()
 
     def test_operator_budget_is_preserved_for_managed_services(self) -> None:
         explicit = {"loop_stall_exit_after_secs": 25}

@@ -33,7 +33,7 @@ export function SendRaceNotice({ sessionKey, onSendNow }: { sessionKey: string |
         </span>
         <Btn
           className="ml-auto shrink-0 h-6 px-2 text-[12px]"
-          onClick={() => { clearSendRaceNotice(sessionKey); onSendNow(sessionKey) }}
+          onClick={() => onSendNow(sessionKey)}
           data-testid="send-race-send-now"
         >
           {i18nT('sharedCrew.send_race_send_now', { name })}

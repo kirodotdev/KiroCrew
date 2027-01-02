@@ -23,14 +23,14 @@ An entry also holds the tree lines its session was last shown of that window
 They live and go with the snapshot: TTL, ``end_turn``, a drift drop and a backend
 reset drop both, and a new walk of the window starts without them.
 
-**The shared index sweeps itself.** An expired entry is dropped when its session reads
-the window again, so a session that stopped without ``computer_end_turn`` would hold its
+**The shared index sweeps itself.** An expired entry is emptied when its session asks for
+it, so a session that stopped without ``computer_end_turn`` would hold its
 trees and screenshots for the life of the process. Every :data:`SWEEP_INTERVAL_SECS` the
 shared index's own thread (never a dispatch pool worker) frees what each expired entry
-holds and keeps only its age and walk budget, so an action on that window is still told
-how old its state is and gets the window read again at that budget; after
-:data:`EXPIRED_KEEP_SECS` more it drops the entry. The thread runs while the index holds
-an entry and ends when it is empty.
+holds and keeps only its age, walk and walk budget, so an action on that window is still
+told how old its state is and gets the window read again at that budget, and a yes for that
+walk is still known to be for it; after :data:`EXPIRED_KEEP_SECS` more it drops the entry.
+The thread runs while the index holds an entry and ends when it is empty.
 
 **Entries are keyed by ``(session_key, window_key)``** — session, then the specific
 WINDOW.
@@ -86,10 +86,12 @@ from kiro_crew.computer_use.types import (
     MAX_INDEXED_APPS,
     SNAPSHOT_TTL_SECS,
     TOOL_GET_STATE,
+    AppRef,
     ElementRec,
     Snapshot,
     SnapshotRequest,
     StaleIndex,
+    TurnFence,
 )
 
 if TYPE_CHECKING:
@@ -104,8 +106,9 @@ CALL_AGAIN = "Call {tool} again."
 #: How often the shared index frees what its sessions' expired entries hold.
 SWEEP_INTERVAL_SECS = 30.0
 #: How long past its TTL an expired entry keeps its age and walk budget for the
-#: stale refusal before the sweep drops it.
-EXPIRED_KEEP_SECS = 900.0
+#: stale refusal, and its walk for a yes that was for it (``card_control.same_reading``),
+#: before the sweep drops it. No card waits longer (``TOOL_APPROVAL_TIMEOUT_MAX``).
+EXPIRED_KEEP_SECS = 7200.0
 #: The sweep thread's name, so a stack dump names it.
 SWEEP_THREAD_NAME = "computer-use-index-sweep"
 
@@ -130,8 +133,8 @@ class ReadAgain(StaleIndex):
 class _Entry:
     """One cached walk, and the lines its session was shown of it once a render keeps them.
 
-    ``swept`` marks an expired entry the sweep has emptied: its snapshot keeps only
-    what the stale refusal reads (:func:`_expired_shell`).
+    ``swept`` marks an expired entry that was emptied: its snapshot keeps only
+    what :func:`_expired_shell` leaves.
     """
 
     snap: Snapshot
@@ -140,8 +143,8 @@ class _Entry:
 
 
 def _expired_shell(snap: Snapshot) -> Snapshot:
-    """*snap* without its tree, screenshot and selection: its age, window and budget only."""
-    return replace(snap, elements=(), image_jpeg=b"", selected_text="")
+    """*snap* without its tree, screenshot and selection: its age, window, walk and budget only."""
+    return replace(snap, elements=(), walked=(), image_jpeg=b"", selected_text="")
 
 
 class SnapshotIndex:
@@ -179,6 +182,9 @@ class SnapshotIndex:
         # the first one to evict once the cap is hit. Keyed by the COMPOSITE
         # (session, app) — see the module docstring for why app alone is unsafe.
         self._snapshots: dict[tuple[str, str], _Entry] = {}
+        #: The window each session read last of each app, for as long as any of the app is kept.
+        self._last_read: dict[tuple[str, str], str] = {}
+        self._fence = TurnFence()
 
     def __len__(self) -> int:
         with self._lock:
@@ -199,7 +205,7 @@ class SnapshotIndex:
         """Entries held by *session_key*. Caller holds the lock."""
         return sum(1 for sess, _app in self._snapshots if sess == session_key)
 
-    def put(self, snap: Snapshot, *, session_key: str) -> None:
+    def put(self, snap: Snapshot, *, session_key: str, turn: int | None = None) -> None:
         """Cache *snap* for *session_key*, replacing that session's prior entry.
 
         Evicts the oldest entry OF THIS SESSION when the per-session cap is hit.
@@ -207,21 +213,29 @@ class SnapshotIndex:
         bound RSS (each snapshot holds its encoded JPEG), not to manage
         contention — and it is per-session so a chatty surface cannot evict
         another's live indices.
+
+        *turn* is the one whose call read it: a walk that returns once a later turn has
+        stored or released a snapshot of the session is not kept.
         """
         composite = (session_key, snap.key)
         with self._lock:
+            if self._fence.late(session_key, turn):
+                return
             self._snapshots.pop(composite, None)
             self._snapshots[composite] = _Entry(snap)
+            self._last_read[session_key, snap.app.key] = snap.key
             while self._count_locked(session_key) > self._max_apps:
                 oldest = next(key for key in self._snapshots if key[0] == session_key)
                 self._snapshots.pop(oldest, None)
+            kept = {(key[0], entry.snap.app.key) for key, entry in self._snapshots.items()}
+            self._last_read = {k: v for k, v in self._last_read.items() if k in kept}
             self._start_sweeper_locked()
 
     def sweep(self, *, now: float | None = None) -> None:
         """Empty every session's expired entries, and drop those long expired.
 
-        An entry past the TTL keeps only its age, window and walk budget, which is all
-        :meth:`require` reads of it; one :data:`EXPIRED_KEEP_SECS` past that is gone.
+        An entry past the TTL keeps only its age, window, walk and walk budget, which is all
+        that is read of it then; one :data:`EXPIRED_KEEP_SECS` past that is gone.
         A live entry is untouched, whichever session holds it.
         """
         stamp = time.monotonic() if now is None else now
@@ -243,7 +257,7 @@ class SnapshotIndex:
         try:
             thread.start()
         except RuntimeError:
-            # The sweep only frees memory sooner; a lookup still drops what it finds expired.
+            # The sweep only frees memory sooner; a lookup still empties what it finds expired.
             logger.debug("computer-use index sweep thread did not start", exc_info=True)
             return
         self._sweeper = thread
@@ -281,7 +295,14 @@ class SnapshotIndex:
         with self._lock:
             if self._holds_locked(composite, snap):
                 kept = tuple(rec for rec in snap.elements if rec.index in shown)
-                self._snapshots[composite] = _Entry(replace(snap, elements=kept))
+                self._snapshots[composite] = _Entry(
+                    replace(
+                        snap,
+                        elements=kept,
+                        walked=snap.walked or snap.elements,
+                        narrowed=snap.narrowed or len(kept) < len(snap.elements),
+                    )
+                )
 
     def remember(self, snap: Snapshot, shown: "Shown", *, session_key: str) -> None:
         """Keep *shown*, the lines this session was shown of *snap*, on *snap*'s entry.
@@ -330,32 +351,83 @@ class SnapshotIndex:
         entry = self._snapshots.get(composite)
         return entry is not None and entry.snap is snap
 
-    def get(self, app_key: str, *, session_key: str, now: float | None = None) -> Snapshot | None:
+    def get(
+        self,
+        app_key: str,
+        *,
+        session_key: str,
+        now: float | None = None,
+        turn: int | None = None,
+    ) -> Snapshot | None:
         """This session's cached snapshot for *app_key*, or ``None`` if absent/expired.
 
-        An expired entry is DROPPED here rather than left to rot, so a later
-        call cannot resurrect it and the cap is not consumed by dead entries.
+        An expired entry is emptied here as by the :meth:`sweep`, so no later call can act on
+        it. It is not dropped: that would pass for the work of another call. A call of *turn*
+        finds none once a later turn was here: the entry may be that one's.
         """
         stamp = time.monotonic() if now is None else now
         composite = (session_key, app_key)
         with self._lock:
             entry = self._snapshots.get(composite)
-            if entry is None:
+            if entry is None or self._fence.late(session_key, turn):
                 return None
             if stamp - entry.snap.captured_at > self._ttl:
-                self._snapshots.pop(composite, None)
+                self._sweep_locked(stamp)
                 return None
             return entry.snap
 
-    def held(self, app_key: str, *, session_key: str) -> Snapshot | None:
+    def held(self, app_key: str, *, session_key: str, turn: int | None = None) -> Snapshot | None:
         """This session's cached snapshot for *app_key*, expired or not, or ``None``.
 
-        Read WITHOUT the TTL drop, so an expiry refusal can quote the real age and
-        carry the budget the expired walk used.
+        Read whatever its age, so an expiry refusal can quote that and
+        carry the budget the expired walk used. *turn* as in :meth:`get`.
         """
         with self._lock:
-            entry = self._snapshots.get((session_key, app_key))
+            late = self._fence.late(session_key, turn)
+            entry = None if late else self._snapshots.get((session_key, app_key))
         return None if entry is None else entry.snap
+
+    def windows_named(self, query: str, *, session_key: str) -> tuple[Snapshot, ...]:
+        """This session's snapshots, expired or not, of the windows *query* may name: those of
+        the app with that very name or the window with it (``TextEdit#4312``), else those with
+        it in their app's or their own name. All of them for an empty one.
+
+        A driver looks a name up among all that is open, by rules of its own platform, so
+        *query* can still resolve to a window that is not here.
+        """
+        needle = query.strip().casefold()
+        owner, _, number = needle.rpartition("#")
+        owner = " ".join(owner.split())
+        with self._lock:
+            held = [e.snap for (session, _), e in self._snapshots.items() if session == session_key]
+
+        def names(snap: Snapshot) -> tuple[str, ...]:
+            app = snap.app
+            return tuple(name.casefold() for name in (app.bundle_id, app.name, app.named))
+
+        def title(snap: Snapshot) -> str:
+            # The walk's own: the window can have had another one when it was looked up.
+            return (snap.window_title or snap.app.window_title).casefold()
+
+        def numbered(snap: Snapshot) -> bool:
+            app = snap.app
+            spelled = (" ".join(name.split()).casefold() for name in (app.bundle_id, app.name))
+            return bool(owner) and owner in spelled and number.lstrip("0") == str(app.window_id)
+
+        whole = tuple(snap for snap in held if needle in names(snap) or numbered(snap))
+        return (whole if needle else ()) or tuple(
+            snap for snap in held if any(needle in text for text in (*names(snap), title(snap)))
+        )
+
+    def live(self, snap: Snapshot) -> bool:
+        """Whether *snap* has not expired."""
+        return time.monotonic() - snap.captured_at <= self._ttl
+
+    def last_read(self, app: AppRef, *, session_key: str) -> str | None:
+        """The key of the window of *app* that this session read last, also once that window's
+        snapshot was dropped, or ``None``."""
+        with self._lock:
+            return self._last_read.get((session_key, app.key))
 
     def require(
         self,
@@ -364,6 +436,7 @@ class SnapshotIndex:
         *,
         session_key: str,
         now: float | None = None,
+        turn: int | None = None,
     ) -> Snapshot:
         """Return a live snapshot for *app_key* or raise :class:`StaleIndex`.
 
@@ -374,8 +447,8 @@ class SnapshotIndex:
         "call get_state first" refusal rather than someone else's tree.
         """
         stamp = time.monotonic() if now is None else now
-        held = self.held(app_key, session_key=session_key)
-        snap = self.get(app_key, session_key=session_key, now=stamp)
+        held = self.held(app_key, session_key=session_key, turn=turn)
+        snap = self.get(app_key, session_key=session_key, now=stamp, turn=turn)
         if snap is None:
             if held is None:
                 raise StaleIndex(ERR_NO_STATE.format(app=app_label, tool=TOOL_GET_STATE))
@@ -406,12 +479,16 @@ class SnapshotIndex:
             )
         )
 
-    def invalidate(self, app_key: str, *, session_key: str) -> None:
-        """Drop THIS session's cached snapshot for one app (post-action, or on drift)."""
-        with self._lock:
-            self._snapshots.pop((session_key, app_key), None)
+    def invalidate(self, app_key: str, *, session_key: str, turn: int | None = None) -> None:
+        """Drop THIS session's cached snapshot for one app (post-action, or on drift).
 
-    def end_turn(self, *, session_key: str) -> None:
+        A call of *turn* drops none once a later turn was here.
+        """
+        with self._lock:
+            if not self._fence.late(session_key, turn):
+                self._snapshots.pop((session_key, app_key), None)
+
+    def end_turn(self, *, session_key: str, turn: int | None = None) -> None:
         """Drop every snapshot cached for *session_key* — the explicit early release.
 
         Called by ``computer_end_turn``: once the model is done acting, holding
@@ -420,8 +497,13 @@ class SnapshotIndex:
         Scoped to the calling session. A process-wide clear would let any surface
         invalidate every OTHER surface's live indices, turning another session's
         next action into a spurious "call computer_get_state first".
+
+        *turn* is the ending one: its call takes nothing once a later turn has stored or
+        released a snapshot, and no walk of an earlier turn is kept after it.
         """
         with self._lock:
+            if self._fence.late(session_key, turn):
+                return
             for key in [k for k in self._snapshots if k[0] == session_key]:
                 self._snapshots.pop(key, None)
 

@@ -308,6 +308,7 @@ async def api_lessons_create(request: web.Request) -> web.Response:
         "learn_add",
         blocks_persisted_mode=is_incognito_transcript,
         memory_route=True,
+        memory_write=True,
     )
     if refusal is not None:
         return refusal
@@ -331,8 +332,9 @@ async def api_lessons_create(request: web.Request) -> web.Response:
     # Enforced on the route rather than in the learn_add MCP handler so every
     # transport that posts here (MCP tool, dashboard, direct HTTP) is covered
     # by the one check. Reads and deletions stay available — the right to
-    # forget survives the switch.
-    writes_off = memory_writes_off_key(KiroCrewConfig.load().memory)
+    # forget survives the switch. The load reads the config file, so it runs off
+    # the event loop.
+    writes_off = memory_writes_off_key((await asyncio.to_thread(KiroCrewConfig.load)).memory)
     if writes_off is not None:
         code = (
             "persistence_disabled"
@@ -376,7 +378,7 @@ async def api_lessons_create(request: web.Request) -> web.Response:
     try:
         cleaned = validate_tool_args(fields, LEARN_ADD_SCHEMA)
     except ValidationError as exc:
-        return web.json_response({"error": str(exc)}, status=400)
+        return web.json_response({"error": str(exc), "code": "validation_error"}, status=400)
     rule = cleaned["rule"]
     if not rule:
         return web.json_response({"error": "rule is required"}, status=400)
@@ -427,7 +429,8 @@ async def api_lessons_create(request: web.Request) -> web.Response:
 
     lesson_source = "user_explicit"
     origin = None
-    origin_mode = _origin_mode()
+    # The mode loads the config file, so it is read off the event loop.
+    origin_mode = await asyncio.to_thread(_origin_mode)
     # A save from a session Slack shared members drive, in a turn one member's own
     # message opened (``dashboard/shared_turn.py`` set the writer, the only code that
     # does): a tip. It is stamped with that member and stored as a finding under its
@@ -540,6 +543,11 @@ async def api_lessons_create(request: web.Request) -> web.Response:
             source="slack_shared_access",
             resources=f"session={sk}",
         )
+    # The review proposal a refused vector write filed instead; the file store files none.
+    proposal_id: int | None = None
+    proposal_restores = False
+    # Rows the JSONL store's row cap dropped to make room; the vector store has none.
+    evicted: Any = []
     if vs:
         # Embed the rule once off the event loop and reuse it for both the
         # contradiction scan and write_lesson's own dedup pass — the store
@@ -563,10 +571,13 @@ async def api_lessons_create(request: web.Request) -> web.Response:
         from kiro_crew import memory_tier_policy as _tier_policy
         from kiro_crew.memory_origin_gate import TURN_HUMAN, triggering_turn
 
-        tier_mode = _tier_policy.configured_mode()
         # The shadow report's re-teach signal for every stage: the stored lessons
         # this rule comes within the re-teach bar of, read before the write too.
-        teach = rule_emb is not None and _trace.observing()
+        # Both flags load the config file, so they are read off the event loop:
+        # on the loop they held every other request while each save read them.
+        tier_mode, teach = await asyncio.to_thread(
+            lambda: (_tier_policy.configured_mode(), rule_emb is not None and _trace.observing())
+        )
         by_person = (
             member is None  # a member's tip re-teaches nothing
             and (tier_mode == _tier_policy.MODE_SHADOW or teach)
@@ -634,6 +645,7 @@ async def api_lessons_create(request: web.Request) -> web.Response:
         saved_key = result.key
         # The row that already held it, on an exact repeat only.
         matched_key = result.match_key
+        proposal_id, proposal_restores = result.proposal_id, result.proposal_restores
         if origin is not None and origin.gate.loggable:
             await asyncio.to_thread(record_origin_gate, vs, origin.gate)
         # Redacted through the SAME chain this handler already applies to a lesson's
@@ -671,8 +683,8 @@ async def api_lessons_create(request: web.Request) -> web.Response:
             candidates = await asyncio.to_thread(
                 vs.find_contradiction_candidates, rule, 0.4, 0.85, rule_emb, repo_scope
             )
-            # A second deletion route, and it ends in delete_semantic on a one-word
-            # LLM verdict. The invariant is on the CANDIDATE, not on the submission:
+            # A second deletion route, and it ends in delete_semantic on an LLM
+            # verdict. The invariant is on the CANDIDATE, not on the submission:
             # a model-guessed contradiction may retire only a finding (on_topic). A
             # standing (always) candidate is always protected, and an unstated
             # candidate is protected too -- injection serves it AS a standing rule,
@@ -708,9 +720,18 @@ async def api_lessons_create(request: web.Request) -> web.Response:
                 # the one just written (self-match scores ~1.0, above the 0.85
                 # candidate ceiling), so deferring it is safe. No retry/queue: a
                 # missed sweep self-heals on the next learn_add touching the topic.
+                # The removal row goes only to the agent's own chat on the default
+                # store: a browser or app call may carry another chat's key, and
+                # post_notice keeps a named store's lessons out of the transcript too.
                 task = asyncio.create_task(
                     _resolve_and_supersede(
-                        state, sk, rule, candidates, vs, announce=not _lesson_silo
+                        state,
+                        sk,
+                        rule,
+                        candidates,
+                        vs,
+                        announce=not _lesson_silo,
+                        show_in_chat=request.get("internal_auth") is True and not _lesson_silo,
                     )
                 )
                 state._background_tasks.add(task)
@@ -785,11 +806,14 @@ async def api_lessons_create(request: web.Request) -> web.Response:
         # same reason dashboard/ws.py offloads load_all.
         #
         # Every arm of _lesson_jsonl_store shares the vector store's volatile-text
-        # predicate and otherwise answers with its original three outcomes.
+        # predicate and otherwise answers with its original three outcomes, plus
+        # ``deduped`` for a kept NOT-clause.
         # ``refused`` means neither field was persisted; this is the one content
         # refusal the fallback owns, and its string outcome matches
         # LessonWriteOutcome on the wire.
         replaced_rules: list[str] = []
+        kept_rows: list[Lesson] = []
+        evicted_rules: list[str] = []
         if replaces is not None:
             # An edit rewrites its row in place, under the store lock, so the row
             # count never moves and the cap never evicts an unrelated lesson.
@@ -810,7 +834,13 @@ async def api_lessons_create(request: web.Request) -> web.Response:
             replaced_rules.append(replaces[0])
         else:
             outcome = await asyncio.to_thread(
-                functools.partial(store.save_or_enrich, lesson, superseded_out=replaced_rules)
+                functools.partial(
+                    store.save_or_enrich,
+                    lesson,
+                    superseded_out=replaced_rules,
+                    kept_out=kept_rows,
+                    evicted_out=evicted_rules,
+                )
             )
         # This store has exactly THREE refusal paths this route can reach -- the
         # volatile-text predicate, the blocked-content screen and the row cap
@@ -831,19 +861,26 @@ async def api_lessons_create(request: web.Request) -> web.Response:
                 reason = SemanticRejectCode.INJECTION.value
             else:
                 reason = LESSON_REFUSED_AT_CAPACITY
-        stored = outcome != "refused"
+        stored = outcome not in ("refused", "deduped")
         # Only a ``preference`` insert supersedes here: it replaces the stored
         # preferences it conflicts with (newest wins). Every other rule matches on
         # exact rule text plus scope and either attaches a clause or reports
         # ``unchanged``, so this store keeps both a general rule and the narrower
         # rule containing it, which the vector store does not. (It can still drop
         # the oldest record to the ``_MAX_LESSONS_TOTAL`` cap, but that is an
-        # eviction, not this write superseding a rule it overlaps.) Redacted on the
-        # same chain as the vector path.
+        # eviction, not this write superseding a rule it overlaps, so it is sent as
+        # ``evicted``.) Redacted on the same chain as the vector path.
         superseded = _redact_memory_field(replaced_rules) if replaced_rules else []
-        # This store never answers ``deduped``, so there is no winner to name.
-        winner = None
-        winner_repo_scope = None
+        evicted = _redact_memory_field(evicted_rules) if evicted_rules else []
+        # This store's one ``deduped``: a stored preference kept its NOT-clause over a
+        # re-add with none, and is named like the vector path's winner.
+        winner = winner_repo_scope = None
+        if kept_rows:
+            from kiro_crew.vector_memory_runtime.lessons import _lesson_display_text
+
+            reason = "stored_clause_kept"
+            winner = _redact_memory_field(_lesson_display_text(vars(kept_rows[0])))
+            winner_repo_scope = _lesson_scope_selector(kept_rows[0].repo_scope)
         # JSONL rows have no semantic key to open.
         saved_key = None
         matched_key = None
@@ -929,6 +966,10 @@ async def api_lessons_create(request: web.Request) -> web.Response:
         "reason": reason,
         "superseded": superseded,
     }
+    # Sent only when the row cap dropped an older lesson to make room: that row is
+    # gone from the file, so this response is the one place it is named.
+    if evicted:
+        response["evicted"] = evicted
     # The row the lesson landed on, or the one holding an exact repeat, for pinned memory.
     if stored and (saved_key or matched_key):
         response["key"] = saved_key or matched_key
@@ -940,6 +981,16 @@ async def api_lessons_create(request: web.Request) -> web.Response:
     if winner:
         response["winner"] = winner
         response["winner_repo_scope"] = winner_repo_scope
+    # A refusal the store kept as a review proposal names it, and whether it would
+    # bring back a removed lesson, which only the owner can do.
+    if proposal_id is not None:
+        response["proposal_id"] = proposal_id
+        response["proposal_restores"] = proposal_restores
+    # In the vector store a re-add of a superseded rule from a caller that is not the
+    # owner is refused the same way, so the notice must not offer it as the restore
+    # path. The file store keeps no tombstone, so a re-add there just saves.
+    if superseded and vs and lesson_source != "user_explicit":
+        response["restore_needs_owner"] = True
     if stored and scope_unmatched:
         response["scope_unmatched"] = True
     # ``swept`` names what an EARLIER save's background sweep deleted after that save
@@ -977,6 +1028,7 @@ async def api_lessons_delete(request: web.Request) -> web.Response:
         "lessons.delete",
         blocks_persisted_mode=is_incognito_transcript,
         memory_route=True,
+        memory_write=True,
     )
     if refusal is not None:
         return refusal
@@ -1209,6 +1261,7 @@ async def api_lessons_update(request: web.Request) -> web.Response:
         "lessons.update",
         blocks_persisted_mode=is_incognito_transcript,
         memory_route=True,
+        memory_write=True,
     )
     if refusal is not None:
         return refusal
@@ -1350,7 +1403,11 @@ async def api_lessons_trigger(request: web.Request) -> web.Response:
     state: DashboardState = request.app["state"]
     sk = request.headers.get("X-Session-Key", "")
     refusal = await _recognize_session(
-        state, sk, "lessons.trigger", blocks_persisted_mode=is_incognito_transcript
+        state,
+        sk,
+        "lessons.trigger",
+        blocks_persisted_mode=is_incognito_transcript,
+        memory_write=True,
     )
     if refusal is not None:
         return refusal
@@ -1706,6 +1763,7 @@ async def api_lessons(request: web.Request) -> web.Response:
         # Deferred import: ``vector_memory`` pulls snowballstemmer plus the
         # optional numpy/faiss imports, and this helper is the handler's only
         # use of it, on one dashboard read path.
+        from kiro_crew.lesson_value_decode import UNREADABLE, decode_lesson_value
         from kiro_crew.vector_memory import _lesson_display_text, _lesson_fields_for_row
 
     data: list[dict] = []
@@ -1714,9 +1772,8 @@ async def api_lessons(request: web.Request) -> web.Response:
     # the TAIL of this list, so a newest-first response would show the oldest
     # of the capped window there.
     for e in reversed(vs_lessons):
-        try:
-            decoded = json.loads(e["value_json"])
-        except (json.JSONDecodeError, TypeError):
+        decoded = decode_lesson_value(e["value_json"])
+        if decoded is UNREADABLE:
             continue
         # Rendered text for either storage shape: mapping-shaped rows
         # (write_lesson's format and the onboarding import's) would otherwise

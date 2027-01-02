@@ -67,11 +67,14 @@ from kiro_crew.atomic_write import (  # noqa: F401 -- read off this module by ca
 )
 from kiro_crew.autonudge_service import firing as _firing
 from kiro_crew.autonudge_service import gate as _gate
+from kiro_crew.autonudge_service import gated_observe as _gated_observe
 from kiro_crew.autonudge_service import judge_tick as _judge_tick
 from kiro_crew.autonudge_service import maintenance as _maintenance
 from kiro_crew.autonudge_service import monitor_records as _monitor_records
 from kiro_crew.autonudge_service import mutations as _mutations
+from kiro_crew.autonudge_service import schedule_bridge as _schedule_bridge
 from kiro_crew.autonudge_service import store_loader as _store_loader
+from kiro_crew.autonudge_service import tick_bounds as _bounds
 from kiro_crew.autonudge_service import timers as _timers
 from kiro_crew.autonudge_service.boot_pacer import BootPacer
 from kiro_crew.autonudge_service.gate import (  # noqa: F401 -- re-exported
@@ -136,6 +139,11 @@ from kiro_crew.autonudge_service.model import (  # noqa: F401 -- re-exported
     stored_bound,
     terminal_notification_delivery_matches,
     terminal_wake_line,
+)
+from kiro_crew.autonudge_service.schedule_bridge import (  # noqa: F401 -- re-exported
+    arming,
+    bridged_loops,
+    join_loop_jobs,
 )
 from kiro_crew.autonudge_service.store import (  # noqa: F401 -- re-exported
     _NUDGES_FILE,
@@ -460,6 +468,7 @@ class AutoNudgeService:
         worker_closed: Callable[[str], bool] | None = None,
         pull_remote_reports: Callable[[str], Awaitable[Any]] | None = None,
         worker_background: Callable[[str], float | None] | None = None,
+        slot_running: Callable[[str], bool] | None = None,
     ) -> None:
         self._base_dir = base_dir or config_dir()
         # The durable store's state and file protocol (see autonudge_service.store).
@@ -496,12 +505,28 @@ class AutoNudgeService:
         #: Injected for the same reason; read only for a stall wake's text, so it
         #: never changes whether that wake fires. ``None`` leaves the text without it.
         self._worker_background_resolver = worker_background
+        #: ``slot_key -> that slot has a turn running or admitted``, the state the fire
+        #: path declines a busy slot on. Injected for the same reason; read only by the
+        #: stranded-loop reconciler, which leaves such a loop to the turn's own end.
+        #: ``None`` reads every slot as idle, so the reconciler rescues as it would
+        #: with no turn to wait for.
+        self._slot_running_resolver = slot_running
         #: ``conductor key -> pull that board's remote worker reports``, awaited at the
         #: start of each work-ledger tick so the hold and the probe read them on that
         #: tick. Injected because the pull needs ``DashboardState``. ``None`` pulls
         #: nothing, which leaves local-only ledgers exactly as they are.
         self._remote_report_puller = pull_remote_reports
+        #: Work-ledger patrols whose last tick's board needed a remote pull (the puller
+        #: answered True). In memory only: set and cleared by each tick
+        #: (``tick_bounds._pull_remote_reports``), so the reconciler reads it with no I/O and
+        #: keeps such a patrol's ticks running while its slot runs a turn.
+        self._remote_patrols: set[str] = set()
         self._loops: dict[str, NudgeLoop] = {}
+        #: Other stores of loops this service answers for (``schedule_bridge.Bridge``): read
+        #: after its own loops, and their writes routed to them.
+        self._bridges: list[_schedule_bridge.Bridge] = []
+        #: The keeper of conductor patrol wakes on disk, or None (``patrol_keep.attach``).
+        self._patrol_keep: Any = None
         self._timers: dict[str, asyncio.Task] = {}
         # Loop ids whose re-arm was requested while their fire window was open.
         # Applied when the window closes (see _timer): a dashboard turn can
@@ -634,6 +659,8 @@ class AutoNudgeService:
         # callers are refused after closure; a lease captured before closure
         # remains valid for one persistence submission in this generation.
         self._accepting_mutations = True
+        # Set by load_for_maintenance: a service that is never started arms no timer.
+        self._maintenance_only = False
         self._mutation_generation = 0
         # A timer callback admitted before closure keeps using the same
         # generation lease for the writes its own task makes, including the
@@ -724,6 +751,12 @@ class AutoNudgeService:
     def accepting_mutations(self) -> bool:
         """Whether this service generation admits a new public mutation."""
         return self._accepting_mutations
+
+    @property
+    def load_refused(self) -> bool:
+        """Whether this generation refused its store at load (an unreadable
+        sidecar): it arms and fires no loop until a restart loads the store."""
+        return self._store.load_refused
 
     @property
     def _path(self) -> Path:
@@ -828,6 +861,7 @@ class AutoNudgeService:
         loop as a side effect.
         """
         service = cls(base_dir=base_dir)
+        service._maintenance_only = True
         await asyncio.get_running_loop().run_in_executor(None, service._load)
         return service
 
@@ -1050,6 +1084,7 @@ class AutoNudgeService:
         if preserve_admitted:
             return
         self._reconcile_candidates.clear()
+        self._remote_patrols.clear()
         self._terminal_reprobe_unknowns.clear()
         self._accepted_monitor_turns.clear()
         self._accepted_monitor_completion_authorities.clear()
@@ -1192,15 +1227,32 @@ class AutoNudgeService:
         and to read the CURRENT message when deciding whether a submitted one is
         merely the scrubbed projection it served. An accessor rather than reaching
         into ``_loops`` from another module, matching ``get_by_slot``/``list_all``.
-        Returns the LIVE object, not a copy; callers here only read from it.
+        Returns the LIVE object, not a copy; callers here only read from it. A
+        bridge's loop (``schedule_bridge``) is a view built for this read.
         """
-        return self._loops.get(loop_id)
+        found = _schedule_bridge.own_by_id(self, loop_id)
+        for bridge in self._bridges if found is None else ():
+            found = bridge.by_id(loop_id)
+            if found is not None:
+                break
+        return found
 
-    def get_by_slot(self, slot_key: str) -> NudgeLoop | None:
-        return self._find_by_slot(slot_key)
+    def get_by_slot(self, slot_key: str, *, events: bool = False) -> NudgeLoop | None:
+        """The loop holding *slot_key*'s place. With *events*, else a watch on MCP events
+        there too (``event_bridge``), which holds no place: only its own readers ask."""
+        found = _schedule_bridge.own_by_slot(self, slot_key)
+        for bridge in self._bridges if found is None else ():
+            if events or _schedule_bridge.holds_slot(bridge):
+                found = bridge.by_slot(slot_key)
+            if found is not None:
+                break
+        return found
 
-    def list_all(self) -> list[NudgeLoop]:
-        return list(self._loops.values())
+    def list_all(self, *, events: bool = False) -> list[NudgeLoop]:
+        """Every loop, and with *events* the watches on MCP events too."""
+        own = [loop for loop in self._loops.values() if _schedule_bridge.shown(self, loop)]
+        bridges = [b for b in self._bridges if events or _schedule_bridge.holds_slot(b)]
+        return [*own, *(v for bridge in bridges for v in bridge.views())]
 
     def pending_wake_briefs(self, loop_id: str) -> str:
         """The wake text owed to *loop_id*'s next delivered cycle, or ``""``.
@@ -1438,7 +1490,6 @@ class AutoNudgeService:
     # autonudge_service.gate
     _commit_judge_pr_seen = _gate._commit_judge_pr_seen
     _publish_pr_observation = _gate._publish_pr_observation
-    _monitor_tick_is_quiet = _gate._monitor_tick_is_quiet
     _settle_delivered_terminal = _gate._settle_delivered_terminal
     _terminal_still_holds = _gate._terminal_still_holds
     # autonudge_service.judge_tick
@@ -1453,13 +1504,17 @@ class AutoNudgeService:
     # autonudge_service.firing
     _timer = _firing._timer
     _run_timer_callback = _firing._run_timer_callback
-    _extend_for_open_ledger = _firing._extend_for_open_ledger
-    _holds_for_person_wait = _firing._holds_for_person_wait
-    _pull_remote_reports = _firing._pull_remote_reports
     _run_fire_cycle = _firing._run_fire_cycle
     _settle_fire_cycle = _firing._settle_fire_cycle
     _finish_fire_cycle = _firing._finish_fire_cycle
     fire_now = _firing.fire_now
+    # autonudge_service.gated_observe
+    _monitor_tick_is_quiet = _gated_observe._monitor_tick_is_quiet
+    # autonudge_service.tick_bounds
+    _extend_for_open_ledger = _bounds._extend_for_open_ledger
+    _holds_for_person_wait = _bounds._holds_for_person_wait
+    _pull_remote_reports = _bounds._pull_remote_reports
+    _tick_bounds = _bounds._tick_bounds
     # autonudge_service.mutations
     add = _mutations.add
     _mint_loop_id = _mutations._mint_loop_id

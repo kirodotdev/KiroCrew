@@ -243,6 +243,19 @@ def test_a_completion_after_a_teardown_took_the_run_is_not_read_as_a_failure() -
         assert _cron_stopped_early(types_stop.STOP_REASON_CANCEL_UNACKED, teardown=teardown) == ""
 
 
+def test_a_run_that_ended_before_its_jobs_names_the_reason_and_blames_no_engine() -> None:
+    from kiro_crew.agent_sdk.background_settle import WAKE_UNFINISHED, stopped_note
+    from kiro_crew.slack.gateway import _cron_stopped_early
+
+    note = stopped_note((["build"], []), why="the run reached its time limit")
+    said = _cron_stopped_early(WAKE_UNFINISHED, jobs_note=note)
+
+    assert said == (
+        "Stopped early: Kiro Crew stopped 1 background job(s) still running "
+        '(the run reached its time limit): "build".'
+    )
+
+
 @pytest.mark.asyncio
 async def test_a_capped_turn_whose_calls_were_all_blocked_is_counted_once(tmp_path) -> None:
     run = await _fire(tmp_path, "max_turn_requests", blocked=True)

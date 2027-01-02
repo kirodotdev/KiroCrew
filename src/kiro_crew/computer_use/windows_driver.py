@@ -92,6 +92,7 @@ confinement is in :mod:`apps_windows`, and the blank-frame gate is in
 from __future__ import annotations
 
 import logging
+from contextlib import suppress
 from dataclasses import replace
 from typing import Any, Callable
 
@@ -105,11 +106,15 @@ from kiro_crew.computer_use import (
     floors,
     keymap,
     launch_windows,
+    line_breaks,
     live_capture_windows,
+    point_click,
     point_click_windows,
     point_hit_windows,
     scroll_windows,
+    served_call,
     snapshot_windows,
+    stuck_windows,
     windows_desktop,
     windows_ffi,
     windows_foreground,
@@ -125,8 +130,8 @@ from kiro_crew.computer_use.types import (
     CLICK_METHOD_AUTO,
     CLICK_METHOD_GLOBAL,
     CLICK_METHOD_SKY_CLICK,
-    DEFAULT_TEXT_LIMIT,
     DRAG_SHAPE_NOTE,
+    ERR_LAUNCH_RUNNING_PARKED,
     ERR_POINT_REQUIRED,
     ERR_UNKNOWN_CLICK_METHOD,
     MAX_TREE_DEPTH_LIMIT,
@@ -138,6 +143,7 @@ from kiro_crew.computer_use.types import (
     PLATFORM_WINDOWS,
     REFUSAL_ACCESSIBILITY_NEEDS_INDEX,
     REFUSAL_UNSUPPORTED,
+    TOOL_LIST_APPS,
     WINDOWS_ACTION_COLLAPSE,
     WINDOWS_ACTION_EXPAND,
     WINDOWS_ACTION_PRESS,
@@ -147,10 +153,12 @@ from kiro_crew.computer_use.types import (
     AppRef,
     BackendStatus,
     ClickRequest,
+    ComputerUseError,
     DragRequest,
     DriverResult,
     ElementRec,
     LaunchIdentity,
+    NoSuchLaunchTarget,
     PermissionProbe,
     SnapshotRequest,
 )
@@ -186,6 +194,7 @@ _REFUSE_AUTO_POINT = (
     "never resolves onto a pointer-moving method. Name click_method 'global' "
     "explicitly to accept the cursor move"
 )
+
 #: A drag whose method is not ``global``. Windows has only the real-cursor route, and
 #: ``DragRequest.method`` defaults to the macOS ``app_post`` — for which
 #: ``moves_pointer`` is False, so the SEL audit and the cursor overlay both skip the
@@ -253,6 +262,17 @@ _ERR_POINT_NOT_OWNED = (
     "front first; the same coordinates will keep being refused while another window "
     "owns them"
 )
+#: The point is inside a popup (a menu, a drop-down) the app's own window owns. Still
+#: refused, as ``hwnd_owns_point`` refuses it, but "another window is on top" would be
+#: false and send the model looking for a window that is not there. The index is offered
+#: only for a LEFT click on a listed item: UI Automation lists a native menu under the
+#: desktop, not the app's window, and another button or a drag has no element form.
+_ERR_POINT_IN_OWNED_POPUP = (
+    "the point ({x}, {y}) is inside a popup or menu that {app}'s window owns, so a "
+    "click or drag there is not accepted. To left-click an item in it, use its "
+    "element_index if computer_get_state lists that item. If it does not, or for another "
+    "button or a drag, close the popup or use points outside it before trying again"
+)
 #: A point inside the window refused as not the window's while Windows takes no input
 #: for this session: locked, disconnected or behind a secure prompt, such a point can
 #: read as not the window's, where bringing the window to the front cannot help. One
@@ -271,6 +291,19 @@ _ERR_NO_VALUE_PATTERN = (
     "send keystrokes to it instead"
 )
 _ERR_READ_ONLY = "element {index} in {app} is read-only"
+#: A drop-down that answered success and kept its choice, as the ``<select>`` of a web page does.
+_ERR_LIST_KEPT = (
+    "element {index} in {app} still shows its old value, so the new one was not taken. Open "
+    "the list with computer_perform_action and the action expand, then press the choice"
+)
+#: Ends the reply when a drop-down took another choice than the one sent.
+_NOTE_LIST_OTHER = ", and it shows another value than the one sent"
+#: Ends the reply to a click by number on a row of a list. Its ``Invoke`` is commonly its open
+#: action, and some rows, as those of Settings, have no other, so the click stays what it is.
+_NOTE_ROW_INVOKED = (
+    ", which can open a row of a list. To only select it, use computer_perform_action with "
+    "the action select"
+)
 #: Neither the addressed element nor any container on its path scrolls on that axis,
 #: so there is nothing to retry: the next move is another element or the keyboard.
 _ERR_NO_SCROLL = (
@@ -354,6 +387,23 @@ def _no_pattern(action: str) -> str:
     return _ERR_NO_ACTION_PATTERN.format(action=action, pattern=_ACTION_PATTERN[action])
 
 
+def _list_shows(rec: ElementRec, element: Any) -> "str | None":
+    """What the drop-down *rec* shows now; ``None`` for another role, or when it does not say.
+
+    The one exception it raises is ``windows_ffi.UiaTimedOut``, for a read without an answer.
+    """
+    if rec.role != "ComboBox":
+        return None
+    try:
+        hr, _vt, value = windows_ffi.prop_value_ex(element, windows_ffi.UIA_ValueValuePropertyId)
+    except windows_ffi.UiaTimedOut:
+        raise
+    except Exception:
+        logger.debug("a drop-down's value read raised; nothing is said of it", exc_info=True)
+        return None
+    return value if hr == windows_ffi.S_OK and isinstance(value, str) else None
+
+
 def _element_button_refusal(app: AppRef, rec: ElementRec, req: ClickRequest) -> str:
     """The refusal for a non-left click by element, naming the menu command only for a
     single right click."""
@@ -378,8 +428,8 @@ def _point_refusal(app: AppRef, x: float, y: float) -> str:
     window's frame or off the screen keeps the ownership text: points off both were
     refused as not owned in each session state measured, so the session text would have
     promised a recovery that never came. A point inside the frame but off the screen was
-    not measured. Otherwise the point belongs to another window, or to none on screen.
-    Never raises.
+    not measured. Otherwise the point is in a popup the window owns, which gets its own
+    text, or belongs to another window, or to none on screen. Never raises.
 
     A point inside the frame but under another window still gets the session text while
     locked, and the ownership text once the session takes input again: one extra turn.
@@ -392,6 +442,8 @@ def _point_refusal(app: AppRef, x: float, y: float) -> str:
         return _REFUSE_POINT_NO_INPUT.format(
             x=int(x), y=int(y), app=label, reason=windows_desktop.INPUT_DESKTOP_REASON
         )
+    if apps_windows.point_in_owned_popup(app, x, y):
+        return _ERR_POINT_IN_OWNED_POPUP.format(app=label, x=int(x), y=int(y))
     return _ERR_POINT_NOT_OWNED.format(app=label, x=int(x), y=int(y))
 
 
@@ -475,8 +527,8 @@ class WindowsBackend(ComputerUseBackend):
         """Whether UI Automation can be reached here, and why no call runs if none can.
 
         Supported whenever the client loads. A session with no desktop is a setup
-        state, as on the upstream driver, so it stays supported and ``reason`` names
-        what :meth:`session_refusal` refuses every call with.
+        state, so it stays supported and ``reason`` names what :meth:`session_refusal`
+        refuses every call with.
         """
         if self._available is None:
             self._available = windows_ffi.available()
@@ -564,7 +616,6 @@ class WindowsBackend(ComputerUseBackend):
         point: "tuple[float, float]",
         *,
         origin: "tuple[float, float, float, float]",
-        text_limit: int,
     ) -> "PointHit | str":
         """The control UI Automation's hit test finds on top at *point*, or the refusal.
 
@@ -582,7 +633,7 @@ class WindowsBackend(ComputerUseBackend):
             with windows_ffi.dpi_awareness_scope():
                 if not apps_windows.hwnd_owns_point(app, x, y):
                     return DriverResult(ok=False, text=_point_refusal(app, x, y))
-                answer = point_hit_windows.hit(app, point, origin=origin, text_limit=text_limit)
+                answer = point_hit_windows.hit(app, point, origin=origin)
             if isinstance(answer, str):
                 return DriverResult(ok=False, text=answer)
             found.append(answer)
@@ -621,17 +672,50 @@ class WindowsBackend(ComputerUseBackend):
         is handed: :mod:`launch_windows` resolves the catalog and verifies the target
         (see that module for the measurements), and ``find_window_for`` answers from the
         same on-screen window list every other verb resolves through.
+
+        That list leaves out a minimized window and one on another virtual desktop, so
+        ``running_unread`` asks :func:`apps_windows.find_parked_window_for` about those
+        before the spawn: the app is running, and a launch would start a second copy.
+
+        The catalog does not name every program: Notepad has no ``App Paths`` entry. A
+        query it cannot resolve gets the same answer when a parked window's app has that
+        name and none of its windows is on screen, so the reply does not say that a
+        minimized Notepad is not there. The policy is asked about the program and about
+        the window, whose title a deny rule can name.
         """
+
+        def running_parked(who: LaunchIdentity) -> "str | None":
+            if apps_windows.find_parked_window_for(who.display) is None:
+                return None
+            return ERR_LAUNCH_RUNNING_PARKED.format(app=who.display, tool=TOOL_LIST_APPS)
+
+        def resolve(name: str) -> "tuple[str, str]":
+            try:
+                return launch_windows.resolve_target(name)
+            except NoSuchLaunchTarget:
+                parked = apps_windows.find_parked_window_for(name)
+                shown = apps_windows.find_window_for(name)
+                if parked is None or (shown and shown.bundle_id == parked.bundle_id):
+                    raise
+                who = LaunchIdentity(display=parked.name, key=parked.bundle_id)
+                refusal = permit(who) if permit is not None else None
+                if not refusal and refuse_launched is not None:
+                    refusal = refuse_launched(parked)
+                raise ComputerUseError(
+                    refusal
+                    or ERR_LAUNCH_RUNNING_PARKED.format(app=parked.name, tool=TOOL_LIST_APPS)
+                ) from None
 
         def run() -> DriverResult:
             return run_launch(
                 query,
-                resolve=launch_windows.resolve_target,
+                resolve=resolve,
                 find=apps_windows.find_window_for,
                 spawn=launch_windows.spawn_detached,
                 permit=permit,
                 identity=launch_windows.target_identity,
                 refuse_launched=refuse_launched,
+                running_unread=running_parked,
             )
 
         return _guarded("launch_app", run)
@@ -653,7 +737,7 @@ class WindowsBackend(ComputerUseBackend):
 
         return _guarded("snapshot", run)
 
-    def app_windows(self, app: AppRef) -> DriverResult:
+    def app_windows(self, app: AppRef, *, max_secs: "float | None" = None) -> DriverResult:
         """The windows of *app*'s program (:func:`apps_windows.windows_of`), never its pid's."""
 
         def run() -> DriverResult:
@@ -730,17 +814,10 @@ class WindowsBackend(ComputerUseBackend):
         cap each position holds the element the model's walk put there. With no *budget*
         the cap is the ceiling. ``want_image`` is off, since a lookup never captures
         pixels.
-
-        The text limit is the model's. The lookup compares the name it reads with
-        ``rec.title``, which the model's walk clipped at that limit, so a name clipped
-        at any other length differs from the title of every control whose name is
-        longer than the shorter of the two, and the press is refused as drift. With no
-        *budget* the default limit is used.
         """
         return SnapshotRequest(
             max_nodes=MAX_TREE_NODES_LIMIT,
             max_depth=MAX_TREE_DEPTH_LIMIT if budget is None else budget.max_depth,
-            text_limit=DEFAULT_TEXT_LIMIT if budget is None else budget.text_limit,
             want_image=False,
         )
 
@@ -885,7 +962,11 @@ class WindowsBackend(ComputerUseBackend):
                     return DriverResult(ok=False, text=_element_button_refusal(app, rec, req))
                 if req.resolved_from is not None:
                     return self._press_point(app, rec, req, budget)
-                return self._press_element(app, rec, budget)
+                result = self._press_element(app, rec, budget)
+                row = point_click_windows.selects(rec, req.count) and ACTION_SELECT in rec.actions
+                if row and result.ok and result.text.endswith(" via Invoke"):
+                    return replace(result, text=result.text + _NOTE_ROW_INVOKED)
+                return result
             if req.method == CLICK_METHOD_AUTO or (
                 req.requested_method == CLICK_METHOD_AUTO and req.method == CLICK_METHOD_APP_POST
             ):
@@ -1002,7 +1083,7 @@ class WindowsBackend(ComputerUseBackend):
             return DriverResult(ok=False, text=_point_refusal(app, x, y))
 
         def confirm(element: Any) -> "str | None":
-            return point_hit_windows.confirm(app, (x, y), element, rec)
+            return point_hit_windows.confirm(app, (x, y), element, rec, req.resolved_to)
 
         if point_click_windows.selects(rec, req.count):
             result = self._element_action(
@@ -1017,7 +1098,7 @@ class WindowsBackend(ComputerUseBackend):
             )
         else:
             result = self._press_element(app, rec, budget, confirm=confirm)
-        return point_click_windows.named(result, rec, x, y)
+        return point_click.named(result, rec, x, y)
 
     def _click_global(self, app: AppRef, req: ClickRequest) -> DriverResult:
         """THE pointer-moving path: warp the operator's real cursor and click.
@@ -1039,11 +1120,18 @@ class WindowsBackend(ComputerUseBackend):
         assert req.point is not None  # checked by the caller
         x, y = req.point
 
+        def elsewhere() -> "str | None":
+            return None if apps_windows.hwnd_owns_point(app, x, y) else _point_refusal(app, x, y)
+
         def run() -> DriverResult:
             with windows_ffi.dpi_awareness_scope():
-                if not apps_windows.hwnd_owns_point(app, x, y):
-                    return DriverResult(ok=False, text=_point_refusal(app, x, y))
-                windows_ffi.post_mouse_click(x, y, button=req.button, count=req.count)
+                if refused := elsewhere():
+                    return DriverResult(ok=False, text=refused)
+                # Again right before each press of a call that asked nobody: its look at the
+                # control waits for the app. And before each further click of any call, since the
+                # one before can close the window over another app's.
+                with served_call.asking_last(elsewhere, later=elsewhere):
+                    windows_ffi.post_mouse_click(x, y, button=req.button, count=req.count)
             return DriverResult(
                 ok=True,
                 text=(
@@ -1163,19 +1251,33 @@ class WindowsBackend(ComputerUseBackend):
                 return DriverResult(ok=False, text=_unless_input_lost(failed)), (
                     None if hr == windows_ffi.UIA_E_TIMEOUT else False
                 )
+
             # ``S_OK`` means the REQUEST was accepted, not that focus moved. A provider
             # may redirect it (a container handing focus to a child, a dialog pulling it
             # back) and still answer success — measured on a real window whose focus
             # stayed put across an S_OK ``SetFocus``. So the flag is read back LIVE off
-            # the element we aimed at, and anything but an explicit True refuses.
+            # the element we aimed at, and anything but an explicit True refuses. A web page
+            # moves the focus after it said yes, so it is asked again for a moment.
             #
             # Fails CLOSED, and that is the point: ``SendInput`` follows whatever holds
             # focus, so an unverified aim delivers the keystrokes to a control the
             # policy check never saw — which can be the password field it just refused.
-            if not windows_ffi.element_has_focus(element):
-                unheld = _ERR_FOCUS_NOT_HELD.format(index=rec.index, app=app.bundle_id or app.name)
-                return DriverResult(ok=False, text=_unless_input_lost(unheld)), None
-        return None, True
+            def held() -> bool:
+                return windows_ffi.element_has_focus(element)
+
+            if effect.reread_late(held, bool):
+                # While that was waited for, the field can have started to mask its value. The
+                # focus is read last: the keys follow it, once the send has asked for a Stop.
+                try:
+                    why = snapshot_windows.secure_refusal(app, rec, element)
+                except windows_ffi.UiaTimedOut:
+                    why = str(stuck_windows.not_responding(app.bundle_id or app.name))
+                if why:
+                    return DriverResult(ok=False, text=why), True
+                if held():
+                    return None, True
+            unheld = _ERR_FOCUS_NOT_HELD.format(index=rec.index, app=app.bundle_id or app.name)
+            return DriverResult(ok=False, text=_unless_input_lost(unheld)), None
 
     def type_text(
         self,
@@ -1204,24 +1306,30 @@ class WindowsBackend(ComputerUseBackend):
 
         def run() -> DriverResult:
             nonlocal focused
+            words, left_out = line_breaks.without_edges(
+                line_breaks.typed(text), line_breaks.WHY_LINES_UNKNOWN
+            )
             if rec is not None:
                 refusal, focused = self._focus(app, rec, budget, instead=_SET_VALUE_STILL_WRITES)
                 if refusal is not None:
                     return refusal
             with windows_ffi.dpi_awareness_scope():
                 # Raises when Windows accepted none of the records: nothing was typed.
-                sent = windows_ffi.send_text(text)
+                sent = windows_ffi.send_text(words)
             target = "the focused element" if rec is None else f"element {rec.index}"
-            if sent < len(text):
+            if sent < len(words):
                 # A short accept means the system input queue rejected the tail, so
                 # the field may hold a PARTIAL value, even at 0 whole characters.
                 # Reporting success would leave the model believing it typed something
                 # it did not.
-                return DriverResult(
-                    ok=False, text=_ERR_TEXT_SHORT.format(sent=sent, total=len(text))
-                )
+                short = _ERR_TEXT_SHORT.format(sent=sent, total=len(words))
+                counted = line_breaks.counted(text, words)
+                return DriverResult(ok=False, text=f"{short}. {counted}" if counted else short)
             return DriverResult(
-                ok=True, text=f"typed {len(text)} character(s) into {target}", app=app
+                ok=True,
+                text=f"typed {len(words)} character(s) into {target}"
+                f"{left_out}{line_breaks.as_characters(words)}",
+                app=app,
             )
 
         result = _guarded("type_text", run)
@@ -1292,19 +1400,35 @@ class WindowsBackend(ComputerUseBackend):
         have started masking since the model saw it. ``E_ACCESSDENIED`` is the field
         saying it is read-only, its own refusal because the next move differs. A
         ``SetValue`` that returns ``UIA_E_TIMEOUT`` may have landed, so it reports ok with
-        the timed-out Effect.
+        the timed-out Effect. A drop-down can answer success and keep its choice, so what
+        it shows is read before and after: one that still shows the old value refuses, and
+        one that shows another one than the one sent says so.
         """
+        old: "str | None" = None
+        shows: "str | None" = None
 
         def read_only(hr: int) -> "str | None":
             if hr != windows_ffi.E_ACCESSDENIED:
                 return None
             return _ERR_READ_ONLY.format(index=rec.index, app=app.bundle_id or app.name)
 
-        return self._element_action(
+        def write(element: Any) -> "int | None":
+            nonlocal old, shows
+            old = _list_shows(rec, element)
+            hr = windows_ffi.set_element_value(element, value)
+            if hr == windows_ffi.S_OK and old not in (None, value):
+                # The value was sent, so a read without an answer now is no refusal.
+                with suppress(windows_ffi.UiaTimedOut):
+                    shows = effect.reread_late(
+                        lambda: _list_shows(rec, element), lambda now: now in (None, value)
+                    )
+            return hr
+
+        result = self._element_action(
             app,
             rec,
             "set value",
-            lambda element: windows_ffi.set_element_value(element, value),
+            write,
             budget=budget,
             action="Value.SetValue",
             absent=_ERR_NO_VALUE_PATTERN,
@@ -1312,6 +1436,12 @@ class WindowsBackend(ComputerUseBackend):
             failure=read_only,
             done=DriverResult(ok=True, text=f"set element {rec.index}", app=app),
         )
+        if shows in (None, value):
+            return result
+        if shows == old:
+            unchanged = _ERR_LIST_KEPT.format(index=rec.index, app=app.bundle_id or app.name)
+            return DriverResult(ok=False, text=unchanged)
+        return replace(result, text=result.text + _NOTE_LIST_OTHER)
 
     def scroll(
         self,

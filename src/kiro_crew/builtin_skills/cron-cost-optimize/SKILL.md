@@ -1,6 +1,6 @@
 ---
 name: cron-cost-optimize
-description: Audit a user's registered cron jobs and recommend a cheaper mode for each — a zero-token script/command job, or an agent job with minimal context. Use when the user asks why scheduled jobs cost so much, wants to cut cron token spend, or is porting crons into Kiro Crew. Read-only; never edits a job.
+description: "Use when auditing cron jobs (why scheduled jobs cost so much), cutting cron token spend or porting crons into Kiro Crew: a cheaper zero-token script or minimal context. Read-only; never edits a job."
 triggers: cron cost, cron token cost, expensive cron, cron spend, optimize my crons, optimise my crons, scan my crons, cron audit, script mode, zero token cron, minimal context, cheaper cron
 ---
 
@@ -138,7 +138,9 @@ with side effects then does its work twice:
 1. Write the script to a file under the `crons/` directory of the data home
    (`~/.kiro/crew/crons/` by default, `$KIROCREW_HOME/crons/` when that is set).
    A script anywhere else is refused at registration.
-2. Dry-run it with `kirocrew cron preview` before it is registered anywhere.
+2. Ask the user to dry-run it with `kirocrew cron preview` from their own terminal.
+   Do not run the preview from your shell: on macOS its calls to local MCP servers
+   fail inside your sandbox. Step 5's `cron_trigger` is the real-run check.
 3. **Pause the original** with `cron_pause`. Do this BEFORE creating the
    replacement, not after. Pausing first means there is never a moment when both
    the old job and the new one are live, and it leaves the original recoverable

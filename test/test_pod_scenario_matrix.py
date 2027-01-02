@@ -175,6 +175,24 @@ def test_every_expensive_step_shares_the_one_opt_in_condition() -> None:
     assert len(stand_in) == 1 and str(stand_in[0].get("if", "")) == OPT_OUT_IF
 
 
+def test_a_pod_path_change_runs_the_suite_without_the_label() -> None:
+    """A PR touching the pod runtime or the suite runs the scenarios on Windows.
+
+    The label is a rule a person can forget; the `changes` job's
+    `pod_scenarios` filter turns the same opt-in on from the diff.
+    """
+    doc = yaml.safe_load(CI.read_text(encoding="utf-8"))
+    changes = doc["jobs"]["changes"]
+    assert changes["outputs"]["pod_scenarios"] == "${{ steps.filter.outputs.pod_scenarios }}"
+    filt = next(s for s in changes["steps"] if s.get("id") == "filter")
+    paths = yaml.safe_load(filt["with"]["filters"])["pod_scenarios"]
+    assert "src/kiro_crew/pod/**" in paths and "test/e2e/scenarios/**" in paths
+
+    job = _pod_boot_job()
+    assert "changes" in job["needs"], "needs.changes is read only by a direct dependency"
+    assert "needs.changes.outputs.pod_scenarios == 'true'" in job["env"][OPT_IN_ENV]
+
+
 def test_the_gated_full_suite_is_required_and_count_pinned() -> None:
     """When the label enables the suite, it must RUN all 55, not skip.
 

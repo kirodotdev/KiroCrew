@@ -683,6 +683,7 @@ def resolve_worker_spec(
     *,
     refuse_tool_limits: bool = False,
     refuse_spec_policy: bool = False,
+    spec_policy_backend: str = "",
     mcp_tool_limits_carried: bool = False,
     native_tool_limits_carried: bool = False,
     conducting: bool = False,
@@ -702,7 +703,9 @@ def resolve_worker_spec(
     *native_tool_limits_carried*.
     With *refuse_spec_policy* (a host that applies none of ``hooks``, ``permissions``
     and ``toolsSettings``), a file that sets any refuses with
-    :class:`~kiro_crew.mate_spec_policy.SpecPolicyUncarried` naming them.
+    :class:`~kiro_crew.mate_spec_policy.SpecPolicyUncarried` naming them, less
+    what the base holds and *spec_policy_backend* runs
+    (``mate_spec_policy.unheld_policy``); ``""`` exempts nothing.
     With *conducting* (the session is one of the Bot's conducting workers, decided
     by :func:`worker_session_spec`), the conducting kit
     (:func:`kiro_crew.mate_worker_conducts.conducting_worker_kit`) is layered on
@@ -730,7 +733,7 @@ def resolve_worker_spec(
                 f"by a user-level agent, so its worker would run without its limits"
             )
         return revocations.strip(
-            _with_conducting_kit(merge_worker_spec(base, _offs({})), conducting),
+            _with_conducting_kit(merge_worker_spec(base, _offs({})), conducting, member_id),
             _revoked_or_refuse(member_id, _binding_alias(member_id)),
         )
     from kiro_crew.agent_sdk import agent_specs
@@ -777,9 +780,9 @@ def resolve_worker_spec(
 
         raise CapabilityStartupError("capability_tool_limits_unsupported")
     if refuse_spec_policy:
-        from kiro_crew.mate_spec_policy import policy_of, uncarried
+        from kiro_crew.mate_spec_policy import uncarried, unheld_policy
 
-        carried = policy_of(mate_spec)
+        carried = unheld_policy(mate_spec, base, spec_policy_backend)
         if carried:
             raise uncarried(sorted(carried), "this backend does not apply them; run the Bot on kas")
     _use_registered_app_launch_lines(base, mate_spec)
@@ -790,7 +793,7 @@ def resolve_worker_spec(
     # and a capability a held limit covers keeps no pre-approval, so its calls ask.
     return strip_held_approvals(
         revocations.strip(
-            _with_conducting_kit(merge_worker_spec(base, _offs(additions)), conducting),
+            _with_conducting_kit(merge_worker_spec(base, _offs(additions)), conducting, member_id),
             _revoked_or_refuse(member_id, name),
         ),
         member_id,
@@ -798,16 +801,16 @@ def resolve_worker_spec(
     )
 
 
-def _with_conducting_kit(spec: dict[str, Any], conducting: bool) -> dict[str, Any]:
+def _with_conducting_kit(spec: dict[str, Any], conducting: bool, member_id: str) -> dict[str, Any]:
     """*spec* with the conducting kit layered on when *conducting*, else untouched."""
     if not conducting:
         return spec
-    from kiro_crew.mate_worker_conducts import conducting_worker_kit
+    from kiro_crew.mate_worker_conducts import bot_dispatches_in_one_call, conducting_worker_kit
 
-    return conducting_worker_kit(spec)
+    return conducting_worker_kit(spec, one_call=bot_dispatches_in_one_call(member_id))
 
 
-def _use_registered_app_launch_lines(base: dict[str, Any], mate_spec: dict[str, Any]) -> None:
+def _use_registered_app_launch_lines(base: dict[str, Any], mate_spec: dict[str, Any]) -> bool:
     """Launch each enabled app's server *mate_spec* adds as the gateway registers it now.
 
     The file says WHICH of an app's servers the Bot has; how to start one is the
@@ -817,19 +820,23 @@ def _use_registered_app_launch_lines(base: dict[str, Any], mate_spec: dict[str, 
     ``disabledTools``). Every other server, an app server that config does not
     list now, and one whose declared name has a ``/`` keep the file's entry: only
     an unaliased ``app:server`` key carries a ``:``, and an alias can be another
-    server's. Blocking.
+    server's. False when that config could not be read: every entry stays the file's.
+    Blocking.
     """
     servers = mate_spec.get("mcpServers")
     base_servers = _servers(base.get("mcpServers"))
-    if not isinstance(servers, dict) or not set(servers) - set(base_servers):
-        return
+    if not isinstance(servers, dict) or not any(":" in n for n in set(servers) - set(base_servers)):
+        return True
     from kiro_crew import agent as agent_mod
     from kiro_crew.apps import bridges
     from kiro_crew.mate_capability_catalog import _TRANSPORT_DROP
     from kiro_crew.mcp_provenance import DERIVED_KEY, SOURCE_KEY, WITHHELD_KEY
 
     enabled = agent_mod._app_owned_mcp_keys()
-    registered = bridges.registered_app_mcp_servers()
+    try:
+        registered = bridges.registered_app_mcp_servers(strict=True)
+    except Exception:  # noqa: BLE001 - any failed read keeps the file's lines
+        return False
     not_launch = _TRANSPORT_DROP | {DERIVED_KEY, WITHHELD_KEY, SOURCE_KEY}
     for name, entry in servers.items():
         live = registered.get(name)
@@ -839,6 +846,7 @@ def _use_registered_app_launch_lines(base: dict[str, Any], mate_spec: dict[str, 
             continue
         own = {k: v for k, v in entry.items() if k in _TRANSPORT_DROP}
         servers[name] = {**{k: v for k, v in live.items() if k not in not_launch}, **own}
+    return True
 
 
 def _binding_alias(member_id: str) -> str:
@@ -982,6 +990,19 @@ def is_own_worker_execution(execution: Any) -> bool:
     )
 
 
+def is_told_of_own_library(execution: Any) -> bool:
+    """Whether this turn is told of the member's own knowledge library.
+
+    Read from the execution record, not from the desk: the member runs as itself on
+    its thread, on a channel and on a schedule, and its own worker works for it. A
+    delegate on any other template is not told. A record with no member id has no
+    library of its own.
+    """
+    if execution is None or not execution.member_id:
+        return False
+    return execution.selection_kind == "member" or is_own_worker_execution(execution)
+
+
 def is_conducting_worker_execution(session_key: str, execution: Any, config: Any = None) -> bool:
     """Whether *execution* on *session_key* is a crewmate's own worker that conducts.
 
@@ -1050,6 +1071,35 @@ def spawn_worker_execution(execution: Any) -> Any:
     return execution.with_template(MATE_WORKER_AGENT, MATE_WORKER_AGENT)
 
 
+def names_own_worker(agent: str, execution: Any) -> bool:
+    """Whether a spawn naming *agent* from *execution* names the caller's own worker.
+
+    True when *agent* is :data:`MATE_WORKER_AGENT` and the spawn that omits it runs
+    on that caller's own worker: from the worker itself, or from its crewmate's
+    conductor chat, which an omitted spawn moves onto the worker
+    (:func:`spawn_worker_execution`). Answered from the record alone, so the
+    admission gate and ``/api/spawn`` reach the same answer for one parent.
+    """
+    return agent == MATE_WORKER_AGENT and is_own_worker_execution(
+        spawn_worker_execution(execution) or execution
+    )
+
+
+def spawn_policy_agent(agent: str, execution: Any, crew: str = "") -> str:
+    """The agent name a spawn's agent scope judges at admission.
+
+    The spawn's own *agent* when it names one. A spawn with no name that runs on
+    the caller's own worker is judged by :data:`MATE_WORKER_AGENT`, the name its
+    turn is judged by before it starts, so a policy that leaves the worker out
+    refuses that spawn at admission, whether the worker was named or omitted. A
+    spawn that selects a *crew* keeps its own name: its turn is judged by the
+    crew's name, not the worker's.
+    """
+    if agent or crew or not is_own_worker_execution(execution):
+        return agent
+    return MATE_WORKER_AGENT
+
+
 def note_worker_session(session_key: str, execution: Any) -> bool:
     """Publish *session_key* as a crewmate's worker when its record says so.
 
@@ -1076,9 +1126,11 @@ def worker_session_spec(
     *,
     refuse_tool_limits: bool = False,
     refuse_spec_policy: bool = False,
+    spec_policy_backend: str = "",
     mcp_tool_limits_carried: bool = False,
     native_tool_limits_carried: bool = False,
     mounted: bool | None = None,
+    channel: bool = True,  # False: the caller applies the bot messaging channel rewrite
 ) -> dict[str, Any]:
     """The spec a crewmate's worker session on *session_key* runs: base plus its kit.
 
@@ -1149,20 +1201,25 @@ def worker_session_spec(
             and is_own_worker_execution(execution)
             and is_thread_born_crewmate_worker(session_key)
         )
-    kit: dict[str, bool] = {"conducting": True} if conducts else {}
+    kit: dict[str, Any] = {"conducting": True} if conducts else {}
     if app_turn:
         kit["app_turn"] = True
     if refuse_tool_limits or refuse_spec_policy:
-        return resolve_worker_spec(
+        spec = resolve_worker_spec(
             literal_base,
             member_id,
             refuse_tool_limits=refuse_tool_limits,
             refuse_spec_policy=refuse_spec_policy,
+            spec_policy_backend=spec_policy_backend,
             mcp_tool_limits_carried=mcp_tool_limits_carried,
             native_tool_limits_carried=native_tool_limits_carried,
             **kit,
         )
-    return resolve_worker_spec(literal_base, member_id, **kit)
+    else:
+        spec = resolve_worker_spec(literal_base, member_id, **kit)
+    from kiro_crew.channel_host.bot_messaging_session import channel_session_spec  # bot messaging
+
+    return channel_session_spec(spec, session_key) if channel else spec
 
 
 def crewmate_worker_backend(config: KiroCrewConfig, crewmate: str | None = None) -> str:
@@ -1174,10 +1231,10 @@ def crewmate_worker_backend(config: KiroCrewConfig, crewmate: str | None = None)
     :class:`~kiro_crew.crewmate_harness.CrewmateHarnessUnavailable` as
     ``crewmate_harness.crewmate_backend_pin`` does for the worker's own session
     before ``members.select_provider_backend`` runs.
-    Without a pin it is ``agent.member_acp_backend`` as the loader reads it (a
-    stored ``kiro`` already reads as KAS; with none stored it follows
-    ``agent.acp_backend``, or KAS when Crew bots cannot run there) crossed through
-    ``resolve_selected_backend``, the same gate the member route applies.
+    Without a pin it is ``agent.member_acp_backend`` as the loader reads it (a stored
+    ``kiro`` already reads as KAS; with none stored, the harness
+    ``config.loader_builders._read_backend_choice`` lands an inherited Bot on) crossed
+    through ``resolve_selected_backend``, the same gate the member route applies.
 
     *config* is the whole loaded config, never its ``agent`` section: the pin
     lives in ``config.agents``, so a section passed here raises instead of
@@ -1264,10 +1321,7 @@ def worker_kit_backend_refusal(
         refusal += inherited_harness_remedy(config, worker_harnesses(config))
     kas_reason = _backends.host_unservable_reason(_backends.ACP_BACKEND_KAS)
     if kas_reason:
-        refusal += (
-            f". KAS cannot run on this host because {kas_reason}: update kiro-cli or "
-            "turn on agent.kas_bundle, then restart Kiro Crew"
-        )
+        refusal += f". KAS cannot run on this host because {kas_reason}"
     return refusal
 
 
@@ -1297,7 +1351,7 @@ def _pinned_worker_remedy(config: KiroCrewConfig, pin: CrewBackendPin, backend: 
     """The fix for a worker its Bot's harness pin *pin* put on *backend*.
 
     Clearing the pin helps only when the member route would carry the worker. A
-    ``kiro`` pin off the KAS bundle route resolves to KAS once kiro-cli is
+    ``kiro`` pin resolves to KAS once kiro-cli is
     confirmed to offer engine v3 (``CrewBackendPin.resolve``), so on the v2 launch
     a kiro-cli update is a fix too, unless policy denies KAS.
     """
@@ -1317,7 +1371,6 @@ def _pinned_worker_remedy(config: KiroCrewConfig, pin: CrewBackendPin, backend: 
     if (
         backend == _backends.ACP_BACKEND_KIRO
         and _backends.backend_from_stored(pin.stored) == _backends.ACP_BACKEND_KIRO
-        and not pin.kas_bundle
         and kas_not_denied
     ):
         remedy += (
@@ -1364,9 +1417,9 @@ def kas_only_worker_fields(member_id: str, backend: str) -> tuple[str, ...]:
 
     The fields :func:`resolve_worker_spec` refuses on *backend*: ``tool limits``
     (:func:`tool_limits_of`, outside ``ACP_BACKENDS_MATE_WORKER_TOOL_LIMITS``) and
-    each of ``hooks``, ``permissions`` and ``toolsSettings`` the file sets
-    (``mate_spec_policy.policy_of``) where ``applies_spec_policy`` is false. One
-    read of the file. Blocking.
+    each of ``hooks``, ``permissions`` and ``toolsSettings`` the file adds to the
+    worker base (``mate_spec_policy.unheld_policy``) where ``applies_spec_policy``
+    is false. One read of the file, and of the base when that is judged. Blocking.
     """
     return kas_only_worker_detail(member_id, backend)[0]
 
@@ -1386,10 +1439,11 @@ def kas_only_worker_detail(
     entry the tool-limit rule counts, then each hook event, ``permissions`` key and
     ``toolsSettings`` tool, so the bell can say which to change. Blocking.
     """
+    from kiro_crew import mate_worker_kit
     from kiro_crew.acp_backends import ACP_BACKENDS_MATE_WORKER_TOOL_LIMITS
     from kiro_crew.agent_sdk import agent_specs
     from kiro_crew.config import paths as paths_mod
-    from kiro_crew.mate_spec_policy import applies_spec_policy, policy_of
+    from kiro_crew.mate_spec_policy import applies_spec_policy, unheld_policy
 
     name = mate_file_for_member(member_id) if member_id else ""
     if not name:
@@ -1429,7 +1483,7 @@ def kas_only_worker_detail(
     if uncarried:
         fields.append("tool limits")
     if not applies_spec_policy(backend):
-        policy = policy_of(spec)
+        policy = unheld_policy(spec, mate_worker_kit._worker_base_or_none(), backend)
         fields.extend(sorted(policy))
         for field in sorted(policy):
             value = policy[field]

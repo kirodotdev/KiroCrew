@@ -286,6 +286,8 @@ def test_a_permanent_denial_becomes_a_non_zero_exit_code(tmp_path, monkeypatch):
     # interrupting the run. The exit code is what this test is about, and the handlers
     # are not part of it.
     monkeypatch.setattr(signal, "signal", lambda *_args: None)
+    # ``main`` first waits on stdin for the supervisor's go; this test plays a started one.
+    monkeypatch.setattr(sidecar_main, "hold_until_started", lambda: True)
 
     assert sidecar_main.main([]) == 3
 

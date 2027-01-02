@@ -250,6 +250,8 @@ def test_list_merges_profiles_and_dedupes(monkeypatch):
         return await handlers._do_list()
 
     monkeypatch.setattr(handlers.engine, "list_sites", fake_list_sites)
+    # The listing also asks each profile for its base stack; no real AWS CLI.
+    monkeypatch.setattr(handlers.engine, "run_aws", lambda *a, **kw: (1, "", "no stack"))
     status, payload = _run(run())
     assert status == 200
     got = {(s["site_id"], s["profile"]) for s in payload["sites"]}

@@ -172,14 +172,15 @@ class TestParkingLoad:
     def test_the_own_agent_declares_no_server_and_the_session_sends_none(self):
         target = {"id": "helper", "prompt": "p", "mcpServers": {"docs": {"command": "docs"}}}
         start = with_start_agent([_own(mcpServers=_SERVERS)])[-1]
-        params = self._load(_own(mcpServers=_SERVERS, includeMcpJson=True), target, start)
+        own = _own(mcpServers=_SERVERS, includeMcpJson=True, tools=["fs_read", "@github"])
+        params = self._load(own, target, start)
         before = copy.deepcopy(params)
         parked = parking_load(params)
         assert parked is not None
         own, kept, last = parked["_meta"]["kiro"]["customAgents"]
         assert "mcpServers" not in own
-        assert own["includeMcpJson"] is False
-        assert {k: v for k, v in own.items() if k != "includeMcpJson"} == _own()
+        # A "@github" left in ``tools`` makes the engine start it from ``mcp.json``.
+        assert own == _own(includeMcpJson=False, tools=[])
         assert kept is target and last is start
         assert parked["mcpServers"] == []
         assert parked["sessionId"] == "s1" and parked["cwd"] == "/w"

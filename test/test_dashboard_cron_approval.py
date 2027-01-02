@@ -296,6 +296,7 @@ class TestCronListFields:
         mock_job.minimal_context = False
         mock_job.persistent_session = True
         mock_job.new_chat_per_run = False
+        mock_job.notify_only = True
         mock_job.on_tab_close = "fresh"
         mock_job.auto_pause_after_failures = 5
         mock_job.alert_after_failures = 1
@@ -349,6 +350,7 @@ class TestCronListFields:
         assert job_data["minimal_context"] is False
         assert job_data["persistent_session"] is True
         assert job_data["new_chat_per_run"] is False
+        assert job_data["notify_only"] is True
         assert job_data["on_tab_close"] == "fresh"
         assert job_data["channel"] == "C123"
         assert job_data["skip_dates"] is None

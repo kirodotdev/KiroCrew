@@ -83,6 +83,14 @@ describe('refreshServerStateAfterReconnect', () => {
     expect(reads[editor.join('/')]).toBe(1)
   })
 
+  it("re-reads the bell's briefs, which carry the chat summaries a missed frame moved", async () => {
+    const inbox = ['notifications', 'inbox', 'a']
+    const { reads } = await open([inbox])
+    refreshServerStateAfterReconnect(qc)
+    await settle()
+    expect(reads[inbox.join('/')]).toBe(1)
+  })
+
   it('re-reads an open crewmate dashboard and an open session dashboard', async () => {
     const member = [MEMBER_DASHBOARD_QUERY_PREFIX, 'atlas', 'Atlas', 'en', 'live']
     const session = [SESSION_DASHBOARD_QUERY_PREFIX, 'chat-1', 'en', 'live']

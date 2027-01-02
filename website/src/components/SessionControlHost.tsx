@@ -33,6 +33,7 @@ import { importAppBundle } from './appBundleImport'
 import { appStartupRefusal } from './appStartupRefusal'
 import { i18nT } from '../i18n/t'
 import type { ResolvedSessionControl } from '../hooks/useSessionControls'
+import { subscribeAppEvent } from '../utils/appEvents'
 import { withBase } from '@/lib/basePath'
 
 // ---------------------------------------------------------------------------
@@ -214,11 +215,12 @@ export default function SessionControlHost({
     return () => document.removeEventListener('mousedown', onDown)
   }, [onClose, crewHidden])
 
-  const subscribeFn = useCallback((event: string, cb: (data: unknown) => void) => {
-    const handler = (e: Event) => cb((e as CustomEvent).detail)
-    window.addEventListener(`mc:app:${event}`, handler)
-    return () => window.removeEventListener(`mc:app:${event}`, handler)
-  }, [])
+  const grantedRef = useRef(control.allowedEvents)
+  grantedRef.current = control.allowedEvents
+  const subscribeFn = useCallback(
+    (event: string, cb: (data: unknown) => void) => subscribeAppEvent(control.appName, event, cb, grantedRef.current),
+    [control.appName],
+  )
 
   const navigateFn = useCallback((path: string) => {
     // Navigating away from the composer closes the popover first, otherwise it

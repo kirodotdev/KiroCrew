@@ -1,0 +1,2 @@
++2
+The `duplex_voice_choice.json` leaf and its reason: the record names who hears the microphone.

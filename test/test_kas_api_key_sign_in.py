@@ -44,15 +44,17 @@ def inputs(monkeypatch, tmp_path):
     return state
 
 
-def test_off_by_default_and_a_stored_true_is_loaded(monkeypatch, tmp_path):
-    assert AgentConfig().kas_api_key_sign_in is False
+@pytest.mark.parametrize("stored", [True, False])
+def test_on_by_default_and_a_stored_value_is_loaded(monkeypatch, tmp_path, stored):
+    assert AgentConfig().kas_api_key_sign_in is True
     home = tmp_path / "crew"
     home.mkdir()
     (home / "config.json").write_text(
-        json.dumps({"agent": {"kas_api_key_sign_in": True}}), encoding="utf-8"
+        json.dumps({"agent": {"kas_api_key_sign_in": stored}}), encoding="utf-8"
     )
     monkeypatch.setenv("KIROCREW_HOME", str(home))
-    assert loader_mod.KiroCrewConfig.load().agent.kas_api_key_sign_in is True
+    loader_mod._invalidate_config_cache()
+    assert loader_mod.KiroCrewConfig.load().agent.kas_api_key_sign_in is stored
 
 
 def test_on_with_an_empty_vault_and_an_inherited_key(inputs):
@@ -105,6 +107,22 @@ def test_the_key_waits_only_while_a_stored_sign_in_keeps_it_out(inputs, monkeypa
     assert bridge.api_key_waits_on_sign_out(environ) is False
 
 
+def test_an_unread_config_is_named_as_what_keeps_the_key_off(inputs, monkeypatch):
+    """The key is set and nothing is stored: a sign-in is not what fixes the chat."""
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    environ = {"KIRO_API_KEY": _KEY}
+    monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: SimpleNamespace()))
+    monkeypatch.setattr(bridge, "_read_whole", lambda _cfg: False)
+    assert bridge.api_key_off_for_unread_config(environ) is True
+    assert bridge.api_key_off_for_unread_config({}) is False
+    inputs["vault"] = True  # a stored sign-in is used: the key does not matter
+    assert bridge.api_key_off_for_unread_config(environ) is False
+    inputs["vault"] = False
+    monkeypatch.setattr(bridge, "_read_whole", lambda _cfg: True)
+    assert bridge.api_key_off_for_unread_config(environ) is False
+
+
 def _bundle(tmp_path):
     return SimpleNamespace(
         version="0.66.104", node_version="22", node_bin=tmp_path / "node", acp_server=tmp_path / "s"
@@ -126,7 +144,6 @@ async def _bundle_plan(monkeypatch, tmp_path, applies):
         assert environ == {"KIRO_API_KEY": _KEY}
         return applies
 
-    monkeypatch.setattr(kas_harness, "_bundle_route_selected", lambda: True)
     monkeypatch.setattr(kas_bundle, "installed_bundle", lambda: _bundle(tmp_path))
     monkeypatch.setattr(kas_harness, "api_key_sign_in_applies_off_loop", answer)
     return await kas_harness.KasHarness().resolve_spawn(_spawn_context(tmp_path))
@@ -160,7 +177,6 @@ async def test_a_sign_in_message_names_the_sign_out_only_where_the_key_waits(
     inputs["vault"] = stored
     monkeypatch.delenv("KIROCREW_POD", raising=False)
     monkeypatch.setattr(kas_route, "_LAST_SPAWN_ROUTE", None)
-    monkeypatch.setattr(kas_harness, "_bundle_route_selected", lambda: True)
     monkeypatch.setattr(kas_bundle, "installed_bundle", lambda: _bundle(tmp_path))
     harness = kas_harness.KasHarness()
     plan = await harness.resolve_spawn(_spawn_context(tmp_path))

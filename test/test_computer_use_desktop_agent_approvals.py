@@ -16,14 +16,18 @@ origin, read through the dashboard's own lookups.
 from __future__ import annotations
 
 from typing import Any, Iterator
+from unittest.mock import Mock
 
 import pytest
+from test_deferred_approvals import prompts as _prompts_fixture
 from turn_harness import (
     APPROVED,
+    Do,
     SlotSpec,
     TurnContext,
     TurnRecord,
     TurnScript,
+    Wait,
     run_turn,
 )
 
@@ -38,6 +42,8 @@ from kiro_crew.computer_use import desktop_agent
 from kiro_crew.computer_use.desktop_agent import hold as hold_mod
 from kiro_crew.computer_use.desktop_agent import identity
 from kiro_crew.computer_use.desktop_agent.hold import REASON_PERSON, Hold
+
+prompts = _prompts_fixture
 
 DESKTOP = "dashboard:desk-1"
 OTHER_DESKTOP = "dashboard:desk-2"
@@ -146,6 +152,23 @@ def test_a_desktop_chat_is_declined_while_another_desktop_chats_run_is_running(
     held.start_run(OTHER_DESKTOP)
     assert _declined(DESKTOP) is True
     assert _declined(OTHER_DESKTOP) is False
+
+
+def test_a_desktop_chat_whose_run_is_set_aside_at_its_card_is_asked(held: Hold) -> None:
+    """What the person allows there late may still be done, also while the other one works."""
+    _lookups({DESKTOP: "desktop_agent", OTHER_DESKTOP: "desktop_agent"}, {SUB_AGENT: DESKTOP})
+    _set_aside(held, DESKTOP)
+    assert [_declined(key) for key in (DESKTOP, SUB_AGENT, OTHER_DESKTOP)] == [False] * 3
+    held.turn_ended(DESKTOP)
+    assert [_declined(key) for key in (DESKTOP, SUB_AGENT, OTHER_DESKTOP)] == [True, True, False]
+
+
+def _set_aside(held: Hold, key: str) -> None:
+    """*key*'s run waits at an open card, and a routine in OTHER_DESKTOP goes before it."""
+    if not held.snapshot().turn_open:
+        held.start_run(key)
+    waits = held.turn_left_helpers(held.snapshot().run_id)
+    assert held.start_run(OTHER_DESKTOP, past=waits.run_id).session_key == OTHER_DESKTOP
 
 
 def test_a_hold_that_cannot_be_read_declines_a_desktop_chat(
@@ -380,3 +403,128 @@ async def test_another_chats_request_is_asked_while_a_desktop_run_is_stopped(
     [decision] = record.approval_decisions
     assert decision["decision"] == "approved"
     assert decision["by"] == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("other", ["works", "is over", "waits at a card"])
+async def test_a_late_yes_is_done_after_a_routine_went_before_the_card(
+    held: Hold, monkeypatch: pytest.MonkeyPatch, prompts: list[tuple[str, str]], other: str
+) -> None:
+    from test_deferred_approvals import _answered, _ask, _click, _click_later, _own_turn
+
+    from kiro_crew.dashboard import desktop_run_end
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+    from kiro_crew.dashboard.handlers.computer_use_desktop_agent import DesktopAgent
+    from kiro_crew.dashboard.state import SlotOrigin
+    from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
+    # The turn that hears the yes starts with it. *prompts* only records it, and the script
+    # starts it later, so the watch must not take the time between them for the run's end.
+    monkeypatch.setattr(desktop_run_end, "WATCH_SECS", FALLBACK_TIMEOUT_SECS)
+    seen: list[Any] = []
+    went: list[bool] = []
+
+    def goes_before(ctx: TurnContext) -> None:
+        assert held.snapshot().helpers and held.snapshot().session_key == DESKTOP
+        _set_aside(held, DESKTOP)
+        if other == "is over":
+            held.turn_ended(OTHER_DESKTOP)
+        elif other == "waits at a card":
+            card = ctx.state.get_or_create_slot("desk-2", origin=SlotOrigin.DESKTOP_AGENT)
+            assert effective_session_key(card) == OTHER_DESKTOP
+            card._deferred_approvals["r"] = Mock(future=Mock(done=lambda: False))
+            held.turn_left_helpers(held.snapshot().run_id)
+        went.append(True)
+
+    def setup(ctx: TurnContext) -> None:
+        ctx.state._desktop_agent = DesktopAgent(ctx.state, is_macos=lambda: True, hold=held)
+        ctx.state.subagents = None
+        _desktop_slot(ctx, stopped=False)
+
+    record = await run_turn(
+        _own_turn(
+            events=[
+                _ask(),
+                _click_later(20, Do(goes_before)),
+                _click_later(30, _click()),
+                _AFTER,
+                _DONE,
+            ],
+            setup=setup,
+            then=_own_turn(
+                events=[
+                    Do(lambda _ctx: seen.append(held.snapshot())),
+                    _ask("req-9"),
+                    _AFTER,
+                    _DONE,
+                ],
+                user_row=False,
+            ),
+        ),
+        slot=SlotSpec(key="desk-1"),
+    )
+    assert went and len(prompts) == 1 and record.then is not None
+    # The yes is done, with no second card, whoever has the screen meanwhile.
+    assert [request for request, _ in _answered(record.then, "approve_tool")] == ["req-9"]
+    [run] = seen
+    assert run.session_key == (OTHER_DESKTOP if other == "works" else DESKTOP)
+    assert held.is_aside(OTHER_DESKTOP) is (other == "waits at a card")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("turned_off", [False, True])
+async def test_a_kept_yes_is_not_used_once_computer_use_was_turned_off(
+    held: Hold, prompts: list[tuple[str, str]], turned_off: bool
+) -> None:
+    """The person turns it off while the grant that gave the yes is read for its use."""
+    from test_crew_api_owner_remote import CREDENTIAL
+    from test_deferred_approvals import _answered, _ask, _click
+
+    from kiro_crew.dashboard import crew_api_owner_remote, deferred_approvals
+
+    def works_now(_grant_id: str) -> bool:
+        if turned_off:
+            held.computer_use_off()
+        return True
+
+    grants = Mock(spec=["works_now", "stopped_in_memory", "_clock"])
+    grants.works_now.side_effect = works_now
+    grants.stopped_in_memory.return_value = False
+    grants._clock.side_effect = lambda: CREDENTIAL.expires_at - 60
+
+    def held_to(ctx: TurnContext) -> None:
+        deferred_approvals.yes_holds_while(
+            ctx.slot._approval_futures["req-1"],
+            crew_api_owner_remote.yes_holds(CREDENTIAL, grants),
+        )
+
+    def setup(ctx: TurnContext) -> None:
+        _desktop_slot(ctx, stopped=False)
+        ctx.slot._acp_client = ctx.provider
+
+    record = await run_turn(
+        TurnScript(
+            events=[
+                _ask(),
+                _AFTER,
+                Wait(60),
+                Do(held_to),
+                _click(),
+                Wait(1),
+                _ask("req-2"),
+                _DONE,
+            ],
+            setup=setup,
+            user_row=False,
+            run_kwargs={"_directive_user_origin": True, "_directive_owner_origin": True},
+        ),
+        slot=SlotSpec(key="desk-1"),
+    )
+    # A yes left unused is told in a turn of its own, which would read the grant again: that
+    # turn is recorded in *prompts* and not run, so the one read here is this turn's.
+    assert len(prompts) == int(turned_off)
+    grants.works_now.assert_called_once()
+    approved = [request_id for request_id, _at in _answered(record, "approve_tool")]
+    rejected = [request_id for request_id, _at in _answered(record, "reject_tool")]
+    assert approved == ([] if turned_off else ["req-2"])
+    assert ("req-2" in rejected) is turned_off

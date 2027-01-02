@@ -10,6 +10,7 @@ import {
   PdfViewer,
 } from './FileRenderers'
 import { i18nT } from '../i18n/t'
+import { api } from '../api/client'
 import { fmtNumber } from '../i18n/format'
 import { svgShadow } from '../test/svgShadow'
 
@@ -169,13 +170,16 @@ describe('JsonlViewer', () => {
 })
 
 describe('HtmlViewer', () => {
-  it('sandboxes the preview iframe with no allowances', () => {
+  it('sandboxes the preview iframe with no allowances', async () => {
+    const mint = vi.spyOn(api, 'sandboxDocUrl').mockResolvedValue({ url: '/sandbox-doc/z/tok' })
     render(<HtmlViewer content={'<p>zzq body</p>'} />)
-    const frame = screen.getByTitle(
+    const frame = await screen.findByTitle(
       i18nT('components.fileRenderers.html_preview'),
     ) as HTMLIFrameElement
     expect(frame.getAttribute('sandbox')).toBe('')
-    expect(frame.getAttribute('srcdoc')).toBe('<p>zzq body</p>')
+    expect(mint).toHaveBeenCalledWith('<p>zzq body</p>')
+    expect(frame.getAttribute('src')).toBe('/sandbox-doc/z/tok')
+    mint.mockRestore()
   })
 })
 
@@ -194,5 +198,41 @@ describe('PdfViewer', () => {
     )
     expect(open).toHaveBeenCalledWith(url, '_blank')
     open.mockRestore()
+  })
+
+  // happy-dom leaves navigator.pdfViewerEnabled undefined, as older browsers do.
+  function withPdfViewerEnabled(value: boolean | undefined, body: () => void) {
+    Object.defineProperty(navigator, 'pdfViewerEnabled', { value, configurable: true })
+    try {
+      body()
+    } finally {
+      Reflect.deleteProperty(navigator, 'pdfViewerEnabled')
+    }
+  }
+
+  it.each([true, undefined])('keeps the embedded preview when pdfViewerEnabled is %s', value => {
+    withPdfViewerEnabled(value, () => {
+      render(<PdfViewer filePath="/zzq dir/a.pdf" />)
+      expect(
+        screen.getByTitle(i18nT('components.fileRenderers.pdf_preview')).getAttribute('src'),
+      ).toBe('/api/file-raw?path=%2Fzzq%20dir%2Fa.pdf')
+      expect(screen.queryByText(i18nT('components.fileRenderers.pdf_no_inline_viewer'))).toBeNull()
+    })
+  })
+
+  it('mounts no frame in a browser with no inline PDF viewer and keeps Open in new tab on the same url', () => {
+    withPdfViewerEnabled(false, () => {
+      const open = vi.spyOn(window, 'open').mockReturnValue(null)
+      const { container } = render(<PdfViewer filePath="/zzq dir/a.pdf" />)
+
+      expect(container.querySelector('iframe')).toBeNull()
+      expect(screen.getByText(i18nT('components.fileRenderers.pdf_no_inline_viewer'))).toBeInTheDocument()
+      // The frame's bottom bar is gone too: the only button is the fallback's.
+      expect(screen.getAllByRole('button')).toHaveLength(1)
+      fireEvent.click(
+        screen.getByRole('button', { name: i18nT('components.fileRenderers.open_in_new_tab') }),
+      )
+      expect(open).toHaveBeenCalledWith('/api/file-raw?path=%2Fzzq%20dir%2Fa.pdf', '_blank')
+    })
   })
 })

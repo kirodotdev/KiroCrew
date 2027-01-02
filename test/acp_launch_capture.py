@@ -117,6 +117,9 @@ VOLATILE_ENV = {
     # That the codex child RECEIVES it -- its SQLite home is its own -- is the fact
     # being pinned; the directory is not.
     "CODEX_SQLITE_HOME": "<scratch>",
+    # Where a relay leaves its note for the chat. Only a harness whose servers may be stood
+    # in for gets it.
+    "KIROCREW_MCP_RELAY_NOTES": "<scratch>",
     # The goose home Crew builds for the spawn, inside its scratch window. That the
     # goose child RECEIVES it is the fact being pinned; the directory is not.
     "GOOSE_PATH_ROOT": "<goose-home>",

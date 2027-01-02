@@ -28,10 +28,11 @@ path, the Windows IPC token, or a cookie a takeover login left behind. A data ho
 too deep for the socket path is refused (:meth:`HarnessSupervisor.runtime_dir`)
 rather than served from an unmasked directory.
 
-Kiro's Chromium is launched on ``--remote-debugging-pipe`` wherever Python can hand a
-child fds 3 and 4 (macOS, Linux): the browser then has no debugging port at all, and
-the relay's own listener is the only CDP endpoint, behind a per-start secret. On
-Windows it keeps a port (see ``_CHROMIUM_PORT_ARG``).
+Kiro's Chromium is launched on ``--remote-debugging-pipe`` (fds 3 and 4 on macOS and
+Linux, two inherited pipe handles on Windows): the browser then has no debugging port
+at all, and the relay's own listener is the only CDP endpoint, behind a per-start
+secret. A Windows pipe launch that fails falls back to a port (see
+``_CHROMIUM_PORT_ARG``).
 """
 
 from __future__ import annotations
@@ -54,8 +55,10 @@ from kiro_crew import platform_compat
 from kiro_crew.browser_harness import (
     HARNESS_VERSION,
     budgets,
+    chromium_io_pipes,
     chromium_stderr,
     credentials,
+    desktop_session,
     discover,
 )
 from kiro_crew.browser_harness import governance as browse_governance
@@ -67,13 +70,15 @@ from kiro_crew.browser_harness import (
     user_browser_proof,
 )
 from kiro_crew.browser_harness.earlier_chromium import held_profile_detail, prepare_profile
-from kiro_crew.browser_harness.env import CDP_URL_ENV, daemon_env, relay_url_stdin
+from kiro_crew.browser_harness.env import CDP_URL_ENV, browser_env, daemon_env, relay_url_stdin
 from kiro_crew.browser_harness.helper_table import HELPERS
 from kiro_crew.browser_harness.relay import (
     CdpRelay,
     PipeUpstream,
     RelayClosed,
     Upstream,
+    UpstreamRefused,
+    fd_at_or_above,
     pipe_upstream_from_fds,
     request_browser_close,
 )
@@ -147,10 +152,12 @@ WORKER_LINE_LIMIT = 8 * 1024 * 1024
 CREDENTIAL_LOCK_WAIT_SECS = budgets.CREDENTIAL_LOCK_WAIT_S
 NAV_REFRESH_BUDGET_SECS = budgets.CREDENTIAL_REPULL_S
 
-#: Chromium flags. On POSIX ``--remote-debugging-pipe`` speaks CDP over fds 3 and 4 and
-#: opens NO port, so nothing in the agent sandbox can reach the browser except through
-#: the relay's secret-bearing URL. Python cannot hand a child fds 3 and 4 on Windows
-#: (no CRT fd-table inheritance from ``CreateProcess``), so there Chromium keeps
+#: Chromium flags. ``--remote-debugging-pipe`` speaks CDP over two pipes and opens NO
+#: port, so nothing in the agent sandbox can reach the browser except through the
+#: relay's secret-bearing URL. On POSIX the pipes are fds 3 and 4. Python cannot hand
+#: a Windows child fds 3 and 4 (no CRT fd-table inheritance from ``CreateProcess``),
+#: so there ``--remote-debugging-io-pipes=<in>,<out>`` names two inherited pipe
+#: handles instead. Only where that launch fails does Windows fall back to
 #: ``--remote-debugging-port=0`` -- a free port written to ``DevToolsActivePort`` and
 #: reachable by any local process; browser.md's security table names that residual.
 #: The window size is the screencast's native frame.
@@ -314,6 +321,7 @@ class HarnessSupervisor:
         self._detail = ""
         self._choice: discover.BrowserChoice | None = None
         self._ensure_lock = LoopBoundLock()
+        self._starts_running = 0
         self._call_lock = LoopBoundLock()
         #: One lock per chat window's worker, by daemon owner; ``_call_lock`` is the
         #: gateway's own worker's.
@@ -478,7 +486,7 @@ class HarnessSupervisor:
     @property
     def holds_browser(self) -> bool:
         """Anything is up or coming up: a handle (even one whose daemon died, or one
-        a cut stop left half-stopped) or a start.
+        a cut stop left half-stopped) or a start, a helper call's direct one included.
 
         What a policy stop asks, rather than :attr:`connected`: a browser whose daemon
         exited still runs its pages, and a start parked on Chrome's Allow sheet would
@@ -489,6 +497,7 @@ class HarnessSupervisor:
             self._handle is not None
             or self._cut_handle is not None
             or (task is not None and not task.done())
+            or self._starts_running > 0
         )
 
     # ── lifecycle ──
@@ -501,13 +510,23 @@ class HarnessSupervisor:
         :class:`BrowserUnavailable`; waits without deadline on the Allow sheet.
         """
         async with self._ensure_lock:
-            if self.connected and self._handle is not None:
-                if self._handle.daemon_link_lost:  # the daemon connected again
-                    self._handle.daemon_link_lost = False
+            live = self._handle if self.connected else None
+            old = await desktop_session.outgrown(self, live)
+            # ``connected`` again after the await: the browser can close during it.
+            if live and not old and self.connected:
+                if live.daemon_link_lost:  # the daemon connected again
+                    live.daemon_link_lost = False
                     self._set(CONNECTED, "")
-                return self._handle
+                return live
             await self._teardown()
-            return await self._start()
+            self._starts_running += 1
+            try:
+                try:
+                    return await self._start()
+                except UpstreamRefused:  # the port changed hands meanwhile: pick once more
+                    return await self._start()
+            finally:
+                self._starts_running -= 1
 
     def ensure_in_background(self) -> asyncio.Task[HarnessHandle]:
         """Start ``ensure()`` as a task the caller does not wait for (the HTTP routes)."""
@@ -695,14 +714,17 @@ class HarnessSupervisor:
                 else:
                     handle.worker = worker
             assert worker is not None
-            request = {"id": next(self._request_ids), "helper": helper, "kwargs": kwargs}
+            call = next(self._request_ids)
+            request = {"id": call, "helper": helper, "kwargs": kwargs}
             try:
                 reply = await _worker_request(worker, request, self.call_timeout)
             except asyncio.CancelledError:
                 await self._discard_worker(handle, owner)
+                handle.relay.end_call(call)
                 raise
             if reply.get("fatal"):
                 await self._discard_worker(handle, owner)
+                handle.relay.end_call(call)
         if not reply.get("ok"):
             raise HelperError(str(reply.get("error") or "helper failed"))
         handle.last_ok_at = time.monotonic()
@@ -734,6 +756,15 @@ class HarnessSupervisor:
                 await self._discard_worker(handle, owner)
 
     # ── internals ──
+
+    def forget_failed_try(self) -> None:
+        """Drop the last try's failure: an install that just finished answers it.
+
+        The same for the text that a Redownload left on the browser it stopped. A live
+        connection, a start in progress and a stop in progress keep their state.
+        """
+        if self._connection == ERROR or self._detail == CHROMIUM_REPLACING_DETAIL:
+            self._set(DISCONNECTED, "")
 
     def _set(self, connection: str, detail: str) -> None:
         self._connection = connection
@@ -788,8 +819,7 @@ class HarnessSupervisor:
         except BrowserUnavailable as exc:
             self._set(ERROR, str(exc))
             raise
-        # The person's own browser is checked again at every start, so turning its
-        # remote debugging on takes effect at the next one.
+        # Checked again at every start: the person may have turned remote debugging on.
         self._auto_refused = frozenset()
         choice = await asyncio.to_thread(self._choose, state)
         while (
@@ -810,6 +840,7 @@ class HarnessSupervisor:
         browser_proc: asyncio.subprocess.Process | None = None
         daemon: asyncio.subprocess.Process | None = None
         relay = CdpRelay()
+        relay.headless = choice.headless
         try:
             upstream: str | Upstream
             names: frozenset[str] = frozenset()
@@ -820,23 +851,21 @@ class HarnessSupervisor:
             else:
                 upstream = await self._user_browser_ws_url(choice)
                 self._set(WAITING_ALLOW, "click Allow in the browser's remote debugging prompt")
-            relay_url = await relay.start(upstream)
+            relay_url = await relay.start(upstream, user_browser_proof.peer_check(choice.kind))
             relay.on_upstream_closed = self._on_upstream_closed
             relay.on_clients_gone = functools.partial(self._on_daemon_link_lost, relay)
-            # Again after the Allow wait, which has no deadline: a deny that landed
-            # meanwhile must not finish the start.
+            # Again after the Allow wait, which has no deadline: a deny can land meanwhile.
             if await browse_governance.browse_denied_async(browse_governance.HOST_KEY):
                 raise browse_governance.BrowsingDenied()
             # Before the daemon: no agent op can reach the browser until this returns.
-            await local_network.grant_if_on(relay, choice.kind, self._config_reader, "")
-            await self._apply_credentials(relay, choice, "start")
+            async with chromium_stderr.naming_exit(browser_proc, self._chromium_exit_detail):
+                await local_network.grant_if_on(relay, choice.kind, self._config_reader, "")
+                await self._apply_credentials(relay, choice, "start")
             daemon = await self._start_daemon(state.python, relay_url, browser_proc)
             handle = HarnessHandle(choice, relay, daemon, None, browser_proc, loopback_names=names)
             handle.worker = await self._start_worker(handle)
         except asyncio.CancelledError:
-            # The daemon too: started before the worker, it would otherwise outlive
-            # a cancelled ensure() holding the hidden socket until a later start
-            # happens to reap it as a stray.
+            # The daemon too: it would outlive a cancelled ensure() and hold the hidden socket.
             await self._abandon_start(relay, browser_proc, daemon)
             self._set(DISCONNECTED, "")
             raise
@@ -870,9 +899,10 @@ class HarnessSupervisor:
         key = await self._credential_key(provider)
         if relay is not self._credentials_relay:  # a new browser holds none of them
             self._placed = credentials.PlacedCookies()
-        # One pull for the default context and every open per-chat context: the
-        # whole apply runs under one navigation budget (``NAV_REFRESH_BUDGET_SECS``).
-        contexts = ("", *relay.session_context_ids())
+        # One pull for the default context and every open per-chat context but a read-only
+        # app's (``session_contexts.prepare_bare``), under one ``NAV_REFRESH_BUDGET_SECS``.
+        bare = getattr(relay, "bare_contexts", ())
+        contexts = ("", *(c for c in relay.session_context_ids() if c not in bare))
         self._placed.retain(contexts)
         self._credentials = await credentials.apply(
             relay,
@@ -912,9 +942,7 @@ class HarnessSupervisor:
 
         The same cookies and settings the default context got, so a chat isolated by
         ``browser.isolation`` still starts signed in where the edition signs it in.
-        Bounded by :data:`NAV_REFRESH_BUDGET_SECS`, as a re-pull before a navigation
-        is: past it the context is kept unseeded (it browses, signed out) rather than
-        let a hung provider eat the op's whole budget on every first op of the chat.
+        Bare contexts receive only the configured local-network permission.
         Never raises for a provider failure.
         """
         handle = self._handle
@@ -926,6 +954,8 @@ class HarnessSupervisor:
             return
         choice = handle.choice
         await local_network.grant_if_on(relay, choice.kind, self._config_reader, browser_context_id)
+        if browser_context_id in getattr(relay, "bare_contexts", ()):
+            return
         target = credentials.Target(kind=choice.kind, headless=choice.headless, reason="context")
         provider = self._provider()
         try:
@@ -1111,10 +1141,8 @@ class HarnessSupervisor:
     async def _auto_falls_back(self, choice: discover.BrowserChoice) -> bool:
         """Under ``auto``: whether the person's browser *choice* cannot take a connection.
 
-        "Automatic" promises Chrome, then Edge, then Kiro's Chromium. A Chrome whose
-        remote debugging is off (no live ``DevToolsActivePort``) can never connect,
-        so the start moves on to the next browser instead of failing. A hand pick of
-        Chrome keeps failing with the reason: the person chose that browser.
+        "Automatic" promises Chrome, then Edge, then Kiro's Chromium. One with no live port to
+        attach can never connect, so the start moves on. A hand pick fails with the reason.
         """
         try:
             cfg = await asyncio.to_thread(self._config_reader)
@@ -1122,9 +1150,7 @@ class HarnessSupervisor:
             cfg = {}
         if discover.configured_choice(cfg) != discover.CHOICE_AUTO:
             return False
-        if choice.user_data_dir is not None and await _user_browser_url(
-            choice.user_data_dir, choice.kind
-        ):
+        if (await _user_browser_url(choice))[0]:
             return False
         logger.info(
             "browser: %s is not accepting debugging connections; trying the next browser",
@@ -1133,18 +1159,14 @@ class HarnessSupervisor:
         return True
 
     async def _user_browser_ws_url(self, choice: discover.BrowserChoice) -> str:
-        profile = choice.user_data_dir
         name = "Chrome" if choice.kind == "user_chrome" else "Edge"
-        if profile is None:
+        if choice.user_data_dir is None:
             raise BrowserUnavailable(f"{name} has no profile directory on this machine")
-        url = await _user_browser_url(profile, choice.kind)
+        url, why = await _user_browser_url(choice)
         if url is None:
-            self._set(DISCONNECTED, f"turn on {name}'s remote debugging")
-            raise BrowserUnavailable(
-                f"{name} is not accepting debugging connections: open "
-                "chrome://inspect/#remote-debugging and turn on 'Allow remote debugging', "
-                "then try again"
-            )
+            detail, told = user_browser_proof.not_attached(name, why)
+            self._set(DISCONNECTED, detail)
+            raise BrowserUnavailable(told)
         return url
 
     async def _launch_chromium(
@@ -1153,7 +1175,8 @@ class HarnessSupervisor:
         state: install.InstallState,
         loopback_names: frozenset[str] = frozenset(),
     ) -> tuple[asyncio.subprocess.Process, str | PipeUpstream]:
-        """Start Kiro's Chromium; return it and the relay's upstream (pipe, or a URL on Windows).
+        """Start Kiro's Chromium; return it and the relay's upstream: the pipe, or a URL
+        from the Windows port fallback.
 
         Each of *loopback_names* is mapped to :data:`LOOPBACK_MAP_ADDRESS` for this
         browser's whole life (``--host-resolver-rules``); a changed list restarts it
@@ -1189,7 +1212,7 @@ class HarnessSupervisor:
         if loopback_names:
             argv.append(host_resolver_rules(loopback_names))
         if platform_compat.IS_WINDOWS:
-            return await self._launch_chromium_port(argv, profile)
+            return await self._launch_chromium_windows(argv, profile)
         return await self._launch_chromium_pipe(argv)
 
     async def _launch_chromium_pipe(
@@ -1206,8 +1229,8 @@ class HarnessSupervisor:
         from_browser_r, from_browser_w = os.pipe()
         stderr_r, stderr_w = os.pipe()
         try:
-            to_browser_r = _fd_at_or_above(to_browser_r, _FIRST_SAFE_FD)
-            from_browser_w = _fd_at_or_above(from_browser_w, _FIRST_SAFE_FD)
+            to_browser_r = fd_at_or_above(to_browser_r, _FIRST_SAFE_FD)
+            from_browser_w = fd_at_or_above(from_browser_w, _FIRST_SAFE_FD)
             sh_argv = [
                 _SH,
                 "-c",
@@ -1218,9 +1241,10 @@ class HarnessSupervisor:
                 *argv,
                 _CHROMIUM_PIPE_ARG,
             ]
+            env = await asyncio.to_thread(self._env)
             proc = await self._spawn(
                 sh_argv,
-                env=dict(self._env()),
+                env=await desktop_session.launch_env(env, _HEADLESS_ARG not in argv),
                 pipes=False,
                 pass_fds=(to_browser_r, from_browser_w),
                 stderr=stderr_w,
@@ -1244,12 +1268,50 @@ class HarnessSupervisor:
         self._chromium_stderr_head, self._chromium_stderr = chromium_stderr.keep_ends(stderr_r)
         return proc, upstream
 
+    async def _launch_chromium_windows(
+        self, argv: list[str], profile: Path
+    ) -> tuple[asyncio.subprocess.Process, str | PipeUpstream]:
+        """Windows: the debugging pipe; a debugging port only where the pipe launch fails."""
+        try:
+            return await self._launch_chromium_io_pipes(argv, profile)
+        except (OSError, BrowserUnavailable) as exc:
+            logger.warning(
+                "browser: Kiro's Chromium did not start on the debugging pipe, so it is "
+                "started with a debugging port instead: %s",
+                exc,
+            )
+        return await self._launch_chromium_port(argv, profile)
+
+    async def _launch_chromium_io_pipes(
+        self, argv: list[str], profile: Path
+    ) -> tuple[asyncio.subprocess.Process, PipeUpstream]:
+        """Windows: ``--remote-debugging-pipe`` over two inherited pipe handles; no port.
+
+        :mod:`.chromium_io_pipes` makes the pipes and proves them; a browser that does
+        not answer on them is stopped and raises :class:`BrowserUnavailable`. A port
+        file an earlier port launch left goes first, so nothing reads a port this
+        browser never opened.
+        """
+        await asyncio.to_thread((profile / DEVTOOLS_PORT_FILE).unlink, missing_ok=True)
+        env = await asyncio.to_thread(self._env)
+
+        def spawn(handles: tuple[int, int], named: str) -> Awaitable[asyncio.subprocess.Process]:
+            on_pipes = [*argv, _CHROMIUM_PIPE_ARG, named]
+            return self._spawn(on_pipes, env=env, pipes=False, handles=handles)
+
+        stop = functools.partial(_stop_unowned, profile=profile)
+        launched = await chromium_io_pipes.launch(spawn, stop, CHROMIUM_START_TIMEOUT_SECS)
+        if launched is None:
+            raise BrowserUnavailable("Kiro's Chromium did not answer on the debugging pipe")
+        return launched
+
     async def _launch_chromium_port(
         self, argv: list[str], profile: Path
     ) -> tuple[asyncio.subprocess.Process, str]:
-        """Windows: a free debugging port, read back from ``DevToolsActivePort``."""
+        """Windows fallback: a free debugging port, read back from ``DevToolsActivePort``."""
         await asyncio.to_thread((profile / DEVTOOLS_PORT_FILE).unlink, missing_ok=True)
-        proc = await self._spawn([*argv, _CHROMIUM_PORT_ARG], env=dict(self._env()), pipes=False)
+        env = await asyncio.to_thread(self._env)
+        proc = await self._spawn([*argv, _CHROMIUM_PORT_ARG], env=env, pipes=False)
         try:
             deadline = time.monotonic() + CHROMIUM_START_TIMEOUT_SECS
             while time.monotonic() < deadline:
@@ -1265,8 +1327,8 @@ class HarnessSupervisor:
             await _stop_unowned(proc, profile)
             raise
 
-    def _env(self) -> Mapping[str, str]:
-        return self._base_env if self._base_env is not None else os.environ
+    def _env(self) -> dict[str, str]:
+        return browser_env(self._base_env if self._base_env is not None else os.environ)
 
     def _daemon_env(self) -> dict[str, str]:
         ipc = self.ipc_dir
@@ -1305,11 +1367,11 @@ class HarnessSupervisor:
         # ``PYTHONPATH`` off ``sys.path``, so the launcher's ``browser_harness.daemon``
         # resolves to the package in the venv (installed from the lock or copied from
         # the runtime), never to a ``browser_harness/`` directory in the gateway's
-        # working directory. On Linux the relay URL goes on its stdin, never in its
-        # environment.
+        # working directory. On Linux and macOS the relay URL goes on its stdin, never
+        # in its environment.
         proc: asyncio.subprocess.Process | None = None
         try:
-            if platform_compat.IS_LINUX:
+            if platform_compat.IS_LINUX or platform_compat.IS_MACOS:
                 launcher = Path(__file__).with_name("daemon_launch.py")
                 # Both socket hops run off the loop, to the end: a cancel cannot lose the fd.
                 made = asyncio.ensure_future(asyncio.to_thread(relay_url_stdin, relay_url))
@@ -1322,8 +1384,8 @@ class HarnessSupervisor:
                     if not made.cancelled() and made.exception() is None:
                         await _to_the_end(asyncio.to_thread(os.close, made.result()))
             else:
-                # shortcut: macOS and Windows still read the URL from the daemon's own
-                # environment; move them to the launcher once each has had a real run.
+                # shortcut: Windows still reads the URL from the daemon's own
+                # environment; move it to the launcher once it has had a real run.
                 env[CDP_URL_ENV] = relay_url
                 proc = await self._spawn_venv_python(
                     [str(python), "-I", "-m", "browser_harness.daemon"], env=env, pipes=False
@@ -1382,20 +1444,26 @@ class HarnessSupervisor:
         env: dict[str, str],
         pipes: bool,
         pass_fds: tuple[int, ...] = (),
+        handles: tuple[int, ...] = (),
         stderr: int = subprocess.DEVNULL,
         stdin: int = subprocess.DEVNULL,
     ) -> asyncio.subprocess.Process:
         """The supervisor's one spawn: the venv's interpreter or Kiro's Chromium.
 
         Every argv token is a module constant, a path under the data home or the
-        read-only harness prefix, or a pipe fd number the gateway chose; nothing an
-        agent says reaches it. Each child gets its own process group so
+        read-only harness prefix, or a pipe fd number or handle the gateway chose;
+        nothing an agent says reaches it. Each child gets its own process group so
         :func:`_stop_process` can take the tree. *stderr* and *stdin* apply without
-        *pipes*.
+        *pipes*. *handles* (Windows) are inherited, and no other handle of the
+        gateway's is besides the child's standard handles.
         """
         kwargs: dict[str, Any] = {"env": env, "stdin": stdin}
         if pass_fds:
             kwargs["pass_fds"] = pass_fds
+        if handles:
+            startupinfo = subprocess.STARTUPINFO()  # type: ignore[attr-defined,unused-ignore]
+            startupinfo.lpAttributeList = {"handle_list": list(handles)}
+            kwargs["startupinfo"] = startupinfo
         if pipes:
             kwargs["stdin"] = subprocess.PIPE
             kwargs["stdout"] = subprocess.PIPE
@@ -1664,33 +1732,20 @@ async def _devtools_ws_url(profile: Path) -> str | None:
     return f"ws://{_LOOPBACK}:{port}{path}"
 
 
-async def _user_browser_url(profile: Path, kind: str) -> str | None:
-    """:func:`_devtools_ws_url` of the person's browser *kind* at *profile*, ``None`` also
-    when the program holding that port may not be attached (:mod:`.user_browser_proof`)."""
-    url = await _devtools_ws_url(profile)
-    if url is None:
-        return None
-    why = await asyncio.to_thread(user_browser_proof.listener_refusal, url, _PORT_PROBE_SECS)
-    if why:
-        logger.info("browser: %s debugging port is not attached: %s", kind, why)
-        return None
-    return url
-
-
-def _fd_at_or_above(fd: int, floor: int) -> int:
-    """Return an fd for the same file at or above *floor*; *fd* itself is closed.
-
-    ``F_DUPFD`` picks the lowest free fd at or above *floor* in one call. A loop of
-    ``os.dup`` cannot: with two free slots below *floor* it bounces between them.
-    POSIX only; the pipe launcher is its one caller.
-    """
-    if fd >= floor:
-        os.set_inheritable(fd, True)
-        return fd
-    higher = platform_compat.dup_fd_at_or_above(fd, floor)
-    os.close(fd)
-    os.set_inheritable(higher, True)
-    return higher
+async def _user_browser_url(choice: discover.BrowserChoice) -> tuple[str | None, str]:
+    """The first live :func:`_devtools_ws_url` among *choice*'s directories whose port's
+    holder may be attached (:mod:`.user_browser_proof`), else ``None`` and why the last live
+    one may not (``""``: there is none)."""
+    why = ""
+    for profile in (choice.user_data_dir, *choice.more_data_dirs):
+        url = await _devtools_ws_url(profile) if profile is not None else None
+        if url is None:
+            continue
+        why = await asyncio.to_thread(user_browser_proof.listener_refusal, url, choice.kind)
+        if not why:
+            return url, ""
+        logger.info("browser: %s debugging port is not attached: %s", choice.kind, why)
+    return None, why
 
 
 def _clear_restored_session(profile: Path) -> None:
@@ -1759,8 +1814,10 @@ async def _close_browser_first(proc: asyncio.subprocess.Process | None, profile:
 
     ``terminate_and_reap`` has no graceful step there, and a forced tree kill leaves
     the profile marked ``Crashed`` and loses the cookies Chromium had not yet
-    committed. A browser that ignores the request, or whose debugging port is
-    gone, is left for the forced stop that follows.
+    committed. A browser on the debugging pipe was asked when the gateway closed
+    its end of the pipe: Chromium closes on that as it does on ``Browser.close``.
+    One on the fallback port is sent ``Browser.close`` there. A browser that does
+    not exit in the grace is left for the forced stop that follows.
     """
     if not platform_compat.IS_WINDOWS or proc is None or proc.returncode is not None:
         return
@@ -1769,7 +1826,7 @@ async def _close_browser_first(proc: asyncio.subprocess.Process | None, profile:
         url = await _devtools_ws_url(profile)
         if url is not None:
             await request_browser_close(url)
-            await proc.wait()
+        await proc.wait()
 
     try:
         await asyncio.wait_for(_ask_and_wait(), _STOP_GRACE_SECS)

@@ -526,9 +526,12 @@ _GITDIR_CONTROL_TREES = frozenset({"hooks", "info"})
 
 
 def _component(name: str) -> str:
-    # Case-folded, with the trailing dots and spaces Windows drops from a name, so a
-    # case variant on a case-insensitive filesystem matches the same entry.
-    return name.rstrip(". ").casefold()
+    # Folded as the file-tool gate folds a name, with the trailing dots and spaces Windows
+    # drops from it, so a case or Unicode-form variant the volume opens as the same entry
+    # matches it. Call-time import: the security package imports this module at load.
+    from kiro_crew.security.paths_targets import _match_fold
+
+    return _match_fold(name.rstrip(". "))
 
 
 def _gitdir_rest_is_control(rest: list[str]) -> bool:

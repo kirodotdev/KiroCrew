@@ -22,6 +22,12 @@ describe('AgentDropdownList', () => {
     expect(screen.getAllByText('builtin').length).toBeGreaterThan(0)
   })
 
+  // #62953: the filter ignores a space around the words, so the mark does too.
+  it.each(['build ', ' build', '\tbuild '])('marks the matched part of a name for %j', (filter) => {
+    const { container } = render(<AgentDropdownList agents={[{ name: 'builder', source: 'global', selection_kind: 'template' }]} activeAgent="" defaultAgent="" onSelect={() => {}} filter={filter} />)
+    expect([...container.querySelectorAll('mark')].map(m => m.textContent)).toContain('build')
+  })
+
   it('shows "No matches" when agents list is empty', () => {
     render(<AgentDropdownList agents={[]} activeAgent="" defaultAgent="" onSelect={() => {}} />)
     expect(screen.getByText('No matches')).toBeInTheDocument()
@@ -63,6 +69,16 @@ describe('AgentDropdownList', () => {
     }
     // Guard against the loop passing vacuously (e.g. rows moved into a portal).
     expect(checked).toBeGreaterThan(0)
+  })
+
+  it('shows the whole name in a narrow picker: the name wraps and the Default badge moves below', () => {
+    render(<AgentDropdownList agents={agents} activeAgent="kirocrew" defaultAgent="kirocrew" onSelect={() => {}} />)
+    const name = screen.getAllByText('kirocrew').find(el => el.className.includes('font-mono'))!
+    expect(name.className).not.toContain('truncate')
+    expect(name.className).toContain('[overflow-wrap:anywhere]')
+    const row = name.parentElement!.parentElement!
+    expect(row.className).toContain('flex-wrap')
+    expect(row.textContent).toContain('Default')
   })
 
   it('draws the keyboard focus ring inside each row, so the host scroller cannot clip it', () => {

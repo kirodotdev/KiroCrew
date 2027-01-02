@@ -258,8 +258,26 @@ export function ContentThumb({ content, kind, mini = false }: {
 
   // A canvas draws its shapes, empty or not: its JSON is never something to read.
   // Its drawing code loads with the first canvas shown; the neutral tile holds
-  // the card's place until then.
-  if (kind === 'canvas') return <CanvasThumb content={content} mini={mini} loading={<div className="h-[64px] bg-bg-elevated" />} />
+  // the card's place until then. A library card draws this tile in a
+  // click-through layer under its full-size open button, or inside the link
+  // that opens it, so the Try Again and Reload page of a failed load take
+  // pointer events back, stack above that button, and keep their click from
+  // following a link around them. The drawing has no button, so a loaded tile
+  // stays click-through.
+  if (kind === 'canvas') {
+    return (
+      <div
+        role="presentation"
+        className="contents [&_button]:relative [&_button]:z-10 [&_button]:pointer-events-auto"
+        onClick={event => {
+          const button = (event.target as Element).closest('button')
+          if (button && event.currentTarget.contains(button)) event.preventDefault()
+        }}
+      >
+        <CanvasThumb content={content} mini={mini} loading={<div className="h-[64px] bg-bg-elevated" />} />
+      </div>
+    )
+  }
 
   if (mini && kind === 'markdown') {
     // stripMd drops heading / emphasis / list markers but keeps table pipes, and
@@ -419,9 +437,9 @@ export function WebAppThumb({ art, mini = false }: { art: Artifact; mini?: boole
   // Local-first: serve the app's local copy through the gateway preview
   // channel (works for every lifecycle state); fall back to iframing the
   // live CloudFront deployment; else a status hero.
-  const { base: previewBase, remoteFramable } = useAppPreview(art.slug, !mini && !!meta)
+  const { base: previewBase, remoteUrl } = useAppPreview(art.slug, !mini && !!meta, publicUrl)
   const frameUrl = previewBase
-    || (!mini && status === 'live' && remoteFramable ? framablePreviewUrl(publicUrl) : null)
+    || (!mini && status === 'live' && remoteUrl && remoteUrl === publicUrl.trim() ? framablePreviewUrl(remoteUrl) : null)
   const urlLabel = (() => {
     if (!publicUrl) return cloudDeployEnabled ? i18nT('pages.artifactsPage.not_deployed') : ''
     try {

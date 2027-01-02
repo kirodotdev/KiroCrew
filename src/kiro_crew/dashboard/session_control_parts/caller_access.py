@@ -532,6 +532,26 @@ def _created_by_other(slot: Any, caller_key: str) -> bool:
     return getattr(slot, "_created_by", "") != caller_key
 
 
+#: The creator a revived slot carries when its transcript names one that the creation
+#: records do not confirm. Non-empty, so the slot stays FENCED (an agent made it), and it
+#: contains ``:``, so no slot key and no caller key can ever equal it.
+UNVERIFIED_CREATOR = "unverified:creator"
+
+
+def _creation_parent(slot_key: str) -> str:
+    """*slot_key*'s creator from the crew log's CREATION records, or ``""``. No I/O.
+
+    Never the sidebar parent: an adoption or a handoff moves that, and it says nothing
+    about who made the session.
+    """
+    from kiro_crew.crew_log import emit as crew_log_emit
+    from kiro_crew.crew_log.session_tree_projection import creator_of
+
+    if not crew_log_emit.enabled():
+        return ""
+    return creator_of(slot_key)
+
+
 #: The verbs a handoff moves to the new manager: the ones that RUN a session. The
 #: verbs that mint a session or act for its creator's memory (create, fork, rename,
 #: set_model, ...) stay on ``_created_by``, which a handoff never rewrites.

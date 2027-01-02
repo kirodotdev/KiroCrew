@@ -8,6 +8,7 @@ Tests:
 
 from __future__ import annotations
 
+import re
 from unittest.mock import MagicMock
 
 import pytest
@@ -211,9 +212,15 @@ class TestThreadTsWiring:
         assert "other thread chatter" not in msg
         mock_ch.context_for.assert_called_once_with("C1", thread_ts=None)
 
-        # A channel with no history adds no block: the turn is the raw user text.
+        # ``default`` style: a follow-up then carries no reply-style reminder.
+        from kiro_crew.config.loader import config_path
+
+        config_path().parent.mkdir(parents=True, exist_ok=True)
+        config_path().write_text('{"dashboard": {"verbosity": "default"}}', encoding="utf-8")
+        # A channel with no history adds no block: the rules follow the date line at once.
         quiet, _ = cb.build_message("test", is_new_session=False, channel_id="C2")
-        assert quiet.startswith("test")
+        assert re.match(r"\[CURRENT DATE\] [^\n]+\n\n\[REPLY FORMAT RULES\]\n", quiet)
+        assert quiet.endswith("[CURRENT USER REQUEST -- respond to this]\ntest")
 
 
 # ── Scenario: The original bug ──

@@ -13,6 +13,7 @@ import { isInstancesDisabledError } from '../../utils/instancesDisabled'
 import type { ErrorReport } from '../../utils/errorReport'
 import { useSelectInstance } from '../../hooks/useSelectInstance'
 import { useDebouncedSessionSearchState } from './search'
+import { useOlderSearchWindows } from './olderWindows'
 import type { Slot } from './types'
 import { sessionRowIdentity } from './rowIdentity'
 
@@ -39,7 +40,7 @@ export function useSessionSources({ historyFilter, slotTitleDigest, localSlots, 
   // so gating the render would gate the rows but not the wire. The SAME switch as
   // "New chat on crew": a chat started on a crew must have a group to return to.
   const instanceSessionsEnabled = useRemoteCrewChat()
-  const { result: historySearch, failed: historySearchFailed } = useDebouncedSessionSearchState(
+  const { result: historySearch, failed: historySearchFailed, answered: historySearchAnswered } = useDebouncedSessionSearchState(
     historyFilter, (rows, scan, semantic) => ({ rows, scan, semantic }), slotTitleDigest, hasWarmInstances, searchScopeId,
   )
   // Both are fields of one state value, so each keeps its identity until the
@@ -49,6 +50,11 @@ export function useSessionSources({ historyFilter, slotTitleDigest, localSlots, 
   const historySearchScan = historySearch?.scan ?? null
   // Set only while the meaning index behind the search is still being built.
   const historySearchSemantic = historySearch?.semantic ?? null
+  // The older scan windows the reader asked for. They are this machine's alone,
+  // like the scan note that offers them.
+  const historyOlder = useOlderSearchWindows<NonNullable<typeof historySearchResults>[number]>({
+    query: historyFilter, folderId: searchScopeId, scan: historySearchScan, answered: historySearchAnswered,
+  })
   // Shared ['instances'] cache + shared select-and-maybe-reconnect semantics for
   // activating a remote row. THE ONLY `['instances']` observer in this component:
   // the merged-sessions hook takes this list as a parameter rather than opening a
@@ -195,7 +201,7 @@ export function useSessionSources({ historyFilter, slotTitleDigest, localSlots, 
   // adopt (see `adoptPeerSession` in ChatSidebar).
   const { selectInstance } = useSelectInstance(instancesList)
   return {
-    historySearchResults, historySearchFailed, historySearchScan, historySearchSemantic, instancesList, instanceSessions, remoteSessionsError,
+    historySearchResults, historySearchFailed, historySearchScan, historySearchSemantic, historyOlder, instancesList, instanceSessions, remoteSessionsError,
     allRows, allLiveSlots, selectInstance, crewGroups,
   }
 }

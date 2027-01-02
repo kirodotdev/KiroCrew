@@ -44,8 +44,8 @@ from kiro_crew import platform_compat
 #: agent-writable ancestor could be renamed out from under it mid-transfer. It is also
 #: not an app's ``data`` directory, which holds owner-authorization bits and stays
 #: masked from the CLI child, whereas this one is exactly what that child is granted.
-#: A generic name, so core names no app. The AWS Control app's own copies stage under
-#: ``aws-control-staging``, which stays masked beside this one
+#: A generic name, so core names no app. Releases 0.1.2 to 0.1.8 of the AWS Control
+#: app stage under ``aws-control-staging``, which stays masked beside this one
 #: (``sandbox_leaves._CREW_HIDDEN_LEAVES``); nothing here writes it.
 STAGING_DIR_LEAF = "transfer-staging"
 

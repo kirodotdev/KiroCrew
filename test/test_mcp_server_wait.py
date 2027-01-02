@@ -393,6 +393,25 @@ class TestTheWait:
         assert "has no MCP server" not in answer
         assert "That does not mean it is missing" in answer
 
+    @pytest.mark.parametrize(
+        "reply",
+        [{"mcp_server_state": "unknown"}, {"error": "unreachable"}],
+        ids=["no_report", "unreadable"],
+    )
+    def test_an_answer_that_sends_the_model_to_its_tool_list_says_to_search_it_first(
+        self, parked, reply
+    ):
+        """A host that loads tools on demand lists no server's tools until searched."""
+        step, _, replies, _ = parked
+        replies.extend([reply] * mcp_wait._MAX_UNANSWERED)
+
+        answers = [step.step() for _ in range(mcp_wait._MAX_UNANSWERED)]
+        answer = next(a for a in answers if a is not None)
+
+        step_text = "if your tool list lacks them, load them as the [TOOL NAMES] block says first"
+        assert "Check your tool list" in answer and step_text in answer
+        assert answer.index(step_text) < answer.index("tell the user")
+
     def test_a_name_in_the_hint_is_read_back_scrubbed(self, parked):
         step, _, replies, _ = parked
         # A credential the structured engine removes (it keeps AWS key IDs readable).

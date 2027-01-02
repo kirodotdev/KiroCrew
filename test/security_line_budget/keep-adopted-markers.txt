@@ -1,0 +1,3 @@
+3
+
+Seal app-adoption/ from file tools: a ledger there can make the gateway trust an app again.

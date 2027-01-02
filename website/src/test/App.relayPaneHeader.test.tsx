@@ -13,8 +13,9 @@
  *    moment the tab changes, the page reloads without a header, or the pane closes.
  *    The bell's button goes; the sheet's hook, the banner and the dock badge stay.
  */
-import { describe, it, expect, vi, afterEach } from 'vitest'
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { captureMockDefaults } from './mockDefaults'
 import type { QueryClient } from '@tanstack/react-query'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -97,6 +98,9 @@ const bell = () => document.querySelector<HTMLElement>('header.topbar [data-test
 /** The readout capsule's connection dot: local gateway state, credits and resource use hang off it. */
 const capsule = () => document.querySelector('.tb-capsule')
 const search = () => document.querySelector('[data-topbar-overlay]')
+const restoreApiDefaults = captureMockDefaults(api)
+
+beforeEach(restoreApiDefaults)
 
 afterEach(() => {
   delete (window as unknown as { relayCrewAPI?: unknown }).relayCrewAPI
@@ -322,21 +326,17 @@ describe('the desktop app\'s own bar above a relay Crew tab', () => {
     const status = vi.mocked(api.status)
     const plain = { uptime: '1h', sessions: 0, messages: 0, cron_jobs: 0, subagents: 0, lessons: 0 }
     status.mockResolvedValue({ ...plain, update_available: true } as Awaited<ReturnType<typeof api.status>>)
-    try {
-      const { emit, store } = await localWithRelayTab()
-      // Wait for ShellHeader's lazy UpdatePill boundary after status reports an update.
-      expect(await screen.findByTestId('update-pill', undefined, SHELL_SETTLED)).toBeInTheDocument()
-      emit('header', 'r1', { header: true })
-      tabStripOnly()
-      const pill = within(header() as HTMLElement).getByTestId('update-pill')
-      // Settings is the local Crew's page, under the pane: the pill brings that Crew
-      // forward, as a rail row does, so the click is not lost behind the relay Crew.
-      fireEvent.click(pill)
-      expect(store.getState().instances.relayActive).toBeNull()
-      whole()
-    } finally {
-      status.mockResolvedValue(plain as Awaited<ReturnType<typeof api.status>>)
-    }
+    const { emit, store } = await localWithRelayTab()
+    // Wait for ShellHeader's lazy UpdatePill boundary after status reports an update.
+    expect(await screen.findByTestId('update-pill', undefined, SHELL_SETTLED)).toBeInTheDocument()
+    emit('header', 'r1', { header: true })
+    tabStripOnly()
+    const pill = within(header() as HTMLElement).getByTestId('update-pill')
+    // Settings is the local Crew's page, under the pane: the pill brings that Crew
+    // forward, as a rail row does, so the click is not lost behind the relay Crew.
+    fireEvent.click(pill)
+    expect(store.getState().instances.relayActive).toBeNull()
+    whole()
   })
 
   it('hides the bell\'s button only: the dock badge still counts local notes and a local banner still shows and opens', async () => {

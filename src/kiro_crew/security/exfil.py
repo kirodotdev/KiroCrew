@@ -493,7 +493,9 @@ def _flagged_url_span(
     return _walk_flagged_span(match, exempt_hosts, judge, slack_alias)
 
 
-def redact_exfiltration_urls(text: str) -> tuple[str, list[str]]:
+def redact_exfiltration_urls(
+    text: str, *, token_param_prefixes: tuple[str, ...] | None = None
+) -> tuple[str, list[str]]:
     """Mask the credential VALUES inside the URLs of *text*; every other character stays.
 
     A URL is never replaced whole. Its scheme, host, path and every parameter that is
@@ -503,22 +505,28 @@ def redact_exfiltration_urls(text: str) -> tuple[str, list[str]]:
     replaces it. Outside every URL the text is returned as written. Returns
     ``(text, warnings)``; a warning counts a value and never carries one.
 
+    ``token_param_prefixes`` is :func:`~kiro_crew.security.redaction.redact_credentials`'s
+    keyword of that name: a snapshot of the companion prefix set, so a pass masks with
+    the set its caller read (``artifact_body_masking``). ``None`` reads the live set.
+
     The BLOCKING decisions over URLs (:func:`scan_exfiltration_urls` over a command,
     :func:`oauth_url_contains_credential`) are separate and unchanged.
     """
-    out, warnings, _plan = _redact_urls_keeping_plan(text)
+    out, warnings, _plan = _redact_urls_keeping_plan(text, token_param_prefixes)
     return out, warnings
 
 
 def _redact_urls_keeping_plan(
-    text: str,
+    text: str, token_param_prefixes: tuple[str, ...] | None = None
 ) -> tuple[str, list[str], list[_RedactionSpan] | None]:
     """:func:`redact_exfiltration_urls`, plus the whole-text credential plan when the
     text comes back unchanged and a plan was made; ``None`` otherwise."""
     urls = [m.span() for m in _URL_SCAN_RE.finditer(text)]
     if not urls:
         return text, [], None
-    spans, _warnings, _rules = _credential_redaction_plan(text)
+    spans, _warnings, _rules = _credential_redaction_plan(
+        text, token_param_prefixes=token_param_prefixes
+    )
     if not spans:
         return text, [], spans
     starts = [start for start, _end in urls]
@@ -1440,6 +1448,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _NC_FILE_REDIRECT_RULE,
         _POWERSHELL_SEARCH_VERB,
         _READ_ONLY_GH,
+        _also_judging_hash_readings,
         _backslashes_are_quoted_literals,
         _data_at_carveout_allows,
         _exfil_rule_id_for_match,
@@ -1523,4 +1532,5 @@ if TYPE_CHECKING:  # project names it serves from outside its owners, from their
     from kiro_crew.sel import (  # noqa: F401
         SecurityEvent,
         SecurityEventLog,
+        sel,
     )

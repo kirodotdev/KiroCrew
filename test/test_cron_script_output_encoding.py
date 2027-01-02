@@ -5,8 +5,8 @@ The script child is Kiro Crew's own Python and inherits the ``PYTHONUTF8=1`` tha
 outside UTF-8 mode reads a text pipe in the ANSI code page, cp1252 on a Western
 European install, which leaves 0x81 undefined: the second byte of the UTF-8 for
 hiragana and for "Á". A program the script starts can still write a line in that
-code page, and that line reads in it. One test starts a real launcher child; the
-rest drive the decode helper.
+code page, and that line reads in it. One test starts a real launcher child and one a
+command cron's real shell; the rest drive the decode helper.
 """
 
 from __future__ import annotations
@@ -25,6 +25,9 @@ from test_cron_script_run_output import (  # noqa: F401 -- the autouse fixture r
 
 from kiro_crew import cron_script
 from kiro_crew.testing.wait import default_timeout
+
+# Two cases start a real child: one worker keeps their starts from overlapping (D8).
+pytestmark = pytest.mark.xdist_group(name="cron_script_output_encoding")
 
 _TEXTS = ("こんにちは", "Áéñ", "café")
 
@@ -78,3 +81,17 @@ def test_a_line_that_is_not_utf8_reads_in_the_locale_encoding_or_is_replaced(
 @pytest.mark.parametrize("read", ["granted text\n", None])
 def test_a_text_pipe_already_read_is_kept(read):
     assert cron_script._script_text(read) == (read or "")
+
+
+def test_a_command_that_prints_an_unreadable_byte_keeps_its_exit_code(
+    monkeypatch, posix_test_shell
+):
+    monkeypatch.setattr(cron_script, "_resolve_command_shell", lambda: posix_test_shell)
+    read = b"caf\xe9".decode(locale.getpreferredencoding(False), "replace")
+
+    run = cron_script.run_command_sandboxed(
+        r"printf 'caf\351\n'; printf 'caf\351\n' >&2; exit 7", timeout=default_timeout()
+    )
+
+    assert (run["status"], run["exit_code"]) == ("error", 7)
+    assert (run["stdout"].strip(), run["stderr"].strip()) == (read, read)

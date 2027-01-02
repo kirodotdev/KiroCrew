@@ -603,6 +603,31 @@ def test_ordinary_sentences_pass_the_white_space_check(sentence: str) -> None:
     assert change_report.clean(sentence, change_report.TEXT_CAP) == sentence
 
 
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "Risk-assessment report generated successfully today",
+        "Task-management settings saved successfully",
+    ],
+)
+def test_a_prefix_inside_a_word_is_not_read_as_a_token_start(sentence: str) -> None:
+    assert change_report.clean(sentence, change_report.TEXT_CAP) == sentence
+
+
+@pytest.mark.parametrize("marks", ["_", "__", "___"])
+def test_a_key_between_marks_split_by_white_space_is_left_out(marks: str) -> None:
+    key = "sk" + "-" + "a1B2c3D4e5" * 3
+    split = f"see {marks}{key[:12]} {key[12:]}{marks} now"
+    assert change_report.clean(split, change_report.TEXT_CAP) == ""
+
+
+@pytest.mark.parametrize("marks", ["_", "__", "___"])
+def test_an_identifier_split_by_white_space_is_not_read_as_marks(marks: str) -> None:
+    key = "sk" + "-" + "a1B2c3D4e5" * 3
+    text = f"see my{marks}{key[:12]} {key[12:]}{marks} now"
+    assert change_report.clean(text, change_report.TEXT_CAP) == text
+
+
 def test_a_whole_token_is_redacted_not_left_out() -> None:
     assert change_report.clean(f"token {FAKE_KEY} was made", change_report.TEXT_CAP) == (
         "token [REDACTED: credential] was made"
@@ -696,10 +721,10 @@ def _glance_source() -> str:
 def test_glance_leaves_a_secret_field_out_of_the_invalid_list_whole() -> None:
     """A wrapping label's text holds a prefilled textarea's value; a secret one is never named."""
     body = _glance_source()
-    scan = body[body.index('querySelectorAll("input,select,textarea,[aria-invalid=\\"true\\"]")') :]
+    scan = body[body.index('querySelectorAll("input,select,textarea,[aria-invalid]")') :]
     assert (
         "if (!flagged || !fieldish(field, 0) || !shown(field) || secretish(field) ||\n"
-        "            inField(field.parentElement)) continue;" in scan
+        "            insideSecretEditable(field) || inField(field.parentElement)) continue;" in scan
     )
     assert scan.index("secretish(field)") < scan.index("nameOf(field")
 
@@ -710,7 +735,10 @@ def test_glance_reads_no_name_from_an_element_inside_a_field() -> None:
     body = _glance_source()
     controls = body[body.index("var role = roleFor(el);") :]
     assert controls.index("if (inField(el.parentElement)) continue;") < controls.index("nameOf(el")
-    assert "if (!shown(found[d]) || inField(found[d].parentElement)) continue;" in body
+    assert (
+        "if (!shown(found[d]) || inField(found[d].parentElement) || insideSecretEditable(found[d])) continue;"
+        in body
+    )
     ids = body[body.index("function idsText(") :]
     assert "if (ids.length > GLANCE_ID_CAP) return null;" in ids
     assert "var part = inField(n) ? null : ownText(n, GLANCE_TEXT_CAP);" in ids
@@ -741,13 +769,15 @@ def test_glance_reads_no_name_or_message_from_inside_a_field() -> None:
     assert 'if (style.display === "none") continue;' in body
     # Text the page does not draw adds nothing, and its drawn children are read.
     assert 'return style.visibility !== "hidden" && style.visibility !== "collapse";' in body
-    assert "if (!ink) continue;" in body
+    assert "if (!ink || insideSecretEditable(n)) continue;" in body
     # Text nodes are joined as the page shows them: a space only where the page
     # holds one or a new line starts, so a credential split across inline
     # elements reaches redaction whole.
     assert 'text += (gap ? " " : "") + n.nodeValue;' in body
     assert 'clip(parts.join(" "), cap)' not in body
-    assert "for (var up = n; up; up = up.parentElement) if (skipped(up)) return true;" in body
+    assert (
+        "for (var up = n; up; up = plain(up).parentElement) if (skipped(up)) return true;" in body
+    )
     assert 'if (inField(node)) return "";' in body
     for generic in (
         r"labels\[0\]\.textContent",
@@ -781,12 +811,12 @@ def test_glance_has_one_field_test_for_the_controls_and_every_text_read() -> Non
     }
     assert 'if (tag === "textarea" || tag === "select" || n.isContentEditable) return true;' in body
     assert "if (fieldRole(n)) return true;" in body
-    assert "var tokens = spaceWords(explicitRole(n));" in body
+    assert "return roleTokens(n).some(function (r) { return FIELD_ROLES.includes(r); });" in body
     assert 'n.shadowRoot.querySelectorAll("*")' in body
     assert "holds = fieldish(all[i], depth + 1);" in body
     # A shadow tree too deep or too large to look through counts as a field.
     assert "var holds = depth > 3;" in body and "if (shadowBudget < 0) holds = true;" in body
-    assert "return !!NOT_TEXT[n.tagName.toLowerCase()] || fieldish(n, 0);" in body
+    assert "return !!NOT_TEXT[tagOf(n)] || fieldish(n, 0)" in body
     assert "var isField = fieldish(el, 0);" in body
     assert "EDITABLE_ROLES" not in body and "SECRET_NAME_RE" not in body
 

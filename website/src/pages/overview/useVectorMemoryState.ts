@@ -12,7 +12,7 @@ import { useQuery } from '@tanstack/react-query'
 import { api } from '../../api/client'
 import { i18nT } from '../../i18n/t'
 
-export type VectorStats = { migrated?: boolean; semantic_active?: number; episodic_active?: number; embedded_count?: number; faiss_index_size?: number; has_legacy_memory?: boolean }
+export type VectorStats = { migrated?: boolean; semantic_active?: number; episodic_active?: number; embedded_count?: number; faiss_index_size?: number; has_legacy_memory?: boolean; undecodable_files?: string[]; undecodable_files_more?: number }
 export const VECTOR_STATS_KEY = ['member-memory', 'default', 'vector-stats'] as const
 export const EMBEDDING_STATUS_KEY = ['member-memory', 'default', 'embedding-status'] as const
 

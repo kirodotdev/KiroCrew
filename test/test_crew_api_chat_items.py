@@ -19,28 +19,31 @@ from unittest.mock import Mock
 
 import pytest
 import test_crew_api_app_credential as kit
-import yaml
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 from jsonschema import Draft202012Validator
 from test_crew_api_chats import _grant, _row, _slot
 from token_auth_helpers import clear_nonces  # noqa: F401 -- autouse fixture
+from yaml_helpers import load_yaml_file
 
-from kiro_crew.dashboard import crew_api_auth
+from kiro_crew.dashboard import chat_handlers, crew_api_auth
 from kiro_crew.dashboard import crew_api_chat_items as items_mod
 from kiro_crew.dashboard import crew_api_chat_names as names
 from kiro_crew.dashboard import crew_api_chat_rows as rows_mod
 from kiro_crew.dashboard import crew_api_conversations, route_access, slot_list_pass
 from kiro_crew.dashboard.crew_api_scopes import ROUTES
+from kiro_crew.dashboard.crew_tool_data import FIELDS
 from kiro_crew.testing.synthetic_credentials import github_classic
 
 audit, clock, store = kit.audit, kit.clock, kit.store
 
 OWNER = "U_HOST_OWNER"
+#: What ``crew`` of a call holds when its row keeps nothing the engine said.
+UNSAID = {name: None for name in FIELDS}
 ROUTE_KEY = ("GET", names.ITEMS_PATH)
 _SPEC = Path(__file__).resolve().parents[1] / "docs/request-for-change/assets/crew-api"
-_COMPONENTS = yaml.safe_load((_SPEC / "components.yaml").read_text(encoding="utf-8"))["components"]
-_PUBLIC = yaml.safe_load((_SPEC / "crew-public.yaml").read_text(encoding="utf-8"))
+_COMPONENTS = load_yaml_file(_SPEC / "components.yaml")["components"]
+_PUBLIC = load_yaml_file(_SPEC / "crew-public.yaml")
 _SECRET = b"s" * 32
 
 
@@ -161,15 +164,16 @@ def _audit_rows(world) -> list[dict[str, Any]]:
 # ── the route's rows in the tables ───────────────────────────────────────────
 
 
-def test_the_route_is_owner_only_in_every_table() -> None:
-    assert ROUTE_KEY not in crew_api_auth.APP_SERVED_ROUTES
-    assert names.ITEMS_PATH in crew_api_auth.app_owner_only_routes()
-    assert ROUTES[ROUTE_KEY].scopes == frozenset()
+def test_the_route_is_one_row_in_every_table() -> None:
+    # Served to an app with ``chats:write`` on its own chats (``crew_api_app_chats``).
+    assert ROUTE_KEY in crew_api_auth.APP_SERVED_ROUTES
+    assert names.ITEMS_PATH not in crew_api_auth.app_owner_only_routes()
+    assert ROUTES[ROUTE_KEY].scopes == frozenset({"chats:write"})
     assert crew_api_auth.OWNER_ONLY_PUBLIC_ROUTES[names.ITEMS_PATH] == items_mod.OPERATION
     assert route_access.ROUTES[ROUTE_KEY].action == items_mod.OPERATION
     op = _PUBLIC["paths"][names.ITEMS_PATH]["get"]
     assert op["operationId"] == names.ITEMS_OPERATION_ID
-    assert (op["x-crew-tier"], op["x-crew-available-to"]) == ("public", ["owner"])
+    assert (op["x-crew-tier"], op["x-crew-available-to"]) == ("public", ["owner", "teammate"])
 
 
 # ── what the owner reads ─────────────────────────────────────────────────────
@@ -198,6 +202,7 @@ async def test_the_owner_reads_the_chats_messages_in_order(world) -> None:
         "arguments": "ls",
         "output": None,
         "error": None,
+        "crew": {"ts": "2026-12-15T10:00:02", "tool_call_id": "call-1", **UNSAID},
     }
     assert {k: v for k, v in browser.items() if k != "id"} == {
         "type": "mcp_call",
@@ -206,6 +211,7 @@ async def test_the_owner_reads_the_chats_messages_in_order(world) -> None:
         "arguments": '{"op": "navigate"}',
         "output": "opened",
         "error": None,
+        "crew": {"ts": "2026-12-15T10:00:05", "tool_call_id": "call-2", **UNSAID},
     }
     assert shell["id"].startswith("mcp_") and shell["id"] != browser["id"]
     assert (body["has_more"], body["first_id"], body["last_id"]) == (False, user["id"], reply["id"])
@@ -224,6 +230,13 @@ async def test_an_item_id_stays_when_an_earlier_row_leaves_the_window(world) -> 
     world.slots["c1"].messages = world.slots["c1"].messages[1:]
     _, later = await _read(world, world.chat, "order=asc")
     assert [i["id"] for i in later["data"]] == [i["id"] for i in first["data"][1:]]
+
+
+def test_the_id_of_a_sent_message_is_not_its_items_id() -> None:
+    """Both read ``msg_`` and 32 hex digits, and the contract says that they differ."""
+    sent = "msg_" + "0" * 32  # what ``POST .../messages`` answers and stores as ``sendId``
+    (item,) = items_mod._items([_msg("user", "hello", "m-01", sendId=sent)], b"k", "h")
+    assert re.fullmatch(r"msg_[0-9a-f]{32}", item["id"]) and item["id"] != sent
 
 
 @pytest.mark.asyncio
@@ -276,6 +289,7 @@ async def test_a_teammate_is_403_owner_only(world) -> None:
     "scope", ["chats:list", "conversations:read", "chats:list responses:write"]
 )
 async def test_an_app_credential_is_403_before_the_handler(store, clock, scope) -> None:
+    # No scope a grant can hold now opens it: ``chats:write`` is not one yet.
     tokens = _grant(store, clock, scope)
     path = names.ITEMS_PATH.replace("{chat_id}", "chat_" + "0" * 32)
     resp, _, ran = await kit._send(path=path, headers=kit._bearer(tokens["access_token"]))
@@ -302,6 +316,133 @@ async def test_pages_join_to_the_whole_list(world, order) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("order", ["asc", "desc"])
+async def test_a_page_stops_at_the_byte_budget_and_pages_on(world, order) -> None:
+    # 60 finished calls of about 40 KB of output each: about 2.4 MB in all.
+    output = "a line of output\n" * 2_400
+    world.slots["c1"].messages = [_msg("user", "run them", "m-0000")] + [
+        _tool(f"m-{n:04d}", f"call-{n}", output=output, done=True) for n in range(1, 61)
+    ]
+    joined, after = [], None
+    while True:
+        query = f"order={order}&limit=100" + (f"&after={after}" if after else "")
+        response = await items_mod.api_chat_items(_request(world, world.chat, query))
+        page = json.loads(response.body)
+        # The items, and the envelope's own few fields.
+        assert response.status == 200
+        assert len(response.body) < chat_handlers.SLOT_DETAIL_PAGE_BYTE_BUDGET + 500
+        assert page["last_id"] == page["data"][-1]["id"]
+        joined += page["data"]
+        if not page["has_more"]:
+            break
+        after = page["last_id"]
+    # Every item once, in order: nothing left out between two pages, nothing repeated.
+    oldest_first = joined if order == "asc" else joined[::-1]
+    calls = [f"call-{n}" for n in range(1, 61)]
+    assert [i["crew"].get("tool_call_id") for i in oldest_first] == [None, *calls]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order", ["asc", "desc"])
+async def test_a_byte_cut_never_ends_a_page_on_a_repeated_id(world, order) -> None:
+    # Two sends that kept one client mid are two items with one id, between two calls
+    # that are each over the budget alone.
+    output = "a line of output\n" * (chat_handlers.SLOT_DETAIL_PAGE_BYTE_BUDGET // 16)
+    world.slots["c1"].messages = [
+        _msg("user", "start", "m-0000"),
+        _tool("m-0001", "call-1", output=output, done=True),
+        _msg("user", "send it", "m-0002"),
+        _msg("user", "send it again", "m-0002"),
+        _tool("m-0003", "call-2", output=output, done=True),
+        _msg("assistant", "sent", "m-0004"),
+        _msg("user", "thanks", "m-0005"),
+    ]
+    joined, after = [], None
+    for _ in range(20):
+        query = f"order={order}&limit=100" + (f"&after={after}" if after else "")
+        response = await items_mod.api_chat_items(_request(world, world.chat, query))
+        page = json.loads(response.body)
+        assert response.status == 200
+        joined += page["data"]
+        if not page["has_more"]:
+            break
+        after = page["last_id"]
+    assert not page["has_more"]
+    # Every item once, in order.
+    oldest_first = joined if order == "asc" else joined[::-1]
+    shown = [i["crew"].get("tool_call_id") or i["content"][0]["text"] for i in oldest_first]
+    assert shown == ["start", "call-1", "send it", "send it again", "call-2", "sent", "thanks"]
+    assert oldest_first[2]["id"] == oldest_first[3]["id"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order", ["asc", "desc"])
+async def test_a_page_with_more_never_ends_on_a_repeated_id(world, order) -> None:
+    # Two calls of a bit over half the budget each, between two sends that kept one
+    # client mid. The byte cut shifts the count pages, so in either order a full page of
+    # three ends on the second send in page order, and after=last_id names the first.
+    output = "a line of output\n" * (chat_handlers.SLOT_DETAIL_PAGE_BYTE_BUDGET // 32)
+    world.slots["c1"].messages = [
+        _msg("user", "start", "m-0000"),
+        _msg("user", "send", "m-0001"),
+        _msg("assistant", "sending", "m-0002"),
+        _tool("m-0003", "call-1", output=output, done=True),
+        _tool("m-0004", "call-2", output=output, done=True),
+        _msg("assistant", "sent", "m-0005"),
+        _msg("user", "send again", "m-0001"),
+        _msg("assistant", "done", "m-0006"),
+    ]
+    joined, after = [], None
+    for _ in range(20):
+        query = f"order={order}&limit=3" + (f"&after={after}" if after else "")
+        response = await items_mod.api_chat_items(_request(world, world.chat, query))
+        page = json.loads(response.body)
+        assert response.status == 200
+        joined += page["data"]
+        if not page["has_more"]:
+            break
+        after = page["last_id"]
+    assert not page["has_more"]
+    # Every item once, in order.
+    oldest_first = joined if order == "asc" else joined[::-1]
+    shown = [i["crew"].get("tool_call_id") or i["content"][0]["text"] for i in oldest_first]
+    assert shown == ["start", "send", "sending", "call-1", "call-2", "sent", "send again", "done"]
+    assert oldest_first[1]["id"] == oldest_first[6]["id"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order", ["asc", "desc"])
+async def test_a_page_of_repeated_ids_alone_is_not_cut(world, order) -> None:
+    # Four sends that kept one client mid, each a bit over half the budget, around one
+    # reply. Read past the reply, the last two sends are a page whose every id an item
+    # before it has: it goes whole, over the budget, and the reading ends.
+    big = "word " * (chat_handlers.SLOT_DETAIL_PAGE_BYTE_BUDGET // 8)
+    world.slots["c1"].messages = [
+        _msg("user", big, "m-0001"),
+        _msg("user", big + " again", "m-0001"),
+        _msg("assistant", "on it", "m-0002"),
+        _msg("user", big + " once more", "m-0001"),
+        _msg("user", big + " and again", "m-0001"),
+    ]
+    joined, after = [], None
+    for _ in range(20):
+        query = f"order={order}&limit=100" + (f"&after={after}" if after else "")
+        response = await items_mod.api_chat_items(_request(world, world.chat, query))
+        page = json.loads(response.body)
+        assert response.status == 200
+        joined += page["data"]
+        if not page["has_more"]:
+            break
+        after = page["last_id"]
+    assert not page["has_more"]
+    # Every item once, in order.
+    oldest_first = joined if order == "asc" else joined[::-1]
+    shown = [i["content"][0]["text"].removeprefix(big) for i in oldest_first]
+    assert shown == ["", " again", "on it", " once more", " and again"]
+    assert len({oldest_first[n]["id"] for n in (0, 1, 3, 4)}) == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "query",
     ["limit=0", "limit=101", "limit=x", "order=up", "after=msg_" + "0" * 32],
@@ -324,7 +465,8 @@ async def test_a_credential_in_a_message_is_redacted(world) -> None:
             "tool",
             "Tool: fetch",
             "m-03",
-            tool_call_id="call-9",
+            # A stored call id is redacted like every other meta string.
+            tool_call_id=f"call-{token}",
             tool_name="fetch",
             mcp_server="web",
             input=f"use {token}",
@@ -706,3 +848,86 @@ async def test_a_transcript_the_derivation_seam_refuses_is_not_listed(
     assert got == status
     assert body["error"]["code"] == ("chat_busy" if raised == "busy" else "not_found")
     assert "run the checks" not in json.dumps(body)
+
+
+# ── row times and tool call ids ──────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_a_message_carries_its_rows_time_unchanged(world) -> None:
+    slot = world.slots["c1"]
+    slot.messages = [
+        {**_msg("user", "go", "m-01"), "ts": "2026-12-15T10:00:01.123456+00:00"},
+        _msg("assistant", "done", "m-02"),
+    ]
+    _, body = await _read(world, world.chat, "order=asc")
+    assert [i["crew"] for i in body["data"]] == [
+        {"ts": "2026-12-15T10:00:01.123456+00:00"},
+        {"ts": "2026-12-15T10:00:02"},
+    ]
+    _valid(body)
+
+
+@pytest.mark.asyncio
+async def test_a_call_carries_its_opening_rows_time_and_its_id(world) -> None:
+    slot = world.slots["c1"]
+    slot.messages = [
+        _msg("user", "go", "m-01"),
+        _tool("m-02", "call-7", input="push"),
+        _tool("m-03", "call-7", input="push", output="denied", done=True),
+        _msg("tool", "Refused: run (rejected)", "m-04", tool_call_id="call-7"),
+        _msg("assistant", "stopped", "m-05"),
+    ]
+    _, body = await _read(world, world.chat, "order=asc")
+    (call,) = [i for i in body["data"] if i["type"] == "mcp_call"]
+    assert call["crew"] == {"ts": "2026-12-15T10:00:02", "tool_call_id": "call-7", **UNSAID}
+    assert (call["output"], call["error"]) == ("denied", "run (rejected)")
+    _valid(body)
+
+
+@pytest.mark.asyncio
+async def test_a_call_that_names_no_id_carries_null(world) -> None:
+    slot = world.slots["c1"]
+    slot.messages = [
+        _msg("user", "go", "m-01"),
+        _msg("tool", "Tool: run", "m-02", kind="execute", input="ls"),
+        _msg("tool", "Tool: run", "m-03", tool_call_id="", kind="execute", input="pwd"),
+        _msg("tool", "Refused: deploy (rejected)", "m-04"),
+    ]
+    _, body = await _read(world, world.chat, "order=asc")
+    calls = [i["crew"] for i in body["data"] if i["type"] == "mcp_call"]
+    assert calls == [
+        {"ts": "2026-12-15T10:00:02", "tool_call_id": None, **UNSAID},
+        {"ts": "2026-12-15T10:00:03", "tool_call_id": None, **UNSAID},
+        {"ts": "2026-12-15T10:00:04", "tool_call_id": None, **UNSAID},
+    ]
+    _valid(body)
+
+
+@pytest.mark.asyncio
+async def test_a_row_with_no_time_carries_null(world) -> None:
+    def untimed(row: dict[str, Any]) -> dict[str, Any]:
+        return {k: v for k, v in row.items() if k != "ts"}
+
+    slot = world.slots["c1"]
+    slot.messages = [
+        untimed(_msg("user", "go", "m-01")),
+        untimed(_tool("m-02", "call-1", input="ls")),
+        {**_msg("assistant", "done", "m-03"), "ts": ""},
+    ]
+    _, body = await _read(world, world.chat, "order=asc")
+    assert [i["crew"] for i in body["data"]] == [
+        {"ts": None},
+        {"ts": None, "tool_call_id": "call-1", **UNSAID},
+        {"ts": None},
+    ]
+    _valid(body)
+
+
+@pytest.mark.asyncio
+async def test_a_stored_time_is_redacted(world) -> None:
+    token = github_classic()
+    world.slots["c1"].messages = [{**_msg("user", "go", "m-01"), "ts": f"at {token}"}]
+    _, body = await _read(world, world.chat)
+    assert token not in json.dumps(body)
+    assert body["data"][0]["crew"]["ts"]

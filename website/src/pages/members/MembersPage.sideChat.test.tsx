@@ -36,8 +36,8 @@ vi.mock('../../api/client', () => ({
 /* The panel's bodies: everything but the Side view renders nothing; the Side
  * view echoes the slot it is bound to, which is the assertion that matters. */
 vi.mock('../chat/ActivityViewer', () => ({
-  default: ({ view, slot }: { view: string; slot: string }) =>
-    view === 'side' ? <div data-testid="side-chat-stub">{slot}</div> : null,
+  default: ({ view, slot, coversChat }: { view: string; slot: string; coversChat?: boolean }) =>
+    view === 'side' ? <div data-testid="side-chat-stub" data-covers-chat={String(coversChat)}>{slot}</div> : null,
 }))
 vi.mock('../chat/FilesHomePanel', () => ({ default: () => null }))
 vi.mock('../chat/FolderPanel', () => ({ default: () => null }))
@@ -137,6 +137,7 @@ describe('MembersPage Side Chat in the side panel (selection Ask)', () => {
     expect(sideTab()).toHaveAttribute('aria-selected', 'true')
     // Bound to the member's own thread slot — the context the question is about.
     expect(await screen.findByTestId('side-chat-stub')).toHaveTextContent('member-oncall')
+    expect(screen.getByTestId('side-chat-stub')).toHaveAttribute('data-covers-chat', 'false')
   })
 
   it('Side Chat is offered from the + menu too: its draft lives in the chat-core store, so the panel unmounting the body loses nothing', async () => {
@@ -161,6 +162,8 @@ describe('MembersPage Side Chat in the side panel (selection Ask)', () => {
     expect(overlay).toHaveAttribute('data-placement', 'overlay')
     await waitFor(() => expect(sideTab()).toHaveAttribute('aria-selected', 'true'))
     expect(await screen.findByTestId('side-chat-stub')).toHaveTextContent('member-oncall')
+    // The drawer lies over the thread's composer, and its views are told so.
+    expect(screen.getByTestId('side-chat-stub')).toHaveAttribute('data-covers-chat', 'true')
   })
 
   it('switching members swaps the strip — a Side Chat is about the member it was asked on', async () => {

@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import yaml
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -43,7 +43,7 @@ def _action_steps(job: dict) -> list[dict]:
     return [s for s in job.get("steps") or [] if str(s.get("uses", "")).startswith(ACTION)]
 
 
-JOBS = yaml.safe_load((WORKFLOWS / CODEQL_FILE).read_text(encoding="utf-8"))["jobs"]
+JOBS = load_yaml_file(WORKFLOWS / CODEQL_FILE)["jobs"]
 INIT_JOBS = {
     job_id: job
     for job_id, job in JOBS.items()

@@ -55,7 +55,10 @@ from computer_use_point_guard_helpers import FakeHitTest
 
 from kiro_crew import platform_compat
 from kiro_crew.computer_use import macos_ffi, snapshot_macos
-from kiro_crew.computer_use.types import ComputerUseUnsupported, SnapshotRequest
+from kiro_crew.computer_use.types import (
+    ComputerUseUnsupported,
+    SnapshotRequest,
+)
 
 # This file replaces ctypes.CDLL, find_library or a cached libc handle for a test,
 # so the shared macOS handle caches are put back after each one (see conftest.py).
@@ -85,6 +88,7 @@ _TID_NUMBER = 22
 _TID_BOOL = 21
 _TID_DATA = 20
 _TID_ELEMENT = 400
+_TID_URL = 29
 # ``AXValue`` — DISTINCT from ``_TID_ELEMENT`` on purpose. Handing an AXValue to a
 # call expecting an element (or the reverse) is a segfault in production, so the
 # fake must be able to tell them apart or the guard against it is untested.
@@ -257,8 +261,12 @@ class _FakeCF:
         self.CFNumberCreate = _FakeFn(self._number_create)
         self.CFNumberGetValue = _FakeFn(self._number_get)
         self.CFBooleanGetTypeID = _FakeFn(lambda: _TID_BOOL)
+        self.CFURLGetTypeID = _FakeFn(lambda: _TID_URL)
+        # The URL's own string, not a new reference.
+        self.CFURLGetString = _FakeFn(self.heap.payload)
         self.CFBooleanGetValue = _FakeFn(lambda ref: bool(heap.payload(ref)))
         self.CFDataGetTypeID = _FakeFn(lambda: _TID_DATA)
+        self.CFDataCreate = _FakeFn(self._data_from)
         self.CFDataCreateMutable = _FakeFn(self._data_create)
         self.CFDataGetLength = _FakeFn(self._data_length)
         self.CFDataGetBytePtr = _FakeFn(self._data_bytes)
@@ -279,7 +287,9 @@ class _FakeCF:
 
     def _string_length(self, ref):
         payload = self.heap.payload(ref)
-        return len(payload) if isinstance(payload, str) else 0
+        # In UTF-16 units, as the real one counts.
+        units = payload.encode("utf-16-le", "surrogatepass") if isinstance(payload, str) else b""
+        return len(units) // 2
 
     def _string_get(self, ref, buf, size, encoding):
         payload = self.heap.payload(ref)
@@ -381,6 +391,11 @@ class _FakeCF:
 
     # ── data ──
 
+    def _data_from(self, alloc, raw, length):
+        handle = self.heap.new(0, raw)
+        self._data_buffers[handle] = bytes(raw[: _num(length)])
+        return handle
+
     def _data_create(self, alloc, capacity):
         handle = self.heap.new(0, b"")
         self._data_buffers[handle] = b""
@@ -426,6 +441,7 @@ class _FakeAX:
         self.AXValueGetTypeID = _FakeFn(lambda: _TID_AX_VALUE)
         self.AXValueGetType = _FakeFn(self._value_type)
         self.AXValueGetValue = _FakeFn(self._value_get)
+        self.AXValueCreate = _FakeFn(self._value_create)
         self.AXUIElementIsAttributeSettable = _FakeFn(self._is_settable)
         #: ``(element_handle, attribute_name)`` -> settable. Absent means NOT
         #: settable, which mirrors the production fail-closed default.
@@ -442,11 +458,17 @@ class _FakeAX:
         ``macos_ffi._unbox_ax_value``'s type check defends against — a test that
         staged them inconsistently by hand would be testing its own typo.
         """
-        return self.heap.new(_TID_AX_VALUE, (kind, tuple(float(f) for f in fields)))
+        # Kind 4 is a CFRange, of two whole numbers.
+        number = int if kind == 4 else float
+        return self.heap.new(_TID_AX_VALUE, (kind, tuple(number(f) for f in fields)))
 
     def _value_type(self, ref):
         payload = self.heap.payload(ref)
         return payload[0] if isinstance(payload, tuple) else 0
+
+    def _value_create(self, kind, in_ref):
+        obj = in_ref._obj
+        return self.ax_value(_num(kind), *(getattr(obj, name) for name, _ in type(obj)._fields_))
 
     def _value_get(self, ref, want_type, out_ref):
         """Unbox into *out_ref*, refusing on a type mismatch as the real API does."""
@@ -583,7 +605,14 @@ class _FakeCG:
         self.CGPreflightScreenCaptureAccess = _FakeFn(lambda: self.preflight)
         #: ``CGEventType`` -> what ``CGEventSourceSecondsSinceLastEventType`` answers.
         self.idle_seconds: dict[int, float] = {}
+        #: The same for the combined session state, where it differs from the HID one.
+        self.session_idle_seconds: dict[int, float] = {}
         self.CGEventSourceSecondsSinceLastEventType = _FakeFn(self._seconds_since)
+        #: ``(source state, CGEventType)`` -> what ``CGEventSourceCounterForEventType`` answers.
+        self.event_counts: dict[tuple[int, int], int] = {}
+        self.CGEventSourceCounterForEventType = _FakeFn(
+            lambda state, event_type: self.event_counts.get((_num(state), _num(event_type)), 0)
+        )
         self.CGEventSourceCreate = _FakeFn(self._source_create)
         self.CGEventCreateKeyboardEvent = _FakeFn(self._key_event)
         self.CGEventKeyboardSetUnicodeString = _FakeFn(self._set_unicode)
@@ -595,6 +624,7 @@ class _FakeCG:
         self.CGEventSetLocation = _FakeFn(self._set_location)
         self.CGEventPost = _FakeFn(self._post_global)
         self.CGWarpMouseCursorPosition = _FakeFn(self._warp)
+        self.CGGetActiveDisplayList = _FakeFn(lambda _most, _ids, _count: 0)
         self.warp_result = 0
         self._event_seq = _H_EVENT
 
@@ -602,7 +632,8 @@ class _FakeCG:
         self.calls.append(
             ("CGEventSourceSecondsSinceLastEventType", (_num(state), _num(event_type)))
         )
-        return self.idle_seconds.get(_num(event_type), 3600.0)
+        age = self.idle_seconds.get(_num(event_type), 3600.0)
+        return self.session_idle_seconds.get(_num(event_type), age) if _num(state) == 0 else age
 
     def _window_info(self, options, window_id):
         self.calls.append(("CGWindowListCopyWindowInfo", (_num(options), _num(window_id))))
@@ -823,6 +854,9 @@ class _Fakes:
     def new_string(self, text: str) -> int:
         return self.heap.new(_TID_STRING, text)
 
+    def new_url(self, text: str) -> int:
+        return self.heap.new(_TID_URL, self.new_string(text))
+
     def new_array(self, items: list) -> int:
         return self.heap.new(_TID_ARRAY, list(items))
 
@@ -846,6 +880,18 @@ class _Fakes:
 
     def calls_named(self, fake, name: str) -> list[tuple]:
         return [args for (called, args) in fake.calls if called == name]
+
+
+def bound_before_read(fakes: _Fakes) -> set[int]:
+    """The elements that were given the messaging timeout, each before its first read."""
+    bound: set[int] = set()
+    for name, args in fakes.ax.calls:
+        if name == "AXUIElementSetMessagingTimeout":
+            assert args[1] == macos_ffi.AX_MESSAGING_TIMEOUT_SECS
+            bound.add(fakes.heap.identity(args[0]))
+        elif name == "AXUIElementCopyAttributeValue":
+            assert args[0] in bound, args
+    return bound
 
 
 @pytest.fixture
@@ -1336,6 +1382,15 @@ def test_manual_accessibility_sets_the_boolean_true(fakes: _Fakes):
     ]
 
 
+@pytest.mark.parametrize("value", [True, False])
+def test_a_boolean_attribute_is_written_as_the_boolean_asked_for(fakes: _Fakes, value):
+    sent: list[int] = []
+    fakes.cf.kCFBooleanFalse = _H_BOOL + 1
+    fakes.ax.AXUIElementSetAttributeValue = _FakeFn(lambda _e, _k, v: sent.append(_addr(v)) or 0)
+    assert macos_ffi.ax_set_bool(fakes.new_element(), "AXHidden", value) == 0
+    assert sent == [_H_BOOL if value else _H_BOOL + 1]
+
+
 def test_cannot_complete_triggers_the_opt_in_and_exactly_one_retry(fakes: _Fakes):
     """``-25204`` -> set ``AXManualAccessibility`` -> retry ONCE.
 
@@ -1432,6 +1487,26 @@ def test_window_list_parses_entries_and_releases_the_array(fakes: _Fakes):
     assert windows[0].title == "KiroCrew — GitHub"
     assert windows[0].layer == 0
     assert array in fakes.heap.released
+
+
+def test_a_title_too_long_to_read_is_no_missing_one(fakes: _Fakes):
+    """It raises, and the limit knows of it also where a reader took the error for an answer."""
+    entry = {
+        macos_ffi.CG_WINDOW_NUMBER: fakes.new_number(2),
+        macos_ffi.CG_WINDOW_OWNER_PID: fakes.new_number(637),
+        macos_ffi.CG_WINDOW_OWNER_NAME: fakes.new_string("Safari"),
+        macos_ffi.CG_WINDOW_NAME: fakes.new_string("t" * 50 + " payroll"),
+        macos_ffi.CG_WINDOW_LAYER: fakes.new_number(0),
+    }
+    fakes.cg.window_list_handle = fakes.new_array([fakes.new_dict(entry)])
+    with macos_ffi.TextLimit(20) as limit:
+        assert limit.over is False
+        with pytest.raises(macos_ffi.TextTooLong):
+            macos_ffi.window_list()
+        with macos_ffi.TextLimit(100) as inner:
+            fakes.cg.window_list_handle = fakes.new_array([fakes.new_dict(entry)])
+            assert macos_ffi.window_list()[0].title == "t" * 50 + " payroll"
+    assert (limit.over, inner.over) == (True, False)
 
 
 def test_window_list_uses_on_screen_and_exclude_desktop_options(fakes: _Fakes):
@@ -1880,9 +1955,9 @@ def test_scroll_falls_back_when_the_advertised_ax_action_is_unsupported(fakes: _
 def test_permission_probes_are_plain_reads(fakes: _Fakes):
     """Both probes are pure reads; neither prompts.
 
-    They are ADVISORY only: macOS attributes a TCC grant to the RESPONSIBLE
-    PARENT of the process tree, so both can read "missing" while a full-fidelity
-    capture succeeds — observed live. Nothing may gate on them.
+    Each answers for the app macOS holds RESPONSIBLE for the reader, so a reader in
+    another tree can read "missing" while the gateway works. The send gate's own read
+    of the first is pinned in ``test_computer_use_no_accessibility_prompt.py``.
     """
     fakes.ax.trusted = False
     fakes.cg.preflight = False

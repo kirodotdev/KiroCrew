@@ -898,18 +898,32 @@ class TestPreferencesStartupCap:
             ), cap
             assert ctx.endswith("\n[End of semantic memory]\n"), cap
 
-    def test_rows_matching_the_request_survive_the_cut(self, tmp_path):
-        store = VectorMemoryStore(db_path=tmp_path / "mem.db")
+    def test_rows_matching_the_request_survive_the_cut(self, tmp_path, opened):
+        store = opened(VectorMemoryStore(db_path=tmp_path / "mem.db"))
         store.init()
         self._seed(store, 40, 20)
-        # Sorted last by key, so it is the first to fall to a key-ordered cut.
+        # Sorted last by key, so a key-ordered cut tries it last, and longer than
+        # a filler row, so it cannot fit the room that cut leaves.
         store.set_semantic(
-            "pref.zzz_deploy_style", "always rebase before a deploy push " * 3, 0.9, "user_explicit"
+            "pref.zzz_deploy_style", "always rebase before a deploy push " * 7, 0.9, "user_explicit"
         )
         blind = store.get_preferences_context(cap=1_800)
         aimed = store.get_preferences_context(query_text="how should I deploy this", cap=1_800)
         assert "pref.zzz_deploy_style" not in blind
         assert "pref.zzz_deploy_style" in aimed
+
+    def test_a_row_that_does_not_fit_leaves_its_room_to_the_rows_below_it(self, tmp_path, opened):
+        store = opened(VectorMemoryStore(db_path=tmp_path / "mem.db"))
+        store.init()
+        # Key order is the ranking with no request: short, too long for the room, short.
+        store.set_semantic("pref.a_first", "first " * 20, 0.9, "user_explicit")
+        store.set_semantic("pref.b_long", "long " * 200, 0.9, "user_explicit")
+        store.set_semantic("pref.c_short", "short " * 10, 0.9, "user_explicit")
+        ctx = store.get_preferences_context(cap=1_200)
+        assert len(ctx) <= 1_200
+        kept = [line.split(":", 1)[0] for line in ctx.splitlines() if line.startswith("pref.")]
+        assert kept == ["pref.a_first", "pref.c_short"]
+        assert "omitted 1 of 3 preference facts" in ctx
 
     def test_a_cap_too_small_for_one_row_still_reports_everything_omitted(self, tmp_path):
         store = VectorMemoryStore(db_path=tmp_path / "mem.db")

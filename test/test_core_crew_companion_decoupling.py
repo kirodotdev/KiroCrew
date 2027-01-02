@@ -2,11 +2,7 @@
 
 Crew Companion ships no wheel copy: its backend and dashboard page run from its own
 repository at the commit its adoption pin names, so nothing in core Python may import
-it or name it. The desktop windows and their main-process code
-(``website/src/apps/crew-companion/``, ``website/electron/crew-companion/``) are the
-app-kit-platform §9 exception and are held by
-``website/electron/test/app-window-host-independence.test.js``, not here. The scans
-are the shared ones in ``test/core_app_independence.py``.
+it or name it. The scans are the shared ones in ``test/core_app_independence.py``.
 
 Two properties are pinned:
 
@@ -78,7 +74,6 @@ def test_the_wheel_ships_no_copy_of_the_app():
     import kiro_crew.apps.builtins as builtins_pkg
 
     assert not (Path(builtins_pkg.__file__).parent / "crew_companion" / "app.json").exists()
-    assert "crew_companion" not in builtins_pkg.BUILTIN_NAMES
 
 
 @pytest.mark.parametrize(
@@ -118,7 +113,7 @@ def test_the_scan_catches_every_import_form(source, importer, is_package):
     "source",
     [
         "from kiro_crew.apps import seams",
-        "from kiro_crew.apps.builtins import BUILTIN_NAMES",
+        "from kiro_crew.apps.builtins import _MIGRATED_BUILTINS",
         "import kiro_crew.apps.builtins.crew_companion_extras",
     ],
 )

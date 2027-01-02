@@ -2,7 +2,7 @@ import { api } from './client'
 import { refetchWhileFailed, retryThroughRestart } from './queryClient'
 
 /** What `GET /api/config/default-agent` answers. */
-export type DefaultAgentReadout = { default_agent: string; default_template: string; overridden: boolean; override_path?: string }
+export type DefaultAgentReadout = { default_agent: string; default_template: string; default_template_stamp: string; overridden: boolean; override_path?: string }
 
 /**
  * The ONE definition of the shared ['default-agent'] query (issue #6495).
@@ -16,6 +16,9 @@ export type DefaultAgentReadout = { default_agent: string; default_template: str
  * `kirocrew` as radar's. A gateway without the fields yields '' / false, and
  * the label degrades to the literal `default`. The Custom agents tab reads
  * the full object (`overridden`, `override_path`) through this same key.
+ * `default_template_stamp` is the name an agent-less slot is stamped with (the
+ * spec's declared name, where `agent.default_agent` may spell its file stem);
+ * a gateway without it falls back to `default_template`.
  *
  * Every consumer must spread this object rather than restating the key —
  * two inline spellings with different options would diverge silently.
@@ -30,6 +33,7 @@ export const defaultAgentQuery = {
     ...d,
     default_agent: d.default_agent ?? '',
     default_template: d.default_template ?? '',
+    default_template_stamp: d.default_template_stamp || d.default_template || '',
     overridden: d.overridden ?? false,
   })),
   staleTime: 30_000,

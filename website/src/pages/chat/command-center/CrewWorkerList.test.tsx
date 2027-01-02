@@ -163,10 +163,10 @@ describe('Conductor mode Crew tab', () => {
     expect(finished).toHaveTextContent('Finished · 251')
     const older = within(finished).getByTestId('crew-show-older')
     expect(older).toHaveTextContent('Show 200 more')
-    expect(api.crewWorkers).toHaveBeenLastCalledWith('root-1', undefined)
+    expect(api.crewWorkers).toHaveBeenLastCalledWith('root-1', undefined, expect.any(AbortSignal))
     fireEvent.click(older)
     // One page more than the one closed member listed.
-    await waitFor(() => expect(api.crewWorkers).toHaveBeenLastCalledWith('root-1', 201))
+    await waitFor(() => expect(api.crewWorkers).toHaveBeenLastCalledWith('root-1', 201, expect.any(AbortSignal)))
   })
 
   it('List: a search counts its finished matches only, not the closed members the answer left out', async () => {
@@ -331,7 +331,7 @@ describe('Conductor mode Crew tab', () => {
   it('the Crew tab finds the root from a crew member row', async () => {
     api.crewWorkers.mockResolvedValue(WORKERS)
     renderWith(<CrewWorkersTab slot="w-need" active />, [{ key: 'w-need', crew_root: 'root-1', messages: 1 }, { key: 'plain' }])
-    await waitFor(() => expect(api.crewWorkers).toHaveBeenCalledWith('root-1', undefined))
+    await waitFor(() => expect(api.crewWorkers).toHaveBeenCalledWith('root-1', undefined, expect.any(AbortSignal)))
   })
 
   it('reopenCrewSession says whether the reopened session took the view', async () => {
@@ -359,6 +359,18 @@ describe('Conductor mode Crew tab', () => {
     try {
       api.crewWorkers.mockResolvedValue({ root: 'mid', workers: [] })
       renderWith(<CrewWorkersTab slot="mid" active />, [{ key: 'mid', messages: 3, agent: 'kirocrew-conductor', agent_kind: 'template' }])
+      expect(await screen.findByTestId('conductor-mode-crew-panel')).toBeInTheDocument()
+      expect(screen.queryByTestId('crew-workers-none')).toBeNull()
+    } finally {
+      setCrewModeCatalog(undefined, undefined)
+    }
+  })
+
+  it('shows the conductor mode panel for a just-switched chat the owner nested under another tab', async () => {
+    setCrewModeCatalog('kirocrew-conductor', ['kirocrew-conductor'])
+    try {
+      api.crewWorkers.mockResolvedValue({ root: 'mid', workers: [] })
+      renderWith(<CrewWorkersTab slot="mid" active />, [{ key: 'mid', messages: 3, agent: 'kirocrew-conductor', agent_kind: 'template', parent: { slot: 'work', key: 'work', via: 'nest' } }])
       expect(await screen.findByTestId('conductor-mode-crew-panel')).toBeInTheDocument()
       expect(screen.queryByTestId('crew-workers-none')).toBeNull()
     } finally {
@@ -482,7 +494,7 @@ describe('Conductor mode Crew tab', () => {
     await waitFor(() => expect(api.crewWorkers).toHaveBeenCalled())
     await act(async () => { await new Promise(r => setTimeout(r, 0)) })
     fireEvent.click(back)
-    await vi.waitFor(() => expect(store.getState().chat.activeSlot).toBe('root-1'))
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe('root-1'))
     expect(api.resumeChatSlot).toHaveBeenCalledWith('dashboard_root-1', 'Saved goal')
   })
 

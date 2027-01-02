@@ -73,9 +73,11 @@ from kiro_crew.config.loader import (  # noqa: F401 -- patch seams the owners re
     config_dir,
     data_home,
     published_config_timezone,
+    published_config_timezone_history,
 )
 from kiro_crew.constants import env_flag_enabled
 from kiro_crew.cron_history import CronHistoryStore, CronRunRecord  # noqa: F401 -- re-exported
+from kiro_crew.cron_service.auto_vouch import carry_unchecked
 from kiro_crew.cron_service.claims import (  # noqa: F401 -- re-exported
     RunClaims,
     _manual_run_refused,
@@ -186,6 +188,7 @@ from kiro_crew.cron_service.store import (  # noqa: F401 -- re-exported
     _STORE_VERSION,
     CronPendingMismatch,
     CronStoreBusy,
+    CronStoreHeld,
     CronStoreUnreadable,
     StoreDocument,
     UnknownFields,
@@ -268,8 +271,8 @@ def cron_owner_matches(job_owner: str, target: str) -> bool:
 
     Non-cron owners compare exactly: they have one spelling each, and loosening
     them would let one session's key reach another's jobs. The MCP ownership gate
-    (``_owned_by``) stays exact equality; this only decides what a RETIRED
-    principal's cleanup may release.
+    (``_owned_by``) stays exact equality but for a run beside its job's chat;
+    this only decides what a RETIRED principal's cleanup may release.
     """
     if job_owner == target:
         return True
@@ -387,6 +390,9 @@ _INTERRUPT_ALERT_WAIT_SECS = 3.0
 #: (``stop_cron_before_restart``): the runs' unwind, then the notices' own
 #: ``_INTERRUPT_ALERT_WAIT_SECS``, so it is above that bound.
 _RESTART_STOP_SECS = 5.0
+#: The fields a pause or resume saves with its ``edits``: none of them needs a
+#: step ``_update_job_locked`` adds around ``apply_job_update``.
+_PAUSE_RESUME_EDIT_FIELDS = frozenset({"name", "message", "every_secs", "cron_expr", "timezone"})
 
 
 async def stop_cron_before_restart(crons: CronService | None) -> None:
@@ -472,6 +478,15 @@ class CronPauseNotSaved(RuntimeError):
     describes the job as the cancel last saw it, after the merge (see
     :func:`_cancelled_park_report`).
     """
+
+
+class CronOwnershipError(PermissionError):
+    """Raised when a job a caller must own is missing or not its own under the store lock."""
+
+
+class CronTurnOnRefused(ValueError):
+    """Raised, before anything changes, when a resume would turn on a Dashboard refresh
+    job that today's policy would not let run (``page_refresh.turn_on_refusal``)."""
 
 
 # Reasons ``_merge_terminal_state_locked`` gives for saving no park.
@@ -569,6 +584,9 @@ class CronService:
     # claimed, and a job that falls due meanwhile stays due. hold_claims sets it
     # on the instance; the class default covers a service built without __init__.
     _claims_held: bool = False
+    # True from the first line of stop() until the next start(): a manual run asked for
+    # meanwhile would start a child that the stop has already passed by.
+    _stopped: bool = False
 
     def __init__(
         self,
@@ -612,11 +630,25 @@ class CronService:
         self._last_mtime_ns: int = 0
         self._last_size: int = -1
         self._last_digest: bytes = b""
+        # Set by a save that changed the approval record while holding jobs a load
+        # could not check: later saves keep the fingerprint reset until a load runs.
+        self._vouch_recheck_owed: bool = False
         # Set when _load could not read the store, cleared on every load that
         # DID resolve (including a missing file and an honestly empty one).
         # _save consults it so a degraded-to-empty job list is never persisted
         # over a store that still holds records — see _save's refusal.
         self._load_failed: bool = False
+        # Set at the first hold another program puts on the store that _sync's read
+        # sees, cleared once a read confirms the cache or a load installs its jobs:
+        # raise_if_store_unreadable refuses meanwhile, as the latch does, with
+        # CronStoreHeld.
+        self._read_held: bool = False
+        # Set while a loop-stall breaker pass is pending: each pass sets it, and a
+        # marker sweep that runs to its end clears it, unless it kept a marker while
+        # the store could not be read or whose job lacks the park that run's cut
+        # calls for (_cut_unsettled). The first timer tick that reads the store runs
+        # the breaker again (_tick_scan_locked).
+        self._breaker_deferred: bool = False
         # Every job's run claim (its trigger and start stamp, the tracked task,
         # the in-flight marker token, the generation, the monotonic start the
         # reaper measures on and the jitter it allows for), the reaper's and
@@ -631,11 +663,11 @@ class CronService:
         # under the store lock (_drain_pending_removals_locked), so a completed
         # one-shot is eventually removed and never re-fires meanwhile.
         self._pending_removals: set[str] = set()
-        # The schedule that fired, for each queued ``delete_after_run`` consume
-        # (the drain keeps a row given a new schedule since), and ``None`` for a
+        # The run that fired, for each queued ``delete_after_run`` consume
+        # (the drain keeps a row changed since), and ``None`` for a
         # queued Done(), which removes the job whatever its schedule. An entry lives
         # until the drain resolves its id, independently of the held run records.
-        self._fired_schedules: dict[str, CronSchedule | None] = {}
+        self._fired_runs: dict[str, CronJob | None] = {}
         # Completed runs whose result merge has not been saved yet, the newest
         # run per job id (see _hold_run_record). The guard covers the dict and
         # every apply of a held record: the loop holds, worker threads re-apply
@@ -678,10 +710,20 @@ class CronService:
         # job in the folder its manifest names on install. None during gateway
         # startup and in processes that do not own ``cron_folders.json``.
         self.folder_creator: Callable[[str], Awaitable[tuple[str, str | None]]] | None = None
+        # What a routine that works in apps waits for before its run (set_routine_gate).
+        self._routine_gate: Any = None
+        # What starts the app that owns a job, before its run begins (set_app_starter).
+        self._app_starter: Callable[[str], Awaitable[bool] | None] | None = None
+        # What runs a hook job's app hook (set_app_hook_runner): the gateway's alone.
+        self._app_hook_runner: Callable[[CronJob, dict[str, str]], Awaitable[None]] | None = None
         # The gateway's failure alert for a run its deadline ended (set_timeout_alert),
         # and the alerts in flight: the loop keeps only weak references to tasks.
         self._timeout_alert: Callable[[CronJob, str], Coroutine[Any, Any, None]] | None = None
         self._timeout_alerts: set[asyncio.Task[None]] = set()
+        # The gateway's changed-script alert for a change a sync or Heartbeat found
+        # (set_changed_script_alert, ``report_changed_script_async``).
+        self._changed_script_alert: Callable[[CronJob, str], Coroutine[Any, Any, Any]] | None = None
+        self._changed_script_pending: set[str] = set()
         # The gateway's tab row for a run its deadline ended (set_run_ending_alert),
         # handed a copy of the run's job taken when the deadline ended it.
         self._run_ending_alert: Callable[[CronJob, str], None] | None = None
@@ -762,7 +804,15 @@ class CronService:
     unack_job_async = _job_writes.unack_job_async
     _unack_job_locked = _job_writes._unack_job_locked
     record_continued_run_async = _job_writes.record_continued_run_async
+    file_later_end = _job_writes.file_later_end
     _record_continued_run_locked = _job_writes._record_continued_run_locked
+    take_later_success = _job_writes.take_later_success
+    _take_later_success_locked = _job_writes._take_later_success_locked
+    record_crew_api_stop_async = _job_writes.record_crew_api_stop_async
+    report_changed_script_async = _job_writes.report_changed_script_async
+    _deny_changed_script_locked = _job_writes._deny_changed_script_locked
+    _keep_failure_dedup_locked = _job_writes._keep_failure_dedup_locked
+    _record_crew_api_stop_locked = _job_writes._record_crew_api_stop_locked
     # Removing jobs: ``kiro_crew.cron_service.service.job_removal``.
     remove_job = _job_removal.remove_job
     remove_job_async = _job_removal.remove_job_async
@@ -796,9 +846,11 @@ class CronService:
     finish_session_key = _run_registry.finish_session_key
     _run_session_keys = _run_registry._run_session_keys
     active_session_keys = _run_registry.active_session_keys
+    job_session_keys = _run_registry.job_session_keys
     get_history = _run_registry.get_history
     is_running = _run_registry.is_running
     claimed_run_count = _run_registry.claimed_run_count
+    claimed_job_ids = _run_registry.claimed_job_ids
     hold_claims = _run_registry.hold_claims
     claims_held = _run_registry.claims_held
     _claim_run = _run_registry._claim_run
@@ -809,7 +861,11 @@ class CronService:
     run_trigger = _run_registry.run_trigger
     run_teardown = _run_registry.run_teardown
     set_refresh_callback = _run_registry.set_refresh_callback
+    set_app_starter = _run_registry.set_app_starter
+    set_routine_gate = _run_registry.set_routine_gate
+    set_app_hook_runner = _run_registry.set_app_hook_runner
     set_timeout_alert = _run_registry.set_timeout_alert
+    set_changed_script_alert = _run_registry.set_changed_script_alert
     set_run_ending_alert = _run_registry.set_run_ending_alert
     set_interrupt_alert = _run_registry.set_interrupt_alert
     trigger_run = _run_registry.trigger_run
@@ -822,6 +878,7 @@ class CronService:
     _tick_scan_locked = _wake_timer._tick_scan_locked
     _on_timer = _wake_timer._on_timer
     # Running one job: ``kiro_crew.cron_service.service.run_execution``.
+    _once_its_app_is_up = _run_execution._once_its_app_is_up
     _run_job_isolated = _run_execution._run_job_isolated
     _execute_with_timeout = _run_execution._execute_with_timeout
     _alert_timeout = _run_execution._alert_timeout
@@ -893,6 +950,10 @@ class CronService:
         # registrar already applied a manifest to this job, and fields computed
         # against the old one would overwrite whatever has been written since.
         expect_stamp = kwargs.pop("expect_app_manifest_digest", None)
+        # A change card's Undo writes the fields back only while the job still
+        # fingerprints (``revision_of``) to what the card's apply left.
+        expect_revision = kwargs.pop("expect_revision", None)
+        revision_of = kwargs.pop("revision_of", None)
         # Optional caller-owned OUT dict, filled with
         # ``{"chat_folder_was": <prior folder, possibly "">}`` when the update
         # changes ``chat_folder_id``. The dashboard needs the prior value read
@@ -902,6 +963,8 @@ class CronService:
         # Not a field: the session making this write, recorded on the
         # auto-pause-limit audit row (see CronJob.audit_auto_pause_limit_change).
         audit_actor = kwargs.pop("audit_actor", "") or ""
+        # Not a field: the owner's own hand on the Schedule page made this change.
+        by_owner = kwargs.pop("by_owner", False) is True
         # Resolved before the lock, as build_job does on create: the check probes
         # the filesystem, and a slow drive must not hold every other cron write
         # behind it.
@@ -926,6 +989,10 @@ class CronService:
                     raise CronPendingMismatch("active grant pin changed concurrently")
                 if expect_stamp is not None and job.app_manifest_digest != expect_stamp:
                     raise CronPendingMismatch("manifest stamp changed concurrently")
+                if expect_revision is not None and (
+                    revision_of is None or revision_of(job) != expect_revision
+                ):
+                    raise CronPendingMismatch("the schedule changed since the card was applied")
                 # ``list_jobs`` hands out these very objects, so a failed save must
                 # restore them (on the SAME object), or the app bridge's manifest
                 # stamp would stop retrying a write that never landed. Only this
@@ -936,12 +1003,19 @@ class CronService:
                 previous_limit = job.auto_pause_after_failures
                 staged = copy.copy(job)
                 prior = dict(staged.__dict__)
-                apply_job_update(staged, kwargs, chat_folder_out, resolved_project_path)
+                apply_job_update(
+                    staged, kwargs, chat_folder_out, resolved_project_path, by_owner=by_owner
+                )
                 edits = {
                     name: value
                     for name, value in staged.__dict__.items()
                     if name not in prior or prior[name] is not value
                 }
+                if job.works_in_apps:  # one that waits reads its times and its settings
+                    self._save_changed_routine(job, staged)
+                    staged.audit_auto_pause_limit_change(previous_limit, audit_actor)
+                    logger.info("Updated cron job %s", job_id)
+                    return staged
                 for name, value in edits.items():
                     setattr(job, name, value)
                 try:
@@ -959,6 +1033,21 @@ class CronService:
                 logger.info("Updated cron job %s", job_id)
                 return job
         return None
+
+    def _save_changed_routine(self, job: CronJob, changed: CronJob) -> None:
+        """Save *changed*, what a change makes of the routine *job*, and list it in its place.
+
+        MUST hold the store lock. A run of the routine that waits or goes on keeps *job*, as it does when
+        another process makes the change: what it writes on it is not the changed job's, and a
+        change that could not be saved never showed.
+        """
+        carry_unchecked(self._dir, job, changed)  # unchecked if job is (auto_vouch)
+        jobs = [changed if held is job else held for held in self._jobs]
+        self._save(jobs)
+        with self._held_run_records_guard:
+            # A run that ended during the save told *job*, not *changed*.
+            self._apply_held_run_records_to(jobs)
+            self._jobs = jobs
 
     def _delete_history_of(self, job_ids: list[str]) -> None:
         """Delete the run history of removed jobs. WORKER-THREAD or loop-less only.
@@ -1104,21 +1193,56 @@ class CronService:
             return "removed", job
 
     def _enable_job_locked(
-        self, job_id: str, enabled: bool = True, *, expected_owner: str | None = None
+        self,
+        job_id: str,
+        enabled: bool = True,
+        *,
+        expected_owner: str | None = None,
+        edits: dict[str, Any] | None = None,
     ) -> bool:
         """Lock/reload/mutate/save core; app ownership is checked under the lock.
 
         An SDK-side cached lookup cannot authorize a mutation after another
         process has changed the store. Missing and foreign jobs both refuse
-        when an expected owner is supplied; ordinary host calls retain False
-        for a missing job.
+        (:class:`CronOwnershipError`) when an expected owner is supplied;
+        ordinary host calls retain False for a missing job. *edits* takes
+        ``_PAUSE_RESUME_EDIT_FIELDS`` only (any other key raises ``TypeError``)
+        and saves them in the same write as the pause or resume: an invalid one
+        raises ``ValueError`` before anything changes. With *edits* (``{}``
+        included) the edits and the pause state are staged on a copy the save
+        writes in the job's place; the job takes the fields the copy changed only
+        once the save succeeded (``enabled`` first for a pause, last for a resume;
+        a field a run changed meanwhile keeps the run's value). Without *edits* the
+        job takes the pause state before the save. A failed save reloads the store.
         """
+        unsupported = sorted(set(edits or ()) - _PAUSE_RESUME_EDIT_FIELDS)
+        if unsupported:
+            raise TypeError(f"a pause or resume cannot save {unsupported[0]!r}")
         with self._file_lock():
             self._sync_for_write()
             for job in self._jobs:
                 if job.id == job_id:
                     if expected_owner is not None and job.created_by != expected_owner:
-                        raise PermissionError("Cron job ownership violation")
+                        raise CronOwnershipError("Cron job ownership violation")
+                    if enabled:
+                        # Every turn-on path ends here, under the store's lock and on
+                        # the record it reloaded: a refresh job whose key, type or
+                        # script bytes today's policy refuses is never turned on.
+                        from kiro_crew.dashboard import page_refresh
+
+                        refused = page_refresh.turn_on_refusal(job)
+                        if refused:
+                            raise CronTurnOnRefused(refused)
+                    # A run waiting out its jitter keeps ``job``: with edits, the
+                    # edits and the pause state go on the copy the save writes.
+                    record = job
+                    prior: dict[str, Any] = {}
+                    if edits is not None:
+                        record = copy.copy(job)
+                        carry_unchecked(self._dir, job, record)  # unchecked if job is (auto_vouch)
+                        prior = dict(record.__dict__)
+                        if edits:
+                            apply_job_update(record, dict(edits), None)
                     # A request that moves the job's pause state is ordered after
                     # every terminal record frozen before it, so a pending record
                     # keeps this choice (``_apply_held_run_record``). So is a
@@ -1128,31 +1252,40 @@ class CronService:
                     # changes nothing records nothing, and its save leaves the
                     # store's bytes as they were.
                     if (
-                        (job.enabled, job.user_paused) != (enabled, not enabled)
-                        or (enabled and job.auto_paused)
-                        or (enabled and job.schedule.kind == "at")
+                        (record.enabled, record.user_paused) != (enabled, not enabled)
+                        or (enabled and record.auto_paused)
+                        or (enabled and record.schedule.kind == "at")
                     ):
-                        job.user_pause_generation += 1
-                    job.user_paused = not enabled
-                    job.user_pause_requested = not enabled
-                    job.enabled = enabled
+                        record.user_pause_generation += 1
+                    if enabled and not record.enabled:
+                        # Turned from off to on: in the same save as ``enabled``.
+                        record.enabled_at = time.time()
+                    record.user_paused = not enabled
+                    record.user_pause_requested = not enabled
+                    record.enabled = enabled
+                    if enabled:
+                        record.routine_ended = False
                     # Re-enabling clears an execution auto-pause; without this a
                     # job auto-paused after failures would be re-derived as
                     # disabled on the next reload despite the explicit resume.
-                    if enabled and job.auto_paused:
-                        job.auto_paused = False
+                    clears_auto_pause = enabled and record.auto_paused
+                    if clears_auto_pause:
+                        record.auto_paused = False
                         # Reset the counter too, or the next failure would
                         # re-auto-pause at once (as record_success does).
-                        job.consecutive_failures = 0
+                        record.consecutive_failures = 0
                         # And the dedup anchor, or the alert the pausing run sent
                         # would mute the first alert of the new streak.
-                        job.last_failure_hash = ""
-                        job.last_failure_at = 0.0
-                        # A user resume that lifts an auto-pause restores execute
-                        # permission — audit it like the auto-pause transition.
-                        job._audit_pause_change("auto_pause_cleared")
+                        record.last_failure_hash = ""
+                        record.last_failure_at = 0.0
                     try:
-                        self._save()
+                        if record is job:
+                            self._save()
+                        elif job.works_in_apps and not record.works_in_apps:
+                            self._save_changed_routine(job, record)
+                            job = record
+                        else:
+                            self._save([record if held is job else held for held in self._jobs])
                     except BaseException:
                         # A run in flight also writes these pause fields, so
                         # neither restoring nor keeping them is right; reload
@@ -1177,10 +1310,24 @@ class CronService:
                                     " writes are refused until it reloads"
                                 )
                         raise
+                    if record is not job:
+                        # Saved: a pause takes ``enabled`` first and a resume last, so the
+                        # job never runs with a field the store does not hold yet.
+                        for name, value in sorted(
+                            record.__dict__.items(),
+                            key=lambda item: (item[0] == "enabled") == enabled,
+                        ):
+                            before = prior.get(name)
+                            if value is not before and getattr(job, name, None) is before:
+                                setattr(job, name, value)
+                    if clears_auto_pause:
+                        # A resume lifting an auto-pause restores execute permission:
+                        # audited like the auto-pause, once the store holds it.
+                        record._audit_pause_change("auto_pause_cleared")
                     logger.info("%s cron job %s", "Enabled" if enabled else "Disabled", job_id)
                     return True
             if expected_owner is not None:
-                raise PermissionError("Cron job ownership violation")
+                raise CronOwnershipError("Cron job ownership violation")
         return False
 
     # ── Run claims ──

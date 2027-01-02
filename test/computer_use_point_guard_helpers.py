@@ -90,6 +90,8 @@ class FakeHitTest:
         self.elements: dict[tuple[float, float], int] = {}
         #: Element handle -> the pid ``AXUIElementGetPid`` reports for it.
         self.pids: dict[int, int] = {}
+        #: The pid of every other element, the app of the snapshot tests. 0 answers an error.
+        self.other_pid = 4242
         #: Element handle -> the id ``_AXUIElementGetWindow`` reports for it.
         self.window_ids: dict[int, int] = {}
         #: ``(display_id, (left, top, width, height))``, searched in order.
@@ -98,6 +100,8 @@ class FakeHitTest:
         self.display_error = 0
         #: ``CGMouseButton`` numbers reported as held.
         self.held: set[int] = set()
+        #: Buttons held over Screen Sharing: the combined session state alone has them.
+        self.held_remotely: set[int] = set()
         #: Every system-wide element handed out, and every element a hit test copied out.
         self.system_wide: list[int] = []
         self.copies: list[int] = []
@@ -158,8 +162,8 @@ class FakeHitTest:
     def _get_pid(self, elem: Any, out_ref: Any) -> int:
         identity = self._ax.heap.identity(elem)
         self.calls.append(("AXUIElementGetPid", (identity,)))
-        pid = self.pids.get(identity)
-        if pid is None:
+        pid = self.pids.get(identity, self.other_pid)
+        if not pid:
             return AX_ERR_ILLEGAL_ARGUMENT
         _write(out_ref, pid)
         return 0
@@ -194,7 +198,7 @@ class FakeHitTest:
 
     def _button_state(self, state: Any, button: Any) -> bool:
         self.calls.append(("CGEventSourceButtonState", (_value(state), _value(button))))
-        return _value(button) in self.held
+        return _value(button) in (self.held | (self.held_remotely if _value(state) == 0 else set()))
 
 
 class PointFacts:

@@ -15,6 +15,8 @@ import os
 import re
 import shutil
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
@@ -85,6 +87,13 @@ class SessionEnvironmentChoices:
     def _marker(self, session_key: str) -> Path:
         digest = hashlib.sha256(session_key.encode("utf-8")).hexdigest()[:32]
         return self.bound_dir / digest
+
+    @contextmanager
+    def _locked(self) -> Iterator[None]:
+        """Hold the choices file lock for one read-modify-write."""
+        with open(self.lock_path, "a+b", opener=owner_only_opener_for(self.lock_path)) as lock_fd:
+            with file_lock(lock_fd.fileno(), exclusive=True, required=True):
+                yield
 
     def _mark_bound(self, session_key: str) -> None:
         mkdirs_owner_only(self.bound_dir)
@@ -222,46 +231,47 @@ class SessionEnvironmentChoices:
         if self.resolve(parent_key) is None and not self._may_be_bound(child_key):
             return None
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.lock_path, "a+b", opener=owner_only_opener_for(self.lock_path)) as lock_fd:
-            with file_lock(lock_fd.fileno(), exclusive=True, required=True):
-                sessions = self._read()
-                before = set(sessions)
-                if self._may_be_computer_bound(child_key):
-                    # A continuing child's lost row must not be replaced by its parent's.
-                    self.resolve_choice(child_key)
-                parent = self.resolve_choice(parent_key)
-                prior = sessions.get(child_key)
-                if parent is None and "parent" in (prior or {}):
-                    # A continuation whose finished parent's row has aged out keeps
-                    # its own placement -- profile and provider -- since an
-                    # environment is fixed for a session's life.
-                    parent = self.resolve_choice(child_key)
-                if parent is None:
-                    if sessions.pop(child_key, None) is not None:
-                        self._write(_pruned(sessions), before)
-                    elif self._may_be_bound(child_key):
-                        raise SessionEnvironmentUnavailable(
-                            "this session's environment choice is missing"
-                        )
-                    return None
-                profile, owner, provider = parent
-                if provider == CONNECTED_COMPUTER_PROVIDER_ID and self._computer_preview_off():
-                    return None
-                sessions[child_key] = {
-                    "provider": provider,
-                    "configuration": profile,
-                    "parent": owner,
-                }
-                self._write(_pruned(sessions), before)
-                if provider != CONNECTED_COMPUTER_PROVIDER_ID:
-                    self._computer_marker(child_key).unlink(missing_ok=True)
-                return profile
+        with self._locked():
+            sessions = self._read()
+            before = set(sessions)
+            if self._may_be_computer_bound(child_key):
+                # A continuing child's lost row must not be replaced by its parent's.
+                self.resolve_choice(child_key)
+            parent = self.resolve_choice(parent_key)
+            prior = sessions.get(child_key)
+            if parent is None and "parent" in (prior or {}):
+                # A continuation whose finished parent's row has aged out keeps
+                # its own placement -- profile and provider -- since an
+                # environment is fixed for a session's life.
+                parent = self.resolve_choice(child_key)
+            if parent is None:
+                if sessions.pop(child_key, None) is not None:
+                    self._write(_pruned(sessions), before)
+                elif self._may_be_bound(child_key):
+                    raise SessionEnvironmentUnavailable(
+                        "this session's environment choice is missing"
+                    )
+                return None
+            profile, owner, provider = parent
+            if provider == CONNECTED_COMPUTER_PROVIDER_ID and self._computer_preview_off():
+                return None
+            sessions[child_key] = {
+                "provider": provider,
+                "configuration": profile,
+                "parent": owner,
+            }
+            self._write(_pruned(sessions), before)
+            if provider != CONNECTED_COMPUTER_PROVIDER_ID:
+                self._computer_marker(child_key).unlink(missing_ok=True)
+            return profile
 
     def forget_inherited(self, child_key: str) -> bool:
         """Mark ``child_key``'s :meth:`inherit` row ended; True if marked. Kept for
         :data:`ENDED_ROW_TTL_SECS` so its continuations still resolve remote."""
         if not child_key or len(child_key) > _MAX_SESSION_KEY:
             raise ValueError("session key is invalid")
+        # Not `_locked()`: only a missing directory, found by this open, means
+        # nothing was ever bound; the critical section's own errors propagate.
         try:
             lock_fd = open(self.lock_path, "a+b", opener=owner_only_opener_for(self.lock_path))
         except FileNotFoundError:
@@ -310,20 +320,19 @@ class SessionEnvironmentChoices:
         if provider not in CHOICE_PROVIDERS:
             raise ValueError("provider is invalid")
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.lock_path, "a+b", opener=owner_only_opener_for(self.lock_path)) as lock_fd:
-            with file_lock(lock_fd.fileno(), exclusive=True, required=True):
-                sessions = self._read()
-                before = set(sessions)
-                if profile_id is None:
-                    sessions.pop(session_key, None)
-                else:
-                    sessions[session_key] = {"provider": provider, "configuration": profile_id}
-                self._write(sessions, before)
-                if profile_id is None:
-                    # After the row is gone: a crash in between errs toward refusing.
-                    self._marker(session_key).unlink(missing_ok=True)
-                if profile_id is None or provider != CONNECTED_COMPUTER_PROVIDER_ID:
-                    self._computer_marker(session_key).unlink(missing_ok=True)
+        with self._locked():
+            sessions = self._read()
+            before = set(sessions)
+            if profile_id is None:
+                sessions.pop(session_key, None)
+            else:
+                sessions[session_key] = {"provider": provider, "configuration": profile_id}
+            self._write(sessions, before)
+            if profile_id is None:
+                # After the row is gone: a crash in between errs toward refusing.
+                self._marker(session_key).unlink(missing_ok=True)
+            if profile_id is None or provider != CONNECTED_COMPUTER_PROVIDER_ID:
+                self._computer_marker(session_key).unlink(missing_ok=True)
 
 
 def _pruned(sessions: dict[str, dict[str, str]]) -> dict[str, dict[str, str]]:

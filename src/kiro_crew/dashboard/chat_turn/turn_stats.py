@@ -11,6 +11,9 @@ import math
 import time
 from typing import TYPE_CHECKING, Any, Callable, Literal
 
+from kiro_crew import model_registry
+from kiro_crew.agent_sdk.backends import ACP_BACKENDS_MODEL_EFFORT_PAIR_IDS
+from kiro_crew.dashboard import turn_credit_cap
 from kiro_crew.dashboard.cache_rewrite import (
     CACHE_LIKELY,
     CACHE_REWRITE,
@@ -21,6 +24,8 @@ from kiro_crew.dashboard.chat_utils import slot_history_key
 from kiro_crew.dashboard.cron_run_ending import record_continue_finished_run
 from kiro_crew.dashboard.state import row_mid
 from kiro_crew.dashboard.system_notices import is_system_notice
+from kiro_crew.dashboard.turn_billed import _note_turn_billed
+from kiro_crew.dashboard.turn_end_event import dashboard_stop_reason
 from kiro_crew.llm_helpers import (
     _NO_PRIOR_STATS,
     engine_attributed_model,
@@ -63,6 +68,10 @@ if TYPE_CHECKING:
         record_interaction_event,
         telemetry_channel_of,
     )
+    from kiro_crew.dashboard.chat_turn.background_compaction import (
+        _start_background_summary,
+    )
+    from kiro_crew.dashboard.chat_turn.context_cap import _schedule_idle_context_cap
     from kiro_crew.dashboard.chat_turn.file_changes import _turn_rows
     from kiro_crew.dashboard.chat_turn.mcp_session import _redact_acp_string
     from kiro_crew.dashboard.chat_turn.model_fallback import _backfill_canonical_model
@@ -71,6 +80,7 @@ if TYPE_CHECKING:
         _keep_background_open,
         _native_subagent_close_all,
     )
+    from kiro_crew.dashboard.chat_turn.prompt_assembly import _quiet_cancel_kept
     from kiro_crew.dashboard.chat_turn.recovery import _answer_text_only
     from kiro_crew.dashboard.chat_turn.stop_recovery import (
         _stale_replay_vetoed,
@@ -250,6 +260,8 @@ def _attach_turn_stats(
     cache_likely: bool = False,
     first_event_ms: int = 0,
     first_visible_ms: int = 0,
+    reasoning_effort: str | None = None,
+    model_source: object = None,
 ) -> bool:
     """Attach per-turn stats to the turn's last reply row.
 
@@ -296,7 +308,15 @@ def _attach_turn_stats(
     that probably did (see ``dashboard/cache_rewrite.py``).
     """
     stats = turn_stats_meta(
-        elapsed_ms, credits, cost_usd, model, cache_rewrite=cache_rewrite, cache_likely=cache_likely
+        elapsed_ms,
+        credits,
+        cost_usd,
+        model,
+        cache_rewrite=cache_rewrite,
+        cache_likely=cache_likely,
+        # The turn's provider (never slot._acp_client, whose harness reads unknown).
+        model_source=model_source,
+        reasoning_effort=reasoning_effort,
     )
     if stats is None:
         return False
@@ -359,6 +379,13 @@ class _FirstVisibleClock:
             self.visible_ms = int((self._clock() - self._visible_t0) * 1000.0)
             self._visible_t0 = None
 
+    def restart(self) -> None:
+        """Start again from now; a reading that stopped or never ran stays as it is."""
+        if self._t0 is not None:
+            self._t0 = self._clock()
+        if self._visible_t0 is not None:
+            self._visible_t0 = self._clock()
+
 
 def _turn_clock(
     slot: "_ChatSlot", t0: float | None, *, top_level: bool, recovery_turn: bool
@@ -407,12 +434,16 @@ def _session_selected_auto(slot: Any) -> str:
 def _turn_effort(turn: Any) -> str:
     """The reasoning effort this turn asked its session for, for the usage row.
 
-    Read off the allocation the turn built at admission (``_allocation_kwargs``),
-    never off the slot when the turn ends: a level picked while the reply
-    streams is written to the slot at once and the session takes it at the next
-    turn, so the slot then names the NEXT turn's. ``""`` when the turn named
-    none: no level picked, or a turn that ended before its admission.
+    Read the successfully applied turn-kind level first, otherwise the allocation
+    the turn built at admission (``_allocation_kwargs``). Never read the slot when
+    the turn ends: a level picked while the reply streams is written to the slot
+    at once and the session takes it at the next turn, so the slot then names the
+    NEXT turn's. ``""`` when the turn named none: no level picked, or a turn that
+    ended before its admission.
     """
+    applied = getattr(turn, "_applied_turn_effort", "")
+    if isinstance(applied, str) and applied:
+        return applied
     asked = getattr(turn, "_allocation_kwargs", None) or {}
     return asked.get("reasoning_effort_override") or ""
 
@@ -529,6 +560,9 @@ def _merge_cards_reached_the_model(turn: _ChatTurn) -> bool:
     (kiro-cli and KAS); any other harness consumes a card only on a landed
     turn, so a wrong guess there repeats the card.
     """
+    # Teardown can run before the ending chain records the landing.
+    if _quiet_cancel_kept(turn):
+        return True
     keeps_prompt = capabilities_of(getattr(turn, "client", None)).keeps_prompt_on_unlanded_turn
     return (
         (turn._turn_lands and not turn._empty_verdict_left_prompt_unanswered)
@@ -665,6 +699,15 @@ def _cache_estimate_on() -> bool:
     return cfg is not None and cfg.dashboard.turn_cache_estimate is True
 
 
+def _read_reported_effort(source: object) -> str:
+    """Read the harness report; an unavailable reading stays unknown."""
+    try:
+        value = getattr(source, "reported_effort", None)
+    except Exception:
+        return ""
+    return value if isinstance(value, str) else ""
+
+
 def turn_stats_meta(
     elapsed_ms: int,
     credits: float,
@@ -673,6 +716,8 @@ def turn_stats_meta(
     *,
     cache_rewrite: bool = False,
     cache_likely: bool = False,
+    model_source: object = None,
+    reasoning_effort: str | None = None,
 ) -> dict[str, Any] | None:
     """The ``meta.turn_stats`` value the footer renders, or None for nothing to show.
 
@@ -693,10 +738,23 @@ def turn_stats_meta(
         stats["credits"] = round(credits, 4)
     if math.isfinite(cost_usd) and cost_usd > 0:
         stats["cost_usd"] = round(cost_usd, 6)
+    from kiro_crew.dashboard.chat_persistence import cap_effort_capability_levels
+
+    effort = _read_reported_effort(model_source) if reasoning_effort is None else reasoning_effort
+    accepted = cap_effort_capability_levels([effort], source="turn footer")
+    effort = accepted[0] if accepted else ""
     if model:
         safe_model = _redact_acp_string(model)
         if len(safe_model) <= _MAX_MODEL_ID_LEN:
-            stats["model"] = safe_model
+            if (
+                harness_of(model_source) in ACP_BACKENDS_MODEL_EFFORT_PAIR_IDS
+                and safe_model.strip().lower() != "auto"
+            ):
+                base, suffix = model_registry.split_effort_suffix(safe_model)
+                if suffix or not safe_model.endswith("]"):
+                    safe_model = f"{base}[{effort}]" if effort else base
+            if len(safe_model) <= _MAX_MODEL_ID_LEN:
+                stats["model"] = safe_model
     if cache_rewrite:
         stats["cache"] = CACHE_REWRITE
     elif cache_likely:
@@ -746,6 +804,10 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
     session_key = turn.session_key
     slot = turn.slot
     state = turn.state
+    # Snapshot the harness-reported effort before the first await below:
+    # once the turn is done, a picker change can land during those awaits
+    # and must not relabel this completed reply.
+    turn._turn_reasoning_effort = _read_reported_effort(client)
     # Latch the terminal reason the INSTANT the completion arrives,
     # before any cancellable await in this arm runs. The full
     # assignment (with the slot mirror and the tool-stall/timeout
@@ -871,13 +933,16 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
         error=None if _landed_normally else NATIVE_SUBAGENT_INTERRUPTED_ERROR,
     )
     _u = event.usage
-    if monitor_completion is not None and is_monitor_completion_evidence(
-        event.stop_reason,
-        synthetic=event.synthetic_completion,
+    # History settlement needs the provider's actual terminal. The dashboard
+    # and monitor saw a successful quiet end, even when we stopped the prompt.
+    dashboard_reason = dashboard_stop_reason(turn, event.stop_reason)
+    if monitor_completion is not None and (
+        turn._quiet_repeat
+        or is_monitor_completion_evidence(event.stop_reason, synthetic=event.synthetic_completion)
     ):
         try:
             await monitor_completion.complete(
-                disposition_for_stop_reason(event.stop_reason),
+                disposition_for_stop_reason(dashboard_reason),
                 event.usage,
             )
         except Exception:
@@ -926,12 +991,14 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
     if event.stop_reason == STOP_REASON_STALE_RECOVER:
         _turn_exhausted = (
             _prompt_depth > 0
+            or turn_credit_cap.ends_on_error(turn)
             or slot._stale_recovery_retries >= STOP_RECOVERY_MAX_RETRIES
             or _stale_replay_vetoed(turn)
         )
     elif event.stop_reason == STOP_REASON_TOOL_STALL:
         _turn_exhausted = (
             _prompt_depth > 0
+            or turn_credit_cap.ends_on_error(turn)
             or slot._tool_stall_retries >= STOP_RECOVERY_MAX_RETRIES
             or _stop_vetoes_stall_recovery(turn)
         )
@@ -1009,7 +1076,11 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
     # pending pin, and the backfill below additionally refuses to WRITE
     # slot.model — which would overwrite the pending pick, replacing an Auto
     # pick's "" with the served id and silently undoing it.
-    _deferred_model_pick = bool(slot._deferred_model_switch_key)
+    # A turn the agent started runs on its old session while the reset that moves the
+    # chat to the pick waits for it (``jobs_keep_session``): the same case.
+    _deferred_model_pick = bool(
+        slot._deferred_model_switch_key or (turn._agent_started and slot._pending_reset_history_key)
+    )
     # The model Crew put this turn on: the pin, the served id under a deferred
     # pick, or while either fallback mechanism is active, the provider's, never
     # written into slot.model. A move the engine made inside the prompt then
@@ -1114,6 +1185,7 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
         # Trusted: Crew sets it from the slot's app at allocation.
         owning_app=getattr(client, "owning_app", ""),
     )
+    turn._app_turn_counted = True
     if usage_has_billing(_u):
         # Claim the turn's single usage row BEFORE the persist await
         # below, then SHIELD the write so a turn cancellation cannot
@@ -1132,6 +1204,7 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
         # bill the turn a second time. Claimed here, the seam sees it
         # recorded and writes nothing.
         turn._turn_usage_persisted = True
+        _note_turn_billed(turn, _u)
         # Late backfill: CC reports model only via the `init`
         # system event which arrives after the run starts, so
         # slot.model may still be empty here even though the
@@ -1249,7 +1322,7 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
     # Recorded on the slot so post-turn consumers reached later
     # (which do not receive the event) can tell a turn that really
     # finished from one cut short by a timeout, cancel or stall.
-    slot._last_stop_reason = _stop_reason or ""
+    slot._last_stop_reason = dashboard_reason or ""
     # A stale-recover end names the stalled call when the stall's cancel went
     # unanswered; a stale probe's names none and leaves these empty.
     if _stop_reason in (STOP_REASON_TOOL_STALL, STOP_REASON_STALE_RECOVER):
@@ -1302,13 +1375,22 @@ async def _turn_context_usage(turn: _ChatTurn) -> None:
         and _responsive_turn.interrupted
         and responsive_chat.first_priority_id(slot) is not None
     )
+    # A KAS chat background compaction covers starts its summary here, past its
+    # start line, while the chat keeps working (background_compaction). Before the
+    # threshold check, so a chat this hands back to today's compaction (a private
+    # chat) is compacted by that check at this same turn end.
+    _start_background_summary(state, slot, session_key, client)
+    # A capped chat over its line is checked again once it has been idle past the
+    # cache life (context_cap), so the trim and its new session are not this chat's
+    # next turn's to wait on.
+    _schedule_idle_context_cap(state, slot, session_key, client)
     if _defer_compaction:
         state.sessions.check_context_usage(session_key, client, defer_compaction=True)
     else:
         state.sessions.check_context_usage(session_key, client)
     pct = client.context_usage_pct()
     state.broadcast_context_usage(slot.key, _context_usage_payload(slot.key, client))
-    if turn._turn_lands:
+    if turn._turn_lands and not getattr(turn, "_recovering_provider_artifact", False):
         # An unacted turn (promise-only, or a tool call leaked as text) is
         # deliberately NOT recorded as a landed success: it announced or
         # serialized work it never did, so counting it would tell the
@@ -1328,14 +1410,11 @@ async def _turn_context_usage(turn: _ChatTurn) -> None:
         # restores the one-shot flag only when its copy did not (_copy_landed).
         _turn_landed = True
         turn._turn_landed = _turn_landed
-        if turn._stop_reason == STOP_REASON_END_TURN:
-            # Only a turn that ran to its end, as every engine notes it: this
-            # attempt's release then confirms the inline results the turn
-            # received (``kiro_crew.parent_turns``), so a child it read back
-            # plays no second turn on any tab. Any other end
-            # revokes them and the completion is delivered. A recovery this
-            # turn re-queues is its own claim, so it never confirms these.
+        if turn._stop_reason == STOP_REASON_END_TURN or _quiet_cancel_kept(turn):
+            # Release confirms the inline child results this prompt kept,
+            # so a child it read back plays no second turn on another tab.
             note_turn_landed(state.sessions, session_key)
+        if turn._stop_reason == STOP_REASON_END_TURN:
             # The whole reply (_answer_text keeps only the segment after the last
             # tool call), without control notices or steering acks.
             _whole_answer = strip_steering_markers(
@@ -1387,6 +1466,26 @@ def _emit_ttft_metric(t0: float, session_key: str, *, is_new: bool, resumed: boo
         )
     except Exception:
         logger.debug("TTFT metric emission failed", exc_info=True)
+
+
+def _unrecorded_usage(turn: _ChatTurn) -> TurnUsage:
+    """What the engine has billed *turn* and nothing has noted yet. Never raises.
+
+    The billing is left on the provider, and a turn that never took its snapshot of it
+    (``_turn_stats0``) sent no prompt.
+    """
+    if turn._turn_usage_noted or turn._turn_stats0 is _NO_PRIOR_STATS:
+        return TurnUsage()
+    return provider_last_turn_usage(turn.client, since=turn._turn_stats0, consume=False)
+
+
+def _note_unrecorded_billing(turn: _ChatTurn) -> None:
+    """Note the billing of a turn whose ending wrote no usage row. Never raises.
+
+    An attempt that failed before its first token and queued its own retry is one: the
+    engine can still have billed it.
+    """
+    _note_turn_billed(turn, _unrecorded_usage(turn))
 
 
 class _AbnormalTurnEvent:

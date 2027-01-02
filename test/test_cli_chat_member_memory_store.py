@@ -73,7 +73,6 @@ async def _run_chat(
 
     monkeypatch.setattr(cli_chat, "build_provider_factory", factory)
     monkeypatch.setattr(cli_chat, "start_run", start_run)
-    monkeypatch.setattr("kiro_crew.agent_sdk.backends.ensure_kiro_cli_kas_verdict", lambda: None)
     with pytest.raises(_StopAtStart):
         await cli_chat._chat("hi", None, agent)
     assert len(built) == 1
@@ -270,7 +269,6 @@ def test_a_bot_that_cannot_be_bound_never_starts(stores, monkeypatch, capsys, js
     monkeypatch.setattr("kiro_crew.execution_context.resolve_member_execution", refuse)
     monkeypatch.setattr(cli_chat, "build_provider_factory", lambda cfg: lambda *a, **k: MagicMock())
     monkeypatch.setattr(cli_chat, "start_run", start_run)
-    monkeypatch.setattr("kiro_crew.agent_sdk.backends.ensure_kiro_cli_kas_verdict", lambda: None)
     with pytest.raises(SystemExit) as exited:
         cli_chat._run_chat("hi", None, agent=BOT, json_result=json_result)
 

@@ -55,7 +55,7 @@ import {
 } from '../components/appstore/registryFetchNoticeFooter'
 
 const NOTICE = 'registry-fetch-notice'
-const CATALOG_UNREACHABLE = 'Could not reach the official app catalog, so the store is showing its offline list.'
+const CATALOG_UNREACHABLE = 'The official app catalog could not be reached, and the store shows its offline list.'
 
 function renderPage(qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   return render(

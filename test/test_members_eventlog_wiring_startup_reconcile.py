@@ -142,7 +142,7 @@ class TestStartupReconcile:
         ids=["no-digest", "degraded-to-defaults"],
     )
     def test_bad_provenance_withholds_the_config_write_but_not_the_closers(
-        self, monkeypatch, stamp, degraded
+        self, monkeypatch, caplog, stamp, degraded
     ):
         """Unnamed or unfaithful config withholds the correcting write, nothing else.
 
@@ -178,6 +178,11 @@ class TestStartupReconcile:
             "the projection was corrected from a config that names no bytes or is "
             "degraded to defaults"
         )
+        assert not [
+            record.getMessage()
+            for record in caplog.records
+            if record.name == "kiro_crew.eventlog_hooks" and record.levelno > logging.DEBUG
+        ], "the withheld config write reached the start output, in internal terms"
 
     def test_writes_one_closer_each_then_nothing_on_rerun(self):
         cfg = _fake_config({CREW: _agent()})

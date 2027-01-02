@@ -11,9 +11,9 @@
  *  same mode gate as the session list: a
  *  personal Crew, one that cannot attribute, or one whose mode is not known yet
  *  shows none. A bubble is stricter: while the mode is not known a stamped
- *  message is drawn apart, unnamed, once the viewer is known not to be its
- *  sender, and with the viewer not known either it is drawn as nobody's
- *  (`otherSender`'s `held`). A message an app sent is the one exception: it
+ *  message is drawn apart, unnamed, once the viewer and every id the mode read
+ *  names them by are known not to be its sender, and otherwise it is drawn as
+ *  nobody's (`otherSender`'s `held`). A message an app sent is the one exception: it
  *  always names the app, by its display name (`AppSenderByline`). */
 import { useContext, useMemo, useSyncExternalStore, type ReactNode } from 'react'
 import { ReactReduxContext } from 'react-redux'
@@ -46,30 +46,36 @@ interface SenderDrawing {
   sender: PublicPrincipal | null
   /** The Crew is known to attribute, so the sender's name shows. */
   named: boolean
-  /** Neither the Crew's attribution nor the reader is known: the reads are
-   *  pending, or failed with no answer. The message is then drawn as nobody's. */
+  /** Neither the Crew's attribution nor every id of the reader is known: the
+   *  reads are pending, or failed with no answer. The message is then drawn as
+   *  nobody's. */
   held: boolean
 }
 
 /** The one sender rule. Only a Crew known not to attribute skips the viewer
  *  rule (`bylineFor`); while that is not known yet (`useTeamAttributionState`
- *  is `null`) a known viewer still decides `sender`, so a teammate's message is
- *  drawn apart rather than as the reader's own, and no name shows until the
- *  Crew is known to attribute.
- *  With the viewer not known either, the message is `held`: it is not the
+ *  is `null`) a viewer known with every id the mode read names them by
+ *  (`viewer_ids`) still decides `sender`, so a teammate's message is drawn
+ *  apart rather than as the reader's own, and no name shows until the Crew is
+ *  known to attribute.
+ *  A message stamped with the viewer's own id is theirs. Any other, with the
+ *  viewer or those ids not known, is `held`: the owner writes under more than
+ *  one id, so an id that is not the viewer's may still be theirs. A held
+ *  message is not the
  *  reader's own (no fill, and the heading speaks the stamp's name, never
  *  "You"), and it is not a teammate's (it keeps the side every user row starts
  *  on, with no name). Both wrong drawings are thereby avoided: a teammate's
  *  message is never claimed as the reader's, and a personal Crew operator's
  *  own sends, which are stamped too, are not moved across or named while (or
- *  because) both reads have no answer. Either read answering ends it. */
+ *  because) both reads have no answer. The mode read answering ends it; the
+ *  viewer read alone ends it only for a message stamped with the viewer's own id. */
 function otherSender(author: PublicPrincipal, team: boolean | null, reader: Reader): SenderDrawing {
   const selfId = bylineSelfId(reader.viewer)
   const own = selfId !== '' && !!reader.ids?.includes(author.id)
   return {
     sender: team === false || own ? null : bylineFor(author, selfId),
     named: team === true,
-    held: team === null && selfId === '',
+    held: team === null && (selfId === '' || (reader.ids === undefined && bylineFor(author, selfId) !== null)),
   }
 }
 
@@ -99,10 +105,26 @@ export function useOwnMessage(meta: Record<string, unknown> | undefined): boolea
   return drawn.sender === null && !drawn.held
 }
 
+/** Classify each user row by the bubble's sender rule. Unstamped rows are
+ *  own; stamped rows may be held while sender attribution is unresolved.
+ *  The reader and the Crew's mode are read once for the whole transcript. */
+export function useSenderTest(): (meta: Record<string, unknown> | undefined) => 'own' | 'other' | 'held' {
+  const team = useTeamAttributionState()
+  const reader = useReader()
+  return (meta) => {
+    const author = messageAuthor(meta)
+    if (!author) return 'own'
+    const drawn = otherSender(author, team, reader)
+    if (drawn.held) return 'held'
+    return drawn.sender === null ? 'own' : 'other'
+  }
+}
+
 function useReader(enabled = true): Reader {
   const mode = useSharedCrewMode(false).data
   const viewer = useSharedCrewViewer(enabled).data ?? mode?.viewer
-  return { viewer, ids: mode?.viewer?.id === viewer?.id ? mode?.viewer_ids : undefined }
+  // A mode answer that names this viewer and lists no other ids says they have none.
+  return { viewer, ids: mode?.viewer && mode.viewer.id === viewer?.id ? mode.viewer_ids ?? [] : undefined }
 }
 
 function useOtherSender(author: PublicPrincipal): SenderDrawing {

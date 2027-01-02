@@ -16,8 +16,9 @@ in ``VOCABULARY_PATHS``, which is what lets its ``ACP_BACKEND*`` names be define
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from types import MappingProxyType
+from typing import Any
 
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_ANTIGRAVITY,
@@ -149,10 +150,11 @@ ACP_BACKENDS_STEER = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS})
 # awaiting the user is not cancelled by a steer (it is delivered at the SDK's
 # ``later`` priority), and Crew's reject is the adapter's ``reject`` option, a
 # ``deny`` without ``interrupt`` that does not end the turn. So unlike codex a
-# denial drops nothing, and the steer is reported consumed when the turn ends
-# with ``end_turn``; a failed turn queues it, and a cancelled turn queues every
-# steer except the ones a model cycle had already started on, which claude keeps
-# (``acp.steering_wire.ClaudeSteerRuns``). claude runs one adapter per
+# denial drops nothing. The steer is reported consumed while the turn runs, once a
+# model cycle has started on it (``acp.steering_wire.ClaudeSteerRuns``): claude then
+# has it in its conversation, so no later ending queues it, a refusal included. One
+# no cycle had started on is reported when the turn ends with ``end_turn`` and is
+# queued when the turn is cancelled or fails. claude runs one adapter per
 # session, so ``AcpClient`` speaks the request for it, and only when the handshake
 # advertised it. A LIVE capture against claude-agent-acp 0.115.0, driven through
 # ``AcpClient``: ``test/fixtures/acp_frames/claude/steering-live.jsonl``. A steer sent
@@ -160,9 +162,23 @@ ACP_BACKENDS_STEER = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS})
 # ``injected``; the model's next request carried the tool result and then the steered
 # text, and the turn ended ``end_turn``.
 #
-# pi is a member on a LIVE capture against pi-acp 0.0.35 over pi 1.8.0, driven through
-# Crew's own ``AcpClient``: ``test/fixtures/acp_frames/pi/steering-live.jsonl``. pi-acp
-# has no steer verb, and a second ``session/prompt`` lands in its turn queue as a new
+# That hold is the fallback. claude-agent-acp also advertises
+# ``agentCapabilities._meta.claudeCode.promptQueueing`` (every release from 0.24.0),
+# and then ``AcpClient`` sends a claude steer as a second ``session/prompt`` instead
+# (``acp.claude_queued_steer``), with no hold: the adapter pushes it onto the
+# running query with no priority, Claude Code reads that as ``next`` and drains it
+# at its next step, beside the next tool result, without backgrounding the running
+# tool, so no steer waits behind a call that never gets a terminal update. The
+# adapter answers the running prompt ``end_turn`` when
+# Claude Code takes the steer in, and the steer's prompt owns the rest of the work,
+# so the turn goes on until that answer. claude stays out of
+# ``ACP_BACKENDS_STEER_CONCURRENT_PROMPT``: the verb is chosen per session, by the
+# advertisement, and the steer keeps this set's capability rows.
+#
+# pi is a member on a LIVE capture against pi-acp 0.0.36 over pi 1.11.0, driven through
+# Crew's own ``AcpClient``: ``test/fixtures/acp_frames/pi/steering-live.jsonl``. Crew
+# sends pi-acp no steer request (0.0.36 advertises ``_session/steering``, which Crew
+# does not send pi), and a second ``session/prompt`` lands in its turn queue as a new
 # turn after the running one, so no request reaches the turn; the steer bypasses the
 # adapter. ``AcpClient`` writes it as a file sealed for Crew's gate extension inside
 # pi (``acp.harness.pi_steer``: owner-only directory the sandbox mounts read-only,
@@ -273,8 +289,8 @@ ACP_BACKENDS_STEER_RETRACT = frozenset({ACP_BACKEND_KIRO})
 # sends. They do not all answer it the same way, and that split is
 # ``ACP_BACKENDS_INLINE_COMPACTION``: kiro-cli ACKs the prompt then emits
 # ``_kiro.dev/compaction/status``, which ``wait_for_compaction()`` picks up, while
-# claude-agent-acp, codex-acp, opencode, mimocode, goose and pi finish the whole compaction
-# inside the ``session/prompt`` turn.
+# claude-agent-acp, codex-acp, opencode, mimocode, goose, pi and strands finish the whole
+# compaction inside the ``session/prompt`` turn.
 #
 # opencode is a member on a LIVE capture although its ``available_commands_update``
 # lists no ``compact``: it serves ``/compact`` from its PROMPT handler, so the command
@@ -296,22 +312,22 @@ ACP_BACKENDS_STEER_RETRACT = frozenset({ACP_BACKEND_KIRO})
 # lane's pin): without it a session held at 50k tokens over three turns never
 # compacted.
 #
-# goose is a member on a LIVE capture, measured on goose 1.62.0. Driven over four turns,
-# its ``usage_update.used`` climbed 1167 -> 1241 -> 1315 -> 1390. A ``/compact`` prompt then
-# answered ``Compaction complete`` inside the turn, read ``used: 68``, and returned
+# goose is a member on a LIVE capture, measured on goose 1.64.0. Driven over four turns,
+# its ``usage_update.used`` climbed 1181 -> 1267 -> 1353 -> 1438. A ``/compact`` prompt then
+# answered ``Compaction complete`` inside the turn, read ``used: 64``, and returned
 # ``stopReason: end_turn`` with no status frame after it. The next ORDINARY turn read
-# 1265, below the pre-compact peak. The drive is committed as evidence:
+# 1280, below the pre-compact peak. The drive is committed as evidence:
 # ``test/fixtures/acp_frames/goose/compact-live.jsonl``. Its source agreed before the
 # drive did: ``Agent::reply`` routes ``/compact`` through ``execute_command`` to
 # ``handle_compact_command``, and ``command_starts_turn("/compact")`` is false.
 #
-# pi is a member on a LIVE drive against pi-acp 0.0.35 over pi 1.8.0, taken with
+# pi is a member on a LIVE drive against pi-acp 0.0.36 over pi 1.11.0, taken with
 # ``scripts/capture_acp_compaction.py`` and a locally served model named in pi's own
 # ``models.json``. Over four ordinary turns its ``usage_update.used`` climbed
-# 13388 -> 25408 -> 37428 -> 49449. A ``/compact`` prompt then answered pi's own
+# 13437 -> 25481 -> 37526 -> 49570. A ``/compact`` prompt then answered pi's own
 # ``Compaction completed`` chunk and returned ``stopReason: end_turn`` with no
 # ``usage_update`` and no status frame after it, and the next ORDINARY turn -- which
-# added another ~12k-token prompt -- read 13450, below the pre-compact peak. The
+# added another ~12k-token prompt -- read 13518, below the pre-compact peak. The
 # drive is committed as evidence: ``test/fixtures/acp_frames/pi/compact-live.jsonl``.
 # The source agrees: pi-acp intercepts ``/compact`` in ``prompt()``, awaits
 # ``session.proc.compact(...)`` and returns ``{ stopReason: "end_turn" }``.
@@ -362,9 +378,26 @@ ACP_BACKENDS_STEER_RETRACT = frozenset({ACP_BACKEND_KIRO})
 # drive with one-word turns added ~23 tokens each, so its summary was longer than the
 # history it replaced and ``used`` rose.
 #
-# deepseek is the one non-member:
+# strands is a member through Crew's own gate module, not through the Strands CLI:
+# the CLI's project-mode ACP parses no slash command, so ``/compact`` would reach the
+# model as text. The gate module is the project the CLI runs, and its stream wrapper
+# serves the command for the agent the CLI serves: the model is sent the summary
+# request only (the SDK's ``SummarizingConversationManager``, the call the CLI's own
+# worker makes for its terminal UI), the session snapshot is saved, and the turn
+# answers its own line and ends ``end_turn``. Driven over stdio on Strands CLI 0.7.1
+# with a scripted model that reports the size of each request
+# (``scripts/capture_strands_frames.py``):
+# ``test/fixtures/acp_frames/strands/compact-live.jsonl``. Four ordinary turns read
+# ``used`` 72 -> 549 -> 1027 -> 1504, the ``/compact`` turn read 150 and ended
+# ``end_turn`` with no status frame after it, and the next ordinary turn read 568.
+# A second process that loads the session replays the summary and the two messages
+# kept after it (``compact-reload-live.jsonl``). A summary call that fails, or a
+# cancel during it, leaves the history as it was.
+#
+# deepseek and antigravity are not members. For deepseek
 # :data:`ACP_BACKENDS_CONTEXT_RECYCLE` carries the consequence, because deepseek
 # reports no compaction at all, so a decline leaves its context unbounded.
+# antigravity is in no compaction set: no drive of one has been taken for it.
 ACP_BACKENDS_COMPACT = frozenset(
     {
         ACP_BACKEND_KIRO,
@@ -376,6 +409,7 @@ ACP_BACKENDS_COMPACT = frozenset(
         ACP_BACKEND_PI,
         ACP_BACKEND_COPILOT,
         ACP_BACKEND_MIMOCODE,
+        ACP_BACKEND_STRANDS,
     }
 )
 
@@ -462,7 +496,9 @@ ACP_BACKENDS_CONTEXT_RECYCLE = frozenset({ACP_BACKEND_DEEPSEEK})
 # opencode, which sends no status frame at all; goose (``Compaction complete``
 # chunk); pi (``Compaction completed`` chunk); copilot, whose chunk and
 # ``usage_update`` land before its ``end_turn``; mimocode, whose turn streams the
-# summary and ends ``end_turn`` (``test/fixtures/acp_frames/mimocode/compact-live.jsonl``).
+# summary and ends ``end_turn`` (``test/fixtures/acp_frames/mimocode/compact-live.jsonl``);
+# strands, whose gate module answers ``Conversation compacted`` and a ``usage_update``
+# before its ``end_turn`` (``test/fixtures/acp_frames/strands/compact-live.jsonl``).
 ACP_BACKENDS_INLINE_COMPACTION = frozenset(
     {
         ACP_BACKEND_CLAUDE,
@@ -472,12 +508,73 @@ ACP_BACKENDS_INLINE_COMPACTION = frozenset(
         ACP_BACKEND_PI,
         ACP_BACKEND_COPILOT,
         ACP_BACKEND_MIMOCODE,
+        ACP_BACKEND_STRANDS,
     }
 )
 
+# Members of ``ACP_BACKENDS_COMPACT`` whose automatic ``/compact`` never costs them the
+# session when it does not help. Two cases, one answer (the failure cooldown, then
+# another try at the first threshold reading after it):
+#
+#   * the ``/compact`` FAILS (an error, a timeout, a turn that ends with no result);
+#   * the ``/compact`` completes but frees too little while the reading stays
+#     critical (``_judge_compact_effect``: under 5 points, at 95% or more).
+#
+# Every other member that does not compact on its own answers the first with a
+# restart (``CompactionCoordinator._restart_after_failure``: the agent goes on from
+# a recent excerpt of the conversation) and the second with a reset
+# (``_reset_still_critical``: the successor starts with nothing). Both drop the
+# agent's own history, so, like the recycle ``ACP_BACKENDS_CONTEXT_RECYCLE`` grants,
+# neither is something a harness takes on by joining another set.
+#
+# strands is the member. Its ``/compact`` is Crew's gate module asking the session's
+# own model for a summary, so it fails whenever that one model call does (a
+# throttle, an outage, a key refused at that moment), which says nothing about the
+# session; and it frees little whenever most of the context sits in the last
+# exchange, which the summarizer keeps. Until it joined ``ACP_BACKENDS_COMPACT`` Crew
+# never ended a Strands session at the threshold: it declined, and the context was
+# left to the project's own Strands context manager (strands-harness's
+# ``context_manager`` defaults to ``"auto"``), which shortens an oversized block
+# inside the next turn and keeps every message. An unhelpful compaction keeps that
+# answer, so the change that gave Strands ``/compact`` cannot cost a Strands
+# conversation its history.
+#
+# This is NOT a claim that Strands compacts on its own
+# (``ACP_BACKENDS_HARNESS_MANAGED_COMPACTION``): an operator's project may switch
+# its context manager off, and at the threshold a compaction that works is still
+# Crew's to run. And it does not reach a rotation: with
+# ``session.compaction_method`` set to ``soft`` the operator has asked for a restart
+# at the threshold, and a Strands chat is rotated there like every other chat.
+#
+# Measured through Crew's own ``SessionManager`` and ``AcpProvider`` on Strands CLI
+# 0.7.1 with a scripted model. A summary call that fails at the threshold: the
+# session id and the process stayed, and the next two turns were sent 5 and 7
+# messages, as on a build that never sent the ``/compact``. A summary that works
+# and frees 0.2 points at 99%: the same session and process; the next turn was
+# sent 4 messages where that build sends 5, because the compaction had replaced the
+# first exchange with its summary, and the turn after it was shortened by the
+# project's own context manager on both (``test/test_strands_compact.py``).
+#
+# A kept session keeps its process, and the CLI's worker runs one prompt at a
+# time: while a turn runs it answers the next prompt "The Python agent is busy".
+# So when Crew's wait for its own ``/compact`` runs out, it cancels that turn and
+# waits for its end before it keeps the session
+# (``session_compaction_kept_session``). Measured the same way with a
+# summary call of 100 s under a 60 s budget: Crew gave up after 65 s, the two
+# prompts sent at once were answered and sent 5 and 7 messages, and the summary
+# that returned later changed nothing. A cancel that does not end the turn within
+# its bound is the one case that restarts a member's session.
+#
+# The channels, the Task Runner and the CLI chat send their ``/compact`` through
+# ``messaging.commands.start_compaction``, which has a wait of its own (120 s) and
+# takes the same cancel for a member. Slack, Discord and Telegram discard the
+# native conversation after a failed ``/compact`` on every other backend; for a
+# member they reply that it failed and keep the conversation.
+ACP_BACKENDS_UNHELPFUL_COMPACT_KEEPS_SESSION = frozenset({ACP_BACKEND_STRANDS})
+
 # Inline-compaction members whose compaction pair may arrive UNMARKED, and so are
 # read by ``_dispatch.CODEX_COMPACTION_TITLE`` on a ``think`` call plus the start's
-# ``toolCallId``. codex is the member: codex-acp 2.13.0 sends the pair with no
+# ``toolCallId``. codex is the member: codex-acp 2.15.0 sends the pair with no
 # ``_meta``, captured in ``test/fixtures/acp_frames/codex/compact-live.jsonl``.
 # Every other member is read by the marker alone, so its own ``think`` call with
 # that title is never taken for a compaction.
@@ -518,14 +615,16 @@ ACP_BACKENDS_SENT_IMAGE_RECORD = frozenset(
 #
 # One reader is the send-once binding in ``build_message``
 # (``context_assembly.turn_message``, through ``LLMProvider.reports_compaction``):
-# in the set the reply-format rules block and the ``[RUNTIME]`` and ``[PROJECT]``
-# lines are bound as the provider's delivery envelopes, so the engine is sent
+# in the set the reply-format rules block and the rest of
+# ``essential_delivery.SEND_ONCE_SLOTS`` (the ``[RUNTIME]`` and ``[PROJECT]`` lines, say)
+# are bound as the provider's delivery envelopes, so the engine is sent
 # each once per conversation and again after a compaction; outside it, and on a
 # harness that is not known, they are sent on every message, so a compaction the
 # harness ran on its own can never leave a conversation without them
 # (harness-parity H6). Its other reader is the slim resume in the same function:
 # in the set, a resume whose caller read the re-injection mark unset re-sends no
-# lessons, owner preferences or steering, since only a compaction takes them out.
+# lessons, owner preferences or steering, since only a compaction takes them out
+# (on claude the steering is re-sent when the new process loads less of it itself).
 ACP_BACKENDS_COMPACTION_REPORTED = ACP_BACKENDS_SENT_IMAGE_RECORD
 
 # How long each backend's provider keeps a conversation's prompt prefix cached
@@ -774,12 +873,30 @@ ACP_BACKENDS_NATIVE_CHILD_CANCEL = frozenset({ACP_BACKEND_CLAUDE})
 # ``tool-calls/renderer.js`` ``toolCall`` 134, ``refinement`` 160,
 # ``partialRefinement`` 178). Both are standard ACP frames; the shapes are pinned by
 # ``test/fixtures/acp_frames/claude/builtins-bash-edit-webfetch-live.jsonl`` and
-# ``read-image.jsonl``. kiro-cli stays out: its first ``tool_call`` already names
-# the call, and the ``tool_call_update`` that ends a failed call titles it with the
-# bare tool name (``write``, ``use_aws``, ``knowledge`` in the
+# ``read-image.jsonl``. pi is a member from pi-acp 0.0.36: its ``tool_call`` names a
+# ``bash`` call ``bash``, and the ``pending`` ``tool_call_update`` after it carries the
+# command as the ``title`` (``test/fixtures/acp_frames/pi/permission-request-live.jsonl``,
+# ``steering-live.jsonl``, ``zero-tools-refused-live.jsonl``); no pi capture has an
+# update whose title is worse than the call's first one. kiro-cli stays out: its first
+# ``tool_call`` already names the call, and the ``tool_call_update`` that ends a failed
+# call titles it with the bare tool name (``write``, ``use_aws``, ``knowledge`` in the
 # ``acp_frames/kiro/`` captures), which would replace the better title on the card.
 # So does every harness no capture shows refining a generic first title.
-ACP_BACKENDS_TOOL_TITLE_REFINEMENT = frozenset({ACP_BACKEND_CLAUDE})
+ACP_BACKENDS_TOOL_TITLE_REFINEMENT = frozenset({ACP_BACKEND_CLAUDE, ACP_BACKEND_PI})
+
+# Backends whose ``tool_call`` can be the call's whole report, so a ``tool_call`` that
+# already carries a terminal status is read as the call's result too, by ``AcpClient``
+# and by the shared ``parse_session_update`` (``settles_on_arrival``).
+# claude-agent-acp 0.101.0, 0.113.0 and 0.115.0 (the Real Adapter Contract pin) send a
+# sub-agent launch that fails (an unknown agent type, a denied launch) and a ``SendMessage`` they
+# do not deliver to a child as one such ``tool_call`` and send no ``tool_call_update``
+# for it (``unexposedControlFallback`` in their ``native-subagents.js``). pi and KAS stay out:
+# their captures follow a terminal ``tool_call`` with a terminal ``tool_call_update``
+# for the same call (``acp_frames/pi/session-load-live.jsonl``,
+# ``acp_frames/kas/mcp-live-apply-live.jsonl``), and pi's update carries the
+# status to read (``failed`` after ``completed``), so the update stays their one
+# result. So does every harness no capture or source shows ending a call that way.
+ACP_BACKENDS_SETTLED_TOOL_CALL = frozenset({ACP_BACKEND_CLAUDE})
 
 # Backends whose native compaction reports the summary the harness kept, so
 # ``AcpClient`` carries it on the ``completed`` compaction event
@@ -826,6 +943,18 @@ ACP_BACKENDS_HARNESS_OWNED_SLASH_COMMANDS = frozenset({ACP_BACKEND_CLAUDE})
 ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS = frozenset({ACP_BACKEND_KAS})
 #: The ``_meta.kiro.type`` of such a row; the only type forwarded.
 ADVERTISED_PROMPT_TYPE = "prompt"
+
+
+def advertises_prompt(commands: Iterable[Mapping[str, Any]], name: str) -> bool:
+    """Whether *commands*, the rows a session advertised, list the prompt *name*: a row
+    of :data:`ADVERTISED_PROMPT_TYPE` under that name or under the name as written.
+    """
+    return any(
+        row.get("type") == ADVERTISED_PROMPT_TYPE
+        and name in (row.get("name"), row.get("original_name"))
+        for row in commands
+    )
+
 
 # Backends where the dashboard answers ``/clear`` itself, by dropping the
 # conversation the way ``reset_conversation`` does, instead of sending it on.
@@ -904,7 +1033,8 @@ ACP_BACKENDS_LOCAL_CLEAR = frozenset(
 #   session/load, authenticate, session/prompt and session/cancel, and nothing
 #   else. It sends no ``available_commands_update`` and its prompt handler parses
 #   no slash at all, so every command (``/clear``, ``/help``, ``/context``) reaches
-#   the model as text (Strands CLI 0.7.0, ``cli/acp-python.js``).
+#   the model as text (Strands CLI 0.7.1, ``cli/acp-python.js``). ``/compact`` alone
+#   is served, by Crew's gate module (``ACP_BACKENDS_COMPACT``).
 #
 # kiro is not a member: it runs its commands over ``_kiro.dev/commands/execute``.
 # claude is not a member: its harness owns its own command set. codex, opencode,
@@ -1019,10 +1149,11 @@ ACP_BACKENDS_STRUCTURED_REFUSAL = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS})
 # ``ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR``'s).
 # opencode, goose and deepseek are not members: none of them was read writing a
 # provider failure as message text.
-# pi is not a member: pi-acp writes nothing of a failed model call and ends it
-# ``end_turn``; Crew's gate extension reports the failure as a nonce-bound notify
-# envelope instead, which ``AcpClient``'s read loop fails the turn on
-# (``acp.pi_steer_turn.model_error``).
+# pi is not a member: pi-acp 0.0.35 writes nothing of a failed model call and ends
+# it ``end_turn``, and 0.0.36 fails the prompt with pi's text alone (an internal
+# error, or authentication required); Crew's gate extension reports the failure as a
+# nonce-bound notify envelope, which ``AcpClient``'s read loop fails the turn on
+# unless pi-acp answered authentication required (``acp.pi_steer_turn``).
 ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR = frozenset({ACP_BACKEND_CODEX})
 
 # Backends that send a turn's provider failure as an ``agent_message_chunk`` and
@@ -1042,10 +1173,11 @@ ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR = frozenset({ACP_BACKEND_CODEX})
 # gives. Membership lets ``AcpClient.stream_events`` hold the first chunk of each
 # message until the next event and, when a credential error ends the turn right
 # after it, put its text on that error instead of the reply
-# (``acp.failure_text_hold``). It is read only there, so a claude chat on the
-# shared runtime (the ACP runtime sharing preview, off for claude by default)
-# still shows that text as a reply.
-# codex is not a member: its failure text ends the turn on ``end_turn``
+# (``acp.failure_text_hold``). A claude chat on the shared runtime (the ACP
+# runtime sharing preview, off for claude by default) reads membership only to keep
+# that text from marking a steer read, and still shows it as a reply.
+# codex is not a member: its failure text ends the turn on ``end_turn``, or from
+# codex-acp 2.16.1 on a bare ``Codex turn failed.`` read the same way
 # (``ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR``), and it runs on the shared
 # runtime, not on ``AcpClient``.
 # kiro-cli, kas, opencode, goose, deepseek, pi, copilot, strands, mimocode and
@@ -1061,7 +1193,7 @@ ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR = frozenset({ACP_BACKEND_CLAUDE})
 # claude, opencode, goose, codex and antigravity as token counts on the ``session/prompt``
 # result's ``usage`` (acp_frames/claude/session.jsonl, acp_frames/opencode/session-live.jsonl,
 # acp_frames/goose/turn-live.jsonl, acp_frames/codex/session-live.jsonl,
-# acp_frames/antigravity/turn-live-tools.jsonl). codex-acp 2.13.0
+# acp_frames/antigravity/turn-live-tools.jsonl). codex-acp 2.15.0
 # answers ``usage: null`` on a turn the provider refused (acp_frames/codex/turn-usage-null-live.jsonl,
 # an HTTP 503), which ``parse_prompt_token_usage`` reads as no counts.
 ACP_BACKENDS_REPORT_USAGE = frozenset(
@@ -1076,6 +1208,12 @@ ACP_BACKENDS_REPORT_USAGE = frozenset(
     }
 )
 
+# The members of ACP_BACKENDS_REPORT_USAGE whose turns are billed in CREDITS: kiro-cli
+# (acp_frames/kiro/compaction-live.jsonl) and KAS (acp_frames/kas/turn-usage-live.jsonl).
+# A turn's credit cap runs on these alone: on any other backend the credits stay 0, so the
+# cap would never be reached.
+ACP_BACKENDS_BILL_CREDITS = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS})
+
 # Backends whose AcpClient reads stdout between turns, so a turn the agent starts
 # on its own (a background task finished) is seen when it happens rather than by
 # the next prompt. A member must stream such a turn while no prompt is in flight
@@ -1085,8 +1223,8 @@ ACP_BACKENDS_REPORT_USAGE = frozenset(
 # prompt timeout, so it stays out until its end signal is known.
 # KAS marks both ends of a turn it starts (a background job's wake): a
 # ``session_info_update`` ``turn_start`` and ``turn_end``. Its sessions read such a
-# turn only while their chat has background jobs on (the ``kas_background_jobs``
-# Feature Preview, ``acp.kas_background_jobs``); every other KAS session's queue is
+# turn only while their chat has background jobs on (``acp.kas_background_jobs``);
+# every other KAS session's queue is
 # not watched, so it runs as before.
 # kiro-cli's own engine (``kiro``) sends no job frames and marks no turn it starts,
 # so it stays out.

@@ -29,7 +29,7 @@ afterEach(() => {
 
 describe('GlobalHotkeyRow', () => {
   it.each([
-    ['fell back to the default', { accelerator: 'Alt+Shift+K', requested: 'Ctrl+Shift+J' }, /so the default is used instead/],
+    ['fell back to the default', { accelerator: 'Alt+Shift+K', requested: 'Ctrl+Shift+J' }, /and the default is used instead/],
     ['could not be registered', { accelerator: '', requested: 'Alt+Shift+K' }, /Another app may already be using it/],
     ['is bound as asked', { accelerator: 'Alt+Shift+K', requested: 'Alt+Shift+K' }, null],
     ['is turned off', { accelerator: '', requested: '' }, null],

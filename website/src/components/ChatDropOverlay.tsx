@@ -18,6 +18,14 @@ type DropTargetProps = {
 const FILE_COPY_DROP_EFFECT: DataTransfer['dropEffect'] = 'copy'
 const BOB_CYCLE_SECONDS = 2.8
 
+/** The drop handlers of a pane that takes no file (a read-only one, or one whose session
+ *  is still opening): a dropped file attaches nothing (no upload, no overlay), and the
+ *  browser still does not open it in the tab. */
+export const READ_ONLY_DROP = {
+  onDragOver: (e: ReactDragEvent) => { e.preventDefault() },
+  onDrop: (e: ReactDragEvent) => { e.preventDefault() },
+} as const
+
 /**
  * Owns one file drag across an entire chat pane. A depth counter absorbs the
  * enter/leave pairs emitted while the pointer crosses nested chat controls,

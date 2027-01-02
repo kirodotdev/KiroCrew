@@ -18,10 +18,6 @@ const mockApi = vi.hoisted(() => ({
   acpBackends: vi.fn(),
 }))
 vi.mock('../api/client', () => ({ api: mockApi }))
-vi.mock('../providers', () => ({
-  useProvider: () => ({ displayName: 'kiro', labels: { pluginRegistryName: 'Packages' } }),
-}))
-vi.mock('../components/McpBrowserModal', () => ({ default: () => null }))
 
 import { ApiError } from '../api/apiError'
 import McpTab from '../pages/overview/McpTab'
@@ -64,13 +60,22 @@ describe('McpUnreadableFilesNotice', () => {
 
     const line = await screen.findByTestId('mcp-unreadable-file', undefined, WAIT)
     expect(line).toHaveTextContent(
-      'Kiro Crew could not read ~/.kiro/settings/mcp.json because it is saved as UTF-16; re-save it as UTF-8. Its MCP servers are not listed.',
+      'Kiro Crew could not read ~/.kiro/settings/mcp.json because it is saved as UTF-16; re-save it as UTF-8. Its MCP servers may be missing from this list.',
     )
 
     mockApi.mcpUnreadableFiles.mockResolvedValue({ files: [] })
     vi.setSystemTime(new Date('2026-11-11T00:00:05Z'))
     await qc.invalidateQueries({ queryKey: ['mcp-servers'] })
     await waitFor(() => expect(screen.queryByTestId('mcp-unreadable-file')).toBeNull(), WAIT)
+  })
+
+  it('says why no chat gets a change while the gateway cannot write the agent config', async () => {
+    mockApi.mcpUnreadableFiles.mockResolvedValue({ files: [], agent_config_blocked: 'this account cannot open a file. Run `chown` in a terminal, then restart Kiro Crew.' })
+    mountTab()
+
+    const line = await screen.findByTestId('mcp-agent-config-blocked', undefined, WAIT)
+    expect(line).toHaveTextContent('New chats do not get the MCP servers you change here, because this account cannot open a file. Run `chown` in a terminal, then restart Kiro Crew.')
+    expect(screen.queryByTestId('mcp-unreadable-file')).toBeNull()
   })
 
   it('says the check failed when the read fails', async () => {

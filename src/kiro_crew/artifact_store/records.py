@@ -223,7 +223,10 @@ def decode_meta(raw: Any, path: Path) -> Artifact:
         raise ValueError(f"meta.json version is not a finite number: {path}") from exc
     return Artifact(
         slug=str(slug),
-        name=str(raw.get("name", slug)),
+        # A null name (an edit outside the store) reads as the slug, like an absent
+        # one, never as the word None. created_at, updated_at, description and
+        # session_key keep str(): the guards, the sweep and the session scope compare them.
+        name=str(slug) if raw.get("name") is None else str(raw["name"]),
         kind=str(raw.get("kind", "widget")),
         kind_auto=bool(raw.get("kind_auto", False)),
         source=str(raw.get("source", "chat")),
@@ -244,6 +247,7 @@ def decode_meta(raw: Any, path: Path) -> Artifact:
             if isinstance(raw.get("source_mirror_pending"), str)
             else ""
         ),
+        source_mirror_pending_as_given=raw.get("source_mirror_pending_as_given") is True,
         folder_id=str(raw.get("folder_id") or ""),
         pinned=bool(raw.get("pinned", False)),
         session_key=str(raw.get("session_key", "")),
@@ -414,6 +418,7 @@ def decode_comments(raw_list: Any) -> _List[ArtifactComment]:
                 # store wrote them. Validate here if the file gets other writers.
                 scope=cast(CommentScope, str(raw.get("scope") or "private")),
                 author=str(raw.get("author") or ""),
+                author_id=str(raw.get("author_id") or ""),
                 is_agent=bool(raw.get("is_agent")),
                 body=str(raw.get("body") or ""),
                 anchor_quote=raw.get("anchor_quote"),
@@ -457,6 +462,8 @@ def encode_comments(comments: _List[ArtifactComment]) -> str:
             "created_at": c.created_at,
             "updated_at": c.updated_at,
         }
+        if c.author_id:
+            entry["author_id"] = c.author_id
         if c.provider:
             entry["provider"] = c.provider
         if c.parent_id:

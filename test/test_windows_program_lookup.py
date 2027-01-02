@@ -165,6 +165,36 @@ def test_config_edit_starts_the_editor_with_the_users_environment(monkeypatch, t
     assert seen["env"] == dict(os.environ)
 
 
+@pytest.mark.parametrize("windows", [False, True])
+@pytest.mark.parametrize("kind", ["unresolved", "with-arguments", "folder", "not-executable"])
+def test_an_editor_that_cannot_start_prints_one_line_and_exits_1(
+    monkeypatch, tmp_path, capsys, windows, kind
+):
+    folder = tmp_path / "an-editor-folder"
+    folder.mkdir()
+    plain = tmp_path / "not-executable"
+    plain.write_text("")
+    editor = {
+        "unresolved": "qrnoexist",
+        "with-arguments": "qrnoexist --wait",
+        "folder": str(folder),
+        "not-executable": str(plain),
+    }[kind]
+    # An empty PATH, so a bare name resolves nowhere whatever this host has installed.
+    monkeypatch.setenv("PATH", str(tmp_path / "empty-path"))
+    monkeypatch.setattr(pc, "IS_WINDOWS", windows)
+
+    with pytest.raises(SystemExit) as exc:
+        cli_config._run_editor(editor, tmp_path / "config.json")
+
+    assert exc.value.code == 1
+    err = capsys.readouterr().err
+    assert len(err.splitlines()) == 1
+    assert repr(editor) in err
+    assert "Set EDITOR to one program on PATH with no arguments" in err
+    assert err.rstrip().endswith("e.g. notepad" if windows else "e.g. vi")
+
+
 def _record_writes(monkeypatch, events: list[tuple[str, ...]]) -> None:
     """From here on, record the setting's ``os.unsetenv``/``os.putenv`` calls instead.
 
@@ -285,7 +315,7 @@ def test_a_failed_opener_child_reads_as_the_opener_failing(monkeypatch):
     ]
 
 
-def test_a_computer_use_launch_gets_the_users_environment(monkeypatch):
+def test_a_computer_use_launch_gets_the_users_lookup_and_no_other_gateway_variable(monkeypatch):
     seen: dict[str, object] = {}
     monkeypatch.setattr(
         launch_windows,
@@ -301,7 +331,31 @@ def test_a_computer_use_launch_gets_the_users_environment(monkeypatch):
 
     launch_windows.spawn_detached(str(Path("C:/Apps/app.exe")))
 
-    assert seen["env"] == dict(os.environ)
+    assert NAME not in seen["env"]
+    assert "PYTEST_CURRENT_TEST" in os.environ
+    assert "PYTEST_CURRENT_TEST" not in seen["env"]
+
+
+@pytest.mark.parametrize(("value", "kept"), [("1", True), (pc_runtime._NO_CWD_LOOKUP_OURS, False)])
+def test_a_computer_use_launch_keeps_the_users_own_lookup_switch(monkeypatch, value, kept):
+    seen: dict[str, object] = {}
+    monkeypatch.setattr(
+        launch_windows,
+        "subprocess",
+        _module_with(subprocess, Popen=lambda argv, **kwargs: seen.update(kwargs)),
+    )
+    monkeypatch.setattr(
+        launch_windows,
+        "platform_compat",
+        _module_with(launch_windows.platform_compat, CREATE_NEW_PROCESS_GROUP=0),
+    )
+    monkeypatch.setenv(NAME, value)
+
+    launch_windows.spawn_detached(str(Path("C:/Apps/app.exe")))
+
+    env = {k.upper(): v for k, v in seen["env"].items()}  # type: ignore[union-attr]
+    assert (env.get(NAME.upper()) == value) is kept
+    assert kept or NAME.upper() not in env
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows program lookup only")

@@ -19,6 +19,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from real_data_home import refuse_real_home
 
 from kiro_crew import context as context_module
 from kiro_crew.agent_sdk.provider_identity import PROVIDER_ACP
@@ -53,6 +54,7 @@ def env(tmp_path, monkeypatch):
     agents = home / ".kiro" / "agents"
     monkeypatch.setattr("kiro_crew.agent.KIRO_AGENTS_DIR", agents)
     monkeypatch.setattr("kiro_crew.agent_discovery._KIRO_AGENTS_DIR", agents)
+    refuse_real_home()  # KIROCREW_HOME, when set, still names the data home
     cfg = KiroCrewConfig.load()
     cfg.agents["writer"] = KiroCrewAgentConfig(
         kiro_agent="writer-template", description="A careful bilingual writer"

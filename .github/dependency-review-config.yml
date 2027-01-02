@@ -83,6 +83,16 @@ allow-dependencies-licenses:
   #   the Unicode data tables it embeds. https://github.com/dtolnay/unicode-ident/blob/1.0.26/LICENSE-UNICODE
   - pkg:cargo/target-lexicon       # Apache-2.0 WITH LLVM-exception — build-time only
   - pkg:cargo/unicode-ident        # (MIT OR Apache-2.0) AND Unicode-3.0 — build-time only
+  # The Rust Slack channel server (channel-servers/slack-rs/Cargo.lock):
+  # - unicode-normalization, via rmcp: (MIT OR Apache-2.0) AND Unicode-3.0, the same
+  #   permissive Unicode data-table license as unicode-ident above; it ships in the
+  #   binary. https://docs.rs/crate/unicode-normalization/0.1.26/source/LICENSE-UNICODE
+  # - webpki-root-certs, via reqwest's rustls-platform-verifier: CDLA-Permissive-2.0
+  #   (Mozilla's CA list). The verifier depends on it only for target_arch = "wasm32",
+  #   so it is in the lock file but never built into the shipped binaries.
+  #   https://docs.rs/crate/rustls-platform-verifier/0.7.1/source/Cargo.toml
+  - pkg:cargo/unicode-normalization  # (MIT OR Apache-2.0) AND Unicode-3.0 — ships in the Slack server binary
+  - pkg:cargo/webpki-root-certs      # CDLA-Permissive-2.0 — wasm32-only dependency, never built
 
   # Example — package ships MIT but GitHub reports "unknown":
   # - pkg:pypi/example-lib            # MIT — see https://github.com/org/example-lib/blob/main/LICENSE

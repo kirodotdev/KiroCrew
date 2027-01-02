@@ -1,5 +1,7 @@
 /**
- * "Test microphone" strip under the Speech-to-Text microphone picker.
+ * "Test microphone" for the Speech-to-Text microphone picker: a button beside the
+ * picker, and what the test reads in the picker's own row, so starting or stopping
+ * a test moves no row below it.
  *
  * Opens the selected input (or the system default) and shows its live level, so
  * a user can tell a working microphone from a muted, wrong or silent one before
@@ -10,7 +12,7 @@
  * Capture is released on Stop, when the picked device changes (the test
  * restarts on the new one), and on unmount, which covers leaving Settings.
  */
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { CircleStop, Mic } from 'lucide-react'
 
 import { Btn } from './ui'
@@ -27,6 +29,8 @@ interface Props {
   /** Whether an error may offer the "ask the agent" hand-off, which navigates
    *  away. The host turns it off while a sibling field holds an unsaved draft. */
   askAgent?: boolean
+  /** Draws the picker's row with the test's button and its status line in it. */
+  children: (button: ReactNode, status: ReactNode) => ReactNode
 }
 
 type State =
@@ -35,7 +39,7 @@ type State =
   | { kind: 'live'; label: string }
   | { kind: 'error'; message: string; handOff: boolean }
 
-export function MicTestStrip({ deviceId, onDevicesMayHaveChanged, askAgent = true }: Props) {
+export function MicTestStrip({ deviceId, onDevicesMayHaveChanged, askAgent = true, children }: Props) {
   const [state, setState] = useState<State>({ kind: 'idle' })
   const [level, setLevel] = useState(0)
   // One live capture at most. `run` invalidates a start that is still waiting
@@ -111,57 +115,58 @@ export function MicTestStrip({ deviceId, onDevicesMayHaveChanged, askAgent = tru
 
   const testing = state.kind === 'live' || state.kind === 'starting'
   const percent = Math.round(level * 100)
-  return (
-    <div className="-mt-1 mb-1 flex flex-col gap-1.5" data-testid="mic-test">
-      <div className="flex flex-wrap items-center gap-2">
-        {testing ? (
-          <Btn onClick={stop}>
-            <CircleStop className="lucide-inline" /> {i18nT('components.micTestStrip.stop')}
-          </Btn>
-        ) : (
-          <Btn onClick={() => void start(deviceId)}>
-            <Mic className="lucide-inline" /> {i18nT('components.micTestStrip.test')}
-          </Btn>
-        )}
-        {/* Live only: an empty track while the device is still opening reads
-            as a silent microphone. */}
-        {state.kind === 'live' && (
+  const button = testing ? (
+    <Btn onClick={stop}>
+      <CircleStop className="lucide-inline" /> {i18nT('components.micTestStrip.stop')}
+    </Btn>
+  ) : (
+    <Btn onClick={() => void start(deviceId)} aria-label={i18nT('components.micTestStrip.test')}>
+      <Mic className="lucide-inline" /> {i18nT('pages.settings.notificationsPanel.test')}
+    </Btn>
+  )
+  const status = (
+    <div className="flex items-center gap-2" data-testid="mic-test">
+      {/* Live only: an empty track while the device is still opening reads
+          as a silent microphone. */}
+      {state.kind === 'live' && (
+        <div
+          role="meter"
+          aria-label={i18nT('components.micTestStrip.level')}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={percent}
+          className="h-2 w-24 shrink-0 bg-border rounded-full overflow-hidden"
+        >
           <div
-            role="meter"
-            aria-label={i18nT('components.micTestStrip.level')}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={percent}
-            className="h-2 w-40 bg-border rounded-full overflow-hidden"
-          >
-            <div
-              className="h-full bg-accent rounded-full transition-[width] duration-75 motion-reduce:transition-none"
-              style={{ width: `${percent}%` }}
-            />
-          </div>
-        )}
-      </div>
-      {/* One status line, always rendered, so starting or stopping a test does
-          not move every field below it. An error takes the same slot. The
-          hand-off is the host's call: this strip holds no draft and the picker
-          commits on change, but the hand-off navigates away from the whole
-          card, so SttSettings turns it off while its AWS profile/region fields
-          hold an unsaved value. */}
-      {state.kind === 'error' ? (
-        <ErrorNotice variant="inline" message={state.message} askAgent={askAgent && state.handOff} actionPlacement="below-on-phone" />
-      ) : (
-        <p className="text-[12px] text-muted" aria-live="polite">
-          {state.kind === 'live'
-            ? state.label
-              ? i18nT('components.micTestStrip.listening_on', { device: state.label })
-              : i18nT('components.micTestStrip.listening')
-            : state.kind === 'starting'
-              // The browser's permission prompt can be open now; say something
-              // is waiting rather than showing the idle hint under "Stop test".
-              ? i18nT('components.micTestStrip.opening')
-              : i18nT('components.micTestStrip.idle_hint')}
-        </p>
+            className="h-full bg-accent rounded-full transition-[width] duration-75 motion-reduce:transition-none"
+            style={{ width: `${percent}%` }}
+          />
+        </div>
       )}
+      {/* Mounted while idle too: a live region announces only a change. */}
+      <p className="min-w-0" aria-live="polite">
+        {state.kind === 'live'
+          ? state.label
+            ? i18nT('components.micTestStrip.listening_on', { device: state.label })
+            : i18nT('components.micTestStrip.listening')
+          : state.kind === 'starting'
+            // The browser's permission prompt can be open now: say that
+            // something is waiting.
+            ? i18nT('components.micTestStrip.opening')
+            : null}
+      </p>
     </div>
+  )
+  return (
+    <>
+      {children(button, status)}
+      {/* The hand-off is the host's call: this strip holds no draft and the
+          picker commits on change, but the hand-off navigates away from the
+          whole card, so SttSettings turns it off while its AWS profile/region
+          fields hold an unsaved value. */}
+      {state.kind === 'error' && (
+        <ErrorNotice variant="inline" className="-mt-1 mb-1" message={state.message} askAgent={askAgent && state.handOff} actionPlacement="below-on-phone" />
+      )}
+    </>
   )
 }

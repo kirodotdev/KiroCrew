@@ -1591,7 +1591,14 @@ class TestRestartSeeding:
 class TestSharedSessionContext:
     """A group session is shared, so private context must not be assembled
     into a reply the whole group reads. `_route` isolates the turn HISTORY;
-    `minimal_context` is what withholds memory / lessons / skills."""
+    `minimal_context` is what withholds memory / lessons / skills. The dashboard
+    tab reads the same answer from the session key."""
+
+    @staticmethod
+    def _tab_is_shared(d, inbound) -> bool:
+        from kiro_crew.messaging.dispatch import is_shared_session_key
+
+        return is_shared_session_key(d._session_key(d._route(inbound)))
 
     @pytest.mark.asyncio
     async def test_group_turn_withholds_private_context(self) -> None:
@@ -1605,11 +1612,11 @@ class TestSharedSessionContext:
         ctx = FakeCtx()
         d = _dispatcher(sessions, ctx, FakeClient())
 
-        await d.handle_message(
-            _inbound("hello", chat_type="group", chat_id="oc_grp", message_id="m1")
-        )
+        inbound = _inbound("hello", chat_type="group", chat_id="oc_grp", message_id="m1")
+        await d.handle_message(inbound)
 
         assert ctx.minimal == [True], ctx.minimal
+        assert self._tab_is_shared(d, inbound) is True
 
     @pytest.mark.asyncio
     async def test_dm_turn_keeps_full_context(self) -> None:
@@ -1625,11 +1632,11 @@ class TestSharedSessionContext:
         ctx = FakeCtx()
         d = _dispatcher(sessions, ctx, FakeClient())
 
-        await d.handle_message(
-            _inbound("hello", chat_type="p2p", open_id="ou_abc123", message_id="m1")
-        )
+        inbound = _inbound("hello", chat_type="p2p", open_id="ou_abc123", message_id="m1")
+        await d.handle_message(inbound)
 
         assert ctx.minimal == [False], ctx.minimal
+        assert self._tab_is_shared(d, inbound) is False
 
 
 # Tests: the /compact capability gate

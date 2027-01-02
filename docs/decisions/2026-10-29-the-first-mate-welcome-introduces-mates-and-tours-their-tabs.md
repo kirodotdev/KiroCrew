@@ -1,5 +1,6 @@
 # The first Mate's welcome asks for its name, explains what a mate is and tours its tabs, instead of offering setup help
 
+Summary: The first Mate's welcome asks for its name first, explains what a mate is and tours its Profile, Schedules and Goals tabs, instead of offering to set up or fix Kiro Crew.
 Decided by: Zezhen Xu (maintainer, @CrysisDeu)
 Date: 2026-10-29
 

@@ -25,8 +25,6 @@ on:
     types: [created]
 
 permissions:
-  issues: write
-  pull-requests: read
   contents: read
 
 jobs:
@@ -47,6 +45,11 @@ jobs:
     # lane whose reply a maintainer is waiting on to clear a disposition.
     runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
     timeout-minutes: 5
+    # `pull-requests: write` posts the reply; `issues: write` alone gets a 403 on a pull request.
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: write
     steps:
       # The four tests a tracked deferral passes live in
       # .github/scripts/release_record.py, the module the override handler calls
@@ -222,6 +225,10 @@ jobs:
     name: Check a fixed finding is pinned by a test
     runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
     timeout-minutes: 10
+    # `pull-requests: write` reads the disposition comment and posts the reply.
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

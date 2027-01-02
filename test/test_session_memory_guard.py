@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
+import os
 import signal
 import subprocess
 import sys
@@ -61,6 +62,8 @@ class FakeHost:
         self.parents: dict[int, int] = {}
         #: Shells started as an MCP server's command: no shell-tool launch marker.
         self.unmarked: set[int] = set()
+        #: The ``KIRO_SESSION_ID`` a root carries, by pid; none when absent.
+        self.sessions: dict[int, str] = {}
 
     def add(self, pid: int, cmd: bytes, rss: float = 10.0, parent: int | None = None) -> int:
         self.procs[pid] = (cmd, rss, [])
@@ -80,6 +83,7 @@ class FakeHost:
             parent_of=lambda pid: self.parents.get(pid),
             verifies_parents=True,
             is_shell_tool=lambda pid: pid not in self.unmarked,
+            session_id=self.sessions.get,
         )
 
 
@@ -132,10 +136,41 @@ class TestVictimChoice:
             (b"/venv/bin/python\x00/work/pytest-dashboard/server.py", False),
             (b"/usr/bin/node\x00/venv/bin/pytest", False),
             (b"/venv/bin/python\x00-m\x00pytest", True),
+            (b"/usr/bin/node\x00/w/node_modules/.bin/jest\x00-w\x0015", True),
+            (b"node\x00--max-old-space-size=8192\x00/w/node_modules/jest/bin/jest.js", True),
+            (b"node\x00--require\x00ts-node/register\x00./node_modules/jest/bin/jest.js", True),
+            (b"node\x00-r\x00esm\x00--import\x00tsx\x00/w/vitest/vitest.mjs", True),
+            (b"node\x00--require=source-map-support/register\x00/w/jest/bin/jest.js", True),
+            (b"node\x00--require\x00/w/jest.js\x00/w/server.js", False),
+            (b"/usr/local/bin/node\x00/w/node_modules/.bin/vitest\x00run", True),
+            (b"/w/node_modules/vitest/vitest.mjs\x00run", True),
+            (b"/usr/bin/node\x00/w/node_modules/jest-worker/build/workers/processChild.js", False),
+            (b"/usr/bin/node\x00/work/jest/server.js", False),
+            (b"/usr/bin/node\x00/w/vitest.config.ts", False),
         ],
     )
     def test_the_test_runner_shapes(self, cmdline: bytes, expected: bool) -> None:
         assert session_memory_guard.is_test_runner(cmdline) is expected
+
+    def test_a_detached_jest_beats_another_chats_foreground_tree_and_is_named(self) -> None:
+        # Chat A's shell command left ``jest -w 2`` running; chat B runs a build in its shell.
+        host = FakeHost()
+        _runtime(host, 100)
+        host.add(400, b"/usr/bin/node\x00/w/node_modules/.bin/jest\x00-w\x002", 200.0, 1)
+        host.add(401, b"/usr/bin/node\x00/w/jest-worker/processChild.js", 8000.0, 400)
+        host.add(402, b"/usr/bin/node\x00/w/jest-worker/processChild.js", 8000.0, 400)
+        host.left[100] = [400, 401, 402]
+        _runtime(host, 200)
+        _shell_tree(host, 200, 210, 870.0)
+        found = scan({100: "chat-a", 200: "chat-b"}, frozenset({100, 200}), host.view())
+        chosen = pick(found, {}, 0.0)
+        assert chosen is not None
+        assert (chosen.session_key, chosen.tier, chosen.label, chosen.procs) == (
+            "chat-a",
+            TIER_TEST,
+            "jest",
+            3,
+        )
 
     def test_protected_harness_mcp_and_outside_processes_are_never_picked(self) -> None:
         host = FakeHost()
@@ -297,6 +332,201 @@ class TestVictimChoice:
         assert pick([big], stopped, 100.0 + COOLDOWN_SECS - 1) is big
         assert pick([big, small], stopped, 100.0 + COOLDOWN_SECS) is big
 
+    def test_a_scope_over_its_memory_high_is_chosen_from_first(self) -> None:
+        # Chat A's runtime scope is over its memory.high and holds a detached marked job
+        # (tier 3); chat B, in another scope, runs a smaller shell tree (tier 2).
+        host = FakeHost()
+        _runtime(host, 100)
+        host.unmarked.add(100)
+        host.add(400, b"/usr/bin/python3\x00-c\x00hold()", 2048.0, 1)
+        host.left[100] = [400]
+        _runtime(host, 200)
+        _shell_tree(host, 200, 210, 700.0)
+        try:
+            over = dataclasses.replace(host.view(), over_high=lambda pid: pid == 100)
+        except TypeError as exc:  # prove.py runs this against the base's view too
+            pytest.fail(f"the view reads no scope's memory.high: {exc}")
+        runtimes = {100: "chat-a", 200: "chat-b"}
+        chosen = pick(scan(runtimes, frozenset({100, 200}), over), {}, 0.0)
+        assert chosen is not None and (chosen.session_key, chosen.root_pid) == ("chat-a", 400)
+        # Not over memory.high: tier 2 before tier 3, as before.
+        chosen = pick(scan(runtimes, frozenset({100, 200}), host.view()), {}, 0.0)
+        assert chosen is not None and (chosen.session_key, chosen.root_pid) == ("chat-b", 210)
+        # Over it with nothing at the floor: the other scopes as before.
+        host.procs[400] = (host.procs[400][0], 100.0, [])
+        chosen = pick(scan(runtimes, frozenset({100, 200}), over), {}, 0.0)
+        assert chosen is not None and chosen.root_pid == 210
+
+
+class TestTreeSize:
+    """What each host's view reads as a member's size, over fabricated readers."""
+
+    @pytest.fixture
+    def sized(self, monkeypatch: pytest.MonkeyPatch) -> Any:
+        """``sized(host, pss)``: *host*'s view with the Linux view's size reader.
+
+        *host*'s own figures are the resident sizes; *pss* is each pid's proportional
+        size in MB, and a pid it leaves out has an unreadable ``smaps_rollup``.
+        """
+        from kiro_crew import session_pid_rss
+
+        monkeypatch.setattr(platform_compat, "IS_LINUX", True)
+        monkeypatch.setattr(platform_compat, "proc_child_map", lambda: {})
+
+        def build(host: FakeHost, pss: dict[int, int]) -> ProcessView:
+            resident = host.view().rss_mb
+            monkeypatch.setattr(session_pid_rss, "_process_mb", lambda pid: int(resident(pid)))
+            monkeypatch.setattr(
+                platform_compat, "_proc_pss_kb", lambda pid: pss[pid] * 1024 if pid in pss else -1
+            )
+            linux = session_memory_guard.host_view()
+            assert linux is not None
+            return dataclasses.replace(host.view(), rss_mb=linux.rss_mb)
+
+        return build
+
+    def test_the_tree_holding_the_most_beats_a_forked_tree_sharing_its_pages(
+        self, sized: Any
+    ) -> None:
+        # A root and five forked children share one 200 MB buffer: 1200 MB resident,
+        # 204 MB held. The other chat's tree holds 600 MB of its own.
+        host = FakeHost()
+        _runtime(host, 100)
+        host.add(110, b"/bin/bash\x00-c\x00train", 200.0, 100)
+        for pid in range(111, 116):
+            host.add(pid, b"/usr/bin/python3\x00train.py", 200.0, 110)
+        _runtime(host, 200)
+        _shell_tree(host, 200, 210, 600.0)
+        view = sized(host, {**dict.fromkeys(range(110, 116), 34), 210: 2, 211: 600})
+        found = scan({100: "chat-a", 200: "chat-b"}, frozenset({100, 200}), view)
+        assert {c.root_pid: c.rss_mb for c in found} == {110: 204, 210: 602}
+        chosen = pick(found, {}, 0.0)
+        assert chosen is not None and chosen.root_pid == 210
+
+    def test_forking_workers_that_share_pages_is_not_growth(self, sized: Any) -> None:
+        host = FakeHost()
+        _runtime(host, 100)
+        host.add(110, b"/bin/bash\x00-c\x00train", 600.0, 100)
+        before = scan({100: "chat-a"}, frozenset({100}), sized(host, {110: 600}))
+        host.add(111, b"/usr/bin/python3\x00train.py", 600.0, 110)
+        after = scan({100: "chat-a"}, frozenset({100}), sized(host, {110: 300, 111: 300}))
+        assert session_memory_guard.pick_growing(before, after) is None
+
+    def test_a_member_with_no_pss_reading_counts_by_its_resident_size(self, sized: Any) -> None:
+        # 112 cannot be read (another user's, or not dumpable); 113 exited before its
+        # size was read, so neither reader has a figure for it.
+        host = FakeHost()
+        _runtime(host, 100)
+        host.add(110, b"/bin/bash\x00-c\x00make", 90.0, 100)
+        for pid, resident in ((111, 300.0), (112, 500.0), (113, 0.0)):
+            host.add(pid, b"/usr/bin/node\x00build.js", resident, 110)
+        view = sized(host, {110: 10, 111: 200})
+        (tree,) = scan({100: "chat-a"}, frozenset({100}), view)
+        assert (tree.rss_mb, tree.procs) == (10 + 200 + 500, 4)
+
+    def test_a_tree_of_one_is_its_own_share(self, sized: Any) -> None:
+        host = FakeHost()
+        _runtime(host, 100)
+        host.add(110, b"/bin/bash\x00-c\x00train", 612.0, 100)
+        (tree,) = scan({100: "chat-a"}, frozenset({100}), sized(host, {110: 604}))
+        assert (tree.rss_mb, tree.procs) == (604, 1)
+
+    def test_macos_sizes_a_member_by_its_footprint(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from kiro_crew import session_pid_rss
+
+        monkeypatch.setattr(platform_compat, "IS_LINUX", False)
+        monkeypatch.setattr(platform_compat, "IS_MACOS", True)
+        monkeypatch.setattr(session_pid_rss, "_process_mb", lambda pid: 700)
+        monkeypatch.setattr(platform_compat, "_proc_pss_kb", lambda pid: 1024)
+        view = session_memory_guard.host_view()
+        assert view is not None and view.rss_mb(110) == 700
+
+
+class TestScope:
+    """The Linux view's reads of a runtime's own cgroup scope, on a fabricated tree."""
+
+    SCOPE = "user.slice/user-1000.slice/user@1000.service/kirocrew.slice/kirocrew-rt-ab12.scope"
+    #: Above the kernel's largest pid_max (2**22), so never this test process's own pid.
+    RUNTIME = 4_194_404
+
+    @pytest.fixture
+    def scope(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        """Runtime ``RUNTIME`` in a fabricated scope, every other pid in none; the Linux view."""
+        # ``raising=False``: prove.py runs these tests against the base's module too.
+        monkeypatch.setattr(session_memory_guard, "_CGROUP_ROOT", str(tmp_path), raising=False)
+        monkeypatch.setattr(
+            session_memory_guard,
+            "_proc_cgroup",
+            lambda pid: f"0::/{self.SCOPE}\n" if pid == self.RUNTIME else "0::/user.slice\n",
+            raising=False,
+        )
+        monkeypatch.setattr(platform_compat, "IS_LINUX", True)
+        monkeypatch.setattr(platform_compat, "proc_child_map", lambda: {self.RUNTIME: [101]})
+        directory = tmp_path.joinpath(*self.SCOPE.split("/"))
+        directory.mkdir(parents=True)
+        return directory
+
+    def test_scope_members_outside_the_tree_join_the_session_leftovers(
+        self, scope: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew import session_pid_rss
+
+        # 101 is the runtime's child, 300 a job its shell left running in a session of
+        # its own, 310 one in a cgroup below the scope, and 320 one that exits while
+        # the identities are read; 500 is what the session listing finds.
+        (scope / "cgroup.procs").write_text(f"{self.RUNTIME}\n101\n300\n320\n")
+        (scope / "sub").mkdir()
+        (scope / "sub" / "cgroup.procs").write_text("310\n")
+
+        def start_id(pid: int) -> str:
+            if pid == 320:
+                (scope / "cgroup.procs").write_text(f"{self.RUNTIME}\n101\n300\n")
+            return f"s{pid}"
+
+        monkeypatch.setattr(platform_compat, "get_process_start_id", start_id)
+        monkeypatch.setattr(
+            session_pid_rss, "_live_tree", lambda root, child_map=None: {self.RUNTIME, 101}
+        )
+        monkeypatch.setattr(session_memory_guard, "_leftover_pids", lambda root: [(500, "s500")])
+        view = session_memory_guard.host_view()
+        assert view is not None
+        assert view.leftovers(self.RUNTIME) == [(500, "s500"), (300, "s300"), (310, "s310")]
+        # A runtime with no scope keeps the session listing alone.
+        assert view.leftovers(200) == [(500, "s500")]
+
+    def test_a_scope_this_process_is_in_too_is_not_the_runtimes_own(
+        self, scope: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A gateway started from an agent's shell sits in that agent's scope (here a
+        # cgroup below it), and its runtime, spawned with no scope of its own, is in it
+        # too: the agent's jobs in it are not the runtime's.
+        monkeypatch.setattr(
+            session_memory_guard,
+            "_proc_cgroup",
+            lambda pid: f"0::/{self.SCOPE}" + ("/gateway\n" if pid == os.getpid() else "\n"),
+            raising=False,
+        )
+        (scope / "cgroup.procs").write_text(f"{self.RUNTIME}\n300\n")
+        (scope / "memory.current").write_text("2147483648\n")
+        (scope / "memory.high").write_text("1073741824\n")
+        monkeypatch.setattr(platform_compat, "get_process_start_id", lambda pid: f"s{pid}")
+        monkeypatch.setattr(session_memory_guard, "_leftover_pids", lambda root: [(500, "s500")])
+        view = session_memory_guard.host_view()
+        assert view is not None
+        assert view.leftovers(self.RUNTIME) == [(500, "s500")]
+        assert getattr(view, "over_high", lambda _pid: False)(self.RUNTIME) is False
+
+    def test_over_high_reads_the_scope_memory_files(self, scope: Path) -> None:
+        view = session_memory_guard.host_view()
+        over_high = getattr(view, "over_high", None)
+        assert over_high is not None, "the view reads no scope's memory.high"
+        (scope / "memory.current").write_text("2147483648\n")
+        (scope / "memory.high").write_text("1073741824\n")
+        assert over_high(self.RUNTIME) is True
+        (scope / "memory.high").write_text("max\n")
+        assert over_high(self.RUNTIME) is False
+        assert over_high(200) is False
+
 
 # ── the stop, against real processes ────────────────────────────────────────
 
@@ -437,8 +667,14 @@ class FakeManager:
     def _in_flight_pids(self) -> set[int]:
         return set()
 
+    #: ``(runtime, pid)`` of each live companion.
+    companions: list[tuple[Any, int]] = []
+
+    def _companion_runtimes(self) -> list[tuple[Any, int]]:
+        return self.companions
+
     def _companion_runtime_pids(self) -> set[int]:
-        return set()
+        return {pid for _runtime, pid in self.companions}
 
 
 @pytest.fixture
@@ -467,7 +703,9 @@ def two_sessions(monkeypatch: pytest.MonkeyPatch) -> tuple[FakeManager, list[Can
         return candidate.procs, "TERM"
 
     monkeypatch.setattr(session_memory_guard, "stop", fake_stop)
-    return FakeManager({"chat-a": 100, "chat-b": 200}), stops
+    manager = FakeManager({"chat-a": 100, "chat-b": 200})
+    manager.host = host  # type: ignore[attr-defined]
+    return manager, stops
 
 
 class TestPass:
@@ -639,6 +877,84 @@ class TestPass:
             session.provider.client._start_time = "spawned-earlier"  # pid since reused
         asyncio.run(session_memory_guard.pressure_reclaim(manager, _status(), None, "critical"))
         assert stops == [] and manager.told == []
+
+    @staticmethod
+    def _model_notes(manager: FakeManager, host: FakeHost) -> list[tuple[str, str, str]]:
+        """Give each session an ACP id, have each tree's root name its runtime's first
+        session, and keep every model note the pass asks for."""
+        for key, session in manager._sessions.items():
+            session.provider.client.session_id = f"acp-{key}"
+        host.sessions.update({110: "acp-chat-a", 210: "acp-chat-b"})
+        notes: list[tuple[str, str, str]] = []
+        manager.memory_guard_tell_model = lambda *args: notes.append(args)  # type: ignore[attr-defined]
+        return notes
+
+    def test_a_stop_tells_the_model_of_the_session_that_ran_the_tree_only(
+        self, two_sessions: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        manager, stops = two_sessions
+        monkeypatch.setattr(session_memory_guard, "can_stop_trees", lambda: True)
+        notes = self._model_notes(manager, manager.host)
+        asyncio.run(session_memory_guard.pressure_reclaim(manager, _status(), None, "critical"))
+        assert [c.session_key for c in stops] == ["chat-a"]
+        # The chat's own notice, to chat-a's model alone: chat-b's model hears nothing.
+        assert notes == [("chat-a", "acp-chat-a", manager.told[0][1])]
+
+    @pytest.mark.parametrize(("can_stop", "ended"), [(True, 0), (False, 0)])
+    def test_a_tree_that_was_not_stopped_tells_no_model(
+        self, two_sessions: Any, monkeypatch: pytest.MonkeyPatch, can_stop: bool, ended: int
+    ) -> None:
+        manager, _ = two_sessions
+        monkeypatch.setattr(session_memory_guard, "can_stop_trees", lambda: can_stop)
+        monkeypatch.setattr(session_memory_guard, "stop", lambda c, p: (ended, "TERM"))
+        notes = self._model_notes(manager, manager.host)
+        asyncio.run(session_memory_guard.pressure_reclaim(manager, _status(), None, "critical"))
+        assert len(manager.told) == 1 and "Crew stopped" not in manager.told[0][1]
+        assert notes == []
+
+    def test_a_shared_runtime_tells_no_model_even_when_the_root_names_one_chat(
+        self, two_sessions: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The root's own environment picks the chat the notice goes to; it is no proof of
+        # which model started the tree, so no model is told.
+        monkeypatch.setattr(session_memory_guard, "can_stop_trees", lambda: True)
+        host = two_sessions[0].host
+        manager = FakeManager({"chat-a": 100, "chat-c": 100, "chat-b": 200})
+        notes = self._model_notes(manager, host)
+        asyncio.run(session_memory_guard.pressure_reclaim(manager, _status(), None, "critical"))
+        assert [key for key, _, _ in manager.told] == ["chat-a"]
+        assert notes == []
+
+    def test_a_sub_agent_on_the_runtime_tells_no_model(
+        self, two_sessions: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A sub-agent sharing chat-a's runtime is recorded only by its tenancy claim.
+        from kiro_crew.runtime_ownership import RUNTIME_TENANCY
+
+        manager, stops = two_sessions
+        monkeypatch.setattr(session_memory_guard, "can_stop_trees", lambda: True)
+        monkeypatch.setattr(
+            RUNTIME_TENANCY,
+            "tenant_keys_on_pid",
+            lambda pid: frozenset({"subagent:x"}) if pid == 100 else frozenset(),
+        )
+        notes = self._model_notes(manager, manager.host)
+        asyncio.run(session_memory_guard.pressure_reclaim(manager, _status(), None, "critical"))
+        assert [c.session_key for c in stops] == ["chat-a"] and len(manager.told) == 1
+        assert notes == []
+
+    @pytest.mark.parametrize("root_names", ["acp-of-a-sub-agent", ""])
+    def test_a_root_that_does_not_name_the_session_tells_no_model(
+        self, two_sessions: Any, monkeypatch: pytest.MonkeyPatch, root_names: str
+    ) -> None:
+        # A sub-agent's job that outlived its claim still names the sub-agent's session.
+        manager, _ = two_sessions
+        monkeypatch.setattr(session_memory_guard, "can_stop_trees", lambda: True)
+        notes = self._model_notes(manager, manager.host)
+        manager.host.sessions[110] = root_names
+        asyncio.run(session_memory_guard.pressure_reclaim(manager, _status(), None, "critical"))
+        assert len(manager.told) == 1 and "Crew stopped" in manager.told[0][1]
+        assert notes == []
 
     def test_a_failed_stop_is_told_once_and_a_later_success_still_reports(
         self, two_sessions: Any, monkeypatch: pytest.MonkeyPatch

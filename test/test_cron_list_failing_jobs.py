@@ -70,6 +70,11 @@ class TestFailingJobRow:
         lines = _list_output(capsys, _failing(consecutive_failures=1)).splitlines()
         assert lines[1] == "      last run failed: Not signed in to Kiro. Sign in from Settings."
 
+    def test_a_run_the_user_cancelled_is_no_failure(self, capsys) -> None:
+        said = "Cancelled by user after 4s"
+        assert "failed" not in _list_output(capsys, _failing(last_error=said))
+        assert "❌" in _list_output(capsys, _failing(last_error=f"{said}; kill failed: EPERM"))
+
     def test_a_healthy_job_keeps_its_check_mark(self, capsys) -> None:
         lines = _list_output(capsys, _job(last_status="ok", last_result="done")).splitlines()
         assert lines[0].startswith("  ✅ abc12345"), lines

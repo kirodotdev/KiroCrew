@@ -1,3 +1,4 @@
+import { sliceCodePoints } from '../utils/codePoints'
 import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { ChatMessage } from '../types'
@@ -49,7 +50,7 @@ function compactText(text: string): string {
  *  for a notice or an empty row). */
 const promptOf = perMessage(m => {
   const prompt = compactText(m.content || '')
-  return prompt ? { prompt, label: prompt.slice(0, 60) + (prompt.length > 60 ? '…' : '') } : null
+  return prompt ? { prompt, label: sliceCodePoints(prompt, 0, 60) + (prompt.length > 60 ? '…' : '') } : null
 })
 
 const replyTextOf = perMessage(m => {

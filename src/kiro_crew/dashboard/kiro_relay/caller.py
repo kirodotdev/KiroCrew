@@ -231,3 +231,32 @@ class HostBinding:
             email=display_email(email),
             display_name=display_name if is_display_name(display_name) else "",
         )
+
+
+def relay_team_may_reach() -> bool:
+    """Whether a team on the Kiro relay can reach this Crew, or might.
+
+    True while the relay client holds a team binding. While the relay is on but
+    holds no binding (from boot until the first lease binds, and after a dropped
+    connection until the next), the ingress's ``team_capable`` answers: whether
+    the lease settings the running client started with could bind as a team. A
+    Crew that leases on its own Kiro sign-in stays private. A personal binding,
+    the relay off, or a gateway booted with ``--no-tunnel`` (no tunnel starts,
+    so no relay binds) is False. Reads the ingress the gateway published at app
+    build (``ingress.published_relay_ingress``): in-memory state only, so it is
+    safe on the event loop and loads no relay client.
+    """
+    from kiro_crew.dashboard.kiro_relay.ingress import published_relay_ingress
+    from kiro_crew.tunnel import publish_disabled
+
+    ingress = published_relay_ingress()
+    if ingress is None or getattr(ingress, "enabled", False) is not True:
+        return False
+    binding = getattr(ingress, "binding", None)
+    if binding is not None:
+        # A live binding answers first, whatever the boot flags say.
+        return getattr(binding, "crew_kind", None) is CrewKind.TEAM
+    if publish_disabled():
+        # Booted with --no-tunnel: no tunnel starts, so no relay will bind.
+        return False
+    return getattr(ingress, "team_capable", True) is not False

@@ -36,6 +36,7 @@ const {
   isAppWindowErrorResponse,
 } = require("../app-window-error-latch");
 const { mochiPageUrl } = require("./pageUrl");
+const { registerTunnelDocument } = require("../permission-handler");
 
 /** ~60fps. Same value for the hitbox poll and the drag poll, as upstream. */
 const POLL_MS = 16;
@@ -753,25 +754,6 @@ function bindIpc() {
 
 // ── Overlay lifecycle ─────────────────────────────────────────────────────
 
-/**
- * Keep the HOST app in the Dock.
- *
- * The original ran as a macOS accessory app (`LSUIElement`, `app.dock.hide()`)
- * and re-asserted that on every window show, because Electron flips a
- * window-owning app back to Regular when a window is SHOWN. As a builtin the
- * requirement inverts: the pet's window has the shape macOS associates with
- * accessory apps, so Regular is re-asserted after showing it.
- */
-function assertHostStaysInDock() {
-  if (process.platform !== "darwin") return;
-  try {
-    app.setActivationPolicy?.("regular");
-    app.dock?.show?.();
-  } catch {
-    /* older Electron / already regular */
-  }
-}
-
 function createOverlayForDisplay(display) {
   const win = new BrowserWindow({
     x: display.bounds.x,
@@ -794,6 +776,10 @@ function createOverlayForDisplay(display) {
     transparent: true,
     alwaysOnTop: true,
     resizable: false,
+    // Not fullscreenable: a fullscreenable window created while the app is in native
+    // full screen gets a full-screen Space of its own on macOS, and the display
+    // switches to it, hiding the main window. snipWindow.js does the same.
+    fullscreenable: false,
     skipTaskbar: true,
     hasShadow: false,
     enableLargerThanScreen: true,
@@ -820,7 +806,11 @@ function createOverlayForDisplay(display) {
   // could never be clicked or dragged. acceptFirstMouse is the macOS-only analogue.
   if (process.platform !== "win32") win.setFocusable(false);
   setClickThrough(win);
-  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  // On every Space and over full-screen apps. `skipTransformProcessType` keeps the
+  // app Regular: without it Electron on macOS makes the app an accessory here, which
+  // takes its Dock tile away and makes an active app hand activation to the next
+  // one. The panel `type` above alone keeps the pet over a full-screen app.
+  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
   // INVISIBLE TO SCREEN CAPTURE (macOS NSWindowSharingNone, Windows
   // WDA_EXCLUDEFROMCAPTURE; no-op elsewhere). This window covers a whole display,
   // so without this it is the topmost window at EVERY point: the macOS screenshot
@@ -832,6 +822,8 @@ function createOverlayForDisplay(display) {
   // "screen-saver" — above ordinary always-on-top windows, so the pet is not
   // buried by other floating panels.
   win.setAlwaysOnTop(true, "screen-saver");
+  // A remote crew's pet is trusted for its permissions on this origin only.
+  registerTunnelDocument(win.webContents, currentBaseUrl);
   win.loadURL(mochiPageUrl(currentBaseUrl, "pet.html", currentToken));
 
   // A transport failure (gateway unreachable, tunnel gone) commits Chromium's
@@ -970,7 +962,6 @@ function wireHandshake(win, displayId, pos) {
     // reveal policy.
     if (canRevealOverlay(win) && !win.isVisible()) win.showInactive();
     startHitPoll();
-    assertHostStaysInDock();
   });
 }
 

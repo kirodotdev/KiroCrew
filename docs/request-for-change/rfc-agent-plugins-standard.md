@@ -1,5 +1,6 @@
 ---
 title: Agent Plugins standard support on every harness
+summary: "Phases 1, 1b and 1c landed through [#33621](https://github.com/kirodotdev/KiroCrew/pull/33621): `src/kiro_crew/agent_plugins/` and `GET /api/agent-plugins` in `dashboard/routes/system.py`. The draft stack [#28461](https://github.com/kirodotdev/KiroCrew/pull/28461) / [#28686](https://github.com/kirodotdev/KiroCrew/pull/28686) is still open and Phase 2 onward is held. Re-audited 2026-11-14 against `1d08e941b3`."
 status: partial
 author: zezhexu
 created: 2026-11-02
@@ -67,7 +68,9 @@ manifest, Agent Skills under `skills/`, and MCP servers in a closed `mcp.json`
 `PLUGIN_ROOT` and `PLUGIN_DATA` for stdio servers, defines per-component failure
 boundaries, and leaves installation, permissions and UI to each client. Client
 data lives under reverse-domain `extensions` keys and top-level directories.
-Version 1.1.0 is a working draft with the same normative text.
+Version 1.1.0 (published) adds display names, publisher policy URLs, per-server
+`extensions`, portable hooks in `hooks.json`, and makes a malformed
+`extensions` fatal.
 
 ### What other clients do (measured 2026-11-02)
 
@@ -173,8 +176,8 @@ Each record also carries the per-component results the spec asks a client to
 report: skipped skills, a disabled `mcp.json`, skipped server entries,
 unsupported transports. Validation is written from the spec text, which is
 authoritative over the schemas; the two published schemas are vendored as test
-fixtures, never fetched. Only `https://agent-plugins.org/schemas/1.0.0/…` is
-recognized; 1.1.0 is added when it is published.
+fixtures, never fetched. Only `https://agent-plugins.org/schemas/1.0.0/…` and
+`…/1.1.0/…` are recognized, each exactly.
 
 Discovery has no side effects. It never writes `installed.json`, never starts a
 process and never adds a skill root.

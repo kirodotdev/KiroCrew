@@ -181,6 +181,9 @@ export interface VirtualItem<T> {
   key: string
   /** True when the item should render as a full React component. */
   mounted: boolean
+  /** Set on an `isSticky` item outside the window. The spacers already hold its
+   *  height, so the host draws it with none and does not measure it. */
+  offWindow?: true
   /** Measured (or estimated) height — placeholder size when !mounted. */
   height: number
 }
@@ -206,6 +209,9 @@ export interface UseVirtualChatReturn<T> {
   /** True when the row is near enough to the mounted window for the farm to
    *  measure it now. Rows out of reach wait until the reader comes near. */
   farmInReach: (index: number) => boolean
+  /** The height cache the farm's answers come from: the height scope, which
+   *  moves with the session and the settled width bucket. */
+  farmScope: string
   /**
    * Background write-back from the off-screen measure farm. Identity-checked:
    * the write is dropped (returns false) when the key no longer matches the

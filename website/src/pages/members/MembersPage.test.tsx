@@ -6,8 +6,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { screen, fireEvent, waitFor, act, within } from '@testing-library/react'
 import { renderWithProviders } from '../../test/helpers'
+import { claimOutageBanner, noteTransportRejection, noteTransportResponse } from '../../api/transportHealth'
 import { memberProjectionStore } from '../../state/memberProjectionStore'
-import { memberThreadQueryKey } from '../../api/membersQuery'
+import { MEMBERS_ROSTER_QUERY_KEY, memberThreadQueryKey } from '../../api/membersQuery'
 import { __resetPaneDraftsForTests } from '../../utils/chatPaneDrafts'
 import { _resetViewedThreadForTests } from '../../lib/viewedThread'
 import {
@@ -303,6 +304,7 @@ import MembersPage from './MembersPage'
 import { resetFirstGreetingRequests } from './useFirstGreeting'
 import { __resetPanelTabs } from '../../hooks/usePanelTabs'
 import {
+  echoThread,
   LAST_MEMBER_KEY,
   WIDE_WINDOW,
   setWindowWidth,
@@ -367,7 +369,7 @@ describe('MembersPage roster', () => {
     vi.mocked(api.kirocrewConfig).mockResolvedValue({ dashboard: { crewmate_threads: true } })
     await renderPage([row()], 'kirocrew', { route: '/members?member=oncall' })
     await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
-    await waitFor(() => expect(threadsSummary).toHaveBeenCalledWith('member-oncall'))
+    await waitFor(() => expect(threadsSummary).toHaveBeenCalledWith('member-oncall', expect.any(AbortSignal)))
     await screen.findByTestId('member-threads-error-row', undefined, PANE_READY)
   })
 
@@ -396,7 +398,7 @@ describe('MembersPage roster', () => {
     // Retry re-reads; a config that now says on turns the feature on in place.
     vi.mocked(api.kirocrewConfig).mockResolvedValue({ dashboard: { crewmate_threads: true } })
     fireEvent.click(screen.getByTestId('member-threads-flag-retry'))
-    await waitFor(() => expect(threadsSummary).toHaveBeenCalledWith('member-oncall'))
+    await waitFor(() => expect(threadsSummary).toHaveBeenCalledWith('member-oncall', expect.any(AbortSignal)))
     await waitFor(() => expect(screen.queryByTestId('member-threads-flag-error-row')).toBeNull())
   })
 
@@ -542,6 +544,8 @@ describe('MembersPage roster', () => {
     // open and the hero is gated on a good read — the chat column's, so a
     // wide window is never half blank.
     expect(await screen.findByTestId('member-roster-error')).toHaveTextContent(/Could not load your Bots/i)
+    expect(screen.getByTestId('member-roster-error')).not.toHaveTextContent(/last list loaded/i)
+    expect(within(screen.getByTestId('member-roster-error')).getByRole('button')).toBeInTheDocument()
     const column = screen.getByTestId('member-column-load-error')
     expect(column).toHaveTextContent(/Could not load your Bots/i)
     expect(column.className).toMatch(/\bmd:flex\b/)
@@ -565,6 +569,64 @@ describe('MembersPage roster', () => {
     expect(screen.queryByTestId('member-roster-error')).toBeNull()
     expect(screen.queryByTestId('member-column-load-error')).toBeNull()
     expect(await probeAddCrewmate()).toEqual({ held: false, reason: null })
+  })
+
+  it('leaves it to the connection banner while the gateway is away: the rows stay, with no second notice or Try again', async () => {
+    (window as Window & { __mcEarlyBots?: Promise<Response> }).__mcEarlyBots = Promise.resolve(
+      new Response(JSON.stringify({ members: [row({ bound: true, slot_key: 'member-oncall' })], last: true })),
+    )
+    ;(api.memberThread as ReturnType<typeof vi.fn>).mockImplementation(echoThread)
+    let fail!: (why: Error) => void
+    ;(api.members as ReturnType<typeof vi.fn>)
+      .mockReturnValueOnce(new Promise((_, reject) => { fail = reject }))
+      .mockRejectedValue(new TypeError('Failed to fetch'))
+    const { queryClient } = renderWithProviders(<MembersPage />, { queryDefaults: { retryDelay: 0 }, route: '/members?member=oncall' })
+    await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
+    await waitFor(() => expect(api.members).toHaveBeenCalled())
+    const release = claimOutageBanner()
+    act(() => { noteTransportRejection('/api/members', new TypeError('Failed to fetch'), 0) })
+    await act(async () => { fail(new TypeError('Failed to fetch')) })
+    await waitFor(() => expect(queryClient.getQueryState(MEMBERS_ROSTER_QUERY_KEY)?.status).toBe('error'))
+    expect(await rosterRow('oncall')).toBeInTheDocument()
+    expect(screen.queryByTestId('member-roster-error')).toBeNull()
+    expect(screen.queryByTestId('member-roster-retry')).toBeNull()
+    // Nor an empty strip above the chat.
+    expect(screen.queryByTestId('member-main-roster-errors')).toBeNull()
+    await act(async () => { await noteTransportResponse('/api/health', new Response('{}'), Number.MAX_SAFE_INTEGER) })
+    release()
+  })
+
+  it('says so when the list that was to replace the gateway\'s last one cannot be read, and keeps the open chat', async () => {
+    (window as Window & { __mcEarlyBots?: Promise<Response> }).__mcEarlyBots = Promise.resolve(
+      new Response(JSON.stringify({ members: [row({ bound: true, slot_key: 'member-oncall' })], last: true })),
+    )
+    ;(api.memberThread as ReturnType<typeof vi.fn>).mockImplementation(echoThread)
+    let fail!: (why: Error) => void
+    ;(api.members as ReturnType<typeof vi.fn>)
+      .mockReturnValueOnce(new Promise((_, reject) => { fail = reject }))
+      .mockRejectedValue(new Error('boom'))
+    renderWithProviders(<MembersPage />, { queryDefaults: { retryDelay: 0 }, route: '/members?member=oncall' })
+    const pane = await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
+    await waitFor(() => expect(api.members).toHaveBeenCalled())
+    expect(screen.queryByTestId('member-roster-error')).toBeNull()
+    await act(async () => { fail(new Error('boom')) })
+    const notice = await screen.findByTestId('member-roster-error')
+    // The rows below did load: the notice says the refresh failed, not the load,
+    // and offers no hand-off, because the open Bot's Profile may hold a draft.
+    expect(notice).toHaveTextContent("Couldn't refresh your bots. This is the last list loaded.")
+    expect(within(notice).queryByRole('button')).toBeNull()
+    // Shown at every width, and above the chat while the roster is folded.
+    expect(notice.closest('li')?.className).not.toMatch(/md:hidden/)
+    expect(screen.getByTestId('member-main-roster-load-error')).toHaveTextContent("Couldn't refresh your bots. This is the last list loaded.")
+    expect(screen.queryByTestId('member-column-load-error')).toBeNull()
+    expect(screen.getByTestId('chat-pane-stub')).toBe(pane)
+    expect(await rosterRow('oncall')).toBeInTheDocument()
+    ;(api.members as ReturnType<typeof vi.fn>).mockResolvedValue({ members: [row({ bound: true, slot_key: 'member-oncall' }), row({ name: 'added', slug: 'added' })] })
+    fireEvent.click(screen.getByTestId('member-main-roster-retry'))
+    expect(await rosterRow('added')).toBeInTheDocument()
+    expect(screen.queryByTestId('member-roster-error')).toBeNull()
+    expect(screen.queryByTestId('member-main-roster-load-error')).toBeNull()
+    expect(screen.getByTestId('chat-pane-stub')).toBe(pane)
   })
 
   it.each(['member-roster-retry', 'member-column-load-retry'])(
@@ -713,6 +775,23 @@ describe('MembersPage roster cache (React Query)', () => {
     expect(screen.queryByTestId('member-thread-error-details')).toBeNull()
   })
 
+  it("opened while the gateway is away: the chat says it is opening, with no error under the banner, and opens by itself on the return", async () => {
+    localStorage.setItem(LAST_MEMBER_KEY, 'oncall')
+    const release = claimOutageBanner()
+    noteTransportRejection('/api/members', new TypeError('Failed to fetch'), Date.now()) // flake-ok: a send time; only its order with the module's own Date.now() counts
+    await renderPage([row()], 'kirocrew', { thread: new TypeError('Failed to fetch') })
+    // The thread POST waits for the roster answer and the selection effect.
+    await waitFor(() => expect(api.memberThread).toHaveBeenCalledTimes(1), PANE_READY)
+    expect(await screen.findByText('Opening the conversation…')).toBeInTheDocument()
+    expect(screen.queryByTestId('member-thread-error')).toBeNull()
+    expect(screen.queryByTestId('member-thread-error-details')).toBeNull()
+    vi.mocked(api.memberThread).mockResolvedValue({ slot_key: 'member-oncall', slug: 'oncall', member: 'oncall', created: false })
+    // The socket never dropped here: the outage ending is the only sign of the return.
+    await act(async () => { await noteTransportResponse('/api/health', new Response('{}'), Date.now() + 60_000) }) // flake-ok: sent after the failure, by the module's own clock
+    expect(await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)).toHaveTextContent('member-oncall')
+    release()
+  })
+
   it('invalidating the crew-registry prefix (what the crew editor and the websocket hook do) refreshes the roster in place', async () => {
     const { queryClient } = await renderPage([row()])
     await rosterRow('oncall')
@@ -771,6 +850,24 @@ describe('MembersPage thread', () => {
     expect(screen.queryByText(/Could not open this bot's chat/i)).toBeNull()
   })
 
+  it("a teammate's owner-only refusal is not sent again when an unrelated outage ends", async () => {
+    localStorage.setItem(LAST_MEMBER_KEY, 'oncall')
+    const refusal = Object.assign(new Error('owner authorization required'), {
+      status: 403,
+      body: JSON.stringify({ error: 'owner authorization required', code: 'owner_only' }),
+    })
+    const teammateRow = { name: 'oncall', slug: 'oncall', dashboard_created: true, source: 'kirocrew' } as unknown as ReturnType<typeof row>
+    await renderPage([teammateRow], 'kirocrew', { thread: refusal })
+    await screen.findByTestId('member-thread-owner-only', undefined, PANE_READY)
+    expect(api.memberThread).toHaveBeenCalledTimes(1)
+    const release = claimOutageBanner()
+    act(() => { noteTransportRejection('/api/members', new TypeError('Failed to fetch'), 0) })
+    await act(async () => { await noteTransportResponse('/api/health', new Response('{}'), Number.MAX_SAFE_INTEGER) })
+    expect(screen.getByTestId('member-thread-owner-only')).toBeInTheDocument()
+    expect(api.memberThread).toHaveBeenCalledTimes(1)
+    release()
+  })
+
   it('a relay teammate keeps New bot but finds no Import from file, which stays the owner\'s', async () => {
     // `/api/auth/me` says this caller does not clear the owner gate, with the
     // Shared Crew preview off: a relay teammate is admitted either way.
@@ -794,7 +891,7 @@ describe('MembersPage thread', () => {
     try {
       await renderPage([row()])
       expect(await screen.findByTestId('member-roster-owner-check-error')).toHaveTextContent(
-        "Couldn't check whether you can import bots here, so Import from file is hidden.",
+        'Import from file is hidden because the check of whether you can import bots here did not finish.',
       )
       fireEvent.pointerDown(await screen.findByTestId('member-add'), { button: 0, ctrlKey: false, pointerType: 'mouse' })
       const menu = await screen.findByTestId('member-add-menu')
@@ -835,7 +932,7 @@ describe('MembersPage thread', () => {
     try {
       await renderPage([row()], 'kirocrew', { route: '/members?member=oncall' })
       expect(await screen.findByTestId('member-thread-owner-check-error', undefined, PANE_READY)).toHaveTextContent(
-        "Couldn't check whether you can import bots here, so Import from file is hidden.",
+        'Import from file is hidden because the check of whether you can import bots here did not finish.',
       )
     } finally {
       vi.mocked(api.viewerOwnerOk).mockResolvedValue(true)

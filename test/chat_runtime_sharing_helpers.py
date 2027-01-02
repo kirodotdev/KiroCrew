@@ -57,8 +57,11 @@ def make_placement(era: str = "acct-A", provider=None, **overrides):
 
 
 def confirming(*answers):
-    """A ``_read_confirmation`` stand-in answering *answers* in turn, then the last forever."""
-    pending = list(answers)
+    """A ``_read_confirmation`` stand-in answering *answers* in turn, then the last forever.
+
+    An answer of five leaves out codex's sandbox setting, which is then off.
+    """
+    pending = [(*answer, False) if len(answer) == 5 else answer for answer in answers]
 
     async def read():
         return pending.pop(0) if len(pending) > 1 else pending[0]

@@ -85,7 +85,9 @@ async def _compact(monkeypatch, *, claude: bool, after: float, decline: bool = F
     applied: list[float] = []
     marked: list[str] = []
 
-    async def on_compacted(key, pct, *, success, outcome=COMPACT_OUTCOME_COMPACTED):
+    async def on_compacted(
+        key, pct, *, success, outcome=COMPACT_OUTCOME_COMPACTED, method="native"
+    ):
         calls.append((success, outcome))
 
     def _count(name, labels, *args, **kwargs):

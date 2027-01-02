@@ -57,7 +57,7 @@ class TestPowerConfig:
 
     def test_round_trips_through_to_dict(self):
         cfg = KiroCrewConfig()
-        assert cfg.to_dict()["power"] == {"on_battery": ON_BATTERY_NORMAL}
+        assert cfg.to_dict()["power"] == {"on_battery": ON_BATTERY_NORMAL, "low_battery_pct": 0}
 
 
 class TestBatteryBudget:

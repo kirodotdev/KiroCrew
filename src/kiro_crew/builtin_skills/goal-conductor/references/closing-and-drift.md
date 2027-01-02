@@ -18,7 +18,9 @@ Moved verbatim from the goal-conductor `SKILL.md` core; the core says when to re
    abandoned) is `session_stop`ped first, then closed. `session_close` archives
    (reopenable); it never deletes. Never close a child that waits on a person
    (a pending approval or an open question to them) or an unmerged PR it is
-   actively driving, and never a session you did not dispatch. **Closing an item cuts its worker's
+   actively driving, and never a session you did not dispatch. A close refused
+   `person_message_open` means the user typed a further request to that worker: leave
+   it open, do not stop it, and tell the user it stayed open for that. **Closing an item cuts its worker's
    report channel**: from then on its `work_report` is refused `item_closed`,
    and it cannot `session_send` to you. The close reply warns when that
    worker's session is still open. Whether that session takes the next item or
@@ -48,5 +50,5 @@ Moved verbatim from the goal-conductor `SKILL.md` core; the core says when to re
    say nothing. Then write each read's `total` into `next` as that item's
    cursor with `session_ledger_record`. Cost: at most
    two reads per open item per patrol turn (the `since` read, plus the newest
-   10 only on overflow), so at most 20 rows per item, and patrol turns come
+   10 only on overflow), and patrol turns come
    only from a report, a flag or the quiet-run floor.

@@ -1,7 +1,8 @@
 /** The reconnect catch-up window ends on the new socket's connect snapshot; the
  *  slot list is read over HTTP only for an empty snapshot or none at all. */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import type { AppDispatch } from '../../store'
+import { store, type AppDispatch } from '../../store'
+import { sseSlotsRestoring } from '../../store/dashboardSlice'
 import { createReconnectSnapshotWait, RECONNECT_SNAPSHOT_WAIT_MS } from './reconnectCatchUp'
 
 vi.mock('../../store/dashboardSlice', async (importOriginal) => {
@@ -21,8 +22,9 @@ function harness() {
     return settled
   }) as unknown as AppDispatch
   const reconnectingRef = { current: false }
-  const wait = createReconnectSnapshotWait(dispatch, reconnectingRef)
-  return { dispatch: dispatch as unknown as ReturnType<typeof vi.fn>, reads, reconnectingRef, wait }
+  const requestList = vi.fn()
+  const wait = createReconnectSnapshotWait(dispatch, reconnectingRef, undefined, requestList)
+  return { requestList, dispatch: dispatch as unknown as ReturnType<typeof vi.fn>, reads, reconnectingRef, wait }
 }
 
 describe('createReconnectSnapshotWait', () => {
@@ -96,5 +98,49 @@ describe('createReconnectSnapshotWait', () => {
     expect(reconnectingRef.current).toBe(true)
     wait.onSlots([{ key: 'a' }])
     expect(reconnectingRef.current).toBe(false)
+  })
+
+  it('a first connect with no list asks the socket once, reads nothing and opens no window', () => {
+    const { dispatch, requestList, reconnectingRef, wait } = harness()
+    wait.armFirst()
+    expect(reconnectingRef.current).toBe(false)
+    vi.advanceTimersByTime(RECONNECT_SNAPSHOT_WAIT_MS - 1)
+    expect(requestList).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1 + RECONNECT_SNAPSHOT_WAIT_MS)
+    expect(requestList).toHaveBeenCalledTimes(1)
+    expect(dispatch).not.toHaveBeenCalled()
+  })
+
+  it('an empty first list of a first connect is confirmed by one read', () => {
+    const { dispatch, requestList, reconnectingRef, wait } = harness()
+    wait.armFirst()
+    wait.onSlots([])
+    wait.onSlots([])
+    expect(dispatch).toHaveBeenCalledTimes(1)
+    expect(reconnectingRef.current).toBe(false)
+    vi.advanceTimersByTime(RECONNECT_SNAPSHOT_WAIT_MS)
+    expect(requestList).not.toHaveBeenCalled()
+  })
+
+  it('an empty list of a gateway that is still restoring its chats is not the first list yet', () => {
+    const { dispatch, wait } = harness()
+    wait.armFirst()
+    store.dispatch(sseSlotsRestoring([0, 3]))
+    wait.onSlots([])
+    expect(dispatch).not.toHaveBeenCalled()
+    // None came back: this one is confirmed.
+    store.dispatch(sseSlotsRestoring(null))
+    wait.onSlots([])
+    expect(dispatch).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([['a list', 'onSlots'], ['a close', 'disarm']] as const)('%s ends the wait of a first connect', (_name, end) => {
+    const { dispatch, requestList, wait } = harness()
+    wait.armFirst()
+    if (end === 'onSlots') wait.onSlots([{ key: 'a' }])
+    else wait.disarm()
+    vi.advanceTimersByTime(RECONNECT_SNAPSHOT_WAIT_MS)
+    expect(requestList).not.toHaveBeenCalled()
+    expect(dispatch).not.toHaveBeenCalled()
   })
 })

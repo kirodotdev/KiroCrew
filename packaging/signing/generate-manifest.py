@@ -13,9 +13,9 @@ The binary set changes whenever a Python dependency changes, the app is
 renamed, or Electron is upgraded, so EVERYTHING is generated at sign time
 from the actual .app rather than maintained by hand:
   - backend entries (Resources Mach-Os + ShipIt) via collect_entries()
-  - Electron shell entries (helper .apps, Electron Framework + its Helpers)
-    via collect_shell_entries(), identifiers read from each bundle's
-    Info.plist
+  - Electron shell entries (helper .apps, Electron Framework + its Helpers,
+    the nested Ask app under Contents/Applications) via
+    collect_shell_entries(), identifiers read from each bundle's Info.plist
 
 A fail-closed layout tripwire (validate_layout) aborts the sign with a clear
 message when the bundle contains something this generator does not
@@ -50,6 +50,9 @@ import zipfile
 APP_ID = "com.amazon.kiro.crew"
 
 _ENTITLEMENTS = {"entitlements_path": "SIGNING_METADATA/Entitlements.entitlements"}
+# The nested Ask app holds no entitlement: an empty dict, which sign.sh copies
+# beside the app's own.
+_ASK_APP_ENTITLEMENTS = {"entitlements_path": "SIGNING_METADATA/AskApp.entitlements"}
 
 # Bundle suffixes that require bundle-level signing (identifier + sealed
 # resources). Finding one under Contents/Resources is a layout error.
@@ -62,10 +65,13 @@ _BUNDLE_SUFFIXES = (".app", ".framework", ".appex", ".xpc", ".bundle", ".plugin"
 #   Contents/Frameworks/  -- bundles auto-signed by the service + explicit shell
 #                            entries from collect_shell_entries()
 #   Contents/Resources/   -- embedded backend, enumerated by collect_entries()
+#   Contents/Applications/ -- the nested Ask app, one bundle entry each from
+#                            collect_shell_entries()
 _UNDERSTOOD_SCOPES = (
     "Contents/MacOS/",
     "Contents/Frameworks/",
     "Contents/Resources/",
+    "Contents/Applications/",
 )
 
 # Mach-O magic numbers (thin, both endiannesses).
@@ -177,6 +183,9 @@ def validate_layout(machos: "list[str]") -> "list[str]":
       3. A loose Mach-O under Contents/Frameworks with no .app/.framework
          in its path -- bundle interiors are auto-signed or explicitly
          listed, but a bare file dropped in Frameworks/ has no signing rule.
+      4. A Mach-O under Contents/Applications that is not the main executable
+         of a .app directly inside it -- only that bundle is listed, so a loose
+         file or a helper bundle nested in it would go unsigned.
     """
     errors: "list[str]" = []
     for rel in machos:
@@ -201,6 +210,21 @@ def validate_layout(machos: "list[str]") -> "list[str]":
                     "the service's auto-signing nor the generated entries cover "
                     "it. Move it into a bundle or extend the generator "
                     "deliberately."
+                )
+            continue
+        if rel.startswith("Contents/Applications/"):
+            parts = rel.split("/")
+            if not (
+                len(parts) == 6
+                and parts[2].endswith(".app")
+                and parts[3:5] == ["Contents", "MacOS"]
+            ):
+                errors.append(
+                    f"Mach-O under Contents/Applications outside a nested app's "
+                    f"Contents/MacOS: {rel}\n"
+                    "    Each .app directly in Contents/Applications is signed as "
+                    "one bundle; a loose file or a bundle nested inside it has no "
+                    "signing rule. Extend the generator deliberately."
                 )
             continue
         if rel.startswith("Contents/Resources/"):
@@ -309,8 +333,10 @@ def collect_shell_entries(app_path: str) -> "dict[str, dict]":
         unlisted: the signing service's app pass auto-signs them. ShipIt, the loose
         executable in Squirrel's Resources dir, is covered by
         collect_entries().
+      - every .app under Contents/Applications (the Ask app) -> one entry
+        under its own identifier, signed with the empty Ask app entitlements
     """
-    entries: "dict[str, dict]" = {}
+    entries = _nested_application_entries(app_path)
     frameworks_dir = os.path.join(app_path, "Contents", "Frameworks")
     if not os.path.isdir(frameworks_dir):
         return entries
@@ -361,6 +387,30 @@ def collect_shell_entries(app_path: str) -> "dict[str, dict]":
                 "full_identifier": ident,
                 "signing_args": dict(_ENTITLEMENTS),
             }
+    return entries
+
+
+def _nested_application_entries(app_path: str) -> "dict[str, dict]":
+    """One entry per .app directly under Contents/Applications, under the
+    identifier its own Info.plist names (the containing app's id plus `.ask`
+    for the Ask app). Only bundles are taken: validate_layout refuses a loose
+    Mach-O there."""
+    entries: "dict[str, dict]" = {}
+    applications_dir = os.path.join(app_path, "Contents", "Applications")
+    if not os.path.isdir(applications_dir):
+        return entries
+    for name in sorted(os.listdir(applications_dir)):
+        bundle = os.path.join(applications_dir, name)
+        rel = f"Contents/Applications/{name}"
+        if os.path.islink(bundle) or not os.path.isdir(bundle) or not name.endswith(".app"):
+            continue
+        ident = read_bundle_identifier(bundle)
+        if not ident:
+            raise RuntimeError(f"no CFBundleIdentifier readable for {rel}")
+        entries[rel] = {
+            "full_identifier": ident,
+            "signing_args": dict(_ASK_APP_ENTITLEMENTS),
+        }
     return entries
 
 

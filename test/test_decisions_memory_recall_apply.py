@@ -18,6 +18,7 @@ import pytest
 
 from kiro_crew.decisions.points import memory_recall as mr
 from kiro_crew.decisions.types import Answer
+from kiro_crew.testing.wait import default_timeout
 from kiro_crew.vector_memory import VectorMemoryStore
 
 # Stored vectors are unit vectors, so their dot product with this is exactly their
@@ -118,6 +119,9 @@ def enabled(monkeypatch, tmp_path):
     monkeypatch.setattr(_log, "log_dir", lambda: tmp_path / "decisions")
     monkeypatch.setattr(mr.core, "is_enabled", lambda *a, **k: True)
     monkeypatch.setattr(mr.core, "timeout_secs", lambda *a, **k: 1.0)
+    # Only a hang runs into this: the answer comes as soon as the loop's thread runs.
+    for bound in ("MIN_WAIT_SECS", "MAX_WAIT_SECS"):
+        monkeypatch.setattr(mr, bound, default_timeout())
 
 
 class TestTheKeptSetIsWhatIsReturned:

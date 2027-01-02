@@ -1,3 +1,4 @@
+import OwnerOnly from '../../components/OwnerOnly'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { KeyRound } from 'lucide-react'
@@ -271,18 +272,22 @@ export function StrandsSetupCard() {
           onDismiss={() => providerMut.reset()}
         />
       )}
-      {provider.fields.map(field => (
-        <VaultEnvField
-          // Keyed by provider too: a draft typed for one provider's field must not
-          // carry over to a field of the same name under another.
-          key={`${provider.id}:${field.env}`}
-          target={strandsFieldTarget(field)}
-          env={env}
-          vaultNames={names}
-          known={known}
-          serial={serial}
-        />
-      ))}
+      {provider.fields.length > 0 && (
+        <OwnerOnly action="config.security">
+          {provider.fields.map(field => (
+            <VaultEnvField
+              // Keyed by provider too: a draft typed for one provider's field must not
+              // carry over to a field of the same name under another.
+              key={`${provider.id}:${field.env}`}
+              target={strandsFieldTarget(field)}
+              env={env}
+              vaultNames={names}
+              known={known}
+              serial={serial}
+            />
+          ))}
+        </OwnerOnly>
+      )}
       <div ref={modelRowRef}>
       <SettingsInput
         label={i18nT('pages.developer.strandsSetup.model_label')}

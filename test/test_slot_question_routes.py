@@ -42,7 +42,7 @@ from kiro_crew.dashboard.handlers.slot_question import (
     api_chat_slot_question_answer,
 )
 from kiro_crew.dashboard.state import SlotOrigin
-from kiro_crew.testing.wait import await_until
+from kiro_crew.testing.wait import async_wait_until, await_until
 
 _QUESTIONS = [{"question": "Which branch?", "options": [{"label": "main"}, {"label": "dev"}]}]
 #: Why the refusal says the grant is not held; read only to word the 403.
@@ -215,6 +215,26 @@ async def test_an_app_cannot_reach_a_slot_it_does_not_own(state, sel_spy, slot) 
         assert _ask_id(3) in state._pending_questions
         state.resolve_question(_ask_id(3), None)
         await await_until(task, what="the ask")
+
+
+@pytest.mark.asyncio
+async def test_a_step_card_with_the_longest_script_is_answered(state, sel_spy) -> None:
+    """The question is the answer's key: 20,000 characters beyond the BMP are over 64 KiB."""
+    from kiro_crew.dashboard.handlers import browser_card_ask
+
+    _seed(state)
+    script = "js " + "\U0001f600" * 20_000
+    questions = browser_card_ask.card_questions("js", {"expression": script}, shown=script)
+    task = asyncio.create_task(state.request_question(_ask_id(8), "mine", questions, 30))
+    await async_wait_until(lambda: _ask_id(8) in state._pending_questions)
+    with patch(_GRANT, return_value=True):
+        async with _client(state, APP) as client:
+            resp = await client.post(
+                "/api/chat/slots/mine/question/answer",
+                json={"ask_id": _ask_id(8), "answers": {script: "Deny"}},
+            )
+            assert resp.status == 200, await resp.text()
+    await await_until(task, what="the ask")
 
 
 @pytest.mark.asyncio

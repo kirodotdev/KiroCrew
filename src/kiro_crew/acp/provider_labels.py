@@ -27,7 +27,7 @@ from kiro_crew.acp_backends import (
 # routing. Defined here rather than in providers.acp because session.py needs
 # the vocabulary and cannot import that module at module scope.
 #
-# An absent label means kiro-cli, which is the default backend.
+# An absent label means kiro-cli (``ACP_BACKEND_KIRO``).
 PROVIDER_LABEL_DEFAULT = "acp"
 PROVIDER_LABEL_CLAUDE = "claude_code"
 PROVIDER_LABEL_KAS = "kas"

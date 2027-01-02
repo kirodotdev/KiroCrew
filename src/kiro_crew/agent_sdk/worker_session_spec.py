@@ -44,3 +44,15 @@ def worker_session_spec(
         return spec if isinstance(spec, dict) else None
     spec = agent_spec_snapshot(agent, work_dir=work_dir)
     return session_spec_on(backend, agent, spec) if isinstance(spec, dict) else None
+
+
+def spec_on_backend(agent: str, backend: str, spec: dict[str, Any]) -> dict[str, Any]:
+    """*spec*, the user-level one read for *agent*, with what a spawn on *backend* adds to it.
+
+    ``acp.default_crew_servers.session_spec_on`` for a caller that holds the parse
+    already. :func:`worker_session_spec` reads for itself, and that read writes a
+    missing default spec, which a prompt build must not do.
+    """
+    from kiro_crew.acp.default_crew_servers import session_spec_on
+
+    return session_spec_on(backend, agent, spec)

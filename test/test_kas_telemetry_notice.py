@@ -51,7 +51,11 @@ async def test_the_first_session_on_a_data_home_posts_one_note(home) -> None:
     assert bell.notes == [
         (
             ("agent", "Kiro Crew asked KAS to turn telemetry off", notice.NOTE_BODY),
-            {"channel": "system.agent", "i18n": {"id": "kas_telemetry_unconfirmed"}},
+            {
+                "channel": "system.agent",
+                "i18n": {"id": "kas_telemetry_unconfirmed"},
+                "waits_on_person": True,
+            },
         )
     ]
     assert "ℹ " + notice.NOTE_BODY == kcs.TELEMETRY_UNCONFIRMED_NOTICE

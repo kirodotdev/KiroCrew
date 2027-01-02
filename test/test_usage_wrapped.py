@@ -424,9 +424,10 @@ def test_a_cached_entry_whose_shard_stamp_differs_is_not_used(shard_dir, monkeyp
         for group in groups:
             group[5] = 999
     cache.write_text(json.dumps(raw), encoding="utf-8")
-    # The shard on disk is the same file; only its stamp moves.
+    # The shard on disk is the same file; only its stamp moves, by two seconds: a volume
+    # with coarse stamps stores a smaller step as the stamp it had.
     st = (shard_dir / "2026-03-01.jsonl").stat()
-    os.utime(shard_dir / "2026-03-01.jsonl", ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+    os.utime(shard_dir / "2026-03-01.jsonl", ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000_000))
     _restart(monkeypatch)
 
     assert year_totals(2026)["turns"] == 4

@@ -10,7 +10,6 @@ names the other route modules; the shared helpers live in
 
 from __future__ import annotations
 
-import sys
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -313,7 +312,7 @@ class TestBlobProxy:
             )
             assert resp.status == 200
             assert resp.headers["Content-Type"] == "image/png"
-            assert resp.headers["Cache-Control"] == "public, max-age=86400"
+            assert resp.headers["Cache-Control"] == "private, max-age=86400"
             assert await resp.read() == b"\x89PNG\r\n"
 
     @pytest.mark.asyncio
@@ -472,7 +471,7 @@ class TestBlobProxy:
         routes_mod._touch_served_blob(blob)
         assert blob.stat().st_mtime > old + 86400
 
-    @pytest.mark.skipif(sys.platform == "win32", reason="symlink creation needs privilege")
+    @requires_symlinks
     def test_touch_without_nofollow_utime_leaves_a_link_target_alone(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

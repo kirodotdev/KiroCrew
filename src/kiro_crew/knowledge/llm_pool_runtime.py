@@ -1,6 +1,6 @@
-"""The knowledge pool's own tool-less KAS runtime, for a ``kas`` pick chats do not run.
+"""The knowledge pool's own tool-less KAS runtime, for a KAS selection chats do not run.
 
-A ``knowledge.extraction_backend`` of ``"kas"`` runs on the gateway's background
+A pool selection that resolves to KAS runs on the gateway's background
 runtime when that runtime runs KAS (:class:`~kiro_crew.knowledge.llm_pool_session.SessionWorker`).
 Anywhere else the pool starts one KAS process of its own (:class:`PoolKasRuntime`),
 and each chunk is one ``run_bg_oneliner`` there (:class:`RuntimeWorker`), so every
@@ -23,6 +23,7 @@ import logging
 from typing import Any
 
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+from kiro_crew.agent_sdk.engine_sign_in import launch_sign_in_off_loop, launch_signs_in_otherwise
 from kiro_crew.agent_spec_injections import WRITE_BACK_CAUSE
 from kiro_crew.knowledge import llm_pool as _pool
 from kiro_crew.knowledge.llm_pool_session import SessionWorker, _sessions_closing
@@ -80,10 +81,14 @@ class PoolKasRuntime:
     a session manager: :meth:`get_bg_session` and ``admission_closed``. Each session
     is fresh and destroyed after its call. Before one is created, a process that
     exited, whose ``agent.sandbox`` tier was tightened since it spawned
-    (``sandbox_tier_tightened``), whose spawn stamp names another Kiro account
-    than the live one (``identity_stamp_mismatch``), or that its runtime reports due
-    for a recycle (``_is_stale``: age, handles or tree RSS) is retired: killed once no
-    session runs or is being opened on it, and a new one is spawned.
+    (``sandbox_tier_tightened``), whose Coder variables differ from the owner's grant
+    (``coder_env_outdated``), whose spawn stamp names another Kiro account
+    than the live one (``identity_stamp_mismatch``), that a launch now would sign in
+    otherwise (a sign-in priority switch, the stored sign-in removed or added beside
+    the key, or, on a process handed the key, another key than its harness recorded),
+    or that its runtime reports due for a recycle
+    (``_is_stale``: age, handles or tree RSS) is retired: killed once no session runs
+    or is being opened on it, and a new one is spawned.
     """
 
     def __init__(self) -> None:
@@ -149,14 +154,20 @@ class PoolKasRuntime:
     async def _stale_reason(self, runtime: Any) -> str:
         from kiro_crew.kiro_prerequisite import identity_stamp_mismatch
         from kiro_crew.session_allocation_parts.companions import sandbox_tier_tightened
+        from kiro_crew.ssh_auth_sock_consent import coder_env_outdated
 
         if not runtime.is_alive():
             return "its process exited"
         if sandbox_tier_tightened(runtime.sandbox_mode, await asyncio.to_thread(_spawn_tier)):
             return "agent.sandbox is stricter than its spawn tier"
+        if await asyncio.to_thread(coder_env_outdated, runtime):
+            return "the owner changed the Coder variables grant"
         stamp = getattr(runtime, "spawn_identity", "")
         if identity_stamp_mismatch(stamp, await self._live_identity()):
             return "it was started under another Kiro account"
+        now = await launch_sign_in_off_loop()
+        if now is not None and launch_signs_in_otherwise(runtime, now):
+            return "a launch now would sign it in otherwise"
         # The background runtime's age, handle and RSS bound: a pool kept busy by a
         # long sync, or never scaled to zero, has no idle window to end it.
         try:
@@ -197,12 +208,10 @@ class PoolKasRuntime:
     async def _spawn(self, start_priority: StartPriority) -> Any:
         """Start the process, through the gates every KAS spawn passes."""
         from kiro_crew.agent_sdk.drivers.acp import new_runtime
-        from kiro_crew.agent_sdk.kas_floor_wait import await_kas_floor_verdict
         from kiro_crew.kiro_prerequisite import pre_spawn_identity, stamp_spawn_identity
         from kiro_crew.lts_boot import refuse_unstartable_kas
         from kiro_crew.session_background import BACKGROUND_RSS_FALLBACK_MB
 
-        await await_kas_floor_verdict()
         try:
             refuse_unstartable_kas()
         except Exception as exc:
@@ -215,8 +224,7 @@ class PoolKasRuntime:
             # The background runtime's tree ceiling; the runtime's own default is
             # under a fresh KAS tree.
             max_rss_mb=float(BACKGROUND_RSS_FALLBACK_MB),
-            # The pick takes the place of agent.acp_backend in KAS's route rules, as
-            # a Bot's pin does (``kas_route.automatic_switch_allowed``).
+            # The pick takes the place of agent.acp_backend, as a Bot's pin does.
             harness_pin=ACP_BACKEND_KAS,
         )
         reader = getattr(self.manager, "spawn_identity_reader", None)
@@ -301,7 +309,8 @@ def kas_worker(pool: Any, sessions: Any, backend: str) -> _pool.Worker:
     """The worker for a backend the pool cannot spawn a client for (KAS).
 
     The background runtime when it runs *backend*; otherwise the pool's own
-    process, which ``_get_acp_backend`` answers KAS for only on an explicit pick.
+    process, which ``_get_acp_backend`` answers KAS for in the gateway whatever
+    selected it (``extraction_backend.own_runtime_runs``).
     """
     if _pool._session_path_serves(backend, sessions):
         return SessionWorker(

@@ -5,9 +5,9 @@
     "description": "Amazon agentic coding model, text input only",
     "window": 1000000,
     "released_at": "2026-12-01",
-    "supports_effort": true,
+    "supports_effort": false,
     "supports_image": false,
-    "aliases": ["amazon-ergo"],
+    "aliases": ["amazon-ergo", "amazon.ergo-1.0"],
     "providers": { "acp": "amazon-ergo" }
   },
   "fable-5-1m": {
@@ -115,6 +115,22 @@
     "supports_effort": true,
     "aliases": ["claude-sonnet-5.5", "claude-sonnet-5-5", "claude-sonnet-5-5[1m]", "sonnet"],
     "providers": { "claude_code": "global.anthropic.claude-sonnet-5-5[1m]", "acp": "claude-sonnet-5.5" }
+  },
+  "opus-5.6-1m": {
+    "display": "Opus 5.6 (1M context)",
+    "description": "Long-running agentic coding and knowledge work, 1M context",
+    "window": 1000000,
+    "supports_effort": true,
+    "aliases": ["claude-opus-5.6", "claude-opus-5-6", "claude-opus-5-6[1m]"],
+    "providers": { "claude_code": "global.anthropic.claude-opus-5-6[1m]", "acp": "claude-opus-5.6" }
+  },
+  "sonnet-5.6-1m": {
+    "display": "Sonnet 5.6 (1M context)",
+    "description": "Best combination of speed and intelligence, 1M context",
+    "window": 1000000,
+    "supports_effort": true,
+    "aliases": ["claude-sonnet-5.6", "claude-sonnet-5-6", "claude-sonnet-5-6[1m]"],
+    "providers": { "claude_code": "global.anthropic.claude-sonnet-5-6[1m]", "acp": "claude-sonnet-5.6" }
   },
   "haiku-5.5-1m": {
     "display": "Haiku 5.5 (1M context)",

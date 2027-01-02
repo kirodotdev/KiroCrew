@@ -1,5 +1,6 @@
 ---
 title: The goal conductor keeps its item total out of round reports and says it once past the cap
+summary: "Superseded 2026-11-09 by [rfc-drop-goal-item-cap.md](rfc-drop-goal-item-cap.md), which removes the notice with `item_cap`. Decided 2026-10-20 by adlio in the conductor chat, accepted with [#22427](https://github.com/kirodotdev/KiroCrew/pull/22427): the goal's item total stays out of round reports and is said once, as a statement, when `cap_exceeded` first turns true, tracked by an `item_cap_notice` session-ledger artifact rewritten every round close and cleared by a `goal` write that replaces the goal or changes `item_cap`. Amends one sentence of `rfc-work-ledger-concurrency-cap.md` §3. Shipped in [#22417](https://github.com/kirodotdev/KiroCrew/pull/22417); verified at `ab57fba809`: `_CONDUCTOR_SYSTEM_PROMPT` in `src/kiro_crew/agent_parts/spec_prompts.py` and the goal-conductor skill's \"Item cap (advisory)\" bullet carry the `item_cap_notice` rule, and `test_back_to_back_rounds_keep_a_spend_bound` pins both copies."
 status: superseded
 author: kirocrew agent session, directed by adlio
 created: 2026-10-20

@@ -368,6 +368,34 @@ describe('compose intent re-arms the resume prefetch', () => {
     expect(focusFrames('chat-a')).toBe(3)
   })
 
+  it('says once that a message is being typed, though the caret came a moment before', () => {
+    const typingFrames = () => sendIfOpen.mock.calls.filter(([f]) => f.type === 'slot_focused' && f.typing === true).length
+    act(() => { store.dispatch(setActiveSlot('chat-a')) })
+    act(() => emitComposeIntent('chat-a'))
+    expect(typingFrames()).toBe(0)
+    act(() => emitComposeIntent('chat-a', true))
+    act(() => emitComposeIntent('chat-a', true))
+    expect(typingFrames()).toBe(1)
+    // The key's frame counts for the caret's throttle too.
+    vi.advanceTimersByTime(COMPOSE_INTENT_THROTTLE_MS - 1)
+    act(() => emitComposeIntent('chat-a'))
+    expect(focusFrames('chat-a')).toBe(3)
+    vi.advanceTimersByTime(1)
+    act(() => emitComposeIntent('chat-a', true))
+    expect(typingFrames()).toBe(2)
+  })
+
+  it('says it again after a look at another chat, which cancelled the start', () => {
+    const typed = () => sendIfOpen.mock.calls.filter(([f]) => f.type === 'slot_focused' && f.typing === true).map(([f]) => f.slot)
+    act(() => { store.dispatch(setActiveSlot('chat-a')) })
+    act(() => emitComposeIntent('chat-a', true))
+    act(() => { store.dispatch(setActiveSlot('chat-b')) })
+    act(() => { store.dispatch(setActiveSlot('chat-a')) })
+    act(() => emitComposeIntent('chat-a', true))
+    act(() => emitComposeIntent('chat-a', true))
+    expect(typed()).toEqual(['chat-a', 'chat-a'])
+  })
+
   it('never moves focus: a slot other than the announced one sends nothing', () => {
     act(() => { store.dispatch(setActiveSlot('chat-a')) })
     const before = sendIfOpen.mock.calls.length
@@ -375,16 +403,18 @@ describe('compose intent re-arms the resume prefetch', () => {
     expect(sendIfOpen).toHaveBeenCalledTimes(before)
   })
 
-  it('leaves crewmate threads and hidden windows alone', () => {
+  it('sends a typed key alone for a Bot thread, and nothing for a hidden window', () => {
     act(() => setMountedMemberThreadSlot('member-ops'))
     const before = sendIfOpen.mock.calls.length
     act(() => emitComposeIntent('member-ops'))
     expect(sendIfOpen).toHaveBeenCalledTimes(before)
+    act(() => emitComposeIntent('member-ops', true))
+    expect(sendIfOpen).toHaveBeenLastCalledWith({ type: 'slot_focused', slot: 'member-ops', typing: true })
     act(() => clearMountedMemberThreadSlot())
     act(() => { store.dispatch(setActiveSlot('chat-a')) })
     hidden.mockReturnValue(true)
     const hiddenBefore = sendIfOpen.mock.calls.length
-    act(() => emitComposeIntent('chat-a'))
+    act(() => emitComposeIntent('chat-a', true))
     expect(sendIfOpen).toHaveBeenCalledTimes(hiddenBefore)
   })
 })
@@ -521,7 +551,7 @@ describe('a relay Crew tab covering the local Crew', () => {
     }
   })
 
-  it('badges a local reply under it and relays no read; closing the tab reads the chat', () => {
+  it('badges a local reply under it and relays no read; closing the tab reads the chat', async () => {
     const oldPath = window.location.pathname
     const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
     const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
@@ -546,6 +576,7 @@ describe('a relay Crew tab covering the local Crew', () => {
       act(() => { window.dispatchEvent(new Event('focus')) })
       expect(sendIfOpen.mock.calls.some(([m]) => (m as { type: string }).type === 'slot_read')).toBe(false)
       act(() => { store.dispatch(setActiveId(null)) })
+      await Promise.resolve()
       expect(store.getState().dashboard.unreadSlots).not.toContain('slot-a')
       expect(sendIfOpen.mock.calls.some(([m]) => (m as { type: string; slot?: string }).type === 'slot_read'
         && (m as { slot?: string }).slot === 'slot-a')).toBe(true)

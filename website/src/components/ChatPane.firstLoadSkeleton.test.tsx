@@ -4,17 +4,18 @@
  * chat has history; a chat that never talked, or one the host cannot vouch
  * for, must never draw it, not even for one frame.
  */
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
 import { configureStore } from '@reduxjs/toolkit'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ThemeProvider } from '../hooks/useTheme'
-import chatReducer from '../store/chatSlice'
+import chatReducer, { OLDER_PAGE_DEADLINE_MS, sseChatMessage } from '../store/chatSlice'
 import dashboardReducer from '../store/dashboardSlice'
 import notificationsReducer from '../store/notificationsSlice'
 import type { RootState } from '../store'
+import { FRONT_READ_GATE_WIDTH, asFrontRead, gatedRead } from '../api/readGate'
 import { api } from '../api/client'
 import ChatPane from './ChatPane'
 
@@ -108,7 +109,7 @@ function renderPane(slot: string, historyKnown: boolean | undefined, qc = new Qu
     </Provider>
   )
   const view = render(pane(historyKnown))
-  return { ...view, qc, rerenderPane: (known: boolean | undefined) => view.rerender(pane(known)) }
+  return { ...view, store, qc, rerenderPane: (known: boolean | undefined) => view.rerender(pane(known)) }
 }
 
 /** React Query hands a landed page to the pane on a zero-delay timer, which an
@@ -179,5 +180,85 @@ describe('ChatPane first-load skeleton', () => {
     expect(screen.getByTestId(SKELETON)).toBeInTheDocument()
     await land([reply])
     await skeletonGone()
+  })
+
+  // A card answered or a message sent while the first page is still out: its row is the
+  // chat's first, and the skeleton gives way to it.
+  const liveRow = (store: ReturnType<typeof renderPane>['store'], slot: string) =>
+    act(async () => { store.dispatch(sseChatMessage({ slot, role: 'assistant', content: 'live words', cls: 'msg msg-a', ts: '2026-11-20T10:05:00Z' } as Parameters<typeof sseChatMessage>[0])) })
+  const bar = () => screen.queryByTestId('load-earlier-messages')
+  const spinner = () => screen.queryByTestId('older-messages-loading')
+
+  it('gives its place to the busy earlier-messages bar once a live row comes first', async () => {
+    const land = holdFirstPage()
+    const { store } = renderPane('member-live-first', true)
+    expect(bar()).toBeNull()
+    await liveRow(store, 'member-live-first')
+    expect(screen.queryByTestId(SKELETON)).toBeNull()
+    expect(bar()).toHaveAttribute('aria-busy', 'true')
+    expect(spinner()).toBeInTheDocument()
+    await land([reply])
+    await waitFor(() => expect(bar()).toBeNull())
+    expect(spinner()).toBeNull()
+  })
+
+  it('draws no bar over the first row of a chat with no history', async () => {
+    holdFirstPage()
+    const { store, rerenderPane } = renderPane('member-live-new', false)
+    await liveRow(store, 'member-live-new')
+    expect(bar()).toBeNull()
+    // The chat's own first send marks its roster row as holding a message.
+    rerenderPane(true)
+    expect(bar()).toBeNull()
+  })
+
+  it('draws the bar when the host learns of the history before any row comes', async () => {
+    holdFirstPage()
+    const { store, rerenderPane } = renderPane('member-late-known', undefined)
+    rerenderPane(true)
+    await liveRow(store, 'member-late-known')
+    expect(spinner()).toBeInTheDocument()
+  })
+
+  it('offers a Retry above the live rows when the first page fails', async () => {
+    vi.mocked(api.chatSlotDetail).mockRejectedValueOnce(new Error('down'))
+    const { store } = renderPane('member-live-failed', true)
+    await liveRow(store, 'member-live-failed')
+    await screen.findByTestId('chat-pane-hydrate-error')
+    expect(spinner()).toBeNull()
+    vi.mocked(api.chatSlotDetail).mockResolvedValue({ messages: [reply], running: false, has_more: true, total: 60, next_before: 59 } as unknown as Detail)
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(bar()).toHaveAttribute('aria-busy', 'false'))
+    expect(screen.queryByTestId('chat-pane-hydrate-error')).toBeNull()
+  })
+
+  it('asks for the first page ahead of the reads already waiting', async () => {
+    const order: string[] = []
+    const never = (name: string) => () => { order.push(name); return new Promise<Response>(() => {}) }
+    let free: () => void = () => {}
+    void asFrontRead(() => gatedRead('/api/x', null, () => new Promise<Response>((done) => { free = () => done(new Response(null)) })))
+    for (let i = 1; i < FRONT_READ_GATE_WIDTH; i++) void asFrontRead(() => gatedRead('/api/x', null, never('out')))
+    void gatedRead('/api/x', null, never('background'))
+    order.length = 0
+    vi.mocked(api.chatSlotDetail).mockImplementation(() => gatedRead('/api/x', null, never('first page')) as unknown as Promise<Detail>)
+    renderPane('member-front', true)
+    expect(order).toEqual([])
+    await act(async () => { free() })
+    await waitFor(() => expect(order).toEqual(['first page']))
+  })
+
+  it('offers a Retry when the first page is never answered', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    onTestFinished(() => { vi.useRealTimers() })
+    // As the transport does: a read out for good ends only when its signal is aborted.
+    vi.mocked(api.chatSlotDetail).mockImplementation((_slot, _limit, _before, signal) => new Promise<Detail>((_done, fail) => { signal?.addEventListener('abort', () => fail(signal.reason)) }))
+    renderPane('member-lost', true)
+    await act(async () => { await vi.advanceTimersByTimeAsync(OLDER_PAGE_DEADLINE_MS / 2) })
+    expect(screen.queryByTestId('chat-pane-hydrate-error')).toBeNull()
+    vi.mocked(api.chatSlotDetail).mockResolvedValue({ messages: [reply], running: false, has_more: true, total: 60, next_before: 59 } as unknown as Detail)
+    await act(async () => { await vi.advanceTimersByTimeAsync(OLDER_PAGE_DEADLINE_MS / 2 + 100) })
+    await screen.findByTestId('chat-pane-hydrate-error')
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(bar()).toHaveAttribute('aria-busy', 'false'))
   })
 })

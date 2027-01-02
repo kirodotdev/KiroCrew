@@ -22,6 +22,8 @@
  * waiting" badge is for. A notification pushed by the app's BACKEND does not
  * have that problem.
  */
+import { noteWaits } from './store/notificationsSlice'
+import type { Notification } from './types'
 
 /**
  * The prefix the host stamps onto an app-published notification's `source`.
@@ -74,7 +76,7 @@ export function isAppNavId(navId: string): boolean {
  * depends on cannot then quietly change shape underneath it. Both fields are
  * optional in the wire type, and both are host-written.
  */
-export interface BadgeNote {
+export interface BadgeNote extends Pick<Notification, 'inbox' | 'waits' | 'channel' | 'one_shot' | 'job_ended'> {
   /** Host-stamped producer, e.g. `"app:my-ledger"`. Absent on older records. */
   source?: string
   /** Host-owned read flag. A reserved key: an app cannot set it. */
@@ -108,9 +110,13 @@ const PASSIVE_PRIORITY = 'passive'
  * opt-out that works while the app's page is unmounted, which is exactly the
  * regime this badge covers. Ignoring it would leave a badge no user could
  * switch off without the app's own UI running.
+ *
+ * With Smart notification on (*smartOn*), a note that waits on the person counts
+ * whatever its priority and every other one does not (`noteWaits`), as
+ * `GET /api/notifications/own` counts for the app itself (`inbox.counts_unread`).
  */
-function isAttention(note: BadgeNote): boolean {
-  return !note.acked && note.priority !== PASSIVE_PRIORITY && !note.silenced
+function isAttention(note: BadgeNote, smartOn: boolean): boolean {
+  return !note.acked && !note.silenced && (smartOn ? noteWaits(note) : note.priority !== PASSIVE_PRIORITY)
 }
 
 /**
@@ -121,7 +127,7 @@ function isAttention(note: BadgeNote): boolean {
  * waiting is absent rather than present-and-zero, so a caller merging this map
  * cannot accidentally clear a count another source set.
  */
-export function appNotificationBadges(notes: readonly BadgeNote[]): Record<string, number> {
+export function appNotificationBadges(notes: readonly BadgeNote[], smartOn = false): Record<string, number> {
   // Prototype-less ON PURPOSE. An app name is attacker-chosen, and `manifest.py`
   // reserves only a namespace list -- `constructor`, `toString` and `__proto__`
   // are all valid kebab names. On a plain `{}`, `counts['constructor']` reads the
@@ -131,7 +137,7 @@ export function appNotificationBadges(notes: readonly BadgeNote[]): Record<strin
   for (const note of notes) {
     // One predicate, mirroring the host's three-clause definition, so a future
     // clause is added in one place rather than drifting between two.
-    if (!isAttention(note)) continue
+    if (!isAttention(note, smartOn)) continue
     const source = note.source
     if (!source || !source.startsWith(APP_SOURCE_PREFIX)) continue
     // Keyed by the name the HOST stamped, which is also how `appBadges` and
@@ -155,9 +161,10 @@ export function appNotificationBadges(notes: readonly BadgeNote[]): Record<strin
 export function appAttentionNoteTimestamps(
   notes: readonly (BadgeNote & { ts: string })[],
   appName: string,
+  smartOn = false,
 ): string[] {
   const source = APP_SOURCE_PREFIX + appName
-  return notes.filter(note => isAttention(note) && note.source === source).map(note => note.ts)
+  return notes.filter(note => isAttention(note, smartOn) && note.source === source).map(note => note.ts)
 }
 
 /**

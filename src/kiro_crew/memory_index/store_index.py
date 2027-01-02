@@ -42,7 +42,7 @@ import unicodedata
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
-from kiro_crew import memory_v2
+from kiro_crew import _sqlite_compat, memory_v2
 from kiro_crew.memory_index import changelog
 from kiro_crew.memory_index.build_child import CHILD_TIMEOUT_SECS
 from kiro_crew.memory_index.contract import (
@@ -288,7 +288,7 @@ class StoreIndex:
                 changelog.install(store.db, store._lineage)
                 store.db.execute("COMMIT")
             except Exception:
-                store.db.execute("ROLLBACK")
+                _sqlite_compat.rollback_if_open(store.db)
                 logger.warning("memory index: could not install the change log", exc_info=True)
                 return False
             # Writes made while no log existed reached no index: whatever build is

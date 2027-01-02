@@ -9,7 +9,8 @@ the Forward to Agent shortcut; and for a code channel's ``/summarize``, ``/wrap-
 plan-canvas comments. Each asks after its own sender and channel checks and before its first
 side effect, so a refused action leaves nothing behind and can simply be repeated (a refused
 canvas comment is marked read). Control actions (Stop, a tool approval, resume, the other
-slash subcommands) never ask.
+slash subcommands) never ask. A Slack channel server's event asks it through
+``channel_host.message_gate``.
 """
 
 from __future__ import annotations

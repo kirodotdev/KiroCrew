@@ -36,6 +36,7 @@ from kiro_crew.decisions import log as log_mod
 from kiro_crew.decisions import outcomes
 from kiro_crew.decisions.points import skills_select as sel
 from kiro_crew.decisions.types import Answer
+from kiro_crew.testing.wait import default_timeout
 
 BASELINE = "matcher"
 WIDENED = "unrelated"
@@ -83,12 +84,13 @@ def home(tmp_path, monkeypatch):
 
 @pytest.fixture
 def sampled(monkeypatch):
-    """The point on, with a budget a test outlives and a menu that stays one round."""
+    """The point on, with a wait only a hang runs into and a menu that stays one round."""
     monkeypatch.setattr(core, "is_enabled", lambda *args, **kwargs: True)
     monkeypatch.setattr(core, "timeout_secs", lambda *args, **kwargs: 0.0)
     monkeypatch.setattr(core, "history_budget_chars", lambda *args, **kwargs: 2000)
     monkeypatch.setattr(sel, "WAIT_MARGIN_SECS", 0.0)
-    monkeypatch.setattr(sel, "MIN_WAIT_SECS", 0.5)
+    for bound in ("MIN_WAIT_SECS", "MAX_WAIT_SECS"):
+        monkeypatch.setattr(sel, bound, default_timeout())
     monkeypatch.setattr(
         core,
         "decide",

@@ -88,6 +88,18 @@ describe('dynamic dashboard facade contracts', () => {
     expect(Object.hasOwn(api, 'resolveApproval')).toBe(false)
   })
 
+  it.each([
+    { origin: 'native', id: 'ap-1', slot: 's1', mid: 'm1', scope: 'session' },
+    { origin: 'coordinator', id: 'ap-2', slot: 's1', instance: 'i1', scope: 'session' },
+  ] as const)('an approve for the session says so ($origin), and a reject says nothing of it', async (target) => {
+    fetchMock.mockResolvedValue(res(200, { ok: true }))
+    const sent = () => JSON.parse(lastCall()[1]!.body as string) as Record<string, string>
+    await api.decideApproval(target, 'approve')
+    expect(sent().scope).toBe('session')
+    await api.decideApproval(target, 'reject')
+    expect(sent()).not.toHaveProperty('scope')
+  })
+
   it('every decide names its click: a response id is minted when the caller passes none', async () => {
     fetchMock.mockResolvedValue(res(200, { ok: true }))
     await api.decideApproval({ origin: 'native', id: 'ap-1', slot: 's1', mid: 'm1' }, 'approve')

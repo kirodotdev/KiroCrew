@@ -1,4 +1,4 @@
-import { screen, waitFor } from '@testing-library/react'
+import { act, screen, waitFor } from '@testing-library/react'
 
 // Bare-factory mock, matching useTheme.renderCache.test.tsx: the ThemeProvider
 // loads the active installed pack through these, and the welcome grid's
@@ -123,5 +123,42 @@ describe('WelcomeView brand mark', () => {
       expect(document.documentElement.style.getPropertyValue('--theme-logo')).not.toBe(''),
     )
     expect(heroBlock().querySelector('img')).toHaveAttribute('src', '/edition/logo.png')
+  })
+
+  describe('its motion', () => {
+    let focused = true
+    const away = (yes: boolean) => act(() => { focused = !yes; window.dispatchEvent(new Event(yes ? 'blur' : 'focus')) })
+    const moving = () => {
+      const mark = heroBlock().querySelector('.animate-float')
+      expect(mark).not.toBeNull()
+      return !mark?.classList.contains('[animation-play-state:paused]!')
+    }
+    beforeEach(() => {
+      focused = true
+      vi.spyOn(document, 'hasFocus').mockImplementation(() => focused)
+    })
+
+    it.each([['the ghost', undefined], ['a pack image', { logo: 'mark.svg' }]])('%s holds still while the window has no focus, and goes on once it has', (_what, branding) => {
+      getThemeBrandingFn.mockReturnValue(branding)
+      renderWithProviders(<WelcomeView setInput={vi.fn()} />)
+      expect(moving()).toBe(true)
+      away(true)
+      expect(moving()).toBe(false)
+      away(false)
+      expect(moving()).toBe(true)
+    })
+
+    it('a blur that leaves the focus in the page, as into a preview frame, stops nothing', () => {
+      renderWithProviders(<WelcomeView setInput={vi.fn()} />)
+      act(() => { window.dispatchEvent(new Event('blur')) })
+      expect(moving()).toBe(true)
+    })
+
+    it('an embedded pane goes on: it cannot tell whether its window has the focus', () => {
+      vi.spyOn(window, 'top', 'get').mockReturnValue({} as Window)
+      renderWithProviders(<WelcomeView setInput={vi.fn()} />)
+      away(true)
+      expect(moving()).toBe(true)
+    })
   })
 })

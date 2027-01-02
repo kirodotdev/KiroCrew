@@ -54,7 +54,7 @@ def _write_template(agents_dir, stem: str, **extra) -> None:
 
 
 def _seed_config(crew: str, kiro_agent: str) -> None:
-    cfg = KiroCrewConfig()
+    cfg = KiroCrewConfig.load()
     cfg.agents = {crew: KiroCrewAgentConfig(kiro_agent=kiro_agent)}
     cfg.default_agent = crew
     cfg.save()

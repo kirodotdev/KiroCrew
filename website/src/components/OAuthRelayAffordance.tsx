@@ -19,20 +19,18 @@ export function isSafeOAuthUrl(url: string): boolean {
   return lower.startsWith('https://') || lower.startsWith('http://')
 }
 
-/** Take a FRESH probe and repaint the ['mcp-servers'] cache with it, returning
- *  whether the named server was observed signed in. GET /api/mcp replays the last
+/** Take a FRESH probe of this one server and repaint its ['mcp-servers'] row with
+ *  it, returning whether it was observed signed in. GET /api/mcp replays the last
  *  probe's cached observation, so after a grant lands (a concurrent flow, or the
  *  gateway finishing a relayed exchange) invalidating the cache alone would keep
- *  painting the pre-consent "sign-in required" — the same staleness the
- *  Connections granted path solves with an explicit probe. */
-async function probeShowsSignedIn(serverName: string): Promise<boolean> {
+ *  painting the pre-consent "sign-in required". Only this server is probed: a round
+ *  over the whole list answers as late as its slowest server. */
+export async function probeShowsSignedIn(serverName: string): Promise<boolean> {
   try {
-    const probed = (await api.mcpProbe()) as McpServer[]
-    if (!Array.isArray(probed)) return false
-    queryClient.setQueryData<McpServer[]>(['mcp-servers'], probed)
-    const row = probed.find(s => s.name === serverName)
+    const row = await api.mcpProbeOne(serverName)
+    queryClient.setQueryData<McpServer[]>(['mcp-servers'], rows => rows?.map(s => (s.name === row.name ? row : s)))
     // Only an explicit true is success — an absent observation must not claim it.
-    return row?.authGrantPresent === true
+    return row.authGrantPresent === true
   } catch {
     return false
   }

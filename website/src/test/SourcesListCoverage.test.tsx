@@ -22,6 +22,9 @@ import type { Source, SourceFileInfo, SourceFilesResponse } from '../pages/knowl
 
 vi.mock('../pages/knowledge/api', () => ({ knowledgeApi: vi.fn() }))
 
+const held = vi.hoisted(() => ({ on: false }))
+vi.mock('../hooks/sharedCrew/useOwnerOnlyAction', () => ({ useOwnerOnlyAction: () => held.on }))
+
 type ListProps = ComponentProps<typeof SourcesList>
 type Handler = (path: string, opts?: RequestInit) => unknown
 
@@ -71,6 +74,7 @@ const callsTo = (path: string, method?: string) =>
     p === path && (!method || (opts as RequestInit | undefined)?.method === method))
 
 beforeEach(() => {
+  held.on = false
   handler = () => ({ ok: true })
   vi.mocked(api.knowledgeApi).mockReset()
   vi.mocked(api.knowledgeApi).mockImplementation(
@@ -762,6 +766,37 @@ describe('SourcesList — pending folder confirmation', () => {
     // sweep would pick up anyway.
     fireEvent.click(screen.getByText('Cancel'))
     await waitFor(() => expect(callsTo('/sources/p1', 'DELETE')).toHaveLength(1))
-    expect(screen.queryByText('Start Scanning')).toBeNull()
+    await waitFor(() => expect(screen.queryByText('Start Scanning')).toBeNull())
+  })
+
+  it('sends one delete however often Cancel is pressed, and starts no scan meanwhile', async () => {
+    let release: (v: unknown) => void = () => {}
+    await addFolderExpectingConfirmation(150, (path, init) => (
+      path === '/sources/p1' && init?.method === 'DELETE' ? new Promise(res => { release = res }) : { ok: true }
+    ))
+    await screen.findByText('Start Scanning')
+    fireEvent.click(screen.getByText('Cancel'))
+    await waitFor(() => expect(screen.getByText('Cancel')).toHaveAttribute('aria-disabled', 'true'))
+    fireEvent.click(screen.getByText('Cancel'))
+    fireEvent.click(screen.getByText('Start Scanning'))
+    release({ ok: true })
+    await waitFor(() => expect(screen.queryByText('Start Scanning')).toBeNull())
+    expect(callsTo('/sources/p1', 'DELETE')).toHaveLength(1)
+    expect(callsTo('/sources/p1/confirm', 'POST')).toHaveLength(0)
+  })
+})
+
+describe('SourcesList — a teammate removes only what was never scanned', () => {
+  it('offers Remove on an unconfirmed source that holds nothing, and on no other', async () => {
+    held.on = true
+    handler = path => (path === '/sources'
+      ? [src(), folder({ id: 'p1', name: 'Waiting folder', sync_status: 'pending_confirmation', item_count: 0 })]
+      : { ok: true })
+    renderList()
+    await screen.findByText('Waiting folder')
+    expect(screen.getByText('doc.md')).toBeTruthy()
+    fireEvent.click(screen.getByLabelText('Remove source'))
+    await confirmAction('Remove source')
+    await waitFor(() => expect(callsTo('/sources/p1', 'DELETE')).toHaveLength(1))
   })
 })

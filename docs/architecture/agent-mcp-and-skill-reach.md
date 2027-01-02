@@ -103,7 +103,10 @@ to custom agents, needs an explicit owner decision.
   (`src/kiro_crew/agent_materialization/service_agents.py`).
 - **Skills.** Where its spec mounts the work ledger, the same installer maps
   `goal-conductor`, `dashboard` and the skills the widget pointer in its
-  `prompt.md` contract leads to (`skill_resources.WIDGET_POINTER_SKILLS`). The
+  `prompt.md` contract leads to (`skill_resources.WIDGET_POINTER_SKILLS`). While the
+  `decision_cards` preview is on, a mate's own chat also reaches the `decision-cards`
+  skill, whatever agent the mate is bound to: no spec maps it, `session_skill_globs`
+  adds it (`decision_cards_note.scope_with_skill`). The
   intended scope is that mapping alone, as on the conductor in conductor mode. This
   release is a one-release deprecation:
   `skill_scope.MATE_CONDUCTOR_INHERITS_USER_SKILLS` is on, so
@@ -170,6 +173,8 @@ to custom agents, needs an explicit owner decision.
   ones outside it, with who adds one
   (`src/kiro_crew/dashboard/handlers/worker_capabilities.py`,
   `_worker_skill_keys`). Keys only; no skill is loaded into the conductor.
+  When its own `skill_search` finds nothing, that answer names
+  `worker_capabilities`, so a miss is not reported as "not installed".
   For a skill the user names that the conductor cannot load itself, it asks
   first. When the answer shows the worker can load the skill, it writes the
   name in the brief with what the user said about using it, never the skill's

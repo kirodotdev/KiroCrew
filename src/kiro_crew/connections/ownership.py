@@ -346,6 +346,7 @@ def spec_census(
     """
     from kiro_crew.hooks import safe_read_file
     from kiro_crew.mcp_discovery import SCOPE_KIROCREW, _extra_scope_sources, _mcp_sources
+    from kiro_crew.mcp_file_save import read_settled
 
     specs: dict[str, dict[str, Any]] = {}
     unreadable: list[str] = []
@@ -371,7 +372,7 @@ def spec_census(
                 continue
             if not path.is_file():
                 continue  # genuinely absent: no entries here, nothing hidden
-            text = safe_read_file(str(path))
+            text = read_settled(path, lambda: safe_read_file(str(path)))
             if is_markdown_spec(path) and not opens_frontmatter_fence(text):
                 # A markdown file with no frontmatter fence (a README, notes) is
                 # not a spec: it declares nothing and hides nothing. Only a

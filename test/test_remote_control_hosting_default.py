@@ -728,6 +728,8 @@ async def test_the_default_notice_is_said_once(tmp_path, monkeypatch, caplog) ->
     assert await default_notice.announce(state)
     (note,) = state.notification_bus.notes
     assert note.key == default_notice.KEY and "remote-control off" in note.body
+    # Said once, so Smart notification must not hold it.
+    assert note.waits_on_person is True
     assert any("reachable through the Kiro relay" in r.getMessage() for r in caplog.records)
     # A restart, a later connect, or a deleted note: never again.
     assert not await default_notice.announce(state)

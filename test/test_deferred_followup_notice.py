@@ -121,6 +121,7 @@ def test_non_promises_are_not_detected(text: str) -> None:
         "spawn_run",
         "workflow_run",
         "register_hook",
+        "webhook_connection",
         # Server-qualified spellings different backends use.
         "mcp__kirocrew-core__monitor_start",
         "kirocrew-cron/cron_add",

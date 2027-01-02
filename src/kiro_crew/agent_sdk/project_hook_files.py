@@ -80,6 +80,7 @@ def _converted(
             f"projectfile:{Path(name).stem}",
             PROJECT_FILE_ORIGIN,
             functools.partial(list, documents),
+            Path(name).name,
         )
         hooks_truncated = hooks_truncated or over_cap
         converted.append(cached)

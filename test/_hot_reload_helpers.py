@@ -39,6 +39,8 @@ def write_config(path: Path, doc: dict) -> None:
     Two writes inside one clock tick (Windows, and any coarse filesystem) land
     on the SAME mtime, and a same-size edit is then invisible to the watcher's
     fingerprint -- so the mtime is forced forward rather than left to the clock.
+    The step is two seconds, because a volume that stores two-second stamps
+    keeps one second past a stored stamp as that stamp.
     The mtime to pass is the one the file carries before this write, so the
     guarantee needs no table that outlives the file: pytest can hand a later
     test the ``tmp_path`` a passing test's teardown removed, and a table kept
@@ -47,7 +49,7 @@ def write_config(path: Path, doc: dict) -> None:
     before = path.stat().st_mtime_ns if path.exists() else 0
     path.write_text(json.dumps(doc), encoding="utf-8")
     st = path.stat()
-    os.utime(path, ns=(st.st_atime_ns, max(st.st_mtime_ns, before) + 1_000_000_000))
+    os.utime(path, ns=(st.st_atime_ns, max(st.st_mtime_ns, before) + 2_000_000_000))
 
 
 def change(new: Any, *changed: str, old: Any = None) -> ConfigChange:

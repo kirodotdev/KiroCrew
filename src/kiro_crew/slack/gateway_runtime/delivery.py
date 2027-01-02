@@ -92,7 +92,12 @@ def _record_cron_delivery(self: GatewayOrchestrator, job: CronJob, result_hash: 
     dashboard-notification-only path must NOT: the bell is passive and the
     operator may never open it, so counting it as delivered would suppress a
     result nobody has seen.
+
+    A run before a one-time job's time (``run_before_due``) leaves no anchor: the run
+    at that time is delivered even when it says the same.
     """
+    if job.run_before_due:
+        return
     job.last_posted_hash = result_hash
     job.consecutive_dupes = 0
     job.last_posted_at = time.time()

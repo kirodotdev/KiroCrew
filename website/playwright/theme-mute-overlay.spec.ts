@@ -56,6 +56,12 @@ async function stubTheme(page: Page) {
 
 test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, serviceWorkers: 'block' })
 
+test.afterEach(async ({ page }) => {
+  // A theme read still inside route.fetch when the test ends throws once the
+  // page closes; drop the handlers so it cannot fail the test.
+  await page.unrouteAll({ behavior: 'ignoreErrors' })
+})
+
 test('a pointer-events overlay does not swallow a tap on the phone mute toggle', async ({ page }) => {
   // Reduced motion unmounts animated overlays; this case needs one mounted.
   await page.emulateMedia({ reducedMotion: 'no-preference' })

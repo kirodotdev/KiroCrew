@@ -46,6 +46,7 @@ import owner_import_scan
 import pytest
 import source_corpus
 from test_discord import _dispatcher, _drop_live_config_snapshot  # noqa: F401
+from transport_dispatch_class_only_scan import _class_only_constructs
 
 import kiro_crew.discord.transport_dispatch as td
 from kiro_crew.discord.client import DiscordInteraction
@@ -88,6 +89,7 @@ BASE_NAMES = frozenset(
         "APPROVAL_INTERACTIVE",
         "ATTACHMENT_PLACEHOLDER",
         "Any",
+        "ApprovalModeSource",
         "Approvals",
         "Asker",
         "CHAT_TYPE_DIRECT",
@@ -107,6 +109,7 @@ BASE_NAMES = frozenset(
         "InboundRoute",
         "IngestLimits",
         "KiroCrewConfig",
+        "LiveApprovalMode",
         "LiveDefaultAgent",
         "MonitorCompletionHook",
         "MonitorDispatchResult",
@@ -302,6 +305,7 @@ MOVED_MEMBERS = {
         "_spawn_chat_target",
         "_spawn_prompt_channel_permitted",
         "_spawn_prompt_destination_permitted",
+        "deliver_owner_question",
         "deliver_spawn_approval",
     ),
     "ledger": (
@@ -324,7 +328,7 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
             "(self, *, sessions: \"'SessionManager'\", ctx_builder: \"'ContextBuilder'\", cfg: "
             "\"'KiroCrewConfig'\", allowed_user_ids: 'set[str]', allowed_thread_ids: 'set[str] "
             "| None' = None, agent: 'str | None' = None, conv_log: \"'ConversationLog | "
-            "None'\" = None, approval_mode: 'str' = 'interactive') -> 'None'"
+            "None'\" = None, approval_mode: 'ApprovalModeSource' = 'interactive') -> 'None'"
         ),
     ),
     "_apply_model": (
@@ -334,7 +338,14 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
     ),
     "_authorized": ("function", False, "(self, user_id: 'str') -> 'bool'"),
     "_channel_reply": ("function", False, "(self, channel_id: 'str') -> \"'ReplyFn'\""),
-    "_channel_turns": ("function", False, "(self, images: 'Sequence[str]' = ()) -> 'ChannelTurns'"),
+    "_channel_turns": (
+        "function",
+        False,
+        (
+            "(self, images: 'Sequence[str]' = (), question: '_ledger.Question | None' = None) "
+            "-> 'ChannelTurns'"
+        ),
+    ),
     "_configured_agent": ("function", False, "(self, scope_id: 'str | None' = None) -> 'str'"),
     "_drain_queue": ("function", True, "(self, session_key: 'str') -> 'None'"),
     "_enqueue_with_receipt": (
@@ -483,7 +494,10 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
     "_record_turn": (
         "function",
         True,
-        "(self, record: 'TurnRecord', images: 'Sequence[str]' = ()) -> 'None'",
+        (
+            "(self, record: 'TurnRecord', images: 'Sequence[str]' = (), question: 'Question | "
+            "None' = None) -> 'None'"
+        ),
     ),
     "_render_config": ("function", False, "(self) -> 'tuple[bool, bool, bool]'"),
     "_resolve_agent": ("function", False, "(self, scope_id: 'str | None' = None) -> 'str'"),
@@ -539,11 +553,20 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
     "_surface_own_session": ("function", True, "(self) -> 'None'"),
     "_uploads_restricted": ("function", True, "(self, session_key: 'str') -> 'bool'"),
     "current_session_key": ("function", False, "(self, user_id: 'str') -> 'str'"),
+    "deliver_owner_question": (
+        "function",
+        True,
+        (
+            "(self, request_id: 'str', text: 'str', session_key: 'str', on_posted: "
+            "'Callable[[], None] | None' = None) -> 'bool | str | None'"
+        ),
+    ),
     "deliver_spawn_approval": (
         "function",
         True,
         (
-            "(self, request_id: 'str', description: 'str', parent_session_key: 'str') -> "
+            "(self, request_id: 'str', description: 'str', parent_session_key: 'str', *, "
+            "header: 'str' = '', on_posted: 'Callable[[], None] | None' = None) -> "
             "'bool | HostSpawnDecision | None'"
         ),
     ),
@@ -659,9 +682,14 @@ def test_every_base_member_keeps_its_kind_coroutine_and_signature() -> None:
         assert _signature(member) == signature, name
 
 
+#: The class's own data descriptor: ``agent.approval_mode`` read at each turn.
+DESCRIPTOR_MEMBERS = frozenset({"approval_mode"})
+
+
 def test_the_class_gained_no_member() -> None:
     members = {name for name in vars(td.DiscordDispatcher) if not name.startswith("__")}
-    assert members == set(BASE_MEMBERS) - {"__init__"}
+    assert members == (set(BASE_MEMBERS) - {"__init__"}) | DESCRIPTOR_MEMBERS
+    assert isinstance(vars(td.DiscordDispatcher)["approval_mode"], td.LiveApprovalMode)
 
 
 def test_a_moved_member_is_its_owners_function() -> None:
@@ -688,22 +716,6 @@ def test_every_owner_function_taking_self_is_a_bound_member() -> None:
         assert sorted(fn.name for fn in _self_functions(source)) == sorted(
             MOVED_MEMBERS.get(stem, ())
         ), stem
-
-
-def _class_only_constructs(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
-    """What breaks when a method body leaves its class: ``super()`` with no arguments, the
-    ``__class__`` cell, and a name-mangled ``__attr`` (``__x`` without a trailing ``__``)."""
-    found: list[str] = []
-    for node in ast.walk(fn):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-            if node.func.id == "super" and not node.args:
-                found.append("super()")
-        if isinstance(node, ast.Name) and node.id == "__class__":
-            found.append("__class__")
-        spelled = node.attr if isinstance(node, ast.Attribute) else getattr(node, "id", None)
-        if isinstance(spelled, str) and spelled.startswith("__") and not spelled.endswith("__"):
-            found.append(spelled)
-    return found
 
 
 def test_the_class_only_scan_can_fail() -> None:

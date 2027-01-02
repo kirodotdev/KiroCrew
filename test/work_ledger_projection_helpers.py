@@ -14,8 +14,10 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 
+from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.crew_log import projection
 from kiro_crew.dashboard.handlers import work_ledger as routes
+from kiro_crew.testing.wait import default_timeout
 
 CONDUCTOR = "chat-9-conductor"
 WORKER = "chat-9-worker"
@@ -43,6 +45,10 @@ def _isolated(tmp_path, _floor_monkeypatch):
     # loop it is first contended on, so a lock left from one test would fail the
     # next test's contended wait with "bound to a different event loop".
     routes._BOARD_LOCKS._locks.clear()
+    # The emitter caches an open handle per session id for the process, and a handle
+    # writes the file it was opened on. A test reusing an earlier test's unit id would
+    # otherwise append into that test's data home, which pytest has already deleted.
+    crew_log_emit.reset_caches()
 
     async def _recognized(*a: Any, **k: Any) -> None:
         return None
@@ -52,6 +58,8 @@ def _isolated(tmp_path, _floor_monkeypatch):
     _floor_monkeypatch.setattr(routes, "reaches_a_channel", lambda state, sk: False)
     yield
     _SLOTS.clear()
+    crew_log_emit.drain_for_shutdown(timeout=default_timeout())
+    crew_log_emit.reset_caches()
 
 
 @pytest.fixture

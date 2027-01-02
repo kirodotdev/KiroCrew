@@ -22,8 +22,9 @@ def _fresh_cutover_service_reads(_floor_monkeypatch):
     the next test inside its TTL, and a task left in flight belongs to that test's
     closed event loop. ``gateway_service_facts`` keeps the pointer read's restart
     verdict and its in-flight read the same way. ``gateway_cutover.cutover`` keeps the
-    live-worktree cache and the pointer provider a backend installs; a provider left
-    installed would route the next test's pointer reads to a closed stub. Patched only
+    live-worktree cache, the pointer provider a backend installs, and the flag a
+    staged restore sets; a provider left installed would route the next test's pointer
+    reads to a closed stub, and a flag left set refuses the next test's restarts. Patched only
     when the module is already imported, so a test that never loads the cutover pays
     nothing.
     """
@@ -44,3 +45,4 @@ def _fresh_cutover_service_reads(_floor_monkeypatch):
         _floor_monkeypatch.setattr(cutover, "_LIVE_WORKTREE", None)
         _floor_monkeypatch.setattr(cutover, "_LIVE_CHECK_AT", 0.0)
         _floor_monkeypatch.setattr(cutover, "_POINTER_PROVIDER", None)
+        _floor_monkeypatch.setattr(cutover, "_RESTORE_RESTART_PENDING", False)

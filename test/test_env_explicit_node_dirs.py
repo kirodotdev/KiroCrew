@@ -14,6 +14,7 @@ The data home is the conftest's per-test ``KIROCREW_HOME`` pin; ``~`` is a
 
 from __future__ import annotations
 
+import asyncio
 import os
 import shutil
 import stat
@@ -210,3 +211,59 @@ def test_neither_present_leaves_the_composition_unchanged(home):
     assert augmented_path("").split(os.pathsep) == want
     nvm = home / ".nvm" / "versions" / "node"
     assert _index(want, nvm / "v22.0.0" / "bin") < _index(want, nvm / "v18.0.0" / "bin")
+
+
+@_POSIX_ONLY
+@pytest.mark.usefixtures("only_test_executables")
+def test_a_node_tree_unpacked_later_is_searched_behind_the_path_after_check_again(
+    home, monkeypatch
+):
+    """A launch asks no disk: it reads the kept answer, the old one until a new look is done."""
+    inherited = home / "sys" / "bin"
+    env_mod.look_for_node_trees()  # as the gateway's start does
+    before = augmented_path(str(inherited))
+    tree = _node_bin(home / ".local" / "node" / "bin")
+    shutil.copy(tree / "npx", tree / "pi-acp")
+    has_node = env_mod._has_node
+    during: list[str] = []
+
+    def asked(folder: Path) -> bool:
+        if folder == tree:  # only the look of "Check again" gets here
+            during.append(augmented_path(str(inherited)))
+        return has_node(folder)
+
+    monkeypatch.setattr(env_mod, "_has_node", asked)
+    assert augmented_path(str(inherited)) == before
+    env_mod.rescan_node_all_bin_dirs()
+    path = augmented_path(str(inherited))
+    assert during == [before]
+    assert _norm(shutil.which("pi-acp", path=path) or "") == _norm(tree / "pi-acp")
+    assert _norm(Path(shutil.which("node", path=path) or "").parent) == _norm(_nvm22(home))
+    assert _index(path.split(os.pathsep), inherited) < _index(path.split(os.pathsep), tree)
+    assert str(tree) not in augmented_path().split(os.pathsep)  # no PATH, no new folder
+
+
+@_POSIX_ONLY
+def test_a_launch_on_the_loop_before_the_first_look_asks_no_disk(home, monkeypatch):
+    """The gateway's start does not wait for the look, so a launch may come before its answer."""
+    inherited = str(home / "sys" / "bin")
+    tree = _node_bin(home / ".local" / "node" / "bin")
+    has_node = env_mod._has_node
+    during: list[str] = []
+
+    def asked(folder: Path) -> bool:
+        if folder == tree:  # a worker of the gateway's start asks while the first look runs
+            assert not during, "a second caller looked too"
+            during.append(augmented_path(inherited))
+        return has_node(folder)
+
+    monkeypatch.setattr(env_mod, "_has_node", asked)
+
+    async def launch() -> str:
+        return augmented_path(inherited)
+
+    assert str(tree) not in asyncio.run(launch()).split(os.pathsep)
+    assert str(home) not in env_mod._NODE_TREES_FOUND
+    assert during == []
+    assert str(tree) in augmented_path(inherited).split(os.pathsep)  # off the loop it looks itself
+    assert len(during) == 1 and str(tree) not in during[0].split(os.pathsep)

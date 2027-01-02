@@ -1,3 +1,4 @@
+import { sliceCodePoints } from './codePoints'
 import type { ChatMessage } from '../types'
 import type { DisplayItem } from '../pages/chat/types'
 import { isSubagentCompletionMessage } from '../lib/subagentCompletion'
@@ -5,6 +6,7 @@ import { mdImageDestToPath } from './fileTokens'
 import { displayBasename } from './pathBasename'
 import { type PasteBlock, expandAll } from './pasteTokens'
 import { withoutSessionSeed } from '../lib/crewSeed'
+import { isKasMarkerRow } from './kasMarkerRow'
 
 /**
  * Geometry + selection helpers for the pinned-prompt banner (the most recent
@@ -120,7 +122,8 @@ export function pinHandoffY(foldY: number): number {
  * role: the same completion-event parser the transcript card uses recognises it.
  *
  * A steer the person took back (`steerState: retracted`) is excluded too: it
- * draws as a one-line note with no text, and it is not something they asked.
+ * draws as a one-line note with no text, and it is not something they asked. So is
+ * the row the gateway wrote to drive a workflow (`isKasMarkerRow`).
  */
 function isPrompt(item: DisplayItem | undefined): boolean {
   return !!item && item.kind === 'single' && isPromptMessage(item.msg)
@@ -132,7 +135,7 @@ function isPrompt(item: DisplayItem | undefined): boolean {
  * session's initial prompt (`pages/chat/initialPrompt.ts`, #25977).
  */
 export function isPromptMessage(msg: ChatMessage): boolean {
-  return msg.role === 'user' && !isSubagentCompletionMessage(msg) && msg.meta?.steerState !== 'retracted'
+  return msg.role === 'user' && !isSubagentCompletionMessage(msg) && msg.meta?.steerState !== 'retracted' && !isKasMarkerRow(msg)
 }
 
 /**
@@ -554,7 +557,7 @@ export function expandPastesCapped(
   // the spread preserves it, so rewriting content cannot move a range.
   return expandAll(content, blocks.map(b => {
     const capped = b.content.length > PINNED_PASTE_HEAD_CHARS
-      ? b.content.slice(0, PINNED_PASTE_HEAD_CHARS) + ' …'
+      ? sliceCodePoints(b.content, 0, PINNED_PASTE_HEAD_CHARS) + ' …'
       : b.content
     return { ...b, content: mapBlock ? mapBlock(capped) : capped }
   }))

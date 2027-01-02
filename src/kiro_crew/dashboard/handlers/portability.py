@@ -17,6 +17,7 @@ from aiohttp import web
 from aiohttp.multipart import BodyPartReader
 
 from kiro_crew import pinned_fs, platform_compat
+from kiro_crew.config import bots_missing
 from kiro_crew.config.paths import kiro_agents_dir
 from kiro_crew.dashboard import part_stream
 from kiro_crew.dashboard.folder_portability import live_folder_merge
@@ -27,6 +28,7 @@ from kiro_crew.dashboard.handlers._shared import (
 )
 from kiro_crew.dashboard.side_readonly_spec import _home_relative
 from kiro_crew.portability import (
+    DatabaseUnverified,
     apply_import_zip,
     is_agent_template_stem,
     manifest_is_memory_only,
@@ -250,6 +252,14 @@ def _discard_import_spool(spool: Path) -> None:
         root.rmdir(spool.name)
 
 
+async def _wait_for_builtin_skills(request: web.Request) -> None:
+    """Wait for this gateway's startup skill writer without taking ownership of it."""
+    task = getattr(request.app.get("state"), "builtin_skills_sync_task", None)
+    if task is not None:
+        # A disconnected export or import must not cancel the gateway's startup work.
+        await asyncio.shield(task)
+
+
 async def api_portability_export(request: web.Request) -> web.StreamResponse:
     """GET /api/portability/export — download Kiro Crew state as zip.
 
@@ -302,6 +312,8 @@ async def api_portability_export(request: web.Request) -> web.StreamResponse:
     if memory_only:
         include_sessions = False
         include_agent_templates = False
+    else:
+        await _wait_for_builtin_skills(request)
 
     # Phase 1 -- stat only, no bytes built. This can still fail (a filesystem error
     # in the pre-pass); while nothing has been sent, a failure is a coded 500.
@@ -311,6 +323,19 @@ async def api_portability_export(request: web.Request) -> web.StreamResponse:
             include_sessions=include_sessions,
             memory_only=memory_only,
             include_agent_templates=include_agent_templates,
+        )
+    except DatabaseUnverified as e:
+        # A refusal the person can act on: the sentence names the database and what is in
+        # the way, by names inside the data home only.
+        logger.warning("Export refused: %s", e)
+        _sel().log_api_access(
+            caller=caller,
+            operation="portability.export",
+            outcome="denied",
+            error=str(e),
+        )
+        return web.json_response(
+            {"error": str(e), "code": "export_database_unverified"}, status=409
         )
     except Exception as e:
         logger.exception("Export planning failed")
@@ -584,6 +609,9 @@ async def api_portability_import(request: web.Request) -> web.Response:
             {"error": "a memory-only import is merge only", "code": "memory_only_merge_only"},
             status=400,
         )
+    # The explicit pick: only the exact value "1" under Replace. An absent or any other
+    # value keeps this install's config.json, config.local.json and hooks.json.
+    include_settings = mode == "replace" and request.query.get("include_settings") == "1"
     picked_templates, bad = _requested_agent_templates(request)
     if bad is not None:
         return bad
@@ -623,18 +651,26 @@ async def api_portability_import(request: web.Request) -> web.Response:
                 status=400,
             )
 
+        if mode == "replace":
+            await _wait_for_builtin_skills(request)
+
         # The running gateway's notification-settings store, so restored mutes apply at
         # once instead of being written back over by its in-memory copy.
         channel_settings = getattr(request.app.get("state"), "notification_channel_settings", None)
-        summary = await asyncio.to_thread(
-            apply_import_zip,
-            zip_path,
-            mode,
-            channel_settings=channel_settings,
-            folder_merge=live_folder_merge(request.app.get("state"), asyncio.get_running_loop()),
-            memory_only=memory_only or manifest_is_memory_only(manifest),
-            **({"agent_templates": picked_templates} if picked_templates else {}),
-        )
+        # The owner picked other settings, so Bots that go with the old ones are no loss.
+        with bots_missing.owner_replaces() if include_settings else contextlib.nullcontext():
+            summary = await asyncio.to_thread(
+                apply_import_zip,
+                zip_path,
+                mode,
+                channel_settings=channel_settings,
+                folder_merge=live_folder_merge(
+                    request.app.get("state"), asyncio.get_running_loop()
+                ),
+                memory_only=memory_only or manifest_is_memory_only(manifest),
+                agent_templates=picked_templates,
+                include_settings=include_settings,
+            )
 
         # `staging` is recorded here, not only returned. Nothing renders it, and
         # whether an import was pinned, mixed or unpinned is a security property of the
@@ -653,6 +689,7 @@ async def api_portability_import(request: web.Request) -> web.Response:
                 f"mode={mode},items={len(summary.get('items', []))},"
                 f"staging={summary.get('staging', 'unknown')}"
                 + (",components=memory" if summary.get("components") == ["memory"] else "")
+                + (",include_settings=1" if include_settings else "")
                 + (
                     f",agent_templates_installed={len(summary['agent_templates_installed'])}"
                     if summary.get("agent_templates_installed")
@@ -686,6 +723,19 @@ async def api_portability_import(request: web.Request) -> web.Response:
             error=str(e),
         )
         return web.json_response({"ok": False, "code": code, "error": str(e)}, status=409)
+    except pinned_fs.PinnedPathRefusal as e:
+        # A file in the data home could not be replaced safely; the sentence says which one and
+        # what to do, as `kirocrew restore` prints it.
+        logger.warning("Import refused: %s", e)
+        _sel().log_api_access(
+            caller=caller,
+            operation="portability.import",
+            outcome="denied",
+            error=str(e),
+        )
+        return web.json_response(
+            {"ok": False, "code": "import_path_refused", "error": str(e)}, status=409
+        )
     except Exception as e:
         logger.exception("Import failed")
         _sel().log_api_access(

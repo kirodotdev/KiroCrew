@@ -24,7 +24,7 @@ from __future__ import annotations
 import bisect
 from collections.abc import Callable, Iterable
 
-from .charsets import B64URL, B64URL_DOT, cached, run_end
+from .charsets import B64URL, B64URL_DOT, BOUNDARIES, cached, run_end
 from .checks import CHECKSUMS, b64url_json_object, is_placeholder, is_placeholder_body
 from .model import SECRET, Hit
 from .table import FormatRow, JoseRow, PairRow, Part
@@ -94,16 +94,25 @@ def detect_formats(
             glued = row.checksum is not None
             i = text.find(prefix)
             while i != -1:
-                if glued or i == 0 or text[i - 1] not in row.left:
-                    r = run_end(text, i, row.run_chars, row.max_total + 1)
-                    if not final and r == n and r - i <= row.max_total:
+                bounded = glued or i == 0 or text[i - 1] not in row.left
+                marks = _opening_marks(text, i) if not bounded and row.emphasis else 0
+                if bounded or marks:
+                    # The closing marks are part of what a stream has to wait for.
+                    reach = row.max_total + marks
+                    r = run_end(text, i, row.run_chars, reach + 1)
+                    if not final and r == n and r - i <= reach:
                         opens.append(i)
                     else:
                         e = _match_parts(text, i + len(prefix), row.parts)
                         covered = i
                         if (
                             e is not None
-                            and (glued or e == n or text[e] not in row.right)
+                            # Opening marks count only with an equal closing run.
+                            and (
+                                _closes(text, e, marks)
+                                if marks
+                                else (glued or e == n or text[e] not in row.right)
+                            )
                             and (row.checksum is None or CHECKSUMS[row.checksum](text[i:e]))
                             and not (
                                 row.checksum is None
@@ -126,6 +135,26 @@ def detect_formats(
                                 hits.append(pair)
                 i = text.find(prefix, i + 1)
     return hits, opens
+
+
+#: The longest run of ``_`` marks read around a token: italics, bold, both.
+_MAX_MARKS = 3
+
+
+def _opening_marks(text: str, i: int) -> int:
+    """How many ``_`` marks open before ``i``: 0 when the run is too long or glued to a word."""
+    k = 0
+    while k < min(i, _MAX_MARKS) and text[i - 1 - k] == "_":
+        k += 1
+    # A longer run leaves an ``_`` outside, which is a word character.
+    return k if k and (k == i or text[i - 1 - k] not in BOUNDARIES["word"]) else 0
+
+
+def _closes(text: str, e: int, k: int) -> bool:
+    """Whether exactly ``k`` ``_`` marks stand at ``e`` with no word character after them."""
+    return text.startswith("_" * k, e) and (
+        e + k == len(text) or text[e + k] not in BOUNDARIES["word"]
+    )
 
 
 def _secret_heads(
@@ -364,11 +393,18 @@ def detect_jose(
         else:
             run_from, run_to = i, run_end(text, i, B64URL_DOT)
             r = run_to
+            # Listed once per run, and only as far back as a multi row can read.
+            most = cached(rows, _most_segments)
+            dots = _inner_dots(text, max(i, r - hold), r, most)
         if not final and r == n and r - i <= hold:
             opens.append(i)
             i = text.find("eyJ", i + 1)
             continue
-        found = _jose_hits(text, i, r, prev, multi, link, formats, final, opens)
+        # A token holding ``most`` dots or more before its trailing ones splits into more
+        # segments than any multi row has, however many trailing dots are kept
+        # (``_segments_ok``), so it is not sliced and split for them.
+        some = multi if not dots or len(dots) - bisect.bisect_left(dots, i) < most else []
+        found = _jose_hits(text, i, r, prev, some, link, formats, final, opens)
         hits += found
         if i >= origin:
             pair = _jose_pair(text, i, r, prev, rows, formats, final, opens)
@@ -376,6 +412,24 @@ def detect_jose(
                 hits.append(pair)
         i = text.find("eyJ", i + 1)
     return hits, opens
+
+
+def _most_segments(rows: tuple[JoseRow, ...]) -> int:
+    """The segment count of the multi row with most segments; 0 with no multi row."""
+    return max((row.segments for row in cached(rows, _jose_plan)[0]), default=0)
+
+
+def _inner_dots(text: str, lo: int, r: int, most: int) -> list[int]:
+    """Where the dots of ``text[lo:r]`` are, its trailing dots aside; none when under ``most``."""
+    if text.count(".", lo, r) < most:
+        return []
+    r = lo + len(text[lo:r].rstrip("."))
+    dots: list[int] = []
+    p = text.find(".", lo, r)
+    while p != -1:
+        dots.append(p)
+        p = text.find(".", p + 1, r)
+    return dots
 
 
 def _jose_hits(

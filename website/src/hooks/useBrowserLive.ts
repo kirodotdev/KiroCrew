@@ -19,8 +19,9 @@
  *
  * Turn binding. The relay names turns by its own `turn_id`; the transcript
  * knows a turn by its rows. The card for a turn anchors on that turn's FIRST
- * `browser` tool row and binds to the session's current live record the first
- * time it mounts while the turn is running. The binding is remembered here, so
+ * `browser` tool row (of its newest part, for a turn that was cut and goes on)
+ * and binds to the session's current live record the first time it mounts
+ * while the turn is running. The binding is remembered here, so
  * the virtualised transcript can unmount and remount the card without losing
  * which record is its own. A settled turn that was never bound (the page was
  * reloaded, or the card mounted after the turn ended) binds to the newest
@@ -38,7 +39,7 @@ import { i18nT } from '../i18n/t'
 import type { BrowserHandbackSaid } from '../api/client/browserLive'
 import type { BrowserInputEvent } from './useBrowserLive.input'
 import { FrameRing, decodeBrowserFrame, type DecodedBrowserFrame } from './useBrowserLive.frame'
-import { readQuickAsk, type QuickAsk, type QuickAskAction, type QuickAskAnswer, type QuickAskValues, type QuickAskVaultChoice } from '../pages/chat/quickAsk/types'
+import { readQuickAsk, readQuickAskLapsed, type QuickAsk, type QuickAskLapsed, type QuickAskAction, type QuickAskAnswer, type QuickAskValues, type QuickAskVaultChoice } from '../pages/chat/quickAsk/types'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 export type BrowserLiveState = 'waiting_allow' | 'live' | 'in_control' | 'done' | 'login_needed' | 'error'
@@ -103,9 +104,13 @@ export interface BrowserLiveEvent {
   handback_options?: string[]
   /** The quick ask the agent's browser is waiting on, or null once there is none. */
   ask?: QuickAsk | null
+  /** What ran out before the person answered, or null. */
+  ask_lapsed?: QuickAskLapsed | null
   /** When the turn began and ended on the gateway's clock (epoch ms; 0: not yet). */
   started_at_ms?: number
   ended_at_ms?: number
+  /** The chat is a read-only app's own: nothing may hand its tab to the person. */
+  read_only?: boolean
 }
 
 export type BrowserLiveTab = '' | 'open' | 'closed'
@@ -127,8 +132,11 @@ export interface BrowserLiveTurn {
   /** Wall-clock ms the turn began and ended: the gateway's, else when the event arrived. */
   startedAt: number
   endedAt: number | null
-  /** `startedAt` is the gateway's own stamp, so the bind window can be tight before it. */
+  /** `startedAt` is the gateway's own stamp, so the bind window can be tight. */
   serverClock: boolean
+  /** `endedAt` is too. Until the gateway sends an end (a start that failed, a browser the
+   *  person holds past the turn), it is this page's own clock. */
+  serverEnd: boolean
   /** True once a frame has landed, so the card can swap its placeholder for the canvas. */
   hasFrame: boolean
   /** The frames kept for Replay. Shared by every copy of this record. */
@@ -151,6 +159,13 @@ export interface BrowserLiveTurn {
   handbackOptions: string[]
   /** The quick ask waiting for the person (see `pages/chat/quickAsk`), else null. */
   ask: QuickAsk | null
+  /**
+   * A read-only app's chat (`permissions.browserReadOnly`): the gateway refuses
+   * take over, input, open-in-browser and Open live, so the card offers none of them.
+   */
+  readOnly?: boolean
+  /** An ask that ran out, which the card offers to open again; null when there is none. */
+  askLapsed: QuickAskLapsed | null
 }
 
 interface SessionRecord {
@@ -180,7 +195,8 @@ type FrameListener = (frame: DecodedBrowserFrame) => void
 const STATES: ReadonlySet<string> = new Set(['waiting_allow', 'live', 'in_control', 'done', 'login_needed', 'error'])
 const BROWSERS: ReadonlySet<string> = new Set(['user_chrome', 'edge', 'kiro_chromium'])
 
-/** How far an anchor row's timestamp may sit from a record's clock and still claim it. */
+/** How far an anchor row's timestamp may sit from a record's clock and still claim it, on
+ *  the side where the gateway sent no time and the clock is this page's own. */
 const BIND_SLACK_MS = 120_000
 /**
  * How far BEFORE a gateway-stamped start the anchor row may sit. The row is the
@@ -293,8 +309,10 @@ export function readBrowserLiveEvent(raw: unknown): BrowserLiveEvent | null {
     loop: d.loop === undefined ? undefined : readLoop(d.loop),
     handback_options: d.handback_options === undefined ? undefined : readOptions(d.handback_options),
     ask: d.ask === undefined ? undefined : readQuickAsk(d.ask),
+    ask_lapsed: readQuickAskLapsed(d.ask_lapsed),
     started_at_ms: epochMs(d.started_at_ms),
     ended_at_ms: epochMs(d.ended_at_ms),
+    read_only: d.read_only === true ? true : undefined,
   }
 }
 
@@ -455,7 +473,8 @@ class BrowserLiveStore {
       serverClock: prev ? prev.serverClock : ev.started_at_ms !== undefined,
       // A reopened view keeps the turn's own end, so the done line's duration is the
       // agent's browsing, not the time the person spent looking afterwards.
-      endedAt: isEnded(ev.state) || turnOver ? (prev?.endedAt ?? ev.ended_at_ms ?? now) : null,
+      endedAt: isEnded(ev.state) || turnOver ? ((prev?.serverEnd ? prev.endedAt : ev.ended_at_ms ?? prev?.endedAt) ?? now) : null,
+      serverEnd: prev?.serverEnd || ev.ended_at_ms !== undefined,
       hasFrame: prev?.hasFrame ?? false,
       ring: prev?.ring ?? new FrameRing(),
       // A control write's failure text is kept while the server keeps saying the
@@ -470,6 +489,10 @@ class BrowserLiveStore {
       handbackOptions: ev.handback_options ?? prev?.handbackOptions ?? [],
       // An ended turn has nothing left to answer.
       ask: isEnded(ev.state) ? null : ev.ask !== undefined ? ev.ask : prev?.ask ?? null,
+      // Every gateway event carries the whole mode: absent is a chat that may act.
+      readOnly: ev.read_only === true,
+      // Outlives its turn: that is when a person comes back to it.
+      askLapsed: ev.ask_lapsed ?? null,
     }
     s.turns.set(next.turnId, next)
     this.endHandBackSpell(ev.session_key, s.current, next)
@@ -612,7 +635,9 @@ class BrowserLiveStore {
     if (anchorTs === null) return true
     const end = cur.endedAt ?? Date.now()
     const lead = cur.serverClock ? BIND_LEAD_MS : BIND_SLACK_MS
-    return !(anchorTs < cur.startedAt - lead || anchorTs > end + BIND_SLACK_MS)
+    // A call after the gateway's own end of the record belongs to a later turn.
+    const tail = cur.serverEnd ? 0 : BIND_SLACK_MS
+    return !(anchorTs < cur.startedAt - lead || anchorTs > end + tail)
   }
 
   private isBound(sessionKey: string, turnId: string): boolean {

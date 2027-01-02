@@ -13,6 +13,7 @@
  * at rest, so each is re-validated here before any field is rendered, and
  * every retained string renders as TEXT, never HTML.
  */
+import { useOwnerOnlyAction } from '../hooks/sharedCrew/useOwnerOnlyAction'
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { OverlayPortal, useCloseWhenCrewHidden } from './overlayRoot'
@@ -987,7 +988,7 @@ export function CredentialTag({ ordinal, placeholder }: { ordinal: number; place
         {...preview.zoneProps}
         {...preview.buttonProps}
         onClick={e => toggle(id, e.currentTarget)}
-        className="relative inline-flex min-h-[18px] cursor-pointer items-center gap-1 whitespace-nowrap rounded-[5px] border border-info bg-info-subtle px-1.5 align-[-1px] font-sans text-[11px] leading-4 text-card-fg hover:bg-bg-hover max-[640px]:whitespace-normal [@media(hover:none)]:after:absolute [@media(hover:none)]:after:-inset-[13px] [@media(hover:none)]:after:content-['']"
+        className="mc-md-chrome relative inline-flex min-h-[18px] cursor-pointer items-center gap-1 whitespace-nowrap rounded-[5px] border border-info bg-info-subtle px-1.5 align-[-1px] font-sans text-[11px] leading-4 text-card-fg hover:bg-bg-hover max-[640px]:whitespace-normal [@media(hover:none)]:after:absolute [@media(hover:none)]:after:-inset-[13px] [@media(hover:none)]:after:content-['']"
       >
         <Lock size={12} aria-hidden="true" className="shrink-0" />
         {i18nT(session ? 'components.redaction.cred_tag_session' : 'components.redaction.cred_tag')}
@@ -1252,7 +1253,7 @@ export function BlockedLinkChip({ domain, block }: { domain: string; block: stri
       aria-label={i18nT('components.redaction.link_tag')}
       data-testid="blocked-link-chip"
       {...preview.zoneProps}
-      className="inline-flex min-h-[26px] max-w-full cursor-default flex-wrap items-center gap-1.5 rounded-lg border border-dashed border-warn bg-warn-subtle py-0.5 pl-2 pr-1.5 align-middle text-[12px] leading-5 text-card-fg"
+      className="mc-md-chrome inline-flex min-h-[26px] max-w-full cursor-default flex-wrap items-center gap-1.5 rounded-lg border border-dashed border-warn bg-warn-subtle py-0.5 pl-2 pr-1.5 align-middle text-[12px] leading-5 text-card-fg"
     >
       <Link2Off size={12} aria-hidden="true" className="shrink-0" />
       <span className="text-[10px] font-bold tracking-[.04em] text-warn [text-box:trim-both_cap_alphabetic]">{i18nT('components.redaction.link_tag')}</span>
@@ -1336,6 +1337,7 @@ type Feedback = null | { kind: 'opened' } | { kind: 'allowed'; workspace: string
 
 function BlockedLinkEntry({ record, cardId, entry, allowed }: { record: BlockedLink; cardId: string; entry: number; allowed: boolean }) {
   const { slotKey, messageTs, blockedLinks, holds, setHold } = useRedactionUi()
+  const allowHeld = useOwnerOnlyAction('security_policy.write', queryClient)
   const hold = holds.get(record.domain)
   const [confirming, setConfirming] = useState<Confirming>(null)
   // A card that re-renders after the reply reloads, or reopens, picks its
@@ -1387,6 +1389,8 @@ function BlockedLinkEntry({ record, cardId, entry, allowed }: { record: BlockedL
       })
       // Settings → Security → Redaction caches this list; mark it stale (#34384).
       void queryClient.invalidateQueries({ queryKey: ['redaction-allowed-hosts'] })
+      // The bell's briefs carry the links the gateway blocked, so they are read again.
+      void queryClient.invalidateQueries({ queryKey: ['notifications', 'inbox'] })
       window.dispatchEvent(new CustomEvent('mc:redaction-hosts-changed', { detail: { slot: slotKey, messageTs } }))
     } catch {
       setError(i18nT('components.redaction.link_allow_failed'))
@@ -1403,6 +1407,7 @@ function BlockedLinkEntry({ record, cardId, entry, allowed }: { record: BlockedL
         if (hold) setHold(record.domain, { ...hold, outcome: 'undone' })
       })
       void queryClient.invalidateQueries({ queryKey: ['redaction-allowed-hosts'] })
+      void queryClient.invalidateQueries({ queryKey: ['notifications', 'inbox'] })
       if (slotKey) window.dispatchEvent(new CustomEvent('mc:redaction-hosts-changed', { detail: { slot: slotKey, messageTs } }))
       // Clears "Undone" only: a re-Allow meanwhile keeps its "Allowed · Undo".
       setTimeout(() => setFeedback(f => (f?.kind === 'undone' ? null : f)), 1600)
@@ -1449,7 +1454,7 @@ function BlockedLinkEntry({ record, cardId, entry, allowed }: { record: BlockedL
             <button type="button" className={btnCls} data-testid="blocked-link-open-once" onClick={() => setConfirming('open')}>
               {i18nT('components.redaction.link_open_once')}
             </button>
-            {allowable && !allowed && (
+            {allowable && !allowed && !allowHeld && (
               <button type="button" className={btnWarnCls} data-testid="blocked-link-allow" onClick={() => setConfirming('allow')}>
                 {i18nT('components.redaction.link_allow')}
               </button>
@@ -1789,7 +1794,7 @@ export function RedactedCodeBlock({ code, lang, base }: { code: string; lang?: s
   return (
     <>
       {/* 'code-block' is a stable theming hook — see website/docs/theming-contract.md */}
-      <div className="code-block group/code my-2 overflow-hidden rounded-xl border border-border bg-bg-elevated" data-testid="redacted-code-block">
+      <div className="code-block mc-md-chrome group/code my-2 overflow-hidden rounded-xl border border-border bg-bg-elevated" data-testid="redacted-code-block">
         <div className="flex min-h-7 items-center justify-between py-1 pl-3 pr-1 text-[13px] text-muted">
           <span className="font-mono">{lang || 'code'}</span>
           <button

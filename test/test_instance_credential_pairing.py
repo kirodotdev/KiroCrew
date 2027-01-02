@@ -521,9 +521,11 @@ class TestABootWriteDoesNotOverwriteALiveSuccessor:
             run_marker._start_path_for(run_marker.pid_path(5476)), "live-token\n"
         )
         # The successor is live: its recorded token still matches what the host
-        # reports for its pid. That is the proof, not the pid number.
+        # reports for its pid. That is the proof, not the pid number. macOS reads
+        # a pid with no process behind it as exited, so it is faked as running.
         with (
             mock.patch.object(run_marker.platform_compat, "pid_exists", return_value=True),
+            mock.patch.object(run_marker.platform_compat, "pid_is_zombie", return_value=False),
             mock.patch.object(run_marker, "pid_start_token", return_value="live-token"),
         ):
             run_marker.write_marker(5476)

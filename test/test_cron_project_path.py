@@ -11,6 +11,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -25,6 +26,7 @@ from slack_gateway_cron_exec_coverage_helpers import (
 from kiro_crew.cli_commands import _cron
 from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig, WorkspaceConfig
 from kiro_crew.cron import CronService, build_job
+from kiro_crew.cron_service import fields as cron_fields
 from kiro_crew.cron_service.fields import cron_session_cwd, resolve_project_path
 from kiro_crew.cron_service.store import CronStoreBusy, cron_store_lock
 from kiro_crew.dashboard import chat_folders
@@ -108,16 +110,22 @@ def test_the_stored_path_is_resolved(tmp_path) -> None:
     assert build_job("j", "m", every_secs=60, project_path=str(link)).project_path == repo
 
 
-@pytest.mark.parametrize(
-    "raw, needle",
-    [
-        ("relative/dir", "absolute"),
-        ("//server/share/repo", "network share"),
-    ],
-)
-def test_bad_paths_are_refused(raw, needle) -> None:
-    with pytest.raises(ValueError, match=needle):
-        build_job("j", "m", every_secs=60, project_path=raw)
+def test_a_relative_path_is_refused() -> None:
+    with pytest.raises(ValueError, match="absolute"):
+        build_job("j", "m", every_secs=60, project_path="relative/dir")
+
+
+def test_a_share_is_refused_on_windows(monkeypatch) -> None:
+    monkeypatch.setattr(cron_fields, "os", SimpleNamespace(name="nt", path=os.path))
+    with pytest.raises(ValueError, match="network share"):
+        build_job("j", "m", every_secs=60, project_path="//server/share/repo")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a doubled leading slash names a host on Windows")
+def test_a_local_dir_spelled_with_a_doubled_leading_slash_is_accepted(tmp_path) -> None:
+    """Off Windows ``//home/x`` is the local ``/home/x`` and names no host."""
+    repo = _repo(tmp_path)
+    assert resolve_project_path("/" + repo) == repo
 
 
 def test_a_missing_directory_is_refused(tmp_path) -> None:

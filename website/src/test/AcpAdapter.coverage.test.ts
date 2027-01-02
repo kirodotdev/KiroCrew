@@ -84,6 +84,22 @@ describe('AcpAdapter.fetchUnsentProviderHooks', () => {
   })
 })
 
+describe('AcpAdapter.fetchRejectedHooksDir', () => {
+  it('maps the folder the gateway does not read hooks from', async () => {
+    m(api.kiroHooks).mockResolvedValue({
+      rejected_dir: { path: '~/a/../hooks', code: 'parent_segment', reason: 'why', read_from: '/home/me/.kiro/hooks' },
+    })
+    expect(await new AcpAdapter().fetchRejectedHooksDir()).toEqual(
+      { path: '~/a/../hooks', code: 'parent_segment', reason: 'why', readFrom: '/home/me/.kiro/hooks' },
+    )
+  })
+
+  it('reads an absent field as a folder in use', async () => {
+    m(api.kiroHooks).mockResolvedValue({ hooks: {}, unsent: [] })
+    expect(await new AcpAdapter().fetchRejectedHooksDir()).toBeNull()
+  })
+})
+
 describe('AcpAdapter.listPlugins', () => {
   it('lists agents, skills and MCP servers with their package ids', async () => {
     m(api.capabilityAgentsList).mockResolvedValue([{ name: 'a1', package: 'pkg-a', version: '1.0' }])

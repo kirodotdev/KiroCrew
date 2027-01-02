@@ -25,21 +25,32 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 import logging
 import re
 import time
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import kas_registry_loopback
-from kiro_crew.acp import kas_agent_config_error, kas_background_jobs
+from kiro_crew.acp import (
+    kas_agent_config_error,
+    kas_background_jobs,
+)
 from kiro_crew.acp import kas_mcp_apps as _kas_mcp_apps
 from kiro_crew.acp import kas_mcp_lazy_sign_in as _lazy_sign_in
-from kiro_crew.acp import kas_secret_storage, kas_shared_model_picker
+from kiro_crew.acp import (
+    kas_secret_storage,
+    kas_shared_model_picker,
+    kas_wait_notices,
+    tool_commands,
+)
 from kiro_crew.acp._frame_record import record_frame
 from kiro_crew.acp.client import _loggable_request_id
+from kiro_crew.acp.compaction_errors import compaction_failure_detail
 from kiro_crew.acp.elicitation import is_elicitation_request
 from kiro_crew.acp.harness import NotificationAliases
 from kiro_crew.acp.kas_agent_config_error import METHOD_KAS_CUSTOM_AGENT_CONFIG_ERROR
+from kiro_crew.acp.kas_hung_start import session_answered
 from kiro_crew.acp.runtime_frame_accounting import (
     _DROP_NO_SESSION,
     _ROSTER_OVERFLOW_REJECT_REASON,
@@ -63,6 +74,8 @@ from kiro_crew.acp.transport_framing import (
 )
 from kiro_crew.acp.types import (
     METHOD_AGENT_SWITCHED,
+    METHOD_COMPACTION_STATUS,
+    METHOD_KAS_MCP_STATUS,
     METHOD_KAS_OPEN_EXTERNAL_URL,
     METHOD_REQUEST_PERMISSION,
     JsonRpcMessage,
@@ -71,8 +84,6 @@ from kiro_crew.agent_spec_format import NATIVE_SKILL_ALIAS_PREFIX
 from kiro_crew.config.paths import kiro_agents_dir
 from kiro_crew.dashboard.side_readonly_spec import _home_relative
 from kiro_crew.json_line import parse_json_object_line
-from kiro_crew.kas_workflows.asks import user_input_no_answer
-from kiro_crew.kas_workflows.router_answers import log_id as kas_log_id
 from kiro_crew.metrics.events import CHILD_PERMISSION_ROUTED, emit_counter
 
 if TYPE_CHECKING:
@@ -144,6 +155,129 @@ def _oversize_frame_request_id(head: bytes, tail: bytes = b"") -> int | None:
     return int(match.group(1))
 
 
+# A notification envelope: ``method`` first (after ``jsonrpc``), then ``params``.
+_OVERSIZE_NOTIFICATION_RE = re.compile(
+    rb'^\s*\{\s*(?:"jsonrpc"\s*:\s*"2\.0"\s*,\s*)?"method"\s*:\s*"([^"\\]{1,128})"\s*,'
+    rb'\s*"params"\s*:\s*\{'
+)
+# The ``update`` object's opening.
+_OVERSIZE_UPDATE_RE = re.compile(rb'[{,]\s*"update"\s*:\s*\{')
+# A JSON string, or the opening of a nested object or array.
+_OVERSIZE_TOKEN_RE = re.compile(rb'"(?:[^"\\]|\\.)*"|[{\[]')
+# One string member of an object. The ``{`` or ``,`` before the key keeps a quoted
+# key inside a string value (``\"toolCallId\"``) from matching.
+_OVERSIZE_MEMBER_RES = {
+    key: re.compile(rb'[{,]\s*"' + key + rb'"\s*:\s*"((?:[^"\\]|\\.){1,512})"')
+    for key in (b"sessionId", b"sessionUpdate", b"toolCallId", b"status")
+}
+# The update's own ``_meta``, which the engine writes last, so it closes the line
+# with the update, ``params`` and the envelope.
+_OVERSIZE_META_RE = re.compile(rb'[{,]\s*"_meta"\s*:\s*')
+_OVERSIZE_META_CLOSES_RE = re.compile(r"\s*\}\s*\}\s*\}\s*\Z")
+# The statuses of a finished call, whose update carries the call's result.
+_OVERSIZE_RESULT_STATUSES = ("completed", "failed")
+
+
+def _first_nested(head: bytes, start: int) -> int:
+    """Where the first nested object or array after *start* opens, outside strings.
+
+    The end of *head* when none opens there.
+    """
+    for token in _OVERSIZE_TOKEN_RE.finditer(head, start):
+        if token.group() in (b"{", b"["):
+            return token.start()
+    return len(head)
+
+
+def _oversize_member(head: bytes, key: bytes, start: int, end: int) -> str | None:
+    """The string value of member *key* in ``head[start:end]``, if one is there."""
+    found = _OVERSIZE_MEMBER_RES[key].search(head, start, end)
+    if found is None:
+        return None
+    try:
+        value = json.loads(b'"' + found.group(1) + b'"')
+    except ValueError:
+        return None
+    return value if isinstance(value, str) else None
+
+
+def _oversize_update_meta(tail: bytes) -> dict[str, Any] | None:
+    """The ``_meta`` object that closes the update in the line's *tail*, else None.
+
+    A ``_meta`` nested in it, or in a content block, does not close the update.
+    """
+    for found in _OVERSIZE_META_RE.finditer(tail):
+        try:
+            text = tail[found.end() :].decode("utf-8")
+            meta, end = json.JSONDecoder().raw_decode(text)
+        except ValueError:
+            continue
+        if isinstance(meta, dict) and _OVERSIZE_META_CLOSES_RE.match(text, end) is not None:
+            return meta
+    return None
+
+
+def _oversize_tool_result_stand_in(
+    head: bytes, tail: bytes, size: int, session_update: tuple[str, ...]
+) -> bytes | None:
+    """A ``tool_call_update`` line to route in place of a dropped oversize one.
+
+    It keeps the dropped update's method, ``sessionId``, ``toolCallId`` and
+    ``status``, read from the line's head, where the engine writes them ahead of
+    the output, and the ``_meta`` that closes the update, read from the tail, and
+    carries one text block saying the result was too large to show. ``None`` when
+    the head is not a finished call's update (``completed`` or ``failed``) naming a
+    session and a call, or when the tail holds no whole ``_meta`` closing the update.
+    """
+    envelope = _OVERSIZE_NOTIFICATION_RE.match(head)
+    if envelope is None:
+        return None
+    method = envelope.group(1).decode("utf-8", "replace")
+    if method not in session_update:
+        return None
+    opened = _OVERSIZE_UPDATE_RE.search(head, envelope.end())
+    if opened is None:
+        return None
+    # Each member is read only among its object's leading string members, ahead of
+    # any nested value, so a nested object's member is never taken for its own.
+    # ``sessionId`` is a member of ``params``, ``update`` its first nested value.
+    params_end = _first_nested(head, envelope.end())
+    if params_end != opened.end() - 1:
+        return None
+    session_id = _oversize_member(head, b"sessionId", envelope.end() - 1, params_end)
+    start = opened.end() - 1
+    scalars_end = _first_nested(head, opened.end())
+    kind = _oversize_member(head, b"sessionUpdate", start, scalars_end)
+    tool_call_id = _oversize_member(head, b"toolCallId", start, scalars_end)
+    if kind != "tool_call_update" or not session_id or not tool_call_id:
+        return None
+    # ``_meta`` can route the update to a sub-agent or mark it replayed, and only
+    # the one that closes the update is known to be its last word, so a stand-in
+    # is sent only with that ``_meta``.
+    meta = _oversize_update_meta(tail)
+    if meta is None:
+        return None
+    # Only a finished call's update is its result: a pending one is oversize for
+    # its input, and an in-progress one is a slice of output still coming.
+    status = _oversize_member(head, b"status", start, scalars_end)
+    if status not in _OVERSIZE_RESULT_STATUSES:
+        return None
+    update: dict[str, Any] = {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": tool_call_id,
+        "status": status,
+    }
+    text = f"This tool result was too large to show (frame {_oversize_sizes(size)})."
+    update["content"] = [{"type": "content", "content": {"type": "text", "text": text}}]
+    update["_meta"] = meta
+    frame = {
+        "jsonrpc": "2.0",
+        "method": method,
+        "params": {"sessionId": session_id, "update": update},
+    }
+    return json.dumps(frame).encode() + b"\n"
+
+
 def _oversize_frame_message(size: int) -> str:
     """The error an awaited request fails with when its reply was dropped as oversize."""
     return (
@@ -161,16 +295,18 @@ def _oversize_frame_message(size: int) -> str:
 _OVERSIZE_REPLY_ERROR_CODE = -32603
 
 
-def _oversize_reply_message(size: int) -> str:
-    """The one sentence a user sees when a chat prompt's reply was dropped as oversize.
+def _oversize_sizes(size: int) -> str:
+    """A dropped frame's size and the limit, in MB, rounded.
 
-    Sizes in MB, rounded; the exact byte counts go to the log line the drop writes.
+    The exact byte counts go to the log line the drop writes.
     """
     mb = 1024 * 1024
-    return (
-        f"The reply was too large to show ({size / mb:.1f} MB, limit "
-        f"{_STDOUT_BUFFER_LIMIT / mb:.0f} MB). Try asking for a shorter answer."
-    )
+    return f"{size / mb:.1f} MB, limit {_STDOUT_BUFFER_LIMIT / mb:.0f} MB"
+
+
+def _oversize_reply_message(size: int) -> str:
+    """The one sentence a user sees when a chat prompt's reply was dropped as oversize."""
+    return f"The reply was too large to show ({_oversize_sizes(size)}). Try asking for a shorter answer."
 
 
 #
@@ -418,10 +554,29 @@ async def _answer_unread_user_input(runtime: AcpRuntime, request_id: int | str) 
     Off the reader loop, like ``_answer_ownerless_request``: a stalled stdin drain
     must not block stdout demux. A dead runtime has nobody left to answer.
     """
+    # Here, not at module top: only a workflow sink's step question reaches this.
+    from kiro_crew.kas_workflows.asks import user_input_no_answer
+
     try:
         await runtime.send_response(request_id, user_input_no_answer(person=False))
     except AcpRuntimeDead:
         pass
+
+
+def _log_ownerless_compaction_failure(runtime: AcpRuntime, msg: JsonRpcMessage) -> None:
+    """Record a failed compaction that names no session, once, before it is fanned out.
+
+    No session owns the copies, so no session's dispatch loop logs one."""
+    if msg.method != METHOD_COMPACTION_STATUS or not runtime.recording_allowed:
+        return
+    params = msg.params if isinstance(msg.params, dict) else {}
+    status = params.get("status")
+    status_type = status.get("type", "") if isinstance(status, dict) else str(status)
+    if status_type == "failed":
+        logger.warning(
+            "Compaction failed on an unnamed session: %s",
+            compaction_failure_detail(params, with_raw=True),
+        )
 
 
 async def _reader_loop(self: AcpRuntime) -> None:
@@ -467,6 +622,7 @@ async def _reader_loop(self: AcpRuntime) -> None:
 
     try:
         while True:
+            stand_in: bytes | None = None
             try:
                 line = await stdout.readuntil(b"\n")
             except asyncio.IncompleteReadError as exc:
@@ -542,7 +698,16 @@ async def _reader_loop(self: AcpRuntime) -> None:
                             },
                         )
                     )
-                continue
+                    continue
+                # A tool result is routed as a stand-in naming the same call, so
+                # the call shows that its output was too large instead of an
+                # empty result. Any other dropped frame is gone.
+                stand_in = _oversize_tool_result_stand_in(
+                    bytes(head), bytes(tail), dropped, _session_update
+                )
+                if stand_in is None:
+                    continue
+                line = stand_in
 
             if not line:
                 # EOF usually lands before the reap, and this reason is the text
@@ -597,8 +762,11 @@ async def _reader_loop(self: AcpRuntime) -> None:
             # kiro_crew.acp._frame_record.
             # A secret-storage frame is never recorded: its value is an MCP
             # OAuth grant, and the recorder's redaction is best-effort.
-            if self.recording_allowed and not kas_secret_storage.is_secret_method(
-                data.get("method")
+            # A stand-in is Crew's own frame, not the host's, so it is not recorded.
+            if (
+                self.recording_allowed
+                and stand_in is None
+                and not kas_secret_storage.is_secret_method(data.get("method"))
             ):
                 await record_frame(self._acp_backend, data, len(line))
 
@@ -608,9 +776,14 @@ async def _reader_loop(self: AcpRuntime) -> None:
             if self._launch_cwd_roots:
                 self._map_launch_cwd_paths(data)
             msg = JsonRpcMessage.from_dict(data)
+            # The result path reads a stand-in as output that was dropped.
+            msg.output_dropped = stand_in is not None
+            tool_commands.note_frame(self, data)
 
-            # Route responses
-            if msg.id is not None and (msg.result is not None or msg.error is not None):
+            # Route responses: a frame with an id and a ``result`` member or an
+            # error. A success may carry ``"result": null``, which parses to None
+            # like an absent result, so the member is read off the frame itself.
+            if msg.id is not None and ("result" in data or msg.error is not None):
                 # JSON-RPC allows string ids, and this runtime only ever
                 # issues int ids — but the id in the response is agent-
                 # controlled. int("req-1") / int([...]) raises ValueError/
@@ -694,7 +867,7 @@ async def _reader_loop(self: AcpRuntime) -> None:
                 if not await self._wait_for_answer_capacity(msg, request_kind="KAS auth"):
                     continue
                 _auth_task = asyncio.ensure_future(
-                    self._answer_host_request(msg.id, msg.method or "")
+                    self._answer_host_request(msg.id, msg.method or "", msg.params)
                 )
                 self._answer_tasks.add(_auth_task)
                 _auth_task.add_done_callback(self._answer_tasks.discard)
@@ -804,6 +977,8 @@ async def _reader_loop(self: AcpRuntime) -> None:
             _progress = getattr(self, "mcp_connect_progress", None)
             if _progress is not None:
                 _progress.observe(msg)
+            if msg.is_method(METHOD_KAS_MCP_STATUS):
+                session_answered(self)
             if session_id:
                 # The session's MCP report follows the frame HERE, once, whoever
                 # reads it off the session's queue later and whether or not a
@@ -813,6 +988,8 @@ async def _reader_loop(self: AcpRuntime) -> None:
                     # Kept here: these arrive before the session they name is
                     # registered, and its start reads them if its servers fail.
                     kas_registry_loopback.note_sandbox_frame(msg.method, msg.params)
+            # Counted here, once a frame: it names no session, so each session gets it.
+            kas_wait_notices.count_wait(msg)
             if msg.id is None and msg.method == METHOD_KAS_CUSTOM_AGENT_CONFIG_ERROR:
                 # An agent file kiro-cli skipped. It arrives before the
                 # session/new response, while the session it names is not
@@ -1010,7 +1187,9 @@ async def _reader_loop(self: AcpRuntime) -> None:
                             # as yes. Recorded first, as a child's declined
                             # question is (``_decline_child_question``).
                             # Its id in the safe shape every step row uses.
-                            _row = dataclasses.replace(msg, id=kas_log_id(msg.id))
+                            from kiro_crew.kas_workflows import router_answers
+
+                            _row = dataclasses.replace(msg, id=router_answers.log_id(msg.id))
                             _audit_child_question_declined(
                                 self, _row, "", session_id, "workflow_sink_error"
                             )
@@ -1110,9 +1289,9 @@ async def _reader_loop(self: AcpRuntime) -> None:
             # broadcasting. Broadcasting would hand it to EVERY registered
             # session's dispatch loop, each of which replies -32601 on the
             # shared stdin: one id, N responses — a JSON-RPC protocol
-            # violation that widens with session sharing. Frames with an id
-            # but NO method are responses (e.g. a result of null slips past
-            # the result/error check above); their handling is unchanged.
+            # violation that widens with session sharing. A frame with an id
+            # but no method, result or error is no request, so it takes the
+            # broadcast below.
             if msg.id is not None and msg.method is not None:
                 # Same volume bound as the permission auto-answers: each
                 # reply can block on stdin drain() against a backend that
@@ -1142,6 +1321,7 @@ async def _reader_loop(self: AcpRuntime) -> None:
                 # unmarked and keeps reading the frame as its own.
                 if len(_queues) > 1:
                     msg.fanout_no_owner = True
+                    _log_ownerless_compaction_failure(self, msg)
                 for queue in _queues:
                     await queue.put(msg)
             elif is_unread_session_start_notice(msg):

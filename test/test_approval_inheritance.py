@@ -112,15 +112,18 @@ def test_lower_creator_never_raises_a_worker(state):
     assert worker._trust is False and worker._trust_reads is True
 
 
-def test_card_scoped_creator_hands_down_nothing(state):
-    """A "Trust this crew member" card reaches the creator's subagents, not its sessions."""
+def test_card_scoped_creator_hands_down_its_trust(state):
+    """A "Trust this crew member" card reaches the creator's sessions, as any Trust does."""
     conductor = _slot(state, "chat-root")
     worker = _create(state, conductor)
     conductor._trust = True
     conductor._trust_card_scoped = True
 
-    assert plan_descendant_postures(state._slots.values(), conductor, may_raise=True) == []
-    assert worker._trust is False
+    plan = plan_descendant_postures(state._slots.values(), conductor, may_raise=True)
+    assert [(change.slot, change.posture) for change in plan] == [(worker, "trust")]
+    # A session it starts from here on is born trusted, and holds no card's mark itself.
+    born = _create(state, conductor)
+    assert born._trust is True and born._trust_card_scoped is False
 
 
 def test_a_workers_own_mode_is_an_explicit_override(state):
@@ -141,8 +144,8 @@ def test_a_workers_own_mode_is_an_explicit_override(state):
 
 
 def test_a_walk_from_above_never_re_hands_a_grant_set_below(state):
-    """A trust a person set on a worker's card (which covers that worker only) is
-    not handed to its children later by a change on the conductor."""
+    """A trust a person set on a worker's card is not handed to its existing children
+    later by a change on the conductor."""
     conductor = _slot(state, "chat-root")
     worker = _create(state, conductor)
     grandchild = _create(state, worker)

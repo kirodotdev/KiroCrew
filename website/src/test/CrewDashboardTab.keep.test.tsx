@@ -281,6 +281,32 @@ describe('CrewDashboardTab on a preview link', () => {
     expect(screen.queryByTestId('dashboard-preview-badge')).toBeNull()
   })
 
+  it.each([
+    ['says so when its refresh jobs were not cleaned up', { error: 'the cron store is busy' }],
+    ['says nothing more when they were', {}],
+  ])('a Keep %s', async (_name, refresh) => {
+    let kept = false
+    vi.spyOn(api, 'memberDashboard').mockImplementation(async (_s, _m, _l, preview) => {
+      if (preview) {
+        if (kept) throw NO_PREVIEW()
+        return body('staged', { preview: true, staged_ms: STAGED_MS })
+      }
+      return body(kept ? 'kept' : 'staged')
+    })
+    vi.spyOn(api, 'memberDashboardPreviewApply').mockImplementation(async () => {
+      kept = true
+      return { ok: true, instance_version: 4, template_id: 'project-report', refresh }
+    })
+    renderHost()
+    const keep = await screen.findByTestId('dashboard-preview-keep', undefined, LAZY)
+    await waitFor(async () => { await drawFrame(); expect(keep).not.toBeDisabled() }, LAZY)
+    fireEvent.click(keep)
+    expect(await screen.findByTestId('dashboard-preview-outcome', undefined, LAZY)).toHaveAttribute('data-outcome', 'kept')
+    const warning = screen.queryByTestId('dashboard-preview-refresh-failed')
+    if ('error' in refresh) expect(warning).toHaveTextContent('Restart Kiro Crew to finish cleaning up')
+    else expect(warning).toBeNull()
+  })
+
   it("hands over to the live page when the agent's dashboard_apply took the staged page", async () => {
     // The agent applied it: the preview read now answers 404 `no_preview`.
     const read = vi.spyOn(api, 'memberDashboard').mockImplementation(async (_s, _m, _l, preview) => {

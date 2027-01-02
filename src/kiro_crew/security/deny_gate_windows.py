@@ -1,14 +1,18 @@
 """The whole command with each Windows-suffixed program word read as Windows runs it.
 
 Windows runs ``curl.exe`` as ``curl``; :mod:`kiro_crew.security.deny_gate` matches this
-view after the raw command, for the rows that span a separator. Every submodule a function
-reads, other than ``shell_normalizer``, is imported when the function runs, so importing
-this module loads none of them.
+view after the raw command, for the rows that span a separator. On Windows it also judges
+:func:`script_block_view` first, the command with blanks added beside its braces, and
+:func:`env_read_view` after the others, the command with its environment reads spelt as
+POSIX ones.
+Every submodule a function reads, other than ``shell_normalizer``, is imported when the
+function runs, so importing this module loads none of them.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 
 from .shell_normalizer import _WIN_PROGRAM_SUFFIXES, _strip_win_program_suffix
 
@@ -32,6 +36,29 @@ def _suffixed_program_words(text: str) -> set[str]:
             if at is not None and _strip_win_program_suffix(tokens[at]) != tokens[at]:
                 words.add(tokens[at])
     return words
+
+
+def continued_lines_joined(text: str) -> str:
+    """*text* with each line that ends in a cmd or PowerShell continuation joined to the next.
+
+    cmd drops a ``^`` that ends a line, with the line end. PowerShell reads a backtick that
+    ends a line after a blank, with the line end, as a blank; right after a word, as at the
+    end of a code span in a commit message, it escapes the next character (the LF, or the CR
+    of a CRLF) into that word instead (Windows PowerShell 5.1). ``kirocrew ^``, or ``kirocrew``
+    with a blank and a backtick, with ``stop`` on the next line runs ``kirocrew stop`` there.
+    Quotes are not read: a mark that ends a line inside a string is joined too.
+    """
+    text = text.replace("^\r\n", "").replace("^\n", "")
+    out, at = [], 0
+    while (i := text.find("`", at)) >= 0:
+        end = 2 if text.startswith("\r\n", i + 1) else 1 if text.startswith("\n", i + 1) else 0
+        if end and (i == 0 or text[i - 1].isspace()):
+            out.append(text[at:i] + " ")
+            at = i + 1 + end
+        else:
+            out.append(text[at : i + 1])
+            at = i + 1
+    return "".join(out) + text[at:]
 
 
 def _unsuffixed_whole_views(lower: str) -> list[str]:
@@ -62,3 +89,238 @@ def _unsuffixed_whole_views(lower: str) -> list[str]:
         logger.debug("unsuffixed view failed; raw text only", exc_info=True)
         return []
     return [view] if view != lower else []
+
+
+# PowerShell ``${env:NAME}`` / ``$env:NAME`` and cmd ``%NAME%``, each read as ``$NAME``.
+_ENV_REF_RE = re.compile(
+    r"\$\{env:([a-z_][a-z0-9_]*)\}|\$env:([a-z_][a-z0-9_]*)|%([a-z_][a-z0-9_]*)%"
+)
+# After ``$env:X``: a plain ``=`` (not ``==``) makes it the target of an assignment.
+_ASSIGNED_RE = re.compile(r"[ \t]*=(?!=)")
+# What may stand before a statement's first word.
+_STATEMENT_START_BEFORE = ";&|(\n{"
+# shortcut: with any of these (here-strings, comments, hashtables, escapes, subexpressions,
+# braced names) before it, a ``$env:NAME = ...`` is a read, since the view cannot tell
+# where PowerShell starts a statement after one; a parser would let more plain
+# assignments through.
+_ASSIGNMENT_BLOCKERS = ('@"', "@'", "<#", "#>", "#", "@{", "`", "$(", "${")
+# Before a ``'...'``, any of these lets no quote hide a read (see ``env_read_view``).
+_EXPANDING_MARKS = ('@"', "#")
+
+
+def _first(text: str, marks: "tuple[str, ...]") -> int:
+    """Where the first of *marks* starts in *text*, or ``len(text)`` with none."""
+    found = [i for i in (text.find(mark) for mark in marks) if i >= 0]
+    return min(found, default=len(text))
+
+
+# The ``env:`` drive with nothing after it lists every variable, as ``env`` does.
+_ENV_DRIVE_LIST_RE = re.compile(r"(?<![\w$:-])env:(?=[\s|;&)\"']|\Z)")
+# ``env:PATH`` reads one named variable: not a dump, so its ``env`` is not a dump word.
+_ENV_DRIVE_NAMED_RE = re.compile(r"(?<![\w$:-])env:(?=[\w*])")
+# ``Set-Location`` and the other ``Set-`` cmdlets are not cmd's ``set``.
+# Only where a command starts: ``python set-policy.py`` names a file, not a cmdlet.
+_SET_CMDLET_RE = re.compile(r"((?:\A|[|;&(\n])[ \t]*)set-(?=\w)")
+# cmd's ``findstr`` and PowerShell's ``Select-String`` (alias ``sls``) filter as grep does.
+_WIN_FILTER_RE = re.compile(r"(?<![\w-])(?:findstr(?:\.exe)?|select-string|sls)(?![\w-])")
+# A Windows lister piped on, where a command starts: cmd's bare ``set``, ``set`` with a
+# prefix that can select an AWS name (``set AWS``), or a listing of the bare ``env:``
+# drive. Only the filters of that pipeline are read as grep, so
+# ``Get-Content env.md | Select-String AWS_`` and ``set PATH | findstr AWS_`` stay what
+# they are. The blanks after a start are ``[ \t]``, never a newline, so a start cannot
+# overlap the next one's blanks (linear on a run of newlines).
+_WIN_LISTER_PIPED_RE = re.compile(
+    r"(?:\A|[|;&(\n])[ \t]*(?:cmd(?:\.exe)?[ \t]+/[ck][ \t]+)?[\"']?"
+    r"(?:set(?:[ \t]+(\w+))?|(?:get-childitem|gci|ls|dir|get-item|gi)[ \t]+"
+    r"(?:-path[ \t]+)?env:)[ \t]*\|"
+)
+# Secret-bearing AWS name heads, lowercase: ``set <prefix>`` lists them only when the
+# prefix is a head of one of these or goes on from one (``set aws_s``, ``set aws_secret_x``).
+_AWS_SECRET_HEADS = ("aws_secret", "aws_session", "aws_security", "aws_access")
+
+
+def _set_prefix_lists_a_secret(prefix: "str | None") -> bool:
+    """Whether cmd's ``set <prefix>`` can list a secret-bearing AWS variable."""
+    if prefix is None:
+        return True
+    return any(head.startswith(prefix) or prefix.startswith(head) for head in _AWS_SECRET_HEADS)
+
+
+# Where the listing's pipeline ends: the next statement or command list separator. A
+# newline right after ``|`` (blanks between) goes on with the pipeline, as PowerShell does.
+_STATEMENT_END_RE = re.compile(r"[;&\n]")
+
+
+def _pipeline_end(lower: str, start: int) -> int:
+    """Where the pipeline that goes on at *start* ends in *lower*."""
+    for end in _STATEMENT_END_RE.finditer(lower, start):
+        if end.group() != "\n":
+            return end.start()
+        j = end.start() - 1
+        while j >= 0 and lower[j] in " \t":
+            j -= 1
+        if j < 0 or lower[j] != "|":
+            return end.start()
+    return len(lower)
+
+
+# A ``#`` that starts a word starts a PowerShell line comment.
+_COMMENT_START_BEFORE = " \t\n;|&({"
+
+
+def _literal(lower: str, doubled: "list[bool] | None" = None) -> list[bool]:
+    """For each character of *lower*, whether PowerShell takes it as plain text.
+
+    *doubled*, when given, is set True for each character inside a ``"..."`` string.
+
+    True inside a ``'...'`` string (``''`` is a quote inside it) and for the character a
+    backtick escapes outside one (`` `$env:X `` is text); a ``'`` inside a ``"..."``
+    string, and one a backtick escapes, opens no string. A ``'`` in a ``#`` line comment
+    opens no string either; the comment itself is not marked, as the POSIX views read it.
+    """
+    inside, state, i, n = [False] * len(lower), "", 0, len(lower)
+    while i < n:
+        ch = lower[i]
+        if state == "#":
+            if ch == "\n":
+                state = ""
+        elif state == "'":
+            inside[i] = True
+            if ch == "'":
+                if lower.startswith("''", i):
+                    inside[i + 1] = True
+                    i += 1
+                else:
+                    state = ""
+        elif ch == "`":
+            if i + 1 < n:
+                inside[i + 1] = True
+            i += 1
+        elif ch == '"':
+            state = "" if state == '"' else '"'
+        elif state == '"':
+            if doubled is not None:
+                doubled[i] = True
+        elif ch == "'" and state == "":
+            inside[i], state = True, "'"
+        elif ch == "#" and state == "" and (i == 0 or lower[i - 1] in _COMMENT_START_BEFORE):
+            state = "#"
+        i += 1
+    return inside
+
+
+def env_read_view(lower: str) -> str:
+    """*lower*, already lowercase, with Windows environment reads spelt as POSIX ones.
+
+    PowerShell reads a variable as ``$env:NAME`` or ``${env:NAME}`` and cmd as ``%NAME%``;
+    ``$env:NAME`` and ``%NAME%`` are read as ``$NAME`` and ``${env:NAME}`` as ``${NAME}``,
+    so a row written for ``echo $AWS_SECRET…`` judges ``echo $env:AWS_SECRET…`` the same
+    and each braced spelling as its braced POSIX twin. A ``$env:NAME = v`` assignment, where a
+    statement starts (after ``;``, a newline, ``&&``, ``||``, ``(`` or ``{``) and outside
+    ``"..."``, with none of ``_ASSIGNMENT_BLOCKERS`` before it, sets the variable and
+    stays as written; anywhere else it is a read. A ``'$env:X'`` with an ``@"`` or a ``#``
+    before it is a read too. ``Get-ChildItem Env:`` lists every variable, as
+    ``env`` does, and when such a lister or cmd's ``set`` is piped on, ``findstr`` /
+    ``Select-String`` / ``sls`` filter as ``grep`` does, so
+    ``Get-ChildItem Env: | Select-String AWS_SECRET`` and ``set | findstr AWS_SECRET`` read
+    as the ``env | grep`` dump, while ``Get-Content env.md | Select-String AWS_`` does not.
+    ``env:NAME`` reads one variable and ``Set-Location`` is not cmd's ``set``, so neither is
+    read as a dump word. A ``$env:X`` inside a PowerShell ``'...'`` string, or after a
+    backtick, is text and stays as written, and a listing inside ``'...'`` is no listing; ``%X%`` is read wherever it is, since cmd has no single quote. The caller
+    matches this view after the ones it already has, so it can add a refusal, never an allow.
+    """
+    # shortcut: the listing's pipeline ends at the next ``;`` / ``&`` / newline, quotes
+    # not read; a quoted separator ends it early, which can only miss a refusal.
+    # shortcut: inside an ``@"`` here-string PowerShell expands ``'$env:X'`` too, and a
+    # ``#`` comment (``<#``, or ``#`` after ``)`` / ``}``) may hold an apostrophe the view
+    # takes for a quote; the view tracks neither, so after any ``@"`` or ``#`` no
+    # ``'...'`` hides a read or a listing. PowerShell reads left to right, so only the
+    # text before a read or a listing can change how it is read.
+    expanding = _first(lower, _EXPANDING_MARKS)
+    literal = _literal(lower)
+    view, at = "", 0
+    for listing in _WIN_LISTER_PIPED_RE.finditer(lower):
+        if (
+            listing.end() < at
+            or (literal[listing.start()] and expanding >= listing.start())  # a search arg
+            or not _set_prefix_lists_a_secret(listing.group(1))
+        ):
+            continue
+        stop = _pipeline_end(lower, listing.end())
+        view += lower[at : listing.end()] + _WIN_FILTER_RE.sub("grep", lower[listing.end() : stop])
+        at = stop
+    view += lower[at:]
+    doubled = [False] * len(view)
+    quoted = _literal(view, doubled)
+
+    blocked = _first(view, _ASSIGNMENT_BLOCKERS)
+    expands = _first(view, _EXPANDING_MARKS)
+
+    def _assigned(m: "re.Match[str]") -> bool:
+        # A target is where a statement starts, outside ``"..."``, with a single ``=`` after,
+        # with none of ``_ASSIGNMENT_BLOCKERS`` before it.
+        if blocked < m.start() or doubled[m.start()] or not _ASSIGNED_RE.match(view, m.end()):
+            return False
+        j = m.start() - 1
+        while j >= 0 and view[j] in " \t":
+            j -= 1
+        if j < 0:
+            return True
+        if view[j] in "&|":  # only ``&&`` / ``||`` start one; ``&`` calls, ``|`` pipes
+            k = j
+            while k >= 0 and view[k] == view[j]:
+                k -= 1
+            return j - k == 2
+        return view[j] in _STATEMENT_START_BEFORE
+
+    def _read(m: "re.Match[str]") -> str:
+        if m.group(3) is None and ((quoted[m.start()] and expands >= m.start()) or _assigned(m)):
+            return m.group(0)  # ``'$env:X'`` is text, ``$env:X = v`` sets it: no read
+        if m.group(1):
+            return "${" + m.group(1) + "}"  # judged as POSIX ``${X}`` is
+        return "$" + (m.group(2) or m.group(3))
+
+    view = _ENV_REF_RE.sub(_read, view)
+    view = _ENV_DRIVE_NAMED_RE.sub("envdrive:", view)
+    view = _ENV_DRIVE_LIST_RE.sub("env", view)
+    return _SET_CMDLET_RE.sub(r"\1set_", view)
+
+
+def script_block_view(text: str) -> str:
+    """*text* with blanks added beside its braces.
+
+    PowerShell opens a script block at ``{`` and closes it at ``}`` with or without a space,
+    so ``&{x}`` runs ``x`` while the shared reader takes ``{x`` for a program word. One pass
+    that reads no quotes, comments or here-strings. A backtick with the character after it,
+    ``{}``, a ``${name}`` whose name is only letters, digits, ``_`` and ``:``, and the ``${``
+    of any other ``${`` stay as written; a ``$`` right after a ``$`` starts no ``${``. Every
+    other ``{`` gets a blank after it where it touches a character that is not a blank, and
+    one before it only where it touches ``&``, ``.`` or ``$``, the words the shared reader
+    would keep it in (``&{x}``, ``.{x}``, ``$${x}``), so ``$HOME/*{a,b}`` keeps its prefix
+    as one word; every other ``}`` gets a blank before it where it touches one, and none
+    after it.
+    """
+    out: list[str] = []
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "`":
+            ch, i = text[i : i + 2], i + 1
+        elif text.startswith("${", i) and text[i - 1 : i] != "$":
+            end = i + 2
+            while end < n and (text[end].isalnum() or text[end] in "_:"):
+                end += 1
+            if end > i + 2 and text[end : end + 1] == "}":
+                ch, i = text[i : end + 1], end
+            else:
+                ch, i = "${", i + 1
+        elif text.startswith("{}", i):
+            ch, i = "{}", i + 1
+        elif ch in "{}":
+            last = out[-1][-1] if out else " "
+            before = " " if (last in "&.$" if ch == "{" else not last.isspace()) else ""
+            after = " " if ch == "{" and text[i + 1 : i + 2].strip() else ""
+            ch = before + ch + after
+        out.append(ch)
+        i += 1
+    return "".join(out)

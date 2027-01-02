@@ -21,6 +21,7 @@
  */
 import { useSyncExternalStore } from 'react'
 import { safeGetItem, safeSetItem } from '../utils/safeStorage'
+import { slotRowByKey } from '../store/slotIndex'
 import type { ChatSlot, Notification } from '../types'
 import { STOPPED_CHAT_CHANNEL } from './notificationBanner'
 
@@ -67,7 +68,9 @@ export function quietsWorkerChat(
   enabled: boolean = loadQuietWorkerChats(),
 ): boolean {
   if (!enabled || !slotKey) return false
-  return isWorkerChat(slots.find(s => s.key === slotKey))
+  // The shared index over `slots`, the row `slots.find` returned; this runs per
+  // notification frame, and the scan was over every session each time.
+  return isWorkerChat(slotRowByKey(slots, slotKey))
 }
 
 /** Whether a feed note plays no sound and raises no OS toast: one a worker chat

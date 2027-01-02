@@ -151,6 +151,16 @@ FAKE_BROWSER_SOURCE = textwrap.dedent("""\
                     send({"method": "Fetch.requestPaused", "sessionId": "S", "params": {
                         "requestId": spec["id"], "request": {"url": spec["url"]},
                         "resourceType": "Script"}})
+                elif kind == "binding":
+                    # A before-the-page script called a DevTools binding. With "find",
+                    # "line" and "column" are the 1-based place of that text in the
+                    # document, as a window error event gives them.
+                    payload = dict(spec["payload"])
+                    if "find" in spec:
+                        line, column = locate(document, spec["find"])
+                        payload.update(line=line + 1, column=column + 1, url=URL)
+                    event("Runtime.bindingCalled", {"name": spec["name"],
+                        "payload": json.dumps(payload), "executionContextId": 1})
                 elif kind == "crash":
                     event("Inspector.targetCrashed", {})
                 elif kind == "huge":
@@ -171,6 +181,10 @@ FAKE_BROWSER_SOURCE = textwrap.dedent("""\
                 taken = SCENARIO.setdefault("_taken", 0)
                 SCENARIO["_taken"] = taken + 1
                 send({"id": message["id"], "result": {"data": shots[min(taken, len(shots) - 1)]}})
+        elif method == "Page.getLayoutMetrics" and "layout_metrics" in SCENARIO:
+            # The scenario's page size, as the browser measures its layout.
+            record("command", method=method, params=message.get("params"))
+            send({"id": message["id"], "result": SCENARIO["layout_metrics"]})
         elif method == "Runtime.evaluate" and "evaluate" in SCENARIO:
             # The scenario's whole reply: a "result" the runner reads, or an "error".
             record("command", method=method, params=message.get("params"))

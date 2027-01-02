@@ -95,6 +95,9 @@ def _cron_job_revision(job: Any) -> str:
     for key in ("channel_type", "target_id"):
         if getattr(job, key, None):
             fields[key] = getattr(job, key)
+    # Default-valued jobs keep revisions recorded before this switch existed.
+    if getattr(job, "wait_for_host_sign_in", True) is False:
+        fields["wait_for_host_sign_in"] = False
     return _revision_digest(fields)
 
 
@@ -139,20 +142,47 @@ def one_shot_context(at: str, timezone: str) -> dict[str, Any]:
     record carries so the dashboard can say "Runs once" with the local time.
     """
     from datetime import datetime
+    from datetime import timezone as dt_timezone
+    from datetime import tzinfo
     from zoneinfo import ZoneInfo
 
     from kiro_crew.cron_service.schedule import (
         _wall_clock_resolution_error,
         get_local_tz,
+        is_local_timezone,
         is_valid_timezone,
         resolve_timezone_name,
     )
 
+    def _zone_data_available() -> bool:
+        # UTC loads wherever any zone data exists.
+        try:
+            ZoneInfo("UTC")
+        except Exception:
+            return False
+        return True
+
+    follows_default = not timezone or timezone == "UTC" or is_local_timezone(timezone)
     tz = timezone or get_local_tz()[0]
-    if not is_valid_timezone(tz):
+    zone: tzinfo | None = None
+    if is_valid_timezone(tz):
+        tz = resolve_timezone_name(tz) or "UTC"
+        try:
+            zone = ZoneInfo(tz)
+        except Exception:
+            zone = None
+    if zone is None and _zone_data_available():
         raise catalog.CardCatalogError("invalid_timezone", f"unknown timezone '{tz[:64]}'")
-    tz = resolve_timezone_name(tz) or "UTC"
-    zone = ZoneInfo(tz)
+    if zone is None and follows_default:
+        # No zone data on this host (no system tree, no ``tzdata``): no zone
+        # loads, UTC included. The default and the host's zone are read in fixed
+        # UTC, as ``get_local_tz`` reads them; a named zone cannot be read.
+        tz, zone = "UTC", dt_timezone.utc
+    if zone is None:
+        raise catalog.CardCatalogError(
+            "invalid_timezone",
+            f"cannot read timezone '{tz[:64]}': this host has no time-zone data for it",
+        )
     local = datetime.fromisoformat(at).replace(tzinfo=zone)
     skipped = _wall_clock_resolution_error(local, zone, tz)
     if skipped is not None:
@@ -160,21 +190,27 @@ def one_shot_context(at: str, timezone: str) -> dict[str, Any]:
     at_ts = local.timestamp()
     if at_ts <= time.time():
         raise catalog.CardCatalogError("at_in_past", "that time has already passed")
-    return {
+    ctx = {
         "next_run_at": at_ts,
         "timezone": tz,
         "once": True,
         "run_at_local": at,
         "at_ts": at_ts,
     }
+    if zone is dt_timezone.utc:
+        # ``POST /api/crons`` refuses the name "UTC" on such a host, so the plan
+        # sends no zone: the route then stores the default, which is UTC here.
+        ctx["fixed_utc"] = True
+    return ctx
 
 
 def _mcp_global_entry(name: str) -> tuple[bool, dict[str, Any] | None]:
     from kiro_crew.dashboard.handlers import mcp as mcp_handlers
+    from kiro_crew.mcp_file_save import read_mcp_text
     from kiro_crew.user_json import loads_user_json
 
     try:
-        data = loads_user_json(mcp_handlers._global_mcp_json().read_text(encoding="utf-8"))
+        data = loads_user_json(read_mcp_text(mcp_handlers._global_mcp_json()))
     except FileNotFoundError:
         data = {}
     except (OSError, ValueError):
@@ -400,8 +436,20 @@ def after_shows_the_write(
         )
     if kind == catalog.KIND_MCP_TOGGLE:
         return after.get("enabled") is bool(p.get("enabled"))
-    if kind == catalog.KIND_TRUST_APP:
-        return after.get("trusted") is True
+    from kiro_crew import change_card_undo_plans
+
+    if change_card_undo_plans.offers_guarded_undo(kind, p):
+        from kiro_crew.dashboard import guarded_undo_readers
+
+        return guarded_undo_readers.after_shows(kind, after)
+    if kind in catalog.APP_KINDS:
+        from kiro_crew.dashboard import app_card_readers
+
+        return app_card_readers.after_shows(kind, after)
+    if kind in catalog.SKILL_KINDS:
+        from kiro_crew.dashboard import skill_card_readers
+
+        return skill_card_readers.after_shows(kind, after)
     if kind == catalog.KIND_DENIED_COMMAND and p.get("action") == "toggle":
         return after.get("enabled") is bool(p.get("enabled"))
     if kind == catalog.KIND_FOLDER_STEERING:
@@ -423,10 +471,21 @@ def comparable_state(kind: str, state: Any) -> Any:
     their readings: a fresh reading between preview, apply and Undo is not a
     conflict, but new ids or changed goal links are.
     """
+    if kind == catalog.KIND_CONNECTION_CONNECT and isinstance(state, dict):
+        # ``needs_auth`` lives in gateway memory, so a restart or an upgrade reads
+        # it False under a waiting Reconnect card; ``grant`` already tells a new
+        # sign-in from the one the preview saw. A card saved by an earlier build has
+        # no ``crew_grant``, which reads the same as no Crew-held grant (``None``).
+        return {
+            k: v
+            for k, v in state.items()
+            if k != "needs_auth" and not (k == "crew_grant" and v is None)
+        }
     if kind == catalog.KIND_HOOK_CREATE:
         # The offered bot's label is what the preview showed: a rename since is no
         # conflict, and a bot deleted since is refused by the create route itself.
-        return None
+        # The hook the card made is compared as it was made (``made_state``).
+        return state if isinstance(state, dict) and "exists" in state else None
     if kind == catalog.KIND_CREWMATE_GOAL and isinstance(state, dict):
         # The Heartbeat a goal card may offer is not the goal it writes: a switch
         # flipped since is no conflict for the goal, and the card's own Heartbeat
@@ -466,6 +525,14 @@ def undo_snapshot_changed(kind: str, current: Any, after: Any) -> bool:
         # The Undo is the copy job's own, which keeps each copy the receiver
         # changed since; an edit at the source since the Send is no conflict.
         return False
+    if kind in catalog.APP_KINDS:
+        from kiro_crew.dashboard import app_card_readers
+
+        return app_card_readers.undo_changed(kind, current, after)
+    if kind in catalog.SKILL_KINDS:
+        from kiro_crew.dashboard import skill_card_readers
+
+        return skill_card_readers.undo_changed(kind, current, after)
     if kind not in (catalog.KIND_MCP_INSTALL, catalog.KIND_MCP_ADD_CUSTOM):
         return canonical(comparable_state(kind, current)) != canonical(
             comparable_state(kind, after)
@@ -763,6 +830,18 @@ def _sync_read_state(
         from kiro_crew.change_card_project_mcp import server_snapshot
 
         return server_snapshot(p)
+    if kind in (
+        catalog.KIND_OWNER_ACTION,
+        catalog.KIND_OWNER_ACTION_GRANT,
+        catalog.KIND_OWNER_ACTION_REVOKE,
+    ):
+        from kiro_crew import change_card_owner_kinds
+
+        return change_card_owner_kinds.snapshot(kind, p)
+    if kind in catalog.APP_KINDS:
+        from kiro_crew.dashboard import app_card_readers
+
+        return app_card_readers.snapshot(kind, p, evidence)
     if kind == catalog.KIND_MCP_ADD_CUSTOM:
         return {
             "exists": {name: _mcp_exists(name) for name in p["servers"]},
@@ -776,7 +855,11 @@ def _sync_read_state(
             raw_disabled = entry.get("disabledTools")
             disabled = raw_disabled if isinstance(raw_disabled, list) else []
             return {"exists": exists, "enabled": p["tool"] not in disabled}
-        return {"exists": exists, "enabled": not bool(entry.get("disabled"))}
+        from kiro_crew.dashboard.handlers import mcp as mcp_handlers
+        from kiro_crew.mcp_cleanup import mcp_entry_is_muted
+
+        store_off = mcp_handlers._kirocrew_entry_is_muted(server)
+        return {"exists": exists, "enabled": not (mcp_entry_is_muted(entry) or store_off)}
     if kind == catalog.KIND_SECRET_SAVE:
         from kiro_crew.config.loader import config_dir
         from kiro_crew.secrets import SecretVault
@@ -786,18 +869,23 @@ def _sync_read_state(
             return {"exists": False}
         return {"exists": True, "revision": _secret_revision(vault, p["name"])}
     if kind == catalog.KIND_TRUST_APP:
+        from kiro_crew.dashboard.app_card_readers import trust_target
+        from kiro_crew.dashboard.guarded_undo_readers import trust_state
         from kiro_crew.dashboard.handlers.security import build_trusted_apps_snapshot
 
         snap = build_trusted_apps_snapshot()
         stored = set(snap.get("apps") or []) | set(snap.get("ineffective") or [])
-        return {"trusted": p["name"] in stored}
+        # The repository the trust route binds the grant to, which the card sends.
+        return {**trust_state(p["name"], stored), **trust_target(p["name"])}
     if kind == catalog.KIND_DENIED_COMMAND:
         from kiro_crew.dashboard.handlers.security import build_denied_commands_snapshot
 
-        rules = build_denied_commands_snapshot().get("user_added") or []
+        denied = build_denied_commands_snapshot()
+        rules = denied.get("user_added") or []
         if p["action"] == "add":
-            hit = next((r for r in rules if r.get("pattern") == p["pattern"]), None)
-            return {"exists": hit is not None, **({"id": hit["id"]} if hit else {})}
+            from kiro_crew.dashboard.guarded_undo_readers import denied_rule_state
+
+            return denied_rule_state(rules, p["pattern"], denied.get("scope") or {})
         hit = next((r for r in rules if r.get("id") == p["id"]), None)
         if hit is None:
             return {"exists": False}
@@ -988,10 +1076,16 @@ async def resumed_undo_is_stale(rec: dict[str, Any], index: int, *, state: Any, 
         # are what the capability route checks, so nothing else to compare.
         return False
     if kind == catalog.KIND_CREWMATE_GOAL:
-        # A goal card that also turned the Heartbeat on undoes in two steps:
-        # the Heartbeat off, then the goal. The goal write is a compare-and-set
-        # on the text the card wrote (``expected``), so it refuses a goal edited
-        # since on its own.
+        # A goal card that also turned the Heartbeat on undoes in two steps: the
+        # goal, then the Heartbeat off (an Undo an earlier build began runs them the
+        # other way round). Each write is a compare-and-set (``expected``), so
+        # it refuses an edit made since on its own.
+        return False
+    from kiro_crew.dashboard import app_card_readers
+
+    if kind in app_card_readers.MULTI_STEP_UNDO:
+        # An uninstall's Undo reinstalls, then turns the app on with the tools it had;
+        # the enable route approves only entries the reinstalled manifest declares.
         return False
     # Every other kind undoes in one step, so a resumed step is never admitted.
     return True
@@ -1042,6 +1136,10 @@ async def read_state(
     kind: str, params: dict[str, Any], evidence: list[dict[str, Any]], *, state: Any, app: Any
 ) -> dict[str, Any]:
     """The gateway's read of what *params* replaces (or, with *evidence*, what it made)."""
+    if kind == catalog.KIND_RESTART_GATEWAY:
+        from kiro_crew.dashboard.pending_restart import snapshot
+
+        return await snapshot(params, state=state, app=app)
     if kind in (catalog.KIND_SCHEDULE_CREATE, catalog.KIND_SCHEDULE_UPDATE):
         job_id = params.get("id") if kind == catalog.KIND_SCHEDULE_UPDATE else None
         if kind == catalog.KIND_SCHEDULE_CREATE:
@@ -1059,16 +1157,23 @@ async def read_state(
         }
     if kind == catalog.KIND_CONNECTION_CONNECT:
         from kiro_crew.connections.status import collect_connection_statuses
+        from kiro_crew.dashboard.connect_card_raise import grant_needs_auth, grant_revision
 
         statuses = await collect_connection_statuses()
         row = next((s for s in statuses if s.get("slug") == params["slug"]), None)
+        granted = bool(row and row.get("grantPresent"))
         return {
             "known": row is not None,
-            "granted": bool(row and row.get("grantPresent")),
+            "granted": granted,
+            # A present grant the Connection proxy found dead: the card reconnects.
+            "needs_auth": granted and await asyncio.to_thread(grant_needs_auth, params["slug"]),
             # Presence says "a grant", the stat fingerprint says "THIS grant": a
             # re-authorization rewrites the token artifact, so an Undo recorded
             # against the earlier grant refuses instead of revoking the new one.
             "grant": await asyncio.to_thread(_connection_grant_fingerprint, params["slug"]),
+            # The same for a grant Kiro Crew holds itself: a sign-in made in
+            # Settings after the card was shown makes Apply refuse the stale card.
+            "crew_grant": await asyncio.to_thread(grant_revision, params["slug"]),
         }
     if kind == catalog.KIND_CREWMATE_CAPABILITIES:
         return await asyncio.to_thread(_capability_state, app, params)
@@ -1090,8 +1195,16 @@ async def read_state(
         if folder is None:
             return {"exists": False}
         return {"exists": True, "steering_dirs": catalog.string_items(folder.get("steering_dirs"))}
+    if kind in (catalog.KIND_WORKFLOW_SAVE, catalog.KIND_HOOK_CREATE) and evidence:
+        from kiro_crew.dashboard.guarded_undo_readers import made_state
+
+        return await made_state(kind, evidence, state=state)
     if kind in catalog.WORKFLOW_KINDS:
         return await _workflow_state(kind, params, state)
+    if kind in catalog.SKILL_KINDS:
+        from kiro_crew.dashboard import skill_card_readers
+
+        return await skill_card_readers.snapshot(kind, params, evidence, state=state)
     if kind == catalog.KIND_TEMPLATE_UPDATE and "skills" in (params.get("fields") or {}):
         return await asyncio.to_thread(_template_state_with_skills, params, state)
     # A legacy-shaped create card made its schedule at step 1, the current one at
@@ -1104,7 +1217,43 @@ async def read_state(
         job = await state.crons.get_job_async(str(evidence[schedule_step].get("id")))
         schedule = _cron_job_revision(job) if job is not None else None
         return {**base, "schedule_exists": job is not None, "schedule": schedule}
-    return await asyncio.to_thread(_sync_read_state, kind, params, evidence)
+    out = await asyncio.to_thread(_sync_read_state, kind, params, evidence)
+    if kind == catalog.KIND_CREWMATE_CHECK_INS and out.get("exists"):
+        await _mask_removed_check_ins(out, state)
+    return out
+
+
+async def _mask_removed_check_ins(out: dict[str, Any], state: Any) -> None:
+    """Read a switch whose job was removed or paused as off, as the Schedules tab shows it.
+
+    The record keeps such a switch on (a removed one until the next save turns it
+    off); a card planned from the record would think it on and leave it out of
+    the write. Each paused one is kept with its job id under
+    ``PAUSED_CHECK_INS_KEY``, so the card's Undo pauses that job again.
+    """
+    from kiro_crew import member_goals
+    from kiro_crew.change_card_catalog_kinds import PAUSED_CHECK_INS_KEY
+    from kiro_crew.dashboard import goal_reminder
+
+    crons = getattr(state, "crons", None)
+    if crons is None:
+        return
+    jobs = await goal_reminder.reminder_jobs(crons, str(out["slug"]))
+    live = {c for j in jobs if j.enabled and (c := goal_reminder.cadence_of(j))}
+    try:
+        # An unreadable store lists no jobs; that is not every check-in removed.
+        crons.raise_if_store_unreadable()
+    except ValueError:
+        raise catalog.CardCatalogError(
+            "schedules_unreadable", "this Bot's check-in schedules cannot be read"
+        ) from None
+    sched, paused = out["schedules"], {}
+    for c in member_goals.CADENCES:
+        if sched.get(c) and c not in live:
+            sched[c] = False
+            paused.update({c: j.id for j in jobs if goal_reminder.cadence_of(j) == c})
+    if paused:
+        out[PAUSED_CHECK_INS_KEY] = paused
 
 
 async def _import_state(
@@ -1334,6 +1483,14 @@ async def read_context(
         return {"next_run_at": when, "timezone": zone}
     if kind == catalog.KIND_CREWMATE_CAPABILITIES:
         from kiro_crew.agent_capabilities import CapabilityError
+        from kiro_crew.dashboard.handlers.agent_capabilities import (
+            broker_restart_rows,
+            proposed_routed,
+        )
+
+        def _broker_restart_rows(member: str, body: dict) -> list:
+            return broker_restart_rows(proposed_routed(member, body))
+
         from kiro_crew.dashboard.handlers.member_capability_catalog import masks_unresolved
 
         if masks_unresolved(p):
@@ -1386,6 +1543,9 @@ async def read_context(
             # A crewmate on its own file: the edit reaches its worker only, never
             # the conductor its chat runs on (``mate_worker``).
             "worker_kit": result.get("mode") == "mate",
+            # Whether the press restarts the shared MCP servers for every chat.
+            "broker_restart": result.get("mode") == "mate"
+            and bool(await asyncio.to_thread(_broker_restart_rows, p["member"], body)),
         }
     if kind == catalog.KIND_TEMPLATE_UPDATE:
         from kiro_crew.config.loader import KiroCrewConfig
@@ -1646,12 +1806,23 @@ async def resolve_params(kind: str, params: dict[str, Any]) -> dict[str, Any]:
 
 
 async def build(
-    kind: str, params: dict[str, Any], *, state: Any, app: Any
+    kind: str, params: dict[str, Any], *, state: Any, app: Any, heartbeat_untouched: bool = False
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
-    """``(preview, before, context)`` for a validated proposal."""
+    """``(preview, before, context)`` for a validated proposal.
+
+    *heartbeat_untouched* marks a goal card whose Heartbeat checkbox the gateway, not a
+    person, unticked (``catalog.HEARTBEAT_UNTOUCHED_KEY``).
+    """
     before = await read_state(kind, params, [], state=state, app=app)
     context = await read_context(kind, params, before, state=state, app=app)
-    preview = catalog.build_preview(kind, params, before, context)
+    if heartbeat_untouched:
+        context = {**context, catalog.HEARTBEAT_UNTOUCHED_KEY: True}
+    if kind == catalog.KIND_OWNER_ACTION:
+        # Its line reads an app kind's manifest: off the loop, where a read waits out a
+        # Windows sharing violation (``read_bytes_with_retry``).
+        preview = await asyncio.to_thread(catalog.build_preview, kind, params, before, context)
+    else:
+        preview = catalog.build_preview(kind, params, before, context)
     check_preview_text(preview)
     return preview, before, context
 

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-import math
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -12,15 +11,18 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.constants import DENY_CAUSE_POLICY, DENY_CAUSE_SURFACE_POLICY
 from kiro_crew.context_assembly.budget import window_for_provider_client
+from kiro_crew.credential_cut import MARK, cut_head, without_credentials
+from kiro_crew.deny_notice import host_reject_kwargs
 from kiro_crew.executors import run_in_embed_pool, run_in_tool_gate_pool
 from kiro_crew.hooks import TOOL_DENY, hook_gate_kwargs
-from kiro_crew.llm_helpers import _extract_json_of_type, _steer_host_deny
+from kiro_crew.llm_helpers import _extract_json_of_type, _steer_host_deny, read_llm_flag
 from kiro_crew.permission_floor import OUTCOME_REJECTED_TRANSPORT_FLOOR
 from kiro_crew.platform.context import redact_log_via_context
 from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_PERMISSION_REQUEST, EVENT_TEXT_CHUNK
 from kiro_crew.sandbox import SandboxCeilingUnsealable, SandboxUnavailableError
 from kiro_crew.sel import sel
 from kiro_crew.start_priority import StartPriority
+from kiro_crew.task_model_retry import passes_with_time, retried_when_throttled
 from kiro_crew.task_models import (
     SESSION_PREFIX,
     Project,
@@ -64,26 +66,41 @@ def auto_name(spec_content: str, spec_path: str = "", first_step: str = "") -> s
     """Derive a human-readable name from spec content.
 
     *first_step* stands in for the first-line fallback: a YAML workflow's first
-    line is a key such as ``agents:``, never a name.
+    line is a key such as ``agents:``, never a name. Credentials are taken out of the
+    whole text before a line is chosen: a line read alone (a private key's body line)
+    can hold part of one that nothing recognises there. A spec with no usable line gives
+    "", and the places that show a run fall back to its task id or spec file name.
     """
-    lines = [line.strip() for line in spec_content.splitlines()]
+    lines = [line.strip() for line in without_credentials(spec_content).splitlines()]
+    first = [line.strip() for line in without_credentials(first_step).splitlines()]
+    return _named(lines, first, spec_path)
+
+
+def _named(lines: list[str], first: list[str], spec_path: str) -> str:
     for line in lines:
         if line.startswith("# Task:"):
-            return line[7:].strip()[:60]
+            return _short(line[7:].strip())
     for line in lines:
         if line.startswith("# ") and not line.startswith("# #"):
-            return line[2:].strip()[:60]
+            return _short(line[2:].strip())
     if spec_path:
-        return Path(spec_path).stem.replace("_", " ").title()[:60]
-    # Fallback: first non-empty line (of first_step, if any), trimmed to word boundary
-    fallback = [step_line.strip() for step_line in first_step.splitlines()] or lines
-    for line in fallback:
-        if line and not line.startswith(("#", "---", "```")):
-            if len(line) <= 60:
-                return line
-            cut = line[:60].rsplit(" ", 1)[0] or line[:60]
-            return cut + "…"
+        return _short(without_credentials(Path(spec_path).stem).replace("_", " ").title())
+    # Fallback: first non-empty line (of first_step, if any), cut at a word's end
+    for line in first or lines:
+        if line and line != MARK and not line.startswith(("#", "---", "```")):
+            return _short(line)
     return ""
+
+
+def _short(name: str) -> str:
+    """*name*, already without credentials, in at most 60 characters.
+
+    The cut drops a run with no space that it falls in, so a long file name or link
+    would leave only the mark; that run was cleaned with the whole text, so its first
+    60 characters are shown instead.
+    """
+    cut = cut_head(name, 60)
+    return name[:60] if cut == MARK else cut
 
 
 # ── Parallel Task Grouping ──
@@ -174,18 +191,50 @@ def normalize_cross_group_deps(tasks: list[Task]) -> list[Task]:
     return tasks
 
 
-def dep_indices(deps: list, index: int) -> list[int]:
-    """The entries of *deps* naming an earlier step; NaN and infinity (valid JSON) are dropped."""
-    return [
-        int(d)
-        for d in deps
-        if isinstance(d, (int, float))
-        and (isinstance(d, int) or math.isfinite(d))
-        and 0 < int(d) < index
-    ]
+def _step_number(value: Any) -> int | None:
+    """*value* as the whole number that names a step, else None.
+
+    JSON can write one as ``2.0``. NaN, infinity, a fraction and a boolean name no step.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return int(value) if isinstance(value, int) or value.is_integer() else None
+
+
+def dep_indices(deps: list, index: int, first: int = 1) -> list[int]:
+    """The entries of *deps* naming a step from *first* up to the one before *index*."""
+    numbers = [_step_number(d) for d in deps]
+    return [n for n in numbers if n is not None and first <= n < index]
 
 
 # ── Task Parsing ──
+
+
+def _first_step_number(data: list[Any]) -> int:
+    """The number a plan reply gives its first step: 1 as the prompt asks, or 0.
+
+    A step cannot depend on itself, so a dependency on the step just before it in a
+    count from 1 rules a count from 0 out, and a dependency on 0 rules a count from 1
+    out. With neither, the reply's own ``step`` numbers decide, when they agree. Only
+    what ``parse_tasks`` itself reads counts: entries with a title, and dependencies
+    that name an earlier step, which the first step has none of.
+    """
+    names_zero = False
+    offsets: set[int] = set()
+    for position, item in enumerate(data, 1):
+        if not isinstance(item, dict) or "title" not in item:
+            continue
+        number = _step_number(item.get("step"))
+        if number is not None:
+            offsets.add(position - number)
+        deps = item.get("depends_on")
+        if position == 1 or not isinstance(deps, list):
+            continue
+        named = dep_indices(deps, position, first=0)
+        if position - 1 in named:
+            return 1
+        names_zero = names_zero or 0 in named
+    return 0 if names_zero or offsets == {1} else 1
 
 
 def _plan_shaped(parsed: Any) -> bool:
@@ -202,6 +251,16 @@ def _plan_shaped(parsed: Any) -> bool:
     if not isinstance(parsed, list):
         return False
     return any(isinstance(item, dict) and "title" in item for item in parsed)
+
+
+def approval_flag(value: object) -> bool:
+    """A step's approval flag from a plan reply or a plan edit.
+
+    The text ``"false"`` is no approval, as the boolean is. A value that names no
+    boolean keeps its truthiness, so an unclear flag asks rather than runs.
+    """
+    flag = read_llm_flag(value)
+    return bool(value) if flag is None else flag
 
 
 def parse_tasks(text: str) -> list[Task]:
@@ -258,20 +317,32 @@ def parse_tasks(text: str) -> list[Task]:
     if not isinstance(data, list):
         return []
 
+    shift = 1 - _first_step_number(data)
     tasks: list[Task] = []
     for i, item in enumerate(data, 1):
         if isinstance(item, dict) and "title" in item:
             deps = item.get("depends_on", [])
             if not isinstance(deps, list):
                 deps = []
-            valid_deps = dep_indices(deps, i)
+            valid_deps = [d + shift for d in dep_indices(deps, i - shift, first=1 - shift)]
+            raw_description = item.get("description")
+            if item["title"] is None:
+                # A null title is named from the first line of the description, else by
+                # position, so the step stays in the plan, the steps that depend on it keep
+                # it, and the title stays one line.
+                text = "" if raw_description is None else str(raw_description)
+                first_line = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
+                title = first_line or f"Step {i}"
+            else:
+                title = str(item["title"])
+            # A null description reads as the title, as when the key is absent.
             tasks.append(
                 Task(
                     index=i,
-                    title=str(item["title"]),
-                    description=str(item.get("description", item["title"])),
-                    requires_approval=bool(item.get("requires_approval")),
-                    force_approval=bool(item.get("force_approval")),
+                    title=title,
+                    description=title if raw_description is None else str(raw_description),
+                    requires_approval=approval_flag(item.get("requires_approval")),
+                    force_approval=approval_flag(item.get("force_approval")),
                     depends_on=valid_deps,
                 )
             )
@@ -281,6 +352,7 @@ def parse_tasks(text: str) -> list[Task]:
 # ── LLM Decomposition ──
 
 
+@retried_when_throttled
 async def decompose(
     spec: str,
     sessions: SessionManager,
@@ -291,6 +363,7 @@ async def decompose(
     start_priority: StartPriority = StartPriority.BACKGROUND,
     context_groups: frozenset[str] | None = None,
     memory_shadow: bool = False,
+    retry_left: bool = False,
 ) -> list[Task]:
     """Use LLM to break a spec into ordered implementation tasks.
 
@@ -310,8 +383,9 @@ async def decompose(
         "- Include file paths when applicable\n"
         "- Keep steps small and focused\n"
         "- Order by dependency (implement before test)\n"
-        "- depends_on lists the step indices this step requires to be done first\n"
-        "- A step can ONLY depend on earlier steps (lower indices)\n"
+        "- Number the steps from 1: the first step is step 1, never step 0\n"
+        "- depends_on lists the numbers of the steps that must be done first\n"
+        "- A step can ONLY depend on earlier steps (lower numbers)\n"
         "- Default to sequential: step N depends on step N-1 "
         "unless steps are truly independent\n"
         "- Only omit depends_on (or use []) for steps that can genuinely "
@@ -321,16 +395,19 @@ async def decompose(
         "- Mark steps that MUST block (even in auto-approve mode) with force_approval: true\n\n"
         "Return a JSON object:\n"
         '  "steps": array of step objects with keys:\n'
+        '    "step": int, the number of the step, counted from 1,\n'
         '    "title": string, "description": string,\n'
-        '    "depends_on": [step_indices] (optional, default []),\n'
+        '    "depends_on": [step numbers] (optional, default []),\n'
         '    "requires_approval": bool (optional, default false),\n'
         '    "force_approval": bool (optional, default false — always blocks)\n\n'
         "Example:\n"
         '{"steps": [\n'
-        '  {"title": "Create foo.py", "description": "Create...",'
+        '  {"step": 1, "title": "Create foo.py", "description": "Create...",'
         ' "depends_on": []},\n'
-        '  {"title": "Add tests", "description": "Test...",'
-        ' "depends_on": [1]}]}\n\n'
+        '  {"step": 2, "title": "Add tests", "description": "Test...",'
+        ' "depends_on": [1]},\n'
+        '  {"step": 3, "title": "Run the tests", "description": "Run...",'
+        ' "depends_on": [2]}]}\n\n'
         "Respond with ONLY valid JSON, no markdown fences.\n\n"
         f"## Specification\n\n{spec}"
     )
@@ -405,8 +482,12 @@ async def decompose(
                         request_id=event.request_id,
                         metadata={"phase": "decomposition", "reason": "spec_hook_deny"},
                     )
-                    await _steer_host_deny(client, event, _spec_refusal[0], cause=DENY_CAUSE_POLICY)
-                    await client.reject_tool(event.request_id)
+                    _why = _spec_refusal[0]
+                    _sent = host_reject_kwargs(event, _why)
+                    await _steer_host_deny(
+                        client, event, _why, cause=DENY_CAUSE_POLICY, reason_sent=bool(_sent)
+                    )
+                    await client.reject_tool(event.request_id, **_sent)
                     continue
                 # Gate decomposition-phase tool calls through the
                 # same deny-list/hook check used during execution, instead of
@@ -428,6 +509,8 @@ async def decompose(
                         # as kiro-cli's "User denied tool execution"), then
                         # answer the wire. The hook judged the call itself: a
                         # policy verdict, with the hook's own reason.
+                        _why = hook_result.reason or ""
+                        _sent = host_reject_kwargs(event, _why)
                         sel().log_tool_invocation(
                             session_key=session_key,
                             agent=agent or "kirocrew",
@@ -443,12 +526,9 @@ async def decompose(
                             },
                         )
                         await _steer_host_deny(
-                            client,
-                            event,
-                            hook_result.reason or "",
-                            cause=DENY_CAUSE_POLICY,
+                            client, event, _why, cause=DENY_CAUSE_POLICY, reason_sent=bool(_sent)
                         )
-                        await client.reject_tool(event.request_id)
+                        await client.reject_tool(event.request_id, **_sent)
                         continue
                 else:
                     # Deny-by-default: with no hook store there is nothing to
@@ -457,6 +537,9 @@ async def decompose(
                     # calls), so this blocks only the anomalous/injection case.
                     # The SURFACE refuses the call (nothing about it was
                     # judged), so the notice says what this phase permits.
+                    _sent = host_reject_kwargs(
+                        event, _DECOMPOSITION_DENY_REASON, cause=DENY_CAUSE_SURFACE_POLICY
+                    )
                     sel().log_tool_invocation(
                         session_key=session_key,
                         agent=agent or "kirocrew",
@@ -473,8 +556,9 @@ async def decompose(
                         event,
                         _DECOMPOSITION_DENY_REASON,
                         cause=DENY_CAUSE_SURFACE_POLICY,
+                        reason_sent=bool(_sent),
                     )
-                    await client.reject_tool(event.request_id)
+                    await client.reject_tool(event.request_id, **_sent)
                     continue
                 # An organisation's ``ask`` on a KAS web call (``web_ask_rule``):
                 # this phase has nobody to ask, so it is refused, never approved.
@@ -482,6 +566,11 @@ async def decompose(
 
                 _web_held = held_phrases(event)
                 if _web_held:
+                    _why = (
+                        "; ".join(_web_held)
+                        + ", so a person must approve it, and this phase has no approver"
+                    )
+                    _sent = host_reject_kwargs(event, _why, cause=DENY_CAUSE_SURFACE_POLICY)
                     sel().log_tool_invocation(
                         session_key=session_key,
                         agent=agent or "kirocrew",
@@ -496,11 +585,11 @@ async def decompose(
                     await _steer_host_deny(
                         client,
                         event,
-                        "; ".join(_web_held)
-                        + ", so a person must approve it, and this phase has no approver",
+                        _why,
                         cause=DENY_CAUSE_SURFACE_POLICY,
+                        reason_sent=bool(_sent),
                     )
-                    await client.reject_tool(event.request_id)
+                    await client.reject_tool(event.request_id, **_sent)
                     continue
                 approval_sent = await client.approve_tool(event.request_id)
                 sel().log_tool_invocation(
@@ -526,7 +615,9 @@ async def decompose(
         # the host's remedy, so it reaches the caller instead of becoming an empty plan
         # behind a stack trace.
         raise
-    except Exception:
+    except Exception as exc:
+        if retry_left and passes_with_time(exc):
+            raise
         logger.exception("Decomposition failed")
         return []
     finally:
@@ -543,11 +634,11 @@ def plan_to_chat_context(run: Project) -> str:
 
     if run.original_input:
         parts.append("## Original Input\n")
-        parts.append(run.original_input[:3000] + "\n")
+        parts.append(cut_head(run.original_input, 3000) + "\n")
 
     if run.spec_content and run.spec_content != run.original_input:
         parts.append("## Spec\n")
-        parts.append(run.spec_content[:3000] + "\n")
+        parts.append(cut_head(run.spec_content, 3000) + "\n")
 
     # Grouped tasks
     completed = {t.index for t in run.tasks if t.status in (TaskStatus.PASSED, TaskStatus.SKIPPED)}
@@ -562,7 +653,7 @@ def plan_to_chat_context(run: Project) -> str:
             )
             parts.append(f"{t.index}. **{t.title}**{dep_str}")
             if t.description and t.description != t.title:
-                parts.append(f"   {t.description[:200]}")
+                parts.append(f"   {cut_head(t.description, 200)}")
         parts.append("")
 
     # JSON block for round-trip
@@ -590,7 +681,8 @@ def plan_to_chat_context(run: Project) -> str:
     parts.append(
         "Discuss the plan naturally. When you suggest changes, always include "
         "the complete updated tasks array at the end of your response as a "
-        "```json code block. This enables the 'Apply to Tasks' button for the user."
+        "```json code block. This enables the 'Apply to Tasks' button for the user. "
+        "depends_on lists step numbers, and the first step is step 1."
     )
     parts.append(f"\n<!-- plan_task_id:{run.task_id} -->")
 
@@ -626,7 +718,7 @@ def update_plan_tasks(run: Project, tasks: list[dict]) -> Project:
         # force_approval is user-controlled. Preserve existing value when key absent
         # to avoid silent gate removal by callers that don't include the field.
         if "force_approval" in item:
-            new_fa = bool(item["force_approval"])
+            new_fa = approval_flag(item["force_approval"])
         else:
             new_fa = existing_map[i].force_approval if i in existing_map else False
         # An item that names status_file sets it (null or "" clears it), so a step
@@ -649,7 +741,7 @@ def update_plan_tasks(run: Project, tasks: list[dict]) -> Project:
                 index=i,
                 title=item["title"],
                 description=item["title"] if desc is None else desc,
-                requires_approval=bool(item.get("requires_approval")),
+                requires_approval=approval_flag(item.get("requires_approval")),
                 force_approval=new_fa,
                 status_file=status_file,
                 depends_on=valid_deps,

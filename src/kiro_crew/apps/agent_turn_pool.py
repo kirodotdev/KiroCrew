@@ -68,6 +68,7 @@ from kiro_crew.apps.agent_turn_sdk import (
     AgentTurnRefused,
     _own_agent_by_session,
 )
+from kiro_crew.apps.app_redaction import masks_errors
 from kiro_crew.apps.worker_auto_approve import MAX_GRANT_TTL_SECS
 
 if TYPE_CHECKING:
@@ -290,6 +291,7 @@ class AgentTurnPool:
         if max_concurrent:
             self._bound.set_width(min(max_concurrent, MAX_CONCURRENT_CEILING))
 
+    @masks_errors
     async def run(
         self,
         text: str,

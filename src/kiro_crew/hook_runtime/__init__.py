@@ -5,7 +5,8 @@ package, and ``kiro_crew.hooks`` stays their only import path and their only pat
 surface: nothing but the facade imports an owner.
 
 Each owner holds functions moved verbatim from the one-module file (``hook_types``,
-``script_hooks`` and ``hook_manager`` hold moved classes too), plus the definitions added since (the gate's tiers and ``GateFacts`` in ``gate_tiers``,
+``script_hooks`` and ``hook_manager`` hold moved classes too), plus the definitions added since (the gate's tiers
+in ``gate_tiers``, with ``GateFacts``, and ``gate_spec_tiers``,
 ``ToolCall`` in ``tool_identity``). :func:`kiro_crew._facade_compose.compose`
 makes every function an owner defines run on the facade module's globals rather than
 its own. Over a hundred production modules import ``kiro_crew.hooks``, and the tests patch its

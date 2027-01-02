@@ -9,6 +9,7 @@ import { Btn } from './ui'
 import type { CronJob } from '../types'
 import type { CronFolder } from '../utils/cronFolders'
 import { i18nT } from '../i18n/t'
+import { isPausedOneShot } from '../utils/cronOneShot'
 
 /**
  * Overflow menu for a job row's secondary actions.
@@ -22,10 +23,12 @@ import { i18nT } from '../i18n/t'
  * dropdown and cannot nest.
  */
 export default function CronRowActions({
-  job, folders, running, cancelling, onRun, onCancelRun, onOpenInChat, onToggleEnabled,
+  job, startHeld = false, folders, running, cancelling, onRun, onCancelRun, onOpenInChat, onToggleEnabled,
   onToggleStrict, onMove, onNewFolder, deleting, onDelete,
 }: {
   job: CronJob
+  /** Only the Crew's owner starts or resumes this job. */
+  startHeld?: boolean
   folders: CronFolder[]
   running: boolean
   cancelling: boolean
@@ -81,12 +84,12 @@ export default function CronRowActions({
             <span>{i18nT('pages.schedulePage.cancel_running_execution')}</span>
           </DropdownMenuItem>
         ) : (
-          <DropdownMenuItem disabled={!job.enabled || running} onSelect={onRun}>
+          <DropdownMenuItem disabled={startHeld || (!job.enabled && !isPausedOneShot(job)) || running} onSelect={onRun}>
             <Play size={13} className="shrink-0 text-accent" />
             <span>{i18nT('pages.schedulePage.run_now')}</span>
           </DropdownMenuItem>
         )}
-        <DropdownMenuItem onSelect={onToggleEnabled}>
+        <DropdownMenuItem disabled={startHeld && !job.enabled} onSelect={onToggleEnabled}>
           {job.enabled
             ? <><Pause size={13} className="shrink-0 text-muted" /><span>{i18nT('pages.schedulePage.pause')}</span></>
             : <><Play size={13} className="shrink-0 text-muted" /><span>{i18nT('pages.schedulePage.resume')}</span></>}

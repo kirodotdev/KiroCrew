@@ -244,7 +244,13 @@ class TestTheFlagAlsoReachesOpenClients:
         # The LEAD patch carries the extra marker; the sibling carries the flag
         # alone. Asserted as an exact set per patch rather than a subset, so a
         # stray key cannot ride along unnoticed.
-        assert patches[0]["meta"] == {META_KEY: True, LEAD_KEY: True}
+        # The lead also carries the record reference the rebuild route reads
+        # (test_mcp_app_rebuild.py).
+        assert patches[0]["meta"] == {
+            META_KEY: True,
+            LEAD_KEY: True,
+            "mcp_app_ref": {"spool_id": sid},
+        }
         assert all(p["meta"] == {META_KEY: True} for p in patches[1:])
         # Addressing a row by id would be ambiguous, so the patch must not.
         assert all("tool_call_id" not in p for p in patches)
@@ -554,7 +560,9 @@ class TestTheClaimIsReadWithTheKeyItWasWrittenUnder:
         slot = self._Slot()
         asked = self._spy(monkeypatch)
 
-        await chat_persistence._recover_mcp_app_claims_async(slot)
+        files = chat_persistence.RestoreFiles()
+        await chat_persistence._recover_mcp_app_claims_async(slot, files)
+        files.close()
 
         assert asked == [effective_session_key(slot)]
         assert asked != [slot.key]
@@ -599,6 +607,7 @@ class TestTheClaimIsReadWithTheKeyItWasWrittenUnder:
         monkeypatch.setattr(chat_persistence, "_rehydrate_slot_from_history", lambda *a, **k: built)
         state = MagicMock()
         state.conversation_log = MagicMock()
+        state.conversation_log.delete_in_flight.return_value = False
         state._slots = {}
 
         await chat_persistence.rehydrate_slot_from_history_async(state, built.key)
@@ -629,6 +638,7 @@ class TestTheClaimIsReadWithTheKeyItWasWrittenUnder:
         monkeypatch.setattr(chat_persistence, "_rehydrate_slot_from_history", lambda *a, **k: built)
         state = MagicMock()
         state.conversation_log = MagicMock()
+        state.conversation_log.delete_in_flight.return_value = False
         state._slots = {}
 
         await chat_persistence.rehydrate_slot_from_history_async(state, built.key)
@@ -730,6 +740,7 @@ class TestTargetedRehydrationRecoversToo:
         )
         state = MagicMock()
         state.conversation_log = MagicMock()
+        state.conversation_log.delete_in_flight.return_value = False
         state._slots = {}
         self._stub_rehydration(monkeypatch, built)
 
@@ -748,6 +759,7 @@ class TestTargetedRehydrationRecoversToo:
         built = self._Slot([self._row("2026-01-01T00:00:00.000001Z")])
         state = MagicMock()
         state.conversation_log = MagicMock()
+        state.conversation_log.delete_in_flight.return_value = False
         state._slots = {}
         self._stub_rehydration(monkeypatch, built)
 
@@ -762,6 +774,7 @@ class TestTargetedRehydrationRecoversToo:
         live = self._Slot([self._row("2026-01-01T00:00:00.000001Z")])
         state = MagicMock()
         state.conversation_log = MagicMock()
+        state.conversation_log.delete_in_flight.return_value = False
         state._slots = {live.key: live}
         reads: list[str] = []
         monkeypatch.setattr(
@@ -823,6 +836,7 @@ class TestNoAwaitSeparatesTheDeletionCheckFromTheBuild:
         )
         state = MagicMock()
         state.conversation_log = MagicMock()
+        state.conversation_log.delete_in_flight.return_value = False
         state._slots = {}
 
         await chat_persistence.rehydrate_slot_from_history_async(state, "chat-1-1")
@@ -854,6 +868,7 @@ class TestNoAwaitSeparatesTheDeletionCheckFromTheBuild:
         )
         state = MagicMock()
         state.conversation_log = MagicMock()
+        state.conversation_log.delete_in_flight.return_value = False
         state._slots = {}
 
         got = await chat_persistence.rehydrate_slot_from_history_async(state, "chat-1-1")
@@ -882,6 +897,7 @@ class TestNoAwaitSeparatesTheDeletionCheckFromTheBuild:
         )
         state = MagicMock()
         state.conversation_log = MagicMock()
+        state.conversation_log.delete_in_flight.return_value = False
         state._slots = {}
 
         got = await chat_persistence.rehydrate_slot_from_history_async(state, "chat-1-1")

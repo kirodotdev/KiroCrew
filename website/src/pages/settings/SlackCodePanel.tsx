@@ -20,7 +20,7 @@ import { SlackManifestUpdate, useInstallRecheckFailed, useSlackManifestStatus } 
 import { SLACK_CODE_SWITCHES } from './slackCodeSwitches'
 import { SlackSwitchSaved } from './SlackUnsavedMark'
 import type { SlackCodeDraft, SlackCodeFlip } from './slackCodeDraft'
-import { tipDocHref } from '../../utils/docsLink'
+import { SLACK_CODE_GUIDE_URL, tipDocHref } from '../../utils/docsLink'
 
 /** The Connections guide: its opening section says how the gallery is turned back on. */
 const CONNECTIONS_GUIDE_URL = tipDocHref('connections.md') ?? undefined
@@ -94,12 +94,11 @@ export function SlackCodeSection({ data, draft, saved, onChange, onFlip, savedSw
       { code_channels: on, ...(sendsDispatch ? { code_channel_dispatch: dispatch } : {}) },
     )
   }
-  // The note's "nothing yet ... in the steps below" holds only while there are
-  // steps to do: not once the feature is live, or once a reading asks for no
-  // update (no steps render then). A granted scope alone proves nothing (the
-  // older assistant view holds it too). Only a reading the update panel below
-  // would also trust: it did not fail and was taken for the saved switches.
-  // When unsure, the note stays.
+  // The note says that Slack needs a change too, so it goes once Slack has it:
+  // when the feature is live, or once a reading asks for no update. A granted
+  // scope alone proves nothing (the older assistant view holds it too). Only a
+  // reading the update panel below would also trust: it did not fail and was
+  // taken for the saved switches. When unsure, the note stays.
   const statusQ = useSlackManifestStatus()
   const [recheckFailed] = useInstallRecheckFailed(statusQ.dataUpdatedAt)
   const savedKey = SLACK_CODE_SWITCHES.filter(f => !!data[f]).join(',')
@@ -114,7 +113,7 @@ export function SlackCodeSection({ data, draft, saved, onChange, onFlip, savedSw
     || (!!installRead && NO_UPDATE_STEPS.has(installRead.status)))
 
   return (
-    <SettingsSection title={i18nT('pages.settings.slackPanel.slackCode.section')} hint={i18nT('pages.settings.slackPanel.slackCode.intro')}>
+    <SettingsSection title={i18nT('pages.settings.slackPanel.slackCode.section')}>
       <SettingsCard index={2}>
         {/* Framed, unlike the page's other borderless cards: it is the one
             section whose switches change the Slack app itself. */}
@@ -127,7 +126,6 @@ export function SlackCodeSection({ data, draft, saved, onChange, onFlip, savedSw
               <SettingsToggle
                 label={i18nT('pages.settings.slackPanel.slackCode.agent_sessions')}
                 labelBadge={savedAt('agent_sessions')}
-                hint={i18nT('pages.settings.slackPanel.slackCode.agent_sessions_desc')}
                 checked={draft.switches.agent_sessions}
                 onChange={setAgentSessions}
                 disabled={readOnly}
@@ -135,11 +133,20 @@ export function SlackCodeSection({ data, draft, saved, onChange, onFlip, savedSw
               />
               {/* Muted: the switch is safe. The warn-toned warning is at the
                   manifest update steps, where the permanent step happens. Gone
-                  once Slack has the setup: "nothing yet" is then untrue. */}
+                  once Slack has the setup. */}
               {!agentSessionsInSlack && (
                 <div className="flex items-start gap-2 text-[12px] text-muted mt-1" data-testid="slack-agent-sessions-note">
                   <Info size={12} className="flex-none mt-0.5" />
-                  <span>{i18nT('pages.settings.slackPanel.slackCode.agent_sessions_note')}</span>
+                  {/* A new tab: this page may hold fields that are not saved yet. */}
+                  <span>
+                    <Trans
+                      i18nKey="pages.settings.slackPanel.slackCode.agent_sessions_note"
+                      components={{
+                        // eslint-disable-next-line jsx-a11y/anchor-has-content, jsx-a11y/control-has-associated-label
+                        guide: <a href={SLACK_CODE_GUIDE_URL} target="_blank" rel="noopener noreferrer" className="text-accent hover:underline" />,
+                      }}
+                    />
+                  </span>
                 </div>
               )}
               {data.agent_sessions && <CapabilityLine capability={data.agent_sessions_capability} updatePending={updatePending} />}

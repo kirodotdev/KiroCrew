@@ -52,7 +52,8 @@ SHARED_BINDINGS_CHECKS = (
 _PACKAGE = "kiro_crew.instances"
 
 #: Member -> (kind, coroutine, signature digest, owning module). Frozen at the split: the
-#: kind, coroutine flag and signature are BASE's; the owner is where the member lives now.
+#: kind, coroutine flag and signature are BASE's, except ``connect``, which also takes the
+#: keyword-only ``only_if_intended``; the owner is where the member lives now.
 _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "__init__": ("function", False, "ab30f0d05883", "ssh_tunnel_manager"),
     "_answer_embed_mint": ("function", True, "3f86aeb9a38c", "ssh_tunnel_manager_tokens"),
@@ -155,7 +156,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_with_parent": ("function", True, "1d092f289575", "ssh_tunnel_manager_transport"),
     "_with_resolved_target": ("function", True, "61b04e077a5f", "ssh_tunnel_manager_transport"),
     "apply_config": ("function", False, "d2f0f43ef2a5", "ssh_tunnel_manager_lifecycle"),
-    "connect": ("function", True, "c390b489e467", "ssh_tunnel_manager_lifecycle"),
+    "connect": ("function", True, "6007dfe1c6ec", "ssh_tunnel_manager_lifecycle"),
     "diagnose": ("function", True, "0f4ffeaa2f07", "ssh_tunnel_manager_remote_ops"),
     "disconnect": ("function", True, "77b2c15f326e", "ssh_tunnel_manager_lifecycle"),
     "get_token": ("function", False, "4304a34e8586", "ssh_tunnel_manager_tokens"),

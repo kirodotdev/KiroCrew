@@ -235,6 +235,44 @@ def test_the_snapshot_shows_built_ins_off_except_the_floor_rows(keystone: Path) 
     assert snap["effective_count"] == len(floor)
 
 
+# The rows the always-on environment-credential check runs by id.
+ENV_CRED_IDS = frozenset(
+    {
+        "credential-exfil-env-grep-aws",
+        "credential-exfil-env-awk-sed-aws",
+        "credential-exfil-printenv-aws",
+    }
+)
+
+
+def test_every_row_the_env_credential_check_runs_is_a_floor_row() -> None:
+    shared = {rule.id for rule in security._ENV_CRED_SHARED_RULES}
+    assert shared == ENV_CRED_IDS
+    assert shared <= security.floor_enforced_builtin_command_ids()
+
+
+def test_the_snapshot_shows_the_env_credential_rows_on_and_locked(keystone: Path) -> None:
+    _seed(keystone, {"disabled_ids": sorted(ENV_CRED_IDS)})
+    rows = {r["id"]: r for r in panel.build_denied_commands_snapshot()["builtins"]}
+    for rid in ENV_CRED_IDS:
+        assert rows[rid]["enabled"] is True
+        assert rows[rid]["lock_reason"] == "floor"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rule_id", sorted(ENV_CRED_IDS))
+async def test_the_toggle_refuses_to_turn_an_env_credential_row_off(
+    keystone: Path, mock_sel, rule_id: str
+) -> None:
+    async with _client() as client:
+        resp = await client.patch(
+            f"/api/security/denied-commands/builtins/{rule_id}", json={"enabled": False}
+        )
+        assert resp.status == 409
+        assert (await resp.json())["code"] == "floor_enforced"
+    assert not keystone.exists() or rule_id not in keystone.read_text(encoding="utf-8")
+
+
 @pytest.mark.asyncio
 async def test_the_toggle_writes_enabled_ids_and_round_trips(keystone: Path, mock_sel) -> None:
     _seed(keystone, {"disabled_ids": [RM_ID]})

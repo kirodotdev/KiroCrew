@@ -23,7 +23,7 @@ import re
 from pathlib import Path
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 
@@ -33,7 +33,7 @@ REFUSAL = "not permitted to create or approve pull requests"
 def _run_steps():
     """(workflow name, step name, script) for every step with a ``run:``."""
     for path in sorted(WORKFLOWS.glob("*.yml")):
-        doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        doc = load_yaml_file(path) or {}
         for job in (doc.get("jobs") or {}).values():
             for index, step in enumerate(job.get("steps") or []):
                 script = step.get("run")

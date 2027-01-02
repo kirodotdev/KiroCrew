@@ -109,11 +109,11 @@ def owner_port_state(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
 def approved_launch(monkeypatch: pytest.MonkeyPatch) -> None:
     """Treat the resolved target as operator-approved, for the binding tests only.
 
-    Both readers: a direct resolver call loads the store itself, and an acquisition
-    hands the resolver its own snapshot.
+    A direct resolver call loads the store itself; an acquisition hands it a snapshot.
     """
     monkeypatch.setattr(launch_approval, "launch_approved", lambda *_a, **_k: True)
     monkeypatch.setattr(launch_approval.LaunchApprovals, "admits_launch", lambda *_a, **_k: True)
+    monkeypatch.setattr(launch_approval, "edited_launch_has_no_env", lambda *_a, **_k: True)
 
 
 @pytest.fixture
@@ -1601,11 +1601,11 @@ class TestManagerAnnounce:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("adopt", [True, False], ids=["adoption", "spawn"])
-    async def test_a_start_announces_the_stored_port(self, tmp_path, monkeypatch, adopt):
+    async def test_a_start_announces_the_stored_port(self, short_sock_dir, monkeypatch, adopt):
         """Re-announced after the election either way: an adopted daemon holds its
         previous owner's port, and a spawn's argv cannot replace an announce the
         adopted daemon never got."""
-        m = _manager(tmp_path)
+        m = _manager(short_sock_dir)
         m.set_owner_port(OWNER_PORT)
         sent: list[dict[str, Any]] = []
         monkeypatch.setattr(m, "_control_roundtrip", _acks(sent))
@@ -1632,11 +1632,11 @@ class TestManagerAnnounce:
         assert sent == [_sent_announce(OWNER_PORT)]
 
     @pytest.mark.asyncio
-    async def test_adopting_an_unowned_daemon_warns_once(self, tmp_path, monkeypatch, caplog):
+    async def test_adopting_an_unowned_daemon_warns_once(self, short_sock_dir, monkeypatch, caplog):
         """Adoption is unchanged, and the operator learns once that the daemon binds
         pooled control-plane servers from its own environment, and what to do
         about it."""
-        m = _manager(tmp_path)
+        m = _manager(short_sock_dir)
         unowned = {
             "type": "pong",
             "targets": [],
@@ -1833,22 +1833,22 @@ def _flag_values(argv: list[str], flag: str) -> list[str]:
 
 class TestManagerArgv:
     @pytest.mark.asyncio
-    async def test_a_spawn_after_the_bind_passes_the_port(self, tmp_path, monkeypatch):
-        m = _manager(tmp_path)
+    async def test_a_spawn_after_the_bind_passes_the_port(self, short_sock_dir, monkeypatch):
+        m = _manager(short_sock_dir)
         m.set_owner_port(OWNER_PORT)
-        argv = await _spawn_argv(monkeypatch, tmp_path, m)
+        argv = await _spawn_argv(monkeypatch, short_sock_dir, m)
         assert _flag_values(argv, "--owner-port") == [str(OWNER_PORT)]
 
     @pytest.mark.asyncio
     async def test_the_port_never_comes_from_the_environment_read_before_the_bind(
-        self, tmp_path, monkeypatch
+        self, short_sock_dir, monkeypatch
     ):
         """The gateway's own inherited variables can be another gateway's."""
         monkeypatch.setenv("KIROCREW_PORT", str(FOREIGN_PORT))
         monkeypatch.setenv("KIROCREW_BOUND_PORT", str(FOREIGN_PORT))
-        m = _manager(tmp_path)
+        m = _manager(short_sock_dir)
         assert m._owner_port is None
-        argv = await _spawn_argv(monkeypatch, tmp_path, m)
+        argv = await _spawn_argv(monkeypatch, short_sock_dir, m)
         assert "--owner-port" not in argv
 
     def test_the_daemon_cli_takes_the_flag(self):

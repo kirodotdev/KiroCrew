@@ -21,6 +21,7 @@ import { useQueries, useQuery } from '@tanstack/react-query'
 import { shallowEqual } from 'react-redux'
 import { api } from '../api/client'
 import { isPermissionRefusal } from '../api/apiError'
+import { grantedEvents } from '../utils/appSlotPush'
 import { SESSION_CONTROL_STATUS_PATH_RE } from '../lib/sessionControlStatusPath'
 
 /** Hard cap on controls rendered inline across ALL apps.
@@ -63,7 +64,8 @@ export interface ResolvedSessionControl {
   entryPoint: string
   label: string
   icon: string
-  /** Permission lists from the app manifest, forwarded to AppApiProvider. */
+  /** Permission lists from the app manifest, forwarded to AppApiProvider; of the events,
+   *  the approved ones. */
   allowedApi: string[]
   allowedEvents: string[]
   /**
@@ -124,6 +126,7 @@ interface AppLike {
   version?: string
   displayName?: string
   enabled?: boolean
+  approvedGrants?: { events?: string[] }
   manifest?: {
     version?: string
     displayName?: string
@@ -192,7 +195,10 @@ export function resolveSessionControls(apps: AppLike[]): ResolvedSessionControl[
         label: (typeof ctl.label === 'string' && ctl.label) || id,
         icon: typeof ctl.icon === 'string' ? ctl.icon : '',
         allowedApi: Array.isArray(perms.api) ? perms.api : [],
-        allowedEvents: Array.isArray(perms.events) ? perms.events : [],
+        allowedEvents: grantedEvents(
+          Array.isArray(perms.events) ? perms.events : [],
+          app.approvedGrants ? (app.approvedGrants.events ?? []) : null,
+        ),
         statusPath: safeStatusPath(ctl.statusPath),
         processBacked: Boolean(app.manifest?.backend?.entryPoint),
       })

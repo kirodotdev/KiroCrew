@@ -22,6 +22,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from body_stream_helpers import attach_json_body
+from yarl import URL
 
 from kiro_crew import webhooks
 from kiro_crew.dashboard.handlers import hooks as hooks_handlers
@@ -244,8 +245,8 @@ class TestManagementRoutesOffloadStoreIo:
 
         req = MagicMock()
         req.get = lambda *a, **k: "dashboard"
-        req.app = {"port": 6776}
-        req.url = SimpleNamespace(port=6776)
+        req.app = {"port": 6776, "state": MagicMock()}
+        req.url = URL("http://127.0.0.1:6776/api/webhooks")
 
         with patch.object(webhooks.WebhookTokenStore, "public_entries", entries), \
                 patch.object(webhooks.WebhookRunStore, "list_runs", runs), \

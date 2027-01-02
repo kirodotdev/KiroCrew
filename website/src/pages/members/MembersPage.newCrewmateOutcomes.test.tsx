@@ -812,7 +812,7 @@ describe('New mate dialog', () => {
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'radar' } })
     fireEvent.click(screen.getByTestId('crewmate-create-submit'))
     const notice = await screen.findByTestId('crewmate-create-error')
-    expect(notice).toHaveTextContent("Some Kiro Crew files in /srv/crew-data belong to root, so Kiro Crew can't read them.")
+    expect(notice).toHaveTextContent("Some Kiro Crew files in /srv/crew-data belong to root, and Kiro Crew can't read them.")
     expect(notice).not.toHaveTextContent('Details')
     const help = screen.getByTestId('crewmate-create-data-home-help')
     expect(help).toHaveTextContent('Stop running it as root')
@@ -820,6 +820,22 @@ describe('New mate dialog', () => {
     expect(help.querySelector('code')).toBeNull()
     // Editing the name clears the notice and its help together.
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'radar2' } })
+    expect(screen.queryByTestId('crewmate-create-data-home-help')).toBeNull()
+  })
+
+  it('a data home on a read-only disk says so and blames no account', async () => {
+    ;(api.createKirocrewAgent as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+      new ApiError(409, 'read-only', JSON.stringify({
+        error: 'read-only', code: 'data_home_read_only', home: '/srv/crew-data', owner: '', help_url: HELP,
+      })),
+    )
+    await renderPage([row()])
+    expect(await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)).toHaveTextContent('member-oncall')
+    await openDialog()
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'radar' } })
+    fireEvent.click(screen.getByTestId('crewmate-create-submit'))
+    const notice = await screen.findByTestId('crewmate-create-error')
+    expect(notice).toHaveTextContent("The disk that holds /srv/crew-data is read-only, so Kiro Crew can't save anything.")
     expect(screen.queryByTestId('crewmate-create-data-home-help')).toBeNull()
   })
 

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from unittest.mock import AsyncMock
 
 import pytest
@@ -43,6 +44,9 @@ class _GatedBackend:
         self.start_id_reads += 1
         await self.release.wait()
         return self.stamp
+
+    async def main_pid(self) -> int:
+        return os.getpid()
 
     async def active(self) -> bool:
         self.active_probes += 1

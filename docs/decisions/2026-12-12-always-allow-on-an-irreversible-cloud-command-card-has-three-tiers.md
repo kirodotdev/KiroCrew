@@ -1,5 +1,6 @@
 # Always allow on an irreversible cloud command card has three tiers: this exact command, this command with any arguments, or the whole rule
 
+Summary: On the owner's own chat, a soft-confirm card's Always allow is one trigger with three tiers: this exact command, this command with any arguments (`aws s3 rb`), or the whole rule (the row off, as before); the narrower two compare parsed words with global value options ignored, are owner-only and audited, and are listed in Settings > Security > Irreversible cloud commands for removal (supersedes the 2026-12-12 soft-confirm entry's "Always allow turns the row off" part).
 Decided by: Bolin Chen (bolichen97), maintainer and tech lead
 Date: 2026-12-12
 Supersedes: 2026-12-12-irreversible-cloud-commands-ask-once-under-normal-and-trust-not-yolo.md (only its "Always allow turns that one row off" part; everything else in it stands)

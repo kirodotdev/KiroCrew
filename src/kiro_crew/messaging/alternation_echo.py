@@ -125,6 +125,14 @@ def is_echo(text: str) -> bool:
     return bool(n) and not text[n:].strip()
 
 
+def past_echo(text: str) -> str:
+    """*text* past every placeholder it opens with."""
+    cut = 0
+    while more := echo_prefix_len(text, cut):
+        cut += more
+    return text[cut:].lstrip() if cut else text
+
+
 def could_be_echo(text: str) -> bool:
     """Whether *text* is the placeholder, or the start of it as it streams in."""
     if len(text) > _MAX_ECHO_CHARS:

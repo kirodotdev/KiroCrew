@@ -20,7 +20,12 @@ from kiro_crew.constants import (
     SUBAGENT_COMPLETION_PREFIX,
 )
 from kiro_crew.deny_guidance import remediation_for, rule_id_for
-from kiro_crew.deny_notice import DENY_CAUSE_HOOK_BLOCK, POLICY_REROUTE_TEXT, cause_guidance
+from kiro_crew.deny_notice import (
+    DENY_CAUSE_HOOK_BLOCK,
+    POLICY_REROUTE_TEXT,
+    cause_guidance,
+    told_cause,
+)
 from kiro_crew.pinned_memory import PINNED_MEMORY_PREFIX as _PINNED_MEMORY_PREFIX
 from kiro_crew.timed_out_call import TOOL_STALL_RECOVERY_PREFIX as _TOOL_STALL_RECOVERY_PREFIX
 from kiro_crew.timed_out_call import timed_out_call_body
@@ -168,6 +173,11 @@ COMPACTION_RECOVERY_PREFIX = "[Context compacted — automatic recovery]"
 MANUAL_RESUME_RECOVERY_PREFIX = "[Continue — requested by the user]"
 
 
+# Prefix on the same continuation when no person asked for it: the resume after a
+# restart, an agent's session_retry. Body: _AUTO_RESUME_MSG in chat_utils_turn_recovery.
+AUTO_RESUME_RECOVERY_PREFIX = "[Continue — automatic]"
+
+
 # Prefix on the continuation injected when a content-filter refusal landed AFTER
 # the turn had already dispatched tool calls and agent.refusal_fallback_model
 # names a different model. The user's message is NOT replayed there -- the
@@ -218,6 +228,12 @@ HOOK_HALTED_RECOVERY_PREFIX = "[Stop-hook nudge cap reached]"
 # recovered and no continuation was sent, which is the whole point. Same
 # reasoning as HOOK_HALTED_RECOVERY_PREFIX, whose row is also display-only.
 REFUSAL_INBAND_RECOVERY_PREFIX = "[Tool blocked — reason sent to the agent]"
+
+
+# Leads the prompt that tells the agent of a person's answer to an approval card its
+# turn went on without (``deferred_approvals``). In the family for the same drift guard;
+# nothing failed, so the VALUE does not say "recovery".
+APPROVAL_ANSWERED_RECOVERY_PREFIX = "[Approval answered]"
 
 
 # Prefix on the note the agent's next prompt carries after the watchdog recycled
@@ -422,7 +438,10 @@ def build_refusal_recovery_prompt(
     """
     if not refusals:
         return ""
-    causes = causes or {}
+    causes = {
+        refusal: told_cause(refusal[1], (causes or {}).get(refusal, DENY_CAUSE_POLICY))
+        for refusal in refusals
+    }
     policy = [
         refusal
         for refusal in refusals

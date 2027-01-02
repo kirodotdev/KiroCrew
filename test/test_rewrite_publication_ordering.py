@@ -869,6 +869,7 @@ async def test_shutdown_saves_the_occupant_that_won_a_refused_key(tmp_path, monk
     """
     state, slot = _state_with_saved_transcript(tmp_path)
     successor = object.__new__(type(slot))
+    successor._answers_kept = {}
 
     saved: list = []
 

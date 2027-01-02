@@ -65,7 +65,8 @@ HAZARD_UNATTRIBUTABLE_NOTIFICATION = "unattributable_notification"
 #: two above it is recorded with a single client attached too, because the request
 #: itself, not a second tenant, is the evidence (``mcp_gateway.folder_use``).
 HAZARD_ROOTS_REQUESTED = "roots_requested"
-#: The server drives ONE browser page for the whole process and offers no tab a
+#: The server acts on ONE browser page (its only one, or the one selected last)
+#: for the whole process and offers no tab a
 #: caller could own (``tab_tenancy.single_page_browser``): another chat's call
 #: moves that page, so it runs one copy per chat. Recorded from its tool list,
 #: with a single client attached too.

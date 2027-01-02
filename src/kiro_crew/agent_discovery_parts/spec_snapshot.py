@@ -107,11 +107,14 @@ def parsed_agent_specs(
     except OSError:
         candidates = []
     rows: list[tuple[dict[str, Any], Path]] = []
-    for f in candidates:
-        data = _read_agent_spec(f, operation=operation, source=source)
-        if data is None:
-            continue
-        rows.append((data, f))
+    from kiro_crew.gate_walk import one_walk  # noqa: PLC0415 - not a facade name
+
+    with one_walk():
+        for f in candidates:
+            data = _read_agent_spec(f, operation=operation, source=source)
+            if data is None:
+                continue
+            rows.append((data, f))
     with _PARSED_SPECS_LOCK:
         # A clear() that landed during the parse announced a write this scan
         # may predate; serve these rows to this caller but do not publish them.

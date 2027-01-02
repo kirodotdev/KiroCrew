@@ -20,7 +20,8 @@ and a reader who is not the owner gets it redacted in full, whatever the setting
 
 Every one of those edges also hands a non-owner the plain copy of a host sandbox
 refusal row (``host_sandbox_refusal``), whatever the setting reads: that row's text
-is the machine owner's runbook for the host.
+is the machine owner's runbook for the host. The websocket edge also takes the command a
+reply hands to the owner off each row of the chat list (``run_yourself_fence``).
 
 A full pass here runs in a fresh :class:`contextvars.Context` under ``always_scan``,
 as the live log stream's does (``handlers.updates_streams._stream_safe``), so no seam
@@ -40,7 +41,8 @@ from typing import Any, TypeVar
 from aiohttp import web
 
 from kiro_crew import redaction_seams
-from kiro_crew.dashboard import conditional_get, host_sandbox_refusal
+from kiro_crew.dashboard import conditional_get, host_sandbox_refusal, run_yourself_fence
+from kiro_crew.dashboard.owner_identity import owner_view_for_request
 
 logger = logging.getLogger(__name__)
 
@@ -142,7 +144,7 @@ def request_audience(request: web.Request) -> str:
     """Who reads what *request* is answered with, as a ``redaction_seams`` audience.
 
     :data:`~kiro_crew.redaction_seams.OWNER_DASHBOARD` for the owner's own session
-    (``handlers.source_providers.is_owner_dashboard_request``), and
+    (``owner_identity.owner_view_for_request``), and
     :data:`~kiro_crew.redaction_seams.MODEL` for the crew's own agent: a caller that
     proved the internal secret and carries no app claim (kiro-cli, an MCP server), whose
     answer goes to the model. Anything else, an app token included, is
@@ -151,10 +153,6 @@ def request_audience(request: web.Request) -> str:
     try:
         if request.get("internal_auth") is True and not request.get("app"):
             return redaction_seams.MODEL
-        from kiro_crew.dashboard.handlers.source_providers import (
-            owner_view_for_request,
-        )
-
         # The machine owner alone: a Shared Crew teammate passes the owner gate, but
         # the owner's OFF covers only what the owner sees; a request the pane relay
         # forwarded for a capability holder is no owner view either.
@@ -561,6 +559,7 @@ def for_socket(ws: Any, text: str, *, owner: bool) -> str | None:
         return text
     try:
         text = host_sandbox_refusal.text_for_non_owner(text)
+        text = run_yourself_fence.text_for_non_owner(text)
         return _non_owner_text(ws, text, redaction_seams.published_off())
     except Exception:
         logger.warning("a frame for a non-owner socket could not be redacted; not sent")

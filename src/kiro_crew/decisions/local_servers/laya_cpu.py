@@ -1,4 +1,4 @@
-"""Serve Laya on this machine's CPU for Kiro Crew's decision seam.
+"""Serve Laya for Kiro Crew's decision seam.
 
 Runs inside the model's own environment, never the gateway's: it imports torch
 and laya, which Kiro Crew does not depend on. The weights are a directory the
@@ -7,9 +7,11 @@ gateway already downloaded and verified, so nothing here reaches the network.
 
 import argparse
 import asyncio
+import gc
 import os
 import sys
 import threading
+import time
 from typing import Any
 
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
@@ -38,9 +40,14 @@ _BODY_AHEAD_MAX_BYTES = 2 * 1024 * 1024
 # Decision requests buffered at once. Laya bounds this itself by admitting before
 # it reads a body; the read-ahead comes first, so it carries its own bound.
 _READ_AHEAD_SLOTS = 4
+
+CHOICE_11_PLUS_TEMPERATURE = 1.0
+
 # The gateway counts this server ready only once it echoes this secret, so a
 # program that took the port while the weights loaded is never mistaken for it.
 ATTEST = os.environ.pop("KIROCREW_LOCAL_ATTEST", "")
+# Recent decisions the attest route's typical run time is the median of.
+_HOLDS_KEPT = 32
 
 
 def _wait_for_end_of_input() -> None:
@@ -78,6 +85,55 @@ def _exit_when_gateway_lets_go() -> None:
 threading.Thread(target=_exit_when_gateway_lets_go, daemon=True).start()
 
 
+def _cpu_has_amx_bf16() -> bool:
+    try:
+        with open("/proc/cpuinfo", encoding="utf-8", errors="replace") as f:
+            cpus = [
+                set(value.split())
+                for key, _, value in (line.partition(":") for line in f)
+                if key.strip() == "flags"
+            ]
+    except OSError:
+        return False
+    return bool(cpus) and all("amx_bf16" in cpu for cpu in cpus)
+
+
+if _cpu_has_amx_bf16():
+    os.environ.setdefault("LAYA_CPU_AMP", "bf16")
+print(f"laya cpu_amp={os.environ.get('LAYA_CPU_AMP') or 'off'}", file=sys.stderr, flush=True)
+
+
+class _SlotClock:
+    """How long the decision holding the slot has run, and how long recent ones took.
+
+    The attest route reports both and answers while a decision runs, so the gateway
+    can tell a wedged decision from a slow one without sending a decision itself.
+    """
+
+    def __init__(self) -> None:
+        self.since: "float | None" = None
+        self.holds: "list[float]" = []
+
+    def start(self) -> None:
+        self.since = time.monotonic()
+
+    def stop(self) -> None:
+        # Cleared first: the attest route reads both fields from another thread.
+        since, self.since = self.since, None
+        if since is not None:
+            self.holds = [*self.holds[-(_HOLDS_KEPT - 1) :], time.monotonic() - since]
+
+    def headers(self) -> "dict[str, str]":
+        since, holds = self.since, sorted(self.holds)
+        busy = 0.0 if since is None else time.monotonic() - since
+        out = {"X-KiroCrew-Busy-Ms": str(int(busy * 1000))}
+        if holds:
+            mid = len(holds) // 2
+            typical = holds[mid] if len(holds) % 2 else (holds[mid - 1] + holds[mid]) / 2
+            out["X-KiroCrew-Typical-Ms"] = str(int(typical * 1000))
+        return out
+
+
 class _OneAtATime:
     """ASGI wrapper running one decision request at a time.
 
@@ -94,6 +150,7 @@ class _OneAtATime:
         self.wait_secs = wait_secs
         self.lock = asyncio.Lock()
         self.slots = asyncio.Semaphore(_READ_AHEAD_SLOTS)
+        self.clock = _SlotClock()
 
     async def __call__(self, scope, receive, send):  # type: ignore[no-untyped-def]
         if scope["type"] != "http" or scope.get("path") != "/v1/systemone":
@@ -126,9 +183,11 @@ class _OneAtATime:
         except asyncio.TimeoutError:
             await _reply(send, 503, b'{"detail": "busy: another decision is running"}')
             return
+        self.clock.start()
         try:
             await self.inner(scope, replay, send)
         finally:
+            self.clock.stop()
             self.lock.release()
 
 
@@ -146,6 +205,13 @@ async def _read_ahead(receive: Any) -> list | None:
             return None
         if not message.get("more_body"):
             return messages
+
+
+def _set_choice_11_plus_temperature(agent: Any) -> None:
+    agent.temperature_by_options = {
+        **agent.temperature_by_options,
+        "choice:11+": CHOICE_11_PLUS_TEMPERATURE,
+    }
 
 
 async def _reply(send: Any, status: int, body: bytes) -> None:
@@ -166,6 +232,7 @@ async def _reply(send: Any, status: int, body: bytes) -> None:
 import torch  # noqa: E402
 import uvicorn  # noqa: E402
 from fastapi.responses import PlainTextResponse  # noqa: E402
+from laya.mcp.device import agent_device, router_agent  # noqa: E402
 from laya.router import Router  # noqa: E402
 from laya.serve import create_app  # noqa: E402
 
@@ -177,18 +244,65 @@ parser.add_argument("--weights", required=True)
 parser.add_argument("--port", type=int, required=True)
 args = parser.parse_args()
 
-# Only the English checkpoint is downloaded; a Router naming the others would
-# reach for the network the first time a request routed to one.
-router = Router(models={"english": args.weights}, device="cpu", max_loaded=1)
-router.preload(["english"])
+
+def _model_device() -> str:
+    try:
+        if torch.backends.mps.is_available():
+            return "mps"
+    except Exception:
+        return "cpu"
+    return "cpu"
+
+
+def _release_mps() -> None:
+    gc.collect()
+    try:
+        torch.mps.empty_cache()
+    except Exception:
+        pass
+
+
+def _build_router(weights: str, device: str) -> Any:
+    # Only the English checkpoint is downloaded; a Router naming the others would
+    # reach for the network the first time a request routed to one.
+    router = Router(models={"english": weights}, device=device, max_loaded=1)
+    router.preload(["english"])
+    return router
+
+
+def _load_router(weights: str) -> Any:
+    device = _model_device()
+    try:
+        router = _build_router(weights, device)
+    except Exception as exc:
+        if device == "cpu":
+            raise
+        print(f"laya: loading on {device} failed ({exc!r})", file=sys.stderr, flush=True)
+        router = None
+    if router is None:
+        _release_mps()
+        device = "cpu"
+        router = _build_router(weights, device)
+    landed = agent_device(router_agent(router, "english"))
+    if device != "cpu" and landed == "cpu":
+        _release_mps()
+    device = landed or device
+    print(f"laya device={device}", file=sys.stderr, flush=True)
+    return router
+
+
+router = _load_router(args.weights)
 app = create_app(router)
+_set_choice_11_plus_temperature(router.load("english"))
+served = router.load("english").temperature_by_options["choice:11+"]
+print(f"laya choice:11+ temperature={served}", file=sys.stderr, flush=True)
+gate = _OneAtATime(app, QUEUE_WAIT_SECS)
 
 
 @app.get("/kirocrew-attest", include_in_schema=False)
 def _attest() -> PlainTextResponse:
-    return PlainTextResponse(ATTEST, status_code=200 if ATTEST else 404)
+    status = 200 if ATTEST else 404
+    return PlainTextResponse(ATTEST, status_code=status, headers=gate.clock.headers())
 
 
-uvicorn.run(
-    _OneAtATime(app, QUEUE_WAIT_SECS), host="127.0.0.1", port=args.port, log_level="warning"
-)
+uvicorn.run(gate, host="127.0.0.1", port=args.port, log_level="warning")

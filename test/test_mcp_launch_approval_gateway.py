@@ -14,9 +14,13 @@ sets ``ENFORCE_LAUNCH_APPROVAL`` or is listed as exempt.
 from __future__ import annotations
 
 import ast
+import dataclasses
 import importlib
 import inspect
 import json
+import os
+import shlex
+import sys
 import threading
 from pathlib import Path
 
@@ -351,3 +355,229 @@ async def test_re_approving_a_running_server_keeps_its_declared_env_forwarded(
     assert (
         gatewayd._declared_env_pairs(key, identity_keys, declaring_agent="a") == declared
     ), "the next cold spawn after the toggle would start the backend without its declared env"
+
+
+_EMPTY: dict[str, str] = {}
+_REFUSED = "no target mapping for server 'srv': its command or arguments changed"
+
+
+async def _saved(
+    tmp_path: Path, agents: Path, monkeypatch, **specs: tuple[list[str], dict[str, str]]
+) -> dict:
+    """The owner saves ``srv`` for each agent of *specs*, and a new daemon has its targets.
+
+    Returns the pool key a chat of each agent registers when it starts now.
+    """
+    from kiro_crew.mcp_gateway.hashing import hash_effective_env
+
+    for agent, (args, env) in specs.items():
+        server = {"command": _APPROVED_CMD, "args": args, "env": env}
+        spec = {"name": agent, "tools": ["*"], "mcpServers": {"srv": server}}
+        (agents / f"{agent}.json").write_text(json.dumps(spec))
+    assert (await _toggle_on())[0] == 200
+    mod = _approval_module()
+    approvals = mod.load_approvals()
+    _results, target_env = rewriter.rewrite_agents(
+        source_dir=agents,
+        overlay_dir=rewriter.resolve_overlay_dir(),
+        socket_path=tmp_path / "gw.sock",
+        work_dir=tmp_path / "work",
+        stub_servers=frozenset({"srv"}),
+        approvals=approvals,
+    )
+    mod.save_pass(approvals)
+    for name in [n for n in os.environ if n.startswith("KIROCREW_MCP_TARGET_SRV")]:
+        monkeypatch.delenv(name)
+    for name, value in target_env.items():
+        monkeypatch.setenv(name, value)
+    return {
+        agent: dataclasses.replace(
+            _pool_key("srv", args=args), effective_env_hash=hash_effective_env(env)
+        )
+        for agent, (args, env) in specs.items()
+    }
+
+
+@pytest.fixture
+def start(monkeypatch):
+    """Start a backend up to its spawn: its args and ``MODE``, or why it was refused."""
+    from kiro_crew.mcp_gateway import gatewayd
+    from kiro_crew.mcp_gateway.pool import BackendPool
+
+    class _Started(Exception):
+        pass
+
+    async def _spawn(**kw):
+        raise _Started(kw["args"], kw["env"].get("MODE"))
+
+    monkeypatch.setattr(gatewayd, "spawn_backend", _spawn)
+
+    async def _start(key, **how):
+        pool = BackendPool(max_backends=4)
+        try:
+            await gatewayd._acquire_backend(pool, key, gatewayd.env_target_resolver, **how)
+        except _Started as started:
+            return started.args
+        except gatewayd._TargetUnknown as refused:
+            return str(refused)
+        raise AssertionError("no backend was asked for")
+
+    return _start
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "how",
+    [
+        {},
+        {"new_attach": True},
+        {"prewarm": True},
+        {"exclusive_stub_uuid": "u", "declaring_agent": "a"},
+    ],
+    ids=["respawn", "first attach", "prewarm", "private"],
+)
+async def test_edited_args_and_the_env_start_together_or_not_at_all(
+    tmp_path, toggle_home, monkeypatch, start, how
+):
+    before = (await _saved(tmp_path, toggle_home, monkeypatch, a=(["one"], {"MODE": "1"})))["a"]
+    assert await start(before, **how) == (["one"], "1")
+    after = (await _saved(tmp_path, toggle_home, monkeypatch, a=(["two"], {"MODE": "1"})))["a"]
+    assert _REFUSED in await start(before, **how)
+    assert await start(after, **how) == (["two"], "1")
+    made_up = dataclasses.replace(after, command_args_hash="0" * 64)
+    assert _REFUSED in await start(made_up, **how)
+
+
+def _open_chats_flags():
+    from kiro_crew.mcp_gateway.stub import read_stub_flags
+
+    overlay = json.loads((rewriter.resolve_overlay_dir() / "a.json").read_text())
+    flags = read_stub_flags(overlay["mcpServers"]["srv"]["args"])
+    assert flags is not None
+    return flags
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("env", "edited_env"),
+    [
+        ({"MODE": "1"}, {"MODE": "1"}),
+        ({"MODE": "1"}, {"MODE": "2"}),
+        (_EMPTY, {"MODE": "1"}),
+        ({"MODE": "1"}, _EMPTY),
+    ],
+    ids=["args only", "changed value", "first setting", "last setting removed"],
+)
+async def test_an_open_chat_reconnects_after_an_edit_of_the_args(
+    tmp_path, toggle_home, monkeypatch, start, env, edited_env
+):
+    """With the fields its stub sends on a reconnect: the args of its start, the env of now."""
+    from kiro_crew.mcp_gateway.hashing import hash_effective_env
+    from kiro_crew.mcp_gateway.stub_register import current_launch
+
+    before = (await _saved(tmp_path, toggle_home, monkeypatch, a=(["one"], env)))["a"]
+    flags = _open_chats_flags()
+    started_with = current_launch(flags)
+    assert await start(dataclasses.replace(before, **started_with)) == (["one"], env.get("MODE"))
+
+    await _saved(tmp_path, toggle_home, monkeypatch, a=(["two"], edited_env))
+    sent = current_launch(flags)
+    assert sent["command_args_hash"] == started_with["command_args_hash"]
+    assert sent["effective_env_hash"] == hash_effective_env(edited_env)
+    got = await start(dataclasses.replace(before, **sent))
+    if edited_env:
+        assert _REFUSED in got
+    else:
+        assert got == (["two"], None)
+
+
+@pytest.mark.asyncio
+async def test_edited_args_of_a_server_without_an_env_still_start(
+    tmp_path, toggle_home, monkeypatch, start
+):
+    before = (await _saved(tmp_path, toggle_home, monkeypatch, a=(["one"], _EMPTY)))["a"]
+    await _saved(tmp_path, toggle_home, monkeypatch, a=(["two"], _EMPTY))
+    assert await start(before) == (["two"], None)
+
+
+@pytest.mark.asyncio
+async def test_another_agents_launch_without_an_env_does_not_stand_in(
+    tmp_path, toggle_home, monkeypatch, start
+):
+    """The frame of agent ``a`` does not say that its own edited launch has an env."""
+    before = (await _saved(tmp_path, toggle_home, monkeypatch, a=(["one"], _EMPTY)))["a"]
+    after = await _saved(
+        tmp_path, toggle_home, monkeypatch, a=(["two"], {"MODE": "1"}), b=(["two"], _EMPTY)
+    )
+    assert _REFUSED in await start(before)
+    assert await start(after["a"]) == (["two"], "1")
+    assert await start(after["b"]) == (["two"], None)
+
+
+@pytest.mark.asyncio
+async def test_a_target_map_with_only_the_server_name_still_starts(
+    tmp_path, toggle_home, monkeypatch, start
+):
+    key = (await _saved(tmp_path, toggle_home, monkeypatch, a=(["one"], {"MODE": "1"})))["a"]
+    target = os.environ["KIROCREW_MCP_TARGET_SRV"]
+    for name in [n for n in os.environ if n.startswith("KIROCREW_MCP_TARGET_SRV")]:
+        monkeypatch.delenv(name)
+    for name in ("KIROCREW_MCP_TARGET_SRV", "MC_MCP_TARGET_SRV"):
+        with monkeypatch.context() as patch:
+            patch.setenv(name, target)
+            assert await start(key) == (["one"], "1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("store", ["earlier env", "unreadable"])
+async def test_an_approval_that_may_have_an_env_refuses_edited_args(
+    tmp_path, toggle_home, monkeypatch, start, store
+):
+    before = (await _saved(tmp_path, toggle_home, monkeypatch, a=(["one"], _EMPTY)))["a"]
+    await _saved(tmp_path, toggle_home, monkeypatch, a=(["two"], _EMPTY))
+    mod = _approval_module()
+    approvals = mod.load_approvals()
+    two = rewriter.hash_command(_APPROVED_CMD, ["two"])
+    if store == "earlier env":
+        approvals.approved_pairs["SRV"].add(mod.launch_pair(two, mod.env_fingerprint({"M": "1"})))
+    else:
+        approvals = mod.LaunchApprovals()
+    monkeypatch.setattr(mod, "load_approvals", lambda *_a, **_k: approvals)
+    assert "no target mapping for server 'srv'" in await start(before)
+    assert not mod.edited_launch_has_no_env("srv", two, before.effective_env_hash)
+
+
+@pytest.mark.parametrize(
+    ("name", "command", "args"),
+    [
+        ("kirocrew-core", sys.executable, ["-m", "kiro_crew.cli", "mcp-core"]),
+        ("npm-server", sys.executable, ["npx", "-y", "@scope/server@1.2.3"]),
+        ("win-server", sys.executable, ["C:\\Program Files\\a b\\s.exe", "it's", 'say "x"', ""]),
+        ("My_Server.x", sys.executable, []),
+    ],
+)
+def test_a_new_chat_registers_the_hash_of_its_own_target(tmp_path, name, command, args):
+    """So only a chat from before an edit reaches a target by the server's name alone."""
+    from kiro_crew.mcp_gateway.stub import read_stub_flags
+    from kiro_crew.mcp_gateway.stub_register import current_launch
+
+    source = tmp_path / "agents"
+    source.mkdir()
+    server = {"command": command, "args": args}
+    spec = {"name": "a", "tools": ["*"], "mcpServers": {name: server}}
+    (source / "a.json").write_text(json.dumps(spec))
+    _results, target_env = rewriter.rewrite_agents(
+        source_dir=source,
+        overlay_dir=tmp_path / "overlay",
+        socket_path=tmp_path / "gw.sock",
+        work_dir=tmp_path / "work",
+        stub_servers=frozenset({name}),
+    )
+    entry = json.loads((tmp_path / "overlay" / "a.json").read_text())["mcpServers"][name]
+    flags = read_stub_flags(entry["args"])
+    assert flags is not None
+    registered = current_launch(flags)["command_args_hash"]
+    assert target_env
+    for target in target_env.values():
+        found = shlex.split(target)
+        assert rewriter.hash_command(found[0], found[1:]) == registered

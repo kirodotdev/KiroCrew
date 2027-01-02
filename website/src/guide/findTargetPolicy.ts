@@ -54,6 +54,10 @@ export const SENSITIVE_IDS: ReadonlySet<string> = new Set([
   'skills.require-approval-before-generated-skills-go-live',
   // Reads by default: every plain New chat auto-approves read-only tools.
   'chat.approval-mode-for-new-chats',
+  // The mode new chats start on, Trust included, and moving every open chat.
+  'chat.default-approval-mode',
+  // Its card publishes the dashboard and makes a sign-in code.
+  'instances.phone-access',
 ])
 const CREDENTIAL_RE = /token|secret|password|api-key|credential|client-id/i
 

@@ -1,5 +1,6 @@
 ---
 title: A conductor sends to and closes its own children, and reports on its own item, without an approval prompt
+summary: "Accepted in [#33417](https://github.com/kirodotdev/KiroCrew/pull/33417) after [#33043](https://github.com/kirodotdev/KiroCrew/pull/33043) merged 2026-11-08 15:07Z; built by [#33373](https://github.com/kirodotdev/KiroCrew/pull/33373): `_conductor_own_child_call` in `dashboard/chat_turn/tool_approval.py` auto-approves `session_send` and `session_close` from `kirocrew-conductor` and `kirocrew-team-lead` only to sessions the caller created by vouched lineage, after deny rules, hooks and `confirm_tools`, behind `agent.conductor_own_child_verbs` (default on, fails closed); `_LEDGER_CONDUCTOR_WORK_GRANTS` in `agent_parts/spec_grants.py` grants `work_report`. `work_dispatch` still prompts and stays with `rfc-work-dispatch` Q1."
 status: implemented
 author: kirocrew-worker, directed by iamwhatever
 created: 2026-11-08

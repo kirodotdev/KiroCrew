@@ -13,6 +13,7 @@ from kas_workflow_helpers import AnswersByFuture, framed_identity
 from kiro_crew.kas_workflows import policy, wire
 from kiro_crew.kas_workflows.chat_sessions import ChatSessions
 from kiro_crew.kas_workflows.router import (
+    DashboardHooks,
     KasWorkflowError,
     KasWorkflowRouter,
     StepNotStarted,
@@ -54,10 +55,12 @@ class FakeRuntime(AnswersByFuture):
         answer = self.answers.get(method, {})
         return answer(params) if callable(answer) else answer
 
-    async def send_response(self, request_id, result, *, withdrawal_check=None):
+    async def send_response(self, request_id, result, *, withdrawal_check=None, on_written=None):
         if withdrawal_check is not None:
             withdrawal_check()  # under the write lock, as the runtime runs it
         self.responses.append((request_id, result))
+        if on_written is not None:
+            on_written(b"")
 
     async def kill(self, *, expected=False, reason=""):
         self.alive = False
@@ -87,6 +90,14 @@ def _perm(command: str | None = "ls") -> dict:
             {"optionId": "no", "kind": "reject_once", "name": "Reject"},
         ],
     }
+
+
+def _assert_host_refused(chat_rt, request_id: int) -> None:
+    """The one answer is the reject option, with Crew's own reason for the step's model."""
+    [(answered, result)] = chat_rt.responses
+    assert answered == request_id
+    assert result["outcome"] == {"outcome": "selected", "optionId": "no"}
+    assert result["_meta"]["kiro"]["rejectionReason"].startswith("Not the user: Kiro Crew refused")
 
 
 async def _started(tmp_path, router=None):
@@ -152,6 +163,28 @@ async def test_start_in_session_creates_and_invokes_the_run_with_the_chat_as_par
     assert new_params["runLabel"] == "nightly"
     assert chat_rt.calls[1][1] == {"workflowId": "w9"}
     assert row["workflowId"] == "w9"
+
+
+@pytest.mark.asyncio
+async def test_a_run_whose_start_is_refused_still_reaches_the_dashboard(tmp_path):
+    # Given: a chat process that creates the run and then refuses its start
+    def refuse(_params):
+        raise RuntimeError("refused")
+
+    router, _ = _router()
+    shown: list[list[str]] = []
+    router.set_dashboard_hooks(
+        DashboardHooks(changed=lambda _rev: shown.append([r["workflowId"] for r in router.rows()]))
+    )
+    chat_rt = FakeRuntime()
+    chat_rt.answers[wire.METHOD_NEW] = {"workflowId": "w9", "initialState": {"status": "running"}}
+    chat_rt.answers[wire.METHOD_INVOKE] = refuse
+    launch = router.launch_request(str(tmp_path), "bundled://x", {})
+    # When: the launch fails
+    with pytest.raises(KasWorkflowError):
+        await router.start_in_session(chat_rt, "acp-parent", launch)
+    # Then: the dashboard was told while the run was in the list it reads
+    assert shown and shown[-1] == ["w9"]
 
 
 def test_session_binding_reads_only_a_kas_provider():
@@ -337,13 +370,31 @@ def test_note_chat_session_ignores_a_non_kas_provider_and_stays_bounded(monkeypa
 
 
 @pytest.mark.asyncio
+async def test_a_held_file_request_names_its_file_on_the_card(tmp_path):
+    # Given: a step's Read File request as Kiro Agent sends it, whose title and
+    # rawInput do not name the file (fixtures/acp_frames/kas/side-read-only-live.jsonl)
+    router, _, sink, _ = await _started(tmp_path)
+    ask = _perm(None)
+    ask["toolCall"] = {"title": "Read File"}
+    consent = {"capability": "fs_read", "resource": "docs/no\u202ete.txt", "askType": "implicit"}
+    ask["_meta"] = {"kiro": {"toolId": "read_file", "consent": consent}}
+    # When: the request is held for a person
+    sink.on_step_request(11, "step-1", PERM, ask)
+    await async_wait_until(lambda: router.approvals())
+    # Then: its card carries the file, with the text-direction control taken out
+    [approval] = router.approvals("w1")
+    assert (approval["title"], approval["command"]) == ("Read File", None)
+    assert approval["path"] == "docs/no te.txt"
+
+
+@pytest.mark.asyncio
 async def test_step_permission_is_held_and_answered_on_its_own_process(tmp_path):
     router, chat_rt, sink, _ = await _started(tmp_path)
     sink.on_step_request(11, "step-1", PERM, _perm())
     await async_wait_until(lambda: router.approvals())
     [approval] = router.approvals("w1")
     assert approval["nodeId"] == "a"
-    assert approval["command"] == "ls"
+    assert approval["command"] == "ls" and approval["path"] is None
     assert chat_rt.responses == [], "nothing is answered before a person decides"
     with pytest.raises(KasWorkflowError):
         await router.answer(approval["key"], "not-offered")
@@ -358,7 +409,7 @@ async def test_denied_command_is_rejected_without_reaching_a_person(tmp_path):
     router, chat_rt, sink, _ = await _started(tmp_path, router)
     sink.on_step_request(12, "step-1", PERM, _perm("rm -rf ~/work"))
     await async_wait_until(lambda: chat_rt.responses)
-    assert chat_rt.responses == [(12, {"outcome": {"outcome": "selected", "optionId": "no"}})]
+    _assert_host_refused(chat_rt, 12)
     assert router.approvals() == []
 
 
@@ -557,7 +608,7 @@ async def test_trust_never_overrides_the_deny_rules(tmp_path):
     )
     sink.on_step_request(29, "step-1", PERM, _perm("rm -rf ~/work"))
     await async_wait_until(lambda: chat_rt.responses)
-    assert chat_rt.responses == [(29, {"outcome": {"outcome": "selected", "optionId": "no"}})]
+    _assert_host_refused(chat_rt, 29)
     # Nothing was auto-approved; the refusal itself is audited.
     assert [a["outcome"] for a in audited] == ["auto_rejected"]
 
@@ -912,7 +963,7 @@ async def test_full_queue_rejects(tmp_path):
     await async_wait_until(lambda: router.approvals())
     sink.on_step_request(2, "step-1", PERM, _perm())
     await async_wait_until(lambda: chat_rt.responses)
-    assert chat_rt.responses == [(2, {"outcome": {"outcome": "selected", "optionId": "no"}})]
+    _assert_host_refused(chat_rt, 2)
 
 
 @pytest.mark.asyncio
@@ -1570,7 +1621,7 @@ async def test_a_deny_rule_refusal_leaves_an_audit_record(tmp_path):
     router, chat_rt, sink, _ = await _started(tmp_path, router)
     sink.on_step_request(12, "step-1", PERM, _perm("rm -rf ~/work"))
     await async_wait_until(lambda: chat_rt.responses)
-    assert chat_rt.responses == [(12, {"outcome": {"outcome": "selected", "optionId": "no"}})]
+    _assert_host_refused(chat_rt, 12)
     [record] = audited
     assert record["outcome"] == "auto_rejected"
     assert record["request_id"] == "12"
@@ -1587,7 +1638,7 @@ async def test_a_refusal_still_goes_out_when_its_audit_fails(tmp_path):
     router, chat_rt, sink, _ = await _started(tmp_path, router)
     sink.on_step_request(13, "step-1", PERM, _perm("rm -rf ~/work"))
     await async_wait_until(lambda: chat_rt.responses)
-    assert chat_rt.responses == [(13, {"outcome": {"outcome": "selected", "optionId": "no"}})]
+    _assert_host_refused(chat_rt, 13)
 
 
 @pytest.mark.asyncio
@@ -1649,7 +1700,7 @@ async def test_a_native_command_meets_the_deny_rules(tmp_path):
     )
     sink.on_step_request(40, "step-1", PERM, _native("rm -rf ./work"))
     await async_wait_until(lambda: chat_rt.responses)
-    assert chat_rt.responses == [(40, {"outcome": {"outcome": "selected", "optionId": "no"}})]
+    _assert_host_refused(chat_rt, 40)
     assert [a["outcome"] for a in audited] == ["auto_rejected"]
 
 

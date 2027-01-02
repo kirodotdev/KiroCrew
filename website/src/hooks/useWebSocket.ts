@@ -6,16 +6,21 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { applyBackgroundTaskMessage, clearWakeTurn, refetchAllBackgroundTasks } from '../pages/chat/backgroundTasks/backgroundTasksData'
 import { useAppDispatch } from '../store'
 import { sseTodoUpdate, sseMcpReportUpdate, sseSlotTitle, triggerRefresh, triggerRefreshExceptCatalog, triggerLiveRefresh, triggerCronRefresh, fetchSlots, remoteSlotRead } from '../store/dashboardSlice'
-import { addNotification, ackNotificationByTs, unackNotificationByTs, applyNotificationDismiss, clearAllNotifications } from '../store/notificationsSlice'
-import { dispatchMcNotification, dispatchLiveNotification } from './notificationEvent'
+import { addInboxDismissed, addNotification, ackNotificationByTs, setNotificationFeedback, noteRepeated, unackNotificationByTs, applyNotificationDismiss, clearAllNotifications, refetchFullRing } from '../store/notificationsSlice'
+import { NOTIFICATION_BOT_RULES_KEY } from '../api/noteFeedback'
+import { refreshDashboardReads } from '../api/dashboardRefresh'
+import { dispatchLiveNotification } from './notificationEvent'
+import { ringNote } from './smartSound'
 import { NOTIFICATION_DND_KEY, notificationDndQueryOptions, parseNotificationDnd } from './useNotificationDnd'
 import { quietsWorkerNote } from './quietWorkerChats'
+import { hostDndQuietsNote } from './hostDnd'
 import {
-  fetchHistory, sseChatMessage, sseChatMessageUpdate, sseChatMessagePatchByTs, refreshSlot, retireSwappedRows, warmSlotCache, sseContextUsage, clearMessages, clearSlotCache, resolveElicitationRow, sseSubagentPending, setSubagentApprovalTarget, sseSubagentSpawn, sseSubagentQueued, sseSubagentTool, sseSubagentStalled, sseSubagentRetrying, sseSubagentDone, sseSubagentSnapshot, subagentReplayDone, subagentReplayTruncated, sseSubagentBatchUpdate, sseSubagentBatchChunks, sseToolResult, sseActivityEvent, sseSideResult, sseWorkflowEvent, removeQueuedMessage, appendQueuedMessage, cancelQueuedMessage, editQueuedMessage, reorderQueuedMessages, sseMcpAppRender, sseSideQueue, sideClose, sideClosedElsewhere, queueEntryAttachments, isTerminalWorkflowStatus,
+  fetchHistory, sseChatMessage, sseChatMessageUpdate, sseChatMessagePatchByTs, refreshSlot, retireSwappedRows, warmSlotCache, sseContextUsage, clearMessages, clearSlotCache, resolveElicitationRow, sseSubagentPending, setSubagentApprovalTarget, sseSubagentSpawn, sseSubagentQueued, sseSubagentTool, sseSubagentComputerUse, sseSubagentToolResult, sseSubagentStalled, sseSubagentRetrying, sseSubagentDone, sseSubagentSnapshot, subagentReplayDone, subagentReplayTruncated, sseSubagentBatchUpdate, sseSubagentBatchChunks, sseToolResult, sseActivityEvent, sseSideResult, sseWorkflowEvent, removeQueuedMessage, appendQueuedMessage, cancelQueuedMessage, editQueuedMessage, reorderQueuedMessages, sseMcpAppRender, sseSideQueue, sideClose, sideClosedElsewhere, queueEntryAttachments, isTerminalWorkflowStatus,
   forgetSideSteerSubmittedText, noteSideQueueDroppedByClose, readSideSteerSubmittedText,
   takeSideQueueEditForClose, abortActiveOlderFetch, selectSlotMessages,
 } from '../store/chatSlice'
 import { store } from '../store'
+import { showPreviewList } from '../store/shortList'
 import { TAB_ID } from '../api/tabId'
 import { readSideChatDraft, writeSideChatDraft } from '../chat-core/composer/sideChatDrafts'
 import { mergeIntoDraft } from '../utils/chatDrafts'
@@ -25,11 +30,14 @@ import { promptHistoryQueryKey } from '../components/useSentPromptHistory'
 import { handleGuideObserveFrame } from '../guide/liveObservation'
 import { applyCardUpdate } from '../api/cards'
 import { coordinatorDenyOverrideMeta } from '../api/client/approvals'
-import type { Notification, TodoList, McpSessionReport } from '../types'
+import { applyDecisionCardsFrame, decisionCardsSocket, DECISION_CARDS_WS_EVENT } from '../api/decisionCards'
+import type { Notification, TodoList, McpSessionReport, SubagentToolCallRecord } from '../types'
 import { i18nT } from '../i18n/t'
+import { BOTS_MISSING_QUERY_KEY } from '../pages/settings/botsMissingQuery'
 import { CONFIG_PENDING_QUERY_KEY } from '../pages/settings/configPendingQuery'
 import { MCP_GATEWAY_STATUS_QUERY_KEY } from '../pages/overview/mcpShareRefusedQuery'
 import { teamRoots } from '../pages/chat/command-center/model'
+import { historyPaneIsOpen } from './historyPaneOpen'
 import {
   applySessionProjection,
   readSessionProjectionFrame,
@@ -50,6 +58,7 @@ import { useSocketConnection } from './websocket/connection'
 import { markGatewayConnected } from './websocket/gatewayConnectivity'
 import { createFoldWatch, FOLD_HELLO_FRAME, type FoldWatch } from './websocket/foldWatch'
 import { applySlotFoldFrame, readSlotFoldFrame, resetWorkDeltaBases, SLOT_DELTA_FRAME, type SlotFoldFrame, type SlotFoldOutcome } from './websocket/workDelta'
+import { noteAppEventFrame } from '../utils/appEvents'
 import { appWatchedSlots, noteAppSlotChanged, noteAppSlotFrame, onAppWatchedSlotsChange } from '../utils/appSlotPush'
 import { catchupSlots, createChunkWatch, type ChunkWatch } from './websocket/chunkWatch'
 import { spawnApprovalParts } from '../utils/spawnApprovalText'
@@ -80,6 +89,13 @@ import {
   refreshMayChangeCatalog,
 } from './websocket/serverState'
 import { DASHBOARD_FIELDS_FRAME, handleDashboardFields } from './websocket/dashboardFields'
+import {
+  KAS_STEP_TRANSCRIPT_FRAME,
+  KAS_WORKFLOW_REVISION_FRAME,
+  refreshKasStepTranscript,
+  refreshKasWorkflowReads,
+  refreshKasWorkflowState,
+} from './websocket/kasWorkflows'
 import { useChatStream } from './websocket/chatStream'
 import { useTurnCompletion } from './websocket/turnCompletion'
 import { attachFocusRelay, focusedSlotForCurrentSurface, recordShown } from './websocket/attention'
@@ -88,11 +104,14 @@ import { createReconnectSnapshotWait, runFirstConnect, runReconnectCatchUp, type
 import { browserLiveStore } from './useBrowserLive'
 import { computerUseLiveStore } from './useComputerUseLive'
 import { DESKTOP_AGENT_STATE_FRAME, handleDesktopAgentStateFrame } from './websocket/desktopAgentState'
+import { DESKTOP_AGENT_OPEN_FRAME, handleDesktopAgentOpenFrame } from './websocket/desktopAgentOpen'
 import { applySharedCrewFrame, onSharedCrewSocketOpen, setSharedCrewSender } from './sharedCrew/sharedCrewSocket'
-import { batchedUnlessOpen } from '../lib/streamBatch'
+import { autoBatched, batchedUnlessAnyOpen, batchedUnlessOpen } from '../lib/streamBatch'
 import { ackRead } from '../lib/readOutbox'
 import { noteShownHere } from '../lib/slotReadRelay'
 import { noteCrewSteerReceipt } from '../lib/crewSteerNotice'
+import { noteSocketSettled } from '../lib/firstScreen'
+import { attachSkillListRefresh } from '../lib/skillsCache'
 
 /* The dashboard's single multiplexed WebSocket. `useWebSocket` composes the
    owners under ./websocket — connection, stream buffers, voice, approvals,
@@ -111,10 +130,12 @@ export { __resetRedactionHealForTests, __resetTurnEndCronRefreshForTests, healRe
 // prefix would let a refresh reach a different cache entry from the frame.
 export { MEMBER_DASHBOARD_QUERY_PREFIX, SESSION_DASHBOARD_QUERY_PREFIX, handleDashboardMoved } from './websocket/serverState'
 export { DASHBOARD_FIELDS_FRAME, subscribeDashboardFields } from './websocket/dashboardFields'
-export { identityOf, askIdsOf, reconcileQuestions, staleAskIds } from './websocket/composerCards'
+export { identityOf, askIdsOf, reconcileQuestions, staleAskIds, useComposerCards } from './websocket/composerCards'
 export { resolvedSince } from './websocket/retiredIds'
 export { UPDATE_RESTART_LATCH_KEY, UPDATE_RESTART_LATCH_TTL_MS, consumeUpdateRestartLatch, handleUpdateProgress } from './websocket/bundleReload'
 export { emitSlotFocused, endSplitPaneFocus } from './websocket/attention'
+export { handleDesktopAgentOpenFrame, listenDesktopAgentOpen, type DesktopAgentOpenRequest } from './websocket/desktopAgentOpen'
+export { markGatewayConnected } from './websocket/gatewayConnectivity'
 // The revision ledger is module state, so it has one home and is reached through
 // this facade like every other owner binding.
 // The crew-log panel's cache key and frame applier, reached through this facade
@@ -139,6 +160,7 @@ export {
   takeFoldedSlotProjection,
 } from './websocket/slotProjection'
 
+export { reReadPane } from './websocket/paneResync'
 export { ROW_STALL_MS, ROW_STALL_TICK_MS } from './websocket/rowDeliveryWatchdog'
 export { RECONNECT_HEALTHY_MS } from '../utils/reconnectBackoff'
 export { RECONNECT_SNAPSHOT_WAIT_MS } from './websocket/reconnectCatchUp'
@@ -176,7 +198,9 @@ export function useWebSocket() {
   // The reconnect catch-up window, closed by the new socket's connect snapshot.
   const reconnectSnapshotRef = useRef<ReconnectSnapshotWait | null>(null)
   if (reconnectSnapshotRef.current === null) {
-    reconnectSnapshotRef.current = createReconnectSnapshotWait(dispatch, reconnectingRef, queryClient)
+    reconnectSnapshotRef.current = createReconnectSnapshotWait(
+      dispatch, reconnectingRef, queryClient, () => socket.sendIfOpen({ type: 'slots_resync' }),
+    )
   }
   const reconnectSnapshot = reconnectSnapshotRef.current
   const voice = useVoicePlayback(dispatch)
@@ -219,7 +243,7 @@ export function useWebSocket() {
             slot, role: 'permission',
             content: `[${a.source || 'agent'}] ${a.tool || 'Unknown'}`,
             ts: String(a.ts || Date.now() / 1000),
-            meta: { tool_input: a.tool_input || '', approval_id: a.id, source: a.source, registry: 'coordinator', approval_target: target, ...(a.tool_call_id ? { tool_call_id: a.tool_call_id } : {}), ...(a.aws_first_use ? { aws_first_use: '1' } : {}), ...(a.soft_confirm ? { soft_confirm: a.soft_confirm, soft_confirm_why: a.soft_confirm_why || '' } : {}), ...coordinatorDenyOverrideMeta(a) },
+            meta: { tool_input: a.tool_input || '', approval_id: a.id, source: a.source, registry: 'coordinator', approval_target: target, ...(a.tool_call_id ? { tool_call_id: a.tool_call_id } : {}), ...(a.aws_first_use ? { aws_first_use: '1' } : {}), ...(a.safety_flagged ? { safety_flagged: '1' } : {}), ...(a.soft_confirm ? { soft_confirm: a.soft_confirm, soft_confirm_why: a.soft_confirm_why || '' } : {}), ...(a.session_allow ? { session_allow: a.session_allow } : {}), ...coordinatorDenyOverrideMeta(a) },
           }))
         }
       })
@@ -229,11 +253,14 @@ export function useWebSocket() {
   const connect = useCallback(() => {
     const ws = socket.open()
     if (!ws) return
+    // This socket's decision cards read, started by its first frame (see `decisionCardsSocket`).
+    let decisionCardsFrame = (): void => {}
 
     ws.onopen = () => {
       // Not a backoff reset: a socket that drops before it proves healthy keeps
       // the backoff growing (see `RECONNECT_HEALTHY_MS`).
       socket.noteOpen()
+      decisionCardsFrame = decisionCardsSocket(queryClient)
       silenceRef.current?.markOpen()
       slotList.resetForConnection()
       // A new socket starts unwatched; the gateway's hello re-sends the set.
@@ -253,14 +280,18 @@ export function useWebSocket() {
       // which a restarted gateway's frames would all fall below. One re-read per
       // connection re-bases it on the process now serving.
       void queryClient.invalidateQueries({ queryKey: ['crew-log-projections'] }, { cancelRefetch: false })
-      // `config_pending_changed` is one-shot: a change while the socket was down
-      // is only seen by re-reading.
+      // `config_pending_changed` and `bots_missing_changed` are one-shot: a change
+      // while the socket was down is only seen by re-reading.
       void queryClient.invalidateQueries({ queryKey: CONFIG_PENDING_QUERY_KEY }, { cancelRefetch: false })
+      void queryClient.invalidateQueries({ queryKey: BOTS_MISSING_QUERY_KEY }, { cancelRefetch: false })
       // A refused share is recorded when the gateway starts, which this tab sees
       // as a new connection: the waiting-share count on Customize re-reads it here.
       void queryClient.invalidateQueries({ queryKey: MCP_GATEWAY_STATUS_QUERY_KEY }, { cancelRefetch: false })
       // Background-task updates missed while the socket was down are not replayed.
       refetchAllBackgroundTasks(queryClient)
+      // The Kiro Workflows frames are one-shot too: a run or a step transcript
+      // that moved while the socket was down is only seen by re-reading them.
+      refreshKasWorkflowReads(queryClient)
       // The Context tab's usage revisions belong to the previous process too.
       resetContextTraceRefresh()
       // Cache auto-speak preference
@@ -290,6 +321,8 @@ export function useWebSocket() {
         return
       }
       runFirstConnect(ws, catchUp)
+      // Last, so the reads above are among those the end of the first screen lets out.
+      noteSocketSettled()
     }
 
     // The routing table: one arm per frame type. An arm whose frame family
@@ -305,12 +338,13 @@ export function useWebSocket() {
       if (socket.wsRef.current === ws) {
         silenceRef.current?.markFrame()
         if (socket.noteFrame()) markGatewayConnected(dispatch)
+        decisionCardsFrame()
       }
       // The look-preview frame (utils/lookPreview.ts) is a still picture of the
       // product drawn from fixtures: no live frame may repaint it with the
       // user's real sessions, runs or notices. The socket stays open only so
       // the frame never shows a disconnected state.
-      if (isLookPreviewFrame()) return
+      if (isLookPreviewFrame()) { showPreviewList(dispatch); return }
       // The binary family: a live frame (owner sockets only), for the desktop
       // view or the live-browser card by its header type. It never touches the
       // JSON router, the store or React: each live store paints and acks it.
@@ -330,6 +364,7 @@ export function useWebSocket() {
         const { type, data, msg } = decodeFrame(e.data)
         // App embeds watching this frame's slot re-read it (utils/appSlotPush.ts).
         noteAppSlotFrame(type, data)
+        noteAppEventFrame(type, data)
         switch (type) {
           case 'dashboard':
             bundle.onDashboardStatus(data)
@@ -363,6 +398,16 @@ export function useWebSocket() {
             // read this one query (pages/settings/configPendingQuery.ts).
             void queryClient.invalidateQueries({ queryKey: CONFIG_PENDING_QUERY_KEY })
             break
+          case KAS_WORKFLOW_REVISION_FRAME:
+            refreshKasWorkflowState(queryClient)
+            break
+          case KAS_STEP_TRANSCRIPT_FRAME:
+            refreshKasStepTranscript(queryClient, data)
+            break
+          case 'bots_missing_changed':
+            // Owner-only frame: Bots went missing from the settings, or the owner answered.
+            void queryClient.invalidateQueries({ queryKey: BOTS_MISSING_QUERY_KEY })
+            break
           case 'skills.pending_changed': {
             // A skill candidate (new or an update proposal) was just staged for
             // review. Refresh the pending queue so an already-open Skills tab
@@ -375,6 +420,12 @@ export function useWebSocket() {
             queryClient.invalidateQueries({ queryKey: ['skills-audit'] })
             break
           }
+          case 'skills.drafting_changed':
+            // The pending read carries `drafting` (components/SkillDraftingStatus.tsx). Cancel first:
+            // an invalidate joins a first read still in flight, whose answer may predate this frame.
+            void queryClient.cancelQueries({ queryKey: ['skills-pending'] })
+            queryClient.invalidateQueries({ queryKey: ['skills-pending'] })
+            break
           case 'guide_update': {
             // Owner-only frame; folded into the pending-guides cache, which
             // is also re-read on reconnect (frames are one-shot).
@@ -385,6 +436,13 @@ export function useWebSocket() {
             // Owner-only frame naming ONE tab; that tab answers with ids and
             // enum states only, every other tab ignores it.
             handleGuideObserveFrame(data)
+            break
+          }
+          case DECISION_CARDS_WS_EVENT: {
+            // Owner-only frame carrying the whole open list; the dock also reads it
+            // again on each socket's first frame (frames are one-shot). Sent only with
+            // the preview on.
+            applyDecisionCardsFrame(queryClient, data)
             break
           }
           case 'card_update': {
@@ -434,6 +492,8 @@ export function useWebSocket() {
             const key = (data as { key?: string }).key
             if (key) {
               queryClient.invalidateQueries({ queryKey: ['session-summary', key] })
+              // The bell's inbox briefs carry the summary's intent.
+              queryClient.invalidateQueries({ queryKey: ['notifications', 'inbox'] })
             }
             break
           }
@@ -481,9 +541,10 @@ export function useWebSocket() {
             // moving along its lifecycle at no higher priority. A no_sound note
             // keeps every other surface and only plays no sound. With "Silence chats opened by Bots and scheduled jobs"
             // on, a note a worker chat published plays none either.
-            if (!n.silenced && n.priority !== 'passive' && !n.quiet && !n.no_sound
+            // Nor does a routine note in a crew pane while the hub's Do Not Disturb is on.
+            if (!n.silenced && n.priority !== 'passive' && !n.quiet && !n.no_sound && !hostDndQuietsNote(n)
               && !quietsWorkerNote(store.getState().dashboard.slots, n)) {
-              dispatchMcNotification(n.kind)
+              ringNote(n)
             }
             // The in-app banner hears LIVE arrivals only. A reconnect catch-up
             // replays every frame missed while the socket was down, and those
@@ -525,9 +586,22 @@ export function useWebSocket() {
             break
           case 'notification_ack':
             dispatch(ackNotificationByTs(data.ts))
+            dispatch(refetchFullRing())
+            break
+          case 'notification_feedback':
+            // The machine owner's or an admitted teammate's answer was stored: {ts, feedback}.
+            dispatch(setNotificationFeedback({ ts: data?.ts, feedback: data?.feedback }))
+            break
+          case 'notification_repeat':
+            dispatch(noteRepeated({ ts: data?.ts, repeats: data?.repeats, repeated_at: data?.repeated_at }))
+            break
+          case 'notification_bot_rules':
+            // A learned rule was made, replaced or undone; the frame is empty.
+            refreshDashboardReads(queryClient, NOTIFICATION_BOT_RULES_KEY)
             break
           case 'notification_unack':
             dispatch(unackNotificationByTs(data.ts))
+            dispatch(refetchFullRing())
             break
           case 'notification_dismiss':
             // The note's publisher withdrew it; every view drops it.
@@ -537,6 +611,9 @@ export function useWebSocket() {
             // Another view cleared the inbox; drop this view's copy so the
             // bell badge (derived from items) converges to 0. Idempotent.
             dispatch(clearAllNotifications())
+            break
+          case 'notification_inbox_dismissed':
+            if (Array.isArray(data.ids)) dispatch(addInboxDismissed(data.ids))
             break
           case 'notification_dnd':
             // Do Not Disturb started or ended from another view: {until, manual} as the GET returns it.
@@ -565,7 +642,7 @@ export function useWebSocket() {
                 role: 'permission',
                 content: `[${data.source || 'agent'}] ${data.tool || 'Unknown'}`,
                 ts: String(data.ts || Date.now() / 1000),
-                meta: { tool_input: data.tool_input || '', approval_id: data.id, source: data.source, registry: 'coordinator', approval_target: target, ...(data.tool_call_id ? { tool_call_id: data.tool_call_id } : {}), ...(data.aws_first_use ? { aws_first_use: '1' } : {}), ...(data.soft_confirm ? { soft_confirm: data.soft_confirm, soft_confirm_why: data.soft_confirm_why || '' } : {}), ...coordinatorDenyOverrideMeta(data) },
+                meta: { tool_input: data.tool_input || '', approval_id: data.id, source: data.source, registry: 'coordinator', approval_target: target, ...(data.tool_call_id ? { tool_call_id: data.tool_call_id } : {}), ...(data.aws_first_use ? { aws_first_use: '1' } : {}), ...(data.safety_flagged ? { safety_flagged: '1' } : {}), ...(data.soft_confirm ? { soft_confirm: data.soft_confirm, soft_confirm_why: data.soft_confirm_why || '' } : {}), ...(data.session_allow ? { session_allow: data.session_allow } : {}), ...coordinatorDenyOverrideMeta(data) },
               }))
               // For spawn approvals, create a pending subagent entry instead of a toolLog approval.
               // Require an explicit slot from the event: falling back to activeSlot would
@@ -617,7 +694,8 @@ export function useWebSocket() {
               dispatch(refreshMayChangeCatalog(kinds) ? triggerRefresh() : triggerRefreshExceptCatalog())
             })
             if (!othersNow) dispatch(triggerLiveRefresh())
-            if (kinds.includes('history')) dispatch(fetchHistory(false))
+            if (kinds.includes('history') && historyPaneIsOpen()) dispatch(fetchHistory(false))
+            if (kinds.includes('voice')) voice.followVoiceConfig()
             break
           }
           case 'slot_clear': {
@@ -635,9 +713,13 @@ export function useWebSocket() {
             // invalidated: the transcript on disk still holds them. A read in
             // flight would land them back, so it is cancelled first; the
             // cancel reverts the query synchronously, before the empty write.
+            // A chat no composer holds has no list to empty: the next one to
+            // open it reads the list when ↑ needs it, as on any open.
             const promptsKey = promptHistoryQueryKey(clearSlot)
-            void queryClient.cancelQueries({ queryKey: promptsKey, exact: true })
-            queryClient.setQueryData(promptsKey, { prompts: [] })
+            if (queryClient.getQueryState(promptsKey)) {
+              void queryClient.cancelQueries({ queryKey: promptsKey, exact: true })
+              queryClient.setQueryData(promptsKey, { prompts: [] })
+            }
             if (clearSlot === store.getState().chat.activeSlot) {
               // An older page still loading would land the cleared rows back.
               abortActiveOlderFetch()
@@ -674,6 +756,8 @@ export function useWebSocket() {
               dispatch(sseChatMessageUpdate(data as { slot: string; tool_call_id: string; content?: string; meta?: Record<string, unknown> }))
             } else {
               const patch = data as { slot: string; ts: string; mid?: string; meta?: Record<string, unknown>; content?: string }
+              // It may be for text that still waits in the buffer.
+              if (patch.meta?.turn_end) buffers.flushChunks()
               dispatch(sseChatMessagePatchByTs(patch))
               // The prompt above a loaded page has no row in the store to patch.
               patchPromptAbove(patch.slot, patch)
@@ -703,7 +787,7 @@ export function useWebSocket() {
             // the server's own record — the question is genuinely unanswered
             // again. Harmless when the cancelled message was not an answer: the
             // snapshot then lists nothing for the slot and adds nothing.
-            cards.syncPendingQuestions()
+            cards.syncPendingQuestions(data.slot)
             break
           case 'queue_edit':
             // The frame's `meta` is the entry's post-edit attachment lists;
@@ -785,13 +869,20 @@ export function useWebSocket() {
             // started for it (no chat spawned, so no `spawned` frame came).
             queryClient.invalidateQueries({ queryKey: ['available-models'] })
             break
+          // Every per-slot sub-agent arm defers its store notification for a
+          // session that is not open (lib/streamBatch.ts), as the chat-stream
+          // frames beside them do: a busy install runs sub-agents in several
+          // sessions at once, and `subagent_tool` alone fires per tool call AND
+          // per refinement of each. The reducer still runs at dispatch, so
+          // `getState()` is current at once; only subscribers hear about it at
+          // the next frame, and only for sessions nobody is looking at.
           case 'subagent_spawn':
-            dispatch(sseSubagentSpawn(data as { slot: string; id: string; task: string; agent: string; label?: string; model?: string; requested_model?: string; batch_id?: string }))
+            dispatch(batchedUnlessOpen(data.slot, sseSubagentSpawn(data as { slot: string; id: string; task: string; agent: string; label?: string; model?: string; requested_model?: string; batch_id?: string })))
             break
           case 'subagent_queued':
             // The count plus the gate's optional `reason` label (absent from an
             // older gateway); the reducer parses the label.
-            dispatch(sseSubagentQueued(data as { slot: string; queued: number; reason?: string; available_gb?: number; required_gb?: number }))
+            dispatch(batchedUnlessOpen(data.slot, sseSubagentQueued(data as { slot: string; queued: number; reason?: string; available_gb?: number; required_gb?: number })))
             break
           case 'subagent_chunk': {
             // Buffer and flush per-frame, mirroring chat_chunk.
@@ -806,23 +897,30 @@ export function useWebSocket() {
             break
           }
           case 'subagent_tool':
-            dispatch(sseSubagentTool(data as { slot: string; id: string; tool: string; turns?: number; tool_count?: number; tool_call_id?: string; is_update?: boolean }))
+            dispatch(batchedUnlessOpen(data.slot, sseSubagentTool(data as { slot: string; id: string; tool: string; tool_kind?: string; turns?: number; tool_count?: number; tool_call_id?: string; is_update?: boolean })))
+            break
+          case 'subagent_tool_result':
+            dispatch(batchedUnlessOpen(data.slot, sseSubagentToolResult(data as SubagentToolCallRecord & { slot: string; id: string })))
             break
           case 'subagent_stalled':
-            dispatch(sseSubagentStalled(data as { slot: string; id: string; stalled: boolean; idle_secs?: number }))
+            dispatch(batchedUnlessOpen(data.slot, sseSubagentStalled(data as { slot: string; id: string; stalled: boolean; idle_secs?: number })))
             break
           case 'subagent_retrying':
           case 'subagent_recovering':
             // Flush any buffered chunks before the retry event, so a stale
             // chunk flush cannot land after the retry dispatch and clear it.
             buffers.flushSubagentChunks()
-            dispatch(sseSubagentRetrying(data as { slot: string; id: string; attempt?: number }))
+            dispatch(batchedUnlessOpen(data.slot, sseSubagentRetrying(data as { slot: string; id: string; attempt?: number })))
             break
           case 'subagent_done':
             // Flush any buffered chunks before the done event, so the final
             // streaming text is visible before the agent transitions to done.
             buffers.flushSubagentChunks()
-            dispatch(sseSubagentDone(data as { slot: string; id: string; elapsed: number; credits?: number; error?: string; stopped?: boolean; outcome?: 'completed' | 'failed' | 'stopped'; task?: string; agent?: string; label?: string; model?: string; requested_model?: string; batch_id?: string; result?: string }))
+            // The flush above is a dispatch of its own, so the chunks reach the
+            // reducer before this transition whether or not either is deferred;
+            // deferring both only moves when subscribers are told, and they are
+            // told once, after both have run.
+            dispatch(batchedUnlessOpen(data.slot, sseSubagentDone(data as { slot: string; id: string; elapsed: number; credits?: number; error?: string; stopped?: boolean; outcome?: 'completed' | 'failed' | 'stopped'; task?: string; agent?: string; label?: string; model?: string; requested_model?: string; batch_id?: string; result?: string })))
             break
           case 'app_reload':
             emitAppReload(data as { app: string })
@@ -839,12 +937,15 @@ export function useWebSocket() {
             window.dispatchEvent(new Event('mc:apps-changed'))
             break
           }
+          case 'subagent_computer_use':
+            dispatch(batchedUnlessOpen(data.slot, sseSubagentComputerUse(data as { slot: string; id: string; child_session?: string; computer_use?: unknown })))
+            break
           case 'subagent_snapshot': {
             // Clear any buffered chunks for this agent — the snapshot's streaming
             // field is authoritative and already includes any in-flight text.
             const snapData = data as { id: string; slot: string; task: string; agent: string; label?: string; model?: string; requested_model?: string; batch_id?: string; streaming: string; last_tool: string; last_tool_call_id?: string; started: number; tool_count?: number; stalled?: boolean }
             buffers.dropSubagentKey(snapData.slot, snapData.id)
-            dispatch(sseSubagentSnapshot(snapData))
+            dispatch(batchedUnlessOpen(snapData.slot, sseSubagentSnapshot(snapData)))
             break
           }
           case 'subagent_batch_update': {
@@ -854,18 +955,27 @@ export function useWebSocket() {
             for (const u of updates) {
               if (typeof u.attempt === 'number' && u.slot && u.id) buffers.flushSubagentKey(u.slot, u.id)
             }
-            dispatch(sseSubagentBatchUpdate(data as { updates: { id: string; slot: string; tool?: string; tool_count?: number; stalled?: boolean; attempt?: number }[] }))
+            // One action spanning several sessions: deferred only when none of
+            // its entries is the open one.
+            dispatch(batchedUnlessAnyOpen(updates.map(u => u.slot), sseSubagentBatchUpdate(data as { updates: { id: string; slot: string; tool?: string; tool_count?: number; stalled?: boolean; attempt?: number }[] })))
             break
           }
-          case 'subagent_batch_chunks':
+          case 'subagent_batch_chunks': {
             // chunks must dispatch before newer server-batched chunks arrive.
             buffers.flushSubagentChunks()
-            dispatch(sseSubagentBatchChunks(data as { chunks: { id: string; slot: string; text: string; thinking?: string }[] }))
+            const chunks = (data as { chunks?: { id: string; slot: string; text: string; thinking?: string }[] }).chunks || []
+            dispatch(batchedUnlessAnyOpen(chunks.map(c => c.slot), sseSubagentBatchChunks(data as { chunks: { id: string; slot: string; text: string; thinking?: string }[] })))
             break
+          }
           case 'subagent_snapshot_batch': {
             // Reconnect replay collapsed into one frame at scale — fan the
             // items into the existing snapshot/done reducers (React 18
             // batches all dispatches from one message into a single render).
+            //
+            // Each item defers its notification unconditionally: this frame is
+            // a reconnect burst over every session at once, and the
+            // `subagent_replay_done` that closes the replay is untagged, so the
+            // whole set reaches subscribers together on the frame it lands.
             const items = (data as { items?: { type: string; data: Record<string, unknown> }[] }).items || []
             for (const item of items) {
               if (item.type === 'subagent_snapshot') {
@@ -873,14 +983,14 @@ export function useWebSocket() {
                 // field is authoritative and already includes any in-flight text.
                 const snapItem = item.data as { slot?: string; id?: string }
                 if (snapItem.slot && snapItem.id) buffers.dropSubagentKey(snapItem.slot, snapItem.id)
-                dispatch(sseSubagentSnapshot(item.data as unknown as Parameters<typeof sseSubagentSnapshot>[0]))
+                dispatch(autoBatched(sseSubagentSnapshot(item.data as unknown as Parameters<typeof sseSubagentSnapshot>[0])))
               }
               else if (item.type === 'subagent_done') {
                 // Per-key flush: emit only this agent's chunk, not all agents'.
                 // A whole-buffer flush would race with later snapshot items.
                 const doneItem = item.data as { slot?: string; id?: string }
                 if (doneItem.slot && doneItem.id) buffers.flushSubagentKey(doneItem.slot, doneItem.id)
-                dispatch(sseSubagentDone(item.data as unknown as Parameters<typeof sseSubagentDone>[0]))
+                dispatch(autoBatched(sseSubagentDone(item.data as unknown as Parameters<typeof sseSubagentDone>[0])))
               }
             }
             break
@@ -1214,6 +1324,8 @@ export function useWebSocket() {
               const retired = data.retired as { mids?: unknown; approval_ids?: unknown } | undefined
               if (retired) dispatch(retireSwappedRows({ slot: data.slot, mids: retired.mids, approvalIds: retired.approval_ids }))
               dispatch(refreshSlot(data.slot))
+              // The bell's briefs quote that chat's reply.
+              queryClient.invalidateQueries({ queryKey: ['notifications', 'inbox'] })
             }
             break
           case 'chat_done': {
@@ -1284,6 +1396,10 @@ export function useWebSocket() {
             // The desktop agent's run and slot (owner sockets only).
             handleDesktopAgentStateFrame(queryClient, data)
             break
+          case DESKTOP_AGENT_OPEN_FRAME:
+            // A session or place for the desktop agent's panel to bring up.
+            handleDesktopAgentOpenFrame(data)
+            break
           case 'browser_live':
             // The live-browser card's state (owner sockets only). The store
             // checks every field; the card reads it through useBrowserLive.
@@ -1294,6 +1410,7 @@ export function useWebSocket() {
     }
 
     ws.onclose = (ev) => {
+      noteSocketSettled()
       if (socket.wsRef.current === ws) {
         reconnectSnapshot.disarm()
         computerUseLiveStore.reset()
@@ -1314,8 +1431,8 @@ export function useWebSocket() {
   /** Replace a socket that is OPEN but has stopped delivering.
    *
    *  The rule and its visible-time bookkeeping live in the shared
-   *  `SilenceWatchdog` (see `utils/socketSilenceWatchdog`), so this socket, the
-   *  mochi panel socket and the crew-companion socket cannot drift. Here we only
+   *  `SilenceWatchdog` (see `utils/socketSilenceWatchdog`), so this socket and
+   *  the mochi panel socket cannot drift. Here we only
    *  wire it to this hook's connection: `isOpen` reads the live socket's
    *  `readyState`, and `onDead` is `forceReconnect`, whose catch-up re-reads
    *  every frame family. The agent-armed `autonudge_state` is the visible case a
@@ -1343,7 +1460,11 @@ export function useWebSocket() {
 
   useEffect(() => {
     socket.resume()
-    const foldWatch = createFoldWatch(queryClient, (payload) => socket.sendIfOpen(payload))
+    const foldWatch = createFoldWatch(
+      queryClient,
+      (payload) => socket.sendIfOpen(payload),
+      () => store.getState().dashboard.slots.map(s => s.key),
+    )
     foldWatchRef.current = foldWatch
     const chunkWatch = createChunkWatch({
       queryClient,
@@ -1353,7 +1474,14 @@ export function useWebSocket() {
     }, (payload) => socket.sendIfOpen(payload))
     chunkWatchRef.current = chunkWatch
     let watchedActive = store.getState().chat.activeSlot
+    let watchedSlots = store.getState().dashboard.slots
     const detachActiveWatch = store.subscribe(() => {
+      // A Bot page's roots are its thread's slot keys, read from the slot list.
+      const slots = store.getState().dashboard.slots
+      if (slots !== watchedSlots) {
+        watchedSlots = slots
+        foldWatch.sync()
+      }
       const active = store.getState().chat.activeSlot
       if (active === watchedActive) return
       watchedActive = active
@@ -1364,6 +1492,7 @@ export function useWebSocket() {
     // A page that comes back may hold a socket that died while it was frozen;
     // re-read what is on screen over HTTP rather than wait for the watchdog.
     const detachReturnResync = attachReturnResync(dispatch, queryClient)
+    const detachSkillLists = attachSkillListRefresh(queryClient)
     connect()
     const detachQuestionRetirements = store.subscribe(cards.onQuestionStateChange)
     const detachVoice = voice.attachWindowEvents()
@@ -1389,6 +1518,7 @@ export function useWebSocket() {
       document.removeEventListener('visibilitychange', chunkWatch.sync)
       chunkWatch.dispose()
       detachReturnResync()
+      detachSkillLists()
       if (chunkWatchRef.current === chunkWatch) chunkWatchRef.current = null
     }
   }, [socket, connect, voice, buffers, cards, queryClient, reconnectSnapshot, dispatch, slotList])

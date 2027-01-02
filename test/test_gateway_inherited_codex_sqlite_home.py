@@ -13,6 +13,7 @@ seed, and a path that is not among its private sandbox windows.
 from __future__ import annotations
 
 import os
+import tempfile
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -77,7 +78,7 @@ async def test_a_runtime_after_a_restart_from_a_codex_shell_gets_its_own_sqlite_
     spawn, seeded = codex_spawn
     inherited = _inherit_previous_runtime_home(monkeypatch)
     # A drop clears ``tempfile``'s cached default; restored after the test.
-    monkeypatch.setattr(agent_scratch.tempfile, "tempdir", agent_scratch.tempfile.tempdir)
+    monkeypatch.setattr(tempfile, "tempdir", tempfile.tempdir)
 
     agent_scratch.drop_own_inherited_scratch_env()  # gateway start
 

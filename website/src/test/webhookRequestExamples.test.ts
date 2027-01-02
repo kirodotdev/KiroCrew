@@ -8,9 +8,11 @@
  * rejected with 403 before bearer/HMAC auth ever runs. A copy-pasteable example
  * that always 403s is worse than no example, so the header is pinned here.
  */
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, it, expect } from 'vitest'
 
-import { exampleFor } from '../pages/webhooks/requestExamples'
+import { exampleFor, senderExample } from '../pages/webhooks/requestExamples'
 
 const URL_ = 'https://crew.example.com/api/hooks/agent'
 
@@ -40,5 +42,29 @@ describe('webhook request examples carry an accepted Origin', () => {
   it('carries a port when the gateway runs on one', () => {
     const snippet = exampleFor('bearer', 'http://10.0.0.4:5476/api/hooks/agent', 's', 'm', 300)
     expect(snippet).toContain("-H 'Origin: http://10.0.0.4:5476'")
+  })
+})
+
+describe('the examples of a new connection carry an accepted Origin', () => {
+  it.each(['curl', 'python'] as const)('%s', kind => {
+    const text = senderExample(kind, 'http://127.0.0.1:5476/api/hooks/send', 'secret-token')
+    expect(text).toMatch(/Origin"?: "?http:\/\/127\.0\.0\.1:5476['"]/)
+  })
+})
+
+describe('the userscript of a new connection', () => {
+  const script = (url: string) => senderExample('tampermonkey', url, 'secret-token')
+
+  it('is the bundled docs\' own recipe, word for word', () => {
+    const docs = readFileSync(join(process.cwd(), '../src/kiro_crew/docs/inbound-webhooks.md'), 'utf8')
+    const recipe = /```js\n(\/\/ ==UserScript==[\s\S]*?)\n```/.exec(docs)?.[1]
+    expect(script('http://127.0.0.1:5476/api/hooks/send')).toBe(recipe)
+  })
+
+  it('calls this gateway, and never holds the token', () => {
+    const text = script('http://localhost:6776/api/hooks/send')
+    expect(text).toContain('@connect      localhost\n')
+    expect(text).toContain("const CREW = 'http://localhost:6776'")
+    expect(text).not.toContain('secret-token')
   })
 })

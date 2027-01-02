@@ -1,5 +1,6 @@
 # A bot's copy is made from its Profile card and lands through the import card
 
+Summary: A Bot's Profile card has a "Make a copy" row under "Export as file" that lists what the copy gets and raises the import card, whose name is editable before the press on every import card; milestones, check-ins and the Heartbeat are not copied, schedules arrive paused, and the copy starts at Normal permissions with its other settings at their defaults.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-22
 

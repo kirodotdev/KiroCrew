@@ -12,30 +12,40 @@ Instance fields written: ``_last_id_suffix``, ``_run_session_keys``, ``_runs``,
 ``_shutdown_started``, ``_stall_cancelled_ids``, ``_start_ids_in_flight``, ``_stop_frozen``,
 ``_stop_settles``, ``_tasks``.
 
-Instance fields read: ``_consolidator``, ``_ctx``, ``_fresh``, ``_sessions``,
+Instance fields read: ``_consolidator``, ``_ctx``, ``_fresh``, ``_on_run_dropped``, ``_sessions``,
 ``_start_lock``, ``_task_admission``, ``_work_dir``, ``_workspace_dir``.
 """
 
 from __future__ import annotations
 
 import asyncio
+import math
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from kiro_crew import git_coord, shutdown_event
 from kiro_crew.execution_context import ExecutionContext
+from kiro_crew.git_coord import (
+    WorkspacePathTooLong,
+    is_a_long_repo_path,
+    long_path_spelling,
+    long_windows_path,
+    refuse_a_long_repo_path,
+)
+from kiro_crew.messaging import owner_grants
 from kiro_crew.task_models import Project, TaskStatus
 from kiro_crew.task_planner import auto_name
 from kiro_crew.task_reporter import (
     build_resume_context,
     format_completion_summary,
-    load_checkpoint,
+    load_checkpoint_steps,
     save_progress,
 )
 from kiro_crew.taskrunner_log import logger
 from kiro_crew.taskrunner_parts.run_inputs import (
     _UNATTENDED_SOURCES,
+    _configured_work_dir,
     _decompose_yaml_with_audit,
     _read_spec_prefix,
     _read_spec_text,
@@ -68,7 +78,8 @@ def _observe_background_completion(task: asyncio.Task[None]) -> None:
 
 
 _MAX_CONCURRENT_TASKS = 3  # max simultaneous task runs
-#: Finished runs other than cron runs that a start keeps; it prunes the older ones.
+#: Finished runs other than cron runs that a start keeps; it prunes the ones whose
+#: ``started_at`` is oldest.
 _FINISHED_RUNS_KEPT = 10
 
 
@@ -100,9 +111,15 @@ def begin_shutdown(self: TaskRunner) -> None:
     self._shutdown_started = True
 
 
-async def _reserve_start(self: TaskRunner, task_id: str) -> None:
-    """Reserve one start atomically against the shared admission gate."""
+async def _reserve_start(self: TaskRunner, task_id: str, run: Project | None = None) -> None:
+    """Reserve one start atomically against the shared admission gate.
+
+    ``run`` is the run a restart or resume read before it waited here: a start
+    holding the lock first can prune it, so it must still be the registered run.
+    """
     async with self._start_lock:
+        if run is not None and self._runs.get(task_id) is not run:
+            raise ValueError(f"Run {task_id} not found")
         self._require_workflow_ready()
         if self._admission_closed():
             raise ValueError("gateway admission is closed")
@@ -158,7 +175,17 @@ async def run(
     _override = _resolve_workspace_dir(workspace_dir)
     _effective_ws = _override or self._workspace_dir
     task_dir = Path(_effective_ws) if _effective_ws else self._work_dir / spec_path.stem
-    await asyncio.to_thread(task_dir.mkdir, parents=True, exist_ok=True)
+    admitted = self._runs.get(task_id)
+    if admitted is not None and admitted.status == "planning" and admitted.work_dir:
+        # The folder ``start_background`` named to its caller, whatever the setting says now.
+        task_dir = Path(admitted.work_dir)
+    folder = task_dir
+    if long_windows_path(str(task_dir)) is not None:  # the spelling that reaches it, long paths off
+        folder = Path(long_path_spelling(str(task_dir)))
+    await asyncio.to_thread(folder.mkdir, parents=True, exist_ok=True)
+    # Named before `existing` is read, so naming adds no wait between that read and the
+    # write of the run below.
+    run_name = name or await asyncio.to_thread(auto_name, spec_content, str(spec_path))
     existing = self._runs.get(task_id)
     run = Project(
         spec_path=str(spec_path),
@@ -170,6 +197,9 @@ async def run(
         agent=existing.agent if existing else "",
         include_memory=existing.include_memory if existing else True,
         memory_default=existing.memory_default if existing else False,
+        owner_grants_withheld=(
+            existing.owner_grants_withheld if existing else owner_grants.DISPATCH_WITHHELD.get()
+        ),
         workflow_run_id=existing.workflow_run_id if existing else "",
         workflow_id=existing.workflow_id if existing else "",
         workflow_slug=existing.workflow_slug if existing else "",
@@ -183,17 +213,38 @@ async def run(
     # both read this one age of it, so they cannot disagree after a step.
     _MonotonicAge.of_run_start(run, fresh=True)
     run.task_id = task_id
-    run.name = name or auto_name(spec_content, str(spec_path))
+    run.name = run_name
     run.work_dir = str(task_dir)
     await self._grant_run_trust(run, bool(auto_approve))
     self._runs[task_id] = run
     watchdog_task: asyncio.Task | None = None  # type: ignore[type-arg]
-    history_key = await self._bound_history_key(run, f"taskrunner:run:{spec_path.stem}")
+    duration_s = 0.0  # the attempt's awake-clock age, taken as it completes
+    history_key = ""
     try:
+        # Inside the ``try``: the run already reads ``running``, so a failure here must
+        # end it like any other.
+        history_key = await self._bound_history_key(run)
         await self._workflow_begin(run)
         await self._workflow_rebind(run)
         await self._apersist_runs()  # persist immediately so crash recovery works
-        await self._notify("Task started", f"Spec: `{spec_path.name}`", run=run)
+        await self._notify(
+            "Task started",
+            f"Spec: `{spec_path.name}`\nStarted for: `{task_dir}`\n"
+            "In a git repository the steps work at the top of a separate checkout of the whole "
+            "repository, on a new branch, also when the run was started for a subfolder. When "
+            "that checkout cannot be made, they work straight in the folder.",
+            run=run,
+        )
+        # Held, and saved first, while the length check runs at a long repository (here
+        # before any planning is spent, then in init_workspace): a stop or a crash in it
+        # keeps TASK_PROGRESS.md.
+        if await is_a_long_repo_path(run.work_dir):
+            run.progress_kept = True
+            await self._apersist_runs()
+        await refuse_a_long_repo_path(run.work_dir)
+        if run.progress_kept:  # past the check: saved clear, as a crash while planning reads it
+            run.progress_kept = False
+            await self._apersist_runs()
         if source == "yaml":
             run.tasks = _decompose_yaml_with_audit(
                 spec_content, task_id, source=source, spec_name=spec_path.name
@@ -231,16 +282,20 @@ async def run(
             await self._notify("Error: Task failed", run.error, run=run)
             return run
         await self._workflow_set_plan(run)
+        run.progress_kept = await is_a_long_repo_path(run.work_dir)
         await self._apersist_runs()  # persist tasks so resume works after crash
         try:
             await git_coord.init_workspace(run)
+        except WorkspacePathTooLong:
+            raise
         except Exception as exc:
             logger.warning("Git coordination init failed: %s", exc)
-        checkpoint = load_checkpoint(spec_path)
+        checkpoint = load_checkpoint_steps(spec_path, spec_content)
         skipped = 0
         if checkpoint and not self._fresh:
             for task in run.tasks:
-                if task.title.lower().strip() in checkpoint:
+                # By number and title: two steps of one plan can share a title.
+                if (str(task.index), task.title.lower().strip()) in checkpoint:
                     task.status = TaskStatus.PASSED
                     skipped += 1
                 else:
@@ -254,6 +309,7 @@ async def run(
                 pending = [t for t in run.tasks if t.status == TaskStatus.PENDING]
                 if pending:
                     pending[0].description = resume_ctx + "\n\n" + pending[0].description
+        run.progress_kept = False  # from here this run writes its own progress
         save_progress(run)
         task_list = "\n".join(f"  {t.index}. {t.title}" for t in run.tasks)
         await self._notify("Plan ready", f"{len(run.tasks)} task(s):\n{task_list}", run=run)
@@ -263,6 +319,7 @@ async def run(
         if run.status == "running" and not self._stopping():
             run.status = "completed"
             run.finished_at = time.time()
+            duration_s = _MonotonicAge.of_run_start(run).age(run.started_at)
             await self._apersist_runs()
             await self._notify("Task completed", format_completion_summary(run), run=run)
     except asyncio.CancelledError:
@@ -273,7 +330,7 @@ async def run(
             run.status = "cancelling"
         self._reset_incomplete_tasks(run)
     except Exception as exc:
-        if self._stopping():
+        if self._stopping() and not isinstance(exc, WorkspacePathTooLong):
             # Most likely a service the stop took away; the restart resumes the run.
             logger.warning(
                 "Task run %s stopped by the shutdown (%s)", run.task_id, type(exc).__name__
@@ -294,7 +351,8 @@ async def run(
                 # Cut short by the process stopping: record the progress, still
                 # ``running``, and leave the queue row and the worktree for the
                 # restart to resume (``begin_shutdown``).
-                save_progress(run)
+                if not run.progress_kept:
+                    save_progress(run)
                 try:
                     await self._apersist_runs()
                 except asyncio.CancelledError:
@@ -311,16 +369,14 @@ async def run(
                 if run.status in ("cancelling", "pausing"):
                     run.status = "paused" if run.status == "pausing" else "cancelled"
                 run.finished_at = time.time()
-                save_progress(run)
+                if not run.progress_kept:
+                    save_progress(run)
                 await self._apersist_runs()
                 await self._taskq_end_run(run)
                 if run.branch_name:
-                    try:
-                        await git_coord.finalize(run)
-                    except Exception:
-                        logger.debug("Git finalize failed", exc_info=True)
-                await self._workflow_finalize(run)
-                if self._consolidator:
+                    await self._finalize_git(run)
+                await self._workflow_finalize(run, duration_s=duration_s)
+                if self._consolidator and history_key:
                     self._consolidator.maybe_consolidate(history_key)
         finally:
             if watchdog_task and not watchdog_task.done():
@@ -382,6 +438,8 @@ async def start_background(
     *include_memory* (default on) gives every step the memory group; off, steps
     get lessons and project context only. *memory_default* marks a run the
     model's ``task_run`` started without naming it: agent.subagent_memory decides.
+    A run started inside ``owner_grants.dispatching(True)`` (a non-owner's channel turn
+    or command) keeps that mark.
     """
     execution = await capture_admission_execution(
         self._ctx,
@@ -396,6 +454,7 @@ async def start_background(
     # lock so a bad/sensitive path fails without blocking other starts.
     picked = _resolve_workspace_dir(workspace_dir)
     origin_project = await start_folder(session_key, picked)
+    work_dir = picked or await _configured_work_dir(self, Path(spec_path).stem)
     try:
         from kiro_crew.hooks import validate_file_path
 
@@ -434,13 +493,40 @@ async def start_background(
             for done_id, run in self._runs.items()
             if run.status in ("completed", "failed", "cancelled")
         ]
-        # Finished cron runs are always purged.
-        cron_done = [done_id for done_id in completed if self._runs[done_id].source == "cron"]
+        # A run whose restart or resume is reserved (``_start_ids_in_flight``) or whose
+        # stop is still being written (``_stop_settles``) reads finished but is never pruned.
+        held = self._start_ids_in_flight | {
+            done_id for done_id, settle in self._stop_settles.items() if not settle.done()
+        }
+        # Finished cron runs are always purged, except a held one.
+        cron = {done_id for done_id in completed if self._runs[done_id].source == "cron"}
+        cron_done = [done_id for done_id in completed if done_id in cron and done_id not in held]
         for done_id in cron_done:
             self._runs.pop(done_id, None)
             self._stall_cancelled_ids.discard(done_id)
             self._run_session_keys.pop(done_id, None)
-        other_done = [done_id for done_id in completed if done_id in self._runs]
+        # Oldest by start: a restart, a resume or a plan's execution stamps a new
+        # ``started_at`` but keeps the run's place in ``_runs``. A run with no stamp (a
+        # plan cancelled before it ran) is no newer than the stamped finished run just
+        # before it, any finished run inserted after it, or its own cancel
+        # (``finished_at``), and goes before a stamped run it ties with, so it is never
+        # kept over the stamped run just before it or any run after it; equal keys keep
+        # insertion order. A held run keys the runs around it like any other; a held cron
+        # run keys none of them.
+        other_ids = [done_id for done_id in completed if done_id not in cron]
+        stamps = [self._runs[done_id].started_at or 0.0 for done_id in other_ids]
+        earlier, before = 0.0, []
+        for stamp in stamps:
+            before.append(earlier := stamp or earlier)
+        started: dict[str, tuple[float, int]] = {}
+        lowest = math.inf
+        for done_id, stamp, earlier in reversed(list(zip(other_ids, stamps, before))):
+            cancelled = self._runs[done_id].finished_at or math.inf
+            started[done_id] = (stamp, 1) if stamp else (min(earlier, lowest, cancelled), 0)
+            lowest = min(lowest, started[done_id][0])
+        other_done = [
+            done_id for done_id in sorted(other_ids, key=started.__getitem__) if done_id not in held
+        ]
         for done_id in other_done[:-_FINISHED_RUNS_KEPT]:
             self._runs.pop(done_id, None)
             self._stall_cancelled_ids.discard(done_id)
@@ -462,11 +548,13 @@ async def start_background(
                 started_at=time.time(),
                 source=source,
                 auto_approve=bool(auto_approve),
+                owner_grants_withheld=owner_grants.DISPATCH_WITHHELD.get(),
                 agent=agent,
                 include_memory=include_memory is True,
                 memory_default=memory_default is True,
                 execution_context=execution,
                 origin_project=origin_project,
+                work_dir=work_dir,
             )
             self._register_run_origin(task_id, session_key)
             await self._bind_run_execution(
@@ -585,6 +673,8 @@ async def delete_run(self: TaskRunner, task_id: str) -> bool:
         )
     except Exception:
         logger.debug("SEL audit failed for delete_run %s", task_id)
+    if self._on_run_dropped is not None:
+        self._on_run_dropped(task_id)
     return True
 
 
@@ -671,6 +761,8 @@ async def cancel_paused(self: TaskRunner, task_id: str) -> bool:
                 for step, status in steps:
                     step.status = status
                 raise
+            if self._on_run_dropped is not None:
+                self._on_run_dropped(task_id)
             # A cancelled plan never runs, so the runtime its decomposition started is
             # freed here; a paused run's driver already freed its own.
             await release_unexecuted_run_runtime(self._sessions, task_id)
@@ -729,17 +821,26 @@ async def _settle_stopped_run(self: TaskRunner, run: Project, *, finalize_git: b
     try:
         run.status = "paused" if run.status == "pausing" else "cancelled"
         run.finished_at = time.time()
-        save_progress(run)
+        if not run.progress_kept:
+            save_progress(run)
         await self._apersist_runs()
         await self._taskq_end_run(run)
         if run.branch_name and finalize_git:
-            try:
-                await git_coord.finalize(run)
-            except Exception:
-                logger.debug("Git finalize failed", exc_info=True)
+            await self._finalize_git(run)
         await self._workflow_finalize(run)
     finally:
         self._stop_settles.pop(run.task_id, None)
+
+
+async def _finalize_git(self: TaskRunner, run: Project) -> None:
+    """Clean up the run's worktree; a folder that is kept is named in the saved ``run.error``."""
+    error = run.error
+    try:
+        await git_coord.finalize(run)
+    except Exception:
+        logger.debug("Git finalize failed", exc_info=True)
+    if run.error != error:
+        await self._apersist_runs()
 
 
 async def _ensure_resumable_workspace(self: TaskRunner, run: Project, verb: str) -> bool:
@@ -757,17 +858,20 @@ async def _ensure_resumable_workspace(self: TaskRunner, run: Project, verb: str)
     """
     if not run.branch_name or await git_coord.workspace_is_valid(run):
         return True
+    run.error = ""
     if await git_coord.reinit_workspace_for_retry(run):
         return True
+    reason = f": {run.error}" if run.error else ""
     run.status = "failed"
     run.error = (
-        "Task Runner workspace worktree was lost and " f"could not be restored before {verb}"
+        "Task Runner workspace worktree was lost and "
+        f"could not be restored before {verb}{reason}"
     )
     run.finished_at = time.time()
     await self._apersist_runs()
     await self._notify(
         f"Error: {verb.capitalize()} failed",
-        "Workspace could not be restored",
+        f"Workspace could not be restored{reason}",
         run=run,
     )
     return False

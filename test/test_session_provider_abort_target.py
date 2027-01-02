@@ -45,3 +45,11 @@ def test_a_runtime_without_a_gateway_socket_still_yields_no_target() -> None:
     provider = _started_provider(_runtime(4242, None))
     assert provider._client._mcp_gateway_socket is None
     assert provider.runtime_abort_target() is None
+
+
+def test_the_target_carries_the_sessions_stub_token() -> None:
+    provider = _started_provider(_runtime(4242, "/run/kc/gw.sock"))
+    provider._client._handle.stub_session_token = "tok-a"
+    assert provider.runtime_abort_target() == RuntimeAbortTarget.build(
+        4242, "/run/kc/gw.sock", "tok-a"
+    )

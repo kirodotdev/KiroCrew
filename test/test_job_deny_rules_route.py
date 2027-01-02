@@ -13,6 +13,7 @@ from kiro_crew.config.loader import config_dir
 from kiro_crew.cron import CronStoreBusy
 from kiro_crew.dashboard import cron_deny_allow
 from kiro_crew.dashboard.handlers import job_deny_rules
+from kiro_crew.shared_crew.contracts import Principal
 
 _KEY = r"\bterraform\s+destroy\b"
 
@@ -145,6 +146,8 @@ async def test_allow_once_starts_the_run_or_says_it_is_running(home):
     status, _ = await _call({"once": _KEY, "work": _work()}, state)
     assert status == 200
     on_done = state.crons.trigger_run.call_args.kwargs["on_done"]
+    # Admitted under the caller who allowed it; this request publishes no actor.
+    assert state.crons.trigger_run.call_args.kwargs.get("initiator") == Principal.unknown().id
     with patch.object(cron_deny_allow, "offerable_key", return_value=True):
         assert cron_deny_allow.run_waivers(cron_deny_allow.run_view(_job())) == frozenset({_KEY})
         on_done()  # the triggered task ended: its grant is gone

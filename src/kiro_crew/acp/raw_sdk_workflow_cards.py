@@ -276,6 +276,20 @@ class BackgroundCardRow(dict):
     """
 
 
+class AgentCardRow(dict):
+    """A claude Agent's roster row. No row read off the wire is of this type.
+
+    The harness keeps one id for all the work an Agent is given, so *works_now* says what
+    its status alone does not: it works now, and a Stop can name it
+    (``client_native_children.native_child_cancellable``). The native cards open an ended
+    card again by it.
+    """
+
+    def __init__(self, row: dict[str, Any], *, works_now: bool) -> None:
+        super().__init__(row)
+        self.works_now = works_now
+
+
 def roster_row(run: WorkflowRun, agent: WorkflowAgent) -> BackgroundCardRow:
     """*agent* as one native card roster row; listing it final marks it so."""
     if agent.final:

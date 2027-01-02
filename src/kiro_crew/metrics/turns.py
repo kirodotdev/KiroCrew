@@ -46,7 +46,11 @@ from __future__ import annotations
 import logging
 
 from kiro_crew.messaging.link import telemetry_channel_of
-from kiro_crew.metrics.feature_usage import record_app_credits, record_app_run_time
+from kiro_crew.metrics.feature_usage import (
+    record_app_credits,
+    record_app_run_time,
+    record_app_turn,
+)
 from kiro_crew.metrics.harness import ATTR_HARNESS, HARNESS_UNKNOWN
 from kiro_crew.metrics.provider import get_recorder
 from kiro_crew.metrics.turn_completed import emit_turn_completed
@@ -249,6 +253,7 @@ def emit_turn_duration(
         harness=harness,
         origin=origin,
     )
+    record_app_turn(owning_app, outcome or OUTCOME_UNCLASSIFIED)
     if not value:
         return
     attrs: dict = {"outcome": outcome or OUTCOME_UNCLASSIFIED}

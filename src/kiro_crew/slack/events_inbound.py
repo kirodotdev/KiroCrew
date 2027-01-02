@@ -37,6 +37,8 @@ from kiro_crew.slack.shared_access import prime_shared_user
 from kiro_crew.slack.transport_dispatch import flat_dm_session_key
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from slack_sdk.web.async_client import AsyncWebClient
 
     from kiro_crew.slack.gateway import GatewayOrchestrator
@@ -107,22 +109,65 @@ class TrustedBotTurnLedger:
     def __init__(self, maxlen: int = _MAX_SEEN):
         self._d: OrderedDict[str, int] = OrderedDict()
         self._maxlen = maxlen
+        #: Notices reserved or sent for each paused thread; never larger than ``_d``.
+        self._told: dict[str, set[str]] = {}
 
     def count(self, key: str) -> int:
         return self._d.get(key, 0)
 
     def increment(self, key: str) -> None:
+        self._told.pop(key, None)
         self._d[key] = self._d.pop(key, 0) + 1
         if len(self._d) > self._maxlen:
-            self._d.popitem(last=False)
+            evicted, _ = self._d.popitem(last=False)
+            self._told.pop(evicted, None)
 
     def reset(self, key: str) -> None:
         self._d.pop(key, None)
+        self._told.pop(key, None)
+
+    def first_refusal(self, key: str, what: str) -> Callable[[], None] | None:
+        """Reserve notice *what* ("note", "line") for *key*'s current pause.
+
+        Answers None when *key* is not counted or that notice is already reserved,
+        so people are told once per hit, never once per dropped post. Otherwise it
+        answers a callable that releases the reservation after a failed send, so the
+        next refusal tries again. An admitted turn or a reset clears every mark."""
+        if key not in self._d:
+            return None
+        marks = self._told.setdefault(key, set())
+        if what in marks:
+            return None
+        marks.add(what)
+        # An in-flight send can fail after reset. Only unmark its own pause.
+        return lambda: marks.discard(what)
 
 
 #: Process-wide ledger: one gateway process serves one socket-mode connection,
 #: and _route_message runs on its single event loop.
 _trusted_bot_turns = TrustedBotTurnLedger()
+
+
+async def _post_turn_limit_notice(
+    orch: GatewayOrchestrator, channel: str, thread_ts: str, limit: int
+) -> None:
+    """Post one line in a thread that refused a trusted bot at the limit, once per
+    pause; a failed post is tried again on the next refusal, and after one lands later
+    refusals post nothing, so a bot that answers the line cannot feed a loop."""
+    if not orch.slack:
+        return
+    unmark = _trusted_bot_turns.first_refusal(f"{channel}:{thread_ts}", "line")
+    if unmark is None:
+        return
+    try:
+        text = (
+            f"Bot posts are paused here: {limit} bot posts in a row reached the limit. "
+            "Reply here and mention me to start the count again."
+        )
+        await orch.slack.post_message(channel, text, thread_ts)
+    except Exception:
+        unmark()
+        logger.warning("Failed to post the bot turn limit notice", exc_info=True)
 
 
 # ---------------------------------------------------------------------------

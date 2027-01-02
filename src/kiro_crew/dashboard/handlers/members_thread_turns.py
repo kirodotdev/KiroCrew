@@ -66,6 +66,11 @@ async def api_member_greet(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "invalid member slug", "code": "invalid_member_slug"}, status=400
         )
+    # Imported here: a module-level name would join the members facade's served set.
+    from kiro_crew.dashboard import tab_waits
+
+    if (loading := await tab_waits.hold_for_bot(request, slug)) is not None:
+        return loading
     try:
         # The tab's rendered language: the welcome's only language signal on
         # an install that follows the browser (mate_welcome.hidden_turn_language).
@@ -103,10 +108,10 @@ def _work_pending(slot: Any) -> bool:
     card offers no way to remove it refuses Fresh start forever.
     """
     # Imported here: a module-level name would join the members facade's served set.
-    from kiro_crew.dashboard.slot_queue_repository import is_held_queue_entry
+    from kiro_crew.dashboard.slot_queue_repository import holds_sendable_entry
 
     return (
-        any(not is_held_queue_entry(item) for item in slot._queue)
+        holds_sendable_entry(slot._queue)
         or bool(getattr(slot, "_pending_steers", None))
         or bool(getattr(slot, "_deferred_steers", None))
     )
@@ -179,6 +184,7 @@ async def api_member_fresh_start(request: web.Request) -> web.Response:
     """
     from kiro_crew import crew_pause
     from kiro_crew.dashboard import chat_handlers as ch
+    from kiro_crew.dashboard import tab_waits
     from kiro_crew.dashboard.chat_runner import _answer_slash_without_channel
 
     denied = await _deny_app_caller(request, "members.fresh_start")
@@ -205,6 +211,8 @@ async def api_member_fresh_start(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "invalid member slug", "code": "invalid_member_slug"}, status=400
         )
+    if (loading := await tab_waits.hold_for_bot(request, slug)) is not None:
+        return loading
     binding = await asyncio.to_thread(members_mod.read_dm_binding, slug)
     slot = state._slots.get(binding.get("slot_key", "")) if binding else None
     if (

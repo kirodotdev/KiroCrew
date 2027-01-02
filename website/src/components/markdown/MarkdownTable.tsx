@@ -194,7 +194,7 @@ export function MarkdownTable({ node, children }: { node?: HastElement; children
         // it over the neighbour; a header label ellipsizes (it never wraps).
         ? 'min-w-full border-collapse text-sm [overflow-wrap:normal] [word-break:normal] [&_tbody>tr:last-child>td]:border-b-0 [&_th]:overflow-hidden [&_th]:text-ellipsis [&_td]:overflow-hidden'
         : 'min-w-full border-collapse text-sm [overflow-wrap:normal] [word-break:normal] [&_tbody>tr:last-child>td]:border-b-0'}>{columns.colgroup}{children}</table>{columns.grips}</div>
-      <div className={`mt-0.5 flex items-center justify-end gap-1 select-none opacity-0 group-hover/table:opacity-100 group-focus-within/table:opacity-100 transition-opacity ${HOVER_NONE_ACTIONS_ROW_CLS}`}>
+      <div className={`mc-md-chrome mt-0.5 flex items-center justify-end gap-1 select-none opacity-0 group-hover/table:opacity-100 group-focus-within/table:opacity-100 transition-opacity ${HOVER_NONE_ACTIONS_ROW_CLS}`}>
         {/* Shown only where a table can widen (index.css: a top-level
             assistant table in an unbordered transcript bubble); everywhere
             else `.markdown-table-expand` stays display:none. The visible word
@@ -224,10 +224,10 @@ export function MarkdownTable({ node, children }: { node?: HastElement; children
           like the mermaid copy notice: one refused clipboard or storage write
           must not leave a permanent red line under the table in the transcript. */}
       {outcome.state === 'failed' && (
-        <ErrorNotice variant="inline" className="mt-1" message={i18nT('components.markdownRenderer.copy_failed')} onDismiss={() => setOutcome({ state: 'idle' })} />
+        <ErrorNotice variant="inline" className="mc-md-chrome mt-1" message={i18nT('components.markdownRenderer.copy_failed')} onDismiss={() => setOutcome({ state: 'idle' })} />
       )}
       {widthSaveFailed && (
-        <ErrorNotice variant="inline" className="mt-1" message={i18nT('components.markdownRenderer.table_width_not_saved')} onDismiss={() => setWidthSaveFailed(false)} />
+        <ErrorNotice variant="inline" className="mc-md-chrome mt-1" message={i18nT('components.markdownRenderer.table_width_not_saved')} onDismiss={() => setWidthSaveFailed(false)} />
       )}
     </div>
   )

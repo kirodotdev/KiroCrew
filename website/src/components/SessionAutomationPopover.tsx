@@ -1,9 +1,10 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { Activity, Goal, Radar, RotateCw, Square, Trash2, X } from 'lucide-react'
+import { offlineProps } from '../utils/offline'
+import { usePaneOnline } from '../lib/offlineReading'
+import { Activity, ChevronLeft, Goal, Radar, RotateCw, Square, Trash2, X } from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, ApiError, type MonitorWrite } from '../api/client'
 import {
-  activeMonitorKinds,
   deriveAutomationStatus,
   isBuiltInPullRequestMonitorKind,
   MONITOR_STATUS_KEYS,
@@ -19,13 +20,19 @@ import { fmtDateTimeNumeric, fmtNumber, fmtUnit, type FormatUnit } from '../i18n
 import { Badge, Btn, IconButton, Input, SendBtn } from './ui'
 import { uiLocation } from '../uiLocations/uiLocation'
 import { useGuidePredicate } from '../guide/guidePredicates'
-import { PopoverContent } from './ui/popover'
 import AutoNudgePopover, { type AutoNudgeLoop } from './AutoNudgePopover'
 import { i18nT } from '../i18n/t'
 import MonitorRadar from './MonitorRadar'
 import MonitorAlsoWakeList from './MonitorAlsoWakeList'
 import ErrorNotice from './ErrorNotice'
 import { useQueryIsFetching } from '../hooks/useQueryIsFetching'
+import WakeupsList from './wakeups/WakeupsList'
+import AddWakeupMenu, { type AddWakeupItem } from './wakeups/AddWakeupMenu'
+import { wakeupCountText, wakeupRows } from './wakeups/wakeupRows'
+import WakeupsSurface, { SheetHeader } from './wakeups/WakeupsSurface'
+import { useChatSchedules, useWakeupActions } from './wakeups/useChatWakeups'
+import ReadNotice from './wakeups/ReadNotice'
+import { useGuide } from '../guide/GuideContext'
 
 interface Props {
   slotKey: string
@@ -35,8 +42,10 @@ interface Props {
   onChange: (automation: AutomationRecord | null) => void
   /** True only after both per-slot REST reads prove creation cannot replace an unseen record. */
   creationReady?: boolean
-  /** The cold snapshot failed; create remains guarded while the server-backed legacy fallback stays reachable. */
+  /** The cold snapshot failed: the bounded view shows its notice, and the goal view withholds its create form. */
   snapshotFailed?: boolean
+  /** The cold snapshot has not yet proven that nothing is armed (first read, or the loop store still loading). */
+  absenceUnproven?: boolean
   interrupted?: boolean
   /** Crew/member sessions route ingress through their crew and cannot host direct monitor turns. */
   sessionMode?: string
@@ -58,7 +67,10 @@ type EditorState = {
   sourceId: string | null
 }
 
-type FormErrors = Partial<Record<keyof Draft | 'request', string>>
+/** `targetRequest` is the backend's refusal of the link itself, kept apart from
+ * `target` (the browser's own check) so a failed submission is announced as a
+ * blocking ErrorNotice beside the field rather than as a polite field hint. */
+type FormErrors = Partial<Record<keyof Draft | 'request' | 'targetRequest', string>>
 
 type Mutation = ({ captured: AutomationRecord | null; slotKey: string; editorKey: string } & (
   | { action: 'create'; payload: Parameters<typeof api.monitorCreate>[0] }
@@ -68,10 +80,11 @@ type Mutation = ({ captured: AutomationRecord | null; slotKey: string; editorKey
   | { action: 'restart'; id: string }
 ))
 
-function monitorRequestError(failure: unknown): string {
-  if (!(failure instanceof ApiError) || failure.status !== 400) {
-    return i18nT('components.sessionAutomationPopover.request_failed')
-  }
+/** A backend refusal of the link itself on a create or update is shown under
+ * the link field; any other failure is shown at the bottom of the form. */
+function monitorRequestError(failure: unknown, action: Mutation['action']): FormErrors {
+  const requestFailed = { request: i18nT('components.sessionAutomationPopover.request_failed') }
+  if (!(failure instanceof ApiError) || failure.status !== 400) return requestFailed
   let code = ''
   try {
     const body = JSON.parse(failure.body) as unknown
@@ -80,15 +93,18 @@ function monitorRequestError(failure: unknown): string {
       code = typeof rawCode === 'string' ? rawCode : ''
     }
   } catch {
-    return i18nT('components.sessionAutomationPopover.request_failed')
+    return requestFailed
   }
   if (code === 'gitlab_host_not_allowed') {
-    return i18nT('components.sessionAutomationPopover.gitlab_host_not_allowed')
+    return { request: i18nT('components.sessionAutomationPopover.gitlab_host_not_allowed') }
   }
   if (code === 'invalid_pull_request_url') {
-    return i18nT('components.sessionAutomationPopover.invalid_pull_request_url')
+    const message = i18nT('components.sessionAutomationPopover.invalid_pull_request_url')
+    // Only a create or update sends a link; the link field is not shown for
+    // the other actions, so their refusal stays at the bottom.
+    return action === 'create' || action === 'update' ? { targetRequest: message } : { request: message }
   }
-  return i18nT('components.sessionAutomationPopover.request_failed')
+  return requestFailed
 }
 
 const defaults = (): Draft => ({
@@ -167,6 +183,18 @@ function armedNow(current: AutomationRecord | null, pressed: AutoNudgeLoop, nowT
   return { ...current, nextDueAt: nowTs }
 }
 
+/** An https URL with a host and no credentials: the only shape the backend lets
+ * any monitored kind, built-in or contributed, claim. Anything else is refused
+ * here without a request. */
+function isHttpsUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw)
+    return url.protocol === 'https:' && !!url.hostname && !url.username && !url.password
+  } catch {
+    return false
+  }
+}
+
 function boundedInteger(
   raw: string,
   limits: { minimum: number; maximum: number },
@@ -221,9 +249,13 @@ export default function SessionAutomationPopover({
   onChange,
   creationReady = true,
   snapshotFailed = false,
+  absenceUnproven = false,
   interrupted = false,
   sessionMode = '',
 }: Props) {
+  const paneOnline = usePaneOnline()
+  const paneOnlineRef = useRef(paneOnline)
+  paneOnlineRef.current = paneOnline
   const monitor = automation?.kind === 'structured_monitor' ? automation : null
   /* WHICH VIEW THIS OPENS ON, and the goal loop is the default. The bounded
      monitor accepts exactly one thing -- a pull request URL, validated against
@@ -248,6 +280,12 @@ export default function SessionAutomationPopover({
   const [errorsByEditor, setErrorsByEditor] = useState<Record<string, FormErrors>>({})
   const editor = editors[editorKey] ?? incomingEditor()
   const errors = errorsByEditor[editorKey] ?? {}
+  /* THE WAKE-UP LIST. A chat with a schedule opens on the list of every wake-up it holds;
+     one with only a goal loop or a watch opens on that editor, as before. `editor` is a
+     row opened from the list, which shows an "All wake-ups" link back. */
+  const [wakeupView, setWakeupView] = useState<'list' | 'editor'>('list')
+  /** The person pressed "All wake-ups": the list shows even while a guide runs. */
+  const [listChosen, setListChosen] = useState(false)
   const [confirmStop, setConfirmStop] = useState(false)
   /* Separate from confirmStop: the two act on different states and one erases.
      A shared flag would let a stop confirmation land on the clear. */
@@ -285,9 +323,13 @@ export default function SessionAutomationPopover({
   }
   /* Both read-failure notices sit behind the request error: a failed save is
      what the reader must act on first, and stacking a read alert under it puts
-     two unrelated errors in front of them at once. */
-  const ceilingFailed = !errors.request && liveCeiling.isError
-  const snapshotNoticeDue = !errors.request && snapshotFailed
+     two unrelated errors in front of them at once. A refused link counts only
+     while its field is shown: a monitor that stops keeps its id, so the editor
+     keeps the refusal, but the terminal view has no field to show or clear it. */
+  const targetRequestShown = !!errors.targetRequest && !monitor?.terminal
+  const requestFailed = !!errors.request || targetRequestShown
+  const ceilingFailed = !requestFailed && liveCeiling.isError
+  const snapshotNoticeDue = !requestFailed && snapshotFailed
 
   useEffect(() => {
     if (!open) return
@@ -300,6 +342,8 @@ export default function SessionAutomationPopover({
        draft is not lost by this; it stays keyed on the editor and is there
        again the moment the offer is pressed. */
     setBoundedModeSlot(automation?.kind === 'structured_monitor' ? slotKey : null)
+    setWakeupView('list')
+    setListChosen(false)
     setConfirmStop(false)
     setConfirmClear(false)
   }, [open, automation?.id, automation?.kind, slotKey])
@@ -337,6 +381,9 @@ export default function SessionAutomationPopover({
 
   const mutation = useMutation({
     mutationFn: (request: Mutation) => {
+      // Every monitor write goes through here; one left open as the pane went
+      // offline is refused before its request, and its dialog stays as it is.
+      if (!paneOnlineRef.current) return Promise.reject(new Error(i18nT('utils.offline.gateway_offline_reconnect', { action: i18nT('utils.offline.set_goals') })))
       if (request.action === 'create') return api.monitorCreate(request.payload)
       if (request.action === 'update') return api.monitorUpdate(request.id, request.payload)
       if (request.action === 'stop') return api.monitorStop(request.id)
@@ -369,9 +416,7 @@ export default function SessionAutomationPopover({
     onError: (failure, request) => {
       setErrorsByEditor(current => ({
         ...current,
-        [request.editorKey]: {
-          request: monitorRequestError(failure),
-        },
+        [request.editorKey]: monitorRequestError(failure, request.action),
       }))
     },
   })
@@ -380,6 +425,13 @@ export default function SessionAutomationPopover({
   const status = monitor ? deriveAutomationStatus(monitor) : 'arm_pending'
   const statusLabel = i18nT(MONITOR_STATUS_KEYS[status])
   const legacyLoop = automation?.kind === 'legacy_goal_loop' ? automation : null
+  /* The goal editor with no loop IS the create form. Until the per-slot read
+     has proved nothing is armed (a restart can answer before the loop store
+     has loaded), it says the state is loading or could not be read instead. A
+     background re-read of a proven answer keeps the form. */
+  const legacyAbsenceUnknown = legacyLoop ? null
+    : snapshotFailed ? 'failed' as const
+      : absenceUnproven ? 'loading' as const : null
   const legacyCycle = legacyLoop?.maxCycles
     ? `${legacyLoop.cycleCount}/${legacyLoop.maxCycles}`
     : String(legacyLoop?.cycleCount ?? 0)
@@ -409,16 +461,20 @@ export default function SessionAutomationPopover({
     }))
     setErrorsByEditor(current => {
       const slotErrors = current[editorKey] ?? {}
-      if (!slotErrors[field] && !slotErrors.request) return current
+      const clearsTargetRequest = field === 'target' && !!slotErrors.targetRequest
+      if (!slotErrors[field] && !slotErrors.request && !clearsTargetRequest) return current
       const next = { ...slotErrors }
       delete next[field]
       delete next.request
+      if (field === 'target') delete next.targetRequest
       return { ...current, [editorKey]: next }
     })
   }
 
   function writeMonitor() {
-    if (sessionModeUnsupported) return
+    // A popover left open as the pane went offline: its launcher is marked,
+    // Start is not, so refuse the write here.
+    if (sessionModeUnsupported || !paneOnline) return
     if (!editedMonitor && !creationReady) return
     if (editedMonitor && !hasDirtyFields) return
     const cadence = boundedInteger(draft.cadence, STRUCTURED_MONITOR_LIMITS.cadenceSecs)
@@ -438,9 +494,11 @@ export default function SessionAutomationPopover({
     // Only the built-in kinds have a client-side parser. A contributed kind's
     // target is sent trimmed for the backend's kind-specific validation and a
     // refusal is surfaced through the mutation's error path: when editing a
-    // contributed-kind monitor (`api_monitor_update`), and when creating from a
-    // URL no built-in parser accepts while an edition contributed a kind, which
-    // goes out with no `kind` for `api_monitor_create` to infer.
+    // contributed-kind monitor (`api_monitor_update`), and when creating from an
+    // https URL no built-in parser accepts, which goes out with no `kind` for
+    // `api_monitor_create` to infer. That create path does not wait for the
+    // runtime kind list: the backend tries every registered parser and refuses
+    // a URL none accepts, so a missing or late contract cannot block it.
     const editingContributedKind = !!editedMonitor
       && !isBuiltInPullRequestMonitorKind(editedMonitor.monitorKind)
     if (validates('target') && !draft.target.trim()) {
@@ -450,7 +508,7 @@ export default function SessionAutomationPopover({
       ? null
       : normalizePullRequestMonitorTarget(draft.target.trim())
     const creatingContributedKind = !editedMonitor && !normalizedTarget
-      && [...activeMonitorKinds()].some(kind => !isBuiltInPullRequestMonitorKind(kind))
+      && isHttpsUrl(draft.target.trim())
     if (!editingContributedKind && !creatingContributedKind) {
       if (validates('target') && draft.target.trim() && !normalizedTarget) {
         nextErrors.target = i18nT('components.sessionAutomationPopover.invalid_pull_request_url')
@@ -539,6 +597,73 @@ export default function SessionAutomationPopover({
     })
   }
 
+  /** A written loop or watch record from the list (or null once removed), kept only while
+   *  the parent still holds the record the press was made on, as `onChange` below. */
+  function applyRecord(captured: AutomationRecord | null, next: AutomationRecord | null) {
+    if (automationRef.current !== captured) {
+      queryClient.invalidateQueries({ queryKey: ['session-automation', slotKey] })
+      return
+    }
+    onChange(next)
+  }
+  const chatSchedules = useChatSchedules(slotKey, open)
+  const wakeupActions = useWakeupActions(slotKey, next => applyRecord(automation, next))
+  const listMode = chatSchedules.schedules.length > 0
+  /* A running guide whose step points at the editor's Pause or Stop monitor finds it in the
+     editor, so the list waits for it, unless the person asked for the list. */
+  const guideView = useGuide()?.view
+  const guideStatus = guideView?.guide.status
+  const guideStep = guideView?.step
+  const guideTarget = guideStep?.target.kind === 'location' ? guideStep.target.id : ''
+  const guiding = (guideStatus === 'active' || guideStatus === 'target_missing') && (
+    guideTarget === 'composer.automation.pause' || guideTarget === 'composer.automation.stop-monitor'
+    || !!guideStep?.requires?.some(id => id === 'goal_loop_running' || id === 'monitor_running'))
+  const showList = listMode && wakeupView === 'list' && (!guiding || listChosen)
+  // The goal loop row's countdown is worded when the rows are built, so it ticks here.
+  const [nowTs, setNowTs] = useState(() => Date.now() / 1000)
+  useEffect(() => {
+    if (!open || !showList) return
+    setNowTs(Date.now() / 1000)
+    const timer = setInterval(() => setNowTs(Date.now() / 1000), 1000)
+    return () => clearInterval(timer)
+  }, [open, showList])
+  const rows = wakeupRows(automation, chatSchedules.schedules, nowTs)
+  /* What "Add a wake-up" offers: a chat holds one goal loop or one pull request watch, so
+     with either one present there is nothing to add, and the line is not shown. */
+  const addItems: AddWakeupItem[] = automation ? [] : [
+    { kind: 'goal_loop', onSelect: () => { setBoundedModeSlot(null); setWakeupView('editor') } },
+    { kind: 'pull_request_watch', onSelect: () => { setBoundedModeSlot(slotKey); setWakeupView('editor') } },
+  ]
+  const backToList = listMode ? (
+    <Btn
+      type="button"
+      data-testid="wakeups-back"
+      onClick={() => { setWakeupView('list'); setListChosen(true) }}
+      className="mb-2 gap-0.5 border-none bg-transparent p-0 text-[12px] text-accent hover:bg-transparent hover:underline"
+    >
+      <ChevronLeft size={14} aria-hidden /> {i18nT('components.wakeupsList.all_wakeups')}
+    </Btn>
+  ) : null
+  /* The schedules could not be read and none is known: the editor below may not be all that
+     wakes this chat, so it says so. A chat whose read works shows nothing here. */
+  const schedulesUnknown = !listMode && chatSchedules.failed ? (
+    /* No hand-off: the editor below may hold an unsaved goal, idle and max-cycle edit. */
+    <ReadNotice
+      message={i18nT('components.wakeupsList.read_failed_wakeups')}
+      onRetry={chatSchedules.refetch}
+      testId="wakeups-read-failed"
+      handoff={false}
+    />
+  ) : null
+  const editorHeader = backToList || schedulesUnknown ? <>{backToList}{schedulesUnknown}</> : null
+  /* The footer sits under the goal editor, so it does not offer the goal loop it already shows. */
+  const footerItems = addItems.filter(item => item.kind !== 'goal_loop')
+  const addFooter = !listMode && footerItems.length > 0 ? (
+    <div className="mt-3 border-t border-border pt-2" data-testid="add-wakeup-footer">
+      <AddWakeupMenu items={footerItems} />
+    </div>
+  ) : null
+
   return (
     <AutoNudgePopover
       key={legacyLoop?.id ?? `bounded:${slotKey}`}
@@ -565,16 +690,28 @@ export default function SessionAutomationPopover({
         if (armed) onChange(armed)
       }}
       onSetUpBoundedMonitor={legacyLoop ? undefined : () => setBoundedModeSlot(slotKey)}
+      header={editorHeader}
+      footer={addFooter}
+      absenceUnknown={legacyAbsenceUnknown}
+      startBlocked={!legacyLoop && !creationReady}
+      onRetryRead={() => {
+        void queryClient.refetchQueries({ queryKey: ['session-automation', slotKey], exact: true })
+      }}
       writeDisabled={sessionModeUnsupported}
       interrupted={interrupted}
       trigger={(
         <IconButton
           // Inline, not a variable: the index reads this label's catalog keys.
-          aria-label={legacyLoop?.active
+          /* In the list the number is how many wake-ups the chat holds; the tip says so. */
+          {...(listMode ? { title: i18nT('components.wakeupsList.title', { count: rows.length }) } : {})}
+          aria-label={listMode
+            ? i18nT('components.wakeupsList.title', { count: rows.length })
+            : legacyLoop?.active
             ? i18nT(interrupted ? 'components.autoNudgePopover.goal_interrupted_cycle' : 'components.autoNudgePopover.goal_active_cycle', { cycle: legacyCycle })
             : monitor
               ? i18nT('components.sessionAutomationPopover.monitor_status', { status: statusLabel })
               : i18nT('components.autoNudgePopover.set_a_goal')}
+          {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.set_goals')))}
           {...uiLocation('composer.automation')}
           variant={monitor?.active || legacyLoop?.active ? 'active' : 'default'}
           /* IconButton is a plain block button, so without a flex row the
@@ -589,26 +726,54 @@ export default function SessionAutomationPopover({
               fixes in the label -- and there is no probing to depict. Once
               anything IS armed the radar is accurate and carries the
               action-running pulse. */}
-          {monitor || legacyLoop ? (
+          {listMode ? (
+            <>
+              <MonitorRadar actionRunning={status === 'action_running'} />
+              <span className="text-[11px]" data-testid="wakeups-count">{wakeupCountText(rows.length)}</span>
+            </>
+          ) : monitor || legacyLoop ? (
             <MonitorRadar actionRunning={status === 'action_running'} />
           ) : (
             <Goal className="lucide-inline shrink-0" aria-hidden />
           )}
-          {monitor ? (
+          {listMode ? null : monitor ? (
             <span className="text-[11px] font-mono">{fmtNumber(monitor.usage.probes)}</span>
           ) : legacyLoop?.cycleCount ? (
             <span className="text-[11px] font-mono">{legacyCycle}</span>
           ) : null}
         </IconButton>
       )}
-      content={legacyView ? undefined : (
-        <PopoverContent
+      content={showList ? (
+        <WakeupsList
+          rows={rows}
+          actions={wakeupActions}
+          onEdit={row => {
+            setBoundedModeSlot(row.kind === 'pull_request_watch' ? slotKey : null)
+            setWakeupView('editor')
+          }}
+          onClose={() => requestOpenChange(false)}
+          // Add only once the slot read proved nothing is armed: a chat holds one loop or watch.
+          addItems={snapshotFailed || absenceUnproven ? [] : addItems}
+          schedulesReadFailed={chatSchedules.failed}
+          onRetrySchedules={chatSchedules.refetch}
+          loopReadFailed={snapshotFailed}
+          onRetryLoop={() => {
+            void queryClient.refetchQueries({ queryKey: ['session-automation', slotKey], exact: true })
+          }}
+          loopWritesDisabled={sessionModeUnsupported}
+        />
+      ) : legacyView ? undefined : (
+        <WakeupsSurface
           side="top"
           align="start"
           className="w-[min(calc(100vw-1rem),32rem)] max-h-[min(80vh,42rem)] flex flex-col p-0 text-[12px]"
+          sheetLabel={i18nT('components.sessionAutomationPopover.title')}
+          /* Its own parts are padded, and its action row stays below the scrolling form. */
+          flush
         >
         <div className="min-h-0 overflow-y-auto px-4 pt-4 pb-1">
-        <div className="flex items-start justify-between gap-3 mb-3">
+        {editorHeader}
+        <SheetHeader className="flex items-start justify-between gap-3 mb-3">
           <div className="min-w-0">
             <h2 className="flex items-center gap-2 text-sm font-semibold text-text">
               <Radar className="lucide-inline text-accent shrink-0" aria-hidden />
@@ -621,7 +786,7 @@ export default function SessionAutomationPopover({
           <IconButton aria-label={i18nT('components.sessionAutomationPopover.close')} onClick={() => requestOpenChange(false)}>
             <X className="lucide-inline" aria-hidden />
           </IconButton>
-        </div>
+        </SheetHeader>
 
         {sessionModeUnsupported ? (
           <p
@@ -638,7 +803,8 @@ export default function SessionAutomationPopover({
               <Badge variant={terminal ? (status === 'success' ? 'ok' : status === 'blocked' ? 'err' : 'warn') : 'aim'}>
                 {statusLabel}
               </Badge>
-              <span className="min-w-0 truncate text-muted" translate="no">{monitor.target}</span>
+              {/* Wraps: a stopped watch hides its URL field, so this is its only full copy. */}
+              <span className="min-w-0 break-all text-muted" translate="no">{monitor.target}</span>
             </div>
             {monitor.alsoWakeOn ? (
               <MonitorAlsoWakeList extras={monitor.alsoWakeOn} stopped={!!terminal} />
@@ -742,13 +908,23 @@ export default function SessionAutomationPopover({
                 onChange={event => updateDraft('target', event.target.value)}
                 placeholder={i18nT('components.sessionAutomationPopover.pull_request_url_placeholder')}
                 aria-labelledby={`${id}-target-label`}
-                aria-invalid={!!errors.target}
-                aria-describedby={`${id}-target-help${errors.target ? ` ${id}-target-error` : ''}`}
+                aria-invalid={!!errors.target || !!errors.targetRequest}
+                aria-describedby={[
+                  `${id}-target-help`,
+                  errors.target ? `${id}-target-error` : '',
+                  errors.targetRequest ? `${id}-target-request-error` : '',
+                ].filter(Boolean).join(' ')}
               />
               <p id={`${id}-target-help`} className="text-[11px] text-muted">
                 {i18nT('components.sessionAutomationPopover.supported_source_providers')}
               </p>
               <FieldError id={`${id}-target-error`} message={errors.target} />
+              {/* No hand-off: navigating away would discard the unsaved monitor draft. */}
+              <ErrorNotice
+                id={`${id}-target-request-error`}
+                message={errors.targetRequest}
+                testId="monitor-target-request-error"
+              />
             </div>
             <div className="grid grid-cols-1 min-[390px]:grid-cols-2 gap-3">
               <div className={fieldClass}>
@@ -876,7 +1052,7 @@ export default function SessionAutomationPopover({
         ) : null}
 
         {/* No hand-off: navigating away would discard the unsaved monitor draft. */}
-        <ErrorNotice message={errors.request} className="mt-3" />
+        <ErrorNotice message={errors.request} className="mt-3" testId="monitor-request-error" />
         {ceilingFailed || snapshotNoticeDue ? (
           <div className="mt-3 space-y-2">
             {/* ONE notice for the two reads that can fail together. The snapshot
@@ -928,7 +1104,7 @@ export default function SessionAutomationPopover({
               </Btn>
               <SendBtn
                 type="button"
-                disabled={busy || !creationReady || sessionModeUnsupported}
+                disabled={busy || !creationReady || sessionModeUnsupported || !paneOnline}
                 onClick={writeMonitor}
               >
                 {i18nT('components.sessionAutomationPopover.start_monitor')}
@@ -941,7 +1117,7 @@ export default function SessionAutomationPopover({
                 <Btn
                   type="button"
                   danger
-                  disabled={busy}
+                  disabled={busy || !paneOnline}
                   data-testid="monitor-confirm-clear"
                   onClick={() => mutation.mutate({
                     action: 'clear',
@@ -973,7 +1149,7 @@ export default function SessionAutomationPopover({
                 </Btn>
                 <SendBtn
                   type="button"
-                  disabled={busy || !monitor.actionable || sessionModeUnsupported}
+                  disabled={busy || !monitor.actionable || sessionModeUnsupported || !paneOnline}
                   onClick={() => mutation.mutate({
                     action: 'restart',
                     id: monitor.id,
@@ -989,14 +1165,14 @@ export default function SessionAutomationPopover({
           ) : confirmStop ? (
             <>
               <Btn type="button" disabled={busy} onClick={() => setConfirmStop(false)}>{i18nT('components.sessionAutomationPopover.cancel')}</Btn>
-              <Btn type="button" danger disabled={busy} onClick={() => mutation.mutate({ action: 'stop', id: monitor.id, captured: automation, slotKey, editorKey })}>{i18nT('components.sessionAutomationPopover.confirm_stop')}</Btn>
+              <Btn type="button" danger disabled={busy || !paneOnline} onClick={() => mutation.mutate({ action: 'stop', id: monitor.id, captured: automation, slotKey, editorKey })}>{i18nT('components.sessionAutomationPopover.confirm_stop')}</Btn>
             </>
           ) : (
             <>
-              <Btn type="button" danger disabled={busy} onClick={() => setConfirmStop(true)} {...uiLocation('composer.automation.stop-monitor')}><Square className="lucide-inline" aria-hidden /> {i18nT('components.sessionAutomationPopover.stop_monitor')}</Btn>
+              <Btn type="button" danger disabled={busy || !paneOnline} onClick={() => setConfirmStop(true)} {...uiLocation('composer.automation.stop-monitor')}><Square className="lucide-inline" aria-hidden /> {i18nT('components.sessionAutomationPopover.stop_monitor')}</Btn>
               <SendBtn
                 type="button"
-                disabled={busy || !monitor.actionable || !hasDirtyFields || sessionModeUnsupported}
+                disabled={busy || !monitor.actionable || !hasDirtyFields || sessionModeUnsupported || !paneOnline}
                 onClick={writeMonitor}
               >
                 <Activity className="lucide-inline" aria-hidden />{' '}
@@ -1005,7 +1181,7 @@ export default function SessionAutomationPopover({
             </>
           )}
         </div>
-        </PopoverContent>
+        </WakeupsSurface>
       )}
     />
   )

@@ -1,5 +1,6 @@
 # Kiro Crew accepts no new built-in apps; existing built-ins move to dedicated repositories listed in the official registry
 
+Summary: Kiro Crew accepts no new built-in app: every app, first-party included, lives in a dedicated GitHub repository listed in the official registry (`kirodotdev/KiroCrewApps`), and the built-ins that still ship move to dedicated repositories in stages without changing anything for people who already use them.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-01
 

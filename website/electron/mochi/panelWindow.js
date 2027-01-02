@@ -27,7 +27,9 @@ const fs = require("fs");
 const { revealLocalFile } = require("../app-local-files");
 const { mochiPageUrl } = require("./pageUrl");
 const { registerCaptureSurface } = require("../capture-trust");
+const { registerTunnelDocument } = require("../permission-handler");
 const { onQuitForUpdate } = require("../close-action");
+const { suspendCaptureSurfaceWhile } = require("../capture-trust");
 
 // Returns the dashboard main window (a BaseWindow owned by main.js) or null.
 // Wired at init via setMainWindowGetter so the panel-close path can keep the
@@ -168,6 +170,33 @@ if (app && typeof app.on === "function") {
 // back (#29449, see close-action.js).
 onQuitForUpdate(autoUpdater, () => { isQuitting = true; });
 
+/**
+ * The value returned by the switch that createPanelWindow gives
+ * suspendCaptureSurfaceWhile (capture-trust.js) for a new window's
+ * webContents, before its registerCaptureSurface call. capture-trust.js says
+ * what the capture gate and isSuspendedCaptureRequest do with a switch's
+ * answer. session-security.js passes isSuspendedCaptureRequest to
+ * display-media.js, which asks it about a request the gate passed once the
+ * screen sources are here and hands over nothing on a truthy answer. In
+ * mochi/test/panelWindow.test.js a panel page's request is refused while this
+ * is true and granted after setPanelTarget.
+ *
+ * hidePanelOnDisable sets it to true. mochi/index.js has one call site of
+ * that, in the branch of reconcileMochi whose test is `state === "hosted" ||
+ * (state === "disabled" && hostDisabledMeansTeardown(...))`. setPanelTarget
+ * sets it to false. mochi/index.js has one call site of that, after that
+ * branch's return and before the openPetWindow call that follows it. A tick
+ * whose state is "unknown" returns before that branch.
+ *
+ * It is one value, not one per window: hidePanelOnDisable hides a visible
+ * panel window and does not destroy it, and the mochi-pet:open-chat handler
+ * (bindPanelIpc) can then show that window, or make a new one when there is
+ * none, with no reconcile tick in between. createPanelWindow sets
+ * pet-preload.js as the window's preload, and that file's `openChat` sends
+ * that message.
+ */
+let panelCaptureOff = false;
+
 // Whether the panel was visible when the reconcile loop last HID it on disable,
 // so re-enable can restore exactly that. Distinct from a user dismissal: a user
 // close (close -> hide) clears this so re-enabling does NOT resurrect a panel
@@ -240,6 +269,10 @@ function createPanelWindow(baseUrl, token = "") {
     trafficLightPosition: { x: -100, y: -100 },
     transparent: false,
     backgroundColor: "#0f1117",
+    // Not fullscreenable: a fullscreenable window created while the app is in native
+    // full screen gets a full-screen Space of its own on macOS, and the display
+    // switches to it, hiding the main window. snipWindow.js does the same.
+    fullscreenable: false,
     resizable: true,
     // Below ~300px the chat header's toggle row and the composer's send button
     // start overlapping; the docked side panels have their own widths on top.
@@ -255,13 +288,22 @@ function createPanelWindow(baseUrl, token = "") {
     },
   });
 
+  // The window's capture switch. It is given here, before the register call
+  // below. panelCaptureOff can already be true at this point.
+  suspendCaptureSurfaceWhile(win.webContents, () => panelCaptureOff);
+
   // MochiSnipHost captures from this window when no crop window is available,
   // so it is one of the app's capture surfaces. The will-navigate guard below
   // keeps it on baseUrl; registering the origin is what makes that checkable
   // at capture time rather than assumed.
   registerCaptureSurface(win.webContents, baseUrl);
+  // A remote crew's panel is trusted for its permissions on this origin only.
+  registerTunnelDocument(win.webContents, baseUrl);
   win.loadURL(mochiPageUrl(baseUrl, "panel.html", token));
-  win.setVisibleOnAllWorkspaces(true);
+  // On every Space. Without `skipTransformProcessType`, Electron on macOS shows the
+  // app in the Dock again here, and while the app is active that hands activation to
+  // the Dock and takes it back a moment later. The app is already Regular.
+  win.setVisibleOnAllWorkspaces(true, { skipTransformProcessType: true });
   // "floating" (not "screen-saver"): the panel should sit above ordinary
   // windows but BELOW the pet, so the pet is never hidden behind its own panel.
   win.setAlwaysOnTop(true, "floating");
@@ -513,8 +555,12 @@ function isPanelWindowOpen() {
  * rather than destroy to keep the session, and record that it WAS visible so
  * re-enable can bring it back. Guarded on isVisible() so repeated disabled ticks
  * cannot clobber the remembered state to false after the first hide.
+ *
+ * Sets panelCaptureOff to true in its first statement, with or without a
+ * panel window.
  */
 function hidePanelOnDisable() {
+  panelCaptureOff = true;
   if (panelWindow && !panelWindow.isDestroyed() && panelWindow.isVisible()) {
     wasVisibleBeforeHide = true;
     panelWindow.hide();
@@ -566,10 +612,14 @@ function restorePanelOnEnable(baseUrl, token = "") {
 /**
  * Point the panel (and the pet's menu actions) at a gateway. Called every
  * reconcile tick so a `petInstance` switch reaches the one-shot IPC handlers.
+ *
+ * Sets panelCaptureOff to false. Its one call site in mochi/index.js comes
+ * before the openPetWindow call that follows it in reconcileMochi.
  */
 function setPanelTarget(baseUrl, token = "") {
   if (baseUrl) currentBaseUrl = baseUrl;
   currentToken = token || "";
+  panelCaptureOff = false;
 }
 
 function bindPanelIpc(baseUrl) {

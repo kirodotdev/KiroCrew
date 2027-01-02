@@ -2,7 +2,7 @@
  * Graceful gateway stop, extracted from main.js for testability.
  *
  * The embedded Python gateway is a long-running child process. Before quit
- * (and before any Squirrel auto-update bundle swap) it must be stopped
+ * (and before any auto-update swaps the bundle) it must be stopped
  * cleanly: POST /api/shutdown so it flushes session/memory/cron state and
  * exits itself, falling back to SIGTERM then SIGKILL. main.js injects the live
  * child process + module-level config; tests inject a real spawned process and
@@ -13,6 +13,7 @@
 const http = require("http");
 const fs = require("fs");
 const path = require("path");
+const { gatewaySocketPath, isStaleSocket } = require("./gateway-socket");
 const { dialTarget, listenerSecretsFor } = require("./local-token");
 
 const KIROCREW_EXE_NAMES = new Set(["kirocrew", "kirocrew-backend"]);
@@ -364,7 +365,8 @@ async function postShutdown({
   userStop = false,
   // True when the app relaunches right after this stop. The gateway then records
   // the chats it cuts as a planned restart's, so the next start resumes them even
-  // on the same build.
+  // on the same build. "overnight" for the overnight update's relaunch: the
+  // gateway also keeps the session yeses across it (relaunch-intent.js restartKind).
   restart = false,
 }) {
   const target = dialTarget(backendUrl);
@@ -385,7 +387,8 @@ async function postShutdown({
 
   const body = userStop
     ? JSON.stringify({ user_stop: true })
-    : restart ? JSON.stringify({ restart: true }) : "";
+    : restart === "overnight" ? JSON.stringify({ restart: true, overnight: true })
+      : restart ? JSON.stringify({ restart: true }) : "";
   const attempt = (secret) => new Promise((resolve) => {
     const headers = { "X-Local-Secret": secret };
     if (body) {
@@ -509,9 +512,11 @@ async function askGatewayIdle({
         } else resolve(unreadable);
       });
     };
-    const attempt = (secret) => new Promise((resolve) => {
+    const socket = gatewaySocketPath({ backendUrl, home: kirocrewHome, fsMod, pathMod });
+    const attempt = (secret, socketPath = socket) => new Promise((resolve) => {
       const req = httpMod.request(
         {
+          ...(socketPath ? { socketPath } : {}),
           hostname: u.hostname,
           port: u.port,
           path: u.pathname,
@@ -527,7 +532,7 @@ async function askGatewayIdle({
           try { read(req, res, resolve); } catch { resolve(down); }
         },
       );
-      req.on("error", () => resolve(down));
+      req.on("error", (error) => resolve(socketPath && isStaleSocket(error) ? attempt(secret, "") : down));
       req.on("timeout", () => { req.destroy(); resolve(down); });
       req.end(body);
     });
@@ -731,6 +736,8 @@ function syncDir(dir, fsMod) {
  *   (`gateway_shutdown_budget.GRACEFUL_SHUTDOWN_SECS`). Worst case this adds
  *   that much to the stop: only when a shim outlived timeoutMs AND its gateway
  *   ignores SIGTERM -- the case where the alternative is a lost flush.
+ * @param {() => void} [opts.onAccepted] called when the gateway accepted
+ *   /api/shutdown: from then on it ends itself, whether or not the caller waits.
  * @returns {Promise<void>}
  */
 async function stopGatewayGracefully(
@@ -756,6 +763,7 @@ async function stopGatewayGracefully(
     userStop = false,
     // A stop before the app's own relaunch: passed to postShutdown, see there.
     restart = false,
+    onAccepted = () => {},
   } = {}
 ) {
   // A Quit marks its stop first, before anything is sent, and also when the child
@@ -797,20 +805,28 @@ async function stopGatewayGracefully(
     // while the kill was still in flight and the auto-update caller would swap the
     // app's files underneath a live gateway.
     //
-    // A REJECTION still falls back to the single-pid kill. windowsTaskkill fails
-    // closed by design when its identity probe cannot run or the pid was recycled,
-    // and a swallowed rejection would leave no kill attempted at all — strictly
-    // worse than what it replaced. Losing the descendants is a leak; losing the
-    // parent as well is corruption, so the floor is unconditional.
+    // A REJECTION still falls back to the single-pid kill. taskkill can fail to
+    // start, time out or exit non-zero, and a swallowed rejection would leave no
+    // kill attempted at all — strictly worse than what it replaced. Losing the
+    // descendants is a leak; losing the parent as well is corruption, so the
+    // floor is unconditional.
     const killWith = (signal) => {
       const killPid = () => {
         if (proc.exitCode === null) { try { proc.kill(signal); } catch {} }
       };
       if (useTreeKill) {
+        // A child a signal killed keeps exitCode null, and its pid may already
+        // belong to another process.
+        if (proc.signalCode) {
+          clearTimeout(killTimer);
+          clearTimeout(hardTimer);
+          done();
+          return;
+        }
         treeKillInFlight = killTreeFn(proc.pid).catch((err) => {
           // The code only: an exec error's message carries taskkill's path and
           // output. A rejection with neither code nor signal was refused before
-          // taskkill ran, as windowsTaskkill's identity check does.
+          // taskkill ran.
           const code = (err && (err.code ?? err.signal)) ?? "refused";
           log(`gateway tree kill failed for pid=${proc.pid}: ${code}; falling back to a single-pid kill`);
           killPid();
@@ -857,6 +873,7 @@ async function stopGatewayGracefully(
     proc.once("exit", () => { clearTimeout(killTimer); clearTimeout(hardTimer); });
     // Prefer the clean endpoint; kill only if it didn't take.
     postShutdownFn({ backendUrl, kirocrewHome, httpMod, fsMod, pathMod, userStop, restart }).then((ok) => {
+      if (ok) onAccepted();
       if (ok || proc.exitCode !== null) return;
       killWith("SIGTERM");
     });

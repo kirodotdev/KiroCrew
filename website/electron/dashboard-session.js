@@ -129,14 +129,7 @@ function openDashboardSession(win, base, slotKey, { showApp, focusApp } = {}, cr
   const route = crewId ? crewChatRoute(crewId, slotKey) : `/chat?sid=${encodeURIComponent(slotKey)}`;
   // A request that NAMES a session must fail whole, before the window moves.
   if (slotKey && (!ready || !route)) return false;
-  // A user-intent show, like the tray's and the summon hotkey's: a close-to-tray
-  // hide still pending would hide the window again right after this show.
-  cancelPendingTrayHide(win);
-  if (typeof showApp === "function") showApp();
-  if (win.isMinimized()) win.restore();
-  win.show();
-  win.focus();
-  if (typeof focusApp === "function") focusApp();
+  surface(win, { showApp, focusApp });
   // SURFACING and ACKNOWLEDGING are different answers, and the return value is
   // the second one. Raising a loading window is honest and useful; claiming the
   // session has somewhere to be acted on is not. So the window comes forward and
@@ -146,4 +139,67 @@ function openDashboardSession(win, base, slotKey, { showApp, focusApp } = {}, cr
   return true;
 }
 
-module.exports = { hostsDashboard, openDashboardSession, showsForeignOrigin };
+/**
+ * Bring *win* forward: a user-intent show, like the tray's and the summon hotkey's.
+ * A close-to-tray hide still pending would hide the window again right after it.
+ */
+function surface(win, { showApp, focusApp } = {}) {
+  cancelPendingTrayHide(win);
+  if (typeof showApp === "function") showApp();
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+  if (typeof focusApp === "function") focusApp();
+}
+
+/**
+ * Raise the dashboard window and route it to *route*, a path inside the dashboard
+ * (a page or a setting row, as the dashboard's location index names it).
+ *
+ * Stricter than a session open: nothing moves unless the dashboard itself is loaded
+ * to take the route, since a route that lands nowhere opened nothing. Not main.js
+ * `deliverDeepLink`: that raises the main window even with another dashboard window in
+ * front, and an open takes the one in front, as a session's does.
+ *
+ * @param {object|null} win the dashboard window to use.
+ * @param {string} base the backend URL.
+ * @param {string} route an absolute in-app path ("/settings/agent?highlight=..."),
+ *   never "//host" (the page's own navigate listener refuses one too).
+ * @param {{ showApp?: () => void, focusApp?: () => void, takesRoute?: (contents: object) => boolean }} [hooks]
+ *   as for a session; `takesRoute` says whether the page has mounted its `navigate`
+ *   listener (deep-link-handler.js `installNavigateReady`).
+ * @returns {boolean} true when the window came forward and the route was sent.
+ */
+function openDashboardRoute(win, base, route, hooks = {}) {
+  if (typeof route !== "string" || !route.startsWith("/") || route.startsWith("//")) return false;
+  if (!win || win.isDestroyed()) return false;
+  const view = win._mcView;
+  const wc = view && view.webContents;
+  if (!wc || wc.isDestroyed() || !hostsDashboard(wc, base)) return false;
+  // A page that reloads already has this origin, and a route sent to it is lost.
+  if (wc.isLoadingMainFrame()) return false;
+  if (typeof hooks.takesRoute === "function" && !hooks.takesRoute(wc)) return false;
+  surface(win, hooks);
+  wc.send("navigate", route);
+  return true;
+}
+
+/**
+ * The window an open goes to: the focused one while it shows the dashboard at *base*,
+ * else the main one. A focused window on another gateway cannot show a session of this
+ * one, and the main window can.
+ *
+ * @param {{ focusedDashboardWindow: () => object|undefined, getMainWindow: () => object|null }} windows
+ * @param {string} base the backend URL.
+ * @returns {object|null}
+ */
+function dashboardWindowFor(windows, base) {
+  const focused = windows.focusedDashboardWindow();
+  const wc = focused && focused._mcView.webContents;
+  if (wc && !wc.isDestroyed() && hostsDashboard(wc, base)) return focused;
+  return windows.getMainWindow() || null;
+}
+
+module.exports = {
+  dashboardWindowFor, hostsDashboard, openDashboardRoute, openDashboardSession, showsForeignOrigin,
+};

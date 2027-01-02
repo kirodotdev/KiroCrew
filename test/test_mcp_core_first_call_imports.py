@@ -5,8 +5,10 @@ every module that boot and those calls import is held once per chat for its whol
 Some large graphs only one kind of call needs stay out until that call: the
 consolidator and the LLM turn helpers (the ``kiro_crew.history`` facade serves them on
 first use), the channel runtime (the containment gate every call passes reads its verb
-list from the leaf ``kiro_crew.channel_dispatch_verbs``), and the AutoNudge stack
-(``kiro_crew.mcp_core`` serves its binding-key helpers on first use).
+list from the leaf ``kiro_crew.channel_dispatch_verbs``), the AutoNudge stack
+(``kiro_crew.mcp_core`` serves its binding-key helpers on first use), and the skill
+runtime with the cron service behind it (``kiro_crew.mcp_core`` serves ``SkillsLoader``
+on first use).
 
 The check runs the server's real entry in a fresh interpreter, lets it boot, sends it
 the calls a chat's core server answers first (``resource_status``, ``spawn_list``,
@@ -40,6 +42,7 @@ FORBIDDEN_AFTER_THE_FIRST_CALLS = (
     "kiro_crew.channel",
     "kiro_crew.history_consolidation",
     "kiro_crew.llm_helpers",
+    "kiro_crew.skills",
 )
 
 #: Loaded by then, so the check is not blind: the handlers and the history facade.

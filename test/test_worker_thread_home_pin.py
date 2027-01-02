@@ -178,3 +178,48 @@ def test_the_cold_cell_prime_folds_the_home_its_key_names(
         slot_prime.reset_for_tests()
     assert seen == [(str(home), home)]
     assert not moved.exists(), "the prime read KIROCREW_HOME on its pool thread"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["submit", "write", "ask"])
+async def test_the_crew_streams_pool_keeps_the_home_its_caller_resolved(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, how: str
+) -> None:
+    """Its work runs whenever a pool thread is free, and a cancel of the caller ends only
+    the wait: a stream sweep a test's app started read the grant record of the next test."""
+    import threading
+
+    from kiro_crew.dashboard.crew_api_stream_pool import stream_ask, stream_write
+    from kiro_crew.executors import submit_crew_stream
+    from kiro_crew.testing.wait import async_wait_until
+
+    started, release = threading.Event(), threading.Event()
+
+    def work() -> Path:
+        started.set()
+        assert release.wait(FALLBACK_TIMEOUT_SECS)
+        return paths.data_home()
+
+    home = paths.data_home()
+    if how == "submit":
+        asked = asyncio.wrap_future(submit_crew_stream(work))
+    else:
+        asked = stream_write(work) if how == "write" else stream_ask(None, work)
+    task = asyncio.ensure_future(asked)
+    try:
+        await async_wait_until(started.is_set, describe=lambda: "the work started")
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "moved"))
+    finally:
+        release.set()
+    assert await task == home
+
+
+def test_a_pin_inside_a_pin_gives_the_outer_one_back(tmp_path: Path) -> None:
+    """Pool work runs pinned, and work inside it may pin a home of its own."""
+    outer, inner = tmp_path / "outer", tmp_path / "inner"
+
+    def inside() -> Path:
+        paths.run_with_data_home(inner, lambda: None)
+        return paths.data_home()
+
+    assert paths.run_with_data_home(outer, inside) == outer

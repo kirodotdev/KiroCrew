@@ -26,10 +26,16 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 
-from kiro_crew.dashboard.chat_utils import slot_transcript_key
+from kiro_crew.dashboard.chat_utils import slot_transcript_key, usage_transcript_keys
 from kiro_crew.dashboard.handlers import telemetry as telemetry_handlers
 from kiro_crew.dashboard.handlers import usage as usage_mod
-from kiro_crew.dashboard.handlers.telemetry_folder_spend import _folder_paths, _with_folder_spend
+from kiro_crew.dashboard.handlers.telemetry_folder_spend import (
+    _folder_paths,
+    _indexed_folders,
+    _recorded_first,
+    _with_folder_spend,
+    _with_folder_spend_per_view,
+)
 from kiro_crew.history import ConversationLog
 
 FOLDERS = [
@@ -200,8 +206,8 @@ async def test_an_over_long_stored_folder_id_lands_in_unfiled(tmp_path):
 
 
 def _count_reads(log: ConversationLog, monkeypatch) -> dict[str, int]:
-    """Count the listing snapshots and per-key transcript reads *log* answers."""
-    calls = {"list_sessions_indexed": 0, "get_metadata": 0, "has_log": 0}
+    """Count the bounded listing lookups and per-key transcript reads *log* answers."""
+    calls = {"indexed_rows_for_stems": 0, "get_metadata": 0, "has_log": 0}
     for name in calls:
         real = getattr(log, name)
 
@@ -217,7 +223,7 @@ def _count_reads(log: ConversationLog, monkeypatch) -> dict[str, int]:
 async def test_a_window_billed_in_both_units_takes_one_listing_per_view(tmp_path, monkeypatch):
     # A mixed window groups the credits view and its nested dollar view on every
     # poll, each with its own ``slot_spend``. Each grouping reads its closed
-    # sessions' folders from one listing snapshot, with no per-key read.
+    # sessions' folders from one bounded listing lookup, with no per-key read.
     log = ConversationLog(tmp_path)
     await asyncio.to_thread(
         log.update_metadata, slot_transcript_key("chat-1-1"), {"folder_id": "f-dev"}
@@ -232,7 +238,7 @@ async def test_a_window_billed_in_both_units_takes_one_listing_per_view(tmp_path
     for _poll in range(2):
         assert set(_by_id(await _with_folder_spend(request, credits_view))) == {"f-dev"}
         assert set(_by_id(await _with_folder_spend(request, usd_view))) == {"f-ops"}
-    assert calls == {"list_sessions_indexed": 4, "get_metadata": 0, "has_log": 0}
+    assert calls == {"indexed_rows_for_stems": 4, "get_metadata": 0, "has_log": 0}
 
 
 @pytest.mark.asyncio
@@ -374,8 +380,8 @@ def test_cost_breakdown_caps_the_slot_map_and_sums_the_rest(tmp_path, monkeypatc
 
 
 def test_cost_breakdown_sums_each_shard_in_one_pass(tmp_path, monkeypatch):
-    # The billing-unit probe opens the shard first; the per-session spend then
-    # comes from the same pass as every other figure, with no read of its own.
+    # The billing unit, the per-session spend and every other figure come from one read of
+    # the shard: no probe of its own, and none for the dollar view beside the credits.
     shard = _write_shard(tmp_path, [_token_row("chat-1-1", 1.0, 0)], monkeypatch)
     opened: list[Any] = []
     real = usage_mod.bounded_records
@@ -386,7 +392,7 @@ def test_cost_breakdown_sums_each_shard_in_one_pass(tmp_path, monkeypatch):
 
     monkeypatch.setattr(usage_mod, "bounded_records", counting)
     usage_mod.cost_breakdown(7)
-    assert opened == [shard, shard]
+    assert opened == [shard]
 
 
 def test_slot_spend_keeps_the_transcript_each_kept_session_recorded(tmp_path, monkeypatch):
@@ -804,13 +810,13 @@ def test_prior_only_sessions_rank_after_current_spenders(monkeypatch):
     assert out["unsorted"]["prior_credits"] == 0.5
 
 
-# ── Closed-session folders come from one listing snapshot ──────────────────
+# ── Closed-session folders come from one bounded listing lookup ────────────
 
 
 @pytest.mark.asyncio
 async def test_each_roll_up_takes_one_listing_snapshot_and_no_per_key_reads(tmp_path, monkeypatch):
     # Several closed sessions of different key families, each with more than one
-    # candidate transcript: one ``list_sessions_indexed`` answers all of them,
+    # candidate transcript: one ``indexed_rows_for_stems`` answers all of them,
     # and no ``get_metadata`` or ``has_log`` runs per key.
     log = ConversationLog(tmp_path)
     await asyncio.to_thread(
@@ -837,7 +843,7 @@ async def test_each_roll_up_takes_one_listing_snapshot_and_no_per_key_reads(tmp_
             "f-ops": 3.0,
             "": 4.0,
         }
-        assert calls == {"list_sessions_indexed": poll, "get_metadata": 0, "has_log": 0}
+        assert calls == {"indexed_rows_for_stems": poll, "get_metadata": 0, "has_log": 0}
 
 
 @pytest.mark.asyncio
@@ -889,8 +895,137 @@ async def test_an_unreadable_listing_leaves_closed_sessions_unfiled():
     def refuse() -> list[dict]:
         raise OSError("sessions directory unreadable")
 
-    log = SimpleNamespace(list_sessions_indexed=refuse)
+    log = SimpleNamespace(indexed_rows_for_stems=lambda stems: refuse())
     assert await _folder_of("chat-9-9", {}, log) == ""
+
+
+def _old_indexed_folders(log, keys, transcripts):
+    """The roll-up as it read before the bounded lookup: one full listing, folded by key."""
+    from kiro_crew.dashboard.handlers.telemetry_folder_spend import _is_untabbed_cron_run
+    from kiro_crew.dashboard.session_control import _bounded_folder_id
+    from kiro_crew.history_files import transcript_stems
+
+    rows: dict[str, dict] = {}
+    for row in log.list_sessions_indexed():
+        rows.setdefault(ConversationLog._canonical_key(row["key"]), row)
+    found: dict[str, str] = {}
+    own_runs: set[str] = set()
+    for slot_key in keys:
+        for transcript_key in transcripts(slot_key):
+            row = next(
+                (
+                    rows[c]
+                    for c in (
+                        ConversationLog._canonical_key(t) for t in transcript_stems(transcript_key)
+                    )
+                    if c in rows
+                ),
+                None,
+            )
+            if row is None or _is_untabbed_cron_run(transcript_key, row):
+                continue
+            folder_id = _bounded_folder_id(row.get("folder_id"))
+            if folder_id:
+                found[slot_key] = folder_id
+            if transcript_key == slot_key and row.get("cron_run") == "tab":
+                own_runs.add(slot_key)
+            break
+    return found, frozenset(own_runs)
+
+
+def _mixed_sessions(log: ConversationLog, total: int) -> list[str]:
+    """*total* dashboard chats plus the odd families; the keys of a 40-session window."""
+    for i in range(total):
+        fields = {"folder_id": ("f-dev", "f-sub", "f-ops")[i % 3]} if i % 4 else {}
+        log.update_metadata(slot_transcript_key(f"chat-{i}-{i}"), fields or {"title": "t"})
+    # Stacked resume copy, a job's transcript, a per-run tab, an ephemeral run, a legacy thread.
+    log.update_metadata("dashboard:dashboard:chat-1-1", {"folder_id": "f-sub"})
+    log.update_metadata("cron:job1", {"folder_id": "f-ops"})
+    log.update_metadata("cron:job1:aa11bb22", {"cron_run": "tab", "folder_id": "f-dev"})
+    log.update_metadata("cron:job1:cc33dd44", {"cron_run": "ephemeral", "folder_id": "f-dev"})
+    log.update_metadata("1785370133.085469", {"folder_id": "f-legacy"})
+    window = [f"chat-{i}-{i}" for i in range(0, 30)]
+    return [
+        *window,
+        "cron-job1",
+        "cron:job1:aa11bb22",
+        "cron:job1:cc33dd44",
+        "slack:1785370133.085469",
+        "chat-99999-1",  # no transcript at all
+        "dashboard:chat-3-3",  # a second spelling of an open key
+    ]
+
+
+def test_the_bounded_lookup_answers_what_the_full_listing_answered(tmp_path):
+    log = ConversationLog(tmp_path)
+    keys = _mixed_sessions(log, 120)
+    expected = _old_indexed_folders(log, keys, usage_transcript_keys)
+    assert expected[0]  # the comparison is not vacuous
+    assert _indexed_folders(log, keys, usage_transcript_keys) == expected
+    # A recorded transcript leads, as ``_closed_folders`` passes it.
+    recorded = _recorded_first({"chat-4-4": "cron:job1", "chat-5-5": "dashboard:chat-1-1"})
+    assert _indexed_folders(log, keys, recorded) == _old_indexed_folders(log, keys, recorded)
+
+
+def test_the_lookup_reads_only_the_window_whatever_the_total_history(tmp_path, monkeypatch):
+    handed_out: dict[int, int] = {}
+    for total in (30, 600):
+        log = ConversationLog(tmp_path / f"n{total}")
+        keys = _mixed_sessions(log, total)
+        log.list_sessions_indexed()  # the index is built, as on a running gateway
+        whole = monkeypatch.context()
+        with whole as m:
+            m.setattr(
+                log._listing_index,
+                "list_sessions",
+                lambda: pytest.fail("the whole listing was copied"),
+            )
+            m.setattr(log, "list_sessions", lambda *a, **k: pytest.fail("a directory scan ran"))
+            real = log._listing_index.rows_for_canons
+            sizes: list[int] = []
+
+            def counting(canons, _real=real, _sizes=sizes):
+                out = _real(canons)
+                _sizes.append(len(out))
+                return out
+
+            m.setattr(log._listing_index, "rows_for_canons", counting)
+            found, _runs = _indexed_folders(log, keys, usage_transcript_keys)
+        assert found
+        assert len(sizes) == 1
+        handed_out[total] = sizes[0]
+    # Same window, twenty times the history: the same rows copied, at most one per key.
+    assert handed_out[30] == handed_out[600] <= len(keys) + 2
+
+
+@pytest.mark.asyncio
+async def test_both_views_of_a_mixed_window_look_up_only_their_own_sessions(tmp_path):
+    log = ConversationLog(tmp_path)
+    await asyncio.to_thread(_mixed_sessions, log, 200)
+    log.list_sessions_indexed()
+    sizes: list[int] = []
+    real = log._listing_index.rows_for_canons
+
+    def counting(canons):
+        out = real(canons)
+        sizes.append(len(out))
+        return out
+
+    log._listing_index.rows_for_canons = counting  # type: ignore[method-assign]
+    credits_view = _cost({"chat-1-1": {"credits": 7.0, "turns": 1}})
+    usd_view = {
+        **_cost({"chat-3-3": {"credits": 0.25, "turns": 1}, "cron-job1": {"credits": 1.0}}),
+        "unit": "usd",
+    }
+    cost = {**credits_view, "usd": usd_view, "unit": "credits"}
+    out = await _with_folder_spend_per_view(_request({}, conversation_log=log), cost)
+    # ``chat-1-1`` has a stacked newer copy whose folder is the one that shows.
+    assert {r["folder_id"]: r["credits"] for r in out["by_folder"]} == {"f-sub": 7.0}
+    assert {r["folder_id"]: r["credits"] for r in out["usd"]["by_folder"]} == {
+        "f-dev": 0.25,
+        "f-ops": 1.0,
+    }
+    assert sizes == [1, 2]  # the rows of each view's own sessions
 
 
 # ── Per-session spend from the single pass ─────────────────────────────────

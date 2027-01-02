@@ -40,6 +40,7 @@ from kiro_crew.instances.ssm_token_mint import (
 from kiro_crew.instances.token_mint import (
     REMOTE_BIN_CANDIDATES,
     _build_ssh_argv,
+    communicate_capped,
     custom_remote_bin,
     left_off_plugin_message,
     refused_plugin_message,
@@ -312,7 +313,7 @@ async def _run_ok(argv: list[str], timeout: float) -> tuple[bool, str]:
         stderr=asyncio.subprocess.PIPE,
     )
     try:
-        _, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        _, stderr_b = await asyncio.wait_for(communicate_capped(proc), timeout=timeout)
     except asyncio.TimeoutError:
         await kill_and_reap(proc)
         return False, ""
@@ -322,7 +323,7 @@ async def _run_ok(argv: list[str], timeout: float) -> tuple[bool, str]:
         await kill_and_reap(proc)
         raise
     if proc.returncode == 255:
-        return False, stderr_b.decode("utf-8", "replace")
+        return False, stderr_b.joined().decode("utf-8", "replace")
     return proc.returncode == 0, ""
 
 
@@ -341,7 +342,7 @@ async def _run_stdout(argv: list[str], timeout: float) -> str | None:
         stderr=asyncio.subprocess.DEVNULL,
     )
     try:
-        stdout_b, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        stdout_b, _ = await asyncio.wait_for(communicate_capped(proc), timeout=timeout)
     except asyncio.TimeoutError:
         await kill_and_reap(proc)
         return None
@@ -350,7 +351,7 @@ async def _run_stdout(argv: list[str], timeout: float) -> str | None:
         raise
     if proc.returncode != 0:
         return None
-    return stdout_b.decode("utf-8", "replace")
+    return stdout_b.joined().decode("utf-8", "replace")
 
 
 async def diagnose_instance(

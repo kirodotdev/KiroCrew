@@ -15,13 +15,16 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import os
 import socket
+import sys
 
 import aiohttp
 import pytest
 from aiohttp import web
 
 from kiro_crew.dashboard import server as dashboard_server
+from kiro_crew.dashboard import slowloris
 from kiro_crew.dashboard.slowloris import (
     SlowlorisAppRunner,
     SlowlorisRequestHandler,
@@ -87,6 +90,45 @@ async def test_complete_request_served_and_keepalive_not_reaped() -> None:
                 assert resp2.status == 200
     finally:
         await runner.cleanup()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="AF_UNIX")
+@pytest.mark.asyncio
+async def test_a_unix_peer_is_noted_once_as_its_connection_is_accepted(
+    monkeypatch, short_sock_dir
+) -> None:
+    """Every request of a kept-alive connection sees who connected; TCP notes nobody."""
+    noted, read = [], []
+    real = slowloris.platform_compat.get_process_start_id
+    monkeypatch.setattr(
+        slowloris.platform_compat, "get_process_start_id", lambda pid: read.append(pid) or real(pid)
+    )
+
+    async def _note(request: web.Request) -> web.Response:
+        noted.append(request.protocol.unix_peer)
+        return web.Response()
+
+    app = web.Application()
+    app.router.add_get("/", _note)
+    runner = build_hardened_runner(app)
+    await runner.setup()
+    try:
+        await web.UnixSite(runner, f"{short_sock_dir}/s").start()
+        await web.TCPSite(runner, "127.0.0.1", 0).start()
+        port = runner.addresses[1][1]
+        for connector, base in (
+            (aiohttp.UnixConnector(f"{short_sock_dir}/s"), "http://localhost"),
+            (aiohttp.TCPConnector(), f"http://127.0.0.1:{port}"),
+        ):
+            async with aiohttp.ClientSession(base, connector=connector) as session:
+                for _ in range(2):
+                    async with session.get("/") as resp:
+                        assert resp.status == 200
+    finally:
+        await runner.cleanup()
+    me = (os.getpid(), real(os.getpid()))
+    assert noted == [me, me, None, None]
+    assert read == [os.getpid()]
 
 
 @pytest.mark.asyncio

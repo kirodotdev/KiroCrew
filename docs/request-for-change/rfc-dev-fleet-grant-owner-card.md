@@ -1,5 +1,6 @@
 ---
 title: The owner's yes on a dashboard card writes the Dev Fleet grant an older install never got
+summary: "Nothing built on main; acceptance requested from a maintainer. Verified at `1cc29c6434`: `grant_host_exec` (`src/kiro_crew/apps/host_exec_grants.py`) is called only from `enable_app` and `register_external_app`, and an install enabled before #30816 gets `app_not_enabled` from every agent pod tool (`agent_pod_api.enabled_refusal`). Proposes a third writer: a person-only approval card in the calling chat whose grant is written only when the card's shared-decision responder is the owner (`is_owner_principal`)."
 status: draft
 author: iamwhatever
 created: 2026-12-08
@@ -117,5 +118,5 @@ finds the grant.
 One code PR: `apps/builtins/dev_fleet/grant_card.py`, one call in
 `agent_tools.handle_agent_tool`, the refusal text in `agent_pod_api.enabled_refusal`,
 the writer list in `apps/host_exec_grants.py` and `docs/system-specs/modules/dev-fleet.md`,
-and `test/test_dev_fleet_grant_card.py`. It needs a Sensitive Change sign-off by a
-maintainer other than the author.
+and `test/test_dev_fleet_grant_card.py`. No file in it is on the Sensitive Change
+Review list.

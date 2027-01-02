@@ -79,9 +79,12 @@
 
 /* Settings icon tiles (SidePanelLayout `tile`): the coloured rounded square
  * behind each Settings section icon, as macOS / iOS System Settings draw them.
- * Fixed hues by design -- a tile is an identity mark for its section, and the
- * same section must look the same in every theme -- with a light polarity that
- * is a shade deeper so a white glyph keeps contrast on a white list. */
+ * Fixed system hues -- a tile is an identity mark for its section -- with one
+ * white glyph ink, and a light polarity that is a shade deeper so that glyph
+ * keeps contrast on a white list. Every theme paints them, custom ones included,
+ * unless a pack opts in with `"settingsTiles": "palette"` in its theme.json:
+ * then `buildCustomThemeCss` maps each hue onto that pack's palette, on the tile
+ * element only (`settingsTileCss` in hooks/themeCss.ts). */
 :root {
   --tile-fg: #fff;
   --tile-gray: #8e8e93; --tile-blue: #0a84ff; --tile-green: #30d158; --tile-indigo: #5e5ce6;
@@ -92,6 +95,15 @@
   --tile-gray: #8e8e93; --tile-blue: #007aff; --tile-green: #34c759; --tile-indigo: #5856d6;
   --tile-orange: #ff9500; --tile-pink: #ff2d55; --tile-purple: #af52de; --tile-red: #ff3b30;
   --tile-teal: #32ade6;
+}
+/* Each hue's glyph ink, set on the tile span itself so `var(--tile-fg)` reads
+ * the value the span inherits: a pack without the key that sets `--tile-fg` on
+ * `body` keeps that glyph colour. An opted-in pack's tile rule (higher
+ * specificity) replaces these with its roles' `-fg` inks. */
+[data-icon-tile] {
+  --tile-gray-fg: var(--tile-fg); --tile-blue-fg: var(--tile-fg); --tile-green-fg: var(--tile-fg);
+  --tile-indigo-fg: var(--tile-fg); --tile-orange-fg: var(--tile-fg); --tile-pink-fg: var(--tile-fg);
+  --tile-purple-fg: var(--tile-fg); --tile-red-fg: var(--tile-fg); --tile-teal-fg: var(--tile-fg);
 }
 
 /* Crewmate goal marks (CrewGoals `goalColor`): the numbered dot that ties a
@@ -246,6 +258,18 @@
  * extra input-area bottom padding, handed over as `--glass-shelf-lift` so the
  * fade rises with the shelf instead of staying behind the keyboard. */
 .glass-shelf::before { content: ''; position: absolute; left: 0; right: 0; bottom: var(--glass-shelf-lift, 0px); height: calc(var(--glass-shelf-h, 32px) + 4px); background: linear-gradient(to bottom, transparent, var(--bg) 6px); z-index: -1; pointer-events: none; }
+/* While a phone's keyboard is up or on its way the messages reach down behind it
+ * (utils/keyboardCover.ts), and would show between the composer and the keyboard.
+ * The page colour goes on from the dock's end to the end of the page, and moves with
+ * the dock. It is a box of its own (`KeyboardGround`) and hangs on no state: what a
+ * phone paints past the edge of a box, as a border image, was gone once the dock had
+ * stopped moving. With no keyboard all of it is past the slot's end. Cut there, and
+ * not hidden, it adds nothing to scroll. The fade above it starts 6px higher, behind
+ * the pane, so no line of text is left under it. */
+[data-keyboard-slot] { overflow-y: clip; }
+[data-keyboard-slot].overflow-hidden { overflow: clip; }
+[data-keyboard-ground] { position: absolute; left: 0; right: 0; top: calc(100% - 1px); height: 100vh; background: var(--bg); pointer-events: none; }
+[data-keyboard-slot] .glass-shelf::before { height: calc(var(--glass-shelf-h, 32px) + 10px); }
 
 /* Neutral rest shadow for EVERY glass pane — the session composer, the mobile
  * Settings capsule, the tip / suggestion / question cards. Offset-free spread,
@@ -277,6 +301,9 @@
    the overflowing stack (`data-overflowing`, useChatPageTranscriptController.tsx) and it catches input
    as a whole for exactly that stretch. */
 .dock-inert{pointer-events:none}.dock-inert>*{pointer-events:auto}
+/* A wrapper inside a wrapper (ChatPane's Bot dock, ActivityDock's padded column) is
+   inert in its own right, so only the painted bar inside it catches input. */
+.dock-inert>.dock-inert{pointer-events:none}
 .dock-inert[data-overflowing="true"]{pointer-events:auto}
 
 /* File-diff chips (FileChangeChips.tsx): flatter edge — no top highlight or

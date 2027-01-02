@@ -77,6 +77,7 @@ DECLARING_MODULES = (
     "kiro_crew.metrics.inventory_gauges",
     "kiro_crew.metrics.process_gauges",
     "kiro_crew.metrics.chat_runtime_share",
+    "kiro_crew.metrics.decision_calls",
     "kiro_crew.milestones",
     "kiro_crew.feature_days",
 )

@@ -24,6 +24,8 @@ from __future__ import annotations
 
 from typing import Iterable, Mapping
 
+from kiro_crew.chat_names import ClearedName
+
 #: Session keys with a live dashboard surface. Replaced, never mutated.
 _dashboard_surfaced: frozenset[str] = frozenset()
 #: ``(session key, live tab name)`` pairs. Replaced, never mutated; a frozenset,
@@ -44,6 +46,17 @@ def set_dashboard_surfaced(
     global _dashboard_surfaced, _dashboard_tabs
     _dashboard_surfaced = frozenset(session_keys)
     _dashboard_tabs = frozenset((tabs or {}).items())
+
+
+def add_dashboard_surfaced(session_key: str, tab: str) -> None:
+    """Publish one more open tab, *tab*, on a session no published tab shows yet.
+
+    For a bulk opener, which would otherwise publish the whole set once per tab. It
+    still calls :func:`set_dashboard_surfaced` when it is done.
+    """
+    global _dashboard_surfaced, _dashboard_tabs
+    _dashboard_surfaced = _dashboard_surfaced | {session_key}
+    _dashboard_tabs = _dashboard_tabs | {(session_key, tab)}
 
 
 def has_dashboard_surface(session_key: str) -> bool:
@@ -88,7 +101,7 @@ def cron_tab_name(session_key: str) -> str:
     Here rather than in the dashboard so a layer below it (the work ledger's slot
     carry) names a cron key's tab without importing the dashboard.
     """
-    return "cron-" + session_key.removeprefix("cron:").replace(":", "-")
+    return ClearedName("cron-" + session_key.removeprefix("cron:").replace(":", "-"))
 
 
 def dashboard_surfaced_keys() -> frozenset[str]:

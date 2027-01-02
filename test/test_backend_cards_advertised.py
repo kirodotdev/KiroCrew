@@ -69,11 +69,18 @@ SET_GATE_ALLOWLIST: Dict[Tuple[str, str], int] = {
     ("agent_sdk/capabilities.py", "ACP_BACKENDS_KIRO_SLASH_COMMANDS"): 1,
     ("dashboard/channel_handoff.py", "ACP_BACKENDS_STEERING_REQUEST"): 1,
     ("dashboard/chat_delivery.py", "ACP_BACKENDS_STEERING_REQUEST"): 1,
+    # A pending resource steer covers a later update only on a client that echoes
+    # consumption when the turn reads it, the same steer_needs_loss_recovery read as
+    # channel_handoff.py and chat_delivery.py above; no handshake field states it.
+    ("dashboard/resource_wakes.py", "ACP_BACKENDS_STEERING_REQUEST"): 1,
     ("dashboard/chat_turn/deny_chokepoints.py", "ACP_BACKENDS_STEER"): 2,
     # A batch guard refusal is taken over only where no refusal steer told the model,
     # the capability deny_chokepoints.py reads above. No handshake field states it:
     # the mid-turn steer line's field is the steering request (claude, codex), not this one.
     ("dashboard/chat_turn/tool_approval.py", "ACP_BACKENDS_STEER"): 1,
+    # A PreToolUse hook note's feed line tells an engine that takes no refusal steer
+    # from a failed steer write: the same capability, with no handshake field for it.
+    ("dashboard/chat_turn/pre_tool_gate.py", "ACP_BACKENDS_STEER"): 1,
     ("dashboard/chat_turn/slash_commands.py", "ACP_BACKENDS_COMPACT"): 1,
     ("deny_notice.py", "ACP_BACKENDS_STEER"): 1,
     ("providers/acp.py", "ACP_BACKENDS_COMPACT"): 2,

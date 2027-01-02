@@ -1,20 +1,17 @@
 """How the Task Runner finds the program of its configured test command.
 
-Both helpers stat ``PATH`` entries, so ``task_executor.run_tests`` calls them
-off the event loop.
+It stats ``PATH`` entries, so ``task_executor.run_tests`` calls it off the event loop.
+The Windows batch-file lookup is ``windows_programs.windows_batch_argv``.
 """
 
 from __future__ import annotations
 
-import ntpath
 import os
 import shutil
 from pathlib import Path
 
 from kiro_crew import platform_compat
 from kiro_crew.sandbox import _resolve_spawn_target
-
-_WINDOWS_BATCH_SUFFIXES = (".cmd", ".bat")
 
 
 def _test_command_start_problem(test_cmd: list[str], work_dir: Path, env: dict[str, str]) -> str:
@@ -39,19 +36,3 @@ def _test_command_start_problem(test_cmd: list[str], work_dir: Path, env: dict[s
     if os.sep in program and shutil.which(os.path.join(work_dir, program)) is None:
         return f"{program!r} is not an executable file"
     return ""
-
-
-def windows_batch_argv(test_cmd: list[str]) -> list[str] | None:
-    """*test_cmd* with its bare program replaced by the batch file it names, or None.
-
-    Only an absolute hit counts (an empty or relative ``PATH`` entry makes
-    ``which`` answer from the working folder), and only a ``.cmd`` or ``.bat``
-    (CreateProcess cannot start a ``.js`` or ``.vbs``).
-    """
-    program = test_cmd[0]
-    if not platform_compat.IS_WINDOWS or ntpath.dirname(program):
-        return None
-    found = shutil.which(program)
-    if found and ntpath.isabs(found) and found.lower().endswith(_WINDOWS_BATCH_SUFFIXES):
-        return [found, *test_cmd[1:]]
-    return None

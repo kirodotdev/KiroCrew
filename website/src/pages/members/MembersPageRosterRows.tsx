@@ -9,10 +9,6 @@
  * intentionally-empty roster's one call to action, with the Advanced door.
  * `MembersPageRosterColumn` (MembersPageRoster.tsx) renders both; above md the
  * thread column (MembersPageThread.tsx) carries the hero instead.
- *
- * CAPTURED: Settings > Developer > Feature Previews shows a screenshot of the
- * Crewmates page in its "See what it looks like" dialog. A visible change here
- * makes that picture stale — re-shoot with `scripts/capture-feature-previews.mjs`.
  */
 import { memo } from 'react'
 import { Plus } from 'lucide-react'
@@ -32,8 +28,10 @@ import { useStarredRowDrag } from './rosterStarOrder'
 import { useMemberProjection } from '../../state/useMemberProjection'
 import type { RosterView } from '../../state/memberProjectionTypes'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
+import { useKeyboardLayout } from '../../hooks/useNavShortcutHint'
 import { uiLocation } from '../../uiLocations/uiLocation'
 import { guidePick } from '../../uiLocations/targetRegistry'
+import { reclickPanelTitle, reclickTogglesPanel } from '../../lib/reclickPanelToggle'
 
 /** One roster row. Extracted so `useMemberProjection` is called once PER ROW
  *  (a hook cannot run inside the parent's `.map`), letting a `member_projection`
@@ -59,6 +57,7 @@ export const MemberRow = memo(function MemberRow({
   indented,
   faceOnStage,
   reorderable,
+  reclickPanel,
   onStarMove,
 }: {
   m: MemberRosterRow
@@ -89,12 +88,17 @@ export const MemberRow = memo(function MemberRow({
   place: number
   /** A starred row on a wide screen: dragged among its group's starred rows. */
   reorderable: boolean
+  /** Desktop, with the thread open on screen (no New crewmate card over it, no
+   *  failed open): a plain click on the open Bot's row shows or hides the side
+   *  panel, as the open chat's session row does, and its tooltip says so. */
+  reclickPanel: boolean
   /** A starred row: Alt+ArrowUp / Alt+ArrowDown move it one place among its
    *  group's starred rows (`useRosterStarOrder`). One handler for every row,
    *  so it takes the row's name. */
   onStarMove?: (name: string, delta: -1 | 1) => void
 }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
+  useKeyboardLayout() // and to the keyboard layout, which the tooltip's shortcut is spelled in
   const drag = useStarredRowDrag(m.name, reorderable)
   // Withheld for a colliding slug, exactly as the page's merged list and drawer
   // do: this row shares its slug with another member, so a slug-keyed frame
@@ -164,7 +168,14 @@ export const MemberRow = memo(function MemberRow({
             padding so the row keeps its single click target and the
             label its width. */}
         <button
-          onClick={() => openMember(view)}
+          onClick={(e) => {
+            // The session row's re-click (lib/reclickPanelToggle). A keyboard
+            // press (detail 0) only opens, as Enter does on the session row.
+            reclickTogglesPanel(e, reclickPanel && view.name === activeName && e.detail > 0)
+            openMember(view)
+          }}
+          // The session row's tooltip for the same click.
+          title={reclickPanel && view.name === activeName ? reclickPanelTitle() : undefined}
           // The open row keeps itself in view: a member opened by URL
           // (a deep link, the crew manager's post-create landing) can sit
           // below the fold of a long roster, and a thread with no visible

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import struct
 import threading
 from datetime import datetime, timezone
@@ -35,8 +36,9 @@ def _keep(text: str) -> str:
 
 
 def _ids(text: str) -> list[str]:
+    """The ids the heads of a reply name, without the version each head shows."""
     return [
-        line.split("]")[0].removeprefix("[memory:")
+        re.sub(r"@[0-9a-f]{4}$", "", line.split("]")[0].removeprefix("[memory:"))
         for line in text.splitlines()
         if line.startswith("[memory:")
     ]
@@ -1051,12 +1053,12 @@ def test_browse_does_not_echo_a_credential_written_with_escapes(store):  # noqa:
     from kiro_crew.testing import synthetic_credentials
 
     # A JSON document whose value is a credential spelled with \uXXXX escapes: the
-    # redactor finds it in the document alone, not in a sentence around the document.
+    # redactor finds it in the document alone and in a sentence around the document.
     token = synthetic_credentials.github_classic()
     escaped = "".join(f"\\u{ord(char):04x}" for char in token)
     query = '{"note": "' + escaped + '"}'
     assert escaped not in _redact_memory_field(query)
-    assert escaped in _redact_memory_field(tools.NOTE_NO_KEY.format(query))
+    assert escaped not in _redact_memory_field(tools.NOTE_NO_KEY.format(query))
     reply = tools.run(store, "browse", query, None, _redact_memory_field)
     assert reply["ids"] == [] and tools.NOTE_NO_KEY_HIDDEN in reply["context"]
     assert escaped not in reply["context"] and token not in reply["context"]
@@ -1144,7 +1146,13 @@ async def test_the_route_answers_a_mode_from_the_sessions_store(env, monkeypatch
 
     status, body = await answer(q="alpha release", mode="words")
     assert status == 200 and body["ids"] == ["key:project.alpha"]
+    # No rating yet, so the store has no version key: the id is shown bare.
     assert "[memory:key:project.alpha]" in body["context"]
+    from kiro_crew import memory_verdicts
+
+    memory_verdicts.ensure_key(tier)
+    status, body = await answer(q="alpha release", mode="words")
+    assert re.search(r"\[memory:key:project\.alpha@[0-9a-f]{4}\]", body["context"])
     assert (await answer(q="alpha", mode="nearest"))[0] == 400
     assert (await answer(q="alpha", mode="words", kind="fact"))[0] == 400
     # A filter that does not parse is refused too, not dropped.

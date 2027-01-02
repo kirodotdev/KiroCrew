@@ -98,7 +98,9 @@ describe("the pinned card's jump to a prompt above the loaded rows", () => {
     act(() => { result.current.handleJumpToPinnedMessage('t1', 'm1', { origin: 'earlier', landUnderCard: true }) })
     expect(p.scrollToPinnedPrompt).not.toHaveBeenCalled()
     expect(p.markJump).not.toHaveBeenCalled()
+    // The wait shows the older-messages spinner, not a text line.
     expect(result.current.pinStatus).toBeNull()
+    expect(result.current.pageWalkShown).toBe(true)
   })
 })
 

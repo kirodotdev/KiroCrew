@@ -231,6 +231,10 @@ class TestApplierTerminalSignal:
         assert out.ends_turn is False
         assert out.text == sda.QUIET_END_REFUSED_USER_TURN
         assert out.text.startswith("Error:")
+        # The refusal is read in the same turn, so it asks for the text reply
+        # there, before the turn ends with none and a recovery turn is injected.
+        assert "in text now, in this same turn" in out.text
+        assert "Do not call nothing_to_do again" in out.text
 
     def test_a_channel_turn_is_refused_until_it_carries_wake_provenance(self):
         """The channel driver cannot yet tell a human's message from a loop's
@@ -556,11 +560,20 @@ def _stub_state(tmp_path):
     return state
 
 
-async def _drive_turn(state, slot, events, monkeypatch, *, self_wake: bool = True):
+async def _drive_turn(
+    state,
+    slot,
+    events,
+    monkeypatch,
+    *,
+    self_wake: bool = True,
+    clients: list | None = None,
+    monitor_completion=None,
+):
     """Stream *events* through the REAL ``_run_chat`` with the REAL applier, and
     record every recovery turn the runner queued. ``self_wake`` drives the turn
     as a monitor wake (the designed caller); False drives it as a person's
-    message."""
+    message. *clients*, when given, receives the client the turn ran on."""
     from kiro_crew.dashboard import chat_runner
 
     async def _stream(_msg):
@@ -572,7 +585,10 @@ async def _drive_turn(state, slot, events, monkeypatch, *, self_wake: bool = Tru
     client.stream_command = _stream
     client.context_usage_pct = MagicMock(return_value=1.0)
     client.client = None
+    client.cancel = AsyncMock()
     state.sessions.get_or_create = AsyncMock(return_value=(client, True, False))
+    if clients is not None:
+        clients.append(client)
 
     queue_calls: list = []
     queue_insert = type(slot).queue_insert
@@ -596,6 +612,7 @@ async def _drive_turn(state, slot, events, monkeypatch, *, self_wake: bool = Tru
             "patrol",
             _directive_user_origin=not self_wake,
             _directive_self_wake=self_wake,
+            monitor_completion=monitor_completion,
         )
     finally:
         tasks = list(state._background_tasks)
@@ -752,6 +769,40 @@ class TestDashboardRunnerHonoursTheSignal:
         assert patches, "no live ends_turn patch for the quiet-end row"
         from kiro_crew.dashboard.state import is_turn_interrupted
 
+        assert is_turn_interrupted(slot.messages) is False
+
+    @pytest.mark.asyncio
+    async def test_a_banner_only_tail_after_the_quiet_end_keeps_the_quiet_end(
+        self, tmp_path, monkeypatch
+    ):
+        """A provider's ``You have N weighted tokens left`` banner arriving after
+        ``nothing_to_do`` is activity after the terminal, not a turn with no
+        answer. The banner stays out of the transcript, and the sanctioned quiet
+        end stands: no provider-artifact stop reason, no continuation queued, no
+        notice card, and the turn is not read as interrupted."""
+        from kiro_crew.dashboard.chat_utils import RecoveryProvenance
+        from kiro_crew.dashboard.state import is_turn_interrupted
+
+        state = _stub_state(tmp_path)
+        slot = state.get_or_create_slot("banner-after-quiet-end")
+        slot._titled = True
+        events = [
+            AcpEvent(kind=EVENT_TEXT_CHUNK, text="Patrol: checked the board."),
+            _core_call("nothing_to_do", "tc-quiet"),
+            _result(
+                session_directive.encode("nothing_to_do", {}, "Quiet end requested."), "tc-quiet"
+            ),
+            AcpEvent(kind=EVENT_TEXT_CHUNK, text="You have 8154 weighted tokens left"),
+            AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn"),
+        ]
+        queue_calls = await _drive_turn(state, slot, events, monkeypatch)
+        assert queue_calls == [], "a quiet end queued a banner recovery"
+        assert slot._posttoken_retry_used is False
+        assert slot._last_stop_reason != RecoveryProvenance.PROVIDER_BUDGET_ARTIFACT.value
+        notices = [m for m in slot.messages if m.get("role") == "notice"]
+        assert notices == [], notices
+        assistant = [m.get("content") for m in slot.messages if m.get("role") == "assistant"]
+        assert assistant == ["Patrol: checked the board."]
         assert is_turn_interrupted(slot.messages) is False
 
     @pytest.mark.asyncio
@@ -983,6 +1034,63 @@ class TestDashboardRunnerHonoursTheSignal:
         assert len(violations) == 1
         assert "2 model event(s)" in violations[0].getMessage()
         assert "No assistant response" not in violations[0].getMessage()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "shape, interrupted",
+        [
+            ("later_call", False),
+            ("calls_sent_together", False),
+            ("repeated_quiet_end", False),
+            ("engine_cancelled", True),
+            ("stalled", True),
+            ("stream_ended", True),
+            ("person_stepped_in", True),
+            ("repeated_at_token_limit", True),
+        ],
+    )
+    async def test_tool_work_after_a_quiet_end_reads_as_the_turn_ended(
+        self, tmp_path, monkeypatch, shape, interrupted
+    ):
+        """A turn that settled after a quiet end and more tool work offers no Resume;
+        one that was cut in that work still does."""
+        from kiro_crew.dashboard.state import is_turn_interrupted
+
+        state = _stub_state(tmp_path)
+        slot = state.get_or_create_slot(f"quiet-then-work-{shape}")
+        slot._titled = True
+        marker = session_directive.encode("nothing_to_do", {}, "Quiet end requested.")
+        quiet = [_core_call("nothing_to_do", "tc-quiet"), _result(marker, "tc-quiet")]
+        late = [_core_call("read", "tc-late"), _result("file body", "tc-late")]
+        end = AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn")
+        events = [*quiet, *late, end]
+        if shape == "calls_sent_together":
+            events = [quiet[0], late[0], quiet[1], late[1], end]
+        elif shape.startswith("repeated"):
+            again = _core_call("nothing_to_do", "tc-again")
+            end.stop_reason = "max_tokens" if interrupted else "cancelled"
+            events = [*quiet, *late, again, _result(marker, "tc-again"), end]
+        elif shape == "engine_cancelled":
+            events[-1] = AcpEvent(kind=EVENT_COMPLETE, stop_reason="cancelled")
+        elif shape == "stalled":
+            end.synthetic_completion = True
+        elif shape == "stream_ended":
+            events.pop()
+
+        def _stream():
+            for n, event in enumerate(events):
+                if shape == "person_stepped_in" and n == len(quiet):
+                    question = "is the build green?"
+                    slot.append("user", question, "msg msg-u")
+                    slot._pending_steers.append(question)
+                    yield AcpEvent(kind=EVENT_STEER_CONSUMED, text=question)
+                yield event
+
+        await _drive_turn(state, slot, _stream(), monkeypatch)
+        tools = [m for m in slot.messages if m.get("role") == "tool"]
+        assert [m["meta"]["tool_call_id"] for m in tools] == ["tc-quiet", "tc-late"]
+        assert tools[0]["meta"].get("ends_turn") is True
+        assert is_turn_interrupted(slot.messages) is interrupted
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

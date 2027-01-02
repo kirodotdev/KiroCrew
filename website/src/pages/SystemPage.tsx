@@ -17,7 +17,7 @@
  * two surfaces with two different windows.
  */
 import { useCallback, useRef } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { useLocation, useSearchParams } from 'react-router-dom'
 import { PageHeader } from '../components/ui'
 import { Tabs, TabsContent, TabsList, TabsTrigger, type TabItem } from '../components/ui/tabs'
 import { TABS_RAIL_ROW_CLASS } from '../components/ui/tabsPill'
@@ -80,20 +80,25 @@ export interface PerformancePlaneState {
 
 export default function SystemPage({ embedded }: { embedded?: boolean } = {}) {
   const [params, setParams] = useSearchParams()
+  const location = useLocation()
   const planeStateRef = useRef<PlaneState>({})
 
   // Read the plane from ?plane= query param. Fall back to 'sessions' when absent or invalid.
   const rawPlane = params.get('plane')
   const plane: SystemPlane = rawPlane && VALID_PLANES.has(rawPlane) ? (rawPlane as SystemPlane) : 'sessions'
 
+  // The replace keeps the entry's state: embedded in Settings on a phone, it
+  // carries SettingsSubNav's push marker, which its Back reads to pop this
+  // entry instead of replace-writing a twin of the list under it.
+  const entryState: unknown = location.state
   const setPlane = useCallback((p: SystemPlane) => {
     setParams(prev => {
       const next = new URLSearchParams(prev)
       if (p === 'sessions') next.delete('plane')
       else next.set('plane', p)
       return next
-    }, { replace: true })
-  }, [setParams])
+    }, { replace: true, state: entryState })
+  }, [setParams, entryState])
 
   return (
     <>
@@ -113,11 +118,14 @@ export default function SystemPage({ embedded }: { embedded?: boolean } = {}) {
             tablist border: without it the pill floats over the content with no
             boundary between chrome and data. */}
         <div className={TABS_RAIL_ROW_CLASS}>
-          <TabsList aria-label={i18nT('pages.systemPage.system_planes')}>
-            {buildPlanes().map(p => (
-              <TabsTrigger key={p.key} value={p.key}>{p.label}</TabsTrigger>
-            ))}
-          </TabsList>
+          {/* Replace the parent gutter for the tabs without moving the rule. */}
+          <div className={embedded ? 'pl-rail-offset-0 pr-rail-offset-0' : '-mx-4 pl-rail-offset-4 pr-rail-offset-4 md:-mx-6 md:pl-rail-offset-6 md:pr-rail-offset-6'}>
+            <TabsList aria-label={i18nT('pages.systemPage.system_planes')}>
+              {buildPlanes().map(p => (
+                <TabsTrigger key={p.key} value={p.key}>{p.label}</TabsTrigger>
+              ))}
+            </TabsList>
+          </div>
         </div>
         {/* One panel at a time on purpose: each plane polls on its own interval,
             and keeping all three alive would triple the request rate to sample

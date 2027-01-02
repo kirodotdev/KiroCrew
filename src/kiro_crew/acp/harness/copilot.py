@@ -162,8 +162,8 @@ def copilot_mcp_config(elements: list[Any]) -> dict[str, Any] | None:
     ``name``, ``command``, ``args``, ``env`` as name/value pairs). Only stdio
     elements are taken -- an element carrying ``url`` stays on the wire, where
     Copilot CLI accepts it. ``tools: ["*"]`` because the projection already decided
-    which servers enter the array; narrowing a server per tool withholds it whole
-    (``providers/mirrors/copilot.py``), so there is nothing finer to say here.
+    which servers enter the array, and Crew's relay hides a switched-off tool in front
+    of its server (``acp/mcp_relay_launch.py``), so there is nothing finer to say here.
     ``None`` when no stdio element is left, so no file and no argument is added.
     """
     servers: dict[str, Any] = {}
@@ -505,6 +505,13 @@ class CopilotLaunch(ProcessAdapter):
             spawn_label,
             stderr_label,
         ) = await launch_mod.resolve_self_served_launch(self.backend)
+        # On Windows the session runs the file the npm ``.cmd`` shim launches, so the
+        # shim's ``cmd.exe`` does not run between Crew and the harness. OFF-LOOP: it
+        # stats the npm layout.
+        command = await asyncio.to_thread(
+            launch_mod.self_served_command, self.backend, _bin, session._extra_env
+        )
+        argv = [*command, *argv[1:]]
         # The agent spec is translated into this session's MCP array HERE, for the
         # reason every array-backed adapter does it in its own launch: the
         # translation reads disk, and doing it at the shared session/new call site

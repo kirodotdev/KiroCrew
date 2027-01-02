@@ -153,12 +153,16 @@ def _reaper_remediation(profile: str, region: str) -> str:
     directly actionable. Installing the reaper is an operator step by design
     (the stack creates an IAM role, which Kiro Crew never does itself).
 
-    The script is named by ABSOLUTE path, resolved from the live skills
-    directory. ``install-reaper.sh`` is not on anyone's PATH, so a bare name is
-    not a command the user can run, and the path is not a constant either: an
-    install rooted at ``~/.kirocrew`` and one rooted at ``~/.kiro/crew`` both
-    occur, so a hardcoded spelling is wrong on one of them. Falls back to the
-    bare name if the skills root cannot be resolved.
+    The script is named by ABSOLUTE path, resolved from the PACKAGED skill
+    (``deploy._SKILLS_DIR``), not the data-home copy under ``skills_dir()``:
+    agents can write there, and the owner runs this command outside the
+    sandbox with their AWS profile. The packaged copy is the one
+    gateway start refreshes that copy from, so its files are the same.
+    ``install-reaper.sh`` is not on anyone's PATH, so a
+    bare name is not a command the user can run, and the path is not a constant
+    either: it depends on where Kiro Crew is installed, so a hardcoded spelling
+    is wrong on most hosts. Falls back to the bare name if the skill root cannot
+    be resolved.
 
     Every word is shell-quoted with ``shlex.join``: the profile and
     region may come from the agent-writable registry, and the dashboard offers
@@ -168,10 +172,10 @@ def _reaper_remediation(profile: str, region: str) -> str:
     """
     script = "install-reaper.sh"
     try:
-        from kiro_crew.skills import skills_dir
+        from kiro_crew import deploy
 
-        candidate = skills_dir() / "artifact-deploy" / "scripts" / "install-reaper.sh"
-        script = candidate.as_posix()
+        skill = deploy._SKILLS_DIR / "artifact-deploy"
+        script = (skill / "scripts" / "install-reaper.sh").as_posix()
     except Exception:  # noqa: BLE001 — remediation text must never break the 409
         pass
     parts = [script]
@@ -191,13 +195,15 @@ def _base_remediation(profile: str, region: str) -> str:
     ``deploy.sh`` is the only script that creates it, but it also publishes an
     app directory, so the remediation spells out its base step instead: the same
     ``cloudformation deploy`` of ``templates/base-stack.yaml`` that
-    ``deploy.sh`` runs, then the reaper install.
+    ``deploy.sh`` runs, then the reaper install. The template comes from the
+    packaged skill, as in :func:`_reaper_remediation`.
     """
     template = "templates/base-stack.yaml"
     try:
-        from kiro_crew.skills import skills_dir
+        from kiro_crew import deploy
 
-        template = (skills_dir() / "artifact-deploy" / "templates" / "base-stack.yaml").as_posix()
+        skill = deploy._SKILLS_DIR / "artifact-deploy"
+        template = (skill / "templates" / "base-stack.yaml").as_posix()
     except Exception:  # noqa: BLE001 — remediation text must never break the 409
         pass
     parts = [

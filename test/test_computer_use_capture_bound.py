@@ -168,7 +168,10 @@ class TestACapturePastItsDeadline:
 
         def leave(entry: stuck_windows.Entry) -> None:
             real_leave(entry)
-            cleared.set()
+            # Only this window's entry: an earlier test's stuck capture is released at
+            # its teardown and can leave its own window while this test runs.
+            if entry.key == 0x22:
+                cleared.set()
 
         monkeypatch.setattr(stuck_windows, "leave", leave)
         with pytest.raises(B.CaptureTimedOut):

@@ -170,8 +170,11 @@ class Endpointer:
     def __init__(
         self,
         silence_ms: int = DEFAULT_SILENCE_MS,
-        max_utterance_ms: int = DEFAULT_MAX_UTTERANCE_MS,
+        max_utterance_ms: int | None = DEFAULT_MAX_UTTERANCE_MS,
     ) -> None:
+        """*max_utterance_ms* None gives a detector with no ceiling, whose end is
+        always silence: for a caller that only asks whether the audio holds
+        speech, and keeps no buffer the ceiling would bound."""
         # Clamped rather than rejected: the value reaches here from user config,
         # and a too-eager silence window should degrade to the shortest usable
         # one instead of failing a voice session the user just started.
@@ -184,10 +187,14 @@ class Endpointer:
                 effective_silence,
             )
         self._silence_frames_needed = max(1, effective_silence // FRAME_MS)
-        self._max_frames = max(1, max_utterance_ms // FRAME_MS)
+        self._max_frames = (
+            None if max_utterance_ms is None else max(1, max_utterance_ms // FRAME_MS)
+        )
+        self._capped = False
         self._floor_db = _FLOOR_UNSET
         self._state = VadState.IDLE
         self._speech_seen = False
+        self._speech_start_frame = 0
         self._speech_run = 0
         self._silence_run = 0
         self._frames_seen = 0
@@ -212,6 +219,17 @@ class Endpointer:
     def speech_frames_seen(self) -> bool:
         """Whether any qualifying speech was ever detected in this utterance."""
         return self._speech_seen
+
+    @property
+    def speech_start_sample(self) -> int | None:
+        """Where in this utterance the detected speech starts, ``None`` before any."""
+        return self._speech_start_frame * FRAME_SAMPLES if self._speech_seen else None
+
+    @property
+    def capped(self) -> bool:
+        """Whether the ceiling ended this utterance, not silence: the speaker may
+        still be talking."""
+        return self._capped
 
     @property
     def silence_ms(self) -> int:
@@ -302,6 +320,7 @@ class Endpointer:
             if self._state is VadState.IDLE and self._speech_run >= MIN_SPEECH_FRAMES:
                 self._state = VadState.SPEECH
                 self._speech_seen = True
+                self._speech_start_frame = self._frames_seen - self._speech_run
         else:
             self._speech_run = 0
             if self._state is VadState.SPEECH:
@@ -310,10 +329,11 @@ class Endpointer:
                     self._state = VadState.ENDED
                     return True
 
-        if self._frames_seen >= self._max_frames:
+        if self._max_frames is not None and self._frames_seen >= self._max_frames:
             # The ceiling ends the utterance whether or not speech was ever
             # detected: a session that heard nothing for two minutes has no
             # better outcome available than closing.
             self._state = VadState.ENDED
+            self._capped = True
             return True
         return False

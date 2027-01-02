@@ -276,7 +276,18 @@ class TestShape:
         with_usage = _ls(answered, capsys, usage=True)
         assert isinstance(bare, list) and isinstance(with_usage, list)
         assert [r["name"] for r in bare] == ["alpha", "beta", "gamma"]
-        base = {"name", "port", "health", "memory", "cpu", "unit", "home", "provisioned"}
+        base = {
+            "name",
+            "port",
+            "health",
+            "memory",
+            "cpu",
+            "unit",
+            "home",
+            "provisioned",
+            "sign_in",
+            "sign_in_problem",
+        }
         assert all(set(r) == base for r in bare)
         assert all(set(r) == base | {"usage"} for r in with_usage)
         assert [{k: v for k, v in r.items() if k != "usage"} for r in with_usage] == bare

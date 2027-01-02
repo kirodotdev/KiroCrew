@@ -155,16 +155,20 @@ def _holds_split_format(text: str) -> bool:
     for prefix in _fixed_prefixes():
         at = compact.find(prefix)
         while at != -1:
+            # A prefix in the middle of a word is read with the characters before it,
+            # so a row's left boundary sees what the page wrote there.
+            # Four characters, so three ``_`` marks are read with what stands outside them.
+            start = max(([0] + gaps)[bisect.bisect_right(gaps, at)], at - 4)
             index = bisect.bisect_right(ends, at + len(prefix))
             while index < len(ends) and ends[index] - at <= _TOKEN_SPAN:
                 reads += 1
                 if reads > _SPLIT_READS:
                     return True
-                for hit in detectors.redact_hits(compact[at : ends[index]])[1]:
+                for hit in detectors.redact_hits(compact[start : ends[index]])[1]:
                     if hit.tier != detectors.SECRET or hit.detector != "token_format":
                         continue
-                    gap = bisect.bisect_right(gaps, at + hit.start)
-                    if gap < len(gaps) and gaps[gap] < at + hit.end:
+                    gap = bisect.bisect_right(gaps, start + hit.start)
+                    if gap < len(gaps) and gaps[gap] < start + hit.end:
                         return True
                 index += 1
             at = compact.find(prefix, at + 1)

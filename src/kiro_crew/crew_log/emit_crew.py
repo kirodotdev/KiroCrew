@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import logging
+import os
+import threading
 import traceback
+from collections import OrderedDict
 from collections.abc import Mapping
+from contextlib import closing
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.crew_log.emit_runtime import _report
@@ -15,6 +19,7 @@ if TYPE_CHECKING:  # pragma: no cover -- typing only; the runtime imports stay g
     # checker and for test_crew_log_exc_info_sites.py, which reads annotations to decide
     # whether a frame can hold a handle. A handle passed in as ``Any`` is invisible to it.
     from kiro_crew.crew_log.store import CrewLog
+    from kiro_crew.crew_log.store_results import ResumePoint
 
 
 # --------------------------------------------------------------------------- #
@@ -100,15 +105,114 @@ def _dispatch_target_ok(data: "Mapping[str, Any]") -> bool:
     return bool(target.get(carried)) and absent not in target
 
 
-def _newest_dispatch_for(log: CrewLog, item: str, start: int) -> "int | None":
-    """The seq of the newest ``crew/dispatch`` naming *item* at or after *start*."""
-    found: int | None = None
-    for entry in log.iter_from(start):
-        if entry.type != CREW_DISPATCH:
+#: Crews per process, items per crew (each least recent first) and item length an index
+#: keeps. It caches the file, never the record: what it dropped is read from disk again.
+_MAX_DISPATCH_INDEXES = 64
+_MAX_INDEXED_ITEMS = 1024
+_MAX_INDEXED_ITEM_CHARS = 256
+
+
+class _DispatchIndex:
+    """``newest``: item -> seq and point of its newest dispatch up to ``point``, the store's
+    ``ResumePoint`` for the last entry read. ``partial``: an item was dropped, so a miss (or
+    one for a name too long to keep) is not an answer."""
+
+    __slots__ = ("lock", "point", "newest", "partial")
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.reset()
+
+    def reset(self) -> None:
+        self.point: "ResumePoint | None" = None
+        self.newest: "OrderedDict[str, tuple[int, ResumePoint | None]]" = OrderedDict()
+        self.partial = False
+
+    def note(self, named: str, seq: int, at: "ResumePoint | None") -> None:
+        if len(named) > _MAX_INDEXED_ITEM_CHARS:
+            return
+        self.newest.pop(named, None)
+        self.newest[named] = (seq, at)
+        if len(self.newest) > _MAX_INDEXED_ITEMS:
+            self.newest.popitem(last=False)
+            self.partial = True
+
+
+_dispatch_indexes: "OrderedDict[tuple[str, int, int], _DispatchIndex]" = OrderedDict()
+_dispatch_indexes_lock = threading.Lock()
+
+
+def _dispatch_index(log: CrewLog) -> _DispatchIndex:
+    """*log*'s index, keyed by directory, ``createdAt`` and file (a replaced log is new)."""
+    key = (str(log.path.parent), int(log.header.created_at), os.stat(log.path).st_ino)
+    with _dispatch_indexes_lock:
+        index = _dispatch_indexes.get(key)
+        if index is None:
+            index = _dispatch_indexes[key] = _DispatchIndex()
+        _dispatch_indexes.move_to_end(key)
+        while len(_dispatch_indexes) > _MAX_DISPATCH_INDEXES:
+            _dispatch_indexes.popitem(last=False)
+    return index
+
+
+def _walk_dispatches(
+    log: CrewLog, start: int, resume: "ResumePoint | None", item: str, into: _DispatchIndex
+) -> "tuple[int | None, ResumePoint | None, ResumePoint | None]":
+    """Note each dispatch from *start* in *into*: *item*'s newest seq, end, first point."""
+    from kiro_crew.crew_log.store_results import ReadCursor
+
+    cursor = ReadCursor()
+    hit = first = None
+    for entry in log.iter_from(start, resume=resume, cursor=cursor):
+        first = cursor.at if first is None else first
+        if entry.type != CREW_DISPATCH or not isinstance(entry.data, Mapping):
             continue
-        if isinstance(entry.data, Mapping) and entry.data.get("item") == item:
-            found = entry.seq
-    return found
+        named = entry.data.get("item")
+        if isinstance(named, str) and named:
+            hit = entry.seq if named == item else hit
+            into.note(named, entry.seq, cursor.at)
+    return hit, cursor.at, first
+
+
+def _still_names(log: CrewLog, item: str, seq: int, at: "ResumePoint | None") -> bool:
+    """Whether the kept dispatch *seq*, read again at its own point, still names *item*."""
+    with closing(log.iter_from(seq, resume=at)) as walk:  # type: ignore[type-var]
+        entry = next(walk, None)
+    ok = entry is not None and entry.seq == seq and entry.type == CREW_DISPATCH
+    data = entry.data if ok and entry is not None else None
+    return isinstance(data, Mapping) and data.get("item") == item
+
+
+def _indexed_dispatch_for(log: CrewLog, item: str) -> "int | None":
+    """The newest dispatch seq for *item* over the whole file, reading only what is new.
+
+    The file is walked whole when the point cannot vouch for the prefix (no cut counter, a
+    moved cut count, its segment gone, a walk not begun at its own record, a kept dispatch
+    naming another item, the file replaced mid-walk), and for a miss on a capped index."""
+    index = _dispatch_index(log)
+    with index.lock:
+        point = index.point
+        if (
+            point is not None
+            and point.cuts == log.cuts()
+            and (log.path.parent / point.segment).exists()
+        ):
+            hit, end, first = _walk_dispatches(log, point.seq, point, item, index)
+            same_file = _dispatch_index(log) is index  # not replaced during the walk
+            if end is not None and first == point and end.cuts == point.cuts and same_file:
+                index.point = end
+                kept = None if hit is not None else index.newest.get(item)
+                if kept is None or _still_names(log, item, *kept):
+                    hit = kept[0] if kept is not None else hit
+                    capped = index.partial or len(item) > _MAX_INDEXED_ITEM_CHARS
+                    if hit is not None or not capped:
+                        return hit
+                    return _walk_dispatches(log, 1, None, item, _DispatchIndex())[0]
+        # No usable point, or the prefix was rewritten: one whole pass, from seq 1.
+        index.reset()
+        hit, end, _first = _walk_dispatches(log, 1, None, item, index)
+        index.point = end if end is not None and end.cuts is not None else None
+        return hit
 
 
 def _crew_thread(log: CrewLog, item: Any) -> "int | None":
@@ -119,15 +223,10 @@ def _crew_thread(log: CrewLog, item: Any) -> "int | None":
     requests -- often in separate processes -- and an in-memory map would answer
     ``None`` for every report after a restart while the anchor sat on disk.
 
-    ONE pass, from seq 1, because a narrower start would not be a cheaper read:
-    :meth:`~kiro_crew.crew_log.store.CrewLog.iter_from` walks ``_iter_segments``
-    from the first segment and decodes every entry, dropping the ones below its
-    *seq* after parsing them. So a "recent entries" window costs the same full
-    parse as the whole file, and a window MISS -- the ordinary case for an item
-    whose dispatch has aged out -- would pay for that parse twice. A byte-tail
-    reader like :func:`~kiro_crew.crew_log.store._anchor_exists`'s is what an
-    actual bound would take, and it answers a different question (does this seq
-    exist) than this one (which dispatch named this item).
+    The answer is the one a pass from seq 1 gives, paid once: :func:`_indexed_dispatch_for`
+    seeds its index from disk with that pass on a crew's first report in a process, and
+    each later report resumes at the store's ``ResumePoint`` and decodes only what any
+    process appended since.
 
     Reading the whole file is also what correctness wants, though not because a
     miss refuses the write: :func:`on_crew_report` records an unthreaded report
@@ -141,7 +240,7 @@ def _crew_thread(log: CrewLog, item: Any) -> "int | None":
     if not isinstance(item, str) or not item:
         return None
     try:
-        return _newest_dispatch_for(log, item, 1)
+        return _indexed_dispatch_for(log, item)
     except Exception:  # noqa: BLE001 - an unthreaded report is better than none
         # Rendered text, never ``exc_info``: ``log`` is a live ``CrewLog`` in this frame,
         # so a record carrying the traceback carries this frame, and a handler that keeps

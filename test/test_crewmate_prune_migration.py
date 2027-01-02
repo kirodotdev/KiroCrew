@@ -1466,6 +1466,7 @@ class TestTheGate:
         app.router.add_get("/api/members", _write)
         app.router.add_get("/api/members/{slug}/activity", _write)
         app.router.add_get("/api/membersx", _write)
+        app.router.add_post("/v1/crew/owner/cards/{card_id}/decision", _write)
         server_mod._register_crewmate_prune_gate(app, state)
         return app, state, hits
 
@@ -1548,6 +1549,47 @@ class TestTheGate:
             resp = await client.post("/api/chat/slots/s1/agent")
             assert resp.status == 503
             assert (await resp.json())["code"] == "prune_in_progress"
+        assert hits == []
+
+    @pytest.mark.asyncio
+    async def test_a_v1_request_held_past_the_budget_answers_the_crew_api_shape(self, monkeypatch):
+        from aiohttp.test_utils import TestClient, TestServer
+
+        from kiro_crew.dashboard import server as server_mod
+
+        monkeypatch.setattr(
+            server_mod,
+            "_CREWMATE_PRUNE_GATE_TIMEOUT_S",
+            0.05,  # flake-ok: the prune never settles here, so the budget always expires
+        )
+        app, _state, hits = self._app()
+        async with TestClient(TestServer(app)) as client:
+            for method, path in (
+                ("POST", "/v1/crew/owner/cards/cc_x/decision"),
+                ("POST", "/v1/crew/chats"),
+                ("PUT", "/v1/crew/owner/bots/scout/goals"),
+                ("GET", "/v1/crew/owner/bots"),
+                ("GET", "/v1/crew/bots"),
+                ("POST", "/v1/responses"),
+                ("DELETE", "/v1/files/file_x"),
+            ):
+                resp = await client.request(method, path)
+                assert resp.status == 503, path
+                body = await resp.json()
+                assert isinstance(body["error"], dict), body
+                assert body["error"]["code"] == "prune_in_progress", body
+                assert body["error"]["type"] == "server_error"
+                assert resp.headers["X-Request-Id"] == body["error"]["request_id"]
+                assert resp.headers["Crew-API-Version"]
+            # The dashboard's own routes, and the one frozen path, keep the dashboard's shape.
+            for path in ("/api/chat/slots/s1/agent", "/v1/chat/completions"):
+                flat = await client.post(path)
+                assert flat.status == 503, path
+                body = await flat.json()
+                assert set(body) == {"error", "code"} and isinstance(body["error"], str), body
+                assert body["code"] == "prune_in_progress"
+                assert "X-Request-Id" not in flat.headers
+                assert "Crew-API-Version" not in flat.headers
         assert hits == []
 
     @pytest.mark.asyncio

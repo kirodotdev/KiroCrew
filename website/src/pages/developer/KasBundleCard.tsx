@@ -145,6 +145,8 @@ export function KasBundleCard({ kiroPickRunsOnKas = false }: { kiroPickRunsOnKas
   // An older gateway sends no choice: read the saved switch as the choice.
   const choice: EngineChoice = status.engine_choice ?? (status.enabled ? 'engine' : 'kiro_cli')
   const onEngine = choice === 'engine'
+  // KAS runs only on Kiro Crew's own engine: there is no choice to show.
+  const engineOnly = status.engine_only === true
   // The last KAS spawn took Crew's own engine without agent.kas_bundle: kiro-cli's
   // relay cannot run here, or the ACP runtime sharing preview picked it. The build's
   // own preference ('build_default') needs no line: the choice above already says it.
@@ -169,6 +171,7 @@ export function KasBundleCard({ kiroPickRunsOnKas = false }: { kiroPickRunsOnKas
 
   return (
     <div className="space-y-2" data-testid="kas-bundle-card">
+      {!engineOnly && (
       <div className="flex flex-wrap items-center gap-2">
         {/* busy while its OWN save runs, so the switch keeps keyboard focus
             instead of a native disabled dropping it to the page. The
@@ -196,6 +199,8 @@ export function KasBundleCard({ kiroPickRunsOnKas = false }: { kiroPickRunsOnKas
               {
                 value: 'kiro_cli',
                 label: i18nT('pages.developer.kasBundleCard.engine_kiro_cli'),
+                // KAS runs only on Kiro Crew's own engine: a saved choice would change nothing.
+                disabled: status.engine_only === true,
                 icon: onEngine ? undefined : <Check className="lucide-inline" aria-hidden="true" data-testid="kas-engine-tick" />,
               },
             ]}
@@ -211,10 +216,11 @@ export function KasBundleCard({ kiroPickRunsOnKas = false }: { kiroPickRunsOnKas
           />
         </div>
       </div>
+      )}
 
       {/* What the restart does, beside the choice. The pending notice below says
           it once a save lands, so this line steps aside then. */}
-      {!restartPending && (
+      {!engineOnly && !restartPending && (
         <div className="text-[12px] text-muted" data-testid="kas-bundle-restart-note">
           {i18nT('pages.developer.kasBundleCard.engine_restart')}
         </div>

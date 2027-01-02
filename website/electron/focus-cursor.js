@@ -8,8 +8,8 @@
  * renderer receives no mouse events at all. "Has the user moved away?" therefore
  * cannot be answered in the page: only the main process can follow the cursor
  * past a window edge, via `screen.getCursorScreenPoint()`. Same reason and same
- * shape as the companion overlay's cross-display drag poll
- * (crew-companion/petOverlay.js) and Mochi's (mochi/petOverlays.js).
+ * shape as the window host's cross-display drag poll (app-window-host.js) and
+ * Mochi's (mochi/petOverlays.js).
  *
  * The dismissal signal is the cursor's distance from the window: parking the
  * pointer just outside keeps the overlay, heading for another window dismisses

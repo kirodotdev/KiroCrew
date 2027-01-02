@@ -51,6 +51,12 @@ from urllib.parse import quote, urlparse, urlunparse  # noqa: F401
 from aiohttp import web
 
 from kiro_crew.config.fields import _coerce_bool
+from kiro_crew.dashboard.owner_identity import owner_view_for_request  # noqa: F401
+from kiro_crew.dashboard.owner_identity import (  # noqa: F401
+    _LOCAL_DASHBOARD_OWNER_SUBJECTS,
+    is_host_owner_dashboard_request,
+    is_owner_dashboard_request,
+)
 from kiro_crew.dashboard.source_providers.contract import (
     ConfirmationRequired,
     SourceCapacityError,
@@ -512,6 +518,8 @@ _OWNED_NAMES: dict[str, tuple[str, ...]] = {
         "_segments_match",
         "submit_pull_request_review",
     ),
+    # Holds no re-exported name; listed so the handler loads it with the rest.
+    "titles": (),
 }
 
 #: Re-exported name -> the dotted module that DEFINES it. Read by ``__getattr__``,
@@ -596,6 +604,15 @@ def _provider_error_response(
     return web.json_response({"error": str(exc), "code": code}, status=503)
 
 
+def _refusal_code(exc: ValueError) -> str:
+    """The audit code of a refused read: the Jira reader's own prefix, else ``invalid_request``."""
+    msg = str(exc)
+    for code in ("jira_no_credentials", "jira_config_error"):
+        if msg.startswith(f"{code}:"):
+            return code
+    return "invalid_request"
+
+
 def _body_refresh(body: dict) -> bool:
     """Read ``refresh``: a spelled "false"/"0"/"no"/"off" means False.
 
@@ -662,19 +679,55 @@ async def api_issue_source(request: web.Request) -> web.Response:
         _audit_source_api(request, "source.issue.read", "failed", "request_cancelled")
         raise
     except ValueError as exc:
-        msg = str(exc)
-        if msg.startswith("jira_no_credentials:"):
-            code = "jira_no_credentials"
-        elif msg.startswith("jira_config_error:"):
-            code = "jira_config_error"
-        else:
-            code = "invalid_request"
+        code = _refusal_code(exc)
         _audit_source_api(request, "source.issue.read", "failed", code)
-        return web.json_response({"error": msg, "code": code}, status=400)
+        return web.json_response({"error": str(exc), "code": code}, status=400)
     except SourceProviderError as exc:
         return _provider_error_response(request, "source.issue.read", exc)
     _audit_source_api(request, "source.issue.read", "completed")
     return web.json_response(data)
+
+
+async def api_source_title(request: web.Request) -> web.Response:
+    """Owner-only POST ``/api/source/title`` with ``{url}``: ``{"title": str}``.
+
+    Same authorization and audit as :func:`api_issue_source`: a non-owner gets
+    the usual 403, with ``code: "owner_only"`` so a guest's hover is not
+    journaled as an error. A URL no provider reads (``ValueError``) is an empty
+    answer, ``{"title": ""}`` with a 200, and the client shows the URL. A failed
+    read is a coded 503, ``provider_error`` or ``source_busy`` as
+    :func:`api_issue_source` answers it, so the client says the read failed.
+    """
+    operation = "source.title.read"
+    denied = _authorize_owner_request(request, operation, non_owner_code="owner_only")
+    if denied is not None:
+        return denied
+    try:
+        body = await request.json()
+    except asyncio.CancelledError:
+        _audit_source_api(request, operation, "failed", "request_cancelled")
+        raise
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    try:
+        title = await _submodule("titles").fetch_title(str(body.get("url") or ""))
+    except asyncio.CancelledError:
+        _audit_source_api(request, operation, "failed", "request_cancelled")
+        raise
+    except ValueError as exc:
+        _audit_source_api(request, operation, "failed", _refusal_code(exc))
+        return web.json_response({"title": ""})
+    except SourceProviderError as exc:
+        return _provider_error_response(request, operation, exc)
+    except Exception:
+        # A plugin's own exception type; its text never reaches the body or the log.
+        logger.debug("source title read failed")
+        _audit_source_api(request, operation, "failed", "provider_error")
+        return web.json_response({"error": "provider_error", "code": "provider_error"}, status=503)
+    _audit_source_api(request, operation, "completed")
+    return web.json_response({"title": title})
 
 
 async def api_issue_search(request: web.Request) -> web.Response:
@@ -879,8 +932,6 @@ async def api_pull_request_status_refresh(request: web.Request) -> web.Response:
     return web.json_response({"refreshing": refreshing})
 
 
-_LOCAL_DASHBOARD_OWNER_SUBJECTS = frozenset({"local-app", "local-startup"})
-
 # The one owner-gate denial that gets a machine-readable label of its own. A
 # token subject is fixed at mint time as ``owner_id or <bootstrap subject>``,
 # and every refresh re-mints from the INCOMING subject, so a session signed in
@@ -941,64 +992,6 @@ def stale_owner_session_response(request: web.Request) -> web.Response | None:
     )
 
 
-def owner_view_for_request(request: web.Request) -> bool:
-    """Whether the owner's credential-redaction switch may apply to THIS request.
-
-    :func:`is_host_owner_dashboard_request` (the machine owner alone; a Shared Crew
-    teammate reads redacted) with the fail direction spelled out: any
-    request the owner predicate cannot evaluate (no ``state`` on the app, an
-    unexpected shape) is NOT an owner view, so the caller falls back to the
-    unconditional redaction pass. Used only by the owner-view seams
-    (``security.redaction_switch``); a gate that must REFUSE on non-owner keeps
-    calling the predicate directly.
-
-    A request the pane relay forwarded (it carries ``PANE_RELAY_MARKER``) is
-    never an owner view: it presents the owner's session on behalf of a
-    capability holder, so it reads redacted whatever the owner's switch says.
-    The marker can only take the bypass away, so a caller that sends it
-    unasked only redacts its own view.
-    """
-    from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane
-
-    try:
-        if relayed_by_pane(request):
-            return False
-        return is_host_owner_dashboard_request(request)
-    except Exception:
-        return False
-
-
-def is_host_owner_dashboard_request(request: web.Request) -> bool:
-    """Return whether request has a configured or implicit local owner identity.
-
-    The machine owner and nobody else. Ask :func:`is_owner_dashboard_request`
-    to gate a route; this form only tells the owner apart from a teammate who
-    already passed that gate.
-    """
-    state = request.app["state"]
-    owner_id = str(getattr(state, "owner_id", "") or "")
-    caller = str(request.get("user") or "")
-    if "app" not in request or request["app"] != "" or not caller:
-        return False
-    if owner_id:
-        return caller == owner_id
-    return caller in _LOCAL_DASHBOARD_OWNER_SUBJECTS
-
-
-def is_owner_dashboard_request(request: web.Request) -> bool:
-    """Return whether request may use the owner's dashboard.
-
-    The machine owner (:func:`is_host_owner_dashboard_request`), or a Shared Crew
-    teammate on every route but the Terminal
-    (:mod:`kiro_crew.shared_crew.teammate_access`).
-    """
-    if is_host_owner_dashboard_request(request):
-        return True
-    from kiro_crew.shared_crew.teammate_access import teammate_passes_owner_gate
-
-    return teammate_passes_owner_gate(request)
-
-
 def _audit_source_api(
     request: web.Request,
     operation: str,
@@ -1019,7 +1012,15 @@ def _audit_source_api(
         logger.debug("SEL source API audit failed", exc_info=True)
 
 
-def _authorize_owner_request(request: web.Request, operation: str) -> web.Response | None:
+def _non_owner_denial(code: str | None) -> web.Response:
+    if code:
+        return web.json_response({"error": "forbidden", "code": code}, status=403)
+    return web.json_response({"error": "forbidden"}, status=403)
+
+
+def _authorize_owner_request(
+    request: web.Request, operation: str, *, non_owner_code: str | None = None
+) -> web.Response | None:
     """Require an explicit dashboard-user claim matching the configured owner.
 
     When no owner is configured, a signed machine-local bootstrap identity
@@ -1050,13 +1051,13 @@ def _authorize_owner_request(request: web.Request, operation: str) -> web.Respon
         stale = stale_owner_session_response(request)
         if stale is not None:
             return stale
-        return web.json_response({"error": "forbidden"}, status=403)
+        return _non_owner_denial(non_owner_code)
     if "app" not in request or request["app"] != "":
         _audit_source_api(request, operation, "denied", "app_token_not_allowed")
         return web.json_response({"error": "forbidden"}, status=403)
     if not caller:
         _audit_source_api(request, operation, "denied", "non_owner")
-        return web.json_response({"error": "forbidden"}, status=403)
+        return _non_owner_denial(non_owner_code)
     if caller != owner_id and not is_owner_dashboard_request(request):
         _audit_source_api(request, operation, "denied", "non_owner")
         # Deny decision made above; the helper only relabels the response for a
@@ -1064,7 +1065,7 @@ def _authorize_owner_request(request: web.Request, operation: str) -> web.Respon
         stale = stale_owner_session_response(request)
         if stale is not None:
             return stale
-        return web.json_response({"error": "forbidden"}, status=403)
+        return _non_owner_denial(non_owner_code)
     return None
 
 

@@ -78,7 +78,10 @@ function assertEveryStopShowsARing(dialog: HTMLElement) {
 }
 
 describe('OnboardingFlow - keyboard focus on first-run dialogs', () => {
-  beforeEach(() => { localStorage.removeItem('mc-onboarding-step') })
+  beforeEach(() => {
+    localStorage.removeItem('mc-onboarding-step')
+    sessionStorage.removeItem('mc-onboarding-step')
+  })
 
   it('Customize step 1 (Pick your look): every Tab stop shows a visible ring', () => {
     renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)

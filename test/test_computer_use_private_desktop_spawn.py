@@ -23,6 +23,7 @@ use the fake X server over a socketpair with an injected clock.
 
 from __future__ import annotations
 
+import errno
 import importlib
 import os
 import socket
@@ -49,9 +50,49 @@ _POSIX_PATHS = pytest.mark.skipif(
     sys.platform == "win32",
     reason="the private desktop's paths, bus addresses and os.pread are POSIX",
 )
+
+
 _LINUX_ONLY = pytest.mark.skipif(
     not sys.platform.startswith("linux"), reason="a sealed memfd is Linux only"
 )
+
+
+def _memfd_refusal(*, through_libc: bool = False) -> "int | None":
+    """``None`` when this host makes a memfd with the cookie's flags, else the errno a start gets.
+
+    It allocates one, through ``os`` unless *through_libc* or ``os`` has none, so a missing
+    API (``ENOTSUP``) and a host that denies the call, such as a seccomp profile, both read.
+    """
+    import ctypes
+
+    flags = 0x0003  # MFD_CLOEXEC | MFD_ALLOW_SEALING
+    create = None if through_libc else getattr(os, "memfd_create", None)
+    try:
+        if create is not None:
+            os.close(create("kirocrew-probe", flags))
+            return None
+        libc_create = getattr(ctypes.CDLL(None, use_errno=True), "memfd_create", None)
+    except OSError as exc:
+        return exc.errno if create is not None else errno.ENOTSUP
+    if libc_create is None:
+        return errno.ENOTSUP
+    fd = libc_create(b"kirocrew-probe", ctypes.c_uint(flags))
+    if fd < 0:
+        return ctypes.get_errno()
+    os.close(fd)
+    return None
+
+
+def _refused_for_want_of_memfd(spawn, cookie: bytes, refusal: "int | None") -> bool:
+    """Where this host makes no memfd, assert the start is refused with its errno and say so."""
+    if refusal is None:
+        return False
+    with pytest.raises(OSError) as raised:
+        spawn.sealed_cookie_fd(cookie)
+    assert raised.value.errno == refusal
+    return True
+
+
 _HIGH_FD = 1500
 
 
@@ -200,17 +241,21 @@ def test_the_servers_memfd_is_sealed_against_every_change(spawn) -> None:
     import fcntl
 
     cookie = spawn.new_cookie()
+    if _refused_for_want_of_memfd(spawn, cookie, _memfd_refusal()):
+        return
     fd = spawn.sealed_cookie_fd(cookie)
     try:
         assert os.pread(fd, 4096, 0) == spawn.authority_entry(cookie)
-        seals = fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_GROW | fcntl.F_SEAL_WRITE | fcntl.F_SEAL_SEAL
-        assert fcntl.fcntl(fd, fcntl.F_GET_SEALS) & seals == seals
+        # SHRINK, GROW, WRITE and SEAL by Linux's own values, which a Python built against
+        # older headers does not name.
+        seals = 0x000F
+        assert fcntl.fcntl(fd, 1034) & seals == seals
         assert fcntl.fcntl(fd, fcntl.F_GETFD) & fcntl.FD_CLOEXEC
         for change in (
             lambda: os.pwrite(fd, b"\0" * 4, 0),
             lambda: os.ftruncate(fd, 0),
             lambda: os.ftruncate(fd, 4096),
-            lambda: fcntl.fcntl(fd, fcntl.F_ADD_SEALS, 0),
+            lambda: fcntl.fcntl(fd, 1033, 0),
         ):
             with pytest.raises(PermissionError):
                 change()
@@ -266,6 +311,33 @@ def test_the_memfd_takes_linuxs_values_when_this_python_names_none(
         os.close(fd)
 
 
+#: The seals F_GET_SEALS may report: the four requested, the same plus F_SEAL_EXEC (0x20),
+#: which a kernel with ``vm.memfd_noexec`` adds by itself, and one with WRITE missing.
+@_POSIX_PATHS
+@pytest.mark.parametrize("reported, accepted", [(0x000F, True), (0x002F, True), (0x0007, False)])
+def test_the_seal_check_wants_the_four_seals_and_allows_more(
+    spawn, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reported: int, accepted: bool
+) -> None:
+    def fcntl_call(_fd: int, cmd: int, arg: int = 0) -> int:
+        return reported if cmd == 1034 else 0
+
+    def memfd_create(_name: str, _flags: int) -> int:
+        return os.open(tmp_path / "memfd", os.O_RDWR | os.O_CREAT, 0o600)
+
+    bare = types.ModuleType("fcntl")
+    bare.fcntl = fcntl_call  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "fcntl", bare)
+    monkeypatch.setattr(spawn.sys, "platform", "linux")
+    monkeypatch.setattr(spawn.os, "memfd_create", memfd_create, raising=False)
+    if not accepted:
+        with pytest.raises(OSError) as raised:
+            spawn.sealed_cookie_fd(spawn.new_cookie())
+        assert raised.value.errno == errno.EPERM
+        return
+    fd = spawn.sealed_cookie_fd(spawn.new_cookie())
+    os.close(fd)
+
+
 @_LINUX_ONLY
 def test_the_kernel_seals_the_memfd_by_those_values(spawn, monkeypatch: pytest.MonkeyPatch) -> None:
     import fcntl
@@ -274,14 +346,64 @@ def test_the_kernel_seals_the_memfd_by_those_values(spawn, monkeypatch: pytest.M
         monkeypatch.delattr(fcntl, name, raising=False)
     for name in _MFD_NAMES:
         monkeypatch.delattr(os, name, raising=False)
-    fd = spawn.sealed_cookie_fd(spawn.new_cookie())
+    cookie = spawn.new_cookie()
+    if _refused_for_want_of_memfd(spawn, cookie, _memfd_refusal()):
+        return
+    fd = spawn.sealed_cookie_fd(cookie)
     try:
-        assert fcntl.fcntl(fd, 1034) == 0x000F
+        assert fcntl.fcntl(fd, 1034) & 0x000F == 0x000F
         assert fcntl.fcntl(fd, fcntl.F_GETFD) & fcntl.FD_CLOEXEC
         with pytest.raises(PermissionError):
             os.pwrite(fd, b"\0", 0)
     finally:
         os.close(fd)
+
+
+@_LINUX_ONLY
+def test_a_python_without_memfd_create_seals_through_libcs_own(
+    spawn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import fcntl
+
+    monkeypatch.delattr(os, "memfd_create", raising=False)
+    cookie = spawn.new_cookie()
+    if _refused_for_want_of_memfd(spawn, cookie, _memfd_refusal(through_libc=True)):
+        return
+    fd = spawn.sealed_cookie_fd(cookie)
+    try:
+        assert os.pread(fd, 4096, 0) == spawn.authority_entry(cookie)
+        assert fcntl.fcntl(fd, 1034) & 0x000F == 0x000F
+        assert fcntl.fcntl(fd, fcntl.F_GETFD) & fcntl.FD_CLOEXEC
+        assert os.readlink(f"/proc/self/fd/{fd}").startswith(f"/memfd:{spawn.MEMFD_NAME}")
+    finally:
+        os.close(fd)
+
+
+@_POSIX_PATHS
+def test_a_system_with_no_memfd_create_refuses_with_an_os_error(
+    spawn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(spawn.sys, "platform", "linux")
+    monkeypatch.delattr(spawn.os, "memfd_create", raising=False)
+    monkeypatch.setattr(spawn, "_libc", lambda: types.SimpleNamespace())
+    with pytest.raises(OSError) as raised:
+        spawn.sealed_cookie_fd(spawn.new_cookie())
+    assert raised.value.errno == errno.ENOTSUP
+
+
+@_POSIX_PATHS
+def test_an_interpreter_with_no_libc_to_load_refuses_with_enotsup(
+    spawn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_libc() -> None:
+        raise OSError("no dynamic libc")
+
+    monkeypatch.setattr(spawn.sys, "platform", "linux")
+    monkeypatch.delattr(spawn.os, "memfd_create", raising=False)
+    monkeypatch.setattr(spawn, "_libc", no_libc)
+    with pytest.raises(OSError) as raised:
+        spawn.sealed_cookie_fd(spawn.new_cookie())
+    assert raised.value.errno == errno.ENOTSUP
 
 
 def test_the_memfd_is_refused_off_linux(spawn, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -148,12 +148,9 @@ async def test_the_usage_refresh_makes_no_call_on_a_registered_sign_in(
     assert sessions._usage_cache == {"available": False}
 
 
-@pytest.mark.parametrize("bundle", [False, True], ids=["relay", "bundle"])
 @pytest.mark.asyncio
-async def test_a_local_spawn_refuses_on_a_registered_sign_in(
-    preview, signed_in, tmp_path, monkeypatch, bundle
-):
-    monkeypatch.setattr("kiro_crew.acp.harness.kas._bundle_route_selected", lambda: bundle)
+async def test_a_local_spawn_refuses_on_a_registered_sign_in(preview, signed_in, tmp_path):
+    """Every KAS spawn runs Kiro Crew's own engine, and that spawn refuses this sign-in."""
     ctx = SpawnContext(agent="kirocrew", work_dir=tmp_path, model=None, environ={}, home=tmp_path)
     with pytest.raises(AcpRuntimeError, match="chat with the agent on this computer"):
         await KasHarness().resolve_spawn(ctx)

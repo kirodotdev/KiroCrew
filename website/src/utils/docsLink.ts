@@ -10,6 +10,8 @@
 // (router, markdown renderer) into anything that wants the function, which both
 // bloats a lazy chunk and breaks a harness that mounts without those providers.
 
+import { safeHttpUrl } from '../lib/safeUrl'
+
 /** Where the shipped docs are published. Same base the Security and Discord
  *  settings panels link to. */
 const DOCS_BASE = 'https://github.com/kirodotdev/KiroCrew/blob/main/src/kiro_crew/docs'
@@ -26,6 +28,13 @@ export const SECRETS_GUIDE_URL = 'https://github.com/kirodotdev/KiroCrew/blob/ma
  *  one place a `secret://` value resolves. */
 export const SECRETS_GUIDE_ROUTING_URL = `${SECRETS_GUIDE_URL}#route-the-server-through-the-gateway`
 
+/** The Slack setup guide, in the same guides tree. */
+export const SLACK_SETUP_GUIDE_URL = 'https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/slack-setup.md'
+
+/** Its section on the Slack Code switches: what each one needs in the Slack app. */
+export const SLACK_CODE_GUIDE_URL =
+  `${SLACK_SETUP_GUIDE_URL}#slack-code-agent-sessions-code-channels-and-slack-tools`
+
 /** The guide section that shows the oauth_endpoints.json entry a refused
  *  approval address needs. The Connections card and the MCP table's Sign in
  *  link it when they name a `mint_url_rejected` endpoint, so the remedy ends in
@@ -39,6 +48,12 @@ export const OAUTH_ENDPOINT_ALLOWLIST_GUIDE_URL =
 export const LINUX_SANDBOX_GUIDE_URL =
   'https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/install.md' +
   '#linux-the-agent-sandbox-and-unprivileged-user-namespaces'
+
+/** The Docker guide's section on the AppArmor profile a container needs on a host
+ *  that restricts user namespaces. The steps to replace a running container follow it. */
+export const CONTAINER_HOST_PROFILE_GUIDE_URL =
+  'https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/docker.md' +
+  '#hosts-that-restrict-user-namespaces'
 
 /** The shipped security model's section on the OS sandbox: what a host without
  *  one does instead, on each platform. */
@@ -57,12 +72,29 @@ export function tipDocHref(doc: string | undefined): string | null {
   return `${DOCS_BASE}/${doc}`
 }
 
+/**
+ * The href for a tip's rendering-only `doc_link`: an absolute http(s) URL as
+ * written, or a docs filename resolved by `tipDocHref`. Every other value is
+ * `null`: a `javascript:`, `data:` or any other scheme, a protocol-relative
+ * `//host` link, and a URL carrying a user name or password. Only `doc_link`
+ * takes a URL; the backend clears it on generated tips, so it comes from a
+ * hand-authored pool.
+ */
+export function tipLinkHref(link: string | undefined): string | null {
+  if (!link) return null
+  if (!/^https?:\/\//i.test(link)) return tipDocHref(link)
+  return safeHttpUrl(link)
+}
+
 /** A shipped docs file and one heading anchor in it: the registry's
  *  `org_admin_guide` shape, which the backend validator enforces too. */
 const DOC_SECTION_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*\.md#[a-z0-9]+(?:-[a-z0-9]+)*$/
 
 /** The public URL for a `<file>.md#<anchor>` docs section, or `null` for any
  *  other shape, on the same refuse-rather-than-render terms as `tipDocHref`. */
+/** Where a person reads how to write a Bot's Slack listening rules. */
+export const LISTEN_RULES_DOC = 'configuration.md#slack-listening-rules'
+
 export function docSectionHref(section: string | undefined): string | null {
   if (!section || !DOC_SECTION_RE.test(section)) return null
   return `${DOCS_BASE}/${section}`

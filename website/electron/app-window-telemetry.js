@@ -19,17 +19,16 @@ const APP_VIEW_PATH = "/api/telemetry/app-view";
  *
  * @param {{
  *   app: string,
- *   fetchImpl: typeof fetch,
- *   request: () => Promise<{url: string, headers: Record<string, string>} | null>,
+ *   request: () => Promise<{url: string, headers: Record<string, string>, fetchImpl: typeof fetch} | null>,
  *   timeoutMs: number,
- * }} opts `request` resolves the authenticated URL and headers for `APP_VIEW_PATH`, or null.
+ * }} opts `request` resolves the authenticated URL and headers for `APP_VIEW_PATH`
+ *   and the fetch that carries them, or null.
  */
-function reportShortcutOpen({ app, fetchImpl, request, timeoutMs }) {
-  if (typeof fetchImpl !== "function") return;
+function reportShortcutOpen({ app, request, timeoutMs }) {
   (async () => {
     const req = await request();
     if (!req) return;
-    await fetchImpl(req.url, {
+    await req.fetchImpl(req.url, {
       method: "POST",
       headers: { ...req.headers, "Content-Type": "application/json" },
       body: JSON.stringify({ app, surface: "shortcut", event: "opened" }),

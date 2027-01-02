@@ -1,0 +1,15 @@
+schema.json is a byte-for-byte copy of the official MCP Events extension schema:
+
+  repository: https://github.com/modelcontextprotocol/ext-events
+  file:       schema/beta/schema.json
+  commit:     537c03d0815f422ce2b347651185164d53abbd32 (main, 2026-12-26; the
+              file last changed in d1fdd62a18e7f7f3c50b104685501e35f4bd0c4a)
+  licence:    Apache-2.0 (see LICENSE beside this file, the repository's
+              schema/beta/spec.LICENSE: specification contributions are
+              Apache-2.0, older ones MIT until relicensed)
+
+It is used by test/test_kirocrew_watch_schema.py, which checks the
+kirocrew-watch server's real stdio answers against it, and by
+test/channel_bot_messaging/test_channel_bot_messaging_events.py, which checks
+the Bot messaging server's real HTTP answers. To update it, copy the
+file again from a newer commit and change the commit above.

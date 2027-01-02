@@ -7,16 +7,19 @@ bookkeeping, deferred resets, eager spawn and the MCP report.
 
 Instance fields of ``_ChatSlot`` this module reads and writes:
 
-Writes: ``_app``, ``_auto_tagged``, ``_binding``, ``_channel_runtime_origin``, ``_created_by``,
-``_created_by_sid``, ``_crew_log_opened_sid``, ``_crew_log_pending_channel``,
+Writes: ``_app``, ``_approve_for_me_missed_restarts``,
+``_auto_tagged``, ``_billed_usage``, ``_binding``, ``_channel_runtime_origin``,
+``_created_by``, ``_created_by_sid``, ``_credit_stopped``, ``_max_credits``,
+``_request_credits``, ``_request_error``,
+``_crew_log_opened_sid``, ``_crew_log_pending_channel``,
 ``_crew_log_previous_from_mapping``, ``_crew_log_previous_sid``,
 ``_crew_log_previous_undecided``, ``_detail_render_lock``, ``_eager_spawn_failures``,
 ``_eager_spawn_reported_resume``, ``_eager_spawn_retry_at``, ``_eager_spawn_task``,
 ``_engine_promoted_model``, ``_fork_lock``, ``_fork_title_spent``,
 ``_hidden_scratch_notice_shown``, ``_human_seen``, ``_last_stop_reason``, ``_lineage_minted``,
-``_mcp_banner_shown``, ``_mcp_report``,
+``_mcp_banner_shown``, ``_mcp_report``, ``_mcp_report_panel``,
 ``_mcp_report_session_id``, ``_mcp_sign_in_notice_shown``, ``_memory_assignment_from_history``,
-``_model_pick_lock``, ``_model_withheld``,
+``_model_pick_lock``, ``_model_withheld``, ``_nest_minted``, ``_nest_parent``,
 ``_model_withheld_for``, ``_origin``, ``_pending_discard_conversation_key``,
 ``_pending_discard_from_wake``, ``_pending_discard_drops_plan``,
 ``_pending_memory_mode``, ``_pending_model_pick``,
@@ -24,7 +27,7 @@ Writes: ``_app``, ``_auto_tagged``, ``_binding``, ``_channel_runtime_origin``, `
 ``_reports_to_creator``, ``_revived_by``, ``_saved_created_by``, ``_session_notice_marks``,
 ``_session_requested_model``,
 ``_slack_channel``, ``_slack_linked``, ``_slack_thread_ts``, ``_summary_in_flight``,
-``_summary_pass_owed``, ``_summary_turn_generation``, ``_summary_turn_mark``, ``_tab_id``, ``_telemetry_notice_shown``, ``_title_epoch``, ``_title_in_flight``,
+``_summary_pass_owed``, ``_summary_turn_generation``, ``_summary_turn_mark``, ``_tab_id``, ``_telemetry_notice_shown``, ``_title_epoch``, ``_title_in_flight``, ``_workspace_from_bot``,
 ``_title_low_signal``, ``_title_origin``, ``_title_refresh_mark``,
 ``_title_retry_pending``, ``_title_task``, ``_titled``, ``_tool_row_sessions``,
 ``_unconfirmed_creator``,
@@ -126,6 +129,10 @@ def init_session_fields(self: _ChatSlot) -> None:
     # ``session_context_scope``); empty = none. Set at birth, never cleared, and
     # restored with the slot.
     self.context_withheld = frozenset()
+    # The person's own "Use workflows" pick for this chat, "" for none
+    # (``kas_workflows.launch_setting``). Set by its write route on every slot of the
+    # session, never cleared, and restored with the slot.
+    self.workflow_launch = ""
     # ``"<app>/<agent>"`` when this session was opened by an app's palette
     # command to run as that app's OWN agent; "" otherwise. Every turn checks it
     # (``chat_runner``): the bare ``agent`` name must still resolve to that app's
@@ -247,17 +254,19 @@ def init_session_fields(self: _ChatSlot) -> None:
     # chat_title._maybe_auto_title / maybe_refresh_title /
     # api_chat_slot_generate_title).
     self._title_epoch = 0
-    # User-message count at the last background title refresh ATTEMPT (0 =
-    # never refreshed). Each milestone in chat_title._TITLE_REFRESH_MILESTONES
-    # fires at most once, attempt-counted (a KEEP/SKIP/error consumes it), so
-    # the refresh token budget is hard-bounded. Persisted so a gateway
-    # restart cannot re-spend consumed milestones.
+    # User-message count at the last background title refresh ATTEMPT, or at the
+    # SKIP that locked the first message as the title (0 = neither). Each
+    # milestone in chat_title._TITLE_REFRESH_MILESTONES fires at most once,
+    # attempt-counted (a KEEP/SKIP/error consumes it), so the refresh token
+    # budget is hard-bounded. Persisted so a gateway restart cannot re-spend
+    # consumed milestones.
     self._title_refresh_mark = 0
     # True when the current AUTO title was derived from a low-signal first
     # message (URL/identifier-dominated, e.g. a pasted ticket link) — the
     # one case where the name can only restate the link. Makes the title
-    # refresh due once the first turn's transcript exists (see
-    # chat_title._TITLE_EARLY_REFRESH_MILESTONE) instead of waiting for the
+    # refresh due once the first turn's transcript exists, or at a user turn
+    # after the mark when a SKIP already judged that transcript (see
+    # chat_title._TITLE_EARLY_REFRESH_MILESTONE), instead of waiting for the
     # first ordinary milestone. Persisted as ``title_low_signal`` and
     # rehydrated in chat_persistence; absent on legacy sessions = False.
     self._title_low_signal = False
@@ -307,11 +316,26 @@ def init_session_fields(self: _ChatSlot) -> None:
     # finish, and deriving anything from it would describe work that was
     # interrupted mid-flight as if it had concluded.
     self._last_stop_reason = ""
+    # What the engine billed this slot's turns in total (``turn_billed._note_turn_billed``);
+    # ``None`` until a turn reports any. In memory only. A ``/v1/responses`` slot runs one
+    # response, so there the total is that response's usage.
+    self._billed_usage = None
+    # The credit cap a ``/v1/responses`` turn asked for, whether it kept the turn from
+    # sending its next prompt, what the request's own turns were billed, and the error one
+    # of them ended on (``turn_credit_cap``). In memory only.
+    self._max_credits = None
+    self._credit_stopped = False
+    self._request_unstarted_row = None
+    self._request_credits = 0.0
+    self._request_error = None
     #: The resolved slot key of the caller that asked for this session via the
     #: session-control create verb, or "" for a slot nobody asked for -- a
     #: person's own tab, a fork, a restore. Read by
     #: ``DashboardState.creator_slot_count`` for ``MAX_SLOTS_PER_CREATOR``.
     self._created_by = ""
+    #: The attested session of a sandboxed agent that opened this chat through
+    #: ``POST /api/chat`` (``sandboxed_internal_caller.note_opened``), else "".
+    self._sandboxed_opener = ""
     #: Shared Crew creator attribution (``shared_crew.attribution``): ``None``
     #: until stamped or read back, then write-once. Persisted by the
     #: metadata codec's ``attribution`` row.
@@ -352,6 +376,21 @@ def init_session_fields(self: _ChatSlot) -> None:
     #: ``parent`` -- ``_created_by`` alone is restored for authorization, never
     #: promoted to lineage.
     self._lineage_minted = False
+    #: True on a slot minted with no workspace named, until its first turn takes its
+    #: Bot's (``chat_turn.bot_workspace``) or anything sets one. Never persisted, so a
+    #: restored chat keeps the workspace it ran in.
+    self._workspace_from_bot = False
+    #: The slot key of the open tab the host owner's ``POST /api/chat/slots`` named as
+    #: this tab's ``parent``, or "". Set once at mint and never rewritten. DISPLAY ONLY:
+    #: the sidebar's lineage join nests the row under it, and nothing that decides
+    #: reach, approvals, lineage or turn attribution reads it, so the parent's agent
+    #: gains no right over this tab. Kept apart from ``_created_by`` for that reason.
+    self._nest_parent = ""
+    #: True only when THIS gateway process set ``_nest_parent`` at mint, the role
+    #: ``_lineage_minted`` plays for ``_created_by``. Never persisted or restored: a
+    #: ``nest_parent`` read back from an agent-editable metadata line is a claim, and
+    #: the join nests nothing on a claim.
+    self._nest_minted = False
     #: True once the slot's own creator sent it a message through session-control
     #: in THIS process. With ``_lineage_minted`` it is the live witness that a
     #: crewmate's worker report may wake its creator
@@ -373,6 +412,8 @@ def init_session_fields(self: _ChatSlot) -> None:
     # "no servers". Cleared on session reset: the report is evidence, and a
     # report describing a torn-down session is worse than none.
     self._mcp_report = None
+    # The MCP panel's copy of it, or None when that is the report itself.
+    self._mcp_report_panel = None
     # The session the cached report describes — see set_mcp_report.
     self._mcp_report_session_id = ""
     # A tag of the backend session of each tool row a dashboard turn appended, by
@@ -426,6 +467,9 @@ def init_session_fields(self: _ChatSlot) -> None:
     # which the next one waits (chat_turn.eager_spawn._note_eager_spawn_failure).
     self._eager_spawn_failures = 0
     self._eager_spawn_retry_at = 0.0
+    # Approve-for-me changes that found no session to restart. A start under way
+    # compares it (chat_turn.eager_spawn._slot_binding) and ends when it moved.
+    self._approve_for_me_missed_restarts = 0
     # Unclaimed-prefetch teardown timer (resume prefetch). At most one per
     # slot: a newer resumed prefetch cancels the previous timer.
     self._prefetch_ttl_task = None
@@ -455,6 +499,7 @@ def init_session_fields(self: _ChatSlot) -> None:
     # covers every app-owned slot no human has ever touched, which is what
     # a crew, a cron worker and an app-spawned session all are.
     self._human_seen = False
+    self._grant_stop = ""
     # Deliberately "" (not USER): a slot built outside get_or_create_slot
     # matches NO slots:* scope, so it stays invisible to app tokens rather
     # than being silently classified as user-initiated. Deny-by-default.
@@ -463,6 +508,7 @@ def init_session_fields(self: _ChatSlot) -> None:
     # The parent transcript's created_at when forked: a chat later created
     # on the parent's key after a permanent delete has another.
     self.forked_from_created_at = ""
+    self.fork_copy_end_mid = None  # Last copied row in the child's own transcript.
     # Where in the parent the fork was cut: the ``meta.mid`` and ``ts`` of the
     # parent's last row at or before the cut, and ``"head"`` or ``"tail"``. All
     # None on a slot that is not a fork, and on a fork made before they were
@@ -494,8 +540,17 @@ def init_session_fields(self: _ChatSlot) -> None:
     self._channel_runtime_origin = False
 
 
-def set_mcp_report(self: _ChatSlot, report: dict[str, Any] | None, session_id: str = "") -> bool:
+def set_mcp_report(
+    self: _ChatSlot,
+    report: dict[str, Any] | None,
+    session_id: str = "",
+    panel: dict[str, Any] | None = None,
+) -> bool:
     """Replace this slot's MCP session report. True when it changed.
+
+    *panel* is the MCP panel's copy of *report* (``StartReasons.panel``),
+    read only through :func:`mcp_report_panel_payload`; every other reader gets
+    *report*.
 
     The payload is built and sanitized by
     :class:`kiro_crew.acp.mcp_session_report.McpSessionReport`, which owns
@@ -508,9 +563,15 @@ def set_mcp_report(self: _ChatSlot, report: dict[str, Any] | None, session_id: s
     projection is only as valid as the identity it was taken under.
     """
     normalised = report if isinstance(report, dict) else None
-    if normalised == self._mcp_report and session_id == self._mcp_report_session_id:
+    own = panel if normalised is not None and isinstance(panel, dict) else None
+    if (
+        normalised == self._mcp_report
+        and own == self._mcp_report_panel
+        and session_id == self._mcp_report_session_id
+    ):
         return False
     self._mcp_report = normalised
+    self._mcp_report_panel = own
     self._mcp_report_session_id = session_id if normalised is not None else ""
     return True
 
@@ -527,6 +588,13 @@ def clear_mcp_report(self: _ChatSlot) -> bool:
 
 def mcp_report_payload(self: _ChatSlot) -> dict[str, Any] | None:
     """The stored MCP session report, or None when this slot has none."""
+    return self._mcp_report
+
+
+def mcp_report_panel_payload(self: _ChatSlot) -> dict[str, Any] | None:
+    """The stored report as the MCP panel reads it (``set_mcp_report``'s *panel*)."""
+    if self._mcp_report_panel is not None:
+        return self._mcp_report_panel
     return self._mcp_report
 
 

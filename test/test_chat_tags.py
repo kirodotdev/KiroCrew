@@ -18,6 +18,7 @@ from chat_test_helpers import _make_state, _make_tags_app
 from redaction_structured_cases import github_classic
 
 from kiro_crew.dashboard import chat_tags as chat_tags_module
+from kiro_crew.dashboard.chat_auto_tag import _apply_tag_names, _project_tag_name
 from kiro_crew.dashboard.chat_tags import _normalize_column, _valid_color
 from kiro_crew.dashboard.state import _ChatSlot
 
@@ -397,6 +398,114 @@ class TestTagVocabulary:
             assert data["color"] == "#00ff00"
             assert data["order"] == 9
             assert data["status"] is True
+
+    @pytest.mark.asyncio
+    async def test_a_rename_onto_another_tags_name_is_refused(self, tmp_path, monkeypatch):
+        """Create returns the existing tag of a name, so a rename must not
+        give a second tag that name either (case-insensitively, and also when
+        the length cut leaves a trailing space), and the refusal changes
+        nothing in the same PATCH. A tag may still recase its own name."""
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        app = _make_tags_app(state)
+        async with TestClient(TestServer(app)) as client:
+            await client.post("/api/chat/tags", json={"name": "Shipping"})
+            other = await (await client.post("/api/chat/tags", json={"name": "Other"})).json()
+            resp = await client.patch(
+                f"/api/chat/tags/{other['id']}", json={"name": " shipping ", "color": "#00ff00"}
+            )
+            assert resp.status == 409
+            assert (await resp.json())["code"] == "name_taken"
+            live = next(t for t in state._tags if t["id"] == other["id"])
+            assert live["name"] == "Other"
+            assert live["color"] == other["color"]
+            assert sorted(t["name"] for t in state._tags) == ["Other", "Shipping"]
+            long_name = "x" * 59
+            await client.post("/api/chat/tags", json={"name": long_name})
+            resp = await client.patch(
+                f"/api/chat/tags/{other['id']}", json={"name": long_name + " urgent"}
+            )
+            assert resp.status == 409
+            assert (await resp.json())["code"] == "name_taken"
+            resp = await client.patch(f"/api/chat/tags/{other['id']}", json={"name": "OTHER"})
+            assert resp.status == 200
+            assert (await resp.json())["name"] == "OTHER"
+
+    @pytest.mark.asyncio
+    async def test_both_spellings_of_a_name_are_one_tag(self, tmp_path, monkeypatch):
+        """A name copied from macOS is decomposed; it is the tag of the composed name."""
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        async with TestClient(TestServer(_make_tags_app(state))) as client:
+            pasted = await (await client.post("/api/chat/tags", json={"name": "Cafe\u0301"})).json()
+            assert pasted["name"] == "Caf\u00e9"
+            typed = await (await client.post("/api/chat/tags", json={"name": "CAF\u00c9"})).json()
+            assert typed["id"] == pasted["id"]
+            other = await (await client.post("/api/chat/tags", json={"name": "Other"})).json()
+            url = f"/api/chat/tags/{other['id']}"
+            resp = await client.patch(url, json={"name": "Cafe\u0301"})
+            assert (resp.status, (await resp.json())["code"]) == (409, "name_taken")
+            resp = await client.patch(url, json={"name": "Zu\u0308rich"})
+            assert (resp.status, (await resp.json())["name"]) == (200, "Z\u00fcrich")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "name, stored",
+        [
+            pytest.param("x" * 59 + "\u0958", "x" * 59 + "\u0915", id="cut-in-a-letter"),
+            pytest.param("x" * 57 + "\u0958 A", "x" * 57 + "\u0915\u093c", id="cut-at-a-blank"),
+        ],
+    )
+    async def test_a_name_that_composing_lengthens_past_the_cap_is_one_tag(
+        self, tmp_path, monkeypatch, name, stored
+    ):
+        """U+0958 composes to two characters, so the stored name loses its last one."""
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        async with TestClient(TestServer(_make_tags_app(state))) as client:
+            first = await (await client.post("/api/chat/tags", json={"name": name})).json()
+            again = await (await client.post("/api/chat/tags", json={"name": name})).json()
+        assert first["name"] == stored
+        assert again["id"] == first["id"]
+        slot = _ChatSlot("chat-1")
+        await _apply_tag_names(state, slot, [name], cap=None, model_chosen=False)
+        assert slot.tags == [first["id"]]
+
+    @pytest.mark.asyncio
+    async def test_a_stored_name_at_the_cap_keeps_its_last_accent(self, tmp_path, monkeypatch):
+        """Composed, the stored name is past the cap; cut there it would be another name."""
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        state._tags = [{"id": "old", "name": "x" * 59 + "\u0958", "order": 0}]
+        async with TestClient(TestServer(_make_tags_app(state))) as client:
+            same = await (
+                await client.post("/api/chat/tags", json={"name": "x" * 59 + "\u0958"})
+            ).json()
+            plain = await (
+                await client.post("/api/chat/tags", json={"name": "x" * 59 + "\u0915"})
+            ).json()
+        assert same["id"] == "old"
+        assert plain["id"] != "old"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("ids", [["old"], ["old", "twin"]])
+    async def test_a_decomposed_tag_on_disk_is_used_unless_its_twin_is_there(
+        self, tmp_path, monkeypatch, ids
+    ):
+        """Where both exist, a name keeps the tag of its own spelling, for the auto-tagger too."""
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        names = {"old": "Cafe\u0301", "twin": "Caf\u00e9"}
+        state._tags = [{"id": i, "name": names[i], "order": n} for n, i in enumerate(ids)]
+        async with TestClient(TestServer(_make_tags_app(state))) as client:
+            typed = await (await client.post("/api/chat/tags", json={"name": "Caf\u00e9"})).json()
+        assert typed["id"] == ids[-1]
+        for folder, used in (("Cafe\u0301", "old"), ("Caf\u00e9", ids[-1])):
+            slot = _ChatSlot("chat-1")
+            slot.project = f"/work/{folder}"
+            name = _project_tag_name(slot)
+            await _apply_tag_names(state, slot, [name], cap=None, model_chosen=False)
+            assert slot.tags == [used]
 
     @pytest.mark.asyncio
     async def test_a_planted_tag_id_is_refused_a_grant_on_the_status_toggle(

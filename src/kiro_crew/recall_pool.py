@@ -95,7 +95,7 @@ from kiro_crew.consolidation_write_child import (
     _Rpc,
     _watch_parent,
 )
-from kiro_crew.embeddings_child import _child_creationflags
+from kiro_crew.embeddings_child import _child_creationflags, _watched_parent, parent_identity_argv
 
 logger = logging.getLogger("kiro_crew.vector_memory")
 
@@ -363,7 +363,9 @@ def spawn_child(
         )
     # -P: never put the working directory on the child's sys.path, so a
     # kiro_crew/ directory in the gateway's cwd cannot shadow the package.
-    argv = argv or platform_compat.isolated_python_argv("-P", "-m", _CHILD_MODULE)
+    argv = argv or platform_compat.isolated_python_argv(
+        "-P", "-m", _CHILD_MODULE, *parent_identity_argv()
+    )
     child_env = {
         **(os.environ if env is None else env),
         _CHILD_ENV: "1",
@@ -436,11 +438,14 @@ def exchange(
 
 
 def _free_memory_mb() -> float:
-    """Host memory available to a new child, in MB; 0 when it cannot be read."""
-    try:
-        from kiro_crew.subagent import _available_memory_gb
+    """Memory available to a new child, in MB; 0 when it cannot be read.
 
-        return float(_available_memory_gb()) * 1024.0
+    The child starts in this process's own cgroup, so its whole ancestry counts.
+    """
+    try:
+        from kiro_crew.subagent import _gateway_available_memory_gb
+
+        return float(_gateway_available_memory_gb()) * 1024.0
     except Exception:  # noqa: BLE001 - an unreadable probe never blocks a child
         return 0.0
 
@@ -903,7 +908,10 @@ def main() -> int:
         level=logging.INFO, stream=sys.stderr, format="kirocrew recall child: %(message)s"
     )
     threading.Thread(
-        target=_watch_parent, args=(os.getppid(),), name="kc-recall-parent-watch", daemon=True
+        target=_watch_parent,
+        args=_watched_parent(sys.argv),
+        name="kc-recall-parent-watch",
+        daemon=True,
     ).start()
     return _serve(sys.stdin.buffer, out)
 

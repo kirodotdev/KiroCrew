@@ -50,10 +50,10 @@ import os
 import stat
 import threading
 from pathlib import Path
-from typing import Iterator, MutableMapping
+from typing import Any, Callable, Iterator, MutableMapping
 
 from kiro_crew.agent_capabilities_resources import object_resource_key
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, on_event_loop
 from kiro_crew.bounded_read import bounded_read
 from kiro_crew.config.paths import config_dir
 from kiro_crew.unchanged_file import already_holds
@@ -179,7 +179,7 @@ def _read(*, strict: bool = False) -> dict:
 STATE_MAX_BYTES = 8 * 1024 * 1024
 
 
-def _write(data: dict) -> None:
+def _write(data: dict, *, on_staged: Callable[[int], None] | None = None) -> None:
     payload = json.dumps(data, indent=2, sort_keys=True, allow_nan=False) + "\n"
     encoded = payload.encode("utf-8")
     if len(encoded) > STATE_MAX_BYTES:
@@ -191,7 +191,11 @@ def _write(data: dict) -> None:
     # document is left as it is.
     if already_holds(path, encoded, mode=0o600):
         return
-    atomic_write(path, payload, restrict_to_owner=True)
+    # Synced: a power cut could otherwise leave the renamed file empty, and every chat
+    # refuses to start while this file cannot be read.
+    atomic_write(
+        path, payload, restrict_to_owner=True, fsync=not on_event_loop(), on_staged=on_staged
+    )
 
 
 # Schema-v1 section names live with their strict reader, below the resolver in
@@ -206,6 +210,27 @@ CAPABILITY_SECTIONS = (
     "model",
     "resources",
 )
+
+
+#: The fields of an ``mcpServers`` entry that say what it starts or reaches, and whether.
+_LAUNCH_FIELDS = ("type", "command", "args", "env", "url", "headers", "disabled")
+
+
+def capability_launch_fields(entry: object) -> dict[str, Any] | None:
+    """The fields of *entry* that say what it starts, or ``None`` when one has the wrong type.
+
+    Every other key is left out unread: extra metadata can be any shape or depth. A blank
+    ``command`` on an entry reached at its ``url`` is the agent schema's default, so it is
+    left out too.
+    """
+    from kiro_crew.mcp_cleanup import mcp_entry_is_remote
+
+    if not isinstance(entry, dict):
+        return None
+    fields = {key: entry[key] for key in _LAUNCH_FIELDS if key in entry}
+    if fields.get("command") == "" and mcp_entry_is_remote(fields):
+        del fields["command"]
+    return fields if capability_transport_fields_valid(fields) else None
 
 
 def capability_transport_fields_valid(value: object) -> bool:
@@ -712,8 +737,12 @@ def set_fork_info(name: str, forked_from: str, private_to: str) -> None:
         _write(data)
 
 
-def clear_fork_info(name: str) -> None:
+def clear_fork_info(name: str, *, before_landing: Callable[[], None] | None = None) -> None:
     """Drop *name*'s lineage so it lists as a shared template again.
+
+    *before_landing* runs once the document without it is written out and only its rename is
+    left, so what that does and the drop happen together: one that raises leaves the lineage,
+    and after it the drop needs no disk space.
 
     Only the fork fields go; ``model_managed`` / ``cc_model`` stay, which is
     what distinguishes this from :func:`prune`. A publish records lineage
@@ -731,7 +760,10 @@ def clear_fork_info(name: str) -> None:
             data[name] = entry
         else:
             data.pop(name, None)
-        _write(data)
+        if before_landing is None:
+            _write(data)
+        else:
+            _write(data, on_staged=lambda _fd: before_landing())
 
 
 def all_fork_info() -> dict[str, dict]:

@@ -22,6 +22,14 @@ CASES = [
         check=_changed,
     ),
     Case(
+        "a change made from content that changed since is a conflict",
+        OWNER,
+        409,
+        "artifact_conflict",
+        path=lambda gateway: {"artifact_id": gateway.artifact()},
+        json={"content": "# second", "expected_token": "0" * 64},
+    ),
+    Case(
         "a change of kind is refused",
         OWNER,
         400,

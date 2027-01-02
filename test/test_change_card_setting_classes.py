@@ -12,6 +12,7 @@ import json
 import pytest
 
 from kiro_crew import change_card_catalog as catalog
+from kiro_crew import change_card_catalog_plans as catalog_plans
 from kiro_crew.dashboard.change_cards import CardStore
 from kiro_crew.dashboard.handlers.core import _EDITABLE_CONFIG
 
@@ -19,6 +20,7 @@ _CLASSES = {
     "_SETTING_ORDER": set(catalog._SETTING_ORDER),
     "_CODE_EXEC_SETTINGS": set(catalog._CODE_EXEC_SETTINGS),
     "_CANNOT_WIDEN_SETTINGS": set(catalog._CANNOT_WIDEN_SETTINGS),
+    "_EITHER_WAY_WIDENS_SETTINGS": set(catalog._EITHER_WAY_WIDENS_SETTINGS),
 }
 
 
@@ -28,7 +30,7 @@ def test_every_editable_path_is_classified():
     assert not missing, (
         "classify each new editable config path in change_card_catalog: "
         "_SETTING_ORDER (with its tightest-to-widest order), _CODE_EXEC_SETTINGS, "
-        f"or _CANNOT_WIDEN_SETTINGS: {missing}"
+        f"_EITHER_WAY_WIDENS_SETTINGS or _CANNOT_WIDEN_SETTINGS: {missing}"
     )
 
 
@@ -114,6 +116,25 @@ def test_session_environment_paths_keep_their_class(path, cls, before, after, ri
 def test_pin_scope_ranks_the_value_the_loader_applies(before, after, risk):
     p = {"path": "dashboard.tailscale.pin_scope", "value": after}
     assert catalog.build_preview("setting.change", p, {"value": before}, {})["risk"] == risk
+
+
+@pytest.mark.parametrize(
+    "before,after,risk",
+    [
+        (0, 8443, "widen"),
+        (None, 8443, "widen"),
+        (8443, 8444, "widen"),
+        (8443, 0, "tighten"),
+    ],
+)
+def test_the_direct_https_port_widens_when_it_turns_on_or_moves(before, after, risk):
+    """A tailnet ACL may let a person reach the HTTPS port and not the plain one."""
+    path = "dashboard.shared_crew.tailnet_direct_https_port"
+    assert [name for name, members in _CLASSES.items() if path in members] == ["_SETTING_ORDER"]
+    p = {"path": path, "value": after}
+    assert catalog.build_preview("setting.change", p, {"value": before}, {})["risk"] == risk
+    # A card for the value already set is refused before it is ranked; ranked, it is normal.
+    assert catalog_plans._listener_port_risk(8443, 8443) == "normal"
 
 
 def test_a_card_saved_under_an_older_risk_still_loads_with_the_new_one(tmp_path):

@@ -253,7 +253,7 @@ class ObservationHub:
         seq = body.get("sequence")
         if not isinstance(digest, str) or len(digest) > _DIGEST_MAX:
             raise GuideError(400, "invalid_observation", "build_digest must be text")
-        if not isinstance(epoch, str) or not _EPOCH_RE.match(epoch):
+        if not isinstance(epoch, str) or not _EPOCH_RE.fullmatch(epoch):
             raise GuideError(400, "invalid_observation", "document_epoch is malformed")
         if isinstance(seq, bool) or not isinstance(seq, int) or not 0 <= seq < _SEQUENCE_MAX:
             raise GuideError(400, "invalid_observation", "sequence must be a non-negative integer")

@@ -1,0 +1,2 @@
++19
+On macOS a protected path is matched in both Unicode forms. One helper adds the composed and decomposed spelling to the candidate spellings and to the protected rows under home, and the path facade's manifest names the two new owner names.

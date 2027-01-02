@@ -245,7 +245,7 @@ describe('a fenced region that has materialized', () => {
       <WorkflowRunGraph events={[]} plan={{ ...FENCED, truncated: true }} status="running" />,
     )
     const banner = screen.getByTestId('workflow-graph-truncated')
-    expect(banner.textContent).toContain('too large to draw fully')
+    expect(banner.textContent).toContain('too large to draw in full')
     expect(banner.textContent).not.toContain('ceiling')
   })
 })

@@ -51,10 +51,11 @@ import hashlib
 import json
 import logging
 import math
+import os
 import threading
 import time
 from pathlib import Path
-from typing import Iterable, NamedTuple, Sequence
+from typing import Callable, Iterable, NamedTuple, Sequence
 
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
@@ -105,6 +106,43 @@ _MAX_INDEXED_BODY_BYTES = 1_000_000
 #: rows: a truncated catalog would be served as if it were complete.
 _MAX_CATALOG_ROWS = 100_000
 _MAX_CATALOG_FIELD_CHARS = 4_096
+
+#: Metadata rows one prune pass reads per lock hold; with the field ceiling above,
+#: this bounds what a pass holds however many rows the agent-writable table carries.
+_PRUNE_BATCH_ROWS = 500
+
+#: Byte ceiling on a path or fingerprint the prune reads. 4,096 bytes is Linux's
+#: PATH_MAX, and a fingerprint is a few dozen bytes.
+_MAX_PRUNE_FIELD_BYTES = 4_096
+
+
+def _decoded_field(raw: object) -> str | None:
+    """*raw* stored bytes as text, or ``None`` when they are not a usable path field."""
+    if not isinstance(raw, bytes):
+        return None
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    return None if "\x00" in text else text
+
+
+def _confirmed_absent(path: str | None) -> bool:
+    """True only when a stat of *path* reports no such file.
+
+    ``None`` (a path its screen refused) and every error other than absence,
+    such as a permission or I/O failure, answer False, so the row is kept.
+    """
+    if path is None:
+        return False
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except (OSError, ValueError):
+        return False
+    return False
+
 
 #: Lone surrogates cannot be encoded, so an increment that lands in that block
 #: skips past it to the first scalar value above.
@@ -437,8 +475,8 @@ class SkillSearchIndex:
         releases the GIL, so beside a busy thread a full read costs seconds. The
         rows are therefore kept from the last read and served again while nothing
         has written the table: ``PRAGMA data_version`` moves when another
-        connection (any process) commits, and :meth:`store_metadata`, this
-        connection's only writer, drops the memo. An unchanged table costs one
+        connection (any process) commits, and this connection's two writers,
+        :meth:`store_metadata` and :meth:`prune_missing_metadata`, drop the memo. An unchanged table costs one
         pragma instead of a row read per skill. Callers get fresh dicts each time,
         as before, so mutating a result cannot reach the memo.
         """
@@ -502,6 +540,112 @@ class SkillSearchIndex:
                 _rollback_quietly(db)
                 logger.debug("skill-search-index: metadata persistence unavailable", exc_info=True)
                 return False
+
+    def prune_missing_metadata(self, screen: Callable[[str], str | None]) -> int:
+        """Delete screened metadata rows whose skill file is gone; return how many went.
+
+        ``skill_metadata`` is a path-keyed parse cache and :meth:`store_metadata`
+        adds to it, so without this a deleted or archived skill's row, and its
+        ``skill_meta_term`` rows, stay for good. Called after a catalog rebuild has
+        published. A row is pruned when its file is missing, never because this
+        walk did not list it: one index file is shared by loaders with different
+        roots and project scopes, and one scope's walk must not evict another's
+        rows.
+
+        Agents can write this file, so a row is only a claim. *screen* maps a
+        row's path to the path that may be probed, or ``None`` to leave the row
+        alone; only that returned path is stat'ed. A row is deleted only when the
+        stat reports the file absent (``FileNotFoundError`` or
+        ``NotADirectoryError``). Any other error keeps it, so a skill behind a
+        permission or I/O failure stays cached.
+
+        Each batch is a window of at most :data:`_PRUNE_BATCH_ROWS` rows by rowid,
+        cut before any field is checked, so a run of rejected rows cannot widen
+        it. Inside the window SQL returns no field for a row whose path or
+        fingerprint is not text of at most
+        :data:`_MAX_PRUNE_FIELD_BYTES` bytes, measured on the stored bytes (a NUL
+        does not end the count), and hands the rest back as bytes. Each row is then
+        decoded on its own, and a row that is not valid UTF-8 or holds a NUL is
+        skipped while the sweep goes on. So neither the row count nor a field
+        width decides how much one pass holds. The
+        stats run outside the lock, so a listing is not held up behind them.
+        The delete therefore names the fingerprint read with the row, and a row a
+        listing rewrote in between keeps its new value.
+        """
+        pruned = 0
+        after: int | None = 0
+        while after is not None:
+            count, after = self.prune_metadata_batch(screen, after)
+            pruned += count
+        return pruned
+
+    def prune_metadata_batch(
+        self, screen: Callable[[str], str | None], after: int
+    ) -> tuple[int, int | None]:
+        """One :meth:`prune_missing_metadata` batch of rows past rowid *after*.
+
+        Returns how many rows went and the rowid the next batch starts after, or
+        ``None`` once no rows are left or the database cannot be read.
+        """
+        with self._lock:
+            db = self._db()
+            if db is None:
+                return 0, None
+            try:
+                # The window is cut by rowid BEFORE any field is checked, so one
+                # batch touches at most _PRUNE_BATCH_ROWS rows however many fail.
+                batch = db.execute(
+                    "SELECT rid, CASE WHEN ok THEN CAST(path AS BLOB) END, "
+                    "CASE WHEN ok THEN CAST(fingerprint AS BLOB) END FROM ("
+                    "SELECT rid, path, fingerprint, "
+                    "typeof(path) = 'text' AND length(CAST(path AS BLOB)) <= ? "
+                    "AND typeof(fingerprint) = 'text' "
+                    "AND length(CAST(fingerprint AS BLOB)) <= ? AS ok FROM ("
+                    "SELECT rowid AS rid, path, fingerprint FROM skill_metadata "
+                    "WHERE rowid > ? ORDER BY rowid LIMIT ?))",
+                    (_MAX_PRUNE_FIELD_BYTES, _MAX_PRUNE_FIELD_BYTES, after, _PRUNE_BATCH_ROWS),
+                ).fetchall()
+            except (sqlite3.Error, OverflowError):
+                return 0, None
+            finally:
+                _rollback_quietly(db)
+        if not batch:
+            return 0, None
+        gone = []
+        for _, raw_path, raw_fingerprint in batch:
+            path = _decoded_field(raw_path)
+            fingerprint = _decoded_field(raw_fingerprint)
+            if path is None or fingerprint is None:
+                continue
+            if _confirmed_absent(screen(path)):
+                gone.append((path, fingerprint))
+        pruned = self._delete_metadata_rows(gone) if gone else 0
+        return pruned, (batch[-1][0] if len(batch) == _PRUNE_BATCH_ROWS else None)
+
+    def _delete_metadata_rows(self, rows: Sequence[tuple[str, str]]) -> int:
+        """Delete each ``(path, fingerprint)`` row still holding that fingerprint."""
+        with self._lock:
+            db = self._db()
+            if db is None:
+                return 0
+            try:
+                pruned = 0
+                for path, fingerprint in rows:
+                    cursor = db.execute(
+                        "DELETE FROM skill_metadata WHERE path = ? AND fingerprint IS ?",
+                        (path, fingerprint),
+                    )
+                    if cursor.rowcount:
+                        db.execute("DELETE FROM skill_meta_term WHERE path = ?", (path,))
+                        pruned += 1
+                db.commit()
+                if pruned:
+                    self._metadata_memo = None
+                return pruned
+            except (sqlite3.Error, OSError):
+                _rollback_quietly(db)
+                logger.debug("skill-search-index: metadata prune unavailable", exc_info=True)
+                return 0
 
     def metadata_matches(self, terms: Iterable[str]) -> dict[str, set[str]] | None:
         """Lookup metadata candidates through term ranges, without scanning rows."""

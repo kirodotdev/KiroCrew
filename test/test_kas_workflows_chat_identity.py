@@ -64,9 +64,12 @@ async def _a_step_asks(router, rt: FakeRuntime, workflow_id: str) -> None:
 
 @pytest.mark.asyncio
 async def test_a_step_is_judged_under_the_agent_and_app_its_chat_has_after_its_turn(
-    tmp_path, judged
+    tmp_path, judged, monkeypatch
 ):
-    # Given: a chat on its Kiro Agent session, in no app
+    from kiro_crew.dashboard import chat_runner
+
+    # Given: a chat on its Kiro Agent session, in no app, with Kiro Workflows on
+    monkeypatch.setattr(chat_runner, "kas_workflows_enabled", lambda _cfg: True)
     state, client = _runner_state(tmp_path)
     state.sessions.get_or_create.return_value = (client, False, False)
     rt = FakeRuntime()

@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
+import { useOutageFailure } from '../hooks/useOutageFailure'
 import type { ComponentType, ReactNode } from 'react'
 import { ChevronRight, Gauge, Hourglass } from 'lucide-react'
 import { Trans } from 'react-i18next'
@@ -68,14 +69,17 @@ export const THROTTLE_RETRY_MS = 5_000
  *  and a second notice in every chat header would only repeat it. */
 export function useThrottleView(): { view: ThrottleView | undefined; error: unknown } {
   const connected = useAppSelector(s => s.dashboard.connected)
-  const { data, error, isError } = useQuery({
+  const { data, error, isError, errorUpdatedAt, refetch } = useQuery({
     queryKey: ['spawnAdaptive'],
     queryFn: () => api.spawnAdaptive(),
     refetchInterval: THROTTLE_REFETCH_MS,
     retry: 1,
     retryDelay: THROTTLE_RETRY_MS,
   })
-  const reported = isError && connected ? error : null
+  // A failure from the outage stays withheld after reconnect, until the read
+  // asked again then settles.
+  const quiet = useOutageFailure(isError, errorUpdatedAt, refetch)
+  const reported = isError && connected && !quiet ? error : null
   return { view: reported != null ? undefined : data?.throttle, error: reported }
 }
 
@@ -240,15 +244,20 @@ export default function ConcurrencyCutChip({ crowded = false }: { crowded?: bool
             />
           </span>
           {/* The narrow forms are drawn for the eye; the sentence stays for
-              assistive technology. */}
+              assistive technology, on the chip itself, so the gauge-only form
+              keeps no empty flex item (and its gap) beside the gauge. The
+              short span shows between `cap` and `short`, so `short` must
+              stay the wider breakpoint of the two. */}
           {shortCap && (
-            <span className={`whitespace-nowrap ${tier.short}`} data-chip-part="short">
-              <span aria-hidden>
-                <span className={`font-medium ${tier.lead}`} data-chip-part="short-lead">{lead} </span>
-                <span className={`font-medium ${tier.cap}`} data-chip-part="short-cap">{shortCap}</span>
+            <>
+              <span className={`whitespace-nowrap ${tier.cap} ${tier.short}`} data-chip-part="short">
+                <span aria-hidden>
+                  <span className={`font-medium ${tier.lead}`} data-chip-part="short-lead">{lead} </span>
+                  <span className={`font-medium ${tier.cap}`} data-chip-part="short-cap">{shortCap}</span>
+                </span>
               </span>
-              <span className="sr-only">{label}</span>
-            </span>
+              <span className={`sr-only ${tier.short}`} data-chip-part="short-label">{label}</span>
+            </>
           )}
           {/* The hint as a description for touch, keyboard and AT readers, who
               never see a hover title; the label stays the link's name. */}

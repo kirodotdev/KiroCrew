@@ -32,6 +32,7 @@ from kiro_crew.dashboard.chat_history_search import (
 )
 from kiro_crew.dashboard.chat_utils import slot_history_key
 from kiro_crew.dashboard.chat_utils_display import _prepare_messages
+from kiro_crew.dashboard.chat_utils_injected_rows import DECISION_CARD_ID_META_KEY
 from kiro_crew.dashboard.display_floor import clip_to_floor
 from kiro_crew.dashboard.prompt_above import PROMPT_ABOVE_SCAN_ROWS
 from kiro_crew.dashboard.slot_ownership import is_member_thread
@@ -83,11 +84,13 @@ def _prompt(row: dict) -> dict | None:
 
 def _user_rows(rows: list, speech_only: bool) -> list[dict]:
     """The user rows of a page; with *speech_only*, only those a bot chat draws."""
+    # A decision card's answer is the gateway's words, never the owner's to recall.
     return [
         m
         for m in rows
         if isinstance(m, dict)
         and m.get("role") == "user"
+        and not (m.get("meta") or {}).get(DECISION_CARD_ID_META_KEY)
         and (
             not speech_only
             or is_speech_row("user", m.get("content"), m.get("meta"), variants=m.get("variants"))

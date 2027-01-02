@@ -16,18 +16,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const HARNESS_DIR = join(__dirname, '../../../src/kiro_crew/browser_harness')
 
-function walkerSource(): string {
-  const lines = readFileSync(join(HARNESS_DIR, 'snapshot_walker.js'), 'utf8').split('\n')
+function source(name: string): string {
+  const lines = readFileSync(join(HARNESS_DIR, name), 'utf8').split('\n')
   while (lines.length && (!lines[0].trim() || lines[0].trimStart().startsWith('//'))) lines.shift()
   return lines.join('\n').trim()
 }
 
-type Media = { ok: boolean; ended: boolean; endId: string | null; paused: boolean; duration: number | null }
-/** One evaluation of the walker per read, as the gateway makes it. */
+type Media = { ok: boolean; center: number[] | null; ended: boolean; endId: string | null; paused: boolean; duration: number | null }
+/** One evaluation of the walker per read, as the gateway makes it, in a document that has its media half. */
 const read = () => {
   const spy = vi.spyOn(window, 'addEventListener')
   try {
-    return (new Function(`return (${walkerSource()})`)() as { media: (a: string) => Media }).media('state')
+    new Function(source('snapshot_walker_media.js'))()
+    return (new Function(`return (${source('snapshot_walker.js')})`)() as { media: (a: string) => Media }).media('state')
   } finally {
     for (const [type, listener, options] of spy.mock.calls) if (listener) added.push([type, listener, options])
     spy.mockRestore()
@@ -239,5 +240,22 @@ describe('the walker counts a media ending once', () => {
     read()
     later(3000)
     expect(read().endId).toMatch(/:1$/)
+  })
+})
+
+describe('the point where the player is clicked', () => {
+  it('counts from the corner of what a pinch leaves in view', () => {
+    const box = { left: 450, top: 450, width: 300, height: 100, right: 750, bottom: 550 } as DOMRect
+    video.getBoundingClientRect = () => box
+    const real = Object.getOwnPropertyDescriptor(window, 'visualViewport')
+    try {
+      for (const [offsetLeft, offsetTop] of [[0, 0], [400, 300]]) {
+        Object.defineProperty(window, 'visualViewport', { configurable: true, value: { offsetLeft, offsetTop } })
+        expect(read().center).toEqual([600 - offsetLeft, 500 - offsetTop])
+      }
+    } finally {
+      if (real) Object.defineProperty(window, 'visualViewport', real)
+      else delete (window as { visualViewport?: unknown }).visualViewport
+    }
   })
 })

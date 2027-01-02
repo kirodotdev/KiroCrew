@@ -36,6 +36,8 @@ import sys
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from kiro_crew.platform_compat_links import strip_extended_length_prefix
+
 logger = logging.getLogger(__name__)
 
 #: A bot's ``member_id``: what ``scope_bot`` stores.
@@ -120,8 +122,10 @@ def normalize_folder(folder: str) -> str:
 def _inside(project: str, folder: str) -> bool:
     """Whether the resolved *project* is *folder* or under it. Reads no file system:
     :func:`scope_of` resolved the project and the store saved the folder resolved
-    (:func:`normalize_folder`), so this runs on the event loop."""
-    root = os.path.normpath(folder)
+    (:func:`normalize_folder`), so this runs on the event loop. Windows'
+    extended-length prefix is dropped from both sides, as ``realpath`` can return it."""
+    project = strip_extended_length_prefix(project)
+    root = os.path.normpath(strip_extended_length_prefix(folder))
     if _CASE_INSENSITIVE_FS:
         # macOS and Windows volumes are case-insensitive by default, and a realpath
         # keeps the spelling it was given, so "Work/Repo" and "work/repo" are one
@@ -231,9 +235,17 @@ def scope_key(
 
 
 def _scope_lookup(session_key: str) -> tuple[str, str, bool]:
-    """``(member_id, project, known)``; *known* is False when a lookup failed."""
+    """``(member_id, project, known)``; *known* is False when a lookup failed.
+
+    A workflow step's fire is the chat's that launched it
+    (``hook_event_governance.governed_origin``): the step's worker key names no
+    chat, task run or folder of its own.
+    """
     if not session_key:
         return "", "", True
+    from kiro_crew.hook_event_governance import governed_origin
+
+    session_key = governed_origin() or session_key
     found = _project_for(session_key)
     known = found is not None
     try:

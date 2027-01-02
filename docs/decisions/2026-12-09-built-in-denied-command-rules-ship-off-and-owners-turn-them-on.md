@@ -1,5 +1,6 @@
 # Built-in denied-command rules ship off, and owners turn on the ones they want
 
+Summary: Every built-in denied-command rule (edition rules included) ships off in every edition; with no opt-in only the always-on floors with no toggle, governance pins and the owner's own rules are enforced; an owner turns a rule on in Settings > Security or through `enabled_ids` in `denied_commands.json`, and `disabled_ids` or `disable_all` still keep a rule off.
 Decided by: Bolin Chen (bolichen97), maintainer and tech lead
 Date: 2026-12-09
 

@@ -4,18 +4,10 @@ import { SIDEBAR_MIN, SIDEBAR_MAX, sidebarRoomWidth, parseStoredSidebarWidth, si
 import { CHAT_PANE_MIN_W } from '../chat/LazySidePanel'
 import { useRailWidth } from '../../hooks/useRailWidth'
 import { useWindowWidth } from '../../hooks/useWindowWidth'
+import { useSafeAreaSideX } from '../../lib/safeAreaSideX'
 import { usePointerDrag } from '../../hooks/usePointerDrag'
 import { safeGetItem, safeSetItem } from '../../utils/safeStorage'
 import { SIDEBAR_LS_KEY, SIDEBAR_PRE_BOARD_LS_KEY } from './persistence'
-
-/** The drag ceiling: the width the root can paint at (sidebarRoomWidth), so a
- *  drag never ends past what it shows, and in the list views also SIDEBAR_MAX,
- *  since they gain nothing from a wider sidebar. `winW` is the same window
- *  width the paint uses. */
-const sidebarCeiling = (boardActive: boolean, winW: number, railW: number, chatMin: number) => {
-  const room = sidebarRoomWidth({ winW, railW, chatMin })
-  return boardActive ? room : Math.min(SIDEBAR_MAX, room)
-}
 
 /** The persisted sidebar width and its drag and keyboard resize. */
 export function useSidebarResize({ onWidthChange, onDragChange, fillsHost = false, boardActive }: {
@@ -28,39 +20,30 @@ export function useSidebarResize({ onWidthChange, onDragChange, fillsHost = fals
   /** Board view is showing. Only the board may grow past SIDEBAR_MAX. */
   boardActive: boolean
 }) {
-  // The drag ceiling follows the live window and nav rail, read at call time
-  // (a ref, not a closure) so a resize mid-session widens or narrows it.
-  const railWidth = useRailWidth()
-  // The same live window width ChatPage sizes the drawer with (useWindowWidth).
-  const winW = useWindowWidth()
-  const railWidthRef = useRef(railWidth)
-  railWidthRef.current = railWidth
-  const boardActiveRef = useRef(boardActive)
-  boardActiveRef.current = boardActive
-  const winWRef = useRef(winW)
-  winWRef.current = winW
-  // Every view beside a chat pane leaves it its minimum, so the list views
-  // and board view share one paint rule on a narrow window.
-  const chatMin = fillsHost ? 0 : CHAT_PANE_MIN_W
-  const chatMinRef = useRef(chatMin)
-  chatMinRef.current = chatMin
-  const ceilingNow = useCallback(
-    () => sidebarCeiling(boardActiveRef.current, winWRef.current, railWidthRef.current, chatMinRef.current), [])
+  const insetX = useSafeAreaSideX()
+  const room = {
+    winW: useWindowWidth(),
+    railW: useRailWidth(),
+    // The row beside chat has already lost the shell insets to padding.
+    // A drawer or embed that fills its host does not share that row.
+    insetX: fillsHost ? 0 : insetX,
+    chatMin: fillsHost ? 0 : CHAT_PANE_MIN_W,
+  }
+  const viewMax = boardActive ? Infinity : SIDEBAR_MAX
+  const sidebarMax = Math.min(viewMax, sidebarRoomWidth(room))
+  // Read the current ceiling even if the window resizes mid-drag.
+  const sidebarMaxRef = useRef(sidebarMax)
+  sidebarMaxRef.current = sidebarMax
   // Sidebar width (self-managed). The saved width is kept as saved (see
   // parseStoredSidebarWidth); the paint below holds it to this view and this
   // window, so going back to board view or widening the window restores it.
   const [sidebarWidth, setSidebarWidth] = useState(() =>
     parseStoredSidebarWidth(safeGetItem(SIDEBAR_LS_KEY)) ?? 260)
-  // The list views paint a wider saved width at SIDEBAR_MAX, leaving the
-  // saved width itself for board view.
-  const seatWidth = boardActive ? sidebarWidth : Math.min(sidebarWidth, SIDEBAR_MAX)
   // The width the root is painted at (see sidebarPaintWidth): a window narrowed
   // mid-session after a wide drag must not leave the root, and the resize handle
   // on its right edge, far outside the drawer box that clips it. The stored
   // preference itself is kept for a wider window, as ChatPage keeps it.
-  const paintedSidebarWidth = sidebarPaintWidth({
-    stored: seatWidth, winW, railW: railWidth, chatMin,
-  })
+  const paintedSidebarWidth = sidebarPaintWidth({ stored: Math.min(sidebarWidth, viewMax), ...room })
   // The root's inline style. A switch between list and board view repaints at
   // once, as main's board auto-widen and its restore already do.
   const rootStyle = { width: paintedSidebarWidth }
@@ -117,7 +100,7 @@ export function useSidebarResize({ onWidthChange, onDragChange, fillsHost = fals
       // A move with no horizontal travel (the zero-delta move threshold 0 fires
       // on press, or a pen's pressure or vertical jitter) lands on the start
       // width, so commitResize keeps the stored preference on release.
-      const newW = Math.min(ceilingNow(), Math.max(SIDEBAR_MIN, sidebarStartW.current + dx))
+      const newW = Math.min(sidebarMaxRef.current, Math.max(SIDEBAR_MIN, sidebarStartW.current + dx))
       setSidebarWidth(newW)
     },
     onEnd: () => {
@@ -131,9 +114,9 @@ export function useSidebarResize({ onWidthChange, onDragChange, fillsHost = fals
   // Arrow-key resize for the shared handle: the same clamp a drag applies,
   // committed at once since a key press has no "release" to commit on.
   const nudgeSidebar = useCallback((dx: number) => {
-    const w = Math.min(ceilingNow(), Math.max(SIDEBAR_MIN, paintedWidthRef.current + dx))
+    const w = Math.min(sidebarMaxRef.current, Math.max(SIDEBAR_MIN, paintedWidthRef.current + dx))
     commitResize(w, paintedWidthRef.current, sidebarWidthRef.current)
-  }, [commitResize, ceilingNow])
+  }, [commitResize])
   /** Widen for a board's lanes, remembering what the user had so leaving board view
    *  can give it back. Persisting the automatic width without that destroys their
    *  chosen width permanently and strands a ~900px sidebar in list view. */
@@ -166,5 +149,5 @@ export function useSidebarResize({ onWidthChange, onDragChange, fillsHost = fals
       onDragChangeRef.current?.(false)
     }
   }, [])
-  return { paintedSidebarWidth, rootStyle, sidebarMax: sidebarCeiling(boardActive, winW, railWidth, chatMin), paintedWidthRef, sidebarResize, nudgeSidebar, widenForBoard, restorePreBoardWidth }
+  return { paintedSidebarWidth, rootStyle, sidebarMax, paintedWidthRef, sidebarResize, nudgeSidebar, widenForBoard, restorePreBoardWidth }
 }

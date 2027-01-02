@@ -1,3 +1,5 @@
+import { OwnerOnlyNotice } from '../../components/OwnerOnly'
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api, ApiError } from '../../api/client'
 import { SettingsCard, SettingsSection, SettingsToggle } from '../../components/settings'
@@ -124,6 +126,7 @@ function MetricRecordingToggle() {
       .filter(Boolean)
       .join(' ') || undefined
 
+  const held = useOwnerOnlyAction('data_sharing.consent')
   const mut = useMutation({
     mutationFn: (value: boolean) => api.patchConfig('telemetry.enabled', value),
     onMutate: async (value: boolean) => {
@@ -158,7 +161,7 @@ function MetricRecordingToggle() {
         onChange={v => mut.mutate(v)}
         // A failed status read must not offer a write against a value the
         // switch is only guessing at.
-        disabled={statusQ.isLoading || statusQ.isError || mut.isPending || pinned}
+        disabled={held || statusQ.isLoading || statusQ.isError || mut.isPending || pinned}
         configKey="telemetry.enabled"
         describedBy={describedBy}
       />
@@ -256,8 +259,10 @@ export function PrivacyPanel() {
   })
   const kiroTelemetry = (statusQ.data?.otlp_destinations ?? []).some(isKiroTelemetryRow)
   const { notOwner } = useViewerIsNotOwner()
+  const held = useOwnerOnlyAction('data_sharing.consent')
   return (
     <div aria-label={i18nT('privacyDisclosure.settingsLabel')}>
+      {held && <OwnerOnlyNotice askAgent />}
       <SettingsCard>
         <TelemetryToggle
           renderControl={({ checked, onChange, disabled }) => (

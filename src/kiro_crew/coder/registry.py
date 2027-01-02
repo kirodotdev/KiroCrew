@@ -14,6 +14,8 @@ import os
 import re
 import secrets
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import MISSING, asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -108,8 +110,7 @@ class WorkspaceBindingRegistry:
                 self._cache_signature = None
                 self._cache_bindings = {}
             return {}
-        stat_result = self.path.stat()
-        signature = (stat_result.st_ino, stat_result.st_size, stat_result.st_mtime_ns)
+        signature = _stat_signature(self.path)
         with self._cache_lock:
             # `None` (nothing cached, or the file was absent) never equals a stat tuple.
             if signature == self._cache_signature:
@@ -149,13 +150,9 @@ class WorkspaceBindingRegistry:
             fsync=True,
             restrict_to_owner=True,
         )
-        stat_result = self.path.stat()
+        signature = _stat_signature(self.path)
         with self._cache_lock:
-            self._cache_signature = (
-                stat_result.st_ino,
-                stat_result.st_size,
-                stat_result.st_mtime_ns,
-            )
+            self._cache_signature = signature
             self._cache_bindings = dict(bindings)
 
     def _open_lock(self) -> BinaryIO:
@@ -165,6 +162,13 @@ class WorkspaceBindingRegistry:
             fd.write(b"0")
             fd.flush()
         return fd
+
+    @contextmanager
+    def _locked(self, *, exclusive: bool) -> Iterator[None]:
+        """Hold the registry file lock for one read or one read-modify-write."""
+        with self._open_lock() as lock_fd:
+            with file_lock(lock_fd.fileno(), exclusive=exclusive, required=True):
+                yield
 
     @staticmethod
     def _new_workspace_identity(
@@ -226,48 +230,46 @@ class WorkspaceBindingRegistry:
             )
         if not owner_name:
             raise ValueError("owner_name is required")
-        with self._open_lock() as lock_fd:
-            with file_lock(lock_fd.fileno(), exclusive=True, required=True):
-                bindings = self._read_unlocked()
-                for binding in bindings.values():
-                    if binding.session_key == session_key:
-                        if binding.deployment_id != deployment_id:
-                            raise WorkspaceRegistryCorrupt(
-                                "Coder workspace deployment identity does not match"
-                            )
-                        return binding
-                now = self._now()
-                binding_id, workspace_name = self._new_workspace_identity(
-                    bindings,
-                    prefix=prefix,
-                    owner_name=owner_name,
-                )
-                binding = WorkspaceBinding(
-                    binding_id=binding_id,
-                    session_key=session_key,
-                    workspace_name=workspace_name,
-                    workspace_uuid="",
-                    owner_id="",
-                    organization_id="",
-                    deployment_id=deployment_id,
-                    template=template,
-                    preset=preset,
-                    generation=1,
-                    state="allocated",
-                    created_at=now,
-                    last_activity_at=now,
-                    deletion_due_at="",
-                    deleted_at="",
-                    failure_code="",
-                )
-                bindings[binding_id] = binding
-                self._write_unlocked(bindings)
-                return binding
+        with self._locked(exclusive=True):
+            bindings = self._read_unlocked()
+            for binding in bindings.values():
+                if binding.session_key == session_key:
+                    if binding.deployment_id != deployment_id:
+                        raise WorkspaceRegistryCorrupt(
+                            "Coder workspace deployment identity does not match"
+                        )
+                    return binding
+            now = self._now()
+            binding_id, workspace_name = self._new_workspace_identity(
+                bindings,
+                prefix=prefix,
+                owner_name=owner_name,
+            )
+            binding = WorkspaceBinding(
+                binding_id=binding_id,
+                session_key=session_key,
+                workspace_name=workspace_name,
+                workspace_uuid="",
+                owner_id="",
+                organization_id="",
+                deployment_id=deployment_id,
+                template=template,
+                preset=preset,
+                generation=1,
+                state="allocated",
+                created_at=now,
+                last_activity_at=now,
+                deletion_due_at="",
+                deleted_at="",
+                failure_code="",
+            )
+            bindings[binding_id] = binding
+            self._write_unlocked(bindings)
+            return binding
 
     def list_bindings(self) -> tuple[WorkspaceBinding, ...]:
-        with self._open_lock() as lock_fd:
-            with file_lock(lock_fd.fileno(), exclusive=False, required=True):
-                return tuple(self._read_unlocked().values())
+        with self._locked(exclusive=False):
+            return tuple(self._read_unlocked().values())
 
     def get(self, binding_id: str) -> WorkspaceBinding | None:
         return next((item for item in self.list_bindings() if item.binding_id == binding_id), None)
@@ -279,25 +281,24 @@ class WorkspaceBindingRegistry:
 
     def replace(self, binding: WorkspaceBinding) -> WorkspaceBinding:
         """Persist a lifecycle update; identity fields that authorize later actions are fixed."""
-        with self._open_lock() as lock_fd:
-            with file_lock(lock_fd.fileno(), exclusive=True, required=True):
-                bindings = self._read_unlocked()
-                current = bindings.get(binding.binding_id)
-                if current is None:
-                    raise WorkspaceRegistryCorrupt("Coder workspace binding disappeared")
-                if (
-                    current.session_key != binding.session_key
-                    or current.workspace_name != binding.workspace_name
-                ):
-                    raise WorkspaceRegistryCorrupt("Coder workspace binding identity changed")
-                # Retargeting provenance would make the row an adopt-by-name.
-                if current.deployment_id != binding.deployment_id:
-                    raise WorkspaceRegistryCorrupt(
-                        "Coder workspace deployment identity may not be retargeted"
-                    )
-                bindings[binding.binding_id] = binding
-                self._write_unlocked(bindings)
-                return binding
+        with self._locked(exclusive=True):
+            bindings = self._read_unlocked()
+            current = bindings.get(binding.binding_id)
+            if current is None:
+                raise WorkspaceRegistryCorrupt("Coder workspace binding disappeared")
+            if (
+                current.session_key != binding.session_key
+                or current.workspace_name != binding.workspace_name
+            ):
+                raise WorkspaceRegistryCorrupt("Coder workspace binding identity changed")
+            # Retargeting provenance would make the row an adopt-by-name.
+            if current.deployment_id != binding.deployment_id:
+                raise WorkspaceRegistryCorrupt(
+                    "Coder workspace deployment identity may not be retargeted"
+                )
+            bindings[binding.binding_id] = binding
+            self._write_unlocked(bindings)
+            return binding
 
     # ── Archived-session retention: one critical section per transition ──
 
@@ -305,31 +306,29 @@ class WorkspaceBindingRegistry:
         """Stamp ``session_key``'s row for deletion at ``due_at``; None if it has none."""
         if not session_key:
             return None
-        with self._open_lock() as lock_fd:
-            with file_lock(lock_fd.fileno(), exclusive=True, required=True):
-                bindings = self._read_unlocked()
-                current = next((b for b in bindings.values() if b.session_key == session_key), None)
-                if current is None or current.state == DELETING:
-                    return None
-                updated = replace(current, deletion_due_at=due_at)
-                bindings[current.binding_id] = updated
-                self._write_unlocked(bindings)
-                return updated
+        with self._locked(exclusive=True):
+            bindings = self._read_unlocked()
+            current = next((b for b in bindings.values() if b.session_key == session_key), None)
+            if current is None or current.state == DELETING:
+                return None
+            updated = replace(current, deletion_due_at=due_at)
+            bindings[current.binding_id] = updated
+            self._write_unlocked(bindings)
+            return updated
 
     def cancel_deletion(self, binding_id: str) -> WorkspaceBinding | None:
         """Clear a pending deletion. None once the sweep has started deleting."""
-        with self._open_lock() as lock_fd:
-            with file_lock(lock_fd.fileno(), exclusive=True, required=True):
-                bindings = self._read_unlocked()
-                current = bindings.get(binding_id)
-                if current is None or current.state == DELETING:
-                    return None
-                if not current.deletion_due_at:
-                    return current
-                updated = replace(current, deletion_due_at="")
-                bindings[binding_id] = updated
-                self._write_unlocked(bindings)
-                return updated
+        with self._locked(exclusive=True):
+            bindings = self._read_unlocked()
+            current = bindings.get(binding_id)
+            if current is None or current.state == DELETING:
+                return None
+            if not current.deletion_due_at:
+                return current
+            updated = replace(current, deletion_due_at="")
+            bindings[binding_id] = updated
+            self._write_unlocked(bindings)
+            return updated
 
     def due_for_deletion(self, now: datetime) -> tuple[WorkspaceBinding, ...]:
         """Session rows whose retention has run out, plus any deletion left mid-way."""
@@ -341,32 +340,36 @@ class WorkspaceBindingRegistry:
 
     def begin_deletion(self, binding_id: str, now: datetime) -> WorkspaceBinding | None:
         """Flip a due row to ``deleting``; None if a resume cancelled it first."""
-        with self._open_lock() as lock_fd:
-            with file_lock(lock_fd.fileno(), exclusive=True, required=True):
-                bindings = self._read_unlocked()
-                current = bindings.get(binding_id)
-                if current is None:
-                    return None
-                if current.state == DELETING:
-                    return current
-                if not _is_due(current.deletion_due_at, now):
-                    return None
-                updated = replace(current, state=DELETING)
-                bindings[binding_id] = updated
-                self._write_unlocked(bindings)
-                return updated
+        with self._locked(exclusive=True):
+            bindings = self._read_unlocked()
+            current = bindings.get(binding_id)
+            if current is None:
+                return None
+            if current.state == DELETING:
+                return current
+            if not _is_due(current.deletion_due_at, now):
+                return None
+            updated = replace(current, state=DELETING)
+            bindings[binding_id] = updated
+            self._write_unlocked(bindings)
+            return updated
 
     def remove_deleted(self, binding_id: str) -> bool:
         """Drop a row once its workspace is deleted. Only a ``deleting`` row goes."""
-        with self._open_lock() as lock_fd:
-            with file_lock(lock_fd.fileno(), exclusive=True, required=True):
-                bindings = self._read_unlocked()
-                current = bindings.get(binding_id)
-                if current is None or current.state != DELETING:
-                    return False
-                del bindings[binding_id]
-                self._write_unlocked(bindings)
-                return True
+        with self._locked(exclusive=True):
+            bindings = self._read_unlocked()
+            current = bindings.get(binding_id)
+            if current is None or current.state != DELETING:
+                return False
+            del bindings[binding_id]
+            self._write_unlocked(bindings)
+            return True
+
+
+def _stat_signature(path: Path) -> tuple[int, int, int]:
+    """The cache key for ``path``'s current contents: inode, size and mtime in ns."""
+    stat_result = path.stat()
+    return (stat_result.st_ino, stat_result.st_size, stat_result.st_mtime_ns)
 
 
 def _is_due(stamp: str, now: datetime) -> bool:

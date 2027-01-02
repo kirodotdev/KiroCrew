@@ -6,6 +6,7 @@ Windows, and there ``os.kill(pid, 0)`` terminates the target instead of probing 
 
 from __future__ import annotations
 
+import math
 import os
 from asyncio.subprocess import Process
 from contextlib import AbstractContextManager
@@ -18,7 +19,9 @@ IS_LINUX: bool = platform_compat.IS_LINUX
 IS_POSIX: bool = platform_compat.IS_POSIX
 
 
-async def kill_and_reap(proc: Process, *, timeout: float | None = None, tree: bool = False) -> None:
+async def kill_and_reap(
+    proc: Process, *, timeout: float | None = None, tree: bool = False, grace: float | None = None
+) -> None:
     """Kill *proc* and its descendants, then wait for it under a bound.
 
     The cleanup for a child whose ``communicate()`` was abandoned on a timeout or a
@@ -36,15 +39,36 @@ async def kill_and_reap(proc: Process, *, timeout: float | None = None, tree: bo
     It takes only a ``Process`` that ``spawn_limited`` or ``spawn_python`` (level 87)
     returned and raises ``TypeError``, signalling nothing, for any other value, a pid
     included. A *tree* that is not a ``bool`` raises ``TypeError``.
+
+    ``grace`` (level 101, seconds, with ``tree=True`` only) sends SIGTERM before the
+    SIGKILL. On POSIX, for a child that leads its own group (``start_new_session=True``)
+    and is still unreaped once its descendants are walked, the group gets SIGTERM; the
+    stop waits up to *grace* for the group to empty and the child's pipes to close, then
+    sends SIGKILL to what is left of the group and to each descendant outside it, and
+    reaps the child under *timeout*. It waits on the group, not the child, so a leader
+    that ends on SIGTERM does not leave a member that ignored it running; a group that
+    has read empty is not signalled again. A child that does not lead its own group is
+    killed as without *grace*, one already reaped is only reaped again, and on Windows
+    the tree ends as without *grace*. The stop is shielded, so a cancellation of the
+    caller waits for it. A *grace* that is not an ``int`` or ``float`` (a ``bool``
+    included), or one given without ``tree=True``, raises ``TypeError``; a negative or
+    non-finite one raises ``ValueError``. Both refusals come before anything is signalled.
     """
     if type(tree) is not bool:
         raise TypeError("tree must be a bool")
+    if grace is not None:
+        if type(grace) not in (int, float):
+            raise TypeError("grace must be an int or a float")
+        if not tree:
+            raise TypeError("grace needs tree=True")
+        if not math.isfinite(grace) or grace < 0:
+            raise ValueError("grace must be a finite number of seconds, 0 or more")
     if not tree:
         await platform_compat.kill_and_reap(proc, timeout=timeout)
         return
     from kiro_crew.apps.backend_sdk import limited_spawn
 
-    await limited_spawn.kill_tree_and_reap(proc, timeout=timeout)
+    await limited_spawn.kill_tree_and_reap(proc, timeout=timeout, grace=grace)
 
 
 def address_covers_loopback(address: str) -> bool:
@@ -99,17 +123,36 @@ def file_lock(
     required: bool = False,
     wait: bool = True,
     timeout: float | None = None,
+    win_offset: int = 0,
 ) -> AbstractContextManager[None]:
-    """An advisory lock on the open descriptor *fd* for the duration of a ``with`` block.
+    """A lock on the open descriptor *fd* for the duration of a ``with`` block.
 
-    ``flock`` on POSIX and ``msvcrt.locking`` on Windows (a shared request takes
-    an exclusive lock there). It fails closed: when the lock cannot be taken within
-    *timeout* (the gateway's ceiling when ``None``), it raises instead of entering
-    the block unlocked, and on the event-loop thread a contended lock is refused at
-    once, so call it from a worker thread when it must wait.
+    ``flock`` on POSIX, advisory and on the whole file, and ``msvcrt.locking`` on
+    Windows (a shared request takes an exclusive lock there). It fails closed: when
+    the lock cannot be taken within *timeout* (the gateway's ceiling when ``None``),
+    it raises instead of entering the block unlocked, and on the event-loop thread a
+    contended lock is refused at once, so call it from a worker thread when it must
+    wait.
+
+    On Windows the lock is MANDATORY on one byte, *win_offset* (byte 0 by default):
+    while it is held no other handle, in this process or another, can read or write
+    that byte. Windows checks a read against the range it asks for, not the bytes
+    that exist, so a reader's buffer past the end of the file meets the lock too. So
+    lock a dedicated lock file (:func:`open_lock_file`), or, to lock a data file
+    itself, pass a *win_offset* far past any byte the file will ever hold and any
+    range a reader will ask for, as the gateway's own log appends do with
+    ``1 << 30``. Every holder of one file must pass the same offset. The Windows
+    lock moves *fd*'s file position to that byte when it is taken and released, so
+    seek before you read or write through *fd*, inside the block or after it. POSIX
+    ignores *win_offset*. It is level 126.
     """
     lock: AbstractContextManager[None] = platform_compat.file_lock(
-        fd, exclusive=exclusive, required=required, wait=wait, timeout=timeout
+        fd,
+        exclusive=exclusive,
+        required=required,
+        wait=wait,
+        timeout=timeout,
+        win_offset=win_offset,
     )
     return lock
 

@@ -66,7 +66,7 @@ import contextvars
 import dataclasses
 import functools
 import logging
-import os
+import subprocess
 import threading
 import time
 import weakref
@@ -75,8 +75,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from kiro_crew import recall_pool
+from kiro_crew import platform_compat, recall_pool
 from kiro_crew.consolidation_write_child import ChildUnavailable, _Conn
+from kiro_crew.embeddings_child import _CHILD_STOP_WAIT_SECS
 from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
 
 logger = logging.getLogger("kiro_crew.vector_memory")
@@ -85,9 +86,11 @@ logger = logging.getLogger("kiro_crew.vector_memory")
 START_CHILDREN = 2
 #: Most children one store's pool grows to.
 CEILING = recall_pool.MAX_POOL_PROCESSES
-#: Most recall children on the whole machine, across every store: half the cores,
-#: at most 8. Each spawn also needs :data:`CHILD_MAX_RSS_MB` free.
-MAX_CHILDREN = max(1, min(recall_pool.MAX_POOL_PROCESSES, (os.cpu_count() or 2) // 2))
+#: Most recall children on the whole machine, across every store: the cores this
+#: process may use (affinity, capped by a cgroup ``cpu.max`` quota), at most 8. ``None`` sizes it from the host
+#: on each spawn (:func:`_max_children`), so a recall child that imports this module
+#: reads no cgroup. Each spawn also needs :data:`CHILD_MAX_RSS_MB` free.
+MAX_CHILDREN: int | None = None
 #: A second recall of one store within this long (or one that has to wait) makes the
 #: store want children. A store recalled less often costs nothing.
 REPEAT_WINDOW_SECS = 30.0
@@ -119,12 +122,35 @@ CHILD_MAX_RSS_MB = 2048
 _REAP_EVERY_SECS = 5.0
 #: How often an idle child catches its index up with the change log.
 _FOLLOW_EVERY_SECS = 5.0
+#: The terminal status checked after a marked child ends: ``-SIGKILL``, or 1 on Windows,
+#: where ``Popen.kill()`` ends the process with exit code 1.
+_KILLED = 1 if platform_compat.IS_WINDOWS else -platform_compat.SIGKILL
 
 #: Off in the test suite (``test/conftest_resets_recall_pool.py``), where a recall
 #: must not start real children; tests of this module turn it back on.
 ENABLED = True
 
 _now = time.monotonic
+
+
+def _max_children() -> int:
+    """:data:`MAX_CHILDREN`, or the cores this process may use, at most 8, when unset.
+
+    The cores are the affinity count (``taskset``, a cpuset) capped by a cgroup
+    quota. One child per core: a warm child's job is about 110 ms of one core, and
+    on four cores four children cut the p95 at 20 callers by a third against two,
+    while eight gain little more. A warm child holds about 160 MB. An unknown core
+    count answers 1.
+    """
+    if MAX_CHILDREN is not None:
+        return MAX_CHILDREN
+    from kiro_crew.cpu_affinity import affinity_cpu_count
+    from kiro_crew.session_start_sizing import quota_capped_cpus
+
+    cores = quota_capped_cpus(affinity_cpu_count())
+    if not cores:
+        return 1
+    return max(1, min(recall_pool.MAX_POOL_PROCESSES, cores))
 
 
 class _Budget:
@@ -136,7 +162,7 @@ class _Budget:
 
     def take(self, n: int) -> int:
         with self.lock:
-            got = max(0, min(n, MAX_CHILDREN - self.used))
+            got = max(0, min(n, _max_children() - self.used))
             self.used += got
             return got
 
@@ -158,6 +184,13 @@ class _Child:
     @property
     def alive(self) -> bool:
         return self.conn.proc.poll() is None
+
+    def killed(self) -> bool:
+        """Whether the process ended with the kill's status; waits, bounded, for it to end."""
+        try:
+            return self.conn.proc.wait(_CHILD_STOP_WAIT_SECS) == _KILLED
+        except subprocess.TimeoutExpired:
+            return False
 
     def close(self) -> None:
         """Stop the process and hand its slot back, once, whichever thread asks."""
@@ -203,6 +236,9 @@ class StorePool:
         self._reaper: threading.Thread | None = None
         #: Children still warming up, so close() can stop them too.
         self._warming: set[_Conn] = set()
+        #: The busy and warming children this pool's close began to stop while alive.
+        self._stopped_busy: set[_Child] = set()
+        self._stopped_warming: set[_Conn] = set()
         self.spawns = 0
 
     # sizing
@@ -237,19 +273,26 @@ class StorePool:
             if self._closed or _now() < self._down_until:
                 return
             missing = min(wanted, self.ceiling) - self._live() - self._starting
-        if missing <= 0:
-            return
-        granted = _budget.take(missing)
-        if granted < missing:
-            granted += _reclaim_for(self, missing - granted)
-        if not granted:
-            return
+            if missing <= 0:
+                return
+            # Counted as starting before the lock is dropped: a caller that grows this
+            # store meanwhile sees them, so it asks the machine and the quieter stores
+            # only for what these do not cover.
+            self._starting += missing
+        try:
+            granted = _budget.take(missing)
+            if granted < missing:
+                granted += _reclaim_for(self, missing - granted)
+        except BaseException:
+            with self._cond:
+                self._starting -= missing
+            raise
         with self._cond:
-            # Another caller may have started some meanwhile: hand back the rest.
-            room = 0 if self._closed else min(wanted, self.ceiling) - self._live() - self._starting
-            start = max(0, min(granted, room))
-            self._starting += start
-            if self._reaper is None or not self._reaper.is_alive():
+            # What the machine did not grant stops counting, and so does everything
+            # once the pool has closed.
+            start = 0 if self._closed else granted
+            self._starting -= missing - start
+            if granted and (self._reaper is None or not self._reaper.is_alive()):
                 self._reaper = threading.Thread(
                     target=self._reap_loop, name="kc-recall2-reap", daemon=True
                 )
@@ -279,6 +322,8 @@ class StorePool:
 
     def _bring_up(self) -> None:
         conn: _Conn | None = None
+        closed = False
+        refused = False
         try:
             conn = recall_pool.spawn_child(
                 CHILD_MAX_RSS_MB,
@@ -296,16 +341,24 @@ class StorePool:
                 conn, self._warm_job(), 0, timeout=WARM_TIMEOUT_SECS, serve={}
             )
             if not frame.get("ok"):
+                refused = True
                 raise ChildUnavailable(str(frame.get("message") or "warm-up failed"))
         except Exception as exc:  # noqa: BLE001 - any failure hands the slot back
+            own_stop = False
             if conn is not None:
                 with self._cond:
+                    marked = conn in self._stopped_warming
                     self._warming.discard(conn)
                 conn.close()
+                # No backoff: the pool was closed before warm-up, or the connection was marked
+                # and its terminal status is ``_KILLED``. A warm-up the child itself refused
+                # always backs off, whatever stopped it later.
+                own_stop = not refused and (closed or (marked and conn.proc.returncode == _KILLED))
             _budget.give()
             with self._cond:
                 self._starting -= 1
-                self._backoff_locked(f"could not start: {exc}")
+                if not own_stop:
+                    self._backoff_locked(f"could not start: {exc}")
                 self._cond.notify_all()
             return
         child = _Child(conn)
@@ -381,9 +434,11 @@ class StorePool:
         self._busy.add(child)
         return child
 
-    def release(self, child: _Child, outcome: str) -> None:
+    def release(self, child: _Child, outcome: str, *, own: bool = False) -> None:
         """Return *child* after a job: ``ok``, ``recycled`` (it is exiting past its
-        memory limit) or ``lost`` (it died or hung; starts the backoff)."""
+        memory limit) or ``lost`` (it died or hung; starts the backoff). A lost recall
+        avoids a backoff only when its child was marked by close and its terminal status
+        is ``_KILLED``. *own* is true for a job that failed before the mark."""
         with self._cond:
             self._busy.discard(child)
             if outcome == "ok" and child.alive and not self._closed:
@@ -395,8 +450,9 @@ class StorePool:
                 self._cond.notify()
                 return
         child.close()
+        killed = outcome == "lost" and not own and child.killed()
         with self._cond:
-            if outcome == "lost":
+            if outcome == "lost" and not (killed and child in self._stopped_busy):
                 self._backoff_locked("a recall was lost")
             # Waiters re-check: with no live child left they go to the gateway.
             self._cond.notify_all()
@@ -417,7 +473,9 @@ class StorePool:
         try:
             frame = recall_pool.exchange(child.conn, job, job_id, timeout=timeout, serve=serve)
         except BaseException:
-            self.release(child, "lost")
+            with self._cond:
+                own = child not in self._stopped_busy
+            self.release(child, "lost", own=own)
             raise
         self.release(child, "recycled" if frame.get("recycle") else "ok")
         return frame
@@ -468,13 +526,23 @@ class StorePool:
             self._closed = True
             children = [*self._idle, *self._busy]
             warming = list(self._warming)
+            busy = set(self._busy)
             self._idle = []
             self._busy = set()
             self._cond.notify_all()
+        # Each live busy or warming child is marked just before close asks it to stop. A
+        # failure that surfaced earlier, or a child that ends by itself with a status other
+        # than ``_KILLED``, still backs off.
         for child in children:
+            if child in busy and child.alive:
+                with self._cond:
+                    self._stopped_busy.add(child)
             child.close()
         # A warming child's own thread hands its slot back when its warm-up fails.
         for conn in warming:
+            if conn.proc.poll() is None:
+                with self._cond:
+                    self._stopped_warming.add(conn)
             conn.close()
         _forget(self)
 
@@ -626,6 +694,13 @@ def _space_stale(tier: Any) -> bool:
         return True
 
 
+def _managed(tier: Any) -> bool:
+    """The store embeds with the gateway's managed embedder, whose cache keeps a vector."""
+    from kiro_crew import embeddings
+
+    return tier.embed_fn is not None and tier.embed_fn is embeddings.make_sync_embed_fn()
+
+
 def _restate_operating_point(tier: Any, result: dict) -> None:
     """Describe the gateway's embedder in ``retrieval.operating_point``.
 
@@ -678,9 +753,10 @@ def in_child(
     context, which :func:`answer` sets to the attempt's (it computes no deadline of
     its own). A job, once sent, runs to its end however late: the caller stops
     waiting at that deadline, and this thread still reads the child's last frame,
-    so no healthy child is stopped for the caller's lack of time.
+    so no healthy child is stopped for the caller's lack of time. The query embed,
+    made before the wait for a child, spends the same deadline.
     """
-    from kiro_crew.embeddings import embedding_work
+    from kiro_crew.embeddings import PRIORITY_INTERACTIVE, embedding_work
 
     attempt = embedding_work.get()
 
@@ -693,6 +769,16 @@ def in_child(
     pool = pool_for(tier, store_name)
     if pool is None or _space_stale(tier):
         return None
+    live = pool.counts()
+    if query.strip() and cap > 0 and _managed(tier) and live["idle"] + live["busy"]:
+        # Embed before taking a seat, so a child is held for its search only. The
+        # vector stays in the managed embedder's cache, which answers the child's
+        # request for the same query. A pool with no child sends the call to the
+        # gateway, which embeds it there, so none is made here.
+        tier._try_embed(query, PRIORITY_INTERACTIVE, query=True)
+        if left() < MIN_JOB_SECS or (attempt is not None and attempt.expired()):
+            return None  # the embed took the time: no seat is taken
+
     child = pool.acquire(max(0.0, min(WAIT_FOR_CHILD_SECS, left() - MIN_JOB_SECS)))
     if child is None:
         return None

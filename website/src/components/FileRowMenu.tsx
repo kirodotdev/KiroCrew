@@ -66,6 +66,9 @@ export interface FileRowMenuContributions {
   surface: FileMenuSurface
   items: readonly ContributedFileMenuItem[]
   root?: string
+  /** The slot that owns the node, when the host knows it is not the active
+   *  chat's (`invokeFileMenuItem`'s `ownerSlot`). */
+  ownerSlot?: string
 }
 
 /**
@@ -407,6 +410,7 @@ export default function FileRowMenu({ node, anchor, projectRoot, onAddToContext,
               ...(contrib.root !== undefined ? { root: contrib.root } : {}),
             },
             onError,
+            contrib.ownerSlot,
           )
         return (
           <div

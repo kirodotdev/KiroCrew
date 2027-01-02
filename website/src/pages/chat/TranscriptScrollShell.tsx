@@ -18,11 +18,12 @@
  * dock's clearance padding via `scrollerStyle`.
  */
 import React, { useCallback, useEffect, useLayoutEffect, useState } from 'react'
-import { Loader } from 'lucide-react'
 import { i18nT } from '../../i18n/t'
 import { layoutFormChangePending } from '../../lib/layoutFormTransition'
+import { visibleHeight } from '../../utils/keyboardCover'
 import { afterSlide, forgetAfterSlide, holdReadingPosition, markSlideSettling, onReleaseReadingPosition, slideHeld, watchPanelSlide } from '../../utils/panelSlide'
 import { attachUserScrollIntent } from '../../utils/searchScroll'
+import { isHiddenBox } from '../../utils/hiddenBox'
 import { TranscriptLiveRegion } from './TranscriptLiveRegion'
 
 /** Inherited custom property carrying the scroller's usable width in px, so a
@@ -62,6 +63,8 @@ function usePaneWidthProperty(scrollerRef: React.RefObject<HTMLDivElement | null
     const publish = () => {
       clearTimeout(resting)
       resting = undefined
+      // One that was queued before the pane was hidden (a slide, the rest timer).
+      if (isHiddenBox(el)) return
       el.style.setProperty(PANE_WIDTH_PROPERTY, `${el.clientWidth}px`)
     }
     if (typeof ResizeObserver === 'undefined') { publish(); return }
@@ -70,6 +73,7 @@ function usePaneWidthProperty(scrollerRef: React.RefObject<HTMLDivElement | null
     // layout of the page inside the commit that opens a session.
     let first = true
     const observer = new ResizeObserver(() => {
+      if (isHiddenBox(el)) return
       if (first) { first = false; publish(); return }
       // While a side panel slides (panelSlide), only the final width is
       // published: each change restyles the whole transcript.
@@ -106,7 +110,7 @@ const ANCHOR_AFTER_SLIDE_MS = 600
 
 function pickSlideAnchor(el: HTMLElement): { node: Element; want: number } | null {
   const top = el.getBoundingClientRect().top
-  const line = top + el.clientHeight * ANCHOR_LINE
+  const line = top + visibleHeight(el) * ANCHOR_LINE
   for (const b of el.querySelectorAll(anchorBlockSelector)) {
     if (b.querySelector(anchorBlockSelector)) continue
     const r = b.getBoundingClientRect()
@@ -262,6 +266,9 @@ export function useTranscriptWidth() {
       else timer = setTimeout(settle, WIDTH_SETTLE_MS)
     }
     const observer = new ResizeObserver(() => {
+      // No width scope is the hidden pane's: taken as one, its 0 would price every
+      // row anew for a column of no width, and again when the pane is shown.
+      if (isHiddenBox(scroller)) { clearTimeout(timer); return }
       if (first) { first = false; measure(); setMeasured(scroller); return }
       clearTimeout(timer)
       timer = setTimeout(settle, WIDTH_SETTLE_MS)
@@ -286,7 +293,7 @@ export function useTranscriptWidth() {
     if (!scroller || measured !== scroller || scroller.clientWidth <= 0) return false
     return bucketWidth(scroller.clientWidth) === widthBucket && publishedBucket(scroller) === widthBucket
   }, [scroller, widthBucket, measured])
-  return { widthBucket, canMeasure, bindScroller }
+  return { widthBucket, canMeasure, bindScroller, scroller }
 }
 
 export interface TranscriptVirtWiring {
@@ -306,8 +313,6 @@ export default function TranscriptScrollShell({
   scrollerRef,
   onScroll,
   virt,
-  loadingOlder,
-  spinnerNearTop,
   scrollerStyle,
   headerSpacer = true,
   announcement,
@@ -320,12 +325,6 @@ export default function TranscriptScrollShell({
   scrollerRef: React.MutableRefObject<HTMLDivElement | null>
   onScroll: () => void
   virt: TranscriptVirtWiring
-  loadingOlder: boolean
-  /** Whether the reader is still near the top, where the header-pinned loading
-   *  overlay belongs. Omitted (undefined) means "always show it" — the overlay
-   *  has zero layout footprint, so a host that does not track this cannot be
-   *  hurt by it. */
-  spinnerNearTop?: boolean
   /** Host-owned geometry merged onto the scroller (e.g. the fade-band clearance padding). */
   scrollerStyle?: React.CSSProperties
   /** Reserve the main chat's overlay-header band (h-16) above the rows. On by
@@ -364,6 +363,8 @@ export default function TranscriptScrollShell({
       tabIndex={-1}
       // stable theming hook 'chat-container' — see website/docs/theming-contract.md
       className="chat-container"
+      // slides with the phone keyboard (useKeyboardChatViewport)
+      data-keyboard-messages=""
       style={{
         // Host geometry merges FIRST so the shell's own tokens below always
         // win: the scroll contract (overflow axes, anchoring, containment,
@@ -428,27 +429,6 @@ export default function TranscriptScrollShell({
       {aboveRows}
       {/* Top sentinel: drives upward window expansion via virtualizer's IO. */}
       <div ref={virt.topSentinelRef} aria-hidden style={{ height: 1 }} />
-      {/* top-16 matches the h-16 header spacer above, so the spinner clears the
-          overlay header instead of sitting under it.
-          overflow-anchor:none so appearing/vanishing here cannot become the
-          browser's scroll anchor and jump the list mid-fetch. */}
-      {loadingOlder && spinnerNearTop !== false && (
-        /* ABSOLUTE overlay, not sticky: a sticky element still owns flow
-           space, so mounting/unmounting it on every loadingOlder flip
-           inserted/removed its own ~32px above the content — measured on the
-           momentum rig as ±32px content twitches for a reader parked at the
-           top, once per landing. An absolute box has zero layout footprint;
-           the transcript never moves. The badge keeps its own background so
-           the glyph stays legible over transcript text it now overlaps.
-           `spinnerNearTop` lets the page hide it once the reader has scrolled
-           away from the top, where an overlay pinned to the header would
-           otherwise float over unrelated content. */
-        <div className="absolute top-16 inset-x-0 z-[1] flex justify-center py-2 pointer-events-none" data-testid="older-messages-loading" role="status" aria-label={i18nT('pages.chatPage.loading_earlier_messages')} style={{ overflowAnchor: 'none' }}>
-          <span className="rounded-full px-2 py-1" style={{ background: 'var(--bg)' }}>
-            <Loader size={16} className="animate-spin text-muted" />
-          </span>
-        </div>
-      )}
       {/* Top spacer — reserves the height of all items above the mounted
           window so the scrollbar stays accurate while only the window
           renders real DOM (keeps fast scroll cheap — O(window) nodes).

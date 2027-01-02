@@ -49,6 +49,9 @@ vi.mock('../api/client', () => ({
     // FAILS and the notice says so -- correctly, but it is a second `role="alert"`
     // in a file that asks for the only one.
     chatSlotsUnrestored: vi.fn().mockResolvedValue({ reported: true, count: 0 }),
+    // The composer dock reads the chat's background tasks; unmocked, that read fails
+    // and adds another `role="alert"`, as above.
+    backgroundTasks: vi.fn().mockResolvedValue({ enabled: false, actions: {}, tasks: [] }),
     sendChat: vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve({ ok: true }) }),
     chatHistory: vi.fn().mockResolvedValue({ sessions: [] }),
     dashboardConfig: vi.fn().mockResolvedValue({}),

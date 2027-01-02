@@ -62,6 +62,17 @@ async def test_the_parent_is_handed_what_the_run_wrote_before_its_limit(kind: st
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["turn_limit", "child_escalation_limit"])
+async def test_a_limit_report_sets_the_runs_parts_apart(kind: str):
+    run, error = _limit_run(kind, "It runs.")
+    run.backend.before.insert(2, _text("It ended."))
+    await run.run()
+
+    assert run.info.error == error
+    assert run.info.result == "It runs.\n\nIt ended."
+
+
+@pytest.mark.asyncio
 async def test_a_long_partial_is_held_to_the_completion_keep():
     """The output a limit kept goes to the parent under the same completion keep as every
     other ending, not whole: 20 lines of the child's work against a 300-char keep."""

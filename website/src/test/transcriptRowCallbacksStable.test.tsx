@@ -219,6 +219,10 @@ describe('row callbacks keep their identity across streamed frames', () => {
     expect(result.current.handleEditResend).toBe(before)
     act(() => { result.current.handleEditResend(2, 't3', 'edited') })
     expect(calls.rewindWithRollback).toHaveBeenCalledTimes(1)
+    // The edited row's own id goes along; a row the ts does not match gives none.
+    expect(calls.rewindWithRollback.mock.calls[0][4]).toBe('m3')
+    act(() => { result.current.handleEditResend(2, 'another-ts', 'edited') })
+    expect(calls.rewindWithRollback.mock.calls[1][4]).toBeUndefined()
     // The rollback restores the snapshot taken at press time: the newest frame's rows.
     const rollback = calls.rewindWithRollback.mock.calls[0][3] as (e: unknown) => void
     const dispatch = base.dispatch as unknown as ReturnType<typeof vi.fn>
@@ -231,6 +235,23 @@ describe('row callbacks keep their identity across streamed frames', () => {
     act(() => { rollback(refusal) })
     expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: 'chat/replaceMessages', payload: next }))
     expect(base.showRefusedPress).toHaveBeenCalledWith('edit_resend', refusal)
+  })
+
+  it("useMessageActions: Edit & Resend sends nothing for a decision card's answer", () => {
+    const base = {
+      dispatch: vi.fn() as never, navigate: vi.fn() as never, filteredSlotsRef: { current: [] }, connected: true, activeSlot: 'slot-a',
+      slotRunning: false, activityOpen: false, activeSlotRef: { current: 'slot-a' }, activeSlotRemoteBound: false,
+      showActionError: vi.fn(), showRefusedPress: vi.fn(), handleFileOpen: vi.fn() as never, handleFolderOpen: vi.fn(), search: { isOpen: false } as never,
+      tabsCtl: {} as never, sessionTitles: new Map(), selectSessionTab: vi.fn(), linkPreviewsOn: false, planTaskId: '',
+      setSidebarPinned: vi.fn(), sidebarAutoHidden: { current: null }, sidebarWidth: 280, setRegenerating: vi.fn(),
+    }
+    const answered = [{ ...first[0], meta: { mid: 'm1', decisionCardId: 'card-1' } } as ChatMessage, first[1]]
+    const { result } = renderHook(() => useMessageActions({ ...base, messages: answered, messagesRef: { current: answered } }), { wrapper })
+    let sent: boolean | void = true
+    act(() => { sent = result.current.handleEditResend(0, 't1', 'edited') })
+    expect(sent).toBe(false)
+    expect(calls.rewindWithRollback).not.toHaveBeenCalled()
+    expect(base.dispatch).not.toHaveBeenCalled()
   })
 
   it('useMessageActions: edit-and-resend speaks the resent text', () => {

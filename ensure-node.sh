@@ -29,6 +29,14 @@ TARGET_VERSION=24
 # against glibc 2.17 that satisfies both the loader constraint and the
 # >= 22.12 floor on AL2 — x64 only (upstream ships no arm64 glibc-217 build).
 GLIBC217_VERSION=24.19.0
+# sha256 of node-v${GLIBC217_VERSION}-linux-x64-glibc-217.tar.gz, the only
+# asset _install_glibc217_node selects. Recorded here so a tarball and a
+# SHASUMS256.txt swapped together on that one host are still refused. To bump:
+# change GLIBC217_VERSION, copy the `.tar.gz` line for the glibc-217 x64 asset
+# from https://unofficial-builds.nodejs.org/download/release/v<ver>/SHASUMS256.txt,
+# check it against the sha256 of the downloaded tarball, and run
+# test/test_ensure_node_glibc217_pin.py.
+GLIBC217_SHA256_LINUX_X64="bc6c50586dd982cac329b13529b435c63cfbc2a67d0717de964c5bcebf126bb9"
 
 # How long one probe (`node -v`, `mise which node`) may run. A probe can hang:
 # a mise shim that cannot resolve its tool (an untrusted config, a HOME other
@@ -54,9 +62,20 @@ _bounded() (   # $1 = seconds, then the command
         perl -e '
             my $secs = shift @ARGV;
             my $pid;
+            # Kill the probe group until it is empty, for at most 1 s. On macOS
+            # a process forked while a group kill runs can miss it.
+            # shortcut: an emptied group id can be reused between two kills,
+            # as with the group kills in _bounded below; same upgrade path.
+            sub sweep {
+                for (1 .. 20) {
+                    kill("KILL", -$pid) or return;
+                    select(undef, undef, undef, 0.05);
+                }
+            }
             # Set before the fork, so a TERM right after it still ends the group.
             $SIG{TERM} = $SIG{HUP} = sub {
-                if ($pid) { kill "KILL", -$pid; kill "KILL", $pid; waitpid($pid, 0); }
+                alarm 0;
+                if ($pid) { kill "KILL", -$pid; kill "KILL", $pid; waitpid($pid, 0); sweep(); }
                 exit 143;
             };
             $pid = fork();
@@ -68,13 +87,16 @@ _bounded() (   # $1 = seconds, then the command
             setpgrp($pid, $pid);
             $SIG{ALRM} = sub {
                 kill "TERM", -$pid; sleep 2; kill "KILL", -$pid;
-                waitpid($pid, 0); exit 124;
+                waitpid($pid, 0); sweep(); exit 124;
             };
             alarm $secs;
             waitpid($pid, 0);
             my $status = $?;
+            # The probe has answered: a timeout during the sweep must not
+            # turn that into a 124.
+            alarm 0;
             # TERM-ignoring descendants can still hold the capture pipe open.
-            kill "KILL", -$pid;
+            sweep();
             exit($status & 127 ? 128 + ($status & 127) : $status >> 8);
         ' "$secs" "$@" &
     else
@@ -319,33 +341,34 @@ _install_glibc217_node() {
 
     echo "  → Installing Node v${ver} (glibc-217, old-glibc compatible) from unofficial-builds…"
     tmp="$(mktemp -d)" || return 1
-    if ! curl -fsSL "$url" -o "$tmp/node.tar.gz"; then
+    if ! curl -fsSL --proto '=https' --proto-redir '=https' "$url" -o "$tmp/node.tar.gz"; then
         echo "  ⚠️  Download failed: $url"
         rm -rf "$tmp"; return 1
     fi
 
-    # Verify integrity against the published checksum before extracting. Both the
-    # manifest and the tarball come from one HTTPS origin, so this is corruption
-    # detection rather than an independent trust root — but it is fail-closed: a
-    # manifest we cannot fetch, a tool we do not have, or an absent entry all stop
-    # the install rather than silently extracting unverified bytes.
-    if ! curl -fsSL "https://unofficial-builds.nodejs.org/download/release/v${ver}/SHASUMS256.txt" -o "$tmp/SHASUMS256.txt"; then
+    # Verify the tarball before extracting. The trust root is the sha256 recorded
+    # in this script (GLIBC217_SHA256_LINUX_X64): the manifest comes from the same
+    # host as the tarball, so it is only a cross-check and must agree with the
+    # pin. Fail-closed: a manifest we cannot fetch, a tool we do not have, an
+    # absent entry or any mismatch stops the install before any byte is unpacked.
+    if ! curl -fsSL --proto '=https' --proto-redir '=https' "https://unofficial-builds.nodejs.org/download/release/v${ver}/SHASUMS256.txt" -o "$tmp/SHASUMS256.txt"; then
         echo "  ⚠️  Could not fetch SHASUMS256.txt for v${ver} — refusing to install unverified"
         rm -rf "$tmp"; return 1
     fi
-    local want got sha_cmd
+    local pin listed got sha_cmd
+    pin="$GLIBC217_SHA256_LINUX_X64"
     if command -v sha256sum >/dev/null 2>&1; then sha_cmd="sha256sum";
     elif command -v shasum >/dev/null 2>&1; then sha_cmd="shasum -a 256"; fi
     if [ -z "$sha_cmd" ]; then
         echo "  ⚠️  No sha256sum/shasum available — refusing to install unverified"
         rm -rf "$tmp"; return 1
     fi
-    want="$(awk -v f="${tarball}.tar.gz" '$2==f {print $1}' "$tmp/SHASUMS256.txt")"
+    listed="$(awk -v f="${tarball}.tar.gz" '$2==f {print $1}' "$tmp/SHASUMS256.txt")"
     got="$($sha_cmd "$tmp/node.tar.gz" | awk '{print $1}')"
-    # Empty want = the expected filename was absent from the manifest
-    # (wrong version / bad download); fail closed rather than skip.
-    if [ -z "$want" ] || [ "$want" != "$got" ]; then
-        echo "  ⚠️  Checksum verification failed for ${tarball}.tar.gz (want '$want' got '$got')"
+    # An empty pin or manifest entry fails closed, as does any of the three
+    # disagreeing.
+    if [ -z "$pin" ] || [ "$got" != "$pin" ] || [ "$listed" != "$pin" ]; then
+        echo "  ⚠️  Checksum verification failed for ${tarball}.tar.gz (pinned '$pin' listed '$listed' got '$got')"
         rm -rf "$tmp"; return 1
     fi
 

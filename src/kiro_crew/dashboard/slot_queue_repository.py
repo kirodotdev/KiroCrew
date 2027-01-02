@@ -14,10 +14,12 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew.dashboard.channel_prompt import PROMPT_ON_CHANNEL_META_KEY
 from kiro_crew.dashboard.chat_paste_meta import PASTES_META_KEY
 from kiro_crew.history_derivation import TRANSCRIPT_HEADER_MAX_BYTES
+from kiro_crew.shared_crew.turn_sender import merge as merge_senders
 from kiro_crew.slack.sender_label import SENDER_META_KEY
 from kiro_crew.tracing import steps as trace_steps
 
 if TYPE_CHECKING:
+    from kiro_crew.shared_crew.turn_sender import Senders
     from kiro_crew.subagent import SubagentDelivery
 
 logger = logging.getLogger(__name__)
@@ -45,8 +47,7 @@ MAX_DURABLE_QUEUE_ENTRIES = 32
 #: ONE metadata line, which export, pins and ``/note`` read only up to
 #: ``TRANSCRIPT_HEADER_MAX_BYTES`` and treat as unreadable past it, so the budget
 #: keeps the queue alone under that ceiling with 16 KiB left for the line's other
-#: fields and a pin, the reserve ``slot_buffers.TURN_PROMPT_LINE_MAX_BYTES`` keeps
-#: for the in-flight prompt copy. Entries are admitted front-first until the budget
+#: fields and a pin. Entries are admitted front-first until the budget
 #: is spent; a prompt is never truncated, because a shortened prompt replayed as the
 #: user's own words is worse than one reported as not carried.
 MAX_DURABLE_QUEUE_BYTES = TRANSCRIPT_HEADER_MAX_BYTES - 16 * 1024
@@ -75,8 +76,8 @@ MAX_DURABLE_QUEUE_SCAN = 4 * MAX_DURABLE_QUEUE_ENTRIES
 #: process-local plumbing (retry callbacks, synthetic payloads) or is
 #: deliberately excluded — see :func:`durable_queue_entries`.
 #:
-#: ``_directive_user_origin``, ``_directive_channel_origin`` and
-#: ``_directive_owner_origin`` are NOT here, and
+#: ``_directive_user_origin``, ``_directive_channel_origin``,
+#: ``_directive_owner_origin`` and ``_directive_teammate_origin`` are NOT here, and
 #: their absence is a security property rather than an omission. They record that
 #: an entry's words arrived from an authenticated human (the owner, for the third),
 #: and the drain turns that into real authority: ``chat_runner`` reduces the consumed entries' flags into
@@ -106,8 +107,34 @@ RESTORED_QUEUE_KEY = "_restored_from_disk"
 #: :data:`DURABLE_SOURCE_CHANNELS_KEY`) and a restored entry is still judged by
 #: the channel its words came from. A hand edit that adds one only narrows.
 SOURCE_CHANNELS_KEY = "_directive_source_channels"
+#: Entry key: the drain took the entry off the queue because its chat changed (a new
+#: link, mirror or session), not because of a Stop or newer input. For the turn that
+#: queued it as its own recovery and still holds it (``_notify_turn_tail``).
+ADMISSION_DROPPED_KEY = "_admission_dropped"
 #: Entry key: the sender line a recovery's first attempt stamped (``_queue_recovery``).
 RECOVERY_SENDER_KEY = "_recovery_sender"
+#: Entry key: the agent a queued sub-agent completion, or a verbatim requeue of its
+#: turn, reports as (``queue_report.reported_agent``). Gateway-written and
+#: process-local: a kinded entry is not durable, and an edit removes it.
+REPORT_AGENT_KEY = "_report_agent"
+#: Entry key: the chat whose live send queued the entry, set only for the slot's verified
+#: creator (``background_tasks.creator_vouches``, asked again when the turn opens). Never
+#: durable: the session file is agent-editable, so a stored sender would be forgeable.
+LIVE_SENDER_KEY = "_live_sender"
+#: Entry key: the opener of the turn whose card this entry passes the answer of on, or a
+#: retry of such a turn (``approval_opener``): the approval answers this entry's turn, and
+#: no other's. Gateway-written and never durable, as the sender above.
+APPROVAL_OPENER_KEY = "_approval_opener"
+#: Entry key: what the person typed in the turn that a retry or a Continue goes on with, where
+#: the check of Approve for me could not read that turn's prompt to its end
+#: (``typed_commands``). Gateway-written and never durable, as the sender above.
+TYPED_FOR_CHECK_KEY = "_typed_for_check"
+#: Entry key: the ``(server, bot, conversation)`` a channel message came from, so the
+#: turn a drain starts may reply there in text without asking
+#: (``channel_host.reply_grant``). A merge run ends where it differs. Gateway-written
+#: and never durable, as the sender above: a restart or an edit drops it, and the reply
+#: asks again.
+CHANNEL_REPLIES_KEY = "_channel_replies"
 #: Group id a signed-out turn stamps on entries it puts back; the group drains alone.
 PUT_BACK_KEY = "_signout_put_back"
 #: How many put-back entries share one row: it is theirs only when they drain together.
@@ -146,6 +173,65 @@ def stamp_source_channels(owner: Any, queue_id: str, channels: tuple[str, ...]) 
             return
 
 
+def stamp_live_sender(owner: Any, queue_id: str, sender_key: str) -> None:
+    """Record *sender_key* on the queued entry *queue_id* (:data:`LIVE_SENDER_KEY`)."""
+    if not sender_key:
+        return
+    for item in owner._queue:
+        if item.get("id") == queue_id:
+            item[LIVE_SENDER_KEY] = sender_key
+            return
+
+
+def stamp_typed_for_check(owner: Any, queue_id: str, typed: "str | None") -> None:
+    """Record *typed* on the queued entry *queue_id* (:data:`TYPED_FOR_CHECK_KEY`)."""
+    for item in owner._queue if typed is not None else ():
+        if item.get("id") == queue_id:
+            item[TYPED_FOR_CHECK_KEY] = typed
+            return
+
+
+def stamp_channel_replies(owner: Any, queue_id: str, replies: frozenset) -> None:
+    """Record *replies* on the queued entry *queue_id* (:data:`CHANNEL_REPLIES_KEY`)."""
+    if not replies:
+        return
+    for item in owner._queue:
+        if item.get("id") == queue_id:
+            item[CHANNEL_REPLIES_KEY] = frozenset(replies)
+            return
+
+
+def batch_channel_replies(consumed: list[dict[str, Any]]) -> frozenset:
+    """The :data:`CHANNEL_REPLIES_KEY` mark *consumed* shares, or none when its entries
+    do not all carry the same one (a merge run never joins two; this holds for any
+    other batch too)."""
+    from kiro_crew.channel_host.reply_grant import marks
+
+    found = {marks(item.get(CHANNEL_REPLIES_KEY)) for item in consumed}
+    return found.pop() if len(found) == 1 else frozenset()
+
+
+def stamp_approval_opener(owner: Any, queue_id: str, opener: str) -> None:
+    """Record *opener* on the queued entry *queue_id* (:data:`APPROVAL_OPENER_KEY`)."""
+    if not opener:
+        return
+    for item in owner._queue:
+        if item.get("id") == queue_id:
+            item[APPROVAL_OPENER_KEY] = opener
+            return
+
+
+def batch_live_sender(consumed: list[dict[str, Any]]) -> str:
+    """The one :data:`LIVE_SENDER_KEY` behind every entry of *consumed* the owner did not
+    write; empty when they name two, or one names none."""
+    senders = {
+        item.get(LIVE_SENDER_KEY, "")
+        for item in consumed
+        if item.get("_directive_owner_origin") is not True
+    }
+    return senders.pop() if len(senders) == 1 else ""
+
+
 def source_channels_of(item: Any) -> tuple[str, ...]:
     """The source channels stamped on a queue entry; empty when none are."""
     raw = item.get(SOURCE_CHANNELS_KEY) if isinstance(item, dict) else None
@@ -176,6 +262,20 @@ def is_held_queue_entry(item: dict[str, Any]) -> bool:
     return bool(item.get(RESTORED_QUEUE_KEY)) and not (
         item.get(RESTORED_SEND_CHOSEN_KEY) or item.get(RESTORED_BOOT_ACCEPTED_KEY)
     )
+
+
+def holds_sendable_entry(queue: Any) -> bool:
+    """Whether *queue* holds an entry a drain sends on its own: any entry that is
+    not held (:func:`is_held_queue_entry`). A queue of held cards alone is idle."""
+    return any(not is_held_queue_entry(item) for item in queue or ())
+
+
+def without_notices(queue: Any) -> list[Any]:
+    """*queue* less its automation notices: one queued in an idle chat waits for the
+    next turn and starts none."""
+    from kiro_crew.dashboard.chat_utils_injected_rows import AUTOMATION_NOTICE_KIND
+
+    return [item for item in queue or () if item.get("kind") != AUTOMATION_NOTICE_KIND]
 
 
 #: Marks the entry a ``session_run_queued`` chose on a running target. The verb
@@ -291,7 +391,13 @@ def durable_queue_entries(queue: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """
     out: list[dict[str, Any]] = []
     budget = MAX_DURABLE_QUEUE_BYTES
-    for item in queue:
+    queue = list(queue)
+    # A decision card's answer was told taken because it was in the saved queue, so an
+    # entry put before it later does not push it out: answers are counted first. One
+    # still being saved (``_saving``) has only the room behind what waits already.
+    taken = [i for i in queue if _is_card_answer(i)]
+    rest = [i for i in queue if not _is_card_answer(i)] if taken else queue
+    for item in taken + rest:
         if not _is_durable_queue_entry(item):
             continue
         if len(out) >= MAX_DURABLE_QUEUE_ENTRIES:
@@ -313,6 +419,7 @@ def durable_queue_entries(queue: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 # past the budget. A restored send's row shows the full text
                 # instead of chips; no words are lost.
                 value.pop(PASTES_META_KEY, None)
+                value = _without_card_page(value)
             entry[key] = value
         entry_id = entry.get("id")
         if not isinstance(entry_id, str) or not entry_id:
@@ -324,12 +431,37 @@ def durable_queue_entries(queue: list[dict[str, Any]]) -> list[dict[str, Any]]:
         put_back = _durable_put_back(item)
         if put_back:
             entry[DURABLE_PUT_BACK_KEY] = put_back
-        cost = len(json.dumps(entry))
+        # ``_room``: what a steered card answer may still gain (``decision_cards_busy``).
+        cost = len(json.dumps(entry)) + item.get("_room", 0)
         if cost > budget:
             continue
         budget -= cost
         out.append(entry)
+    if taken:
+        place = {i.get("id"): at for at, i in enumerate(queue) if isinstance(i, dict)}
+        out.sort(key=lambda entry: place[entry["id"]])
     return out
+
+
+def _without_card_page(meta: dict[str, Any]) -> dict[str, Any]:
+    """*meta* without an answered card's page, which the card's own record still holds.
+
+    A page is up to 128 KB, more than the whole line may carry. The drain takes it back
+    from the record (``decision_cards_busy.put_pages_back``).
+    """
+    from kiro_crew.dashboard.decision_card_face import without_page
+
+    return without_page(meta)
+
+
+def _is_card_answer(item: Any) -> bool:
+    """Whether *item* is a decision card's answer the queue has taken."""
+    from kiro_crew.dashboard.chat_utils_injected_rows import DECISION_CARD_ID_META_KEY
+
+    meta = item.get("meta") if isinstance(item, dict) else None
+    return isinstance(meta, dict) and bool(
+        meta.get(DECISION_CARD_ID_META_KEY) and not item.get("_saving")
+    )
 
 
 def count_durable_candidates(queue: list[dict[str, Any]]) -> int:
@@ -509,7 +641,7 @@ def sanitize_restored_queue(raw: object) -> list[dict[str, Any]]:
 
     Provenance is dropped for the same reason and matters most:
     ``_directive_user_origin``, ``_directive_channel_origin``,
-    ``_directive_owner_origin`` and the entry's ``meta`` turn actor are never
+    ``_directive_owner_origin``, ``_directive_teammate_origin`` and the entry's ``meta`` turn actor are never
     restored. The server-only sound mark is restored only when False, because
     False can add a chime while True could silence a person's words. A restored
     entry is non-directive and actor-less by construction. The drain
@@ -529,7 +661,11 @@ def sanitize_restored_queue(raw: object) -> list[dict[str, Any]]:
     Stripping the key restores the fail-closed baseline: the entry is re-checked
     against the constraints that hold NOW, the only set this process can vouch
     for. The rest of ``meta`` rides along, because it carries the sender's own
-    plumbing (``sendId``, attachments) that decides nothing about audience.
+    plumbing (``sendId``, attachments) that decides nothing about audience. One
+    key of it decides what answers the entry: ``drains_alone`` makes a turn on a
+    chat off Kiro Agent the workflow router's to answer, with a row and no prompt,
+    unless ``edit_rev`` says a person edited it (``kas_workflow_turn._router_sent``),
+    so a hand-added one can only make that reply a refusal row.
 
     Capped at :data:`MAX_DURABLE_QUEUE_ENTRIES` entries, the SAME count cap the
     persist path admits, and :data:`MAX_RESTORED_QUEUE_BYTES` of serialized
@@ -557,7 +693,7 @@ def sanitize_restored_queue(raw: object) -> list[dict[str, Any]]:
         TURN_ACTOR_META_KEY,
     )
     from kiro_crew.dashboard.chat_utils_injected_rows import COMPOSER_SEND_META
-    from kiro_crew.dashboard.session_control import (
+    from kiro_crew.dashboard.session_control_parts.delivery_containment import (
         CHANNEL_RECIPIENT_META_KEY,
         QUEUED_CONTAINMENT_META_KEY,
         SEND_ORIGIN_META_KEY,
@@ -800,6 +936,11 @@ def _release_boot_acceptance(state: Any, keys: list[str]) -> None:
     """End the startup drain's attempt: an accepted card it did not start waits
     for a person like any other restored card, so readers stop counting it as
     work coming. A started card's successor is picked by id, not by this mark."""
+    from contextvars import copy_context
+
+    from kiro_crew.dashboard import mate_thread_wakes
+    from kiro_crew.dashboard.chat_runner import _RESTORED_DRAIN_IDS
+
     released = False
     for key in keys:
         slot = state._slots.get(key)
@@ -807,6 +948,18 @@ def _release_boot_acceptance(state: Any, keys: list[str]) -> None:
             released = item.pop(RESTORED_BOOT_ACCEPTED_KEY, False) or released
     if released:
         state.push_slots_update()
+    # An accepted card kept its thread busy, and one the drain let go or dropped left no
+    # turn end for a report that waited behind it: each such thread's reports go now.
+    # Outside the drain's accepted ids, so the report turn's own drain never sends a
+    # card the start let go.
+    due = [key for key in keys if mate_thread_wakes.has_pending(state, key)]
+    if not due:
+        return
+    outside_the_drain = copy_context()
+    outside_the_drain.run(_RESTORED_DRAIN_IDS.set, {})
+    loop = asyncio.get_running_loop()
+    for key in due:
+        loop.call_soon(mate_thread_wakes.schedule_flush, state, key, context=outside_the_drain)
 
 
 # Startup publishes the memory task after restoring slots; there is no event for that assignment.
@@ -1012,6 +1165,7 @@ class SlotQueueRepository:
         directive_user_origin: bool = False,
         directive_channel_origin: bool = False,
         directive_owner_origin: bool = False,
+        directive_teammate_origin: Senders = (),
         source_channels: tuple[str, ...] = (),
     ) -> str:
         """Append an entry and return its process-local queue ID.
@@ -1035,6 +1189,8 @@ class SlotQueueRepository:
             item["_directive_channel_origin"] = True
         if directive_owner_origin:
             item["_directive_owner_origin"] = True
+        if directive_teammate_origin:
+            item["_directive_teammate_origin"] = merge_senders(directive_teammate_origin)
         if _named_channels(source_channels):
             item[SOURCE_CHANNELS_KEY] = _named_channels(source_channels)
         owner._queue.append(item)
@@ -1062,6 +1218,7 @@ class SlotQueueRepository:
         directive_user_origin: bool = False,
         directive_channel_origin: bool = False,
         directive_owner_origin: bool = False,
+        directive_teammate_origin: Senders = (),
         source_channels: tuple[str, ...] = (),
     ) -> str:
         """Insert one entry while preserving retry callbacks and provenance.
@@ -1090,6 +1247,8 @@ class SlotQueueRepository:
             item["_directive_channel_origin"] = True
         if directive_owner_origin:
             item["_directive_owner_origin"] = True
+        if directive_teammate_origin:
+            item["_directive_teammate_origin"] = merge_senders(directive_teammate_origin)
         if _named_channels(source_channels):
             item[SOURCE_CHANNELS_KEY] = _named_channels(source_channels)
         owner._queue.insert(index, item)
@@ -1166,6 +1325,7 @@ class SlotQueueRepository:
         directive_user_origin: bool = False,
         directive_channel_origin: bool = False,
         directive_owner_origin: bool = False,
+        directive_teammate_origin: Senders = (),
     ) -> bool:
         """Edit a user-owned entry without changing its identity or position."""
         for item in owner._queue:
@@ -1199,16 +1359,24 @@ class SlotQueueRepository:
             from kiro_crew.dashboard.chat_utils_injected_rows import (
                 AUTOMATION_STEER_META,
                 CARRIED_USER_SEGMENT_META_KEY,
+                DECISION_CARD_ID_META_KEY,
                 GATEWAY_PROMPT_INJECT_KINDS,
+                KAS_MARKER_META_KEY,
                 MENTION_TYPED_WORDS_META_KEY,
                 RESOURCE_WAKE_KIND,
                 TEXT_INJECTED_META_KEY,
+                TYPED_ONLY_META_KEY,
             )
+            from kiro_crew.dashboard.crew_api_app_chats import GRANT_META_KEY
+            from kiro_crew.dashboard.crew_api_chat_stream import without_message_ids
 
             kind = item.get("kind")
             if (
                 kind in (MCP_APP_MESSAGE_KIND, RESOURCE_WAKE_KIND)
                 or kind in GATEWAY_PROMPT_INJECT_KINDS
+                # A decision card's answer: its row would settle the card with
+                # words the card never offered. Cancel opens the card again.
+                or (item.get("meta") or {}).get(DECISION_CARD_ID_META_KEY)
             ):
                 return False
             # The lists index the OLD text's markers; drop only what this edit
@@ -1233,7 +1401,8 @@ class SlotQueueRepository:
             prune_quote_meta(item.get("meta"), item["content"])
             # Replacement words belong to the editor, not the automation that
             # queued them, nor the peer session whose ``session_send`` did (its
-            # ``relay`` would draw the editor's words as that session's message).
+            # ``relay`` would draw the editor's words as that session's message),
+            # nor the workflow router (its mark would draw them as its notice).
             # Keep actor and authority provenance unchanged; False is a sound-only
             # override that can add a chime but cannot silence one.
             meta = item.get("meta")
@@ -1243,6 +1412,7 @@ class SlotQueueRepository:
             if isinstance(meta, dict):
                 meta.pop(AUTOMATION_STEER_META, None)
                 meta.pop("relay", None)
+                meta.pop(KAS_MARKER_META_KEY, None)
                 if directive_user_origin:
                     meta[SOUND_AUTOMATION_META_KEY] = False
                 # The label summarized the old text; an edited row shows its own.
@@ -1252,11 +1422,26 @@ class SlotQueueRepository:
                 # The sender line a retry's first attempt stamped names whose words
                 # those were; replacement text is the editor's, so the line goes.
                 item.pop(RECOVERY_SENDER_KEY, None)
+            # An edited card is the editor's to send, even with its words kept: its
+            # turn reports as no sub-agent run's agent, and no creator vouches for it.
+            item.pop(REPORT_AGENT_KEY, None)
+            item.pop(LIVE_SENDER_KEY, None)
+            item.pop(APPROVAL_OPENER_KEY, None)
+            item.pop(CHANNEL_REPLIES_KEY, None)
+            if TYPED_FOR_CHECK_KEY in item:
+                item[TYPED_FOR_CHECK_KEY] = ""  # it goes on with that turn in other words
             if item["content"] != previous and isinstance(item.get("meta"), dict):
                 # A code channel's Slack sender names whose words these are;
                 # replacement text is the editor's, so the name goes.
                 item["meta"].pop("slack_sender", None)
                 item["meta"].pop(SENDER_META_KEY, None)
+                # Nor the app's whose grant sent the old text: an app's queue and
+                # items leave out the owner's words, and no turn of the editor's
+                # answers to the message id the app was given.
+                if item["meta"].pop(GRANT_META_KEY, None) is not None:
+                    item["meta"] = without_message_ids(item["meta"])
+                # The composer said the old text was all typing; nothing says it of this one.
+                item["meta"].pop(TYPED_ONLY_META_KEY, None)
                 # Nor are they a thread reply that may go unanswered: the editor is owed a reply.
                 item["meta"].pop(MIRROR_REPLY_ONLY_META_KEY, None)
                 # Nor are the editor's words in the linked thread, so they echo.
@@ -1269,6 +1454,9 @@ class SlotQueueRepository:
                 item["meta"].pop(TEXT_INJECTED_META_KEY, None)
                 item["meta"].pop(MENTION_TYPED_WORDS_META_KEY, None)
                 item["meta"].pop(CARRIED_USER_SEGMENT_META_KEY, None)
+            # ``DRAINS_ALONE_META`` is kept, so the entry drains alone; the edit
+            # count below makes it the editor's message rather than the workflow
+            # router's (``kas_workflow_turn._router_sent``).
             item["edit_rev"] = int(item.get("edit_rev") or 0) + 1
             if directive_user_origin:
                 item["_directive_user_origin"] = True
@@ -1285,6 +1473,10 @@ class SlotQueueRepository:
                 item["_directive_owner_origin"] = True
             else:
                 item.pop("_directive_owner_origin", None)
+            if directive_teammate_origin:
+                item["_directive_teammate_origin"] = merge_senders(directive_teammate_origin)
+            else:
+                item.pop("_directive_teammate_origin", None)
             return True
         return False
 

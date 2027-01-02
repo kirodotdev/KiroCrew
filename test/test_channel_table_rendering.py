@@ -14,6 +14,7 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
+from discord_helpers import sent_result
 from image_destination_helpers import md_image_dest
 
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, AcpEvent
@@ -148,6 +149,11 @@ class FakeDiscordClient:
     ) -> str:
         self.uploads.append(list(files or []))
         return await self.send_message(channel_id, text, **kw)
+
+    async def send_message_result(
+        self, channel_id: str, text: str, *, files: Any = (), **kw: Any
+    ) -> Any:
+        return sent_result(await self.send_message_with_files(channel_id, text, files, **kw))
 
     async def edit_message_with_files(
         self, channel_id: str, message_id: str, text: str, files: Any, **kw: Any

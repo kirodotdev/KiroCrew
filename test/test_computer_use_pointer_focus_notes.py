@@ -32,6 +32,7 @@ from computer_use_snapshot_macos_helpers import (  # noqa: F401 -- the fixture i
     _req,
     _stage_window,
     fakes_fixture,
+    keys_fixture,
 )
 from mcp_computer_helpers import fake_backend_fixture  # noqa: F401
 from mcp_computer_helpers import home_fixture  # noqa: F401
@@ -72,6 +73,7 @@ from kiro_crew.computer_use.types import (
     ElementRec,
 )
 from kiro_crew.computer_use.windows_driver import WindowsBackend
+from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.fake_computer_use import (
     FAKE_CREDENTIAL_FIXTURE,
     FAKE_DRAW_APP,
@@ -233,6 +235,7 @@ def _active(fakes: _Fakes, active: bool) -> None:
     fakes.ax.attrs[(_H_ELEMENT, "AXFrontmost")] = fakes.new_bool(active)
 
 
+@pytest.mark.usefixtures("keys")
 class TestMacOS:
     """The macOS driver, through the service, with the fake frameworks."""
 
@@ -386,6 +389,7 @@ class TestMacOS:
         assert asked == [4242]
 
 
+@pytest.mark.usefixtures("keys")
 class TestTheCmdShortcutCaveat:
     """macOS hands a Cmd shortcut to the frontmost app, so a background one may be lost.
 
@@ -435,6 +439,7 @@ class TestTheCmdShortcutCaveat:
         assert [args for args in reads if args[1] == "AXFrontmost"] == []
 
 
+@pytest.mark.usefixtures("keys")
 class TestOneFrontmostProbe:
     """A keyboard verb reads the frontmost probe at most once, and only when it needs it.
 
@@ -518,6 +523,9 @@ class TestOneFrontmostProbe:
 class _ActivationSpi:
     """The two SkyLight calls ``_begin_synthetic_focus`` makes, counted."""
 
+    #: As on a macOS without that call, so the app itself goes on being asked.
+    get_front_process = None
+
     def __init__(self) -> None:
         self.posted = 0
 
@@ -529,6 +537,7 @@ class _ActivationSpi:
         return 0
 
 
+@pytest.mark.usefixtures("keys")
 class TestTheActiveAppDecides:
     """The owner of the front normal window is not always the active app.
 
@@ -628,6 +637,7 @@ class TestWindows:
         monkeypatch.setattr(snapshot_windows, "addressed", _addressed)
         monkeypatch.setattr(windows_ffi, "set_element_focus", lambda e: windows_ffi.S_OK)
         monkeypatch.setattr(windows_ffi, "element_has_focus", lambda e: True)
+        monkeypatch.setattr(snapshot_windows, "_secure_for_role", lambda e, role: False)
         monkeypatch.setattr(windows_ffi, "dpi_awareness_scope", _null_scope)
 
     @pytest.fixture
@@ -784,6 +794,7 @@ class TestWindows:
         A container hands it to a child and a dialog pulls it back, both inside the app,
         and Windows keyboard focus is the operator's. So the refusal says no keystrokes
         were sent and that the operator's focus may have moved."""
+        ManualClock().install(monkeypatch, effect)
         monkeypatch.setattr(windows_ffi, "element_has_focus", lambda e: False)
         rec = ElementRec(index=3, role="Pane")
         svc = _service(WindowsBackend())
@@ -1001,7 +1012,6 @@ _DRIVER_MODULES = (
     "linux_driver_keys.py",
     "linux_driver_pointer.py",
     "linux_driver_elements.py",
-    "driver_runtime/backend.py",
 )
 _SHIPPED_FAKE = Path(inspect.getfile(FakeComputerUseBackend))
 # Pointer and focus wording no driver may write itself, beside the notes.

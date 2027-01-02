@@ -1,24 +1,22 @@
 /**
- * Settings > Developer > Feature previews: the "KAS background jobs" card.
- *
- * A title, its cost line and the switch, off by default. Its switch is the gateway's
- * `dashboard.feature_previews.kas_background_jobs`, the one stored setting that turns
- * KAS's own background jobs on for a person's plain KAS chats; an LTS build shows no card.
+ * KAS background jobs left Feature previews: they are on in every KAS chat that
+ * gets them. Settings > Developer > Feature previews shows no switch for them, and
+ * settings search opens the Auto background switch where it lives now
+ * (Chat > Advanced), drawn with no condition.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, screen, act, waitFor, cleanup, within } from '@testing-library/react'
+import { render, screen, act, waitFor, cleanup } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 
 import { api } from '../api/client'
 import { __resetPreviewFlagServerSyncForTests, usePreviewFlagServerSync } from '../hooks/usePreviewFlagServerSync'
 import { FeaturePreviewsSection } from '../pages/settings/FeaturePreviewsSection'
-import { PREVIEW_KAS_BACKGROUND_JOBS, previewFlagConfigPath } from '../utils/previewFlags'
-import { applyLockedControls, LOCKED_FEATURE_PREVIEWS } from '../utils/editionLocks'
+import { PREVIEW_FLAGS } from '../utils/previewFlags'
+import { applyLockedControls } from '../utils/editionLocks'
+import { SETTINGS_REGISTRY } from '../components/commandPalette/settingsRegistry.gen'
+import { settingEntryOffered } from '../components/commandPalette/settingsSearchCore'
 import { createAppSlotPush, noteAppSlotFrame, resetAppSlotPushForTests, setAppSlotPushConnected } from '../utils/appSlotPush'
-
-/** The row's one visible line: what it costs. What it does is in its tip. */
-const LINE = 'Each job that ends starts a turn, which uses credits.'
 
 function WithSync() {
   usePreviewFlagServerSync()
@@ -54,32 +52,22 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe('Feature previews: KAS background jobs', () => {
-  it('is a title, one line and a switch that reads off by default', async () => {
+describe('KAS background jobs are out of Feature previews', () => {
+  it('draws no switch and no Auto background row there', async () => {
     renderSection()
     await waitFor(() => expect(api.kirocrewConfig).toHaveBeenCalled())
-    const toggle = screen.getByRole('switch', { name: 'KAS background jobs' })
-    expect(toggle).toHaveAttribute('aria-checked', 'false')
-    expect(screen.getByText(LINE)).toBeInTheDocument()
-    const row = toggle.closest('[data-settings-row]') ?? toggle.parentElement!.parentElement!
-    expect(within(row as HTMLElement).queryByRole('button', { name: /see what it looks like/i })).toBeNull()
-    expect(within(row as HTMLElement).queryByRole('img')).toBeNull()
+    expect(screen.queryByRole('switch', { name: 'Kiro Agent background jobs' })).toBeNull()
+    expect(screen.queryByTestId('kas-auto-background')).toBeNull()
+    expect(PREVIEW_FLAGS.some(k => k.endsWith('kas-background-jobs'))).toBe(false)
   })
 
-  it('sends each toggle to the gateway as the one stored setting', async () => {
-    const patch = vi.spyOn(api, 'patchConfig').mockResolvedValue({} as never)
-    renderSection()
-    await waitFor(() => expect(api.kirocrewConfig).toHaveBeenCalled())
-    await act(async () => { screen.getByRole('switch', { name: 'KAS background jobs' }).click() })
-    await waitFor(() => expect(patch).toHaveBeenCalledWith(previewFlagConfigPath(PREVIEW_KAS_BACKGROUND_JOBS), true))
-    expect(previewFlagConfigPath(PREVIEW_KAS_BACKGROUND_JOBS)).toBe('dashboard.feature_previews.kas_background_jobs')
-  })
-
-  it('shows no card when the edition locks Feature previews', async () => {
-    applyLockedControls([LOCKED_FEATURE_PREVIEWS])
-    renderSection()
-    await waitFor(() => expect(api.kirocrewConfig).toHaveBeenCalled())
-    expect(screen.queryByRole('switch', { name: 'KAS background jobs' })).toBeNull()
+  it('lets settings search open the Auto background switch in Chat > Advanced', () => {
+    const hits = SETTINGS_REGISTRY.filter(e => e.configKey === 'agent.kas_auto_background')
+    expect(hits.map(e => [e.id, e.tab, e.params])).toEqual([
+      ['chat.move-long-commands-to-the-background-automatically', 'chat', { sub: 'advanced' }],
+    ])
+    const governance = { decisionsEnabled: true, tipsEnabled: true, updateSwitches: { app: true, gateway: true } }
+    expect(settingEntryOffered(hits[0], governance)).toBe(true)
   })
 })
 

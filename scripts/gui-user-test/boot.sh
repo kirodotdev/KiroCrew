@@ -114,6 +114,9 @@ KIROCREW_HOME="$HOME_DIR" python3 "$(dirname "$0")/seed_home.py" --fixture "$GUI
 # workspace_root() would fall back to ~/workplace/kirocrew-workspace under the
 # real HOME, and an inherited KIROCREW_WORKSPACE names another instance's root.
 FAKE_BACKEND="$(python3 "$(dirname "$0")/seed_home.py" --print-fake-backend)"
+# Every KAS chat runs Kiro Crew's own engine; this root puts the same fake backend
+# behind the engine's install record (kiro_crew.testing.fake_kas_engine).
+FAKE_KAS_ENGINE="$(python3 "$(dirname "$0")/seed_home.py" --fake-kas-engine-root "$GUI_OUT/kas-engine")"
 GATEWAY_LOG="$GUI_OUT/gateway.log"
 env \
   KIROCREW_HOME="$HOME_DIR" \
@@ -121,6 +124,7 @@ env \
   KIROCREW_WORKSPACE="$HOME_DIR/kirocrew-workspace" \
   KIROCREW_FAKE_ACP_TEST_MODE=1 \
   KIROCREW_KIRO_BIN="$FAKE_BACKEND" \
+  KIROCREW_BUNDLED_KAS_DIR="$FAKE_KAS_ENGINE" \
   KIROCREW_SKIP_MODEL_DOWNLOAD=1 \
   PYTHONUNBUFFERED=1 \
   setsid python3 -m kiro_crew gateway --test-mode --approval yolo --no-crons \

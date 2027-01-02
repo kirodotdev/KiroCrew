@@ -480,6 +480,8 @@ def test_the_owner_token_comes_from_kirocrew_token():
 
 def test_main_execs_the_plugin_with_the_session(monkeypatch):
     monkeypatch.setattr(mint_and_attach, "mint_tuple", lambda sid: TUPLE)
+    # The POSIX exec path on every host: Windows runs the plugin as a child instead.
+    monkeypatch.setattr(mint_and_attach.platform_compat, "IS_WINDOWS", False)
     # the core's resolver, so a minimal launchd PATH still finds the plugin
     monkeypatch.setattr(
         "kiro_crew.deploy.engine.resolve_aws_tool_bin", lambda name: f"/opt/aws/{name}"
@@ -499,6 +501,8 @@ def test_main_execs_the_plugin_with_the_session(monkeypatch):
 
 def test_main_resets_the_interpreter_ignores_just_before_the_exec(monkeypatch):
     monkeypatch.setattr(mint_and_attach, "mint_tuple", lambda sid: TUPLE)
+    # The POSIX exec path on every host: Windows runs the plugin as a child instead.
+    monkeypatch.setattr(mint_and_attach.platform_compat, "IS_WINDOWS", False)
     monkeypatch.setattr(
         "kiro_crew.deploy.engine.resolve_aws_tool_bin", lambda name: f"/opt/aws/{name}"
     )

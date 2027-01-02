@@ -6,6 +6,7 @@
  */
 
 import type { AgentTagPolicy, SessionLaneKey } from '../../types'
+import { whileSessionLoads } from '../sessionLoading'
 import type { ClientTransport } from './transport'
 
 /** One moved conversation, as `POST /api/channel-folders/backfill` reports it. */
@@ -84,7 +85,7 @@ export function createChatOrganizationEndpoints({ post, del, patch, j, jfetch: f
      *  `close` names the sessions the server closes first, as their ✕ does;
      *  `closeOnly` closes them and deletes no folder. */
     cleanupChatFolders: (opts: { dryRun?: boolean; includeTopLevel?: boolean; ids?: string[]; root?: string; close?: string[]; incarnations?: Record<string, string>; closeOnly?: boolean }) =>
-      post('/api/chat/folders/cleanup', {
+      whileSessionLoads(() => post('/api/chat/folders/cleanup', {
         dry_run: !!opts.dryRun,
         include_top_level: !!opts.includeTopLevel,
         ...(opts.ids ? { ids: opts.ids } : {}),
@@ -92,7 +93,7 @@ export function createChatOrganizationEndpoints({ post, del, patch, j, jfetch: f
         ...(opts.close?.length ? { close: opts.close } : {}),
         ...(opts.incarnations && Object.keys(opts.incarnations).length ? { incarnations: opts.incarnations } : {}),
         ...(opts.closeOnly ? { close_only: true } : {}),
-      }).then(j) as Promise<{
+      }).then(j)) as Promise<{
         ok: boolean
         ids?: string[]
         deleted?: string[]

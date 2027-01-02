@@ -8,6 +8,7 @@ import pytest
 from acp_client_helpers import _native_projection_for_fake_processes  # noqa: F401 - fixture
 from acp_client_helpers import _pin_the_installed_kiro_cli_version  # noqa: F401 - fixture
 
+from kiro_crew import platform_compat
 from kiro_crew.acp import client_turn as client_turn_mod
 from kiro_crew.acp.client import AcpClient
 from kiro_crew.testing.clock import ManualClock
@@ -253,6 +254,7 @@ class TestCompactionFailureTurnBudget:
         # manual clock, so the turn's length is counted in reads, not host time.
         clock = ManualClock()
         clock.install(monkeypatch, acp_client)
+        monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
         client._read_message = self._silent_on_clock(clock, [self._failed_msg()])
 
         actions = []
@@ -294,6 +296,7 @@ class TestCompactionFailureTurnBudget:
         # One manual clock for the budget, the turn deadline and the silent reads.
         clock = ManualClock()
         clock.install(monkeypatch, acp_client)
+        monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
         client._read_message = self._silent_on_clock(
             clock, [self._failed_msg({"status": {"type": "failed", "error": "context too large"}})]
         )
@@ -357,10 +360,11 @@ class TestCompactionFailureTurnBudget:
 
         monkeypatch.setattr(acp_client, "_COMPACTION_FAILED_TURN_BUDGET", 0.3)
         monkeypatch.setattr(acp_client, "_READ_TIMEOUT", 0.02)
-        # The budget and the turn deadline read the product's monotonic clock, so
-        # the stream advances that clock instead of sleeping in real time.
+        # The budget reads the awake clock and the turn deadline the monotonic one;
+        # both are this manual clock, so the stream advances it instead of sleeping.
         clock = ManualClock()
         clock.install(monkeypatch, client_turn_mod)
+        monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
 
         client = AcpClient(work_dir=tmp_path)
         client._turn_done.clear()
@@ -578,6 +582,7 @@ class TestCompactionFailureTurnBudget:
         # One manual clock for the budget, the turn deadline and the silent reads.
         clock = ManualClock()
         clock.install(monkeypatch, acp_client)
+        monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
         # A failed status, then one more frame standing in for the tool's own
         # traffic — after which the backend goes silent for good.
         client._read_message = self._silent_on_clock(

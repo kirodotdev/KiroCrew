@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react'
+import { type ReactNode, useLayoutEffect, useRef } from 'react'
 
 import ErrorNotice from '../../components/ErrorNotice'
 import { Btn } from '../../components/ui'
@@ -8,15 +8,16 @@ import { i18nT } from '../../i18n/t'
  * Top-of-transcript marker shown whenever the server reported unloaded history.
  *
  * It signals that older messages exist and gives an explicit control to anyone
- * whose scroll method the automatic trigger cannot observe. The in-flight state is
- * left to the sticky spinner above the transcript, which is the only indicator
- * during a chat switch -- this bar is unmounted then, because its own mount
- * condition is reset while the switch is in progress.
+ * whose scroll method the automatic trigger cannot observe. The chat page puts
+ * its older-messages spinner here (`spinner`) while no pinned card is shown,
+ * beside the button and no taller than it, so it never moves the list.
  */
-export default function EarlierMessagesBar({ loading, failed, onLoad, onFocusRelease, handOff = true }: {
+export default function EarlierMessagesBar({ loading, failed, onLoad, onFocusRelease, handOff = true, spinner }: {
   loading: boolean
   failed: boolean
   onLoad: () => void
+  /** The page's older-messages spinner (`OlderMessagesSpinner`), when it lives here. */
+  spinner?: ReactNode
   /** Called on unmount only while this control still holds focus. */
   onFocusRelease?: () => void
   /** Offer the failure's ask-the-agent hand-off. On by default (the page's
@@ -47,6 +48,7 @@ export default function EarlierMessagesBar({ loading, failed, onLoad, onFocusRel
       {failed && (
         <ErrorNotice variant="inline" message={i18nT('pages.chat.earlierMessagesBar.load_failed')} askAgent={handOff} />
       )}
+      {spinner}
       <Btn
         ref={btnRef}
         type="button"

@@ -782,7 +782,7 @@ describe("window lifecycle tray-close wiring", () => {
       /require\("\.\/fullscreen-transition-watch"\)/,
       "window-lifecycle must own the watch",
     );
-    const start = WINDOW_LIFECYCLE_JS.indexOf("function createWindow()");
+    const start = WINDOW_LIFECYCLE_JS.indexOf("function createWindow(");
     const end = WINDOW_LIFECYCLE_JS.indexOf("function showMainWindow(", start);
     assert.notEqual(start, -1, "could not locate createWindow");
     assert.notEqual(end, -1, "could not bound createWindow");

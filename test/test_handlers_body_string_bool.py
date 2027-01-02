@@ -31,6 +31,9 @@ import kiro_crew.dashboard.handlers.memory as mem_mod
 import kiro_crew.dashboard.handlers.taskrunner as tr_mod
 from kiro_crew.testing.wait import await_until
 
+# These tests start runs; a new install starts with Task Runner off.
+pytestmark = pytest.mark.usefixtures("task_runner_on")
+
 _ABSENT = object()
 
 _CASES = [

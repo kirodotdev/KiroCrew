@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.handlers.agents import (
+        _CLOSED_WORKER_CLEANUP_WAIT_SECS,
         KiroCrewConfig,
         UnknownMemoryStore,
         _AmbiguousTemplateName,
@@ -60,8 +62,10 @@ def _member_slug_is_claimed(slug: str) -> bool:
     the load returns DEFAULTS, so the roster reads empty and an emptiness test
     alone would take that as proof the owner is gone. So an absent owner counts
     only when the file it is absent from was actually read: the whole-config
-    degradation marker answers claimed, as does a load that raises, and a crew
-    whose own identity will not resolve is skipped rather than allowed to decide.
+    degradation marker answers claimed, as does a load that raises, and so does a
+    roster that may be missing a crew (``member_roster.roster_slugs``'s *complete*:
+    an identity that will not resolve, a repaired ``agents`` section, a config layer
+    that was unreadable or read as absent).
     Nothing is removed on an error, because the cost of keeping a deleted
     member's log is disk and the cost of the other answer is a live member's
     history.
@@ -73,37 +77,17 @@ def _member_slug_is_claimed(slug: str) -> bool:
     member whose record the delete already committed -- because the predicate
     answers about that slug alone and never about the tree.
     """
-    from kiro_crew import members as members_mod
-    from kiro_crew.config.loader import KiroCrewConfig
-    from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
+    from kiro_crew.member_roster import roster_slugs
 
-    try:
-        cfg = KiroCrewConfig.load()
-    except Exception:
+    roster = roster_slugs()
+    if roster is None or not roster[1]:
         logger.warning(
-            "crew delete: cannot read the roster to decide whether %r is still claimed; "
-            "keeping its crew log",
-            slug,
-            exc_info=True,
-        )
-        return True
-    if DEGRADED_WHOLE_CONFIG in cfg.degraded_sections:
-        logger.warning(
-            "crew delete: the roster was not readable as a whole, so %r cannot be shown "
+            "crew delete: the roster cannot be read whole, so %r cannot be shown "
             "unclaimed; keeping its crew log",
             slug,
         )
         return True
-    for candidate in cfg.agents:
-        try:
-            if members_mod.member_slug(candidate, cfg) == slug:
-                return True
-        except Exception:
-            # A crew whose persisted identity will not resolve derives no valid
-            # slug, so it cannot be the owner of this one. Skipped rather than
-            # treated as a claim, the same stance the sibling enumeration takes.
-            continue
-    return False
+    return slug in roster[0]
 
 
 def _reclaim_deleted_member_crew_log(name: str, cfg: KiroCrewConfig) -> None:
@@ -155,8 +139,8 @@ def _reclaim_deleted_member_crew_log(name: str, cfg: KiroCrewConfig) -> None:
 
 async def _remove_goal_check_ins(
     crons: Any, name: str, cfg: KiroCrewConfig, actor: str
-) -> list[str] | None:
-    """Remove a deleted crewmate's goal check-in schedules. Never raises.
+) -> tuple[list[tuple[str, str]], set[str]]:
+    """Remove a deleted crewmate's goal check-ins and page refresh jobs. Never raises.
 
     Each check-in is a gateway-owned job keyed ``goal-<cadence>:<slug>``
     (``goal_reminder.MANAGED_PREFIXES``) and switched nowhere but its Schedules tab,
@@ -165,34 +149,81 @@ async def _remove_goal_check_ins(
     a slug another live crew still derives keeps its schedules. The goal record
     itself stays, like the rules file beside it.
 
-    Returns the names of the jobs removed, or ``None`` when the removal failed.
+    Returns ``(removed, failed)``: ``(kind, name)`` per job removed, *kind* being
+    ``"goal check-in"`` or ``"page refresh job"``, and the kinds whose removal did not
+    finish (both when the store could not be listed).
     """
-    removed: list[str] = []
+    kinds = {"goal check-in", "page refresh job"}
+    removed: list[tuple[str, str]] = []
+    removed_ids: list[str] = []
+    jobs: list[tuple[str, Any]] | None = None
+    settled: set[str] = set()
     try:
+        from kiro_crew import member_goals
         from kiro_crew.dashboard import goal_reminder
         from kiro_crew.members import member_slug
 
         slug = member_slug(name, cfg)
         if await asyncio.to_thread(_member_slug_is_claimed, slug):
-            return removed
-        jobs = await goal_reminder.reminder_jobs(crons, slug)
+            return removed, set()
+        from kiro_crew.dashboard import page_refresh
+
+        # ONE listing, checked once: a second read could clear the unreadable mark the
+        # first one set. The page's refresh scripts go with the check-ins.
+        # Strict: a busy or gone store stops the removal before a script folder goes.
+        every = await page_refresh.strict_jobs(crons)
         # An unreadable store lists as empty; that is a failure, not "none".
         crons.raise_if_store_unreadable()
-        for job in jobs:
-            # The sync removal in a worker thread, not ``remove_job_async``: on a
-            # service no gateway started (the CLI's), the async form would arm a
-            # scheduler timer on this short-lived loop. In the gateway the worker
-            # hands the re-arm back to the service's own loop.
-            if await asyncio.to_thread(
-                crons.remove_job, job.id, actor=actor, source="agent.delete"
-            ):
-                removed.append(job.name or job.id)
-        return removed
+        check_ins = {goal_reminder.managed_key(slug, c) for c in member_goals.CADENCES}
+        listed = [("goal check-in", j) for j in every if j.managed_by in check_ins]
+        listed += [
+            ("page refresh job", j)
+            for j in every
+            if (page_refresh.job_owner(j) or ("",))[0] == slug
+        ]
+        jobs = listed
+        from kiro_crew.cron_service.removed_runs import end_removed_runs
+
+        # From the CLI the store is this process's own, which holds none of the
+        # gateway's runs: each run in progress is ended through the gateway's Cancel
+        # run first, as the CLI's own job removal ends it (`_RunStopper`). In the
+        # gateway, `end_removed_runs` below ends them.
+        stopper = None
+        if actor == "cli":
+            from kiro_crew.cli_commands_gateway_api import _RunStopper
+
+            stopper = _RunStopper()
+        try:
+            for kind, job in jobs:
+                if stopper is not None:
+                    await asyncio.to_thread(stopper.before_removal, job.id)
+                # The sync removal in a worker thread, not ``remove_job_async``: on a
+                # service no gateway started (the CLI's), the async form would arm a
+                # scheduler timer on this short-lived loop. In the gateway the worker
+                # hands the re-arm back to the service's own loop.
+                if await asyncio.to_thread(
+                    crons.remove_job, job.id, actor=actor, source="agent.delete"
+                ):
+                    removed.append((kind, job.name or job.id))
+                    removed_ids.append(job.id)
+                settled.add(job.id)
+        finally:
+            # A run still going is stopped, as a Schedule delete stops it, before its
+            # file goes; on a removal that failed part-way too, since the removed ids
+            # are gone from the store and nothing later could stop their runs.
+            await end_removed_runs(crons, removed_ids)
+        # The files those jobs ran are the gateway's own copies of the page's scripts.
+        await asyncio.to_thread(page_refresh.remove_scripts, slug)
+        return removed, set()
     except Exception:
         logger.warning(
-            "crew delete: could not remove the goal check-ins of %r", name, exc_info=True
+            "crew delete: could not remove the goal check-ins and page refresh jobs of %r",
+            name,
+            exc_info=True,
         )
-        return None
+        if jobs is None:
+            return removed, kinds
+        return removed, {kind for kind, job in jobs if job.id not in settled}
 
 
 async def _destroy_member_thread_sessions(
@@ -361,26 +392,35 @@ async def _remove_member_leftovers(
     sessions: Any = None,
     *,
     state: Any = None,
+    rows_gone: bool = False,
 ) -> list[tuple[str, str, str]]:
     """Remove what a deleted crewmate leaves outside its config record. Never raises.
 
     The one teardown both deletes run once the record is gone --
     ``DELETE /api/agents/{name}`` and ``kirocrew agent delete``: the avatar, the
-    goal check-in schedules (skipped when *crons* is ``None``), its pinned
-    thread's sessions and Bot pause records (skipped when *sessions*, the gateway's
-    session manager, is ``None``: only the process that holds the map and the pause
-    state in memory may rewrite them), the git
+    goal check-in schedules, its own schedules, which are paused and kept (both
+    skipped when *crons* is ``None``), its pinned
+    thread's sessions, Bot pause records and the loops on its chat (skipped when
+    *sessions*, the gateway's session manager, is ``None``: only the process that
+    holds the map, the pause state and the loops in memory may rewrite them), the open sessions its threads still manage
+    (:func:`_close_member_thread_workers`, before the worktrees, which a live worker
+    keeps), the git
     worktrees its workers ran in, and its private template copy. *cfg* is the config
     captured while the record was still in it and *bound_template* the binding
     read inside the delete's critical section, as each step documents. *state* is
     the gateway's dashboard state, read for which workers may still be working in
     their own worktrees; without it (the CLI) every worker's own worktree is kept.
+    *rows_gone* says the caller already decided the page summary and upgrade rows under
+    the record's own namespace hold (:func:`_delete_crew_member`): the rows step here is
+    then skipped.
 
     Every step runs whatever the one before it did. Returns one
     ``(outcome, kind, detail)`` per thing touched: *outcome* is ``"removed"``,
-    ``"kept"`` (a worktree :func:`remove_crewmate_worktrees` keeps on purpose) or
-    ``"failed"``; *kind* is ``"avatar"``, ``"goal check-in"``, ``"thread session"``,
-    ``"pause"``, ``"worktree"`` or ``"private template copy"``; *detail* names the item,
+    ``"kept"`` (a worktree :func:`remove_crewmate_worktrees` keeps on purpose),
+    ``"paused"`` (a schedule, or a monitor stopped with its record kept) or
+    ``"failed"``; *kind* is ``"avatar"``, ``"goal check-in"``, ``"page refresh job"``,
+    ``"schedule"``, ``"thread session"``,
+    ``"pause"``, ``"loop"``, ``"worker report"``, ``"worktree"`` or ``"private template copy"``; *detail* names the item,
     empty for a failure.
     """
     report: list[tuple[str, str, str]] = []
@@ -400,10 +440,30 @@ async def _remove_member_leftovers(
         logger.warning("crew delete: could not remove the avatar of %r", name, exc_info=True)
         report.append(("failed", "avatar", ""))
     if crons is not None:
-        jobs = await _remove_goal_check_ins(crons, name, cfg, actor)
-        if jobs is None:
-            report.append(("failed", "goal check-in", ""))
-        report.extend(("removed", "goal check-in", job) for job in jobs or ())
+        jobs, failed = await _remove_goal_check_ins(crons, name, cfg, actor)
+        report.extend(("removed", kind, job) for kind, job in jobs)
+        report.extend(("failed", kind, "") for kind in sorted(failed))
+        from kiro_crew.dashboard.member_schedules import pause_member_schedules
+
+        paused, done = await pause_member_schedules(crons, name, cfg)
+        report.extend(("paused", "schedule", job) for job in paused)
+        if not done:
+            report.append(("failed", "schedule", ""))
+    # Its page summaries' rows, apart from the cron store: a store that cannot be
+    # read must not leave them behind. Unless another live crew still derives its
+    # slug; a failure is logged and the delete goes on.
+    try:
+        from kiro_crew.dashboard import page_summaries
+        from kiro_crew.members import member_slug
+
+        summary_slug = member_slug(name, cfg)
+        if not rows_gone and not await asyncio.to_thread(_member_slug_is_claimed, summary_slug):
+            await asyncio.to_thread(page_summaries.forget, summary_slug)
+            from kiro_crew.dashboard import page_upgrade
+
+            await asyncio.to_thread(page_upgrade.forget, summary_slug)
+    except Exception:
+        logger.warning("crew delete: could not drop the page summaries of %r", name, exc_info=True)
 
     # A Bot's pause is keyed by its slug-derived thread keys, the ones
     # :func:`_destroy_member_thread_sessions` names: kept, a Bot re-made under
@@ -429,6 +489,57 @@ async def _remove_member_leftovers(
             logger.warning("crew delete: could not remove the pause of %r", name, exc_info=True)
             return None
 
+    # The thread slot outlives the delete, so a loop left on the Bot's chat (the
+    # conductor patrol among them) keeps firing, and each cycle fails before dispatch
+    # with ``memory_unavailable``, which no failure streak counts. Its chat keys are
+    # the pause's. A loop is removed; a monitor still running is retired and keeps its
+    # record, and a finished one keeps its outcome. With no live service (the startup
+    # prune runs before AutoNudge starts, or AutoNudge is off) the saved store is
+    # swept through the maintenance view, serialized with startup.
+    async def _loops() -> list[tuple[str, str]] | None:
+        from kiro_crew import autonudge, members
+        from kiro_crew.autonudge_service.model import is_structured_monitor_loop
+
+        async def sweep(store: Any, remove: Any, stop_monitor: Any) -> list[tuple[str, str]]:
+            rows: list[tuple[str, str]] = []
+            for loop in list(store.list_all()):
+                if loop.slot_key != root and not loop.slot_key.startswith(prefix):
+                    continue
+                try:
+                    if not is_structured_monitor_loop(loop):
+                        if await remove(loop.id) is not False:
+                            rows.append(("removed", loop.slot_key))
+                        elif any(left.id == loop.id for left in store.list_all()):
+                            rows.append(("failed", ""))
+                    elif loop.monitor is not None and loop.monitor.outcome is None:
+                        await stop_monitor(loop.id)
+                        rows.append(("paused", loop.slot_key))
+                except Exception:
+                    logger.warning(
+                        "crew delete: could not remove loop %s of %r", loop.id, name, exc_info=True
+                    )
+                    rows.append(("failed", ""))
+            return rows
+
+        try:
+            slug = members.member_slug(name, cfg)
+            if await asyncio.to_thread(_member_slug_is_claimed, slug):
+                return []
+            root = members.member_slot_key(slug)
+            prefix = root + members.MEMORY_STORE_SLOT_SUFFIX
+            svc = autonudge.get_instance()
+            if svc is not None:
+                return await sweep(
+                    svc,
+                    lambda loop_id: svc.remove(loop_id, stop_reason="bot_deleted"),
+                    svc.retire_monitor_for_session_close,
+                )
+            async with autonudge.AutoNudgeService.maintenance_service() as view:
+                return await sweep(view, view.remove, view.retire_monitor_for_session_close)
+        except Exception:
+            logger.warning("crew delete: could not remove the loops of %r", name, exc_info=True)
+            return None
+
     if sessions is not None:
         keys = await _destroy_member_thread_sessions(sessions, name, cfg)
         if keys is None:
@@ -438,11 +549,41 @@ async def _remove_member_leftovers(
         if roots is None:
             report.append(("failed", "pause", ""))
         report.extend(("removed", "pause", root) for root in roots or ())
+        looped = await _loops()
+        if looped is None:
+            report.append(("failed", "loop", ""))
+        report.extend((outcome, "loop", slot) for outcome, slot in looped or ())
+    # A worker's close never removes the Bot's shared worktree, so one kept for a
+    # worker this teardown closes later would stay for good.
+    closed = await _close_member_thread_workers(state, name, cfg)
+
+    # After the workers closed, since a closing worker's turn end still reports: the
+    # reports held for its threads go, so a Bot made again under the slug is not woken
+    # with them. Only the gateway holds them (*state*); the CLI's delete leaves them to
+    # the next start (``mate_pending_writer``), which drops those no Bot claims.
+    def _unclaimed_slug() -> str:
+        from kiro_crew.members import member_slug
+
+        slug = member_slug(name, cfg)
+        return "" if _member_slug_is_claimed(slug) else slug
+
+    if state is not None:
+        from kiro_crew.dashboard import mate_thread_wakes
+
+        try:
+            slug = await _drained_to_thread(_unclaimed_slug)
+            gone = mate_thread_wakes.forget_reports_of(state, slug) if slug else []
+        except Exception:
+            logger.warning("crew delete: could not drop the reports of %r", name, exc_info=True)
+            report.append(("failed", "worker report", ""))
+        else:
+            report.extend(("removed", "worker report", key) for key in gone)
     # One with uncommitted changes is kept; its branches and the repositories'
     # own checkouts are never touched.
     # Worktrees sit under the slug, so a slug another live crew still derives
     # keeps them, as it keeps the goal check-ins.
     from kiro_crew.dashboard.crewmate_worktree_scope import (
+        fence_deleted_bot_workers,
         live_worker_keys,
         remove_for_deleted_bot,
     )
@@ -450,7 +591,10 @@ async def _remove_member_leftovers(
     from kiro_crew.members import member_slug
 
     # Read on the loop just before the removal: a worker whose turn or start is
-    # still working in its worktree keeps it, clean or not.
+    # still working in its worktree keeps it, clean or not. The workers closed above
+    # are fenced in the same step, so a start on one that has not asked for its key
+    # by now is refused instead of running in a worktree the removal takes.
+    fence_deleted_bot_workers(state, closed)
     live = None if state is None else live_worker_keys(state)
     # A state without a slot map, or a slot without a key, has no open transcript.
     slots = [s for s in getattr(state, "_slots", {}).values() if hasattr(s, "key")]
@@ -494,8 +638,8 @@ async def _remove_member_leftovers(
     return report
 
 
-async def _close_member_thread_workers(state: Any, name: str, cfg: KiroCrewConfig) -> None:
-    """Close the open sessions a removed Bot's threads still manage. Never raises.
+async def _close_member_thread_workers(state: Any, name: str, cfg: KiroCrewConfig) -> list[str]:
+    """Close the open sessions a removed Bot's threads still manage; their keys. Never raises.
 
     The managed close the person's own close of the thread tab runs
     (``api_chat_slot_delete``), for ``member-<slug>`` and every open
@@ -503,25 +647,74 @@ async def _close_member_thread_workers(state: Any, name: str, cfg: KiroCrewConfi
     leftovers use. The thread slot itself stays: a same-name adopt retires it with
     its grant (``retire_stale_member_slot``). *state* without a slot table (the CLI,
     ``None``) closes nothing.
+
+    :func:`_remove_member_leftovers` runs it right before its worktree step, which
+    keeps what a live worker may still use and counts a worker whose key a close
+    cleanup holds as live. So it returns once each closed worker's cleanup, and any start
+    already queued behind it, has given up the key, or after
+    ``_CLOSED_WORKER_CLEANUP_WAIT_SECS``: the cleanup of a worker's
+    own folder waits for any start still running there, and the delete and the sync
+    prune hold the config lock. A worker with a start still running is not waited for,
+    since the step keeps what it uses anyway; one still held at the bound is logged.
+    The keys it returns are the ones the step fences (``fence_deleted_bot_workers``).
     """
+    closed: list[str] = []
     if state is None or not hasattr(state, "_slots"):
-        return
+        return closed
     try:
         from kiro_crew.dashboard.chat_handlers import _close_managed, _conductor_line
         from kiro_crew.members import MEMORY_STORE_SLOT_SUFFIX, member_slot_key, member_slug
 
         slug = member_slug(name, cfg)
         if await asyncio.to_thread(_member_slug_is_claimed, slug):
-            return
+            return closed
         prefix = member_slot_key(slug) + MEMORY_STORE_SLOT_SUFFIX
         keys = [member_slot_key(slug)]
         keys += sorted(k for k in list(state._slots) if k.startswith(prefix))
         for key in keys:
             line = _conductor_line(state, key)
             if line:
-                await _close_managed(state, key, line)
+                done, _failed = await _close_managed(state, key, line)
+                closed += done
+        holders = getattr(state, "_worker_key_holders", {})
+        starts = getattr(state, "_worker_starts", {})
+        cleanups = {holders[k]: k for k in closed if k in holders and k not in starts}
+        if cleanups:
+            _, held = await asyncio.wait(cleanups, timeout=_CLOSED_WORKER_CLEANUP_WAIT_SECS)
+            for place in held:
+                logger.warning(
+                    "removed Bot %r: worker %s still held its key %.0fs into its close "
+                    "cleanup; the worktree step keeps what it may still use",
+                    name,
+                    cleanups[place],
+                    _CLOSED_WORKER_CLEANUP_WAIT_SECS,
+                )
     except Exception:
         logger.warning("could not close the workers of removed Bot %r", name, exc_info=True)
+    return closed
+
+
+async def _revoke_bot_messaging_keys(name: str, cfg: Any) -> None:
+    """Drop a deleted Bot's bot messaging keys now, so its model tools stop at once.
+
+    *cfg* is the config read while the record was still in it, for the slug. A slug
+    another Bot record holds now is left alone. Best-effort: a running server that
+    cannot be told still loses the keys when it restarts without them.
+    """
+    try:
+        from kiro_crew.channel_host import bot_messaging
+        from kiro_crew.members import member_slug
+
+        chat = bot_messaging.running()
+        if chat is None:
+            return
+        slug = member_slug(name, cfg)
+        now = await asyncio.to_thread(lambda: bot_messaging.bots_of(KiroCrewConfig.load()))
+        if slug in now:
+            return
+        await chat.forget_bot(slug)
+    except Exception:
+        logger.warning("could not revoke the bot messaging keys of %r", name, exc_info=True)
 
 
 async def _delete_crew_member(
@@ -532,6 +725,7 @@ async def _delete_crew_member(
     armed: bool = False,
     expected_source: str | None = None,
     expected_store: str | None = None,
+    before_write: Callable[[], None] | None = None,
     caller: str = "dashboard",
     source: str = "dashboard",
 ) -> str:
@@ -547,7 +741,9 @@ async def _delete_crew_member(
     *expected_source* and *expected_store* hold the same raw record to its ``source`` and
     ``memory_store`` too: ``ctx.members.retire`` names both, so a Bot a person made
     meanwhile on a retired one's kept store, which carries the same ``member_id``, is not
-    erased either. The route passes neither.
+    erased either. The route passes the source alone, and only for an ``owner_remote``
+    credential, which may delete only the Bots it made. *before_write* runs under the
+    file lock right before the record goes; what it raises stops the delete there.
 
     Returns ``"deleted"``, or ``"not_found"``, ``"default_agent"`` or
     ``"identity_changed"`` with the document untouched.
@@ -573,6 +769,98 @@ async def _delete_crew_member(
 
         retired_store = ""
         bound_template = ""
+        crons: Any = getattr(state, "crons", None)
+        # Filled by ``_remove_slug_things`` under the record's hold: the id of every job
+        # the cron store listed there (``None`` when that listing was not made or did
+        # not work), and the id of each job it removed.
+        job_ids_at_removal: frozenset[str] | None = None
+        removed_job_ids: list[str] = []
+
+        def _remove_slug_things() -> None:
+            """Under the record's hold: list the cron store, then remove what is keyed by
+            the Bot's slug. Never raises.
+
+            When each step works and no other crew derives the slug, it removes the
+            slug's goal check-ins and page refresh jobs, then the script files, then the
+            page summary rows with the turned-on list, and the upgrade row. It removes
+            none of them when the slug cannot be resolved, when another crew still
+            derives it, or when the roster cannot be read whole
+            (:func:`_member_slug_is_claimed`). When there is no cron store, or its
+            listing fails, the jobs and the script files stay and the rows still go.
+            When a job removal raises, the jobs not yet removed and the script files
+            stay and the rows still go. Each failure is logged.
+
+            :func:`_delete_member` calls it after the record went and before it gives the
+            namespace lock back. ``memory_stores.persist_member_config``, which by its
+            own account every create commits its record through, holds that lock, and so
+            does the agent sync's write (``installed_agents``): until the lock is given
+            back neither can commit a crew that derives this slug. A record written some
+            other way is not held back (a hand edit of ``config.json``, for one).
+
+            The listing is made here, after the record went, so that it holds each job
+            the store holds at that moment, whenever the job was made. It is
+            ``page_refresh.strict_jobs`` run on an event loop of this worker thread's
+            own: the thread holds the namespace lock, so it does not wait for the
+            gateway's loop or its thread pool. The script files go after the jobs, so
+            that a job a failed removal left behind still has its file, and before the
+            runs of the removed jobs are ended, which happens after the lock is given
+            back.
+            """
+            nonlocal job_ids_at_removal
+            try:
+                from kiro_crew.dashboard import page_refresh, page_summaries, page_upgrade
+                from kiro_crew.members import member_slug
+
+                slug = member_slug(name, cfg)
+                if _member_slug_is_claimed(slug):
+                    return
+            except Exception:
+                logger.warning(
+                    "crew delete: could not resolve the slug of %r; its jobs, script "
+                    "files and page rows are kept",
+                    name,
+                    exc_info=True,
+                )
+                return
+            if crons is not None:
+                try:
+                    from kiro_crew import member_goals
+                    from kiro_crew.dashboard import goal_reminder
+
+                    # Strict, and an unreadable store is a failure, not "no jobs": the
+                    # same two rules as the listing in :func:`_remove_goal_check_ins`.
+                    loop = asyncio.new_event_loop()
+                    try:
+                        every = loop.run_until_complete(page_refresh.strict_jobs(crons))
+                    finally:
+                        loop.close()
+                    crons.raise_if_store_unreadable()
+                    job_ids_at_removal = frozenset(j.id for j in every)
+                    check_ins = {goal_reminder.managed_key(slug, c) for c in member_goals.CADENCES}
+                    slug_jobs = [
+                        j
+                        for j in every
+                        if j.managed_by in check_ins
+                        or (page_refresh.job_owner(j) or ("",))[0] == slug
+                    ]
+                    for job in slug_jobs:
+                        if crons.remove_job(job.id, actor=source, source="agent.delete"):
+                            removed_job_ids.append(job.id)
+                    page_refresh.remove_scripts(slug)
+                except Exception:
+                    logger.warning(
+                        "crew delete: could not list or remove the goal check-ins and page "
+                        "refresh jobs of %r; those not removed and the script files are kept",
+                        name,
+                        exc_info=True,
+                    )
+            try:
+                page_summaries.forget(slug)
+                page_upgrade.forget(slug)
+            except Exception:
+                logger.warning(
+                    "crew delete: could not drop the page summaries of %r", name, exc_info=True
+                )
 
         @memory_store_namespace_lock()
         def _delete_member() -> str:
@@ -623,6 +911,8 @@ async def _delete_crew_member(
                 # private-copy cleanup below needs.
                 bound = entry.get("kiro_agent") if isinstance(entry, dict) else ""
                 bound_template = bound if isinstance(bound, str) else ""
+                if before_write is not None:
+                    before_write()
                 del agents[name]
                 return doc
 
@@ -659,10 +949,31 @@ async def _delete_crew_member(
             # The asked-once page offer, under the same hold and on the same slug:
             # it sits in ``crew-panels``, which no other step here reaches.
             _reclaim_deleted_member_page_offer(name, cfg)
+            # The Bot page's record of apps' wakes is by name: a Bot made later under
+            # the same name must not list this one's, a wake still running included.
+            # Under the same hold, so no replacement can wake before it.
+            from kiro_crew.dashboard import crew_api_bot_wake_view
+
+            crew_api_bot_wake_view.forget_bot(name)
+            # And the step for the slug's goal check-ins, page refresh jobs, script
+            # files and book rows, under the same hold, for the reason the crew log
+            # goes under it.
+            _remove_slug_things()
             return retired_store
 
         try:
-            retired_store = await _drained_to_thread(_delete_member)
+            try:
+                # Drained: a cancelled delete still waits for the worker, so every job
+                # the worker removed has its run ended below.
+                retired_store = await _drained_to_thread(_delete_member)
+            finally:
+                # A run still going is stopped, as a Schedule delete stops it. Drained
+                # too: a delete cancelled while one run is being ended ends the rest.
+                if removed_job_ids:
+                    from kiro_crew.cron_service.removed_runs import end_removed_runs
+                    from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
+
+                    await run_to_completion(end_removed_runs(crons, removed_job_ids))
         except _IdentityChanged:
             _sel().log_api_access(
                 caller=caller,
@@ -691,14 +1002,27 @@ async def _delete_crew_member(
         # the crew was bound to, has no reader left once the record is gone --
         # kept, it lists in the Agent Templates tab under a dead crew's name.
         # Best-effort: no step blocks the crew's removal.
+        # With a cron store, its own schedules are paused here, not in the teardown.
+        # When the listing in the record's hold worked, only a job listed there is
+        # turned off: a job made later may be a re-made Bot's. When that listing was
+        # not made or did not work there are no ids, and this pause judges every job,
+        # as the teardown's does.
+        if crons is not None:
+            from kiro_crew.dashboard.member_schedules import pause_member_schedules
+
+            await pause_member_schedules(crons, name, cfg, only=job_ids_at_removal)
+        # The teardown gets no cron store and skips the rows step: the slug's jobs and
+        # rows were dealt with under the record's hold (removed, kept, or logged as not
+        # removed), and the pause is the call above.
         leftovers = await _remove_member_leftovers(
             name,
             cfg,
             bound_template,
-            getattr(state, "crons", None),
+            None,
             source,
             getattr(state, "sessions", None),
             state=state,
+            rows_gone=True,
         )
         if ("removed", "private template copy", bound_template) in leftovers:
             clear_list_agents_cache()
@@ -706,7 +1030,7 @@ async def _delete_crew_member(
                 from kiro_crew.dashboard import agent_folders
 
                 await agent_folders.announce_written(state)
-    await _close_member_thread_workers(state, name, cfg)
+    await _revoke_bot_messaging_keys(name, cfg)
     return "deleted"
 
 
@@ -716,6 +1040,11 @@ async def api_kirocrew_agent_delete(request: web.Request) -> web.Response:
     denied = await _require_owner(request, "agent.delete")
     if denied is not None:
         return denied
+    # Its open chats and their workers are closed with it.
+    from kiro_crew.dashboard.slot_ownership import hold_for_every_chat
+
+    if (held := await hold_for_every_chat(request)) is not None:
+        return held
     name = agent_route_name(request)
     if name is None:
         return invalid_agent_name_response()
@@ -726,6 +1055,8 @@ async def api_kirocrew_agent_delete(request: web.Request) -> web.Response:
     # snapshot. Absent for an ordinary delete.
     from kiro_crew.dashboard.handlers.undo_identity_guard import (
         REQ_CARD_UNDO_CREWMATE_EXPECT,
+        REQ_CREWMATE_BEFORE_WRITE,
+        REQ_CREWMATE_EXPECT_SOURCE,
         UNDO_IDENTITY_CHANGED_CODE,
         UNDO_IDENTITY_CHANGED_MESSAGE,
     )
@@ -750,6 +1081,8 @@ async def api_kirocrew_agent_delete(request: web.Request) -> web.Response:
         name,
         expected_member_id=expected_member_id,
         armed=armed,
+        expected_source=request.get(REQ_CREWMATE_EXPECT_SOURCE),
+        before_write=request.get(REQ_CREWMATE_BEFORE_WRITE),
         caller=request.get("user", "dashboard"),
     )
     if outcome == "not_found":

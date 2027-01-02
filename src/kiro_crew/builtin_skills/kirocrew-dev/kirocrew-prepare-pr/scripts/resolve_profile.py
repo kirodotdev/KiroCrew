@@ -244,6 +244,8 @@ def normalize(raw, source):
                 "model_tier": r.get("model_tier"),
                 "contract": r.get("contract"),
                 "rubric": r.get("rubric"),
+                "shape": r.get("shape"),
+                "samples": r.get("samples"),
             }
         )
 
@@ -417,6 +419,9 @@ def _refuse_a_bundled_profile_unlike_the_base(root, base_ref, base_sha, profile,
     if not differ:
         return
     script, arguments = rerun
+    rel = posixpath.join(*_quoting.SKILL_REPO_PARTS, "scripts", script)
+    rc, base_script, _ = _git(root, "cat-file", "blob", "{}:{}".format(base_sha, rel))
+    arguments, dropped = _quoting.forwardable(list(arguments), base_script if rc == 0 else "")
     commands = _quoting.base_copy_commands(os.path.abspath(root), base_sha, script, arguments)
     named = differ[0] if len(differ) == 1 else ", ".join(differ[:-1]) + " and " + differ[-1]
     lines = [
@@ -429,6 +434,12 @@ def _refuse_a_bundled_profile_unlike_the_base(root, base_ref, base_sha, profile,
         "Rebase onto {} first if this branch is behind it, then run the base commit's "
         "copy of the skill:".format(base_ref),
     ]
+    if dropped:
+        lines.append(
+            "The base copy takes no {}, so the command below leaves it out.".format(
+                " or ".join(dropped)
+            )
+        )
     raise RuntimeError("\n".join(lines + _quoting.shell_lines(commands, windows=os.name == "nt")))
 
 

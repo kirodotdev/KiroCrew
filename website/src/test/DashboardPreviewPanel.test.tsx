@@ -68,7 +68,7 @@ describe('DashboardPreviewPanel', () => {
     const members = roster([])
     const read = vi.spyOn(api, 'sessionDashboard').mockResolvedValue(staged())
     renderWithProviders(<DashboardPreviewPanel target={{ kind: 'session', slot: 'chat-7' }} />)
-    await waitFor(() => expect(read).toHaveBeenCalledWith('chat-7', 'en', true), LAZY)
+    await waitFor(() => expect(read).toHaveBeenCalledWith('chat-7', 'en', true, expect.any(AbortSignal)), LAZY)
     expect(await screen.findByTestId('crew-dashboard-frame', undefined, LAZY)).toBeInTheDocument()
     expect(screen.getByTestId('dashboard-preview-badge')).toHaveTextContent('Preview, not applied')
     expect(members).not.toHaveBeenCalled()
@@ -132,6 +132,30 @@ describe('DashboardPreviewPanel', () => {
     await waitFor(() => expect(read.mock.calls.some(call => !call[3])).toBe(true), LAZY)
     expect(screen.queryByTestId('crew-dashboard-preview-gone')).toBeNull()
     expect(screen.queryByTestId('dashboard-preview-badge')).toBeNull()
+  })
+
+  it.each([
+    ['says so when its refresh jobs were not cleaned up', { error: 'the cron store is busy' }],
+    ['says nothing more when they were', {}],
+  ])('a Keep %s', async (_name, refresh) => {
+    roster([{ name: 'Atlas', slug: 'atlas' }])
+    let kept = false
+    vi.spyOn(api, 'memberDashboard').mockImplementation(async (_s, _m, _l, preview) => {
+      if (preview && kept) throw new ApiError(404, 'gone', JSON.stringify({ error: 'gone', code: 'no_preview' }))
+      return preview ? { ...staged(), preview: true, staged_ms: 42 } : staged()
+    })
+    vi.spyOn(api, 'memberDashboardPreviewApply').mockImplementation(async () => {
+      kept = true
+      return { ok: true, instance_version: 4, template_id: 'project-report', refresh }
+    })
+    renderWithProviders(<DashboardPreviewPanel target={{ kind: 'member', slug: 'atlas' }} />)
+    const keep = await screen.findByTestId('dashboard-preview-keep', undefined, LAZY)
+    await waitFor(async () => { await drawFrame(); expect(keep).not.toBeDisabled() }, LAZY)
+    fireEvent.click(keep)
+    expect(await screen.findByTestId('dashboard-preview-outcome', undefined, LAZY)).toHaveAttribute('data-outcome', 'kept')
+    const warning = screen.queryByTestId('dashboard-preview-refresh-failed')
+    if ('error' in refresh) expect(warning).toHaveTextContent('Restart Kiro Crew to finish cleaning up')
+    else expect(warning).toBeNull()
   })
 
   it("a session's staged page has no Keep: that one is answered in chat", async () => {

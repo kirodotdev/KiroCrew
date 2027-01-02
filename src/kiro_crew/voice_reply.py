@@ -27,6 +27,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 from functools import cache
 from typing import TYPE_CHECKING, Any
 
@@ -41,21 +42,21 @@ from kiro_crew.constants import md_link_destination, strip_control_comments
 from kiro_crew.deploy.engine import resolve_aws_bin
 from kiro_crew.emoji_list import STANDARD_EMOJIS
 from kiro_crew.kiro_cli_bundle import powershell_single_quoted
-from kiro_crew.platform.context import redact_log_via_context
+from kiro_crew.messaging.steer_ack import strip_steering_acks
+from kiro_crew.platform.context import redact_log_via_context, redact_via_context
 from kiro_crew.platform_compat import IS_MACOS, IS_WINDOWS, trusted_system_bin
 from kiro_crew.sandbox import (
     SandboxUnavailableError,
     cgroup_scope_argv,
     create_subprocess_limited,
     sandboxed_spawn_argv_async,
+    scrub_agent_denied_env,
     scrub_env,
     without_python_env,
     wrap_argv,
     wrap_argv_async,
 )
 from kiro_crew.security import (
-    redact_credentials,
-    redact_exfiltration_urls,
     redact_with_findings,
 )
 from kiro_crew.speech_providers import (  # noqa: F401
@@ -66,6 +67,7 @@ from kiro_crew.speech_providers import (  # noqa: F401
     VALID_PROVIDERS,
 )
 from kiro_crew.url_token_end import url_runs
+from kiro_crew.voice_reply_language import languages_for, system_language, voice_for
 from kiro_crew.voice_reply_registered import (  # noqa: F401 - re-exported
     _synthesize_registered,
     iter_registered_chunks,
@@ -262,6 +264,8 @@ OUTPUT_FORMAT = "mp3"
 #: Polly's Ogg/Opus output format, written on request (``ogg_opus=True``).
 OGG_OPUS_FORMAT = "ogg_opus"
 MAX_CHARS = 2900  # Polly SSML limit ~3000 chars, leave margin
+#: Polly refuses a request over 6,000 characters, SSML tags included.
+POLLY_MAX_REQUEST_CHARS = 6000
 
 #: A Latin mark ends a sentence only before whitespace, so "3.5" stays whole.
 _LATIN_SENTENCE_ENDS = ".!?"
@@ -396,9 +400,23 @@ def _speak_links(text: str) -> str:
     return "".join(spoken)
 
 
+def _speak_item_number(line: str) -> str:
+    """*line* with a comma after a list item's number: ``1. Boil the water`` as
+    ``1, Boil the water``. A voice makes a full stop there a sentence of its own, and the
+    pause after it lets a microphone in the room take the number for a person's words."""
+    number, _, item = line.partition(".")
+    digits = number.lstrip(" \t#*_>-")
+    numbered = len(digits) <= 3 and digits.isascii() and digits.isdigit()
+    if numbered and item.strip() and item[0] in " \t":
+        return f"{number},{item}"
+    return line
+
+
 def strip_markdown(text: str) -> str:
     """Strip Slack mrkdwn / markdown to plain speakable text."""
-    t = text
+    # The backend's note on a mid-turn message, which the chat draws as a chip. First: a
+    # link or code in its summary goes with it.
+    t = strip_steering_acks(text)
     # Replace fenced code blocks with spoken placeholder
 
     def _code_block(m):
@@ -465,6 +483,7 @@ def strip_markdown(text: str) -> str:
     # Diff blocks: lines starting with +/- only inside fenced blocks are
     # already removed above; catch stray unified-diff hunks.
     t = re.sub(r"^@@[^@]+@@.*$", "", t, flags=re.MULTILINE)
+    t = "\n".join(map(_speak_item_number, t.split("\n")))
     # Collapse blank-line runs
     t = re.sub(r"\n{3,}", "\n\n", t)
     # Re-run redaction on the STRIPPED text. Every strip above can make two
@@ -472,14 +491,15 @@ def strip_markdown(text: str) -> str:
     # HTML tag interposed inside a key id), so a credential scan that ran on
     # the raw text has not necessarily seen the string TTS will speak.
     # Idempotent on clean text; placeholders survive re-scanning.
-    t, _ = redact_exfiltration_urls(t)
-    t, _ = redact_credentials(t)
+    t = redact_via_context(t)
     # Identifier underscores become word breaks only after the re-scan, so
     # a token whose pattern includes "_" is matched whole.
     t = _space_identifier_underscores(t)
     # Collapse space runs
-    t = re.sub(r"  +", " ", t)
-    return t.strip()
+    t = re.sub(r"  +", " ", t).strip()
+    # The last two steps joined words with one space, so a phrase a pattern names may stand
+    # there only now.
+    return redact_via_context(t)
 
 
 @cache
@@ -611,7 +631,12 @@ def text_to_ssml(
     pitch: str = DEFAULT_PITCH,
     engine: str = DEFAULT_ENGINE,
 ) -> str:
-    """Wrap plain text in SSML with natural pauses and prosody controls."""
+    """Wrap plain text in SSML with natural pauses and prosody controls.
+
+    The result never exceeds :data:`POLLY_MAX_REQUEST_CHARS`: escapes and break
+    tags can grow a reply of short lines past one Polly request, and then the
+    longest earlier sentence cut that fits is spoken.
+    """
     from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
     text, _ = redact_exfiltration_urls(text)
@@ -619,11 +644,35 @@ def text_to_ssml(
     clean = strip_markdown(text)
     if not clean:
         return ""
-    if len(clean) > MAX_CHARS:
-        # Truncate at last sentence boundary before limit
-        head = clean[:MAX_CHARS]
-        end = max(head.rfind(mark) for mark in _LATIN_SENTENCE_ENDS + _SPACELESS_SENTENCE_ENDS)
-        clean = head[: end + 1] if end > 0 else head + "."
+    spoken = _cut_at_sentence_end(clean, MAX_CHARS) if len(clean) > MAX_CHARS else clean
+    ssml = _wrap_ssml(spoken, rate, pitch, engine)
+    if len(ssml) <= POLLY_MAX_REQUEST_CHARS:
+        return ssml
+    # The SSML grows with the cut, so search for the longest cut that fits. The
+    # cut at 0 speaks only "." and always fits.
+    fits = _wrap_ssml(".", rate, pitch, engine)
+    lo, hi = 0, len(spoken) - 1
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        candidate = _wrap_ssml(_cut_at_sentence_end(clean, mid), rate, pitch, engine)
+        if len(candidate) <= POLLY_MAX_REQUEST_CHARS:
+            fits, lo = candidate, mid
+        else:
+            hi = mid - 1
+    return fits
+
+
+def _cut_at_sentence_end(clean: str, limit: int) -> str:
+    """The text before ``limit``, cut after its last sentence end or line, so that a list
+    whose items have no stop keeps every item that fits. With neither in its second half, a
+    heading over one long line say, it is cut at ``limit``, so most of it is still spoken."""
+    marks = _LATIN_SENTENCE_ENDS + _SPACELESS_SENTENCE_ENDS
+    end = max(clean.rfind("\n", 0, limit + 1), *(clean.rfind(mark, 0, limit) for mark in marks))
+    return clean[: end + 1].rstrip() if end > limit // 2 else clean[:limit] + "."
+
+
+def _wrap_ssml(clean: str, rate: str, pitch: str, engine: str) -> str:
+    """Escape ``clean``, mark its pauses and wrap it in ``<speak>``."""
     # Escape XML entities
     clean = clean.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     # Natural pauses
@@ -705,9 +754,9 @@ async def _run_tts_subprocess(
     """
     sandbox_cleanup: str | None = None
     try:
-        # Both preparation steps stat the filesystem — the sandbox probe walks
-        # PATH, and the cgroup wrap ensures the parent slice's limits — so
-        # neither may run inline on the event loop.
+        # The chokepoint stats the filesystem (the sandbox probe walks PATH, the
+        # cgroup wrap ensures the parent slice's limits), so it runs off the event
+        # loop. It already applies the cgroup scope; a second one nests and fails.
         cmd, child_env, sandbox_cleanup = await sandboxed_spawn_argv_async(
             cmd,
             mode="standard",
@@ -715,7 +764,6 @@ async def _run_tts_subprocess(
         )
         if IS_WINDOWS:  # the engine there is Windows PowerShell 5.1 (resolve_system_tts)
             child_env = platform_compat.windows_powershell_env(child_env)
-        cmd = await asyncio.to_thread(cgroup_scope_argv, cmd)  # cgroup DoS ceiling
         proc = await create_subprocess_limited(
             *cmd,
             env=child_env,
@@ -823,7 +871,8 @@ async def _synthesize_system(
     # possible, and every engine here would break on it — SAPI's `_spill_text`
     # raises TypeError, and so do the two argv engines inside the spawn. An
     # unusable name degrades to the engine's own default.
-    voice = voice if isinstance(voice, str) else ""
+    chosen = voice if isinstance(voice, str) else ""
+    voice = await _voice_that_reads(text, chosen)
 
     path = await asyncio.to_thread(_new_wav_path)
     text_file = ""
@@ -878,6 +927,10 @@ async def _synthesize_system(
             # because the carve-out is inert wherever a backend exists.
             first_party_fixed_argv=engine == SYSTEM_ENGINE_SAPI,
         )
+        if not succeeded and voice != chosen:
+            _forget_system_voices()  # the voice picked for the text may be gone from the host
+            if await _voice_that_reads(text, chosen) != voice:
+                return await _synthesize_system(text, chosen, rate)
         return path if succeeded else None
     finally:
         # Invariant, not per-exit cleanup: EVERY unsuccessful exit — including
@@ -894,6 +947,18 @@ async def _synthesize_system(
                     os.unlink(scratch)
                 except OSError:
                     pass
+
+
+async def _voice_that_reads(text: str, voice: str) -> str:
+    """*voice*, or for a Chinese, Japanese or Korean text one of the host's that reads it."""
+    languages = languages_for(text)
+    if not languages or (not _voices_are_fresh() and _listing_failed_lately()):
+        return voice
+    try:
+        voices = await system_voices()
+        return voice_for(languages, voice, voices, _system_language)
+    except SystemVoiceProbeError:
+        return voice
 
 
 def _sapi_encoded_command(out_path: str, text_path: str, voice_path: str, rate: int) -> str:
@@ -935,14 +1000,6 @@ def _sapi_encoded_command(out_path: str, text_path: str, voice_path: str, rate: 
     return base64.b64encode(script.encode("utf-16-le")).decode("ascii")
 
 
-# macOS `say -v '?'` pads the voice name with at least two spaces before the
-# locale, and names themselves contain spaces and parentheses ("Grandma
-# (Deutsch)"), so the run of spaces is the only reliable field separator.
-# The locale tail excludes the separators it is delimited by (`[A-Za-z0-9]`, not
-# `\w`, which contains `_`): with `\w` there are many ways to partition a run
-# like `0_0_0_`, and the resulting backtracking is exponential in its length.
-_SAY_VOICE_RE = re.compile(r"^(?P<name>\S.*?)\s{2,}(?P<locale>[A-Za-z]{2}(?:[-_][A-Za-z0-9]+)*)\s")
-
 # Windows PowerShell 5.1 writes piped stdout in the console's OEM code page, so
 # a voice name outside ASCII would not survive the UTF-8 decode below and its
 # id would not select the voice again. Pin UTF-8 (no BOM) before any output.
@@ -969,7 +1026,8 @@ async def list_system_voices() -> list[dict[str, str]]:
 
     The engine's default voice is deliberately not synthesized into an entry: it
     speaks whatever language the OS is set to, which is the right answer often
-    enough that naming a specific voice must stay optional.
+    enough that naming a specific voice must stay optional. A Chinese,
+    Japanese or Korean text names one all the same (:func:`_voice_that_reads`).
 
     A voice's ``id`` is what the synthesis path passes back to the engine, so it
     is the engine's own selector — a name for ``say`` and SAPI, a language code
@@ -1030,6 +1088,70 @@ async def list_system_voices() -> list[dict[str, str]]:
     return _parse_system_voices(engine, stdout.decode(errors="replace"))
 
 
+#: A listing takes most of a second, and a reply is read one sentence at a time.
+_SYSTEM_VOICES_TTL_SECS = 3600
+_system_voices_cache: list[dict[str, str]] | None = None
+_system_voices_cache_ts = 0.0
+#: Read with each listing.
+_system_language = ""
+#: A listing that stalls takes 15 s to fail. For this long after one no synthesis asks for
+#: another, so a reply waits for it once, not at every sentence. Settings still can.
+_LISTING_COOLDOWN_SECS = 300
+_system_voices_failed_at: float | None = None
+
+
+async def system_voices() -> list[dict[str, str]]:
+    """:func:`list_system_voices`, kept for an hour, for Settings and for each synthesis. Empty is
+    kept too. A failed listing is raised, and noted for :data:`_LISTING_COOLDOWN_SECS`."""
+    global _system_voices_cache, _system_voices_cache_ts, _system_voices_failed_at
+    global _system_language
+    now = time.monotonic()
+    if not _voices_are_fresh():
+        _system_language = await asyncio.to_thread(system_language)
+        try:
+            _system_voices_cache, _system_voices_cache_ts = await list_system_voices(), now
+        except SystemVoiceProbeError:
+            _system_voices_failed_at = time.monotonic()  # from its end: it may have stalled
+            raise
+        _system_voices_failed_at = None
+    return _system_voices_cache or []
+
+
+def _voices_are_fresh() -> bool:
+    age = time.monotonic() - _system_voices_cache_ts
+    return _system_voices_cache is not None and age < _SYSTEM_VOICES_TTL_SECS
+
+
+def _listing_failed_lately() -> bool:
+    at = _system_voices_failed_at
+    return at is not None and time.monotonic() - at < _LISTING_COOLDOWN_SECS
+
+
+def _forget_system_voices() -> None:
+    global _system_voices_cache
+    _system_voices_cache = None
+
+
+def _say_row(line: str) -> tuple[str, str]:
+    """The name and language of "Name  zh_CN    # sample", or two empty strings.
+
+    A name can hold spaces, brackets and " #", as a sample can, and one space is left after a long
+    name or a long locale. So the sample starts at the first " #" with a locale before it.
+    """
+    at = 0
+    while (at := line.find(" #", at + 1)) > 0:
+        head = line[:at].rstrip()
+        name, _, locale = head.rpartition(" ")
+        language, *rest = locale.replace("_", "-").split("-")
+        is_locale = len(language) in (2, 3) and all(
+            part.isascii() and part.isalnum() for part in (language, *rest)
+        )
+        # A language alone can be a word of the text, so it must stand in its own column.
+        if is_locale and language.isalpha() and name.strip() and (rest or name.endswith(" ")):
+            return name.strip(), "-".join((language, *rest))
+    return "", ""
+
+
 def _parse_system_voices(engine: str, out: str) -> list[dict[str, str]]:
     """Turn one engine's voice listing into sorted ``{id, name, language}`` rows."""
     voices: list[dict[str, str]] = []
@@ -1039,11 +1161,10 @@ def _parse_system_voices(engine: str, out: str) -> list[dict[str, str]]:
         if not line.strip():
             continue
         if engine == SYSTEM_ENGINE_SAY:
-            match = _SAY_VOICE_RE.match(line)
-            if not match:
+            name, language = _say_row(line)
+            if not name:
                 continue
-            name = match.group("name").strip()
-            entry = {"id": name, "name": name, "language": match.group("locale").replace("_", "-")}
+            entry = {"id": name, "name": name, "language": language}
         elif engine == SYSTEM_ENGINE_ESPEAK:
             fields = line.split()
             # The listing starts with a header row whose first column is the
@@ -1100,8 +1221,9 @@ async def synthesize_speech(
     if url_warns:
         logger.warning("voice_reply: masked %d URL credential(s) before TTS", len(url_warns))
 
-    # ``language_code`` is unused by both built-ins: Polly and the built-in engine
-    # each speak the language of the voice the user picked.
+    # ``language_code`` is unused by both built-ins: Polly speaks the language of the voice the
+    # user picked, and so does the built-in engine unless the text is Chinese, Japanese or
+    # Korean and that voice does not speak it (``_voice_that_reads``).
     if provider == PROVIDER_POLLY:
         ssml = text_to_ssml(text, rate=rate, pitch=pitch, engine=engine)
         if not ssml:
@@ -1294,8 +1416,9 @@ async def _synthesize_polly(
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                # A Python AWS CLI must not load the gateway's packages.
-                env=without_python_env(),
+                # A Python AWS CLI must not load the gateway's packages, and the
+                # standard tier's launcher keeps the gateway-owned credentials.
+                env=scrub_agent_denied_env(without_python_env()),
             )
             try:
                 _, stderr = await asyncio.wait_for(proc.communicate(), timeout=30)

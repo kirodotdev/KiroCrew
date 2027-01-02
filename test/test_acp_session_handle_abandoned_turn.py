@@ -90,7 +90,7 @@ class _Backend:
         self._queue.put_nowait(JsonRpcMessage(id=self._open, result={"stopReason": stop_reason}))
         self._open = None
 
-    async def send_request(self, method: str, params: dict) -> int:
+    async def send_request(self, method: str, params: dict, **_kwargs: object) -> int:
         self._next_id += 1
         req_id = self._next_id
         is_compact = "/compact" in json.dumps(params)

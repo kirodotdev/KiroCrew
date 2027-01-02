@@ -17,6 +17,9 @@ import test_crew_api_app_credential as kit
 import test_crew_api_artifacts as f1
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
+from crew_api_published_credential import (  # noqa: F401 -- autouse fixture
+    published_credential_holds,
+)
 from test_shared_crew_teammate_owner_access import TEAMMATES, _publish
 from token_auth_helpers import clear_nonces  # noqa: F401 -- autouse fixture
 
@@ -429,7 +432,7 @@ async def test_the_comments_of_an_artifact_made_again_under_the_id_are_not_liste
 
 @pytest.mark.asyncio
 async def test_the_owner_adds_a_comment_under_their_login_unstamped(library, monkeypatch) -> None:
-    monkeypatch.setattr(comments, "_owner_login", lambda: "owner-login")
+    monkeypatch.setattr("getpass.getuser", lambda: "owner-login")
     owners = library.store.create(name="Mine", content="<p>x</p>", kind="html")
     status, body = await _post(_request("POST", _path(owners.slug), {"text": "mine"}))
     assert (status, body["author"]) == (201, {"kind": "user", "name": "owner-login"})

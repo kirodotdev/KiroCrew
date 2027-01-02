@@ -183,7 +183,8 @@ def test_renew_returns_the_same_capability_with_real_lifetimes(tmp_path, monkeyp
     assert len(store) == 1
 
 
-def test_renew_of_an_unknown_capability_is_a_plain_404(tmp_path, monkeypatch):
+@pytest.mark.parametrize("unknown", ["nope", "\ud800"], ids=["ascii", "lone-surrogate"])
+def test_renew_of_an_unknown_capability_is_a_plain_404(tmp_path, monkeypatch, unknown):
     from kiro_crew.dashboard.instance_pane_relay import (
         PANE_CAPABILITY_STORE_KEY,
         api_instances_pane_relay_renew,
@@ -193,7 +194,7 @@ def test_renew_of_an_unknown_capability_is_a_plain_404(tmp_path, monkeypatch):
     _enable(tmp_path, monkeypatch, pane_relay=True)
     req0 = _FakeReq(_state(), match={"id": "cdd2"}, user="owner")
     store = init_store(req0.app)
-    req = _FakeReq(_state(), match={"id": "cdd2"}, user="owner", body={"capability": "nope"})
+    req = _FakeReq(_state(), match={"id": "cdd2"}, user="owner", body={"capability": unknown})
     req.app[PANE_CAPABILITY_STORE_KEY] = store
     resp = asyncio.run(api_instances_pane_relay_renew(req))
     assert resp.status == 404

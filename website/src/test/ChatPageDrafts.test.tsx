@@ -1,17 +1,17 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import type { ReactNode } from 'react'
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react'
-import type { RootState } from '../store'
+import { store as appStore, type RootState } from '../store'
 import type { ChatMessage } from '../types'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
 import { configureStore } from '@reduxjs/toolkit'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ThemeProvider } from '../hooks/useTheme'
-import chatReducer, { setActiveSlot, switchSlot, createSlot } from '../store/chatSlice'
+import chatReducer, { setActiveSlot, setSlotRunning, switchSlot, createSlot, PENDING_OPEN_LEASE_MS } from '../store/chatSlice'
 import dashboardReducer, { sseConnected, sseDisconnected } from '../store/dashboardSlice'
 import notificationsReducer from '../store/notificationsSlice'
 import {
@@ -26,6 +26,9 @@ import { __resetSteerTakeBacksForTests } from '../hooks/useSteerRetract'
 import { api } from '../api/client'
 import { DRAFTS_KEY, __resetForTests as resetDrafts } from '../utils/chatDrafts'
 import { addStashEntry, loadPromptStash, makeStashEntry } from '../utils/promptStash'
+import { captureMockDefaults } from './mockDefaults'
+
+const restoreApiDefaults = captureMockDefaults(api)
 
 vi.mock('react-virtuoso', () => ({
   Virtuoso: ({ data, itemContent }: { data?: unknown[]; itemContent: (index: number, item: unknown) => ReactNode }) => (
@@ -124,9 +127,22 @@ async function renderPage(store: ReturnType<typeof makeStore>, mode?: string) {
   return result!
 }
 
+// ChatPage lazy-loads these parts. A chunk's first load is a transform that can outlast
+// the test that asked for it, and its late resolve is an update outside act in whichever
+// test is running then. Loaded once here, a part resolves within a few ticks, and each
+// render settles them inside act with this same call.
+const loadLazyParts = () => Promise.all([
+  import('../pages/chat/page/UnrestoredTabsNotice'),
+  import('../components/SessionEnvironmentChip'),
+  import('../components/SessionAutomationPopover'),
+  import('../pages/chat/ThinkingTip'),
+])
+beforeAll(async () => { await loadLazyParts() })
+
 async function renderAndWaitForInput(store: ReturnType<typeof makeStore>, mode?: string) {
   const result = await renderPage(store, mode)
   await waitFor(() => expect(screen.getByLabelText('Message input')).toBeTruthy())
+  await act(async () => { await loadLazyParts() })
   return result
 }
 
@@ -169,6 +185,7 @@ const slotBMessages = (steerState: string): ChatMessage[] => [
 
 beforeEach(() => {
   vi.clearAllMocks()
+  restoreApiDefaults()
   sessionStorage.clear()
   localStorage.clear()
   __resetNavSeamForTests()
@@ -199,7 +216,6 @@ describe('ChatPage error handoff', { timeout: 15_000 }, () => {
 
     await renderAndWaitForInput(store)
 
-    const { api } = await import('../api/client')
     await waitFor(() => expect(store.getState().chat.activeSlot).toBe('new-slot'))
     expect(api.createChatSlot).toHaveBeenCalledTimes(1)
     await waitFor(() => {
@@ -208,7 +224,9 @@ describe('ChatPage error handoff', { timeout: 15_000 }, () => {
     // The seed raises the prefill hint: it is what lifts the composer to the
     // prefill height cap and says the box was pre-filled. Without it a 13-line
     // error report sat in the ~6-line typing box, showing only its tail.
-    expect(screen.getByText(/Prompt pre-filled/)).toBeInTheDocument()
+    // The composer text is an external store and can commit before the hint's
+    // state update, so the hint is awaited on its own.
+    expect(await screen.findByText(/Prompt pre-filled/)).toBeInTheDocument()
     expect(JSON.parse(localStorage.getItem('mc-chat-drafts') || '{}')['slot-a']).toBe('keep this draft')
     expect(store.getState().chat.slotMessages['slot-a']).toEqual(originalMessages)
   })
@@ -221,15 +239,14 @@ describe('ChatPage error handoff', { timeout: 15_000 }, () => {
 
     act(() => { sendErrorToChat(prompt) })
 
-    const { api } = await import('../api/client')
     await waitFor(() => expect(store.getState().chat.activeSlot).toBe('new-slot'))
     expect(api.createChatSlot).toHaveBeenCalledTimes(1)
     await waitFor(() => {
       expect((screen.getByLabelText('Message input') as HTMLTextAreaElement).value).toBe(prompt)
     })
     // Same hint on the in-chat path (an error surface inside chat hands off
-    // with no route change).
-    expect(screen.getByText(/Prompt pre-filled/)).toBeInTheDocument()
+    // with no route change). Awaited for the same reason as above.
+    expect(await screen.findByText(/Prompt pre-filled/)).toBeInTheDocument()
     expect(JSON.parse(localStorage.getItem('mc-chat-drafts') || '{}')['slot-a']).toBe('question in progress')
   })
 
@@ -237,7 +254,6 @@ describe('ChatPage error handoff', { timeout: 15_000 }, () => {
     const prompt = 'Diagnose the persistent session creation failure'
     const store = makeStore('slot-a', [{ key: 'slot-a' }])
     await renderAndWaitForInput(store)
-    const { api } = await import('../api/client')
     vi.mocked(api.createChatSlot).mockRejectedValueOnce(new Error('gateway unavailable'))
 
     act(() => { sendErrorToChat(prompt) })
@@ -259,7 +275,6 @@ describe('ChatPage error handoff', { timeout: 15_000 }, () => {
   it('re-stages the full FIFO when keyed prefill persistence fails', async () => {
     const store = makeStore('slot-a', [{ key: 'slot-a' }])
     await renderAndWaitForInput(store)
-    const { api } = await import('../api/client')
     vi.mocked(api.createChatSlot).mockResolvedValueOnce({
       key: 'unseeded-slot', title: 'unseeded-slot', messages: 0, running: false,
     })
@@ -288,7 +303,6 @@ describe('ChatPage error handoff', { timeout: 15_000 }, () => {
   it('opens rapid handoffs sequentially and keeps each prompt with its fresh slot', async () => {
     const store = makeStore('slot-a', [{ key: 'slot-a' }])
     await renderAndWaitForInput(store)
-    const { api } = await import('../api/client')
     vi.mocked(api.createChatSlot)
       .mockResolvedValueOnce({ key: 'error-one', title: 'error-one', messages: 0, running: false })
       .mockResolvedValueOnce({ key: 'error-two', title: 'error-two', messages: 0, running: false })
@@ -320,7 +334,6 @@ describe('ChatPage error handoff', { timeout: 15_000 }, () => {
   it('does not overwrite edits typed while the fresh slot detail is loading', async () => {
     const store = makeStore('slot-a', [{ key: 'slot-a' }])
     await renderAndWaitForInput(store)
-    const { api } = await import('../api/client')
     let resolveDetail!: (detail: Awaited<ReturnType<typeof api.chatSlotDetail>>) => void
     const pendingDetail = new Promise<Awaited<ReturnType<typeof api.chatSlotDetail>>>(resolve => {
       resolveDetail = resolve
@@ -352,7 +365,6 @@ describe('ChatPage error handoff', { timeout: 15_000 }, () => {
   it('re-stages the full FIFO after the first create failure and stops processing', async () => {
     const store = makeStore('slot-a', [{ key: 'slot-a' }])
     await renderAndWaitForInput(store)
-    const { api } = await import('../api/client')
     let rejectFirst!: (reason?: unknown) => void
     const firstCreate = new Promise<Awaited<ReturnType<typeof api.createChatSlot>>>((_, reject) => {
       rejectFirst = reject
@@ -381,7 +393,6 @@ describe('ChatPage error handoff', { timeout: 15_000 }, () => {
   it('prevents an unmounted processor from clearing a remounted FIFO or stealing focus', async () => {
     const store = makeStore('slot-a', [{ key: 'slot-a' }])
     const firstPage = await renderAndWaitForInput(store)
-    const { api } = await import('../api/client')
     let resolveAbandoned!: (slot: Awaited<ReturnType<typeof api.createChatSlot>>) => void
     const abandonedCreate = new Promise<Awaited<ReturnType<typeof api.createChatSlot>>>(resolve => {
       resolveAbandoned = resolve
@@ -453,7 +464,6 @@ describe('ChatPage error handoff', { timeout: 15_000 }, () => {
 
     await renderAndWaitForInput(store)
 
-    const { api } = await import('../api/client')
     expect(api.createChatSlot).not.toHaveBeenCalled()
     // Claimed into ChatPage's local FIFO: it is no longer aging in storage.
     expect(consumeChatHandoff()).toBeNull()
@@ -884,7 +894,6 @@ describe('ChatPage draft persistence', { timeout: 15_000 }, () => {
     // user starts an upload in slot-a, switches to slot-b before the promise
     // resolves, and the uploaded file must land in slot-a's persisted draft —
     // not silently appear in slot-b's live state.
-    const { api } = await import('../api/client')
     let resolveUpload!: (v: { paths: string[] }) => void
     const deferred = new Promise<{ paths: string[] }>(r => { resolveUpload = r })
     vi.mocked(api.uploadFiles).mockReturnValueOnce(deferred)
@@ -930,7 +939,6 @@ describe('ChatPage draft persistence', { timeout: 15_000 }, () => {
     // `[ Paste #N · M lines ]` chip backed by an in-memory PasteBlock. Switching
     // slots used to clear the blocks while the token text was restored from the
     // text draft, so the chip went dead and the literal token was sent.
-    const { api } = await import('../api/client')
     vi.mocked(api.sendChat).mockClear()
 
     const store = makeStore('slot-a', [{ key: 'slot-a' }, { key: 'slot-b' }])
@@ -967,7 +975,6 @@ describe('ChatPage draft persistence', { timeout: 15_000 }, () => {
   it('restores paste blocks to the active slot on connection error', async () => {
     // The restore path puts the token text back in the input; the
     // backing blocks must come back too, or the restored draft shows a dead token.
-    const { api } = await import('../api/client')
     vi.mocked(api.sendChat).mockRejectedValueOnce(new Error('Network error'))
 
     const store = makeStore('slot-a', [{ key: 'slot-a' }])
@@ -998,7 +1005,6 @@ describe('ChatPage draft persistence', { timeout: 15_000 }, () => {
     // restores into one commit. Each must carry against the blocks and text the
     // previous one installed, or the second drops the first's block while its
     // token stays in the text (the ChatPane pasteSidecar scene, on ChatPage).
-    const { api } = await import('../api/client')
     const settle: Array<(v: unknown) => void> = []
     const pending = () => new Promise(resolve => { settle.push(resolve) }) as unknown as Promise<Response>
     vi.mocked(api.sendChat).mockImplementationOnce(pending).mockImplementationOnce(pending)
@@ -1057,7 +1063,6 @@ describe('ChatPage draft persistence', { timeout: 15_000 }, () => {
     // hangs. User switches to slot-b and types. When the slow create finally
     // resolves it must NOT hijack the view and drag slot-b's text into the new
     // chat. The text stays in slot-b, and the new chat opens empty.
-    const { api } = await import('../api/client')
     let resolveCreate!: (v: { key: string; title: string; messages: number; running: boolean }) => void
     const deferred = new Promise<{ key: string; title: string; messages: number; running: boolean }>(r => { resolveCreate = r })
     vi.mocked(api.createChatSlot).mockReturnValueOnce(deferred as ReturnType<typeof api.createChatSlot>)
@@ -1122,7 +1127,6 @@ describe('ChatPage draft persistence', { timeout: 15_000 }, () => {
 
   it('restores draft to localStorage on connection error', async () => {
     // Override sendChat to simulate network failure for this test only
-    const { api } = await import('../api/client')
     vi.mocked(api.sendChat).mockRejectedValueOnce(new Error('Network error'))
 
     const store = makeStore('slot-a', [{ key: 'slot-a' }])
@@ -1146,7 +1150,6 @@ describe('ChatPage draft persistence', { timeout: 15_000 }, () => {
     // references, rather than the link-appended text. That puts the composer back
     // in its exact pre-send state, and is what keeps the retry from appending
     // each link a second time (see sessionRefs.test.ts for the duplication half).
-    const { api } = await import('../api/client')
     vi.mocked(api.sendChat).mockRejectedValueOnce(new Error('Network error'))
 
     const store = makeStore('slot-a', [{ key: 'slot-a' }])
@@ -1177,7 +1180,6 @@ describe('ChatPage draft persistence', { timeout: 15_000 }, () => {
     // the user's message while a rejected response threw it away. `sendChat`
     // RESOLVES here with a non-ok body — it does not reject — which is why this
     // path needs its own test rather than being covered by the one above.
-    const { api } = await import('../api/client')
     vi.mocked(api.sendChat).mockResolvedValueOnce({
       json: async () => ({ ok: false, error: 'forbidden' }),
     } as unknown as Response)
@@ -1204,7 +1206,6 @@ describe('ChatPage draft persistence', { timeout: 15_000 }, () => {
     // The send is in flight for up to 10s and the user can type a fresh message.
     // Recovery must MERGE, not overwrite — otherwise it loses newer work to
     // recover older. The failed payload is appended after the newer text.
-    const { api } = await import('../api/client')
     let rejectSend: (e: Error) => void = () => {}
     vi.mocked(api.sendChat).mockImplementationOnce(
       () => new Promise((_res, rej) => { rejectSend = rej }) as unknown as Promise<Response>,
@@ -1227,5 +1228,78 @@ describe('ChatPage draft persistence', { timeout: 15_000 }, () => {
       expect(restored).toContain('first message')    // failed payload recovered
       expect(restored.indexOf('second thought')).toBeLessThan(restored.indexOf('first message'))
     })
+  })
+})
+
+describe('Enter while a new chat is being made', { timeout: 15_000 }, () => {
+  type Slot = Awaited<ReturnType<typeof api.createChatSlot>>
+  const made = (key: string) => ({ key, title: key, messages: 0, running: false }) as Slot
+  const enter = async (text?: string) => {
+    if (text) fireEvent.change(messageInput(), { target: { value: text } })
+    await act(async () => { fireEvent.keyDown(messageInput(), { key: 'Enter' }) })
+  }
+  const held = () => screen.queryByTestId('composer-send-held')?.textContent
+  const sent = () => vi.mocked(api.sendChat).mock.calls.map(call => JSON.stringify(call))
+
+  afterEach(() => { vi.useRealTimers() })
+
+  /** The page on slot-a, with New pressed `times` and no answer yet: one answer or refusal for each press. */
+  async function pressNew(times = 1, running = false, beforePress = () => {}) {
+    const store = makeStore('slot-a', [{ key: 'slot-a' }, { key: 'slot-b' }])
+    vi.spyOn(appStore, 'getState').mockImplementation(store.getState)
+    await renderAndWaitForInput(store)
+    act(() => { store.dispatch(setSlotRunning(running)) })
+    beforePress()
+    const presses: { answer: (key: string) => Promise<void>; refuse: () => Promise<void> }[] = []
+    for (let n = 0; n < times; n++) {
+      let resolve!: (slot: Slot) => void, reject!: (error: Error) => void
+      vi.mocked(api.createChatSlot).mockReturnValueOnce(new Promise<Slot>((yes, no) => { resolve = yes; reject = no }))
+      let done!: Promise<unknown>
+      await act(async () => { done = store.dispatch(createSlot({ mode: '', memory_mode: 'persistent' })) })
+      presses.push({
+        answer: key => act(async () => { resolve(made(key)); await done }),
+        refuse: () => act(async () => { reject(new Error('no')); await done }),
+      })
+    }
+    return { store, presses }
+  }
+
+  it.each([['an idle', false], ['a running', true]])('sends nothing to %s chat being left, and the text is in the new one', async (_name, running) => {
+    const { presses: [press] } = await pressNew(1, running)
+    await enter('for the new chat')
+    expect(sent()).toEqual([])
+    expect(held()).toBe('Creating…')
+    await press.answer('new-slot')
+    expect(held()).toBeUndefined()
+    expect(messageInput().value).toBe('for the new chat')
+    await enter()
+    expect(sent()).toEqual([expect.stringContaining('"new-slot"')])
+  })
+
+  it('sends where the person is once the new chat will not take the view', async () => {
+    const { store, presses: [press] } = await pressNew()
+    await act(async () => { await store.dispatch(switchSlot('slot-b')) })
+    await enter('for slot-b')
+    await press.refuse()
+    await act(async () => { await store.dispatch(switchSlot('slot-a')) })
+    await enter('for slot-a')
+    expect(sent()).toEqual([expect.stringContaining('"slot-b"'), expect.stringContaining('"slot-a"')])
+  })
+
+  it('sends in the chat that the first of two presses opened', async () => {
+    const { presses: [first] } = await pressNew(2)
+    await first.answer('new-slot')
+    await enter('for the first')
+    expect(sent()).toEqual([expect.stringContaining('"new-slot"')])
+  })
+
+  it('sends again once the request counts as hung', async () => {
+    await pressNew(1, false, () => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] }) })
+    await enter('still here')
+    expect(held()).toBe('Creating…')
+    await act(async () => { await vi.advanceTimersByTimeAsync(PENDING_OPEN_LEASE_MS) })
+    expect(held()).toBeUndefined()
+    await enter()
+    expect(sent()).toEqual([expect.stringContaining('"slot-a"')])
   })
 })

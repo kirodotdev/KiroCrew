@@ -137,7 +137,7 @@ def _absent_until(clock: _FakeClock, back_at: float | None):  # noqa: ANN202
     return _hs
 
 
-async def _run_reconnect(session: stub_mod.StubSession):  # noqa: ANN202
+async def _run_reconnect(session: stub_mod.StubSession, **extra):  # noqa: ANN003, ANN202
     return await stub_mod._reconnect(
         "unused",
         {"stub_uuid": "u", "session_key": "dashboard:x"},
@@ -145,6 +145,7 @@ async def _run_reconnect(session: stub_mod.StubSession):  # noqa: ANN202
         asyncio.Event(),
         poolable=True,
         pool_label="probe:fake",
+        **extra,
     )
 
 
@@ -276,6 +277,32 @@ async def test_a_reconnect_marks_its_register_and_records_no_metric(monkeypatch)
     assert [p.get("reconnect") for p in payloads] == [True]
     assert recorder_calls == [], "the stub built a metrics recorder on reconnect"
     assert session.reconnects == 1
+
+
+@pytest.mark.asyncio
+async def test_every_attempt_sends_the_launch_the_server_has_now(monkeypatch) -> None:
+    """An edit saved while no daemon runs is the only launch the next daemon starts."""
+    clock = _install_clock(monkeypatch)
+    inner = _absent_until(clock, back_at=5.0)
+    sent: list[str] = []
+
+    async def _hs(socket_path: str, payload: dict):  # noqa: ANN202
+        sent.append(payload["effective_env_hash"])
+        return await inner(socket_path, payload)
+
+    async def _read_launch() -> dict[str, str]:
+        if clock.now == 1_000.5:
+            raise ValueError("the env file is damaged")
+        return {"effective_env_hash": "old" if clock.now < 1_003.0 else "edited"}
+
+    monkeypatch.setattr(stub_mod, "handshake", _hs)
+
+    attached = await _run_reconnect(_session_with_captured_init(), read_launch=_read_launch)
+
+    assert attached is not None
+    # The damaged read is the second attempt: it keeps the launch it had.
+    assert sent[:2] == ["old", "old"]
+    assert sent[-1] == "edited"
 
 
 # --- (c) but the budget is still finite --------------------------------------

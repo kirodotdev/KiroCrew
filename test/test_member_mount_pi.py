@@ -15,11 +15,13 @@ import base64
 import json
 from pathlib import Path
 
+import pytest
 import test_member_mount_deepseek as deepseek_mount
 
 import kiro_crew.validation  # noqa: F401 - break the legacy import cycle first
 from kiro_crew import acp_tool_gate
 from kiro_crew.acp.harness.pi import pi_mcp_handoff_payload
+from kiro_crew.acp.mcp_tool_relay import RELAY_MODULE
 from kiro_crew.acp.types import (
     ACP_BACKEND_PI,
     ACP_BACKENDS_MEMBER_DISPATCH,
@@ -152,23 +154,23 @@ def test_the_member_mounts_reach_the_handoff_with_their_identity(agents_dir, tmp
         assert servers[name]["exposure"] == "direct"
 
 
-def test_an_ordinary_pi_session_carries_the_control_plane_only(agents_dir, tmp_path) -> None:
-    """A non-member pi session carries Crew's control plane, with its own identity.
+def test_an_ordinary_pi_session_carries_the_servers_its_spec_declares(agents_dir, tmp_path) -> None:
+    """A non-member pi session carries what a mirrored harness's chat carries.
 
     The spec names ``kirocrew-core``, the dashboard server and a server of the user's
-    own: the control plane reaches the session as a mirrored harness's does, with no
-    gateway routing; the dashboard server stays member-only, and the user's own
-    server is not delivered to an ordinary session.
+    own: the control plane reaches the session with its own identity and no gateway
+    routing, the user's server comes along, and the dashboard server stays member-only.
     """
     spec_path = agents_dir / "kirocrew.json"
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
     spec["mcpServers"]["review"] = {"command": "/opt/review", "args": []}
+    spec["mcpServers"]["unreferenced"] = {"command": "/opt/unreferenced", "args": []}
     spec["tools"].append("@review")
     spec_path.write_text(json.dumps(spec), encoding="utf-8")
     key = "dashboard_abc123"
     client = _client(tmp_path, key, backend=ACP_BACKEND_PI)
     out = client._resolve_session_mcp_servers()
-    assert _names(out) == ["kirocrew-core"]
+    assert _names(out) == ["kirocrew-core", "review"]
     assert client.member_dispatch_mounted is False
     env = out[0]["env"]
     pairs = {e["name"]: e["value"] for e in env} if isinstance(env, list) else env
@@ -176,11 +178,58 @@ def test_an_ordinary_pi_session_carries_the_control_plane_only(agents_dir, tmp_p
     assert pairs[STUB_SESSION_TOKEN_ENV] == client._stub_session_token
 
 
-def test_an_ordinary_pi_session_withholds_a_narrowed_control_plane(agents_dir, tmp_path) -> None:
-    """A switched-off ``kirocrew-core`` tool withholds the whole server: pi has no per-call deny."""
+def test_the_older_sse_transport_reaches_pi_through_the_relay(agents_dir, tmp_path) -> None:
+    """pi speaks stdio and streamable HTTP, so the relay carries an SSE server."""
+    spec_path = agents_dir / "kirocrew.json"
+    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    spec["mcpServers"]["events"] = {"url": "https://x.test/sse"}
+    spec["mcpServers"]["plain"] = {"url": "https://x.test/mcp"}
+    spec["tools"] += ["@events", "@plain"]
+    spec_path.write_text(json.dumps(spec), encoding="utf-8")
+    client = _client(tmp_path, "dashboard_abc123", backend=ACP_BACKEND_PI)
+    out = client._resolve_session_mcp_servers()
+    held: dict[str, str] = {}
+    _payload, names = pi_mcp_handoff_payload(out, "a" * 32, bytes(32), withheld_out=held)
+    assert set(names) == {"kirocrew-core", "events", "plain"} and held == {}
+    by_name = {e["name"]: e for e in out}
+    assert RELAY_MODULE in by_name["events"]["args"] and "url" not in by_name["events"]
+    assert by_name["plain"]["url"] == "https://x.test/mcp"
+
+
+def _hidden(client, out) -> dict[str, dict]:
+    """Each handed-off server's ``toolExposure``, read back out of the sealed file."""
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    nonce, key = "a" * 32, bytes(32)
+    payload, _names = pi_mcp_handoff_payload(
+        out, nonce, key, switched_off=client._pi_switched_off_tools
+    )
+    body = json.loads(payload)
+    plain = AESGCM(key).decrypt(
+        base64.b64decode(body["iv"]), base64.b64decode(body["sealed"]), nonce.encode()
+    )
+    servers = json.loads(plain)["servers"]
+    return {name: entry.get("toolExposure") or {} for name, entry in servers.items()}
+
+
+def test_an_ordinary_pi_session_hides_a_switched_off_control_plane_tool(
+    agents_dir, tmp_path
+) -> None:
+    """The server mounts, and the handoff hides the one tool on it."""
     spec_path = agents_dir / "kirocrew.json"
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
     spec["mcpServers"]["kirocrew-core"]["disabledTools"] = ["send_message"]
+    spec_path.write_text(json.dumps(spec), encoding="utf-8")
+    client = _client(tmp_path, "dashboard_abc123", backend=ACP_BACKEND_PI)
+    out = client._resolve_session_mcp_servers()
+    assert _names(out) == ["kirocrew-core"]
+    assert _hidden(client, out) == {"kirocrew-core": {"send_message": "hidden"}}
+
+
+def test_a_control_plane_pattern_pi_cannot_spell_withholds_it(agents_dir, tmp_path) -> None:
+    spec_path = agents_dir / "kirocrew.json"
+    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    spec["mcpServers"]["kirocrew-core"]["disabledTools"] = ["send_messag?"]
     spec_path.write_text(json.dumps(spec), encoding="utf-8")
     client = _client(tmp_path, "dashboard_abc123", backend=ACP_BACKEND_PI)
     assert client._resolve_session_mcp_servers() == []
@@ -211,17 +260,16 @@ def test_a_disabled_panel_server_is_not_mounted(agents_dir, tmp_path) -> None:
     ]
 
 
-def test_a_switched_off_panel_tool_withholds_the_whole_panel(agents_dir, tmp_path) -> None:
-    """No mirror, so no per-tool deny channel: a narrowed panel is not mounted at all."""
+def test_a_switched_off_panel_tool_leaves_the_panel_mounted(agents_dir, tmp_path) -> None:
+    """The handoff hides the one tool on the mount Crew adds itself, too."""
     (tmp_path / "settings-mcp.json").write_text(
         json.dumps({"mcpServers": {MEMBER_PANEL_SERVER: {"disabledTools": ["dashboard_apply"]}}}),
         encoding="utf-8",
     )
     client = _client(tmp_path, MEMBER_KEY, backend=ACP_BACKEND_PI)
-    assert _names(client._resolve_session_mcp_servers()) == [
-        "kirocrew-core",
-        MEMBER_DISPATCH_SERVER,
-    ]
+    out = client._resolve_session_mcp_servers()
+    assert _names(out) == ["kirocrew-core", MEMBER_DISPATCH_SERVER, MEMBER_PANEL_SERVER]
+    assert _hidden(client, out)[MEMBER_PANEL_SERVER] == {"dashboard_apply": "hidden"}
 
 
 # --- Saved-spec verification: pi is a member (``test_pi_saved_spec.py``). The spec's
@@ -242,7 +290,7 @@ def test_a_spec_with_its_own_mcp_server_reaches_pi(agents_dir, tmp_path) -> None
     """The spec's own server is present in what reaches pi, beside the member mounts.
 
     pi has no mirror, but ``_mirrorless_member_mounts`` emits the spec's translated
-    servers for this BROKER_ONLY member host -- the same server a mirrored harness
+    servers for this BROKER_ONLY host -- the same server a mirrored harness
     carries from the same spec (``test_pi_saved_spec.py`` covers the saved-member
     confirmation).
     """
@@ -260,91 +308,59 @@ def test_a_spec_with_its_own_mcp_server_reaches_pi(agents_dir, tmp_path) -> None
     ]
 
 
-# --- Per-tool narrowing withholds the whole server on pi. pi has no per-call deny
-# channel, and the mirror-less path fills no `_spec_denied_tools`, so a narrowed
-# spec server handed to pi would make the switched-off tool reachable with nothing
-# to refuse the call. The whole server is withheld, the control plane included.
+# --- Per-tool narrowing: the handoff hides the tool, and the server mounts. Only an
+# entry pi has no spelling for (`pi_unhideable_servers`) withholds its server, the
+# control plane included: the mirror-less path fills no `_spec_denied_tools`, so nothing
+# would refuse the call.
 
 
-def test_a_spec_server_with_a_switched_off_tool_is_withheld(agents_dir, tmp_path) -> None:
-    """A spec server narrowed by `disabledTools` is not mounted at all on pi."""
+def _narrowed_spec(agents_dir, foo: list[str], core: list[str]) -> None:
+    servers = {
+        "foo": {"command": "/bin/foo", "disabledTools": foo},
+        "kirocrew-core": {"command": "/opt/kirocrew", "args": ["mcp-core"], "disabledTools": core},
+    }
     (agents_dir / "kirocrew.json").write_text(
         json.dumps(
-            {
-                "name": "kirocrew",
-                "tools": ["@foo", "@kirocrew-core"],
-                "mcpServers": {
-                    "foo": {"command": "/bin/foo", "disabledTools": ["dangerous"]},
-                    "kirocrew-core": {"command": "/opt/kirocrew", "args": ["mcp-core"]},
-                },
-            }
+            {"name": "kirocrew", "tools": ["@foo", "@kirocrew-core"], "mcpServers": servers}
         ),
         encoding="utf-8",
     )
+
+
+@pytest.mark.parametrize(
+    ("foo", "core", "gone"),
+    [
+        (["dangerous"], ["learn_add"], set()),
+        (["dangerous*"], [], set()),
+        (["dangerou?"], [], {"foo"}),
+        ([], ["learn_ad?"], {"kirocrew-core"}),
+    ],
+    ids=["names", "a pattern pi spells", "a spec server pattern", "a control plane pattern"],
+)
+def test_only_a_pattern_pi_cannot_spell_withholds_the_server(
+    agents_dir, tmp_path, foo, core, gone
+) -> None:
+    _narrowed_spec(agents_dir, foo, core)
     client = _client(tmp_path, MEMBER_KEY, backend=ACP_BACKEND_PI)
-    names = _names(client._resolve_session_mcp_servers())
-    assert "foo" not in names
-    # kirocrew-core is un-narrowed, so it still reaches pi.
-    assert "kirocrew-core" in names
+    out = client._resolve_session_mcp_servers()
+    assert {"foo", "kirocrew-core"} - set(_names(out)) == gone
+    hidden = _hidden(client, out)
+    for name, entries in (("foo", foo), ("kirocrew-core", core)):
+        if name not in gone:
+            assert hidden[name] == {entry: "hidden" for entry in entries}
 
 
-def test_kirocrew_core_with_a_switched_off_tool_is_withheld(agents_dir, tmp_path) -> None:
-    """The control plane is NOT exempt: a narrowed kirocrew-core is withheld too.
-
-    pi has no per-call deny, so unlike a mirrored backend it cannot refuse the
-    switched-off tool while keeping the server; the whole server is withheld.
-    """
-    (agents_dir / "kirocrew.json").write_text(
-        json.dumps(
-            {
-                "name": "kirocrew",
-                "tools": ["@foo", "@kirocrew-core"],
-                "mcpServers": {
-                    "foo": {"command": "/bin/foo"},
-                    "kirocrew-core": {
-                        "command": "/opt/kirocrew",
-                        "args": ["mcp-core"],
-                        "disabledTools": ["learn_add"],
-                    },
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
-    client = _client(tmp_path, MEMBER_KEY, backend=ACP_BACKEND_PI)
-    names = _names(client._resolve_session_mcp_servers())
-    assert "kirocrew-core" not in names
-    # foo is un-narrowed, so it still reaches pi.
-    assert "foo" in names
-
-
-def test_a_settings_file_tool_off_withholds_the_whole_server(agents_dir, tmp_path) -> None:
-    """A tool switched off in the global settings file withholds the server on pi.
-
-    The dashboard writes a per-tool switch-off into the global MCP settings file;
-    on pi, with no per-call deny, the whole named server is withheld.
-    """
-    (agents_dir / "kirocrew.json").write_text(
-        json.dumps(
-            {
-                "name": "kirocrew",
-                "tools": ["@foo", "@kirocrew-core"],
-                "mcpServers": {
-                    "foo": {"command": "/bin/foo"},
-                    "kirocrew-core": {"command": "/opt/kirocrew", "args": ["mcp-core"]},
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
+def test_a_settings_file_tool_off_is_hidden_too(agents_dir, tmp_path) -> None:
+    """The dashboard writes a per-tool switch-off into the global MCP settings file."""
+    _narrowed_spec(agents_dir, [], [])
     (tmp_path / "settings-mcp.json").write_text(
         json.dumps({"mcpServers": {"foo": {"disabledTools": ["dangerous"]}}}),
         encoding="utf-8",
     )
     client = _client(tmp_path, MEMBER_KEY, backend=ACP_BACKEND_PI)
-    names = _names(client._resolve_session_mcp_servers())
-    assert "foo" not in names
-    assert "kirocrew-core" in names
+    out = client._resolve_session_mcp_servers()
+    assert {"foo", "kirocrew-core"} <= set(_names(out))
+    assert _hidden(client, out)["foo"] == {"dangerous": "hidden"}
 
 
 def test_an_un_narrowed_spec_server_still_mounts(agents_dir, tmp_path) -> None:

@@ -299,6 +299,7 @@ class TestSlackTrustSubagentPropagation:
 
         fake_map = MagicMock()
         fake_map.get_session_for_thread.return_value = ""  # no override → key is thread_ts
+        fake_map.bindings_unknown.return_value = False
 
         with patch("kiro_crew.session.SessionMap", return_value=fake_map):
             result = await handle_interaction(

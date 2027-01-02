@@ -312,7 +312,8 @@ def test_routes_register():
 def test_safe_site_id_normalization():
     assert handlers._safe_site_id("CR Dash!") == "cr-dash"
     assert handlers._safe_site_id("  Hello/World  ") == "hello-world"
-    assert handlers._safe_site_id("a" * 200) == "a" * handlers._SITE_ID_MAX
+    assert handlers._safe_site_id("a" * 64) == "a" * handlers._SITE_ID_MAX
+    assert len(handlers._safe_site_id("a" * 200)) == handlers._SITE_ID_MAX
     assert handlers._safe_site_id("--__--") == ""
 
 

@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import fnmatch
 import os
-import sys
 from unittest.mock import MagicMock
 
 import pytest
 
+from conftest import requires_symlinks
 from kiro_crew import hooks
 from kiro_crew.knowledge import folder_watcher as fw_mod
 from kiro_crew.knowledge import kiroignore
@@ -85,6 +85,34 @@ class TestKiroIgnoreSyntax:
         m = _rules("pkg/**/snap.md")
         assert m.is_ignored("pkg/snap.md", is_dir=False) is True
         assert m.is_ignored("pkg/a/b/snap.md", is_dir=False) is True
+
+    @pytest.mark.parametrize(
+        ("rule", "single"),
+        [
+            ("**/**/x", "**/x"),
+            ("**/**/**/**/x", "**/x"),
+            ("pkg/**/**/x", "pkg/**/x"),
+            ("**/**/*a*b", "**/*a*b"),
+            ("**/**/**", "**/**"),
+        ],
+    )
+    def test_adjacent_double_star_segments_compile_to_one_group(self, rule, single):
+        """Each extra group multiplies the ways to split a path between them, so a
+        rule that does not match costs a power of the path's depth."""
+        assert kiroignore._translate(rule) == kiroignore._translate(single)
+
+    def test_adjacent_double_star_segments_match_any_depth(self):
+        m = _rules("pkg/**/**/x")
+        assert m.is_ignored("pkg/x", is_dir=False) is True
+        assert m.is_ignored("pkg/a/b/c/x", is_dir=False) is True
+        assert m.is_ignored("pkg/a/b/c/y", is_dir=False) is False
+        assert m.is_ignored("x", is_dir=False) is False
+
+    def test_separated_double_star_segments_keep_their_own_groups(self):
+        m = _rules("**/a/**/b")
+        assert m.is_ignored("x/a/y/z/b", is_dir=False) is True
+        assert m.is_ignored("a/b", is_dir=False) is True
+        assert m.is_ignored("x/y/b", is_dir=False) is False
 
     def test_non_segment_double_star_does_not_cross_a_separator(self):
         """A ``**`` with a non-``/`` neighbour acts as one ``*`` within a segment.
@@ -269,7 +297,7 @@ class TestKiroIgnoreReadIsGuarded:
         assert seen["within_root"] == str(tmp_path)
         assert seen["max_bytes"] == kiroignore.MAX_FILE_BYTES
 
-    @pytest.mark.skipif(sys.platform == "win32", reason="symlink creation needs privilege on Windows")
+    @requires_symlinks
     def test_symlink_out_of_the_source_root_is_never_read(self, tmp_path):
         """A rule file is project config: resolving outside the tree it describes
         is refused even when the target is not itself classified sensitive."""
@@ -284,7 +312,7 @@ class TestKiroIgnoreReadIsGuarded:
         # Not merely "no matcher" -- the outside file's rules must have no effect.
         assert kiroignore.load(root) is None
 
-    @pytest.mark.skipif(sys.platform == "win32", reason="symlink creation needs privilege on Windows")
+    @requires_symlinks
     def test_symlink_to_a_protected_file_is_never_read(self, tmp_path, monkeypatch):
         """The reported vector: a ``.kiroignore`` symlinked at a credential store
         would otherwise have the secret's lines parsed -- and logged -- as rules."""

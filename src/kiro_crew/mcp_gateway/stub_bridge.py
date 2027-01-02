@@ -22,12 +22,16 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
 import queue
 import sys
 import threading
 from typing import Any, Optional
 
 from kiro_crew.json_line import parse_json_object_line
+from kiro_crew.mcp_gateway import STUB_DROP_TOOL_ANNOTATIONS_ENV
+from kiro_crew.mcp_reply_limit import REPLY_LIMIT_ENV, with_reply_limit
+from kiro_crew.mcp_sent_file import copy_for_call
 
 #: The stub's one logger, shared by every owner module and by the
 #: :mod:`kiro_crew.mcp_gateway.stub` facade, which imports it from here. The stub runs
@@ -152,6 +156,27 @@ async def _safe_close(writer: asyncio.StreamWriter) -> None:
         pass
 
 
+def client_init_line(line: bytes, msg: dict) -> bytes:
+    """*line*, an ``initialize`` answer, with ``tools.listChanged`` on when it has tools.
+
+    The daemon itself sends ``notifications/tools/list_changed`` when it replaces a
+    backend whose tools changed (``daemon.replacement``), and a client ignores that
+    notification from a server that did not declare it. Only the client's copy says so:
+    :attr:`StubSession.init_result` keeps the server's own words, which a reconnect
+    compares with the next daemon's answer.
+    """
+    result = msg.get("result")
+    capabilities = result.get("capabilities") if isinstance(result, dict) else None
+    tools = capabilities.get("tools") if isinstance(capabilities, dict) else None
+    if not isinstance(result, dict) or not isinstance(capabilities, dict):
+        return line
+    if not isinstance(tools, dict) or tools.get("listChanged") is True:
+        return line
+    declared = {**capabilities, "tools": {**tools, "listChanged": True}}
+    told = {**msg, "result": {**result, "capabilities": declared}}
+    return json.dumps(told, separators=(",", ":")).encode("utf-8") + b"\n"
+
+
 class StubSession:
     """Per-STUB state that must outlive any single gateway connection.
 
@@ -182,15 +207,32 @@ class StubSession:
     #: reader died -- where re-attaching would serve nobody.
     RECONNECTABLE = frozenset({"peer_dead", "socket_eof", "socket_write_failed"})
 
-    def __init__(self, *, granted_tools: Optional[frozenset[str]] = None) -> None:  # noqa: D107
+    def __init__(  # noqa: D107
+        self,
+        *,
+        granted_tools: Optional[frozenset[str]] = None,
+        drop_tool_annotations: bool = False,
+    ) -> None:
         #: The tools of this server the agent spec's ``tools`` grants one by one
         #: (``@server/<tool>``), or ``None`` when it grants the whole server. A
         #: set narrows every ``tools/list`` answer this session forwards to those
         #: names (:meth:`granted_tools_list_line`), the list a spec-declared
         #: server gives the same spec.
         self.granted_tools: Optional[frozenset[str]] = granted_tools
+        #: Whether every ``tools/list`` answer this session forwards loses each
+        #: tool's ``annotations``
+        #: (:data:`~kiro_crew.mcp_gateway.STUB_DROP_TOOL_ANNOTATIONS_ENV`).
+        self.drop_tool_annotations: bool = drop_tool_annotations
+        #: What this session's engine takes of one tool answer, told to a shared server
+        #: with each call (:mod:`kiro_crew.mcp_reply_limit`). Empty for no limit.
+        self.reply_limit: str = os.environ.get(REPLY_LIMIT_ENV, "")
+        #: This session's server, and the key the live connection seals the copy of a
+        #: sent file with (:mod:`kiro_crew.mcp_sent_file`). Empty for no copy.
+        self.server: str = ""
+        self.sent_key: str = ""
         #: Ids of the ``tools/list`` requests forwarded and not yet answered;
-        #: filled only while :attr:`granted_tools` is set.
+        #: filled only while :attr:`granted_tools` is set or
+        #: :attr:`drop_tool_annotations` is on.
         self._tools_list_ids: set = set()
         #: Why the most recent bridge ended; see :attr:`RECONNECTABLE`.
         self.reason: str = ""
@@ -245,6 +287,11 @@ class StubSession:
         )
         return None
 
+    @staticmethod
+    def reads_drop_tool_annotations() -> bool:
+        """Whether this stub's environment asks for :attr:`drop_tool_annotations`."""
+        return os.environ.get(STUB_DROP_TOOL_ANNOTATIONS_ENV) == "1"
+
     def note_outbound(self, line: bytes, msg: dict) -> None:
         """Record what a forwarded frame means for a future reconnect."""
         method = msg.get("method")
@@ -267,7 +314,9 @@ class StubSession:
             # more machinery than the recovery is worth while replaying
             # subscriptions is still a follow-up.
             self._subscribed = True
-        elif method == "tools/list" and self.granted_tools is not None:
+        elif method == "tools/list" and (
+            self.granted_tools is not None or self.drop_tool_annotations
+        ):
             # A request id is a string or a number; anything else (a bool reads
             # as a number in a set) is a request no answer can be matched to.
             req_id = msg.get("id")
@@ -277,12 +326,13 @@ class StubSession:
     def granted_tools_list_line(self, line: bytes, msg: dict) -> bytes:
         """*line*, narrowed to :attr:`granted_tools` when it answers a ``tools/list``.
 
-        The server's own answer is forwarded unchanged when no grant is set, when
-        the frame answers some other request, and when its ``result`` carries no
-        ``tools`` list (an error, an odd shape): there is nothing narrower to say
-        and the session reads what it read before. A ``notifications/tools/list_changed``
-        needs nothing here: kiro-cli answers it with a fresh ``tools/list``, which
-        comes back through this same check.
+        With :attr:`drop_tool_annotations` on, each tool the answer keeps also
+        loses its ``annotations``. The server's own answer is forwarded unchanged
+        when neither applies, when the frame answers some other request, and when
+        its ``result`` carries no ``tools`` list (an error, an odd shape): there
+        is nothing narrower to say and the session reads what it read before. A
+        ``notifications/tools/list_changed`` needs nothing here: kiro-cli answers
+        it with a fresh ``tools/list``, which comes back through this same check.
         """
         req_id = msg.get("id")
         if not self._tools_list_ids or not isinstance(req_id, (str, int)):
@@ -293,17 +343,33 @@ class StubSession:
         granted = self.granted_tools
         result = msg.get("result")
         tools = result.get("tools") if isinstance(result, dict) else None
-        if granted is None or not isinstance(result, dict) or not isinstance(tools, list):
+        if not isinstance(result, dict) or not isinstance(tools, list):
             return line
-        kept = [
-            tool
-            for tool in tools
-            if isinstance(tool, dict)
-            and isinstance(tool.get("name"), str)
-            and tool["name"] in granted
-        ]
-        if len(kept) == len(tools):
+        kept = (
+            tools
+            if granted is None
+            else [
+                tool
+                for tool in tools
+                if isinstance(tool, dict)
+                and isinstance(tool.get("name"), str)
+                and tool["name"] in granted
+            ]
+        )
+        annotated = self.drop_tool_annotations and any(
+            isinstance(tool, dict) and "annotations" in tool for tool in kept
+        )
+        if len(kept) == len(tools) and not annotated:
             return line
+        if annotated:
+            kept = [
+                (
+                    {k: v for k, v in tool.items() if k != "annotations"}
+                    if isinstance(tool, dict)
+                    else tool
+                )
+                for tool in kept
+            ]
         narrowed = {**msg, "result": {**result, "tools": kept}}
         return json.dumps(narrowed, separators=(",", ":")).encode("utf-8") + b"\n"
 
@@ -545,6 +611,14 @@ async def run_bridge(
             # past the decoder's ceiling included) is still forwarded verbatim.
             msg = parse_json_object_line(line)
             if msg is not None:
+                limited = (
+                    with_reply_limit(msg, session.reply_limit) if session.reply_limit else None
+                )
+                if limited is not None:
+                    # Unescaped, so the frame stays the size it came in; half a surrogate
+                    # pair, which UTF-8 cannot hold, is escaped again.
+                    text = json.dumps(limited, ensure_ascii=False, separators=(",", ":"))
+                    line = text.encode("utf-8", "backslashreplace") + b"\n"
                 try:
                     session.note_outbound(line, msg)
                     if "method" in msg and "id" in msg:
@@ -559,6 +633,8 @@ async def run_bridge(
                             _outstanding_ids.discard(_cparams["requestId"])
                 except (ValueError, TypeError):
                     pass
+                # Last: a bridge that ends while the copy is made still owes the answer.
+                line = await copy_for_call(session.server, session.sent_key, limited or msg) or line
             try:
                 # Serialize with _recaller_loop's _write_frame writes on the
                 # same socket: the write itself is whole-frame atomic, but a
@@ -681,6 +757,7 @@ async def run_bridge(
                                 # replayed handshake differently must not be
                                 # passed off as the same server.
                                 session.note_init_result(msg)
+                                line = client_init_line(line, msg)
                             line = session.granted_tools_list_line(line, msg)
                 except (ValueError, TypeError):
                     pass

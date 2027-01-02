@@ -309,6 +309,148 @@ all of them.
 If nothing is left, leave the slot empty. An empty `description` is better than
 a filler sentence.
 
+#### Settings pages: a name and a control
+
+A Settings page is stricter than the rest of the app. A person comes to change
+one thing, so the page shows names, controls and states, and the guide explains.
+
+- **Count what is visible before the reader opens or points at anything**, on
+  the page and in each group, before and after a change. Text from an info icon
+  goes to the guide, not onto the row, so no group gets longer. The one exception
+  is a consequence (the fourth point) that was not visible before.
+- **A row is a name and a control.** A good name needs no description. When a
+  row seems to need one, first try a better name ("Show words while I speak", not
+  "Streaming" and a line).
+- **A description is one line of about 10 words**, only where the name cannot
+  say it, in the person's words. No internals and no list of exceptions.
+- **What costs money, sends data out, deletes something or lowers protection is
+  that line.** It stays visible at the control where the person decides, never in
+  a tip, and only while it is true: a line about one provider shows while that
+  provider is picked.
+- **A choice of modes that changes protection** (an approval mode, which browser
+  the agent uses) shows one short line per option inside the open menu
+  (`optionSublines`), not on the page.
+- **An info icon is only for a choice that costs something when it is wrong**, in
+  one sentence. It is not where a cut paragraph goes: the guide is.
+- **One "Learn more" (`SettingsLearnMore`) at the foot of the page** opens the
+  guide in `src/kiro_crew/docs/`. What leaves the page is in the guide first.
+- **A state is one or two words** ("On", "Ready", "Needs sign-in"). An error says
+  what to do next.
+- **Options few people can judge sit in one closed group** ("More", "Advanced").
+  So do readings that only answer "why is it slow".
+
+Where question 2 above says to move an explanation to `hint`, a Settings page
+moves it to the guide unless the fourth or fifth point applies.
+
+#### How to write UI text
+
+For anyone who writes text that users see on a screen: buttons, settings, tips, empty pages, notifications, confirmations and errors. AI agents follow it too.
+
+The examples come from Kiro Crew. "Before" is the text we started from, and "After" is the better one.
+
+##### Before you write
+
+**Know the situation.** Answer these first. If you can't, look at the product before you write.
+
+- Who sees this text: everyone, or only a few users? What did they just do?
+- In which situations does it show?
+- What can users do next, in each situation?
+
+Then write for the users who really see it. Example: a note that shows only to users who edited a settings file may name that file. Most other texts shouldn't.
+
+**Ask if the text is needed at all.** Removing it is often the best edit.
+
+- Before: "Finish the sign-in in a browser on this computer." on a sign-in form.
+- After: no text.
+- Why: It was noise for most users, and an error already explains the problem to the few it affects.
+
+**Know when words aren't enough.** If you need a long explanation, or a text can't be true in every situation, the product may need to change. Say so, instead of writing around it.
+
+##### Write the text
+
+**1. Use the shortest, clearest wording.** Remove every word that doesn't help users understand or act. Don't say what users will see anyway after the next click.
+
+- Where: a line in the list of chats, when a message ended with an error.
+- Before: "Turn interrupted · Resume"
+- After: "Message failed"
+- Why: Users open the chat to see what happened, and the details are there.
+
+**2. Start with what users already know.** Use familiar words and the names on the screen. Leave out how the product works inside. Introduce a new concept only if users need it here, and explain it in a few words the first time.
+
+- Where: a file that users open and edit.
+- Before: "Only part of this file was loaded (it could not be read as UTF-8 and some characters were replaced). It can't be saved over the file on disk."
+- After: "You can't save changes to this file because some of its characters couldn't be read."
+- Why: Users know files, characters and saving. Most don't know UTF-8.
+
+**If users don't need a name for something, don't give it one.**
+
+- Where: a notification about a reminder that was due while its chat was closed.
+- Before: "Wake-up waiting in 'Team lunch'"
+- After: "Open 'Team lunch' to continue"
+- Why: "Wake-up" is a word from inside the product. Users only need to know what to do.
+
+**3. Make the text fit this place and moment.** For a simple action, say only the result. If something continues on another page, window or app, say what is done and what is left.
+
+- Before: "Sign-in approved. You can close this window and go back to Kiro Crew."
+- After: "Your company account is confirmed. You can close this window and go back to Kiro Crew to finish signing in."
+- Why: "Sign-in approved" sounds finished, but one step is left.
+
+**If a text stays on the screen, it must still be true later.** "Trying once more…" is wrong as soon as the retry is over. Such a text should change or go away.
+
+**4. Say each thing once.** Read the whole screen first. Repeat something only for a reason.
+
+- Before: one settings row explained the Claude Code sign-in in four places.
+- After: once, at the top of the row.
+
+**5. Be exact, and true every time the text shows.** State a cause only if you are sure. Don't use one vague error for many problems.
+
+- Before: "Your organization's security settings are blocking Kiro."
+- After: "Your message failed because your organization's security rules don't allow this connection to Kiro."
+- Why: "Blocking Kiro" doesn't say what is blocked. It sounds as if nothing works.
+
+Also:
+- **Say everything users will lose** when they are about to delete something. "Programs that use this connection won't be able to send messages anymore. Any messages they sent that the agent hasn't read yet will be deleted. This can't be undone."
+- **Don't write "it" or "this" if users can't tell what you mean.** In "It comes when you open the chat", nobody knows what "it" is.
+- **Say whose thing it is** when two products are on one screen: "If Claude Code's Auto mode is on…", not "In Auto mode…".
+
+**6. Give a next step that users can take from here.** Name the step: "try again", not "next steps". Put what users can do alone first. Mention an admin last, and only if they may have one.
+
+- Where: the settings page of a messaging channel that the organization turned off.
+- Before: "Your organization's security policy disables this channel. Its settings are unavailable and any configuration here would not take effect."
+- After: "You can't set up Discord because your organization turned it off. Use a different channel, or ask your admin to turn it on."
+
+**Check that the step really helps.** "Choose another way to sign in" is no help if the other ways don't work for these users. Name the one that does.
+
+**7. Speak to the user who is reading.** Say "you". If only some users can do something, say when it applies to them.
+
+- Before: "The Crew's owner can also do this in the Terminal panel here, if it's turned on."
+- After: "If you have access to this Crew's Terminal panel, you can run it there."
+
+**8. Start an error with what the user was trying to do.** Then say why it failed, if you are sure, and what to do next.
+
+- After: "Your message failed because your Kiro profile is no longer available. Choose another profile, then press Retry."
+
+**9. Make buttons and choices say what will happen.**
+
+- Where: buttons under a bot's notification that decide how later ones arrive.
+- Before: "Next time: Sooner | Later | Not needed"
+- After: "Next time, for notifications like this: Alert me | Show quietly | Hide"
+- Why: "Sooner" and "Later" sound like a time, but the time never changes.
+
+Also:
+- **Use the same word on the button and in the text.** If the button says "Retry", the text says "press Retry".
+- **Use the word the product already uses most.** Most of our buttons say "Retry", so a new one doesn't say "Try again".
+- **Say where a value comes from** if users can't see it: "Default (Kiro Agent)", "Inherited from config.json (Claude Code)".
+
+**10. Change texts that belong together.** A button, the line that confirms it, its setting and its tip use the same words. If you change one, change them all.
+
+##### Check the text
+
+1. **Look at it on the real screen,** in every situation where it shows.
+2. **Ask someone who hasn't seen it before,** and show them only the screen. Can they say what happened and what to do now? If not, rewrite it.
+
+#### Show, don't describe: the layout
+
 The layout follows the same rule:
 
 - **One job, one control.** A surface does not offer two controls for one job.
@@ -323,9 +465,11 @@ The layout follows the same rule:
   ("Last checked 5 min ago") only on a surface whose result it describes.
 
 `src/i18n/uiCopyLength.test.ts` fails when an English catalog value is longer
-than 40 words and is not in `src/i18n/uiCopyLength.baseline.json`. The baseline
-lists the values that were already longer, and it only shrinks. Delete a key
-from the baseline when its value is gone or is 40 words or fewer. Never add a
+than 40 words, or longer than 20 on a Settings page (`pages.settings.*` and
+`desktopAgent.card.*`), and is not in `src/i18n/uiCopyLength.baseline.json`,
+which has one list per cap. The lists hold the values that were already longer,
+and they only shrink. Delete a key from a list when its value is gone or is
+within that cap. Never add a
 key. When an edit renames a baselined key, bring that value under the cap. Move
 optional background to a doc, and keep what must stay visible on the screen.
 Text that goes to an agent instead of a reader is exempt: a schedule preset's
@@ -339,7 +483,7 @@ pull request.
 ### The markdown renderer
 
 `components/MarkdownRenderer.tsx` is the renderer's only import path. Its default
-export (the memoized component), its named exports and its module id are what
+export (the memoized component, wrapped by `withPeerMarkdown`), its named exports and its module id are what
 the consumers import and what more than 250 specs mock, so all three stay there. It
 is also the composition root: what has to be decided in one place lives in it,
 and every other concern has one owner under `components/markdown/`.
@@ -347,14 +491,16 @@ and every other concern has one owner under `components/markdown/`.
 | Owner | Holds |
 |---|---|
 | `MarkdownRenderer.tsx` | the ordered remark and rehype chains, and the parser built from them that the source repairs read (`AUTOLINK_PARSER`); `MD_COMPONENTS`, the element-to-renderer map, with the fence `code` override and the link overrides `MdAnchor` / `MdParagraph`; the per-block source passes and their order (`MarkdownBlock`); fence dispatch (`BlockRenderer`); the root component and its providers |
-| `markdown/remarkBase.ts` | the parse-side remark plugins (`REMARK_BASE_PLUGINS`: depth bound, CJK-friendly emphasis, GFM, CJK-friendly strikethrough, in that order) that the renderer and the rich-text copy share |
+| `markdown/remarkBase.ts` | the parse-side remark plugins (`REMARK_BASE_PLUGINS`: depth bound, CJK-friendly emphasis, GFM, CJK-friendly strikethrough, GFM alert callouts, in that order) that the renderer and the rich-text copy share; `REMARK_SOURCE_PLUGINS` is the same list without the callout pass, for the processors that write Markdown back out and for `PeerMarkdown`, which keeps a `> [!NOTE]` quote a quote |
 | `markdown/contexts.ts` | every context the pipeline's modules share, each created once; the facade re-exports the six public ones (`MediaApprovedCtx` stays private to `markdown/remoteMedia.tsx`, which both provides and reads it) |
 | `markdown/linkTargets.ts`, `markdown/pathReferences.ts` | what a link or code span points at: artifact routes, unfurl eligibility, open sessions, sidebar folder paths (folder-chip resolution); path candidates, `file:line` suffixes, probe resolution and activation |
 | `markdown/linkAddressTip.tsx` | a link's address bubble: which links show their address (`linkAddress`), the hover pause, and stepping aside for an app's link-preview card |
+| `markdown/filePeek.tsx`, `markdown/filePeekRead.ts` | a file link's hover peek, behind `dashboard.feature_previews.link_peeks`: the hover panel (opens on a resting mouse or keyboard focus, never on a press; the pointer can cross into it), the lines around the `:line` reference as plain text with the path as footer, and the one windowed `/api/file-read` behind it (`filePeekWindow`, the react-query key and the read's deadline) |
 | `markdown/sanitize.ts` | the tag and attribute allowlist (`rehypeSanitize`) and `remarkVerbatimUnknownTags` |
 | `markdown/contentDirection.ts` | semantic direction for sanitized prose and technical text, and direction/language attributes forwarded by styled overrides |
 | `markdown/treeTransforms.ts` | fenced-code marking, block unwrapping, soft breaks, source positions, position-stable root keys |
 | `markdown/streamingEffects.ts` | the streaming tail's glow, reveal and caret |
+| `markdown/parseCache.ts` | the bounded cache of parsed blocks, so a transcript row that mounts again does not parse its markdown again; `ParsedMarkdown` builds the key |
 | `markdown/linkBoundaryRepair.ts` | the source-level link repairs gated on remark's own parse: CJK autolink boundaries and refused link destinations |
 | `markdown/elements.tsx` | the restyle-only element overrides and the sanitizer-derived attribute forwarding they share (`sp` / `spa`) |
 | `markdown/typography.ts` | the heading, list, table-cell and inline-run class strings `markdown/elements.tsx` and the Office preview's `OfficeBlockList` (`FileRenderers.tsx`) both render; `markdownTypographyParity.test.tsx` pins the two surfaces to it |
@@ -365,6 +511,7 @@ and every other concern has one owner under `components/markdown/`.
 | `markdown/ImgWithFallback.tsx`, `markdown/remoteMedia.tsx` | images and local video and audio players (local-path routing, the layout reserve for an image or a video, the broken-image chip) and the click-to-load gate for remote images, video and audio |
 | `markdown/MermaidBlock.tsx` | lazily loaded mermaid, its `initialize` config (`securityLevel: 'strict'`), and the diagram's box and font gates, source view and downloads |
 | `markdown/Lightbox.tsx` | the image viewer and `dispatchLightbox` |
+| `markdown/PeerMarkdown.tsx` | another machine's text (`PeerContentCtx`, a connected crew's room message): `withPeerMarkdown` hands it from the default export to `PeerMarkdown`, which draws an allowed list of node types and shows every other node as the text it was written as |
 
 Prose blocks resolve their own direction with the browser's native first-strong
 algorithm; an explicitly authored direction on a block or container takes
@@ -431,6 +578,7 @@ so the panel's effects keep one order.
 | `useMarkdownPanelFileState.ts` | the file's knowledge-library and artifact-library state |
 | `MarkdownPanelBody.tsx` | the body's blocks: comment hint, missing-file banner, empty-diff notice, diff view, comment overlay, find bar |
 | `markdownPanelSourcePos.ts` | where a selection sits in the source (`resolveSourcePos`, `findCoords`) |
+| `markdownPanelFrontmatterAnchor.ts` | where a comment sits relative to the frontmatter strip: the part (and the strip field) a new comment records, and where a saved comment's quote is found again |
 | `useMarkdownPanelFind.ts` | the CSS Custom Highlight registry and preview find (Cmd+F) |
 | `useMarkdownPanelDisk.ts` | the disk truth (the panel's reads, the catch-up latch, the watch, the missing-file retry, the last-copy rescue) and the working-tree diff against HEAD |
 | `useImageBoxComments.tsx` | image box comments: the box draft and its typed text (`useImageBoxDraft`), and the host the rendered images read plus the box composer (`useImageBoxHost`) |
@@ -547,7 +695,7 @@ component moved whole, so each one registers its hooks in its BASE order.
 | `SecurityPanelLayers.tsx` | the defense-in-depth layer registry (`FEATURES` and its catalog keys) and its section |
 | `SecurityPanelGovernance.tsx` | the governance-policy viewer, its scope labels and planes, the central-distribution block |
 | `RemoteCrewPanel.tsx` | the panel component: both tabs, every query and mutation, the launch form |
-| `remoteCrewPanelModel.ts` | launch-job predicates, the remembered launch-form keys, the size tiers, the sign-in failure sentences |
+| `remoteCrewPanelModel.ts` | launch-job predicates, the remembered launch-form keys, the size tiers (re-exported from `utils/crewSizeTiers.ts`), the sign-in failure sentences |
 | `RemoteCrewPanelLaunch.tsx` | the setup tab's size, provisioner and prerequisite cards, the launch progress card, the sign-in block |
 | `RemoteCrewPanelCrewRow.tsx` | one crew row (badges, lifecycle actions, inline edit) and the fargate turn-API URL field |
 | `RemoteCrewPanelRestartBanner.tsx` | the "on, but not active yet" banner and its gateway restart button |
@@ -562,7 +710,7 @@ owners keep their own Settings* primitives and settings-search anchors: each `.t
 owner is mapped to its facade's tab in `PANEL_TAB_MAP`
 (`website/scripts/settingsExtract.ts`), so the extractor and the manual-anchor check
 read them where they are. The size tiers `test/test_cloud_sizes_ui_parity.py` pins
-live in `remoteCrewPanelModel.ts`.
+live in `website/src/utils/crewSizeTiers.ts`.
 
 ## Accessibility
 
@@ -656,8 +804,9 @@ input has focus — the Ctrl+digit session jumps and the Settings chord among
 them. A dialog holding unsaved input must stop those chords, or one mistyped
 Ctrl+digit navigates away and unmounts the dialog with the draft still in it.
 
-A window that answers no shell chord at all, the desktop agent's panel
-(`/desktop-agent`, `lib/framedWindow.ts`), passes `chordsOff` to
+A window that answers no shell chord at all, the desktop agent's panel or its
+permission guide (`/desktop-agent`, `/desktop-agent/guide`,
+`lib/framedWindow.ts`), passes `chordsOff` to
 `useShellKeyboard`. That registers none of the `useKeyboardShortcuts` listeners
 (its `off`, which also covers the chords that ignore `disabled`), no palette
 trigger and no instance digits; Escape still stops a reply being read aloud.
@@ -763,7 +912,9 @@ prose enters its tree only through `rehype-raw`. In the chain
 the two passes between `rehype-raw` and `rehypeSanitize` only mark and restructure
 the tree; they add no attribute the sanitizer would not judge. Every pass that injects
 elements of its own (the streaming effects, the redaction markers, the stable
-root keys) is appended after sanitize. Two fences take other paths: a widget
+root keys) is appended after sanitize. In a person's own message (`renderUserContent`) no raw
+HTML reaches that chain: `remarkLiteralHtml` turns it into the text that was
+typed. Two fences take other paths: a widget
 renders in `WidgetFrame`'s sandboxed iframe, and `MermaidBlock` inserts the SVG
 mermaid drew under `securityLevel: 'strict'`. The allowlist and the verbatim pass
 below live in `components/markdown/sanitize.ts`; the facade re-exports both, so a
@@ -813,6 +964,12 @@ line number, in a desktop-app window whose gateway the shell confirms is on this
 machine (`canPickFolderNatively`); a plain click is unchanged. A line number takes
 it only where every hunk header carries numbers, and never on a tool call's edit
 card, which counts the replaced text from 1.
+
+In any embedded pane, a plain click on a link with no target to another origin
+opens with `window.open` too (`lib/paneLinkOpen.ts`, installed by
+`EmbeddedHostBridge`), so it goes where a `target="_blank"` link goes: the system
+browser in the desktop app, a new tab in a browser. Followed in place, it would
+take the pane off the crew, and the hub's `frame-src` refuses most sites.
 
 How a refused destination RENDERS is part of the contract: the
 transform's rejection sentinel is `''`, and `MdAnchor`'s `!href` guard renders
@@ -913,6 +1070,35 @@ updates through `queryClient.setQueryData`.
 Query keys are arrays whose first element names the resource, kebab-case:
 `['mcp-servers']`, `['agents-installed']`, `['agent-detail', name]`. Append the
 parameters a fetch varies on, so a stale entry cannot serve a different subject.
+
+Reads take turns at the read gate (`src/api/readGate.ts`), so they cannot hold every
+connection a send needs. The read that fills what a person just opened goes ahead of
+the background re-reads: write the `queryFn` of a page's or a panel's own list as
+`ctx => frontUntilRead(ctx, () => api.things())`, which fronts the read until the query
+holds data and puts every re-read under it in the ordinary line. A list drawn in
+folders fronts its folder read too, or the rows are drawn flat and then regrouped. A
+read that only decorates rows already on screen waits for them instead
+(`pages/chat/page/transcriptPainted.ts`). A module that calls the browser's own `fetch`
+for a `GET` takes no place at the gate: use the transport, or `gatedRead`.
+
+A load of the chat page puts the session list and the open chat on screen before
+anything else is asked (`src/lib/firstScreen.ts`): meanwhile the gate keeps back every read
+that is not marked `asFirstScreenRead`. While the gateway is still starting no other read would
+be answered, and it would take the connection of a chat the person opens. Mark one only if that
+screen is wrong without it. A `withDeadline` around a read that is kept back starts when the read
+goes out.
+A layer nobody can use before then mounts inside `AfterFirstScreen`.
+
+A request about a chat that a starting gateway has not brought back yet is answered
+`409 session_loading`. The transport asks again for up to a minute, a read by itself and the
+changes to one chat in the order they were made (`src/api/sessionLoading.ts`; session.md
+"Requests naming a tab the startup restore still owes"), so a caller keeps its skeleton or its
+optimistic row, does not retry, and takes a rejection as final. An approval and an approval
+mode are asked once; a caller whose address does not say it carries one sends it inside
+`askedOnce`, and so does a read whose caller would rather go on without the answer. A query
+that reads a chat, or every chat, hands its `signal` to the read
+(`queryFn: ({ signal }) => api.sessionSummary(slot, signal)`): without it the read is asked
+again after the last reader has left, and holds back the reads of the page they are on.
 
 Real-time updates arrive on a single WebSocket at `/api/ws`, read through
 `useWebSocket`, which reconnects with capped exponential backoff (1s doubling to a
@@ -1018,6 +1204,13 @@ What a merge has to hold:
   shared `jsonEqual` (`utils/structuralEqual.ts`) rather than writing a second
   comparator — it already holds both properties, and a private copy is a second
   set of guarantees to keep in sync.
+- **Pay for an unchanged row once.** A delta hands on the rows it did not change
+  as the same objects, so remember by that object the row it is shown as: a list
+  with one new row then copies and compares one (`store/dashboard/listRows.ts`).
+  When only one of two writers sends a field, its empty value stays off the row
+  (`owner_drafting: false`), or each writer's list changes every row back. Its
+  other values stay on, because a reader can compare every field of a row
+  (`useLaunchedDraftDiscard`).
 
 `applySlots` in `dashboardSlice.ts` is the reference implementation, driving both
 authoritative writers (`sseSlots` and the `fetchSlots` refetch);
@@ -1032,7 +1225,7 @@ than a counterexample: `sseStatus` replaces `state.status` as a whole object tha
 several panels subscribe to entirely. Converting it is worthwhile but is its own
 change: its consumers need narrowing first, or the merge buys nothing.
 
-Four habits belong to the same concern:
+Five habits belong to the same concern:
 
 - **Subscribe narrowly.** A selector returning a whole map re-renders its
   component on any write to any member; pass `shallowEqual` when the component
@@ -1061,6 +1254,10 @@ Four habits belong to the same concern:
 - **Pass a memoized row only what it reads.** A row behind `memo` re-renders
   whenever any prop changes, so a host value the row ignores is not passed at
   all.
+- **Find a row by its key in the index.** `slotRowByKey` (`src/store/slotIndex.ts`)
+  answers in a selector, and `slotDraftByKey` beside it in a reducer, where a
+  `find` makes a draft of every row it passes. A frame can name every row, and a
+  scan for each is the square of the list.
 
 ## Animations
 
@@ -1167,7 +1364,8 @@ files own it:
   order. Each is one contiguous slice of the cascade, so some also hold a
   neighbouring rule that has no file of its own; those strays are named:
   - `font-faces.css` owns every `@font-face`: the script-fallback and
-    straight-quote aliases, the brand faces and OpenDyslexic.
+    straight-quote aliases, the brand faces, OpenDyslexic and Atkinson
+    Hyperlegible Next / Mono.
   - `design-tokens.css` owns the custom properties every theme shares and the
     default dark and light palette.
   - `theme-palettes.css` owns one `[data-theme]` block pair per named theme.
@@ -1358,9 +1556,83 @@ editor changes. Editable live diffs use the same
 predicate and degrade to the ordinary editable file surface rather than becoming
 read-only; the editor reports that drop through `onLiveDiffDegraded`, and a
 Files panel tab in diff mode then shows a clean buffer's read-only diff view in
-its place. There, and only on the visible tab, the pair starts its worker diff
-without the click (`autoLineByLine`); chat file cards and the Turn Diff tab stay
-click-to-start. Do not duplicate or weaken the limits at call sites.
+its place. An opened, visible pair starts its diff without the click
+(`autoLineByLine`): the visible Files panel tab, an opened chat file card and
+the standalone diff tab. A closed transcript card mounts no pair, so it computes
+nothing. When the caller names the file (`gatewayDiff`, set only when the two
+texts are exactly what the gateway reads, such as a clean buffer against HEAD),
+the gateway computes the patch (`components/largeDiff/gatewayPatch.ts`) and the
+browser worker runs only when the gateway has no patch to give. Do not
+duplicate or weaken the limits at call sites.
+
+## Any-size file diffs
+
+The Files panel's diff mode and the chat Changes tab read a file's diff from the
+gateway (`/api/file-diff/*`, client `src/api/fileDiff.ts`, wire types
+`src/api/fileDiffTypes.ts`). When the summary carries `small`, the panel keeps
+the in-panel pair above. Otherwise, and for every byte-backed type
+(`BYTE_BACKED_FILE_TYPES`), it mounts `PagedFileDiff`
+(`src/components/largeDiff/`, loaded on first use through `lazyRetry` in
+`MarkdownPanelBody.tsx`, so the first page load does not carry it): a header with the change counts, a base picker
+(HEAD, the staged copy, the chat's snapshot when a slot is given, or a named
+commit), a view switcher from `summary.views` and "Open in <editor>"; a body of
+hunks fetched a page at a time as the reader scrolls, each on the `PierrePatch`
+surface (so plain-diff mode holds), with each gap of unchanged lines expandable
+through the lines API. `media` shows the two versions side by side
+(`largeDiff/MediaSides.tsx`: `<img>` for an image or SVG, the browser's PDF
+renderer, a video or audio player, each read from `/api/file-diff/blob`; an
+added or deleted side is left out), and `cells` of a csv or sheet is drawn as
+the hunk list. The hunk list pages through one frame (`HunkPages`): a loading state, a blocking
+`ErrorNotice` with a retry when the first page fails, the next page read as its
+sentinel nears the viewport (or by the Load more button), and an inline notice
+with a retry when a later page fails; a failed read is never drawn as an empty
+diff. A hunk segment with
+`line_cut` says the line was cut and offers the file's download. A hunks or
+lines read that answers 404 `diff_expired` refetches the summary and resets the
+diff's page and context queries (`largeDiff/diffRecovery.ts`), by itself once
+per `diff_id` and from each retry after that. A lines page may hold fewer lines
+than asked (the gateway caps its bytes), so a gap advances by the lines that
+came back, and the next press starts after the last one shown. Each page an
+expanded gap read is drawn as its own context-only `PierrePatch` at its own
+old/new lines (`contextPatches`), so no patch string grows with the pages; each
+gap is keyed by its `diff_id` and coordinates (`gapKey`), so another base or
+view starts with nothing expanded. A media side that fails to load (a
+`diff_expired` blob read, a decode failure, or a PDF frame that loaded the
+gateway's JSON answer instead of the file) says so in its place in an
+`ErrorNotice` with a retry;
+the first failure per `diff_id` runs the `diff_expired` recovery, and the retry
+runs it again and then remounts that side. A save, and a
+watched read that found new bytes, mark the path's summaries stale beside
+`['file-diff', path]` (`invalidateFileDiffs` / `invalidateFileDiffSummaries` in
+`largeDiff/fileDiffQueries.ts`); a refetched summary of changed bytes names a
+new `diff_id`, so its pages move to new keys. The credential-redaction purge
+(`purgeDocumentBodiesForRedactionChange`) resets, and so cancels, every family
+in `FILE_DIFF_PAGED_QUERY_FAMILIES` (summary, hunks, lines) beside
+`['file-read']` and `['file-diff']`. The chat's session-file-diff answer for a
+change held as stored whole sides (`snapshot: true` with `available: false`, or
+any `before_blob` / `after_blob`; `isSnapshotBackedDiff`) is never drawn as its
+empty inline pair: `SessionFilesList` hands it to `onOpenSnapshotDiff` when the
+host gives one, else opens the working-tree diff. The side panel gives one:
+`openSnapshotDiff(path, slot, change)` opens the same `diff:<path>` tab with
+`snapshotSlot` set, `snapshotChange` naming the recorded edit (its Edited
+row's `ts` and the blob ids, `recordedChangeId`) and no texts, and its body is
+`PagedFileDiff` with the `snapshot` base, that slot and `change`, which is in
+the summary's query key (never sent), so re-opening the tab for a newer edit of
+the file reads a fresh diff. The dashboard branch of the App SDK's
+`SessionChanges` passes the edit's `ts` as `change` the same way. The App SDK's
+`SessionChanges` with an app's client, whose scoped client
+cannot reach the owner-only paged routes, says the diff is unavailable. Every `FileDiffReason` renders as
+its own blocking notice (the main read failed) with one action: retry, download
+the file, or choose another base. "Open in <editor>" (the header, and each hunk at
+its first new line; only the `text` view keeps the file's own line numbers, so
+another view, a diff that replaced a credential (a multi-line secret collapses
+and shifts every later line), or a recorded chat edit (the link opens the file on
+disk now, which a later edit may have shifted), links the header to line 1 and its hunks to no line,
+`keepsSourceLines`) reuses `remoteEditorUrl` when `dashboard.remote_editor`
+names an editor and a host, else the local `<editor>://file` link
+(`editorFileUrl` in `DiffBlock.tsx`, `kiro` unless the setting names `vscode`)
+once the desktop shell says the gateway runs on this machine; with neither, or
+for a deleted file, no action shows.
 
 ## Typography scale
 

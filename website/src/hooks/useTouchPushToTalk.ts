@@ -108,6 +108,13 @@ export function holdZone(dx: number, dy: number, draftZone: boolean, sendZone = 
 
 type Phase = PttPhase
 
+/**
+ * Why a gesture ends, which decides what becomes of its capture: `commit` keeps
+ * what was said, `discard` is the person or the system throwing it away, and
+ * `abandon` is the target going away under a press nobody ended.
+ */
+type GestureEnd = 'commit' | 'discard' | 'abandon'
+
 export interface UseTouchPushToTalkOpts {
   /**
    * The element the gesture binds to, or null when it is not mounted.
@@ -345,7 +352,7 @@ export function useTouchPushToTalk(
   /**
    * Leave any armed/holding state, committing (`stop`) or discarding as told.
    *
-   * `commit` is the CALLER's intent; `voice.recording` is the veto. A release
+   * `end` is the CALLER's intent; `voice.recording` is the veto. A release
    * that beats the permission grant has nothing to commit, and `stop()` on a
    * session whose capture never began is a no-op that leaves the startup to go
    * live afterwards with nobody watching it — so only `cancel()` can end that
@@ -353,15 +360,24 @@ export function useTouchPushToTalk(
    *
    * `intent` comes only from a release the person chose; the cap timer and a
    * hidden page commit without one, so they never send.
+   *
+   * A hold whose capture already ended on its own (the browser ended or muted
+   * the track, or another surface stopped it) is draining its transcript, and
+   * `cancel()` would throw that away. Only a `discard` does: a commit has
+   * nothing left to stop, and a target going away is nobody's choice. A startup
+   * still pending is different: only `cancel()` can end that window.
    */
-  const disarm = useCallback((commit: boolean, intent?: StopIntent) => {
+  const disarm = useCallback((end: GestureEnd, intent?: StopIntent) => {
     const was = phaseRef.current
+    // Read before `setOwner(null)`, which disowns a pending startup.
+    const startPending = session.startPending()
     toIdle()
     if (was === 'idle') return
     session.setOwner(null)
+    const endedOnItsOwn = was === 'holding' && !voiceRef.current.recording && !startPending
     // `arming` never commits: the press never became a hold, so there is at most
     // a locally-buffered fragment and `cancel()` drops it unsent.
-    if (commit && was === 'holding' && voiceRef.current.recording) {
+    if (end === 'commit' && was === 'holding' && voiceRef.current.recording) {
       /*
        * Only THIS path can produce a drain worth naming. `settling` used to be
        * inferred as "idle and something is recording", which is not the same
@@ -373,9 +389,9 @@ export function useTouchPushToTalk(
        */
       setDraining(true)
       voiceRef.current.stop(intent)
-    } else voiceRef.current.cancel()
+    } else if (end === 'discard' || !endedOnItsOwn) voiceRef.current.cancel()
   }, [toIdle, session])
-  coreSeamsRef.current.disarm = disarm
+  coreSeamsRef.current.disarm = commit => disarm(commit ? 'commit' : 'discard')
 
   /**
    * Give up whatever this gesture owns because its TARGET is going away — hold
@@ -389,13 +405,15 @@ export function useTouchPushToTalk(
    * released on into a composer they had already navigated away from.
    *
    * A press in flight is DISCARDED, for the same reason `pointercancel` is: the
-   * user never chose to finish, so there is no choice to honour.
+   * user never chose to finish, so there is no choice to honour. A capture that
+   * already ended on its own is not in flight, and it is what takes the target
+   * away once a partial is in the composer, so `disarm` leaves it draining.
    *
    * This is the ONLY teardown path — a gesture can only exist once a target has
    * existed, so every way one can end runs through here.
    */
   const abandon = useCallback(() => {
-    if (phaseRef.current !== 'idle') disarm(false)
+    if (phaseRef.current !== 'idle') disarm('abandon')
   }, [disarm])
 
   useEffect(() => {
@@ -484,8 +502,8 @@ export function useTouchPushToTalk(
        */
       // The draft and send zones are read the same way, from the release position.
       const zone = zoneAt(e)
-      if (zone === 'cancel') { disarm(false); return }
-      if (phase === 'holding') { disarm(true, zone === 'draft' ? undefined : zone === 'send' ? 'send' : 'finish'); return }
+      if (zone === 'cancel') { disarm('discard'); return }
+      if (phase === 'holding') { disarm('commit', zone === 'draft' ? undefined : zone === 'send' ? 'send' : 'finish'); return }
       /*
        * A sub-threshold tap DISCARDS. Capture opened on the pointerdown so the
        * opening word is never clipped, but a press that never became a hold is
@@ -498,7 +516,7 @@ export function useTouchPushToTalk(
        * press, so a fragment really was dropped, and the most likely first gesture
        * on a new control is a tap. Saying nothing there teaches nothing.
        */
-      disarm(false)
+      disarm('discard')
       showTapCue()
     }
 
@@ -507,7 +525,7 @@ export function useTouchPushToTalk(
       // The system took the gesture. The user never released, so there is no
       // choice to honour — discard rather than send something they were still
       // in the middle of.
-      disarm(false)
+      disarm('discard')
     }
 
     const onVisibility = () => {
@@ -515,7 +533,7 @@ export function useTouchPushToTalk(
       // Backgrounded mid-gesture. A hold has real audio and the user was
       // speaking, so commit it; an arming press has nothing worth keeping.
       // Nothing survives its own gesture, so an idle machine owns no microphone.
-      disarm(phaseRef.current === 'holding')
+      disarm(phaseRef.current === 'holding' ? 'commit' : 'discard')
     }
 
     el.addEventListener('pointerdown', onPointerDown)

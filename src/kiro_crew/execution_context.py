@@ -7,6 +7,7 @@ boundary and do not grant transport, app, owner or governance permissions.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import sys
 from collections import OrderedDict
@@ -1077,6 +1078,30 @@ def read_session_execution(
     if line_state != METADATA_LINE_READABLE:
         reason = _unreadable_reason_for(line_state)
         raise _unavailable(reason)
+    return _execution_of(session_key, record, required=required, repair_project=repair_project)
+
+
+def read_session_execution_from(
+    session_key: str, record: dict[str, Any]
+) -> ExecutionContext | None:
+    """:func:`read_session_execution`, for a caller that has just read the session's
+    metadata line: *record* is that line, and the transcript is not opened again."""
+    if session_key.startswith("subagent:"):
+        # Its carrier is the run's own state, not a transcript's line.
+        return read_session_execution(session_key)
+    with _EXECUTION_LOCK:
+        live = _LIVE_EXECUTIONS.get(_live_key(session_key))
+    return live if live is not None else _execution_of(session_key, record)
+
+
+def _execution_of(
+    session_key: str,
+    record: dict[str, Any],
+    *,
+    required: bool = False,
+    repair_project: str | None | object = ...,
+) -> ExecutionContext | None:
+    """The execution the readable metadata line *record* carries for the session."""
     execution = execution_from_record(record, required=required)
     if execution is not None:
         # Only contextual binding resolution can prove the active project. A
@@ -1617,8 +1642,14 @@ def bind_session_execution(
     replace_existing: bool = False,
     expected: ExecutionContext | None | object = ...,
     vouch: bool = False,
+    created_at: str = "",
+    unless_bound: bool = False,
 ) -> None:
     """Publish inside the session's own record, preserving concurrent identity.
+
+    ``created_at`` is the chat's own creation time. It is written only when this
+    write creates the record's line (judged under the write's lock), so a new chat
+    keeps one creation time and an existing line keeps its own, or its lack of one.
 
     ``vouch=True`` additionally claims own-store authority for the published
     identity, and ONLY a caller whose store was established independently of the
@@ -1642,6 +1673,19 @@ def bind_session_execution(
     execution carrier exists, it is folded into the candidate before this function
     chooses a publication branch. A persistent replacement of a restricted record
     therefore takes the live-only restricted branch and writes no store identity.
+
+    ``unless_bound=True`` skips the persistent merge when line 0 already holds every
+    field it would write, after every check this bind makes. It runs none of the merge's
+    row checks, so a bare ``\\r`` row stays as it is until a write rewrites the file,
+    and a chat with a row that is not UTF-8 keeps its file. A metadata read finds the
+    chat's last state line through ``history_state_places``, which searches the whole
+    file once when the file does not match its note, as after a replacement without
+    ``history_state_places.replaced``. A plain chat's turn reads the record without the
+    lock first, in its admission and at the start of this bind
+    (``read_session_execution``), so that search falls on the skip's read under the
+    lock only when the mismatch arises between this bind's own read and the lock. Only
+    a plain chat's turn, which binds on every admission, passes it; every other caller
+    keeps the merge's row checks.
     """
     from kiro_crew.history import ConversationLog
 
@@ -1717,7 +1761,37 @@ def bind_session_execution(
         "memory_store": execution.store.legacy_name,
         "memory_mode": execution.memory_mode,
     }
-    if not log.update_metadata_if(session_key, fields, lambda meta: _carrier_still(meta, current)):
+
+    def still(meta: Mapping[str, Any]) -> bool:
+        # Only when this write creates the record's line: a legacy line without
+        # one keeps its first-message fallback, and a later writer's line its time.
+        if created_at and metadata is not None and not meta:
+            fields["created_at"] = created_at
+        else:
+            fields.pop("created_at", None)
+        # A line that names no store already says ``""``: writing the key, which the
+        # next slot save drops again, would copy the whole transcript every turn.
+        fields["memory_store"] = execution.store.legacy_name
+        if not (fields["memory_store"] or meta.get("memory_store")):
+            del fields["memory_store"]
+        return _carrier_still(meta, current)
+
+    bound = False
+    if unless_bound:
+        # Under the lock the merge's compare-and-set takes, so a binding committed
+        # just before this read lands before it.
+        with log._locked(session_key):
+            line, readable = log.get_metadata_status(session_key)
+        # ``still`` first: it sets this line's creation-time and empty-store entries.
+        bound = (
+            readable
+            and still(line)
+            and all(
+                name in line and json.dumps(line[name]) == json.dumps(value)
+                for name, value in fields.items()
+            )
+        )
+    if not bound and not log.update_metadata_if(session_key, fields, still):
         raise _unavailable("session changed during admission")
     # Vouch for what was just committed, AFTER the compare-and-set above, so this
     # process never vouches for an identity the durable record does not carry.

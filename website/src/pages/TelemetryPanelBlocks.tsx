@@ -367,7 +367,8 @@ export function Histogram({
 // language, with the share of the window's spend it applies to.
 
 function adviceText(a: SpendAdvice): string | null {
-  const share = fmtPercent(a.share_pct / 100)
+  // The gateway sends a share short of the whole as at most 99.9, which reads "99%", not "100%".
+  const share = fmtPercent(a.share_pct >= 99 && a.share_pct < 100 ? 0.99 : a.share_pct / 100)
   if (a.id === 'high_context') {
     return i18nT('pages.telemetryPanel.advice_high_context', { share, tokens: fmtCompact(a.tokens) })
   }

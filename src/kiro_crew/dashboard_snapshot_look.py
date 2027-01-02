@@ -1,4 +1,4 @@
-"""The look a dashboard snapshot is drawn in: the tab's default light theme and Tailwind.
+"""The look a dashboard snapshot is drawn in: the tab's default theme and Tailwind.
 
 The Dashboard tab does not show a crewmate's page as the gateway composes it. It wraps
 the page in its own sandbox document (``website/src/lib/widgetSrcdoc.ts``
@@ -9,8 +9,10 @@ rest of ``THEME_VAR_NAMES``) and the same-origin Tailwind v4 runtime. A page tha
 A snapshot has no browser to read the person's theme from, so it is drawn in the
 dashboard's DEFAULT LIGHT theme: :data:`LIGHT_TOKENS`, copied from the
 ``[data-theme="light"]`` block of ``website/src/styles/design-tokens.css`` and pinned to
-it by a test that fails on drift. A person on another theme pack or in dark mode sees
-other colours, and the snapshot tool says so.
+it by a test that fails on drift. A Bot that asks for the dark scheme gets the DEFAULT
+DARK theme instead: :data:`DARK_TOKENS`, from the ``[data-theme="dark"]`` block and
+pinned the same way, with the body marked ``data-mode="dark"`` as the tab's frame marks
+it. A person on another theme pack sees other colours, and the snapshot tool says so.
 
 The Tailwind runtime and its ``</script`` escape are :mod:`kiro_crew.publish_sync`'s,
 which inlines the same file for a published widget: one reader, one escape. The body's
@@ -40,6 +42,7 @@ LIGHT_TOKENS: Final[dict[str, str]] = {
     "--border": "#e4e4e7",
     "--border-strong": "#d4d4d8",
     "--accent": "#047558",
+    "--accent-fg": "#fff",
     "--accent-hover": "#059669",
     "--accent-subtle": "rgba(4,117,88,.12)",
     "--ok": "#16a34a",
@@ -50,6 +53,38 @@ LIGHT_TOKENS: Final[dict[str, str]] = {
     "--danger-subtle": "rgba(220,38,38,.1)",
     "--info": "#0891b2",
 }
+
+#: The dashboard's default dark theme, for the same names. Pinned to the
+#: ``[data-theme="dark"]`` block of ``design-tokens.css`` by ``test_dashboard_snapshot.py``.
+DARK_TOKENS: Final[dict[str, str]] = {
+    "--bg": "#12141a",
+    "--bg-elevated": "#1a1d25",
+    "--bg-hover": "#262a35",
+    "--card": "#181b22",
+    "--card-fg": "#f4f4f5",
+    "--text": "#e4e4e7",
+    "--text-strong": "#fafafa",
+    "--muted": "#909098",
+    "--muted-strong": "#52525b",
+    "--border": "#27272a",
+    "--border-strong": "#3f3f46",
+    "--accent": "#00d492",
+    "--accent-fg": "#000",
+    "--accent-hover": "#34d399",
+    "--accent-subtle": "rgba(4,117,88,.2)",
+    "--ok": "#22c55e",
+    "--ok-subtle": "rgba(34,197,94,.12)",
+    "--warn": "#eab308",
+    "--warn-subtle": "rgba(234,179,8,.12)",
+    "--danger": "#ef4444",
+    "--danger-subtle": "rgba(239,68,68,.12)",
+    "--info": "#0891b2",
+}
+
+#: The schemes a snapshot can be drawn in, the default first.
+SCHEMES: Final[tuple[str, ...]] = ("light", "dark")
+
+_TOKENS: Final[dict[str, dict[str, str]]] = {"light": LIGHT_TOKENS, "dark": DARK_TOKENS}
 
 #: The tab's aliases for names some pages use (``THEME_VAR_ALIASES``).
 ALIASES: Final[dict[str, str]] = {
@@ -69,32 +104,47 @@ NO_RUNTIME: Final[str] = (
 )
 
 
-def theme_css() -> str:
-    """The tab's theme stylesheet (``buildThemeCss``) over :data:`LIGHT_TOKENS`.
+def theme_css(scheme: str = "light") -> str:
+    """The tab's theme stylesheet (``buildThemeCss``) over *scheme*'s tokens.
 
     Without the tab's base body style: the tab puts that ahead of the frame's own
     host stylesheet, which then sets the body's padding and font, and this prefix sits
     after it, so carrying it here would override the frame instead."""
-    declarations = [f"{name}:{value}" for name, value in LIGHT_TOKENS.items()]
+    declarations = [f"{name}:{value}" for name, value in _TOKENS[scheme].items()]
     declarations += [f"{alias}:var({target})" for alias, target in ALIASES.items()]
     return (
-        f":root{{{';'.join(declarations)};color-scheme:light}}"
+        f":root{{{';'.join(declarations)};color-scheme:{scheme}}}"
         "html{background:var(--bg)}body{background:var(--bg);color:var(--text)}"
     )
 
 
-def look_prefix() -> tuple[str, str]:
-    """``(markup, "")`` to put in front of the page, or ``("", reason)`` when there is
-    no built runtime to draw it with."""
+def _mode_marker(scheme: str) -> str:
+    """A script that marks the body with *scheme* the way the tab's frame does, or ``""``.
+
+    The composed document opens its body marked light (``dashboard_frame.OFFLINE_MODE``);
+    the marker runs before the Tailwind runtime and the page, so both read the dark mark
+    from their first line."""
+    from kiro_crew.dashboard_frame import MODE_ATTRIBUTE, OFFLINE_MODE
+
+    if scheme == OFFLINE_MODE:
+        return ""
+    return f'<script>document.body.setAttribute("{MODE_ATTRIBUTE}","{scheme}")</script>\n'
+
+
+def look_prefix(scheme: str = "light") -> tuple[str, str]:
+    """``(markup, "")`` to put in front of the page, drawn in *scheme* (one of
+    :data:`SCHEMES`), or ``("", reason)`` when there is no built runtime to draw it with."""
     from kiro_crew.publish_sync import _SCRIPT_CLOSE_RE, _tailwind_runtime_js
 
+    if scheme not in _TOKENS:
+        raise ValueError(f"unknown scheme {scheme!r}")
     runtime = _tailwind_runtime_js()
     if not runtime:
         return "", NO_RUNTIME
     escaped = _SCRIPT_CLOSE_RE.sub(lambda m: "<\\/" + m.group(1), runtime)
     return (
-        f'<style type="text/tailwindcss">{TAILWIND_DIRECTIVES}</style>\n'
-        f"<style>{theme_css()}</style>\n"
+        _mode_marker(scheme) + f'<style type="text/tailwindcss">{TAILWIND_DIRECTIVES}</style>\n'
+        f"<style>{theme_css(scheme)}</style>\n"
         f"<script>{escaped}</script>\n",
         "",
     )

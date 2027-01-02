@@ -11,9 +11,14 @@ import ctypes
 import fnmatch
 import os
 import platform as _plat
+import signal
 import stat
 import struct as _struct
 import sys
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from kiro_crew.sandbox_launcher_program import _SockFprog
 
 
 # -- the launcher program continues below this line --
@@ -556,10 +561,6 @@ def install_seccomp(launch):
     _insns = seccomp_program(_machine)
     _prog_bytes = b"".join(_insns)
 
-    class _SockFprog(ctypes.Structure):
-        # struct sock_fprog { unsigned short len; struct sock_filter *filter; }
-        _fields_ = [("len", ctypes.c_ushort), ("filter", ctypes.c_char_p)]
-
     _fprog = _SockFprog()
     _fprog.len = len(_insns)
     _fprog.filter = _prog_bytes
@@ -717,7 +718,14 @@ def exec_agent(launch, argv):
     one FATAL line naming the command and the reason, then exit 1. The exception's
     own text names no path, and a traceback puts it last, where a caller that keeps
     the head of stderr cuts it off.
+
+    The agent gets SIGPIPE and SIGXFSZ at the default, as ``subprocess`` gives them to
+    a child: this interpreter ignored both at startup, and an ignore survives ``exec``.
+    Both are ignored again when the exec does not happen.
     """
+    startup_ignores = (signal.SIGPIPE, signal.SIGXFSZ)
+    for signum in startup_ignores:
+        signal.signal(signum, signal.SIG_DFL)
     try:
         if launch.execvp is None:
             os.execvp(argv[0], argv)
@@ -731,3 +739,6 @@ def exec_agent(launch, argv):
             for part in (argv[0], exc.strerror or exc)
         )
         sys.exit("sandbox: FATAL — cannot exec %s (%s)" % (command, reason))
+    finally:
+        for signum in startup_ignores:
+            signal.signal(signum, signal.SIG_IGN)

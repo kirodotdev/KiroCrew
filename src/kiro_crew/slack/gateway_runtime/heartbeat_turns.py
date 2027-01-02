@@ -2,8 +2,9 @@
 
 Includes the per-turn usage row a background dispatch surface records.
 
-Orchestrator fields read: ``_cfg``, ``consolidator``, ``ctx_builder``, ``sessions``.
-Orchestrator fields written: ``heartbeat_svc``.
+Orchestrator fields read: ``_cfg``, ``consolidator``, ``ctx_builder``,
+``dashboard_state``, ``sessions``.
+Orchestrator fields written: ``heartbeat_svc``, and ``dashboard_state.heartbeat_svc``.
 
 Composed by :mod:`kiro_crew.slack.gateway`, whose globals its functions run on;
 see :mod:`kiro_crew.slack.gateway_runtime`.
@@ -18,6 +19,7 @@ if TYPE_CHECKING:
     import time
 
     from kiro_crew.slack.gateway import (
+        _TRANSIENT_CONTINUE_MSG,
         HEARTBEAT_KEY,
         HEARTBEAT_TASK_TIMEOUT_SECS,
         UNATTENDED_MCP_WAIT_SECS,
@@ -132,6 +134,7 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
     # Imported here: this module's functions run on the gateway's globals (see the
     # module docstring), so a module-level import would not be in scope.
     import kiro_crew.hooks as hooks_mod
+    from kiro_crew.agent import _user_prompt_path
     from kiro_crew.channel_spec_hooks import SessionSpecGate
     from kiro_crew.tracing import surfaces as trace_surfaces
 
@@ -174,6 +177,12 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
             if getattr(ev, "text", "") == "completed":
                 _box["completed"] = True
 
+        # The turn's text at the last request limit refusal it went on from.
+        _limit_cut = {"text": ""}
+
+        def _note_limit_cut(text: str, _box: dict[str, str] = _limit_cut) -> None:
+            _box["text"] = text
+
         try:
             # Heartbeat tasks are the operator's own queue, so nothing binds
             # the heartbeat key to a crew and the shared session resolver
@@ -203,6 +212,11 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
             # flag: consuming it makes this prompt send the dropped context
             # again and restart the skill-body record.
             _needs_reinjection = consume_reinjection(self.sessions, session_key)
+            # The charter of the agent this session runs. Not ``agent``: a named agent
+            # with no skill mapping gets no triggered skill and no index. An operator's
+            # own ``prompt.md`` is their contract for every session, this one included.
+            own_contract = await asyncio.to_thread(_user_prompt_path().is_file)
+            charter_agent = None if own_contract else "kirocrew-heartbeat"
             # Off-loop: build_message embeds the episodic query. Every task
             # of a cycle runs on this one session, so the record of skill
             # bodies it already holds is kept under the heartbeat key: a
@@ -214,16 +228,22 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
                 is_new,
                 # Unattended: no user reads a heartbeat turn live.
                 interactive=False,
+                prompt_agent=charter_agent,
                 memory_store=_memory_store,
                 needs_reinjection=_needs_reinjection,
                 skill_bodies_session=session_key,
                 # Triggers read the task as the operator wrote it, never the
                 # HEARTBEAT_KEEP reminder prepended above.
                 skill_trigger_text=task_text,
+                # The live session, as every other unattended turn passes it: its
+                # harness picks the [TOOL NAMES] block (on KAS, the loader's names),
+                # and its delivery and cwd are read as on a cron turn.
+                context_provider=client,
             )
 
             # Ask the session's spec PreToolUse hooks only where ``_hb``'s governance lets a
             # script hook run; by default it resolves deny-all and the allowlist alone decides.
+            # No agent: the derived spec has no hooks, so the gate fires only hook files.
             hooks_off = await asyncio.to_thread(
                 hooks_mod._script_hooks_capability_denied, session_key
             )
@@ -258,6 +278,8 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
                     on_complete=_note_complete,
                     on_compaction=_note_compaction,
                     fallback_models=configured_fallback_chain(),
+                    request_limit_continue=_TRANSIENT_CONTINUE_MSG,
+                    on_request_limit_continue=_note_limit_cut,
                     spec_hooks=spec_gate,
                 ),
                 timeout=HEARTBEAT_TASK_TIMEOUT_SECS,
@@ -269,9 +291,12 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
                 # Per-interaction telemetry, as every landed-turn engine reports it.
                 record_interaction_event(client, session_key, "heartbeat")
 
-            if not result_text.strip():
-                # An empty reply says nothing about whether the work is
-                # done, so it is handled like a timeout, not a completion.
+            _reply, _stop = result_text.strip(), _turn_stop["reason"]
+            _stopped_early = bool(_stop) and not classify_stop_reason(_stop).is_success
+            if not _stopped_early and _reply in ("", _limit_cut["text"].strip()):
+                # An empty reply, or none after the last refusal, says nothing
+                # about whether the work is done, so it is handled like a
+                # timeout, not a completion. What was said before is delivered.
                 logger.info(
                     "Heartbeat task wrote no reply, keeping: %s",
                     redact_log_via_context(task_text)[:80],
@@ -279,20 +304,20 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
                 kept_unfinished = True
                 result_text = (
                     "_Heartbeat task turn wrote no reply. It stays in HEARTBEAT.md "
-                    "and runs again next beat._"
-                )
-            elif _turn_stop["reason"] and not classify_stop_reason(_turn_stop["reason"]).is_success:
+                    "and runs again next beat._\n\n" + _reply
+                ).strip()
+            elif _stop and _stopped_early:
                 # The engine cut the turn (request or output cap, refusal, a
                 # cancel, an error): its text is a partial answer, so the task
                 # is not finished. ``end_turn`` and an empty reason stay done.
                 logger.info(
                     "Heartbeat task turn stopped early (%s), keeping: %s",
-                    _turn_stop["reason"],
+                    _stop,
                     redact_log_via_context(task_text)[:80],
                 )
                 kept_unfinished = True
                 result_text = (
-                    f"_Heartbeat task turn stopped early ({_turn_stop['reason'][:60]}). "
+                    f"_Heartbeat task turn stopped early ({_stop[:60]}). "
                     "It stays in HEARTBEAT.md and runs again next beat._\n\n" + result_text
                 )
             result_text = _annotate_model_fallback(
@@ -478,6 +503,11 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
         on_cycle_end=_on_cycle_end,
     )
     await self.heartbeat_svc.start()
+    # The Automations tab reads whether it runs (``heartbeat_svc.running``), as
+    # ``restart_admission.wire`` hands the dashboard its other seams.
+    dashboard: Any = getattr(self, "dashboard_state", None)
+    if dashboard is not None:
+        dashboard.heartbeat_svc = self.heartbeat_svc
 
 
 # Prepended to every heartbeat task_text before ``ctx_builder.build_message``.

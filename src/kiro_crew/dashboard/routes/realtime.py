@@ -124,6 +124,11 @@ def register(app: web.Application) -> None:
     app.router.add_post("/api/kas-login/poll", _lazy_kas("api_kas_login_poll"))
     app.router.add_post("/api/kas-login/cancel", _lazy_kas("api_kas_login_cancel"))
     app.router.add_post("/api/kas-login/logout", _lazy_kas("api_kas_login_logout"))
+    # Save or remove the KIRO_API_KEY the built-in engine signs in with.
+    app.router.add_post("/api/kas-login/api-key", _lazy_kas("api_kas_api_key_save", "kas_api_key"))
+    app.router.add_post(
+        "/api/kas-login/api-key/remove", _lazy_kas("api_kas_api_key_remove", "kas_api_key")
+    )
 
     # Kiro Crew's own KAS engine bundle (agent.kas_bundle). Lazy for the same
     # boot-path reason as kas_login above.
@@ -137,6 +142,10 @@ def register(app: web.Application) -> None:
 
     app.router.add_get("/api/kas-bundle", _lazy_kas_bundle("api_kas_bundle_status"))
     app.router.add_post("/api/kas-bundle/install", _lazy_kas_bundle("api_kas_bundle_install"))
+    app.router.add_post(
+        "/api/kas-bundle/kiro-cli-notice/dismiss",
+        _lazy_kas_bundle("api_kiro_cli_removed_notice_dismiss"),
+    )
     app.router.add_get("/api/governance/channels", handlers.api_governance_channels)
 
     # Suggestions (pre-computed contextual prompts)

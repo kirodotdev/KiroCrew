@@ -1,8 +1,10 @@
 import { Fragment, memo, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { OfflineInert } from '../../components/OfflineInert'
 import { ReactReduxContext } from 'react-redux'
 import { Ban, Check, CheckCircle, Clock, ExternalLink, Loader2, MessageSquareMore, X } from 'lucide-react'
 import ErrorNotice from '../../components/ErrorNotice'
 import SimpleSelect from '../../components/SimpleSelect'
+import { usePaneOnline } from '../../lib/offlineReading'
 import { approvalBtnClass } from '../../components/chat-input/approval'
 import { apiTransport } from '../../api/apiTransport'
 import { ApiError } from '../../api/apiError'
@@ -344,7 +346,7 @@ function answerErrorText(err: unknown): string {
  * gateway validates a form against the schema and a refused value comes back
  * as the card's inline error with the form still open.
  */
-export default memo(function ElicitationCard({ message, slot }: { message: ChatMessage; slot: string | null }) {
+const ElicitationCardInner = memo(function ElicitationCard({ message, slot }: { message: ChatMessage; slot: string | null }) {
   useLanguageGeneration()
   const meta = elicitationMetaOf(message)
   const fields = meta.fields ?? []
@@ -359,6 +361,7 @@ export default memo(function ElicitationCard({ message, slot }: { message: ChatM
   const [seed] = useState<ElicitationDraft>(() => initialDraft(fields))
   const draft = useElicitationDraft(draftKey) ?? seed
   const [busy, setBusy] = useState<ElicitationAction | null>(null)
+  const paneOnline = usePaneOnline()
   const inFlight = useRef(false)
   // Two different things a person reads under the form: a client-side hint
   // that a required field is still empty (plain text beside the field it
@@ -471,7 +474,9 @@ export default memo(function ElicitationCard({ message, slot }: { message: ChatM
                 key={f.name}
                 field={f}
                 value={draft[f.name]}
-                disabled={busy !== null}
+                // A native select steps on the arrow keys and type-ahead, which
+                // the offline key filter cannot tell from moving: disable it.
+                disabled={busy !== null || (f.kind === 'enum' && !paneOnline)}
                 onChange={v => setDraft(d => Object.assign(fieldDict<ElicitationValue>(), d, { [f.name]: v }))}
                 onEnter={() => void answer('accept')}
               />
@@ -489,6 +494,9 @@ export default memo(function ElicitationCard({ message, slot }: { message: ChatM
               href={meta.url}
               target="_blank"
               rel="noopener noreferrer"
+              // Opens the external site, which needs no crew link: live
+              // offline, while the answer buttons stay held.
+              data-offline-local=""
               className="inline-flex items-center gap-1 text-[12px] text-accent hover:underline break-all"
             >
               <ExternalLink size={12} className="shrink-0" />{meta.url}
@@ -559,3 +567,9 @@ export default memo(function ElicitationCard({ message, slot }: { message: ChatM
     </div>
   )
 })
+
+export default function OfflineAwareElicitationCard(props: { message: ChatMessage; slot: string | null }) {
+  // Only a pending request is held: a resolved one has nothing left to answer.
+  if (elicitationMetaOf(props.message).resolved) return <ElicitationCardInner {...props} />
+  return <OfflineInert><ElicitationCardInner {...props} /></OfflineInert>
+}

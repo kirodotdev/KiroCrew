@@ -7,6 +7,9 @@ What is pinned:
   failure and a refusal, and names ``kirocrew kas install``;
 * the wheel route hands the wheel engine an engine step that runs the new tree's
   own interpreter with the apply's build context;
+* the wheel route then has the new tree prepare its first start, and only a cancel of
+  that child stops the update;
+* the new tree is synced to disk last, before the wheel engine points the link at it;
 * while the engine child runs, both routes' progress lines say how long it has run;
 * the engine step itself runs ``<new python> -I -P -m kiro_crew kas install
   --if-in-use`` through the update's one child spawn, and a nonzero exit is an
@@ -23,6 +26,9 @@ from __future__ import annotations
 import ast
 import asyncio
 import dataclasses
+import errno
+import os
+import stat
 import threading
 from pathlib import Path
 
@@ -31,7 +37,12 @@ import pytest
 from kiro_crew import dep_sync, extras
 from kiro_crew.platform import release_apply, wheel_engine
 from kiro_crew.platform.release_apply import _install_engine as _real_install_engine
-from kiro_crew.platform.wheel_engine_contract import WheelUpdateError, _BuildContext
+from kiro_crew.platform.release_apply import _prepare_first_start as _real_prepare_first_start
+from kiro_crew.platform.wheel_engine_contract import (
+    WheelUpdateCancelled,
+    WheelUpdateError,
+    _BuildContext,
+)
 from kiro_crew.testing.wait import await_until
 
 _PY = Path("/venv/bin/python")
@@ -179,6 +190,12 @@ class TestWheelRelease:
         monkeypatch.setattr(
             release_apply, "_install_engine", lambda py, ctx: engine_calls.append((py, ctx))
         )
+        prepared: list[tuple[Path, _BuildContext, int]] = []
+        monkeypatch.setattr(
+            release_apply,
+            "_prepare_first_start",
+            lambda py, ctx: prepared.append((py, ctx, len(engine_calls))),
+        )
         progress: list[str] = []
         release = release_apply.WheelRelease(
             channel="stable",
@@ -192,14 +209,25 @@ class TestWheelRelease:
         assert passed["expected_version"] == "9.9.9"
         assert passed["trusted_env"] is False
         ctx = _BuildContext(trusted_env=False)
+        synced: list[tuple[Path, int]] = []
+        monkeypatch.setattr(
+            release_apply,
+            "_sync_new_tree",
+            lambda tree, _cancel: synced.append((tree, len(prepared))),
+        )
         passed["install_engine"](tmp_path / "crew-venv-9.9.9", ctx)
+        # The whole tree, once nothing writes into it any more.
+        assert synced == [(tmp_path / "crew-venv-9.9.9", 1)]
         [(python, engine_ctx)] = engine_calls
         assert python == tmp_path / "crew-venv-9.9.9" / "bin" / "python3"
         # The apply's own context, plus the step's "still running" line.
         assert dataclasses.replace(engine_ctx, progress=None) == ctx
+        # The same interpreter, once the engine is in place.
+        assert prepared == [(python, ctx, 1)]
         engine_ctx.progress(30)
         assert progress == [
             release_apply.ENGINE_STEP_MESSAGE,
+            release_apply.FIRST_START_MESSAGE,
             "Still running the KAS engine install: 0m30s so far",
         ]
 
@@ -243,6 +271,64 @@ class TestWheelRelease:
         assert len(progress) == 1 and progress[0].startswith("Note: "), progress
         assert progress[0].endswith(expected)
         assert [r.getMessage() for r in caplog.records] == progress
+
+    @pytest.mark.parametrize("refused", [False, True], ids=["synced", "disk-refuses"])
+    def test_the_new_tree_is_on_disk_before_it_is_promoted(self, monkeypatch, tmp_path, refused):
+        tree = tmp_path / "crew-venv-9.9.9"
+        (tree / "bin").mkdir(parents=True)
+        launcher = tree / "bin" / "kirocrew"
+        launcher.write_text("#!/bin/sh\n", encoding="utf-8")
+        synced: set[tuple[int, int]] = set()
+        real_fsync = os.fsync
+
+        def fsync(fd):
+            found = os.fstat(fd)
+            if refused and stat.S_ISREG(found.st_mode):
+                raise OSError(errno.EIO, os.strerror(errno.EIO))
+            real_fsync(fd)
+            synced.add((found.st_dev, found.st_ino))
+
+        promoted: list[bool] = []
+
+        def apply(**kwargs):
+            kwargs["install_engine"](tree, _BuildContext())
+            found = os.stat(launcher)
+            promoted.append((found.st_dev, found.st_ino) in synced)
+            return tree
+
+        monkeypatch.setattr(os, "fsync", fsync)
+        monkeypatch.setattr(wheel_engine, "apply_wheel_update", apply)
+        release = release_apply.WheelRelease(
+            channel="stable",
+            feed_base="https://f",
+            artifact_base="https://a",
+            expected_version="9.9.9",
+        )
+        if refused:
+            with pytest.raises(WheelUpdateError, match="could not be put on disk"):
+                release_apply.apply_release(release)
+            assert promoted == []
+        else:
+            assert release_apply.apply_release(release) == tree
+            assert promoted == [True]
+
+    def test_a_cancel_stops_the_sync_before_the_next_files(self, monkeypatch, tmp_path):
+        from kiro_crew.apps import tree_sync
+
+        for i in range(6):
+            (tmp_path / f"f{i}").write_text("x", encoding="utf-8")
+        cancel = release_apply.ApplyCancel()
+        done: list[str] = []
+
+        def sync(path):
+            done.append(path)
+            cancel.set()
+
+        monkeypatch.setattr(tree_sync, "_BATCH", 2)
+        monkeypatch.setattr(tree_sync, "_sync_file", sync)
+        with pytest.raises(release_apply.WheelUpdateCancelled):
+            release_apply._sync_new_tree(tmp_path, cancel)
+        assert len(done) == 2
 
     def test_a_bundle_route_engine_failure_never_promotes(self, monkeypatch, tmp_path):
         promoted: list[bool] = []
@@ -343,6 +429,39 @@ class TestWheelRelease:
         )
         with pytest.raises(release_apply.EngineInstallError, match="exited 2"):
             _real_install_engine(_PY, _BuildContext())
+
+    def test_the_first_start_is_prepared_by_the_new_release_itself(self, monkeypatch):
+        spawned: list = []
+
+        def spawn(argv, timeout, step, *, ctx):
+            spawned.append((argv, timeout, ctx))
+            return 0, b"", b""
+
+        monkeypatch.setattr(release_apply, "_spawn_build_child", spawn)
+        ctx = _BuildContext(trusted_env=True)
+        _real_prepare_first_start(_PY, ctx)
+        argv = [str(_PY), "-I", "-P", "-m", "kiro_crew.first_start_prep"]
+        assert spawned == [(argv, release_apply.FIRST_START_TIMEOUT_SECS, ctx)]
+
+    @pytest.mark.parametrize("ending", ["exit", "timeout"])
+    def test_an_unprepared_first_start_does_not_fail_the_update(self, monkeypatch, caplog, ending):
+        def spawn(*_a, **_k):
+            if ending == "timeout":
+                raise WheelUpdateError("the preparation of the first start timed out")
+            return 1, b"", b"No module named kiro_crew.first_start_prep\n"
+
+        monkeypatch.setattr(release_apply, "_spawn_build_child", spawn)
+        with caplog.at_level("INFO", logger=release_apply.__name__):
+            _real_prepare_first_start(_PY, _BuildContext())
+        assert "first start was not prepared" in caplog.text
+
+    def test_a_cancel_during_the_preparation_stops_the_update(self, monkeypatch):
+        def spawn(*_a, **_k):
+            raise WheelUpdateCancelled("the update was cancelled")
+
+        monkeypatch.setattr(release_apply, "_spawn_build_child", spawn)
+        with pytest.raises(WheelUpdateCancelled):
+            _real_prepare_first_start(_PY, _BuildContext())
 
     def test_an_engine_failure_is_a_wheel_update_failure(self):
         """So the wheel routes classify it as ``failed``: nothing was promoted."""

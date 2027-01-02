@@ -44,8 +44,9 @@ class DeniedCommandRule:
     instead. ``description`` is written for the Settings reader, so it is not
     reused here. When a rule has a note, :func:`kiro_crew.deny_guidance.remediation_for`
     returns it in place of the category's remediation prose. It changes only
-    the refusal text, never what the rule matches. Every built-in row leaves it
-    empty. It is the field an edition rule uses to name the edition's own
+    the refusal text, never what the rule matches. A built-in row sets it only
+    when its category's prose would leave out an allowed route. It is also the
+    field an edition rule uses to name the edition's own
     sanctioned route, which the core must not name.
     """
 
@@ -210,6 +211,33 @@ _PRINTENV_AWS_SECRET_PATTERN = r"(?<![\w-])printenv(?!\w).*AWS_" + _AWS_SECRET_V
 # operator's toggle means what it says, and ``ncat`` has an ``a`` where this row's
 # whitespace is, so the two cannot both fire on one spelling.
 _NETCAT_EXEC_PATTERN = r"(?<![\w.-])(?<!\w=)nc\s+-e"
+
+# A program name, not a folder or a script that only holds it (``curl\env.ps1``, ``irm-x.ps1``).
+_NAME_END = r"\b(?![\\/-]|\.(?!exe\b))"
+# Windows PowerShell 5.1 runs ``curl`` and ``wget`` as ``Invoke-WebRequest``.
+_POWERSHELL_WEB = rf"\b(?:invoke-webrequest|iwr|invoke-restmethod|irm|curl|wget){_NAME_END}"
+_POWERSHELL_DOWNLOAD = rf"{_POWERSHELL_WEB}|\.downloadstring\b"
+
+
+def _powershell_gap(start: str, pipe: str = r"\|") -> str:
+    """A run of text that stays inside one PowerShell or cmd command.
+
+    It stops at a separator (``;``, ``&&``, ``||``, ``& `` and *pipe*), at a line end with
+    no backtick before it, and at the next block (``if (..) {``, ``} catch``). A separator
+    inside a quoted argument, or between two hashtable entries, is not a stop. It also
+    stops at *start*, the row's own first word, which keeps the scan linear.
+
+    shortcut: this is text, not a PowerShell reader. A separator counts as quoted when the
+    next quote closes an argument, and nested brackets are not followed, so a row can miss
+    an odd spelling or refuse a nested command. Write a reader if owners report either.
+    """
+    quoted = r"[^'\"\n]{0,200}['\"][\s;,)}]"
+    entry = r"\s*[\"']?[\w-]+[\"']?\s*="
+    return (
+        rf"(?:(?!{start}|(?:;(?!{entry})|{pipe}|\|\||&[&\s])(?!{quoted})|"
+        r"(?<!`)(?<!`\r)\n(?![ \t]*\|)|\)\s*\{|\}\s*(?:catch|finally|else)\b)[\s\S])*"
+    )
+
 
 # ``AWS_CONFIG_FILE`` / ``AWS_SHARED_CREDENTIALS_FILE`` hold a PATH, not a
 # secret, so the global secret scrub leaves both in an agent child's environment (the AWS CLI
@@ -614,6 +642,36 @@ BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
             "Blocks `wget --post-file`, which posts the contents of a local file to a remote "
             "endpoint."
         ),
+    ),
+    # The Windows tools that send a local file. Enforced by the regex tier alone,
+    # which every caller of the exfil gate runs too. Like the curl rows they read
+    # the line as text, so a search or a message that quotes an upload is refused.
+    DeniedCommandRule(
+        id="data-exfil-powershell-web-upload",
+        pattern=(
+            _POWERSHELL_WEB + _powershell_gap(_POWERSHELL_WEB) + r"\s-(?:infile\b|"
+            r"body[\s:\"'$(]*(?:\(\s*(?:get-content|gc|cat|type)\b|\[(?:system\.)?io\.file\]::read))"
+        ),
+        category="credential-exfil",
+        description=(
+            "Blocks a PowerShell web request that sends a LOCAL FILE, with -InFile or -Body."
+        ),
+    ),
+    DeniedCommandRule(
+        id="data-exfil-bitstransfer-upload",
+        pattern=(
+            r"\bstart-bitstransfer\b"
+            + _powershell_gap(r"\bstart-bitstransfer\b")
+            + r"\s-transfertype[\s:\"']+upload"
+        ),
+        category="credential-exfil",
+        description=("Blocks a Start-BitsTransfer upload of a local file to a remote endpoint."),
+    ),
+    DeniedCommandRule(
+        id="data-exfil-bitsadmin-upload",
+        pattern=(r"\bbitsadmin\b" + _powershell_gap(r"\bbitsadmin\b") + r"\s/upload\b"),
+        category="credential-exfil",
+        description=("Blocks a bitsadmin upload of a local file to a remote endpoint."),
     ),
     DeniedCommandRule(
         id="data-exfil-nc-file-redirect",
@@ -1515,6 +1573,35 @@ BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
             "code with no chance to inspect the script first."
         ),
     ),
+    # PowerShell runs fetched text through ``iex``, so the rows above never see its
+    # download-and-run. The applied row needs ``iex`` to open a bracket, so a search for
+    # the names passes.
+    DeniedCommandRule(
+        id="pipe-to-shell-powershell-download-iex",
+        pattern=(
+            f"(?:{_POWERSHELL_DOWNLOAD})"
+            + _powershell_gap(_POWERSHELL_DOWNLOAD, pipe=r"\|\|")
+            + r"\|[\s`]*(?:iex|invoke-expression)\b"
+        ),
+        category="pipe-to-shell",
+        description=(
+            "Blocks piping a PowerShell download into iex (Invoke-Expression), which runs "
+            "the fetched code directly."
+        ),
+    ),
+    DeniedCommandRule(
+        id="pipe-to-shell-powershell-iex-download",
+        pattern=(
+            r"\b(?:iex|invoke-expression)(?:\s+-c[a-z]*)?[\s\"'$&{]*\("
+            + _powershell_gap(r"\b(?:iex|invoke-expression)\b")
+            + rf"(?:{_POWERSHELL_DOWNLOAD})"
+        ),
+        category="pipe-to-shell",
+        description=(
+            "Blocks iex (Invoke-Expression) applied to a download, which runs the "
+            "fetched code directly."
+        ),
+    ),
     # The ``restart`` / ``update`` / ``cloud <lifecycle>`` /
     # ``gateway restart`` self-management commands have NO catalog row.  A regex row opening
     # with an unbounded any-run before the product name matches the name in a worktree path
@@ -1571,13 +1658,20 @@ BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
         ),
         category="self-protection",
         description=(
-            "Blocks an interpreter payload that runs 'kirocrew grants approve' or 'kirocrew "
-            "grants resume' through a library call rather than as a shell command -- the "
+            "Blocks an interpreter payload that runs 'kirocrew grants approve', 'kirocrew "
+            "grants resume', 'kirocrew grants create-remote' or 'kirocrew grants "
+            "renew-remote' through a library call rather than as a shell command -- the "
             "CLI name, 'grants' and the verb as adjacent QUOTED arguments, as in "
             "`python -c \"subprocess.run(['kirocrew','grants','approve','greq_1'])\"`, or "
             "all three in one quoted string handed to a call that executes it (an "
             '`os.system` call given "kirocrew grants approve greq_1"). A quoted string with '
-            "no executing call (a regex literal, prose) is not matched."
+            "no executing call (a regex literal, prose) is not matched. A search, commit "
+            "message or pull-request text that holds the quoted words is refused too."
+        ),
+        note=(
+            "These are the machine owner's commands: tell the user the exact command to "
+            "run in their own terminal. To look for these words, use the file reading and "
+            "search tools, not a shell command."
         ),
     ),
     DeniedCommandRule(

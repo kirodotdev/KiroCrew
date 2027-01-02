@@ -195,7 +195,7 @@ class TestRouteCrew:
 
     @pytest.mark.parametrize("named", [False, True])
     def test_memory_refusal_redacts_before_bounding_and_does_not_record_a_binding(
-        self, crew_config, monkeypatch, named
+        self, crew_config, monkeypatch, named, gateway_posts
     ):
         from unittest.mock import Mock
 
@@ -209,11 +209,11 @@ class TestRouteCrew:
         monkeypatch.setattr(
             mcp_core, "resolve_agent_bindings", Mock(side_effect=UnknownMemoryStore(reason))
         )
-        activity = Mock()
-        monkeypatch.setattr(mcp_core, "record_activity", activity)
+
+        from kiro_crew.mcp_tools import control
 
         out = json.loads(
-            mcp_core._do_select_crew("coding crew")
+            control.select_crew("select_crew", {"crew": "coding crew"})
             if named
             else mcp_core._do_route_crew("fix the bug")
         )
@@ -224,7 +224,7 @@ class TestRouteCrew:
         assert "bound" not in out
         if not named:
             assert out["matches"] == []
-        activity.assert_not_called()
+        assert gateway_posts == []
 
     @pytest.mark.parametrize("named", [False, True])
     def test_unrelated_binding_errors_are_not_silenced(self, crew_config, monkeypatch, named):
@@ -255,6 +255,29 @@ class TestRouteCrew:
         out = json.loads(mcp_core._do_route_crew("draft a reply to this inbox thread"))
         assert [m["crew"] for m in out["matches"]] == ["email crew"]
         assert out["matches"][0]["memory_store"] == crew_config.agents["email crew"].memory_store
+
+    def test_a_korean_particle_does_not_hide_a_crews_latin_trigger(self, crew_config, monkeypatch):
+        from kiro_crew import mcp_core
+
+        crew_config.agents["coding crew"].triggers = "redis, kubernetes"
+        monkeypatch.setattr(mcp_core.KiroCrewConfig, "load", lambda: crew_config)
+
+        # "restart Redis": the object particle is written onto the name.
+        out = json.loads(mcp_core._do_route_crew("Redis를 재시작해줘"))
+        assert [m["crew"] for m in out["matches"]] == ["coding crew"]
+
+    def test_a_hindi_trigger_word_is_not_matched_by_its_consonants(self, crew_config, monkeypatch):
+        from kiro_crew import mcp_core
+
+        crew_config.agents["coding crew"].triggers = "टेस्ट, test"
+        monkeypatch.setattr(mcp_core.KiroCrewConfig, "load", lambda: crew_config)
+
+        # "book a taxi to the station" shares the consonants of टेस्ट ("test")...
+        taxi = json.loads(mcp_core._do_route_crew("स्टेशन के लिए टैक्सी बुक करो"))
+        assert taxi["matches"] == []
+        # ...and "please run all the tests" holds the word itself.
+        tests = json.loads(mcp_core._do_route_crew("कृपया सारे टेस्ट चलाओ"))
+        assert [m["crew"] for m in tests["matches"]] == ["coding crew"]
 
     def test_no_match_reports_the_default_and_no_crew(self, crew_config):
         from kiro_crew import mcp_core

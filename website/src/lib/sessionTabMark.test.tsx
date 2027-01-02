@@ -36,12 +36,10 @@ describe('sessionTabStatusMark', () => {
     expect(container.querySelector('span.rounded-full')).toBeNull()
   })
 
-  it('keeps the pulse contract on the glyph: an owed approval pulses, a question does not', () => {
-    // Both follow tabStatusPulses, as the dot did on main: the glyph changes
-    // the mark's shape, not whether the tab pulses.
+  it('holds a glyph still: an owed approval can wait for hours', () => {
     const approval = render(<>{sessionTabStatusMark('permission')}</>).container
     const approvalWrap = approval.querySelector('svg')!.parentElement!
-    expect(approvalWrap.className).toContain('animate-pulse')
+    expect(approvalWrap.className).not.toContain('animate-pulse')
     expect(approvalWrap.getAttribute('aria-hidden')).toBe('true')
     const question = render(<>{sessionTabStatusMark('question')}</>).container
     expect(question.querySelector('svg')!.parentElement!.className).not.toContain('animate-pulse')

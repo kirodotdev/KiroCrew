@@ -530,6 +530,7 @@ class TestConsentEndpointAsOwner:
         from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX, ACP_BACKEND_KIRO
 
         monkeypatch.delenv("SSH_AUTH_SOCK", raising=False)
+        monkeypatch.setenv("CODER_AGENT_TOKEN", "made-up-token")
         monkeypatch.setattr(
             ssh_auth_sock_consent,
             "_harness_masks",
@@ -553,6 +554,8 @@ class TestConsentEndpointAsOwner:
             "harness_labels": {"kiro": "Kiro CLI", "codex": "OpenAI Codex"},
             # The harnesses this gateway is set up to run, the only ones it names.
             "configured_harnesses": ["codex"],
+            # The separate Coder grant (test_coder_agent_env_scrub.py).
+            "coder_agent_env": {"present": True, "granted": False},
         }
         monkeypatch.setattr(
             ssh_auth_sock_consent, "forwarding_harnesses", lambda: ["kiro"], raising=True
@@ -662,24 +665,13 @@ class TestConsentEndpointAsOwner:
         ]
         assert all(c["source"] == "ssh-auth-sock-consent" for c in calls)
 
-    def test_an_admitted_teammate_is_audited_as_the_teammate(self, monkeypatch):
-        # The owner gate admits a Shared Crew teammate on this route (the Shared
-        # Crew policy, pinned in test_shared_crew_teammate_owner_access); the
-        # audit row must name that teammate, never the owner.
-        from kiro_crew.shared_crew import teammate_access
+    def test_the_consent_is_not_a_teammates_to_change(self):
+        # It lends agents the owner's own ssh credentials.
+        from kiro_crew.shared_crew.teammate_rules import owner_rule_for
 
-        monkeypatch.setattr(
-            teammate_access, "teammate_passes_owner_gate", lambda _req: True, raising=True
-        )
-        calls = self._audited(monkeypatch)
-        handler = _handler()
-        teammate = _owner_request(user="ssm:b0ae764d1587", owner="owner-1")
-        assert _run(handler.api_ssh_agent_consent_post(teammate)).status == 200
-        assert _run(handler.api_ssh_agent_consent_delete(teammate)).status == 200
-        assert [(c["outcome"], c["caller"]) for c in calls] == [
-            ("granted", "ssm:b0ae764d1587"),
-            ("revoked", "ssm:b0ae764d1587"),
-        ]
+        for method in ("POST", "DELETE"):
+            rule = owner_rule_for(method, "/api/ssh-agent/consent")
+            assert rule is not None and rule.action == "owner_credentials.consent"
 
     def test_a_failed_write_is_audited_as_the_caller(self, monkeypatch):
         calls = self._audited(monkeypatch)

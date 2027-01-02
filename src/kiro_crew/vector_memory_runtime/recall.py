@@ -116,6 +116,10 @@ def check_recall_query(store: VectorMemoryStore, query: _RecallQuery | None) -> 
             raise _RecallSpaceChanged
 
 
+#: ``recall_notice`` on a recall that wanted the question's vector and got none.
+WORDS_ONLY_NOTICE = "Vector path unavailable; keyword results only."
+
+
 def recall(
     store: VectorMemoryStore,
     query_text: str,
@@ -143,11 +147,8 @@ def recall(
         generation = store._space_generation
         signature = store.recorded_embedding_space()
     enter_work_phase("embed")
-    vector = (
-        store._try_embed(query_text, PRIORITY_INTERACTIVE, query=True)
-        if query_text.strip() and cap > 0 and store.embed_fn
-        else None
-    )
+    wanted = bool(query_text.strip() and cap > 0 and store.embed_fn)
+    vector = store._try_embed(query_text, PRIORITY_INTERACTIVE, query=True) if wanted else None
     enter_work_phase("search")
 
     def attempt(query: _RecallQuery) -> dict:
@@ -164,12 +165,32 @@ def recall(
                 recency_boost=recency_boost,
             )
 
+    used = vector  # the vector of the attempt whose result is returned
     try:
-        return attempt(_RecallQuery(vector, generation, signature, filters))
+        result = attempt(_RecallQuery(vector, generation, signature, filters))
     except _RecallSpaceChanged:
         # No inference on the retry, even when the first inference failed.
         # Keyword ranking cannot mix vector spaces during another switch.
-        return attempt(_RecallQuery(None, None, None, filters))
+        used = None
+        result = attempt(_RecallQuery(None, None, None, filters))
+    if wanted and used is None:
+        # The agent's note, worded as local_knowledge_search's; never shown to the person.
+        current = result.get("recall_notice")
+        result["recall_notice"] = f"{current} {WORDS_ONLY_NOTICE}" if current else WORDS_ONLY_NOTICE
+    return result
+
+
+def _versioned(evidence: dict, row: dict, secret: bytes | None) -> dict:
+    """*evidence* with the version of *row*'s value, which its context line shows.
+
+    Set before the line is sized, so the budget counts the ``@<version>``.
+    """
+    from kiro_crew.memory_verdicts import version
+
+    shown = version(row, secret)
+    if shown:
+        evidence["version"] = shown
+    return evidence
 
 
 def recall_once(
@@ -297,6 +318,10 @@ def recall_once(
             },
         )
 
+    from kiro_crew import memory_verdicts
+
+    secret = memory_verdicts.key(store)
+
     def fit(rows: list[dict], budget: int, *, episodic: bool) -> tuple[int, list[dict]]:
         """Select evidence that fits *budget* chars of ``[memory:id] body`` lines.
 
@@ -313,7 +338,7 @@ def recall_once(
                 body = row["text"][: _episodic_search.EPISODIC_BLOCK_TEXT_CHARS]
             else:
                 body = f"{store._fact_label(row)}: {memory_v2.visible_json(row['value_json'])}"
-            evidence = recall_evidence(row, body, episodic=episodic)
+            evidence = _versioned(recall_evidence(row, body, episodic=episodic), row, secret)
             line = memory_recall.context_line(evidence, episodic=episodic)
             if len(line) > remaining:
                 # V2 admitted this evidence already. Preserve one bounded,
@@ -328,7 +353,7 @@ def recall_once(
                     value = memory_v2.visible_json(row["value_json"])
                     body = f"{label}: {value}"
                 body = body[: available - len(marker)] + marker
-                evidence = recall_evidence(row, body, episodic=episodic)
+                evidence = _versioned(recall_evidence(row, body, episodic=episodic), row, secret)
                 evidence["text_truncated" if episodic else "snippet_truncated"] = True
                 line = memory_recall.context_line(evidence, episodic=episodic)
             chosen.append(evidence)

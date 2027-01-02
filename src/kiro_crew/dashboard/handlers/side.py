@@ -33,15 +33,18 @@ from kiro_crew.agent_sdk.drivers.acp import (
     claude_adapter_min_version,
     goose_side_home_supported,
 )
+from kiro_crew.agent_sdk.host_auth import signs_in_separately
 from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.config.loader import (
     KiroCrewConfig,
     refresh_materialized_agents,
     resolve_agent_bindings,
 )
+from kiro_crew.dashboard.handlers.prompts_authoring import _utf8_or_none
 from kiro_crew.dashboard.handlers.side_queue_body import read_side_queue_body
 from kiro_crew.dashboard.request_priority import owner_start_priority
 from kiro_crew.dashboard.side_context import build_side_message
+from kiro_crew.dashboard.side_model_pick import chat_model_pick
 from kiro_crew.dashboard.side_readonly_spec import ReadOnlySpecError, publish_readonly_spec
 from kiro_crew.dashboard.side_state import (
     MAX_SIDE_QUEUE,
@@ -50,6 +53,7 @@ from kiro_crew.dashboard.side_state import (
     STEER_REQUEUED,
     SideState,
 )
+from kiro_crew.dashboard.side_turn_usage import persist_side_turn_usage
 from kiro_crew.dashboard.slot_ownership import deny_app_slot_access, slot_not_found
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.dashboard.ws import (
@@ -732,6 +736,10 @@ async def _run_side_turn(
             # Claude Code's auto-memory off); in the binding so a tightening rebinds.
             side_session_kwargs["include_memory"] = False
             binding = (*binding, "memory_withheld")
+        # Read every turn, and in the binding: a change in the main chat rebinds.
+        model_pick = await chat_model_pick(state, slot, cfg)
+        side_session_kwargs.update(model_pick.start_kwargs())
+        binding = (*binding, *model_pick.binding())
 
         # The derivation suspended this task; a close (or close+reopen) may have
         # landed meanwhile. A stale task must not touch any session: its own
@@ -745,19 +753,14 @@ async def _run_side_turn(
             )
             return
 
-        # ``get_or_create`` reuses a live session for this key whatever agent or
-        # cwd the call asks for, and kiro-cli read the spec at spawn. A session
-        # retained from an earlier turn on THIS sidecar may therefore be running
-        # under another agent (the slot's agent changed), in another project (its
-        # files, its governance profile), or under a derived spec whose content
-        # the base has since changed. None of those may serve this turn: when the
-        # binding recorded on the sidecar is not exactly this one — or a live
-        # session exists that no sidecar binding vouches for — the session is
-        # destroyed and the acquisition below cold-starts under the derived spec.
-        # The key is this sidecar's alone, so no other turn shares the session.
+        # ``get_or_create`` reuses this sidecar's live session whatever the call asks
+        # for. One from an earlier turn may run under another agent, project (its files,
+        # its governance profile), derived spec content, model or effort. Unless the
+        # recorded binding is exactly this one, a live session is destroyed and the
+        # acquisition below cold-starts under the derived spec.
         if state.sessions.get_provider(side_key) is not None and side_at_start.binding != binding:
             logger.info(
-                "Side turn: rebinding side session for slot=%s (agent/cwd/spec changed); "
+                "Side turn: rebinding side session for slot=%s (agent/cwd/spec/model changed); "
                 "cold-starting under %s",
                 slot.key,
                 side_agent,
@@ -774,6 +777,7 @@ async def _run_side_turn(
                 )
                 return
 
+        side_at_start.binding = None  # a stop before the start is done leaves none to reuse
         provider, is_new, resumed = await state.sessions.get_or_create(
             side_key,
             agent=side_agent,
@@ -790,8 +794,9 @@ async def _run_side_turn(
             **side_session_kwargs,
         )
         acquired_key = side_key
-        # ``get_or_create`` suspended this task as well. A close landing during
-        # it destroyed this key — before or after the creation completed — so
+        await model_pick.settle(provider, side_key)
+        # Both calls above suspended this task as well. A close landing during
+        # them destroyed this key — before or after the creation completed — so
         # the session just acquired belongs to no sidecar and nothing else will
         # ever destroy it. The finally releases the lease; the session goes now.
         if slot._side is not side_at_start:
@@ -832,6 +837,7 @@ async def _run_side_turn(
             searches_available=not strands_side,
             cfg=cfg,
         )
+        turn_t0 = time.monotonic()
         try:
             response_text = await stream_and_collect(
                 provider,
@@ -857,6 +863,8 @@ async def _run_side_turn(
                 # files too), asked before that gate where Kiro Crew fires them.
                 spec_hooks=SessionSpecGate(provider, side_key),
             )
+            # Billed before the answer is stored, so a stop during the write ends as a stop.
+            await persist_side_turn_usage(provider, side_key, slot, kiro_agent, turn_t0)
             # Redact the assembled text before it is stored/broadcast as the
             # terminal frame (which replaces the streamed deltas). Never trust
             # LLM output on an external surface. A line that only quotes a
@@ -945,7 +953,8 @@ async def _run_side_turn(
         # A signed-out CLI is actionable, so surface its own message rather than
         # the generic failure below — the side panel has no other channel to tell
         # the user what to do. Latch the service signed-out too, so the
-        # fail-closed gates stop trusting a stale ready value.
+        # fail-closed gates stop trusting a stale ready value; a harness with its
+        # own sign-in leaves that latch alone.
         logger.warning("Side turn auth required: slot=%s run_id=%s", slot.key, run_id)
         # Non-retryable: every queued question would hit the same wall. Draining
         # would spend the whole queue on identical failures and leave nothing to
@@ -956,7 +965,8 @@ async def _run_side_turn(
         # import would close a cycle.
         from kiro_crew.dashboard.chat_runner import _mark_kiro_signed_out
 
-        _mark_kiro_signed_out(state)
+        if not signs_in_separately(exc.backend):
+            _mark_kiro_signed_out(state)
         _broadcast(role="assistant", content=str(exc), is_error=True, final=True)
     except _AppAgentNotLoaded as exc:
         # Terminal for this turn and deliberately not a generic failure: the
@@ -1011,9 +1021,7 @@ async def _run_side_turn(
             run_id,
         )
         # Only text Kiro Crew wrote for a person (a throttle's "wait and retry")
-        # is shown; anything else is internal detail and stays in the log. Not
-        # `is_user_worded_failure`: it drops transient errors, and a throttle
-        # that outlasted its retries is one.
+        # is shown; anything else is internal detail and stays in the log.
         _broadcast(
             role="assistant",
             content=(
@@ -1299,7 +1307,13 @@ async def api_side_turn(request: web.Request) -> web.Response:
             {"error": "question must not be empty"},
             status=400,
         )
-    if len(question.encode("utf-8")) > _MAX_QUESTION_BYTES:
+    encoded = _utf8_or_none(question)
+    if encoded is None:
+        return web.json_response(
+            {"error": "question is not valid UTF-8 text", "code": "content_not_encodable"},
+            status=400,
+        )
+    if len(encoded) > _MAX_QUESTION_BYTES:
         return web.json_response(
             {"error": f"question too long (max {_MAX_QUESTION_BYTES} bytes)"},
             status=400,

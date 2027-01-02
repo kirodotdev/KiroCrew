@@ -1,5 +1,6 @@
 ---
 title: Slack owner claim — the owner sends the bot a DM and confirms it on the local Settings page
+summary: "Accepted 2026-11-18 by the repository owner on #38903. Phase 1, the only phase, shipped in [#39086](https://github.com/kirodotdev/KiroCrew/pull/39086): `slack/owner_claim.py`, `dashboard/messaging_api/slack_owner_claim.py` and the Settings claim block. Re-audited 2026-11-20 against `0c5d8bd5f3`."
 status: implemented
 author: zejiangg (drafted with an agent session)
 created: 2026-11-18

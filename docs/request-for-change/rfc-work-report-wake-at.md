@@ -1,5 +1,6 @@
 ---
 title: Work-report wake_at -- a worker that waits on a time says when, and the conductor is woken then
+summary: "[#33477](https://github.com/kirodotdev/KiroCrew/pull/33477) ships the optional `wake_at` on a `progress` `work_report`, its crew-log storage and the staleness deferral. The `wait_due` conductor wake, the patrol text and the board's \"waiting until\" line are not built. Re-audited 2026-11-14 against `1d08e941b3`."
 status: partial
 author: iamwhatever, with kirocrew-worker
 created: 2026-11-03

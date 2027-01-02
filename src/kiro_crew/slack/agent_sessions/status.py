@@ -631,7 +631,14 @@ class AgentSessionStatus:
         if notify is None:
             return
         try:
-            notify("agent", title, body, meta={"source": "slack.agent_sessions"})
+            # The one notice here names what to do: update the app and reinstall it.
+            notify(
+                "agent",
+                title,
+                body,
+                meta={"source": "slack.agent_sessions"},
+                waits_on_person=True,
+            )
         except Exception:
             logger.debug("agent-session notification failed", exc_info=True)
 

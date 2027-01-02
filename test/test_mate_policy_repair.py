@@ -276,6 +276,319 @@ def test_a_bot_moved_without_its_array_form_hooks_gets_them_back_with_no_hold(la
     assert "zxc" not in (_ledger(mates).get(HELD_KEY) or {})
 
 
+def _named_row(agent: str) -> dict[str, str]:
+    """The Bot-move ledger row naming ``_ARRAY_HOOK``, named ``guard``, on agent *agent*."""
+    return {
+        "name": f"{agent}/PreToolUse/guard",
+        "event": "preToolUse",
+        "command": "guard",
+        "matcher": "*",
+    }
+
+
+def test_a_bot_moved_without_its_named_array_form_hook_gets_it_back_by_name(layout, persisted):
+    user, mates = layout
+    cfg = _moved_before(user, mates, _old(hooks=[{**_ARRAY_HOOK, "name": "guard"}]), _MOVED_FILE)
+    persisted(cfg)
+
+    assert restore_dropped_policy(cfg) == ["zxc"]
+
+    carried = {**_CARRIED_HOOK, "_crewHookName": "crew-zxc/PreToolUse/guard"}
+    assert _file(mates, "zxc").get("hooks") == {"preToolUse": [carried]}
+    assert "zxc" not in (_ledger(mates).get(HELD_KEY) or {})
+    # Named in the ledger, which a Bot's sessions cannot write, under its own id.
+    from kiro_crew.mate_restriction_carry import NAMES_KEY
+
+    assert _ledger(mates)[NAMES_KEY] == {"zxc": [_named_row("crew-zxc")]}
+
+
+def test_a_named_hook_is_not_carried_while_its_bots_member_id_cannot_be_read(layout, persisted):
+    """No session could confirm a name recorded under no member id, so the repair
+    writes neither the name nor the file, and tries again at the next start."""
+    from kiro_crew.mate_restriction_carry import NAMES_KEY
+
+    user, mates = layout
+    cfg = _moved_before(user, mates, _old(hooks=[{**_ARRAY_HOOK, "name": "guard"}]), _MOVED_FILE)
+    # A Bot with no member id, moved by a ledger from before the ids (``_already_moved``).
+    cfg.agents["zxc"] = KiroCrewAgentConfig(member_id="", kiro_agent="zxc")
+    ledger = {k: v for k, v in _ledger(mates).items() if k != "migrated_ids"}
+    (mates.parent / "migrated.json").write_text(json.dumps(ledger), encoding="utf-8")
+    persisted(cfg)
+
+    assert restore_dropped_policy(cfg) == []
+
+    assert "hooks" not in _file(mates, "zxc")
+    assert NAMES_KEY not in _ledger(mates)
+    assert "zxc" not in (_ledger(mates).get(CHECKED_KEY) or [])
+
+
+def test_copies_of_a_named_hook_past_its_agents_document_cap_record_one_row(layout, persisted):
+    """Names come from the old agent's first ``_MAX_SPEC_HOOK_DOCUMENTS`` documents
+    (``mate_spec_policy.hook_names``), so exact copies past them add no ledger row
+    for the one entry the file holds."""
+    from kiro_crew.agent import _MAX_SPEC_HOOK_DOCUMENTS
+    from kiro_crew.mate_restriction_carry import NAMES_KEY
+
+    user, mates = layout
+    named = {**_ARRAY_HOOK, "name": "guard"}
+    off = [{**_ARRAY_HOOK, "enabled": False}] * (_MAX_SPEC_HOOK_DOCUMENTS - 1)
+    cfg = _moved_before(user, mates, _old(hooks=[named, *off, named, named]), _MOVED_FILE)
+    persisted(cfg)
+
+    assert restore_dropped_policy(cfg) == ["zxc"]
+
+    carried = {**_CARRIED_HOOK, "_crewHookName": "crew-zxc/PreToolUse/guard"}
+    assert _file(mates, "zxc").get("hooks") == {"preToolUse": [carried]}
+    assert _ledger(mates)[NAMES_KEY] == {"zxc": [_named_row("crew-zxc")]}
+
+
+def test_a_name_the_bots_file_already_holds_is_not_recorded_on_its_own(layout, persisted):
+    """The repair names only what the old agent's own documents name."""
+    from kiro_crew.mate_restriction_carry import NAMES_KEY
+
+    user, mates = layout
+    forged = {**_CARRIED_HOOK, "command": "other", "_crewHookName": "x/PreToolUse/guard"}
+    moved = {**_MOVED_FILE, "hooks": {"preToolUse": [forged]}}
+    cfg = _moved_before(user, mates, _old(hooks=[{**_ARRAY_HOOK, "name": "guard"}]), moved)
+    persisted(cfg)
+
+    assert restore_dropped_policy(cfg) == ["zxc"]
+
+    assert forged in _file(mates, "zxc")["hooks"]["preToolUse"]
+    assert _ledger(mates)[NAMES_KEY] == {"zxc": [_named_row("crew-zxc")]}
+
+
+def test_a_named_hook_beside_an_unnamed_copy_is_carried_by_name(layout, persisted):
+    """An unnamed copy runs by its own number, which a rule for the old agent's name
+    does not admit, so the named hook is still carried, by name, beside it."""
+    from kiro_crew.mate_restriction_carry import NAMES_KEY
+
+    user, mates = layout
+    moved = {**_MOVED_FILE, "hooks": {"preToolUse": [_CARRIED_HOOK]}}
+    cfg = _moved_before(user, mates, _old(hooks=[{**_ARRAY_HOOK, "name": "guard"}]), moved)
+    persisted(cfg)
+
+    assert restore_dropped_policy(cfg) == ["zxc"]
+
+    carried = {**_CARRIED_HOOK, "_crewHookName": "crew-zxc/PreToolUse/guard"}
+    assert _file(mates, "zxc")["hooks"] == {"preToolUse": [_CARRIED_HOOK, carried]}
+    assert _ledger(mates)[NAMES_KEY] == {"zxc": [_named_row("crew-zxc")]}
+
+
+def test_a_hook_under_another_agents_name_does_not_stand_in_for_its_old_agents(layout, persisted):
+    """A name no ledger row lists runs by its number, so an entry carried under another
+    agent's name is not the old agent's hook: that one is carried, by its name, beside it."""
+    from kiro_crew.mate_restriction_carry import NAMES_KEY
+
+    user, mates = layout
+    foreign = {**_CARRIED_HOOK, "_crewHookName": "other/PreToolUse/guard"}
+    moved = {**_MOVED_FILE, "hooks": {"preToolUse": [foreign]}}
+    cfg = _moved_before(user, mates, _old(hooks=[{**_ARRAY_HOOK, "name": "guard"}]), moved)
+    persisted(cfg)
+
+    assert restore_dropped_policy(cfg) == ["zxc"]
+
+    carried = {**_CARRIED_HOOK, "_crewHookName": "crew-zxc/PreToolUse/guard"}
+    assert _file(mates, "zxc")["hooks"] == {"preToolUse": [foreign, carried]}
+    assert _ledger(mates)[NAMES_KEY] == {"zxc": [_named_row("crew-zxc")]}
+
+
+_ODD_ENTRIES = {
+    "one entry, not a list": {**_CARRIED_HOOK, "_crewHookName": "other/PreToolUse/guard"},
+    "a name that is not a string": [
+        {**_CARRIED_HOOK, "_crewHookName": ["crew-zxc/PreToolUse/guard"]}
+    ],
+}
+
+
+@pytest.mark.parametrize("entries", list(_ODD_ENTRIES.values()), ids=list(_ODD_ENTRIES))
+def test_a_hand_written_hook_spelling_does_not_stand_in_for_its_old_agents(
+    layout, persisted, entries
+):
+    """Read as its worker reads it, a hand-written entry no ledger row lists is no
+    hook by the old agent's name, and an odd one does not stop the repair."""
+    from kiro_crew.mate_restriction_carry import NAMES_KEY
+
+    user, mates = layout
+    moved = {**_MOVED_FILE, "hooks": {"preToolUse": entries}}
+    cfg = _moved_before(user, mates, _old(hooks=[{**_ARRAY_HOOK, "name": "guard"}]), moved)
+    persisted(cfg)
+
+    assert restore_dropped_policy(cfg) == ["zxc"]
+
+    carried = {**_CARRIED_HOOK, "_crewHookName": "crew-zxc/PreToolUse/guard"}
+    odd = entries if isinstance(entries, list) else [entries]
+    assert _file(mates, "zxc")["hooks"] == {"preToolUse": [*odd, carried]}
+    assert _ledger(mates)[NAMES_KEY] == {"zxc": [_named_row("crew-zxc")]}
+
+
+def test_a_named_hook_carried_with_its_row_is_left_as_it_is(layout, persisted):
+    """The entry the carry wrote, which its row lists, is the old agent's hook by name;
+    a copy with another matcher is not."""
+    from kiro_crew.mate_policy_repair import _as_named
+    from kiro_crew.mate_restriction_carry import NAMES_KEY, recorded_names
+
+    user, mates = layout
+    carried = {**_CARRIED_HOOK, "_crewHookName": "crew-zxc/PreToolUse/guard"}
+    moved = {**_MOVED_FILE, "hooks": {"preToolUse": [carried]}}
+    cfg = _moved_before(user, mates, _old(hooks=[{**_ARRAY_HOOK, "name": "guard"}]), moved)
+    ledger = {**_ledger(mates), NAMES_KEY: {"zxc": [_named_row("crew-zxc")]}}
+    (mates.parent / "migrated.json").write_text(json.dumps(ledger), encoding="utf-8")
+    persisted(cfg)
+
+    assert restore_dropped_policy(cfg) == []
+
+    assert _file(mates, "zxc") == moved
+    assert _ledger(mates)[NAMES_KEY] == {"zxc": [_named_row("crew-zxc")]}
+    assert "zxc" in _ledger(mates)[CHECKED_KEY]
+    narrow = {**carried, "matcher": "fs_write"}
+    pair = _as_named({"hooks": {"preToolUse": [carried, narrow]}}, recorded_names("zxc"))
+    assert pair["hooks"]["preToolUse"] == [carried, {**_CARRIED_HOOK, "matcher": "fs_write"}]
+
+
+def test_a_repair_retry_clears_the_names_its_old_agent_no_longer_gives(layout, persisted):
+    """A repair cut short after it recorded a name leaves the Bot unchecked; when the
+    old agent's hook has no name by the retry, the Bot's row for it is cleared."""
+    from kiro_crew.mate_restriction_carry import NAMES_KEY
+
+    user, mates = layout
+    carried = {**_CARRIED_HOOK, "_crewHookName": "crew-zxc/PreToolUse/guard"}
+    moved = {**_MOVED_FILE, "hooks": {"preToolUse": [carried]}}
+    other = {**_ARRAY_HOOK, "action": {"type": "command", "command": "other"}}
+    cfg = _moved_before(user, mates, _old(hooks=[other]), moved)
+    ledger = {**_ledger(mates), NAMES_KEY: {"zxc": [_named_row("crew-zxc")]}}
+    (mates.parent / "migrated.json").write_text(json.dumps(ledger), encoding="utf-8")
+    persisted(cfg)
+
+    assert restore_dropped_policy(cfg) == ["zxc"]
+
+    assert {**_CARRIED_HOOK, "command": "other"} in _file(mates, "zxc")["hooks"]["preToolUse"]
+    assert "zxc" not in (_ledger(mates).get(NAMES_KEY) or {})
+
+
+def test_a_repair_retry_with_nothing_missing_clears_a_name_its_old_agent_no_longer_gives(
+    layout, persisted
+):
+    """A Bot left unchecked with two named hooks, whose old agent now names only one,
+    keeps its file as it is and loses the other name's row before it is checked."""
+    from kiro_crew.mate_restriction_carry import NAMES_KEY
+
+    user, mates = layout
+    guard = {**_CARRIED_HOOK, "_crewHookName": "crew-zxc/PreToolUse/guard"}
+    watch = {**_CARRIED_HOOK, "command": "watch", "_crewHookName": "crew-zxc/PreToolUse/watch"}
+    moved = {**_MOVED_FILE, "hooks": {"preToolUse": [guard, watch]}}
+    cfg = _moved_before(user, mates, _old(hooks=[{**_ARRAY_HOOK, "name": "guard"}]), moved)
+    gone = {**_named_row("crew-zxc"), "name": "crew-zxc/PreToolUse/watch", "command": "watch"}
+    ledger = {**_ledger(mates), NAMES_KEY: {"zxc": [_named_row("crew-zxc"), gone]}}
+    (mates.parent / "migrated.json").write_text(json.dumps(ledger), encoding="utf-8")
+    persisted(cfg)
+    before = (mates / "zxc.json").read_bytes()
+
+    assert restore_dropped_policy(cfg) == []
+
+    assert (mates / "zxc.json").read_bytes() == before
+    assert _ledger(mates)[NAMES_KEY] == {"zxc": [_named_row("crew-zxc")]}
+    assert "zxc" in _ledger(mates)[CHECKED_KEY]
+
+
+def test_a_repair_whose_config_cannot_be_read_again_clears_a_name_under_the_bots_own_id(
+    layout, monkeypatch
+):
+    """The repair reads and clears a Bot's rows under the member id it checked it by,
+    so a config it cannot load again leaves no name its old agent does not give."""
+    from kiro_crew.mate_restriction_carry import NAMES_KEY
+
+    user, mates = layout
+    guard = {**_CARRIED_HOOK, "_crewHookName": "crew-zxc/PreToolUse/guard"}
+    cfg = _moved_before(user, mates, _old(), {**_MOVED_FILE, "hooks": {"preToolUse": [guard]}})
+    ledger = {**_ledger(mates), NAMES_KEY: {"zxc": [_named_row("crew-zxc")]}}
+    (mates.parent / "migrated.json").write_text(json.dumps(ledger), encoding="utf-8")
+
+    def boom():
+        raise OSError("config unreadable")
+
+    shim = type("Shim", (), {"load": staticmethod(boom)})
+    monkeypatch.setattr("kiro_crew.mate_config_migration.KiroCrewConfig", shim)
+
+    assert restore_dropped_policy(cfg) == []
+
+    assert "zxc" not in (_ledger(mates).get(NAMES_KEY) or {})
+    assert "zxc" in _ledger(mates)[CHECKED_KEY]
+
+
+@pytest.mark.parametrize("case", ["shared", "past-cap"])
+def test_a_repair_retry_holds_a_named_hook_its_old_agent_can_no_longer_name(
+    layout, persisted, case
+):
+    """Names come from the old agent's whole hook list, so a retry whose old agent now
+    shares the name or pushes it past the cap holds the hook, as a fresh carry would."""
+    from kiro_crew.agent import _MAX_SPEC_HOOK_DOCUMENTS
+    from kiro_crew.mate_restriction_carry import NAMES_KEY
+
+    user, mates = layout
+    named = {**_ARRAY_HOOK, "name": "guard"}
+    hooks = {
+        "shared": [named, {**named, "enabled": False}],
+        "past-cap": [*[{**_ARRAY_HOOK, "enabled": False}] * _MAX_SPEC_HOOK_DOCUMENTS, named],
+    }[case]
+    carried = {**_CARRIED_HOOK, "_crewHookName": "crew-zxc/PreToolUse/guard"}
+    moved = {**_MOVED_FILE, "hooks": {"preToolUse": [carried]}}
+    cfg = _moved_before(user, mates, _old(hooks=hooks), moved)
+    ledger = {**_ledger(mates), NAMES_KEY: {"zxc": [_named_row("crew-zxc")]}}
+    (mates.parent / "migrated.json").write_text(json.dumps(ledger), encoding="utf-8")
+    persisted(cfg)
+
+    assert restore_dropped_policy(cfg) == ["zxc"]
+
+    assert [r["capability"] for r in _ledger(mates)[HELD_KEY]["zxc"]["rules"]] == ["*"]
+    assert _ledger(mates)[NAMES_KEY] == {}
+    assert "zxc" in _ledger(mates)[CHECKED_KEY]
+
+
+def test_a_repair_with_nothing_missing_keeps_the_name_of_an_event_given_one_entry(
+    layout, persisted
+):
+    """An event given one entry, not a list, is read as its worker reads it: the name
+    the old agent still gives for it keeps its row."""
+    from kiro_crew.mate_restriction_carry import NAMES_KEY
+
+    user, mates = layout
+    guard = {**_CARRIED_HOOK, "_crewHookName": "crew-zxc/PreToolUse/guard"}
+    moved = {**_MOVED_FILE, "hooks": {"preToolUse": guard}}
+    cfg = _moved_before(user, mates, _old(hooks=[{**_ARRAY_HOOK, "name": "guard"}]), moved)
+    ledger = {**_ledger(mates), NAMES_KEY: {"zxc": [_named_row("crew-zxc")]}}
+    (mates.parent / "migrated.json").write_text(json.dumps(ledger), encoding="utf-8")
+    persisted(cfg)
+    before = (mates / "zxc.json").read_bytes()
+
+    assert restore_dropped_policy(cfg) == []
+
+    assert (mates / "zxc.json").read_bytes() == before
+    assert _ledger(mates)[NAMES_KEY] == {"zxc": [_named_row("crew-zxc")]}
+    assert "zxc" in _ledger(mates)[CHECKED_KEY]
+
+
+def test_a_repair_retry_carries_the_name_its_old_agent_gives_now(layout, persisted):
+    """An entry carried under another name is not the old agent's hook by its name:
+    after the old agent renamed it, the retry carries it by the new one, beside it."""
+    from kiro_crew.mate_restriction_carry import NAMES_KEY
+
+    user, mates = layout
+    carried = {**_CARRIED_HOOK, "_crewHookName": "crew-zxc/PreToolUse/guard"}
+    moved = {**_MOVED_FILE, "hooks": {"preToolUse": [carried]}}
+    cfg = _moved_before(user, mates, _old(hooks=[{**_ARRAY_HOOK, "name": "watch"}]), moved)
+    ledger = {**_ledger(mates), NAMES_KEY: {"zxc": [_named_row("crew-zxc")]}}
+    (mates.parent / "migrated.json").write_text(json.dumps(ledger), encoding="utf-8")
+    persisted(cfg)
+
+    assert restore_dropped_policy(cfg) == ["zxc"]
+
+    renamed = {**_CARRIED_HOOK, "_crewHookName": "crew-zxc/PreToolUse/watch"}
+    assert _file(mates, "zxc")["hooks"] == {"preToolUse": [carried, renamed]}
+    row = {**_named_row("crew-zxc"), "name": "crew-zxc/PreToolUse/watch"}
+    assert _ledger(mates)[NAMES_KEY] == {"zxc": [row]}
+
+
 def test_a_bot_the_migration_moves_now_is_not_repaired_at_the_next_start(layout, persisted):
     from kiro_crew.config.loader import KiroCrewAgentConfig
     from kiro_crew.mate_config_migration import migrate_existing_crewmates
@@ -289,6 +602,24 @@ def test_a_bot_the_migration_moves_now_is_not_repaired_at_the_next_start(layout,
     migrate_existing_crewmates(cfg)
 
     assert "qwe" in _ledger(mates)[CHECKED_KEY]
+
+
+def test_the_move_records_the_names_it_gave_hooks_under_the_bots_id(layout, persisted):
+    from kiro_crew.mate_config_migration import migrate_existing_crewmates
+    from kiro_crew.mate_restriction_carry import NAMES_KEY
+
+    user, mates = layout
+    _write(user, "crew-qwe", _old(hooks=[{**_ARRAY_HOOK, "name": "guard"}]))
+    cfg = KiroCrewConfig()
+    cfg.agents = {"qwe": KiroCrewAgentConfig(member_id="qwe", kiro_agent="crew-qwe")}
+    persisted(cfg)
+
+    migrate_existing_crewmates(cfg)
+
+    carried = {**_CARRIED_HOOK, "_crewHookName": "crew-qwe/PreToolUse/guard"}
+    assert _file(mates, "qwe")["hooks"] == {"preToolUse": [carried]}
+    member_id = cfg.agents["qwe"].member_id
+    assert _ledger(mates)[NAMES_KEY] == {member_id: [_named_row("crew-qwe")]}
 
 
 def owner_edit_lands_as_the_lock_is_taken(monkeypatch, mates: Path, name: str) -> None:
@@ -511,7 +842,9 @@ def test_recheck_retries_when_clearing_the_hold_fails(layout, persisted, monkeyp
     old_rules = _checked_every_call_hold(mates)
     monkeypatch.setattr(
         "kiro_crew.mate_policy_repair._hold",
-        lambda name, held: _hold(name, held) if held else False,
+        lambda name, held, rows=None, *, member_id: (
+            _hold(name, held, rows, member_id=member_id) if held else False
+        ),
         raising=False,
     )
 
@@ -551,6 +884,35 @@ def test_a_recheck_keeps_an_every_call_hold_that_is_not_a_bundle(layout, persist
     after = _ledger(mates)
     assert after[HELD_KEY]["zxc"]["rules"] == hold
     assert after[RESPLIT_KEY] == ["zxc"]
+
+
+def test_a_recheck_that_keeps_its_hold_drops_a_name_its_old_agent_does_not_give(layout, persisted):
+    """A rechecked Bot is read against its old agent again: once that agent gives no
+    hook documents, the recheck keeps the hold and the file and drops the name's row."""
+    from kiro_crew.mate_held_rules import ANY
+    from kiro_crew.mate_policy_repair import RESPLIT_KEY
+    from kiro_crew.mate_restriction_carry import NAMES_KEY
+
+    user, mates = layout
+    guard = {**_CARRIED_HOOK, "_crewHookName": "crew-zxc/PreToolUse/guard"}
+    moved = {**_MOVED_FILE, "hooks": {"preToolUse": [guard]}}
+    cfg = _moved_before(user, mates, _old(permissions="strict"), moved)
+    persisted(cfg)
+    hold = [{"text": "one of its limits", "capability": ANY}]
+    ledger = _ledger(mates)
+    ledger[CHECKED_KEY] = ["zxc"]
+    ledger[HELD_KEY] = {"zxc": {"member_id": "zxc", "rules": hold}}
+    ledger[NAMES_KEY] = {"zxc": [_named_row("crew-zxc")]}
+    (mates.parent / "migrated.json").write_text(json.dumps(ledger), encoding="utf-8")
+    before = (mates / "zxc.json").read_bytes()
+
+    assert restore_dropped_policy(cfg) == []
+
+    after = _ledger(mates)
+    assert "zxc" not in (after.get(NAMES_KEY) or {})
+    assert after[HELD_KEY]["zxc"]["rules"] == hold
+    assert after[RESPLIT_KEY] == ["zxc"]
+    assert (mates / "zxc.json").read_bytes() == before
 
 
 def test_an_unchecked_bot_with_an_every_call_hold_still_gets_its_first_repair(layout, persisted):

@@ -63,6 +63,28 @@ def test_a_wrong_shaped_primary_still_falls_through_to_the_legacy_registry(tmp_p
     assert [p["name"] for p in out["profiles"]] == ["p"]
 
 
+@pytest.mark.parametrize("content", ["[]", '{"profiles": 5}', "{not json"])
+def test_a_strict_read_never_answers_from_the_legacy_registry_for_a_bad_file(
+    tmp_path, monkeypatch, content
+):
+    primary = tmp_path / "profiles.json"
+    primary.write_text(content, encoding="utf-8")
+    legacy = tmp_path / "legacy.json"
+    legacy.write_text(
+        json.dumps({"version": 2, "profiles": [{"name": "p", "region": "us-west-2"}]}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(profiles_mod, "_registry_path", lambda: primary)
+    monkeypatch.setattr(profiles_mod, "_legacy_registry_path", lambda: legacy)
+    monkeypatch.setattr(profiles_mod, "_legacy_config_path", lambda: tmp_path / "nope.json")
+
+    assert profiles_mod.resolve_profile("p") == ("p", "us-west-2")  # other readers degrade
+    with pytest.raises(profiles_mod.RegistryUnreadableError):
+        profiles_mod.resolve_profile("p", strict=True)
+    primary.unlink()  # an absent file still migrates
+    assert profiles_mod.resolve_profile("p", strict=True) == ("p", "us-west-2")
+
+
 def test_undecodable_registry_files_read_as_empty(tmp_path, monkeypatch):
     """A non-UTF-8 file degrades like a malformed one at every step of the chain.
 
