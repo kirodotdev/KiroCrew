@@ -4,10 +4,10 @@ import type { ReactNode } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 // Mock api.branding at module level. Tests drive it per-case; the provider
-// fetches through React Query (retry-enabled), so a failed first fetch followed
-// by a success must still land directLocal true — that is the GPT finding this
-// suite pins. We mock at the api layer, not the hook, so the provider path
-// (and its retry) is genuinely exercised.
+// fetches through React Query and reads again on its own interval, so a failed
+// first fetch followed by a success must still land directLocal true. We mock at
+// the api layer, not the hook, so the provider path (and that interval) is
+// genuinely exercised.
 const brandingMock = vi.fn()
 
 vi.mock('../api/client', () => ({
@@ -18,12 +18,10 @@ vi.mock('../api/client', () => ({
 import { BrandingProvider, useBranding } from '../hooks/useBranding'
 
 // In production BrandingProvider runs on the app-wide QueryClient; tests supply
-// their own so the ambient client the provider relies on is present. retry: 3
-// mirrors the app-wide client's default and pins the retry-recovery case below.
+// their own so the ambient client the provider relies on is present. It needs no
+// retry settings: the branding query turns React Query's own retry off.
 function wrapper({ children }: { children: ReactNode }) {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: 3, retryDelay: attempt => Math.min(250 * 2 ** attempt, 2000) } },
-  })
+  const client = new QueryClient()
   return (
     <QueryClientProvider client={client}>
       <BrandingProvider>{children}</BrandingProvider>
@@ -97,13 +95,13 @@ describe('useBranding — directLocal mapping', () => {
     expect(brandingMock.mock.calls.length).toBeGreaterThan(1)
   })
 
-  describe('after every retry has failed', () => {
+  describe('after the quick retries have failed', () => {
     afterEach(() => { vi.useRealTimers() })
 
     it('keeps trying and picks up the branding once the gateway answers', async () => {
       vi.useFakeTimers({ shouldAdvanceTime: true })
-      // Four rejections exhaust the query's own retry: 3, so the query settles
-      // in error; the gateway only answers on a later attempt.
+      // The first read and its three quick retries (1s, 2s and 4s apart) fail;
+      // the gateway only answers on a later read, 30s after them.
       brandingMock
         .mockRejectedValueOnce(new Error('down'))
         .mockRejectedValueOnce(new Error('down'))

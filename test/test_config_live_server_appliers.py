@@ -729,6 +729,44 @@ class TestServerAppliers:
         )
         state.push_refresh.assert_called_once_with("config")
 
+    @pytest.mark.asyncio
+    async def test_an_instance_label_written_outside_the_dashboard_pushes_a_refresh(
+        self, cfg_file: Path
+    ) -> None:
+        """`kirocrew config set dashboard.instance_label Mac`, or the same edit made
+        in $EDITOR, reaches every open dashboard. The tab title, the crew switcher's
+        Local chip and the sidebar's Local group read the label off the branding
+        query, which never goes stale on its own, so only a refresh frame updates
+        them. The label adopted is the sanitized one, and an unrelated key pushes
+        nothing."""
+        state = SimpleNamespace(
+            workflow_service=None,
+            channel_manager=None,
+            push_refresh=MagicMock(),
+            dismiss_notification=AsyncMock(return_value=(False, True)),
+        )
+        subs = self._register(state)
+        w = live.watch()
+        w.prime(KiroCrewConfig.load())
+        assert KiroCrewConfig.load().dashboard.instance_label == ""
+        _write(
+            cfg_file,
+            {
+                "agent": {"model": "model-a", "log_level": "INFO"},
+                "dashboard": {"instance_label": "Mac {x}"},
+            },
+        )
+        change = await w.refresh_now()
+        assert change is not None
+        assert change.changed == frozenset({"dashboard.instance_label"})
+        assert change.new.dashboard.instance_label == "Mac x"
+        assert [c.args for c in state.push_refresh.call_args_list] == [("instance_label",)]
+        sub = subs["dashboard.instance_label"]
+        assert sub.prefixes == ("dashboard.instance_label",)
+        cfg = KiroCrewConfig()
+        sub.callback()(ConfigChange(old=cfg, new=cfg, changed=frozenset({"dashboard.folder_sort"})))
+        assert state.push_refresh.call_count == 1, "an unrelated key pushes nothing"
+
     def test_a_command_bar_switch_change_tells_every_dashboard_to_refresh(self) -> None:
         """`kirocrew config set dashboard.command_bar_enabled` reaches open dashboards.
 

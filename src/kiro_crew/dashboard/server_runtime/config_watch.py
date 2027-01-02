@@ -474,6 +474,15 @@ def _register_config_watch(
 
             load_rules_soon(state)
 
+    def _push_instance_label(change: ConfigChange) -> None:
+        # The tab title, the crew switcher's Local chip and the sidebar's Local group
+        # read the label off the branding query, which never goes stale on its own,
+        # so a label set from the CLI or $EDITOR reaches every open dashboard only
+        # through a refresh frame. Its own kind: a `config` frame re-reads
+        # every cache, open settings forms and the MCP list included, for a rename.
+        if change.touched("dashboard.instance_label"):
+            state.push_refresh("instance_label")
+
     sandbox_posture_keys = ("agent.sandbox", "agent.sandbox_allow_unsandboxed_exec")
 
     sidebar_switch_keys = (
@@ -793,6 +802,11 @@ def _register_config_watch(
         ),
         live.subscribe(
             "dashboard.note_feedback", callback=_push_note_feedback, name="dashboard.note_feedback"
+        ),
+        live.subscribe(
+            "dashboard.instance_label",
+            callback=_push_instance_label,
+            name="dashboard.instance_label",
         ),
         live.subscribe(
             *sandbox_posture_keys, callback=_push_sandbox_posture, name="agent.sandbox.posture"

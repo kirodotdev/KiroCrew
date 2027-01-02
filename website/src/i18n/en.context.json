@@ -141,6 +141,7 @@
     "components.bottomTerminalPanel.find": "Terminal overflow-menu item: open the find bar to search the active terminal's scrollback; the VERB 'find', as in find-in-page.",
     "components.bottomTerminalPanel.fullscreen": "Docked terminal More actions menu item: expand the terminal panel to fill the dashboard area.",
     "components.bottomTerminalPanel.hide_terminal_panel": "Closes the docked terminal panel without stopping its shells: a header icon button (tooltip and screen-reader name), and also a More actions menu item on desktop.",
+    "components.brandingRefreshNotice.message": "Amber notice above every page. {{name}} is what the dashboard calls the local computer: the label its owner set, such as \"Mac\". A later read of it failed, so the name on screen may be old; the page keeps trying by itself. Keep {{name}} as is, in the quotation marks your language uses.",
     "components.canvas.conflict_copied": "Label of the conflict notice's Copy my text button for a moment after the owner's unsaved text was copied to the clipboard.",
     "components.canvas.conflict_copy_failed": "Label of the conflict notice's Copy my text button after the browser refused the clipboard write, so the owner knows nothing was copied and can click again before reloading.",
     "components.canvas.conflict_copy_mine": "Button in the conflict notice of a canvas whose shown text has credentials masked; copies the text the owner edited to the clipboard before they reload and lose it. Offered instead of Keep my version.",

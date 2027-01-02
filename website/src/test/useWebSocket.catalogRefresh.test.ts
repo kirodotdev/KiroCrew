@@ -130,6 +130,19 @@ describe('useWebSocket refresh frames and the catalog counter', () => {
     expect(counters().catalog - before.catalog).toBe(1)
   })
 
+  it('re-reads only the branding answer for an instance_label frame, moving no counter', () => {
+    // The socket's first frame re-reads branding too: spend it before the count.
+    send(['crons'])
+    const invalidated = vi.spyOn(qc, 'invalidateQueries')
+    const live = testStore.getState().dashboard.liveRefreshTrigger
+    expect(send(['instance_label'])).toEqual({ refresh: 0, catalog: 0 })
+    expect(testStore.getState().dashboard.liveRefreshTrigger).toBe(live)
+    expect(invalidated.mock.calls.map(([f]) => f?.queryKey)).toEqual([['branding']])
+    // The control: another narrow kind does move the counter the page on screen follows.
+    send(['voice'])
+    expect(testStore.getState().dashboard.liveRefreshTrigger).toBe(live + 1)
+  })
+
   it('moves both counters for a cron frame that also names an agent write', () => {
     expect(send(['crons', 'agents'])).toEqual({ refresh: 1, catalog: 1 })
   })

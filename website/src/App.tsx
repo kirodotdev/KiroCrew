@@ -6,6 +6,7 @@ import { useAppSelector } from './store'
 import './surfaces/builtins'
 import { surfaceLabel } from './surfaces/registry'
 import AgentSwitchNoticeBanner from './components/AgentSwitchNoticeBanner'
+import BrandingRefreshNotice from './components/BrandingRefreshNotice'
 import ConnectionBanner from './components/ConnectionBanner'
 import { GuideProvider } from './guide/GuideContext'
 import { metricColor } from './utils/metricColor'
@@ -839,6 +840,8 @@ export default function App() {
           }
           : { gridArea: 'content' }}
       >
+        {/* Above <main>, which a relay Crew's pane covers. */}
+        <div hidden={contentCovered}><BrandingRefreshNotice /></div>
         <div className={`relative flex min-h-0 min-w-0 flex-1 ${terminalPosition === 'right' ? 'flex-row' : 'flex-col'}`}>
         {/* Mounted for the page's life in a relay Crew window, so its live
             region exists before the drop; the host view joins it on a drop. */}

@@ -1356,9 +1356,10 @@ class DashboardConfig:
         metadata=_meta(
             "Instance Label",
             "A short name for this gateway (e.g. 'pod-a', 'Lab box'), shown in the "
-            "browser tab title and favicon and sent as the origin of a session "
-            "transferred to another instance. Empty = unset (the tab title and "
-            "icon stay as they are and a transfer names the host).",
+            "browser tab title and favicon, on the crew switcher's Local chip and the "
+            "sidebar's Local group, and sent as the origin of a session transferred "
+            "to another instance. Empty = unset (the tab title and icon stay as they "
+            "are, the switcher reads Local and a transfer names the host).",
         ),
     )
     language: str = field(

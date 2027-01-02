@@ -8683,6 +8683,9 @@
       "always_rule": "Jetzt ausführen und alle diese Befehle immer erlauben",
       "always_hint": "Du kannst jede Erlaubnis später in den Einstellungen entfernen."
     },
+    "brandingRefreshNotice": {
+      "message": "Der Name „{{name}}“ konnte nicht aktualisiert werden. Neuer Versuch läuft."
+    },
     "connectionBanner": {
       "title": "Deine Crew ist gerade nicht erreichbar",
       "cause_relay_rate_limited": "Das Kiro-Relay begrenzt die Anfragen an diese Crew.",

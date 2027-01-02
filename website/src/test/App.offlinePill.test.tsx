@@ -23,7 +23,8 @@ import { renderWithProviders } from './helpers'
 import { namedCeiling } from './namedCeiling'
 import type { RootState } from '../store'
 import { sseConnected, sseDisconnected } from '../store/dashboardSlice'
-import { relayPaneOpened, setActiveId } from '../store/instancesSlice'
+import { relayPaneOpened, setActiveId, setHostModel } from '../store/instancesSlice'
+import { parseHostModel } from '../components/EmbeddedHostBridge'
 import App from '../App'
 import en from '../i18n/locales/en.manual.json'
 import { QUIET_RECONNECT_GRACE_MS } from '../utils/reconnectBackoff'
@@ -361,6 +362,21 @@ describe('App in a relay Crew window — a calm reconnecting view while it retri
     expect(main).not.toHaveClass('isolate')
     expect(screen.queryByTestId('topbar-reconnecting')).toBeNull()
     expect(statusText(connDot())).toBe(en.app.gateway_connected)
+    await shellSettled(queryClient)
+  })
+
+  it('hides the notice for a name that could not be read again while the view covers the page', async () => {
+    const { store, queryClient } = renderWithProviders(<App />, { route: '/chat' })
+    act(() => { store.dispatch(sseConnected()) })
+    act(() => { store.dispatch(setHostModel(parseHostModel({ type: 'mc-host-model', v: 1, tabs: [], localLabel: 'Mac', localLabelStaleSince: 1 }))) })
+    const notice = screen.getByTestId('hub-branding-refresh-notice')
+    expect(notice).toBeVisible()
+    act(() => { store.dispatch(sseDisconnected()) })
+    expect(screen.getByTestId('relay-reconnecting')).toHaveTextContent(en.app.relay_crew_reconnecting)
+    expect(notice).toBeInTheDocument()
+    expect(notice).not.toBeVisible()
+    act(() => { store.dispatch(sseConnected()) })
+    expect(notice).toBeVisible()
     await shellSettled(queryClient)
   })
 

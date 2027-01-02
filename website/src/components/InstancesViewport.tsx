@@ -117,6 +117,7 @@ import { useWinRootReserve } from '../hooks/useWinRootReserve'
 import { useFrontPaneKeyboard } from '../hooks/useFrontPaneKeyboard'
 
 import { i18nT } from '../i18n/t'
+import { useBranding } from '../hooks/useBranding'
 // What a pane's frame delegates; why each grant, at the pane's <iframe> below.
 // The framed crew pop-out (pages/CrewPopoutFrame.tsx) delegates the same.
 export const PANE_FRAME_ALLOW = ['microphone', 'fullscreen', 'clipboard-write', 'display-capture'].join('; ')
@@ -178,6 +179,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   // bar does. Reactive like the pins: a change re-broadcasts the model, and an
   // embedded toggle routes back here via `mc-set-stable-order`.
   const [stableOrder] = useCrewSwitcherStableOrder()
+  const { localName, nameStaleSince } = useBranding()
   // Each crew's icon, relayed per tab for the same reason: a pane cannot read this realm's store.
   const crewIcons = useCrewIcons()
   // Relayed in the host model (`HostModel.chatCompleteNotify`).
@@ -1528,6 +1530,9 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         relayCrewsFailed: !!relayPaneBridge() && id === activeId && relayCrewsFailed,
         stableOrder,
         crewActions: true,
+        localLabel: localName,
+        // The pane says so too: this window's own notice is hidden behind it.
+        localLabelStaleSince: nameStaleSince,
         chatCompleteNotify,
         ...(dnd ? { dnd } : null),
         // This host performs image copies for the pane (mc-clipboard-image).
@@ -1537,7 +1542,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         crewPopout: CREW_POPOUT_VERSION,
       }
     },
-    [instancesQuery.data, warm, unread, activeId, macInset, winInset, linuxInset, winCaptionReserve, focusMode, pinnedCrews, crewIcons, relayCrews, relayCrewsFailed, relayTabs, relayActive, stableOrder, chatCompleteNotify, dnd],
+    [instancesQuery.data, warm, unread, activeId, macInset, winInset, linuxInset, winCaptionReserve, focusMode, pinnedCrews, crewIcons, relayCrews, relayCrewsFailed, relayTabs, relayActive, stableOrder, chatCompleteNotify, dnd, localName, nameStaleSince],
   )
 
   // Post the model into one embedded pane, addressed to its exact origin (never

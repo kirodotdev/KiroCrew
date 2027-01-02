@@ -264,8 +264,9 @@ async function mountOpen() {
   })
   const ws = WS_INSTANCES[0]
   await act(async () => { ws.open() })
-  // The socket's first frame, which starts its one decision cards read; an unrouted
-  // type, so it does nothing else and the scenario's first frame is not the socket's.
+  // The socket's first frame, which starts its one decision cards read and its one
+  // branding re-read; an unrouted type, so it does nothing else and the scenario's
+  // first frame is not the socket's.
   act(() => { ws.frame({ type: 'no_such_frame', data: {} }) })
   await act(async () => { await new Promise(r => setTimeout(r, 0)) })
   act(() => { drainFrames() })
@@ -635,6 +636,49 @@ describe('useWebSocket lifecycle trace', () => {
     act(() => { view.result.current.subscribeLogs(() => {}) })
     await act(async () => { WS_INSTANCES[0].open() })
     expect(trace).toEqual(EXPECTED_LIFECYCLE['first connect'])
+  })
+
+  it('of the frames that re-read every cache, only a refresh frame re-reads the instance label', async () => {
+    const branding = () => trace.filter(line => line.includes('["branding"]'))
+    const { ws } = await mountOpen()
+    trace = []
+    act(() => { ws.frame({ type: 'refine', data: {} }) })
+    act(() => { ws.frame({ type: 'sessions_restarting', data: { status: 'ready' } }) })
+    expect(trace.filter(line => line === 'query invalidateQueries ["kirocrewConfig"]')).toHaveLength(2)
+    expect(branding()).toEqual([])
+    act(() => { ws.frame({ type: 'refresh', data: {} }) })
+    expect(branding()).toEqual(['query invalidateQueries ["branding"]'])
+  })
+
+  it("each socket's first frame, not its open, re-reads the instance label, once", async () => {
+    // The gateway registers a socket after answering its handshake; an `instance_label`
+    // frame sent in between reached no socket of this tab.
+    const branding = () => trace.filter(line => line.includes('["branding"]'))
+    testStore.dispatch(sseSlots(SLOTS))
+    testStore.dispatch(setActiveSlot(ACTIVE))
+    trace = []
+    renderHook(() => useWebSocket(), {
+      wrapper: ({ children }) => createElement(Provider, { store: testStore },
+        createElement(QueryClientProvider, { client: qc }, children)),
+    })
+    await act(async () => { WS_INSTANCES[0].open() })
+    expect(branding()).toEqual([])
+    const log = { type: 'log', data: { level: 'info', msg: 'x' } }
+    act(() => { WS_INSTANCES[0].frame(log); WS_INSTANCES[0].frame(log) })
+    expect(branding()).toEqual(['query invalidateQueries ["branding"]'])
+    trace = []
+    vi.useFakeTimers()
+    try {
+      act(() => { WS_INSTANCES[0].drop() })
+      act(() => { vi.advanceTimersByTime(1000) })
+    } finally {
+      vi.useRealTimers()
+    }
+    await act(async () => { WS_INSTANCES[1].open() })
+    // The reconnect's catch-up at open does not read it: that is still the gap.
+    expect(branding()).toEqual([])
+    act(() => { WS_INSTANCES[1].frame(log); WS_INSTANCES[1].frame(log) })
+    expect(branding()).toEqual(['query invalidateQueries ["branding"]'])
   })
 
   it('log and subagent subscriptions follow the callers, and log frames reach the callback', async () => {
@@ -1935,6 +1979,7 @@ const EXPECTED_LIFECYCLE: Record<string, string[]> = {
   ],
   "frames inside the reconnect catch-up window": [
     'query cancelQueries ["decision-cards"]',
+    'query invalidateQueries ["branding"]',
     'action notifications/addNotification {"kind":"info","title":"Replayed","ts":"1790000009"}',
     'event mc-notification {"kind":"info"}',
     'query invalidateQueries ["global-approvals"]',

@@ -87,6 +87,9 @@ describe('useWebSocket pull-request status sync', () => {
     const rendered = renderHook(() => useWebSocket(), { wrapper })
     const ws = WS_INSTANCES[0]
     act(() => { ws.simulateOpen() })
+    // A connected socket has had its first frame (the connect snapshot), and the
+    // one branding re-read it makes; the spies below start after it.
+    act(() => { ws.simulateMessage({ type: 'log', data: { level: 'info', msg: 'connected' } }) })
     return { ws, unmount: rendered.unmount }
   }
 

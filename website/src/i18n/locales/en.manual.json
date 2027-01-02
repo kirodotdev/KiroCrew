@@ -5437,6 +5437,9 @@
       "always_rule": "Run now, then always allow all of these commands",
       "always_hint": "You can remove an allow at any time in Settings."
     },
+    "brandingRefreshNotice": {
+      "message": "Couldn't refresh the name \"{{name}}\". Retrying."
+    },
     "connectionBanner": {
       "title": "Can't reach your Crew right now",
       "cause_relay_rate_limited": "The Kiro relay is limiting requests to this Crew.",

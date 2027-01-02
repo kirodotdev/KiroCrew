@@ -8851,6 +8851,9 @@
       "always_rule": "Exécuter maintenant et toujours autoriser toutes ces commandes",
       "always_hint": "Tu peux retirer une autorisation plus tard dans les paramètres."
     },
+    "brandingRefreshNotice": {
+      "message": "Impossible d'actualiser le nom « {{name}} ». Nouvelle tentative en cours."
+    },
     "connectionBanner": {
       "title": "Impossible de joindre ta Crew pour le moment",
       "cause_relay_rate_limited": "Le relais Kiro limite les requêtes vers cette Crew.",

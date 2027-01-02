@@ -8515,6 +8515,9 @@
       "always_rule": "今すぐ実行し、これらすべてのコマンドを常に許可",
       "always_hint": "許可はあとで設定から削除できます。"
     },
+    "brandingRefreshNotice": {
+      "message": "「{{name}}」という名前を更新できませんでした。再試行しています。"
+    },
     "connectionBanner": {
       "title": "現在 Crew に接続できません",
       "cause_relay_rate_limited": "Kiro リレーがこの Crew へのリクエストを制限しています。",

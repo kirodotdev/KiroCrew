@@ -37,6 +37,7 @@ import { embeddedTeamCrewsGroups } from './embeddedTeamCrewsGroups'
 import { tokenTtlTotalSeconds } from '../lib/tokenTtl'
 import { crewTransportLabel, hasDashboardPane } from '../utils/remoteCrew'
 import { useSelectInstance } from '../hooks/useSelectInstance'
+import { useBranding } from '../hooks/useBranding'
 import { CrewLetterBadge, crewBadgeLetters, stateLabel, stateTextCls } from './crewStateMark'
 import { isRelayHostOffline } from '../utils/relayHostOffline'
 import { useOutageFailure } from '../hooks/useOutageFailure'
@@ -510,6 +511,29 @@ export interface SwitcherEntry {
   /** How this dashboard reaches a crew of its own (SSH, SSM, Fargate). Set, the
    *  row reads Private with a lock and this tag, like a Private relay row. */
   source?: string
+  /** On the local entry only: its name is the user's `dashboard.instance_label`,
+   *  not the translated "Local". */
+  labeled?: boolean
+}
+
+/**
+ * The entry for this computer's own dashboard. `label` is the hub's
+ * `dashboard.instance_label`: set, it names the chip and the row in place of the
+ * translated "Local" (it is the user's own text, so it is never translated), and
+ * the title still says it is the local dashboard, since the label alone may read
+ * like any crew's name. The house icon, drawn for `id: null`, says the same.
+ */
+export function localSwitcherEntry(label: string): SwitcherEntry {
+  const dashboard = i18nT('components.instanceTabBar.local_dashboard')
+  const name = label.trim()
+  return {
+    id: null,
+    name: name || i18nT('components.instanceTabBar.local'),
+    detail: dashboard,
+    title: name ? `${name} — ${dashboard}` : dashboard,
+    unread: 0,
+    labeled: !!name,
+  }
 }
 
 /** More menu groups after the Crews (the Team Crews group). They are not
@@ -589,7 +613,10 @@ function SwitcherRow({
           <CrewGlyph icon={entry.icon} state={entry.state} connecting={entry.connecting} />
         )}
         <span className="flex flex-col min-w-0 flex-1">
-          <span className="truncate">{entry.name}</span>
+          {/* The user's own label wraps over as many lines as it needs (the menu
+              scrolls): on a phone this row is the one place it can be read in
+              full, since a touch screen shows no hover hint. */}
+          <span data-testid="switcher-row-name" className={entry.labeled ? '[overflow-wrap:anywhere]' : 'truncate'}>{entry.name}</span>
           {/* A crew whose ssh alias IS its name would otherwise render the same
               word twice, which reads as a bug rather than as extra detail. */}
           {entry.source ? (
@@ -776,7 +803,12 @@ function SwitcherMenu({
       <DropdownMenuContent
         align="start"
         aria-label={i18nT('components.instanceTabBar.instances')}
-        className="min-w-[240px] max-w-[340px]"
+        // With a labeled Local row, never wider than the viewport: on a phone-width
+        // view a long label would otherwise push the menu to its 340px cap and clip
+        // the pins off the edge.
+        className={shownEntries.some(e => e.labeled)
+          ? 'min-w-[min(240px,calc(100vw-16px))] max-w-[min(340px,calc(100vw-16px))]'
+          : 'min-w-[240px] max-w-[340px]'}
       >
         <DropdownMenuRadioGroup value={activeId ?? LOCAL_VALUE}>
           {shownEntries.map((entry, i) => (
@@ -923,6 +955,10 @@ function SwitcherChip({
         className +
         ' ' +
         'flex items-center gap-1.5 h-6 px-2 rounded-md text-[12px] whitespace-nowrap transition-colors border focus-ring ' +
+        // The phone header's hook for the one chip whose name is the user's own
+        // label (`dashboard.instance_label`), see shell-chrome.css. An unlabeled
+        // Local chip does not carry it, so it is drawn as it always was.
+        (isLocal && entry.labeled ? 'tb-chip-labeled ' : '') +
         // Both spellings are literal so Tailwind's content scan sees them.
         (shrinkable
           ? (hasBadge ? 'min-w-[calc(5ch+60px)] ' : 'min-w-[calc(5ch+36px)] ')
@@ -1384,13 +1420,9 @@ function EmbeddedInstanceTabBar({ variant }: { variant: 'strip' | 'inline' }) {
   const entries = useMemo<SwitcherEntry[]>(() => {
     if (!host) return []
     return [
-      {
-        id: null,
-        name: i18nT('components.instanceTabBar.local'),
-        detail: i18nT('components.instanceTabBar.local_dashboard'),
-        title: i18nT('components.instanceTabBar.local_dashboard'),
-        unread: 0,
-      },
+      // The HOST's label, relayed: this pane's own branding names the crew it
+      // runs on, not the computer its Local entry switches back to.
+      localSwitcherEntry(host.localLabel ?? ''),
       ...host.tabs.map(t => ({
         id: t.id,
         name: t.name,
@@ -1481,6 +1513,7 @@ export default function InstanceTabBar({
   /** Called each time the menu opens: the person is looking at the list. */
   onMenuOpen?: () => void
 } = {}) {
+  const { localName } = useBranding()
   const activeId = useAppSelector(s => s.instances.activeId)
   const warm = useAppSelector(s => s.instances.warm)
   const unread = useAppSelector(s => s.instances.unread)
@@ -1560,13 +1593,7 @@ export default function InstanceTabBar({
 
   const entries = useMemo<SwitcherEntry[]>(
     () => [
-      {
-        id: null,
-        name: i18nT('components.instanceTabBar.local'),
-        detail: i18nT('components.instanceTabBar.local_dashboard'),
-        title: i18nT('components.instanceTabBar.local_dashboard'),
-        unread: 0,
-      },
+      localSwitcherEntry(localName),
       ...chainRows(tabInstances, instances).map(({ inst, depth, parentName, reachable, brokenAt }) => {
         const st = inst.status?.state
         // An SSM crew has no ssh_host: it is reached through its managed-instance
@@ -1610,7 +1637,7 @@ export default function InstanceTabBar({
     ],
     // `tabInstances` is derived per render; depending on it directly is what
     // keeps the menu in step with a status poll.
-    [tabInstances, instances, crewIcons, unread, connectMutation.isPending, connectMutation.variables, relayEntries],
+    [localName, tabInstances, instances, crewIcons, unread, connectMutation.isPending, connectMutation.variables, relayEntries],
   )
 
   // Embedded panes render the parent-relayed switcher. Hooks above

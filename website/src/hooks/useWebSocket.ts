@@ -56,6 +56,7 @@ import {
 } from './websocket/slotProjection'
 import { useSocketConnection } from './websocket/connection'
 import { markGatewayConnected } from './websocket/gatewayConnectivity'
+import { refreshBranding } from './websocket/serverState'
 import { createFoldWatch, FOLD_HELLO_FRAME, type FoldWatch } from './websocket/foldWatch'
 import { applySlotFoldFrame, readSlotFoldFrame, resetWorkDeltaBases, SLOT_DELTA_FRAME, type SlotFoldFrame, type SlotFoldOutcome } from './websocket/workDelta'
 import { noteAppEventFrame } from '../utils/appEvents'
@@ -255,6 +256,12 @@ export function useWebSocket() {
     if (!ws) return
     // This socket's decision cards read, started by its first frame (see `decisionCardsSocket`).
     let decisionCardsFrame = (): void => {}
+    // The gateway answers the handshake, then awaits (a cold GitLab allowlist,
+    // an app's scope) before it registers the socket, so an `instance_label` frame sent
+    // in that gap reaches no socket of this tab. A frame only reaches a
+    // registered socket: the first one re-reads the instance label, once. Delete
+    // this when `dashboard/ws.py` registers the socket before those awaits.
+    let brandingReadAfterRegistration = false
 
     ws.onopen = () => {
       // Not a backoff reset: a socket that drops before it proves healthy keeps
@@ -345,6 +352,10 @@ export function useWebSocket() {
       // user's real sessions, runs or notices. The socket stays open only so
       // the frame never shows a disconnected state.
       if (isLookPreviewFrame()) { showPreviewList(dispatch); return }
+      if (!brandingReadAfterRegistration && socket.wsRef.current === ws) {
+        brandingReadAfterRegistration = true
+        refreshBranding(queryClient)
+      }
       // The binary family: a live frame (owner sockets only), for the desktop
       // view or the live-browser card by its header type. It never touches the
       // JSON router, the store or React: each live store paints and acks it.
@@ -686,6 +697,13 @@ export function useWebSocket() {
             break
           case 'refresh': {
             const kinds: string[] = Array.isArray(data.kinds) ? data.kinds.filter((k: unknown): k is string => typeof k === 'string') : []
+            // A rename changes the branding answer and nothing else: no page on
+            // screen follows it (`liveRefreshTrigger` would have the Memory view
+            // probe its stores) and no failed read is tried again for it.
+            if (kinds.length && kinds.every(kind => kind === 'instance_label')) {
+              refreshBranding(queryClient)
+              break
+            }
             // A turn-end frame inside the window re-reads none of the config caches,
             // but the page on screen still follows it (`liveRefreshTrigger`).
             let othersNow = false

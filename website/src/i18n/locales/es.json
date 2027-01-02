@@ -8851,6 +8851,9 @@
       "always_rule": "Ejecutar ahora y permitir siempre todos estos comandos",
       "always_hint": "Puedes quitar cualquier permiso más tarde en Configuración."
     },
+    "brandingRefreshNotice": {
+      "message": "No se pudo actualizar el nombre «{{name}}». Reintentando."
+    },
     "connectionBanner": {
       "title": "No se puede llegar a tu Crew ahora mismo",
       "cause_relay_rate_limited": "El relay de Kiro está limitando las solicitudes a esta Crew.",

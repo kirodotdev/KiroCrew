@@ -7793,6 +7793,9 @@
       "always_root": "Şimdi çalıştır, sonra bu komuta her bağımsız değişkenle her zaman izin ver",
       "always_rule": "Şimdi çalıştır, sonra tüm bu komutlara her zaman izin ver"
     },
+    "brandingRefreshNotice": {
+      "message": "“{{name}}” adı yenilenemedi. Yeniden deneniyor."
+    },
     "connectionBanner": {
       "title": "Şu anda ekibinize ulaşılamıyor",
       "cause_relay_rate_limited": "Kiro aktarıcısı bu ekibe gelen istekleri sınırlıyor.",

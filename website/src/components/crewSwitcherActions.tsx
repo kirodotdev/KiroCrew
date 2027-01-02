@@ -14,6 +14,7 @@ import {
 } from './ui/dropdown-menu'
 import { openRemoteCrewsWindow } from './remoteCrewsWindowStore'
 import { i18nT } from '../i18n/t'
+import { useBranding } from '../hooks/useBranding'
 
 /** `add`: open on Add a Crew. Otherwise open on the crew list. */
 export type CrewAction = (add: boolean) => void
@@ -41,6 +42,9 @@ export function CrewMenuActions({ onAction = openRemoteCrewsWindow }: { onAction
  */
 export function CrewAddButton() {
   const label = i18nT('components.instanceTabBar.add_remote_crew')
+  // Only the hub draws this button (a pane always has a crew to switch to), so
+  // its own branding names the computer this row stands for.
+  const localName = useBranding().localName.trim()
   // It sits in the desktop window's drag band, where a native `title` never
   // paints, so the hint is drawn in the page, and gives way to the open menu.
   const tip = useLabelTip(label)
@@ -59,10 +63,19 @@ export function CrewAddButton() {
           {open ? null : tip.bubble}
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" aria-label={i18nT('components.instanceTabBar.instances')}>
-        <DropdownMenuItem aria-current="page">
+      <DropdownMenuContent
+        align="start"
+        aria-label={i18nT('components.instanceTabBar.instances')}
+        // The switcher menu's cap (InstanceTabBar.tsx): a row that reads the
+        // user's label, up to 50 characters, wraps instead of widening the menu
+        // past the viewport.
+        className={localName ? 'max-w-[min(340px,calc(100vw-16px))]' : undefined}
+      >
+        <DropdownMenuItem aria-current="page" title={localName || undefined}>
           <Check className="lucide-inline shrink-0 text-accent" aria-hidden />
-          <span className="flex-1 min-w-0">{i18nT('components.instanceTabBar.local')}</span>
+          {/* Wraps over as many lines as it needs, as the switcher's Local row
+              does: the label is shown whole. */}
+          <span data-testid="switcher-row-name" className="flex-1 min-w-0 [overflow-wrap:anywhere]">{localName || i18nT('components.instanceTabBar.local')}</span>
         </DropdownMenuItem>
         <CrewMenuActions />
       </DropdownMenuContent>

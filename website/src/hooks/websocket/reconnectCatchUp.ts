@@ -188,6 +188,8 @@ export function runFirstConnect(ws: WebSocket, ctx: CatchUpContext): void {
   // restore read and this socket's registration sent its final frame to no
   // socket of this tab, so every restored panel reads its conversation again.
   void dispatch(resyncWaitingSideConversations())
+  // The instance label is not re-read here but on this socket's first frame
+  // (`useWebSocket`), which only a registered socket receives.
   // Eagerly subscribe to subagent events on first connect too.
   dispatch(clearSubagentsForSnapshot())
   sendSubagentSubscribe(ws, ctx)

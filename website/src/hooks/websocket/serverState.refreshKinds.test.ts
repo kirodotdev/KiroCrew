@@ -78,6 +78,21 @@ describe('invalidateRefreshQueries', () => {
     expect(refetched(fetches)).toEqual([])
   })
 
+  it('refetches only the branding answer for an instance_label frame', async () => {
+    const fetches = await observeAll()
+    let brandingReads = 0
+    unsubscribe.push(new QueryObserver(qc, {
+      queryKey: ['branding'], queryFn: async () => ({ n: ++brandingReads }),
+    }).subscribe(() => {}))
+    await settle()
+    brandingReads = 0
+    invalidateRefreshQueries(qc, ['instance_label'])
+    await settle()
+    expect(brandingReads).toBe(1)
+    // No settings form, MCP list or crew registry re-reads for a rename.
+    expect(refetched(fetches)).toEqual([])
+  })
+
   it('refetches only the voice config for a voice frame', async () => {
     const fetches = await observeAll()
     let voiceReads = 0

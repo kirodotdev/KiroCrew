@@ -8515,6 +8515,9 @@
       "always_rule": "지금 실행하고 이 모든 명령을 항상 허용",
       "always_hint": "허용은 나중에 설정에서 제거할 수 있습니다."
     },
+    "brandingRefreshNotice": {
+      "message": "‘{{name}}’ 이름을 새로 고치지 못했습니다. 다시 시도하는 중입니다."
+    },
     "connectionBanner": {
       "title": "지금은 Crew에 연결할 수 없어요",
       "cause_relay_rate_limited": "Kiro 릴레이가 이 Crew에 대한 요청을 제한하고 있어요.",

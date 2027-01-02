@@ -8683,6 +8683,9 @@
       "always_rule": "এখনই চালাও এবং এই সব কমান্ডকে সবসময় অনুমতি দাও",
       "always_hint": "যেকোনো অনুমতি পরে সেটিংসে সরাতে পারবে।"
     },
+    "brandingRefreshNotice": {
+      "message": "“{{name}}” নামটি রিফ্রেশ করা যায়নি। আবার চেষ্টা করা হচ্ছে।"
+    },
     "connectionBanner": {
       "title": "এখন তোমার Crew-এ পৌঁছানো যাচ্ছে না",
       "cause_relay_rate_limited": "Kiro রিলে এই Crew-এ পাঠানো অনুরোধ সীমিত করছে।",
