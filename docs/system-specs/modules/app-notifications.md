@@ -914,8 +914,8 @@ and on macOS it would also cover every process the desktop app starts.
   (`'1'` is on; any other value, or none, is off). An open panel follows
   another window's change to the switch, and shows it off when another window
   clears localStorage. The row always names what the switch needs: "Needs a
-  Logitech MX Master 4 and the Kiro Crew plugin for Logi Options+. Until a <!-- wokeignore:rule=master -->
-  packed plugin ships, you build the plugin from source." The model name
+  Logitech MX Master 4 and the Kiro Crew plugin for Logi Options+. For now, <!-- wokeignore:rule=master -->
+  you build the plugin from source." The model name
   reaches that string as the `{{mouseModel}}` value, so every language keeps
   it verbatim. The row has no info tip: what the switch does is in the guide,
   `src/kiro_crew/docs/dashboard.md`, "Mouse haptics". The switch is disabled while

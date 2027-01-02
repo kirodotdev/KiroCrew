@@ -37,9 +37,9 @@ function installPlugin(): { requests: () => number } {
 }
 
 const HAPTICS_LABEL = 'Logitech mouse haptics'
-const REQUIREMENT_LINE = 'Needs a Logitech MX Master 4 and the Kiro Crew plugin for Logi Options+. Until a packed plugin ships, you build the plugin from source.' // wokeignore:rule=master
+const REQUIREMENT_LINE = 'Needs a Logitech MX Master 4 and the Kiro Crew plugin for Logi Options+. For now, you build the plugin from source.' // wokeignore:rule=master
 const NEEDS_SOUND_LINE = 'Turn on “Play sound on new notifications” to use mouse haptics.'
-const PLUGIN_UNREACHABLE = 'The plugin could not be reached on this computer. Logi Options+ may be closed, or the plugin may not be installed yet.'
+const PLUGIN_UNREACHABLE = 'Could not reach the plugin. Logi Options+ may be closed, or the plugin is not installed yet.'
 const LOOKING_FOR_PLUGIN = /Looking for the .+ plugin/
 const SAVE_FAILED = 'Could not save this setting. This browser’s storage may be full or blocked.'
 const hapticsSwitch = () => screen.getByRole('switch', { name: HAPTICS_LABEL })
@@ -315,7 +315,7 @@ describe('NotificationsPanel mouse haptics', () => {
       code: 'network',
     })
     expect(recentErrors()[0].detail).toBeUndefined()
-    expect(screen.getByText(/Install and uninstall plugins, then open the plugin file while that page is showing/)).toBeTruthy()
+    expect(screen.getByText(/Install the plugin in Logi Options\+ under your mouse → Haptic feedback/)).toBeTruthy()
     const setupLink = screen.getByRole('link', { name: 'How to get the plugin' })
     expect(setupLink.getAttribute('href')).toBe('https://github.com/kirodotdev/KiroCrew/blob/main/src/kiro_crew/docs/dashboard.md#mouse-haptics')
     expect(setupLink.getAttribute('rel')).toBe('noopener noreferrer')
@@ -536,7 +536,7 @@ describe('NotificationsPanel mouse haptics', () => {
       installPlugin()
       const pluginFetches = spyOnPluginFetches()
       renderSoundPage()
-      expect(screen.getByText(/Works only in the Kiro Crew desktop app, or in a browser that opens the dashboard at a localhost address/)).toBeTruthy()
+      expect(screen.getByText(/Works only in the Kiro Crew desktop app, or on a localhost page on the computer with your mouse/)).toBeTruthy()
       await flushEffects()
       expect(pluginFetches()).toBe(0)
     })
