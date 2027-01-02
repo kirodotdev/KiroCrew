@@ -142,6 +142,7 @@ REST_OF_A_TURN = (
     "kiro_crew.dashboard.mcp_wake_held",
     "kiro_crew.dashboard.session_send_receipts",
     "kiro_crew.dashboard.steer_retract",
+    "kiro_crew.dashboard.typed_commands",
     "kiro_crew.dashboard.workflow_step_mode",
     "kiro_crew.hook_approval_events",
     "kiro_crew.hook_scope",

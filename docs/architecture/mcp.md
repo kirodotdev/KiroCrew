@@ -5122,7 +5122,9 @@ same specs on the same terms (always emitted, no `autoApprove`, its own server s
 the set is withheld as one and the guide set stays the user's help with the
 dashboard; an existing spec gains the ref and `agent._MATE_AUTO_GRANTS` once,
 `mate_platform_granted.json`, and `command_picture` once more beside a kept
-`decision_card` grant, `command_picture_granted.json`). `command_picture` is listed
+`decision_card` grant, `command_picture_granted.json`). That last grant is written whether
+the `decision_cards` Feature Preview is on or off, and each tool list of this server reads
+the policy again; with the preview off the tool is not listed. `command_picture` is listed
 only where its call needs no approval card, so a command's picture never costs the
 owner a card of its own: the policy answer says `command_picture: true` only for a
 Bot's own chat on kiro-cli or KAS whose agent file grants the tool, with the ceiling,

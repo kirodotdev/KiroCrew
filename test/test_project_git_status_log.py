@@ -1530,6 +1530,18 @@ class TestFilterDriverRefusal:
         assert refused_body != unborn_body
 
     @pytest.mark.asyncio
+    async def test_user_level_filter_is_not_refused(self, repo, mock_sel, tmp_path, monkeypatch):
+        """``git lfs install`` writes the user's own config, which the check leaves alone."""
+        user_config = tmp_path / "user.gitconfig"
+        user_config.write_text('[filter "lfs"]\n\tclean = cat\n\tsmudge = cat\n', encoding="utf-8")
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(user_config))
+        async with TestClient(TestServer(_make_app(str(repo)))) as client:
+            resp = await client.get("/api/project/git/status", params={"path": str(repo)})
+            data = await resp.json()
+        assert resp.status == 200
+        assert data["repo"] is True
+
+    @pytest.mark.asyncio
     async def test_clean_repo_is_not_refused(self, repo, mock_sel):
         """The probe only fires on filter drivers, not on ordinary config."""
         _git(repo, "config", "diff.noise.command", "irrelevant-but-not-a-filter")
@@ -1571,6 +1583,14 @@ class TestWorktreeConfigScopeGate:
         probed scope may declare."""
         _git(repo, "config", "extensions.worktreeConfig", "true")
         _git(repo, "config", "--worktree", "filter.evil.smudge", "sh -c ':'")
+        assert self._guard(repo) == "declared"
+
+    @pytest.mark.parametrize("scope", ["--local", "--worktree"])
+    @pytest.mark.parametrize("char", ["\v", "\f", "\r", "\x1c", "\x85", "\u2028"], ids=ascii)
+    def test_filter_name_with_a_line_separator_is_refused(self, repo, char, scope):
+        """git allows these in a filter name, and ``str.splitlines`` cuts on each."""
+        _git(repo, "config", "extensions.worktreeConfig", "true")
+        _git(repo, "config", scope, f"filter.a{char}b.clean", "cat")
         assert self._guard(repo) == "declared"
 
     def test_worktree_scoped_extension_override_cannot_hide_its_own_scope(self, repo):

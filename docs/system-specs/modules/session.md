@@ -1749,7 +1749,9 @@ to the conversation the next workflow reuse ends.
   `<kiro home>/sessions/<16 hex>/sess_<uuid>/`, resolved, when no live lease on this
   host names it, its bucket has no `workflows/` and no index row names it as a
   subagent's owner. That ends where the engine's own delete ends, and the engine
-  re-walks a bucket whose directory changed. This reads a layout private to KAS
+  re-walks a bucket whose directory changed. One sweep parses a bucket's index once
+  for all of that bucket's due records, and again only when the file on disk is
+  another one (inode, size or modification time). This reads a layout private to KAS
   (written against 0.66.157); a layout it does not recognise sends every record to the
   engine. A record no bucket holds is dropped; only a bucket that answers "no such
   entry" counts, so one that refuses the lookup leaves the record to the engine. The

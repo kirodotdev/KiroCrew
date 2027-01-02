@@ -1728,7 +1728,8 @@ spends nothing, and its answer arrives later as a message in the Bot's chat). An
 the ref and those grants once
 (`mate_platform_granted.json`). A spec that took them before `command_picture`
 shipped gains that one grant once, only where `decision_card` is still granted
-(`command_picture_granted.json`); the tool stores one picture beside a waiting
+(`command_picture_granted.json`), also while the preview is off, when the tool is not
+listed; the tool stores one picture beside a waiting
 command, runs nothing and answers nothing. Without the grant, and on a harness that
 does not read `allowedTools`, the tool is not listed and the card has no picture. Every tool acts on the calling Bot alone
 and refuses outside its own dashboard turn. A Bot created on a template

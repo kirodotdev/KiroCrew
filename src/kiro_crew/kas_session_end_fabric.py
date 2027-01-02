@@ -152,7 +152,9 @@ def _claim(session_id: str) -> bytes | None:
         if (
             bucket is None
             or (bucket / ".index" / "index.json").exists()
-            or kas_record_files._owns_dependents(bucket, session_id)
+            or kas_record_files._owns_dependents(
+                bucket, session_id, kas_record_files._IndexOwners([session_id])
+            )
         ):
             return None
         # An entry it has already keeps its due time: whoever wrote it reads that back.

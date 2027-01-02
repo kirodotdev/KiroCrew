@@ -8252,7 +8252,8 @@ dashboard, as the list; `404 decision_cards_preview_off` with the preview off) g
 tools above only where a call of it needs no approval (`docs/architecture/mcp.md`), which posts to
 `POST /api/agent-decision/command-picture` (strict, as the Bot's other tools): it is held in memory, and drawn only on a
 request for that exact command in that turn (`dashboard/command_pictures.py`), the one that runs as the request comes
-in. When that turn ends or is stopped before the picture is checked, it is refused (`409 turn_over`) and replaces nothing.
+in. A picture that speaks the card's own words, or writes out a command, is refused: its words are read line by line, and
+together: the lines it draws as one, and what it only tells (`title`, `desc`, `aria-label`) as another. When that turn ends or is stopped before the picture is checked, it is refused (`409 turn_over`) and replaces nothing.
 
 **Leaving the list.** A decision card leaves when it is answered on the card, when its Bot
 withdraws it, or after seven days. A message the person types into the thread leaves

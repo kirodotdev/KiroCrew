@@ -174,6 +174,12 @@ READERS: dict[str, Reader] = {
         "puts the words `asked_words` gave (none for a turn marked injected) on the prompt, "
         "only when a user segment holds them",
     ),
+    "src/kiro_crew/dashboard/turn_own_words.py::_typed_for_check": Reader(
+        {"SOURCE_USER": 1},
+        0,
+        "measures the text that is not the person's, to hold back a yes of Approve for me; "
+        "it grants nothing",
+    ),
     "src/kiro_crew/dashboard/desktop_run.py::_person_asked": Reader(
         {"_message_is_typed": 1},
         1,

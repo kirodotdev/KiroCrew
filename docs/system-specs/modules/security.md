@@ -6804,7 +6804,7 @@ told to run is read, for these too: the value of a long option (`rg --pre rm`,
 a quoted line (`tmux new -d 'rm x'`), what a database client starts (`psql -c '\! x'`).
 A word that the shell fills in (`git -C $(pwd) status`) stays in its command, and the line
 inside it is read as well (`security/shell_outer_words.py`).
-`git`, `sed`, `awk` and `crontab` are read the other way
+`git`, `gh`, `sed`, `awk` and `crontab` are read the other way
 round: the forms known to be harmless show no card, and every other one does (an alias, a
 `sed` script with a step that is not known, a `sed` or `awk` program with a variable of the
 shell in it, an `awk` program with a pipe or `system`). Each `git` subcommand
@@ -6905,6 +6905,100 @@ nothing, because a line left out could be the one that takes the request back:
   not see its end.
 - The finished prompt is text only, and it is measured after its last change (the MCP
   sign-in note).
+
+*A command that a file or a page brought in.* The check reads the words and never what a tool
+returned. So with words like "set up this project from setup.md" it cannot tell a step
+written in that file from the request, and may allow a delete nobody asked for. Therefore, in
+a turn whose prompt the check does not read to its end (a chat's first one), its yes does not
+count for a call that deletes, uploads, sends or ends something, and that call shows its card
+(`dashboard/typed_commands.py` `check_allows`). The one exception is a command that the person
+wrote out in the message: "delete the folder old: rm -rf old". Crew goes by the commands in
+the message, never by what its words mean, so the delete that "delete the folder old" leads to
+shows a card too. The owner decided both
+([2027-01-01](../../decisions/2027-01-01-in-a-first-message-under-approve-for-me-a-delete-upload-send-or-stop-asks-unless-the-person-typed-it.md)).
+
+- Which calls these are: `subagent_manager/calls_that_end.py`. The table above leans to a card,
+  because it keeps a sub-agent's call from a check that reads no request at all: what it does
+  not know asks. Here a card needs the opposite proof, so this module says yes only to what it
+  knows to be one of the four kinds, and a program it does not know follows the check. What
+  changes something on a code host or puts it there is sent (`gh pr create`,
+  `aws s3 cp a s3://b/`).
+- A client of a cloud, a cluster, a code host or another machine (`aws`, `kubectl`, `docker`,
+  `gh`, `rsync`) is read by its operation: `subagent_manager/client_operations.py`. The table
+  there names, for each client, the operations that do none of the four and the options that
+  take a value, so the name of a thing or a filter is never read as the operation. Any other
+  operation asks, and so does one behind an option that the table does not have.
+- The word of one of the four asks whoever runs it: behind `sudo`, `npx` (with a version or
+  without), `xargs`, `aws-vault exec … --`, `docker exec` or the client's own image
+  (`docker run amazon/aws-cli s3 rm …`), in the quoted line of a runner that Crew knows
+  (`flock a -c 'rm x'`), and on another machine (`ssh`, `az ssh`). In `rake`, `rails`, `gradle`
+  and `mvn` it counts as a part of a task's name too (`rake db:drop`). A reset
+  (`prisma migrate reset`) follows the check. So does a word behind `add`, `create`, `g`, `new` or
+  `seed`, where it is a name (`rails g model upload`).
+- An address, a header or a form is sent when the shell fills in a part of it that can hold a
+  secret: a variable of the environment, the content of a file, or the output of a command
+  (`curl "https://x/$KEY"`). So does what `xargs` or `find -exec` puts in, where the line does
+  not say what it is: `xargs wget < urls.txt` asks, `echo https://x/a | xargs wget` does not.
+- What holds no secret does not count (`subagent_manager/plain_answers.py`): the kind of machine
+  (`uname`, `arch`), the date, a count (`seq`, `nproc`), a name that no file has yet (`mktemp`),
+  and a page of a host that shows the last version of a tool to everyone (`api.github.com`,
+  `dl.k8s.io`), read over `https` without a header, a login or a body. That list of hosts is
+  closed. A page of any other host can be one that only this network reads, so it counts.
+- A copy to a folder in a variable (`rsync -a src/ "$BUILD/"`) stays here. A variable alone can
+  name another machine (`rsync -a src/ "$DEST"`), so it counts, unless the line makes the folder.
+- A `docker build` or a copy into a container asks when the address of its server is on another
+  machine: the one that the line names, or else the one of `DOCKER_HOST` or of the context in
+  use. The address of a context comes from Docker's own file of it, not from its name. Settings
+  that cannot be read say nothing.
+- A name counts as the value that the same line gives it, where the shell is sure to have it
+  (`subagent_manager/line_values.py`): one plain value, written once in the line, by a command of
+  its own that ran before and in the same shell. So `K=x make; curl "https://x/$K"` asks.
+- An MCP tool counts by its name (`post_message`, `delete_page`, `create_pull_request`), and one
+  whose name starts with a reading word does not (`get_pull_request_comments`). The HTTP method
+  `DELETE` counts too, also to a server on this machine. A call that carries a shell line or a
+  script is read by it, whatever the tool is called, and a text for a database where the name says
+  that it runs there (`subagent_manager/tool_calls.py`). Its strings do not count where all
+  databases end them in the same place. A text with any other mark (a backslash, `$$`, `[it's]`, a
+  comment) counts as a whole, so a comment that names a delete asks. In code for a notebook, the
+  lines and cells for the shell are read as such (`!git push`, `%%bash`). A name that says less than
+  what it does (`save`, `transition`, `run`, `rollback`) follows the check.
+- A command that only creates or changes something in a cloud account (`kubectl apply`,
+  `aws ec2 run-instances`), gets something, installs it, or sends to a server on this machine
+  follows the check. So does a write, also one that empties a file (`: > notes.txt`), and a
+  command that `--dry-run` only tries (`npm publish --dry-run`).
+- What it does not read: what a script or a build target does once it runs (`bash clean.sh`,
+  `npm run clean`, `curl https://… | sh`), a command that is decoded while it runs, and a
+  program or a call whose name is put together then. The check alone decides these. The owner
+  was told so and accepted it.
+- Where the line does not say the word, the check decides too: a number that means a stop
+  (`--min-size 0`), but for a few common ones (`kubectl scale --replicas=0`), and an image that is
+  not one of the clients' own. So it does where the word is there, but not as the program or its
+  subcommand. That is an option, a part of a longer word, the name of a package's script, the
+  quoted line of a program that Crew does not know as a runner, and an argument of an MCP call.
+  A program that has words or letters of its own for one of the four, which the tables do not
+  have, follows the check too.
+- What counts as written out: the message holds the whole line, or a command of it, in the
+  same words. Other quotes count only where the shell reads each letter in the same way, so
+  `'old*'` is not `old*`. For a program that takes files, a path may be written another way
+  (`./old`), but not with another ending (`old/`). A typed command starts with a known
+  program, at the start of a line, after a mark, a backtick or a word like `run`, and ends where
+  the sentence goes on, or at its backtick. A full-width mark (`。`, `，`) ends it wherever it stands,
+  because Chinese puts no space after one. What limits it counts (`git clean -fdx -- build/` is not
+  `git clean -fdx`), and so does a `cd`, a host or a shell in a container in front of it. Two or
+  more typed lines count together when the call runs the same ones. The call must run in the
+  chat's folder, and only commands that read, `git add` and `git commit` may stand before the
+  typed one, so `mv src old && rm -rf old` asks. A variable, a pipe into it, or a redirect to or from a file
+  makes it another command. The rest of the line is judged on its own.
+- The turn keeps the words in `_typed_for_check`. Where they do not go out (a picture, a paste,
+  a skill, a message that was edited or runs again), nothing counts as written out, and neither
+  do words that the person adds while the turn runs. When Crew goes on with a message by itself
+  (after a rate limit, say), or the person presses Continue, the queue entry of that turn holds
+  what was typed in the first one (`TYPED_FOR_CHECK_KEY`), and the rule still holds.
+- Whether the rule holds is measured on the prompt, with room for what the session may still
+  put before it. So it also holds for a later message whose prompt Crew fills with its own long
+  text again (after a compaction, say).
+
+Any other later message follows the check alone.
 
 Where nothing is sent the check reads the start of the prompt, so it finds a dangerous
 call unsafe unless it sees the request there, and a card asks.
@@ -10549,7 +10643,7 @@ The case model is data (`approvalFlow/model.ts`). It restates the decision chain
 | S2 | A PreToolUse hook on the tool makes Kiro Crew project an Agent-scope `ask`, which outranks a User-scope `allow`, so the call comes back to Kiro Crew | `acp/kas_hook_coverage.py` |
 | S3 | Approve for me adds a blanket `evaluate`, the weakest effect | `acp/kas_approve_for_me.py` |
 | S4 | Kiro Agent compiles every scope into one engine: any `deny` wins, else any `ask`, else `allow`, else `evaluate`; no match is an implicit ask. An `allow` raises no permission request, so Kiro Crew's gate does not see it | `acp/kas_permissions.py` (Kiro Crew never projects an `allow` for shell or file tools) |
-| S5 | Classifier verdict under `evaluate`: safe tags the request `autoApproval`; unsafe is an ask flagged `trustClassifier`, since Kiro Crew sets the engine's strike limits to 0; unsure is a plain ask. It reads what the person typed (`displayText`), never injected text sent as theirs; in a sub-agent's session it reads no prompt as the person's request | `acp/kas_approve_for_me.py`, `dashboard/turn_own_words.py` |
+| S5 | Classifier verdict under `evaluate`: safe tags the request `autoApproval`; unsafe is an ask flagged `trustClassifier`, since Kiro Crew sets the engine's strike limits to 0; unsure is a plain ask. It reads what the person typed (`displayText`), never injected text sent as theirs; in a sub-agent's session it reads no prompt as the person's request. In a chat's first turn its yes does not count for a call that deletes, uploads, sends or ends something, unless the person typed that command | `acp/kas_approve_for_me.py`, `dashboard/turn_own_words.py`, `dashboard/typed_commands.py` |
 | S6 | Only an ask reaches Kiro Crew, as `request_permission`, carrying the consent scope of an organization or administration ask | `acp/_dispatch_parts/permission_requests.py` |
 | S7 | On LTS, an explicit organization or administration ask is for a person: every auto-approve rung below is skipped. OSS ignores the mark. A flagged ask is for a person on both | `web_ask_rule.py`, `person_ask.py` |
 | S8 | A gate deny row (deny floor, sensitive paths, governance, spec limits) refuses | `hooks.py` `on_tool_call` |
