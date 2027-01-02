@@ -32,9 +32,10 @@ A third record is a choice of the owner's that the app must not undo:
   owner deleted. Registration skips them, so a deleted job stays deleted across
   gateway starts and app updates. The owner's disable of the app, and an uninstall,
   remove the record, so the next enable registers every declared job again.
-* ``app-crons-kept/<app>.json`` -- each manifest job's id and owner pause at the last
-  disable; the next enable rebuilds the job with both. An uninstall removes it. Its
-  reads and writes live in :mod:`kiro_crew.apps.kept_app_crons`.
+* ``app-crons-kept/<app>.json`` -- each manifest job's id, owner pause, kind and run
+  generation at the last disable, for the install that wrote it; the next enable
+  rebuilds the job from them. An uninstall removes it. Its reads and writes live in
+  :mod:`kiro_crew.apps.kept_app_crons`.
 * ``app-browser-sites/<app>.json`` -- the owner's own edits of the pages the app's
   agent may browse (``apps/browser_sites.py``): sites the owner added, sites the
   owner turned off, and declared sites the owner removed. Only the owner's dashboard

@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Callable, TypeVar
 
@@ -173,6 +174,10 @@ class CronSDK:
         self._bundle_root_cached = False
         self._cron = cron_service
         self._owner_prefix = owner_tag(app_name)
+        # The manifest bridge's own instance sets a list here to receive each job
+        # :meth:`remove_all_async` removes, as the store held it under the removal's
+        # lock; an app's ``ctx.cron`` leaves it None.
+        self._removed_rows: list[Any] | None = None
 
     @property
     def app_name(self) -> str:
@@ -648,13 +653,8 @@ class CronSDK:
         auto_pause_after_failures: int | None = None,
         alert_after_failures: int | None = None,
         hook: str = "",
-        job_id: str = "",
     ) -> Any:
         """Atomic add-if-absent by job name; returns None when already present.
-
-        ``job_id`` is the id a disable removed the job under, which the bridge
-        passes so an enable rebuilds the job with the id it had; empty (and any
-        value ``build_job`` refuses) means a new id.
 
         Routes through ``CronService.add_job_if_absent``, whose existence check
         and append happen under ONE store file lock after a fresh ``_sync()`` —
@@ -676,34 +676,55 @@ class CronSDK:
         job was built from (see ``bridges.app_cron_manifest_digest``); an app
         calling this through the SDK leaves it empty.
         """
+        return await self._add_job_if_absent_async(
+            {},
+            name, message,
+            every_secs=every_secs, cron_expr=cron_expr, agent=agent,
+            command=command, script=script, agent_sequence=agent_sequence,
+            env=env, persistent_session=persistent_session, silent=silent,
+            enabled=enabled, timezone=timezone, skip_dates=skip_dates,
+            approval_mode=approval_mode, timeout_secs=timeout_secs,
+            timeout=timeout,
+            strict_schedule=strict_schedule,
+            folder_id=folder_id,
+            app_manifest_digest=app_manifest_digest,
+            auto_pause_after_failures=auto_pause_after_failures,
+            alert_after_failures=alert_after_failures,
+            hook=hook,
+        )
+
+    async def _add_job_if_absent_async(
+        self,
+        restore: Mapping[str, Any],
+        name: str,
+        message: str,
+        *,
+        command: str = "",
+        script: str = "",
+        approval_mode: str = "",
+        **fields: Any,
+    ) -> Any:
+        """:meth:`add_job_if_absent_async`, rebuilding a job a disable removed.
+
+        *restore* is empty, or the manifest bridge's ``job_id`` and ``run_generation``
+        of that job (``bridges_crons``), which ``build_job`` takes. Kept off the
+        public method so an app's own code cannot choose the id of a job it adds.
+        """
         # Off-loop, same reason as add_job_async: this is the method `bridges`
         # awaits on the gateway loop for every app cron at enable and at start.
         # The vet derives the bundle root itself, from this SDK's own app name,
         # and memoises it -- so the walk happens once per instance rather than
         # once per job, and never on the loop.
         script = await asyncio.to_thread(self._vet_command_script, name, command, script)
-        kept_id = {"job_id": job_id} if job_id else {}
         job = await self._cron.add_job_if_absent_async(
             # Owner-scoped, as list_jobs is: names are not unique in the store, so a
             # user's or another app's job of the same name must not count as present.
             lambda existing, n=name, o=self._owner_prefix: (
                 existing.name == n and getattr(existing, "created_by", "") == o
             ),
-            **kept_id,
+            **restore,
             **self._add_job_kwargs(
-                name, message,
-                every_secs=every_secs, cron_expr=cron_expr, agent=agent,
-                command=command, script=script, agent_sequence=agent_sequence,
-                env=env, persistent_session=persistent_session, silent=silent,
-                enabled=enabled, timezone=timezone, skip_dates=skip_dates,
-                approval_mode=approval_mode, timeout_secs=timeout_secs,
-                timeout=timeout,
-                strict_schedule=strict_schedule,
-                folder_id=folder_id,
-                app_manifest_digest=app_manifest_digest,
-                auto_pause_after_failures=auto_pause_after_failures,
-                alert_after_failures=alert_after_failures,
-                hook=hook,
+                name, message, command=command, script=script, approval_mode=approval_mode, **fields
             ),
         )
         if job is not None:
@@ -941,7 +962,21 @@ class CronSDK:
         owned set INSIDE the lock against the reloaded on-disk state (closing
         the cross-process orphan window), with the same all-or-nothing
         guarantee and ``CronStoreBusy`` propagation."""
-        removed = await self._cron.remove_jobs_by_owner(self._owner_prefix, delete_history=True)
+        rows = self._removed_rows
+        if rows is None:
+            removed = await self._cron.remove_jobs_by_owner(self._owner_prefix, delete_history=True)
+        else:
+            found: list[Any] = rows
+
+            # Selected inside the lock, so a pause another process saved since this
+            # process last read the store is on the row it receives.
+            def remove(job: Any) -> bool:
+                found.append(job)
+                return False
+
+            removed = await self._cron.remove_jobs_by_owner(
+                self._owner_prefix, keep=remove, delete_history=True
+            )
         await end_removed_runs(self._cron, removed)
         self._audit_remove_all(removed)
         return len(removed)

@@ -24,6 +24,7 @@ import copy
 import hashlib
 import json
 import logging
+import uuid
 from typing import TYPE_CHECKING, Any, Callable
 
 from kiro_crew import milestones
@@ -281,6 +282,11 @@ def _persist_add_if_absent_locked(
         self._sync_for_write()
         if any(predicate(existing) for existing in self._jobs):
             return False
+        # A caller may ask for an id (an app job rebuilt under the id a disable
+        # removed); one another row holds is not given twice.
+        taken = {existing.id for existing in self._jobs}
+        while job.id in taken:
+            job.id = uuid.uuid4().hex[:8]
         bind_cron_memory(job)
         self._drop_owner_if_parent_gone(job)
         self._jobs.append(job)

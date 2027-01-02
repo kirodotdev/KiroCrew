@@ -525,11 +525,16 @@ def build_job(
     alert_after_failures: int | None = None,
     hook: str = "",
     job_id: str = "",
+    run_generation: int = 0,
 ) -> CronJob:
     """Validate inputs and construct the :class:`CronJob` (no I/O, no lock).
 
     *job_id* reuses an id the caller held before (an app job a disable removed);
-    anything but eight lowercase hex digits gets a new id.
+    anything but eight lowercase hex digits gets a new id. *run_generation* starts
+    such a job above every run of the job it replaces, so a run of the removed job
+    that merges late is fenced off the new one (``run_merge._merge_job_result``).
+    The store gives a new id when another job holds this one
+    (``job_writes._persist_add_if_absent_locked``).
 
     Shared by :meth:`add_job` and :meth:`add_job_async` so both perform
     identical validation on the event loop before any disk work. Raises
@@ -707,6 +712,7 @@ def build_job(
         auto_pause_after_failures=_auto_pause,
         alert_after_failures=_alert_after,
         hook=hook,
+        run_generation=run_generation if type(run_generation) is int and run_generation > 0 else 0,
     )
 
 

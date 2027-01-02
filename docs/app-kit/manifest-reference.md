@@ -479,7 +479,12 @@ each replaced field with its old and new value (a WARNING line ending in
 > user made survives the cycle: a cron shipped with `"enabled": false` that the
 > user resumed stays on, and one the user paused stays paused. The manifest's
 > `enabled` applies only to a job registered for the first time, and an
-> uninstall forgets the kept ids and pauses. A job the disable could not remove
+> uninstall forgets the kept ids and pauses. A job whose kind changed while the
+> app was disabled (an ordinary cron that became an `on_schedule` hook, or back)
+> is a new job: it gets a new id and the new entry's `enabled`, and stays paused
+> if the user had paused the old one. If the kept record cannot be read, the
+> enable schedules none of the missing jobs and lists each as not scheduled,
+> rather than start them in the manifest's state. A job the disable could not remove
 > stays in the store but does not run while the app is disabled: each fire is
 > skipped and the run is marked as an error. It runs again once the app is
 > re-enabled.
