@@ -443,8 +443,8 @@ def _store(
                     work_ledger.item_events_path(key, item.item_id).unlink(missing_ok=True)
                     event = work_ledger._commit_item_locked(key, item, "create", item.title)
                 row.took(key, {"conductor": live, "item": item, "event": event})
-                open_items += 1
                 patience = row.record(unit, patience)
+                open_items += row.landed  # an item the log did not take is taken back
             if not admitted:
                 why = row
                 break

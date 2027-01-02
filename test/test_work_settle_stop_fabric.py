@@ -108,6 +108,33 @@ def test_a_stop_leaves_at_most_one_item_ahead_of_the_log(board, write, at):
     assert [i for i in rest if _stored()[i] != _logged()[i]] == []
 
 
+@pytest.mark.parametrize("fault", ["the log takes nothing", "the write breaks off"])
+def test_a_row_the_log_does_not_take_is_undone_before_the_next_is_written(
+    board, monkeypatch, fault
+):
+    """So however many rows fail, a stop finds one of them in the store at most."""
+    ids, real = board.done(3), routes._write
+    before, seen = _stored(), []
+
+    def write(*args: Any, **kw: Any) -> Any:
+        seen.append(_stored() == before)
+        result = real(*args, **kw)
+        if fault == "the write breaks off":
+            raise RuntimeError("its own fault")
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(routes, "_write", write)
+        patch.setattr(fabric, "on_work_recorded_together", lambda *_a, **_kw: False)
+        refused = board.settle(dict.fromkeys(ids, "fail"))["refused"]
+    assert seen == [True] * 3
+    assert [(row["item_id"], row["code"]) for row in refused] == [
+        (i, "crew_log_unrecorded") for i in ids
+    ]
+    assert _stored() == _logged() == before
+    assert board.settle(dict.fromkeys(ids, "pass"))["refused"] == []
+
+
 def test_a_boards_unreadable_file_does_not_hide_the_other_boards(monkeypatch):
     def read(key: str) -> list[str]:
         if key == "chat-1":

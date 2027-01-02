@@ -769,7 +769,11 @@ def test_a_batch_the_log_does_not_take_leaves_nothing(board, monkeypatch):
     assert _restart(board) == 0
 
 
-def test_one_item_the_log_does_not_take_costs_no_other_one(board, monkeypatch):
+@pytest.mark.parametrize("cap", [None, 2], ids=["no cap set", "a cap of two"])
+def test_one_item_the_log_does_not_take_costs_no_other_one(board, monkeypatch, cap):
+    """It takes no place under the cap either."""
+    if cap:
+        board.goal(concurrency_cap=cap)
     append, sent = batch_fabric.on_work_recorded_together, []
 
     def refuses_the_second(unit: str, rows: list[dict[str, Any]], **kw: Any) -> bool:

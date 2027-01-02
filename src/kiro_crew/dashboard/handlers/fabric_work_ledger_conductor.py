@@ -222,6 +222,11 @@ class WriteRow:
         """The write it is at: the first one the store has not taken."""
         return self.asked[min(len(self.wrote), len(self.asked) - 1)][0]
 
+    @property
+    def unrecorded(self) -> bool:
+        """Whether the store may hold a write of it that the log does not."""
+        return not self.landed and (self.broken or bool(self.wrote))
+
     def took(self, key: str, result: dict[str, Any]) -> None:
         """The store took the write it is at, with *result*."""
         action = self.action
@@ -361,18 +366,25 @@ def _row_entry(key: str, action: str, result: dict[str, Any]) -> dict[str, Any]:
     )
 
 
-def _settle_store(key: str, unit: str, rulings: list[WriteRow], close_workers: bool) -> None:
-    """Every row of a settle in the store and then in the log of *unit*. BLOCKING, under the
-    board's lock. A row ends at its first refusal, and the other rows go on."""
-    if close_workers:  # before the first write, so a stop from here on loses no chat's close
-        passes = [r.item_id for r in rulings if r.refused is None and len(r.asked) > 1]
-        try:
-            board_notes_fabric.add(key, passes)
-        except OSError:  # they close all the same, unless the gateway stops first
-            logger.warning("work ledger: %s's closes were not noted", key, exc_info=True)
-    patience = LOG_WAIT_SECS
+def _note_closes(key: str, rulings: list[WriteRow]) -> None:
+    """Note the items a settle is to close, whose workers' chats close after it. BLOCKING."""
+    passes = [r.item_id for r in rulings if r.refused is None and len(r.asked) > 1]
+    try:
+        board_notes_fabric.add(key, passes)
+    except OSError:  # they close all the same, unless the gateway stops first
+        logger.warning("work ledger: %s's closes were not noted", key, exc_info=True)
+
+
+def _settle_store(key: str, unit: str, rulings: list[WriteRow], patience: float) -> float | None:
+    """The rows of a settle that are still to write: each in the store and then in the log of
+    *unit*. BLOCKING, under the board's lock. A row ends at its first refusal, and the other
+    rows go on.
+
+    ``None`` once it is through. It stops behind a row the log did not take, which is taken
+    back before the next one is written, and returns how long the next may wait for the log.
+    """
     for ruling in rulings:
-        if ruling.refused:
+        if ruling.refused or ruling.landed:
             continue
         with answering(key, _SETTLE, ruling):
             unfit = _refuse_unfit(key, ruling.item_id)
@@ -384,6 +396,23 @@ def _settle_store(key: str, unit: str, rulings: list[WriteRow], close_workers: b
                 ruling.took(key, routes._write(key, action, fields))
         with answering(key, _SETTLE, ruling):
             patience = ruling.record(unit, patience)
+        if ruling.unrecorded:
+            return patience
+    return None
+
+
+async def _take_back(key: str, operation: str, rows: list[WriteRow]) -> None:
+    """Undo each of *rows* that broke off or that the log did not take, and answer it so."""
+    for row in rows:
+        if not row.unrecorded:
+            continue
+        made = row.item_id if row.asked[0][0] == "create" else None
+        undone = await routes._refuse_unrecorded(
+            key, operation, row.item_id, key, row.snapshot, created=made
+        )
+        row.wrote.clear()
+        row.broken = False
+        row.refuse(undone)
 
 
 def _rows_landed(key: str, operation: str, rows: list[WriteRow]) -> None:
@@ -406,15 +435,7 @@ async def finish_rows(
     Under the same hold of the board's lock as those writes. A row that broke off or that the
     log did not take is taken back and answers so; every other one stands.
     """
-    for row in rows:
-        if row.landed or not (row.broken or row.wrote):
-            continue
-        made = row.item_id if row.asked[0][0] == "create" else None
-        undone = await routes._refuse_unrecorded(
-            key, operation, row.item_id, key, row.snapshot, created=made
-        )
-        row.wrote.clear()
-        row.refuse(undone)
+    await _take_back(key, operation, rows)
     await asyncio.to_thread(_rows_landed, key, operation, rows)
     for row in rows:
         for action, result in row.wrote:
@@ -449,7 +470,12 @@ async def _settle_under_board(
     # A patrol's turn is for the wake of the items still open. Asked before these close, as
     # the answer holds for what the same turn creates later.
     await wake_lineage.turn_wake(state, routes._worker_slot(state, key), key)
-    await asyncio.to_thread(_settle_store, key, unit, rulings, close_workers)
+    if close_workers:  # before the first write, so a stop from here on loses no chat's close
+        await asyncio.to_thread(_note_closes, key, rulings)
+    patience: float | None = LOG_WAIT_SECS
+    while patience is not None:
+        patience = await asyncio.to_thread(_settle_store, key, unit, rulings, patience)
+        await _take_back(key, _SETTLE, rulings)
     await finish_rows(state, key, unit, _SETTLE, rulings)
     payload: dict[str, Any] = {
         "ok": True,
