@@ -285,6 +285,18 @@ def release_windows_tree_reservation(state: _PendingWindowsTreeCleanup) -> None:
         state.retired = True
 
 
+def _pinned_admission(pid: int) -> _PendingWindowsTreeCleanup | None:
+    with _PENDING_WINDOWS_TREE_CLEANUPS_LOCK:
+        return next(
+            (
+                state
+                for state in _WINDOWS_TREE_ADMISSIONS
+                if state.root_pid == pid and pid in state.handles and not state.retired
+            ),
+            None,
+        )
+
+
 def adopt_windows_tree_job(pid: int, job: int) -> bool:
     """Keep *job* with the live admitted tree whose root *pid* is pinned by handle.
 
@@ -292,13 +304,11 @@ def adopt_windows_tree_job(pid: int, job: int) -> bool:
     Returns ``False`` when no such tree exists; the caller then closes *job*.
     """
     with _PENDING_WINDOWS_TREE_CLEANUPS_LOCK:
-        for state in _WINDOWS_TREE_ADMISSIONS:
-            if state.root_pid == pid and pid in state.handles and not state.retired:
-                if state.job is not None:
-                    return False
-                state.job = job
-                return True
-    return False
+        state = _pinned_admission(pid)
+        if state is None or state.job is not None:
+            return False
+        state.job = job
+        return True
 
 
 setattr(  # noqa: B010 -- binds a name below this layer without adding one here
@@ -635,8 +645,18 @@ def _advance_owned_windows_tree(
         state.earlier_failed_pass = True
         try:
             result = _drain_windows_process_tree(state)
-        except _WindowsTreeOverflow:
-            _manual_windows_tree(state)
+        except BaseException as exc:
+            if isinstance(exc, _WindowsTreeOverflow):
+                _manual_windows_tree(state)
+            elif isinstance(exc, Exception):
+                raise
+            if state.job is not None:
+                try:
+                    _terminate_windows_tree_job(state.job)
+                except OSError as job_exc:
+                    logger.warning(
+                        "Could not end the tree Job of pid %d: %s", state.root_pid, job_exc
+                    )
             raise
         if result and state.job is not None:
             # Before retirement, so a refused terminate keeps the job and every

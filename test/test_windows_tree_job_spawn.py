@@ -118,17 +118,24 @@ def test_the_tree_kill_ends_the_job_only_while_the_root_handle_holds_its_pid(
     assert events == ["taskkill", *drained, *held]
 
 
-def _pinned_root(monkeypatch, events: list[str], *, pin: str | None = "live"):
+def _pinned_root(monkeypatch, events: list[str], *, pin: str | None = "live", adopts: bool = True):
     """A stand-in admitted tree for ``kill_process_tree_pinned``, with a Job to end."""
     _on_windows(monkeypatch)
     state = types.SimpleNamespace(
         lock=threading.Lock(),
         retired=pin == "retired",
+        manual_required=False,
         root_pid=_PID,
         key=(_PID, 900),
         retire_app_tracking=False,
     )
     _record_job_ends(monkeypatch, events)
+    monkeypatch.setattr(
+        pc,
+        "adopt_windows_tree_job",
+        lambda pid, job: events.append(f"adopt job {job}") or adopts,
+    )
+    monkeypatch.setattr(pc, "close_process_handle", lambda h: events.append(f"close {h}"))
     monkeypatch.setattr(pc, "_pin_windows_tree_root", lambda *_: state if pin else None)
     monkeypatch.setattr(pc, "_PENDING_WINDOWS_TREE_CLEANUPS", {})
     return state
@@ -141,6 +148,7 @@ def _record_drain(monkeypatch, events: list[str], state, then=None) -> None:
         events.append("drain" if not state.lock.locked() else "drain under the lock")
         if then is not None:
             then()
+        state.retired = True
         return True, True
 
     monkeypatch.setattr(pc, "_advance_owned_windows_tree", _drain)
@@ -173,24 +181,278 @@ def _forget_the_job() -> None:
 
 
 @pytest.mark.parametrize(
-    ("during_drain", "ended"),
-    [(_fail_the_drain, True), (_register_again, False), (_forget_the_job, False)],
-    ids=["drain-failed", "registered-again", "registration-gone"],
+    "during_drain",
+    [_register_again, _forget_the_job],
+    ids=["registered-again", "registration-gone"],
 )
-def test_the_pinned_tree_kill_ends_only_the_job_its_pin_saw(monkeypatch, during_drain, ended):
+def test_the_pinned_tree_kill_ends_only_the_job_its_pin_saw(monkeypatch, during_drain):
     events: list[str] = []
     state = _pinned_root(monkeypatch, events)
     _record_drain(monkeypatch, events, state, then=during_drain)
 
-    if during_drain is _fail_the_drain:
-        with pytest.raises(OSError, match="the drain failed"):
-            pc.kill_process_tree_pinned(_PID, "900", pc.SIGKILL)
-    else:
-        assert pc.kill_process_tree_pinned(_PID, "900", pc.SIGKILL) is True
+    assert pc.kill_process_tree_pinned(_PID, "900", pc.SIGKILL) is True
 
     # The drain can retire the state and close its pin; an entry that is not the one
     # read while the pin held may be another process's.
-    assert events == ["drain", *([f"end job {_JOB}"] if ended else [])]
+    assert events == ["drain"]
+
+
+@pytest.mark.parametrize(
+    ("adopts", "manual", "after"),
+    [
+        (True, False, [f"adopt job {_JOB}", f"close {_PIN}"]),
+        (False, False, [f"adopt job {_JOB}", f"end job {_JOB}", f"close {_JOB}", f"close {_PIN}"]),
+        (True, True, [f"end job {_JOB}"]),
+    ],
+    ids=["handed-over", "adoption-refused", "manual-handling"],
+)
+def test_a_failed_pinned_drain_hands_the_job_to_the_pending_tree(
+    monkeypatch, adopts, manual, after
+):
+    events: list[str] = []
+    state = _pinned_root(monkeypatch, events, adopts=adopts)
+    state.manual_required = manual
+    _record_drain(monkeypatch, events, state, then=_fail_the_drain)
+
+    with pytest.raises(OSError, match="the drain failed"):
+        pc.kill_process_tree_pinned(_PID, "900", pc.SIGKILL)
+
+    assert events == ["drain", *after]
+    assert (_PID in pc._TREE_JOBS) is manual
+
+
+@pytest.mark.parametrize(
+    ("during_drain", "left"),
+    [(_register_again, True), (_forget_the_job, False)],
+    ids=["registered-again", "registration-gone"],
+)
+def test_a_failed_pinned_drain_keeps_its_hands_off_a_job_its_pin_did_not_see(
+    monkeypatch, during_drain, left
+):
+    events: list[str] = []
+    state = _pinned_root(monkeypatch, events)
+
+    def _then() -> None:
+        during_drain()
+        _fail_the_drain()
+
+    _record_drain(monkeypatch, events, state, then=_then)
+
+    with pytest.raises(OSError, match="the drain failed"):
+        pc.kill_process_tree_pinned(_PID, "900", pc.SIGKILL)
+
+    assert events == ["drain"]
+    assert (_PID in pc._TREE_JOBS) is left
+
+
+@pytest.mark.parametrize("reopened", [True, False], ids=["root-opened", "root-not-opened"])
+@pytest.mark.parametrize("retired", [False, True], ids=["pending", "retired"])
+def test_a_by_number_fallback_ends_the_job_a_failed_pinned_drain_handed_over(
+    monkeypatch, retired, reopened
+):
+    events: list[str] = []
+    _on_windows(monkeypatch)
+    _fake_windows_bins(monkeypatch)
+    _record_job_ends(monkeypatch, events)
+    state = pc._PendingWindowsTreeCleanup(_ROOT_HANDLE, (_PID, 900, None))
+    monkeypatch.setattr(pc, "_WINDOWS_TREE_ADMISSIONS", {state})
+    monkeypatch.setattr(pc, "_PENDING_WINDOWS_TREE_CLEANUPS", {})
+    monkeypatch.setattr(pc, "_pin_windows_tree_root", lambda *_: state)
+    monkeypatch.setattr(pc, "close_process_handle", lambda h: events.append(f"close {h}"))
+
+    def _drain(_state):
+        events.append("drain")
+        _fail_the_drain()
+
+    monkeypatch.setattr(pc, "_advance_owned_windows_tree", _drain)
+    root = _ROOT_HANDLE + 1 if reopened else None
+    monkeypatch.setattr(pc, "_open_process_termination_handle", lambda _pid: root)
+    monkeypatch.setattr(pc, "_windows_process_handle_identity", lambda _h: (_PID, 900, None))
+
+    def _survivors(*_args):
+        events.append("survivors")
+        state.retired = retired
+
+    monkeypatch.setattr(pc, "_end_windows_tree_survivors", _survivors)
+
+    def _run(argv, **_kwargs):
+        events.append("taskkill")
+        return types.SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(pc.subprocess, "run", _run)
+
+    frontend._end_build_tree(_PID, "900", by_number=True)
+
+    assert state.job == _JOB
+    assert _PID not in pc._TREE_JOBS
+    ended = [] if retired else [f"end job {_JOB}"]
+    assert events == [
+        "drain",
+        f"close {_PIN}",
+        "taskkill",
+        "survivors",
+        *ended,
+        *([f"close {root}"] if reopened else []),
+    ]
+
+
+@pytest.mark.parametrize("pinned", [True, False], ids=["pinned", "not-pinned"])
+def test_only_the_tree_kill_reaches_a_job_an_admitted_tree_keeps(monkeypatch, pinned):
+    events: list[str] = []
+    _on_windows(monkeypatch)
+    _record_job_ends(monkeypatch, events)
+    monkeypatch.delitem(pc._TREE_JOBS, _PID)
+    state = pc._PendingWindowsTreeCleanup(_ROOT_HANDLE if pinned else 0, (_PID, 900, None))
+    state.job = _JOB
+    other = pc._PendingWindowsTreeCleanup(_ROOT_HANDLE + 2, (_PID + 1, 900, None))
+    other.job = _JOB + 1
+    other.handles[_PID] = _ROOT_HANDLE + 3
+    monkeypatch.setattr(pc, "_WINDOWS_TREE_ADMISSIONS", {state, other})
+
+    assert pc._end_tree_job(_PID) is False
+    assert events == []
+    admitted = pc._pinned_admission(_PID)
+    assert admitted is (state if pinned else None)
+    assert pc._end_pending_tree_job(_PID, admitted) is pinned
+    assert events == ([f"end job {_JOB}"] if pinned else [])
+
+
+def test_the_tree_kill_leaves_a_same_pid_tree_admitted_after_its_own_retired(monkeypatch):
+    events: list[str] = []
+    _on_windows(monkeypatch)
+    _record_job_ends(monkeypatch, events)
+    old = pc._PendingWindowsTreeCleanup(_ROOT_HANDLE, (_PID, 900, None))
+    old.job = _JOB
+    monkeypatch.setattr(pc, "_WINDOWS_TREE_ADMISSIONS", {old})
+    admitted = pc._pinned_admission(_PID)
+    old.retired = True
+    new = pc._PendingWindowsTreeCleanup(_ROOT_HANDLE + 2, (_PID, 901, None))
+    new.job = _JOB + 1
+    monkeypatch.setattr(pc, "_WINDOWS_TREE_ADMISSIONS", {new})
+
+    assert pc._end_pending_tree_job(_PID, admitted) is False
+    assert events == []
+
+
+class _SignalledLock:
+    def __init__(self) -> None:
+        self.held = threading.Lock()
+        self.waiting = threading.Event()
+
+    def __enter__(self) -> _SignalledLock:
+        self.waiting.set()
+        self.held.acquire()
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.held.release()
+
+
+@pytest.mark.parametrize("handed_over", [True, False], ids=["handed-over", "still-registered"])
+def test_the_tree_kill_ends_the_job_after_the_pass_holding_the_tree(monkeypatch, handed_over):
+    events: list[str] = []
+    _on_windows(monkeypatch)
+    _record_job_ends(monkeypatch, events)
+    state = pc._PendingWindowsTreeCleanup(_ROOT_HANDLE, (_PID, 900, None))
+    state.lock = _SignalledLock()
+    monkeypatch.setattr(pc, "_WINDOWS_TREE_ADMISSIONS", {state})
+    ended: list[bool] = []
+    state.lock.held.acquire()
+    worker = threading.Thread(
+        target=lambda: ended.append(pc._end_pending_tree_job(_PID, state)), daemon=True
+    )
+    try:
+        worker.start()
+        assert state.lock.waiting.wait(FALLBACK_TIMEOUT_SECS)
+        assert events == []
+        if handed_over:
+            pc._TREE_JOBS.pop(_PID)
+            state.job = _JOB
+        events.append("pass done")
+    finally:
+        state.lock.held.release()
+        worker.join(FALLBACK_TIMEOUT_SECS)
+
+    assert not worker.is_alive()
+    assert ended == [True]
+    assert events == ["pass done", f"end job {_JOB}"]
+
+
+@pytest.mark.parametrize("refused", [False, True], ids=["registered-ended", "registered-refused"])
+def test_the_tree_kill_ends_an_admitted_trees_job_only_when_no_registered_job_ended(
+    monkeypatch, refused
+):
+    events: list[str] = []
+    _on_windows(monkeypatch)
+    _fake_windows_bins(monkeypatch)
+    _record_job_ends(monkeypatch, events)
+    state = pc._PendingWindowsTreeCleanup(_ROOT_HANDLE, (_PID, 900, None))
+    state.job = _JOB + 1
+    monkeypatch.setattr(pc, "_WINDOWS_TREE_ADMISSIONS", {state})
+
+    def _end(job):
+        events.append(f"end job {job}")
+        if refused and job == _JOB:
+            raise OSError("refused")
+
+    monkeypatch.setattr(pc, "_terminate_windows_tree_job", _end)
+    monkeypatch.setattr(pc, "_open_process_termination_handle", lambda _pid: _ROOT_HANDLE + 1)
+    monkeypatch.setattr(pc, "_windows_process_handle_identity", lambda _h: (_PID, 900, None))
+    monkeypatch.setattr(pc, "_end_windows_tree_survivors", lambda *_args: True)
+    monkeypatch.setattr(pc, "close_process_handle", lambda h: events.append(f"close {h}"))
+    monkeypatch.setattr(
+        pc.subprocess,
+        "run",
+        lambda argv, **_kwargs: types.SimpleNamespace(returncode=0, stdout=b"", stderr=b""),
+    )
+
+    pc.kill_process_tree(_PID, pc.SIGKILL)
+
+    pending = [f"end job {_JOB + 1}"] if refused else []
+    assert events == [f"end job {_JOB}", *pending, f"close {_ROOT_HANDLE + 1}"]
+
+
+def test_a_pending_tree_job_that_refuses_to_end_is_logged_and_kept(monkeypatch, caplog):
+    _on_windows(monkeypatch)
+    state = pc._PendingWindowsTreeCleanup(_ROOT_HANDLE, (_PID, 900, None))
+    state.job = _JOB
+    monkeypatch.setattr(pc, "_WINDOWS_TREE_ADMISSIONS", {state})
+
+    def _refuse(_job):
+        raise OSError("refused")
+
+    monkeypatch.setattr(pc, "_terminate_windows_tree_job", _refuse)
+
+    with caplog.at_level("WARNING"):
+        assert pc._end_pending_tree_job(_PID, state) is False
+
+    assert state.job == _JOB
+    assert "Could not end the pending tree Job" in caplog.text
+
+
+def test_the_tree_kill_ends_the_job_of_a_tree_admitted_while_it_held_the_root(monkeypatch):
+    events: list[str] = []
+    _on_windows(monkeypatch)
+    _fake_windows_bins(monkeypatch)
+    _record_job_ends(monkeypatch, events)
+    monkeypatch.delitem(pc._TREE_JOBS, _PID)
+    state = pc._PendingWindowsTreeCleanup(_ROOT_HANDLE, (_PID, 900, None))
+    state.job = _JOB
+    admissions: set[pc._PendingWindowsTreeCleanup] = set()
+    monkeypatch.setattr(pc, "_WINDOWS_TREE_ADMISSIONS", admissions)
+    monkeypatch.setattr(pc, "_open_process_termination_handle", lambda _pid: _ROOT_HANDLE + 1)
+    monkeypatch.setattr(pc, "_windows_process_handle_identity", lambda _h: (_PID, 900, None))
+    monkeypatch.setattr(pc, "_end_windows_tree_survivors", lambda *_args: admissions.add(state))
+    monkeypatch.setattr(pc, "close_process_handle", lambda h: events.append(f"close {h}"))
+    monkeypatch.setattr(
+        pc.subprocess,
+        "run",
+        lambda argv, **_kwargs: types.SimpleNamespace(returncode=0, stdout=b"", stderr=b""),
+    )
+
+    pc.kill_process_tree(_PID, pc.SIGKILL)
+
+    assert events == [f"end job {_JOB}", f"close {_ROOT_HANDLE + 1}"]
 
 
 class _Child:
