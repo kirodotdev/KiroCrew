@@ -990,10 +990,12 @@ def _wedged(seen: Attested) -> str:
 def _port_free(port: int) -> bool:
     """Whether a server could listen on *port*, as the model servers bind it.
 
-    The servers set ``SO_REUSEADDR`` on POSIX only, so the probe does too:
-    without it a port left in TIME_WAIT by the previous run reads as taken. Not
-    on Windows, where the option lets a second listener take a port another
-    process holds.
+    On POSIX every launcher's server sets ``SO_REUSEADDR`` (Plumb-4B's class
+    attribute, asyncio's default under uvicorn), so the probe does too: without
+    it a port left in TIME_WAIT by the previous run reads as taken. None of them
+    sets it on Windows: Plumb-4B binds with ``SO_EXCLUSIVEADDRUSE`` there, and
+    the uvicorn launchers keep asyncio's default, which sets no ``SO_REUSEADDR``
+    but does not bind exclusively either.
     """
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         if sys.platform != "win32":
