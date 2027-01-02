@@ -69,7 +69,12 @@ from kiro_crew.dashboard.slot_ownership import (
     app_owns_slot,
     app_owns_slot_session,
 )
-from kiro_crew.dashboard.state import DashboardState, _normalize_slot_key, load_window_off_loop
+from kiro_crew.dashboard.state import (
+    DashboardState,
+    _normalize_slot_key,
+    append_and_surface,
+    load_window_off_loop,
+)
 from kiro_crew.dashboard.turn_dispatch import chat_turn_timeout_secs
 from kiro_crew.prompt_segments import (
     SOURCE_INJECTED,
@@ -955,7 +960,22 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
         # `POST /api/chat`, so a regenerate of a one-message request keeps the
         # agent's limits too.
         row_meta = {**(row_meta or {}), TURN_ACTOR_META_KEY: "crew"}
-    slot.append("user", prompt, "msg msg-u", meta=row_meta)
+    if freshly_created:
+        # A slot of this request alone: no chat shows it, so the row goes nowhere live.
+        slot.append("user", prompt, "msg msg-u", meta=row_meta)
+    else:
+        # A named chat may be open, and the caller is a program, not its composer: the
+        # row is sent now, with the display redaction (it can repeat model output).
+        append_and_surface(
+            state,
+            slot,
+            "user",
+            prompt,
+            "msg msg-u",
+            meta=row_meta,
+            broadcast_user=True,
+            display_redacted=True,
+        )
 
     # SEL audit for tool invocation visibility
     sel().log_api_access(
