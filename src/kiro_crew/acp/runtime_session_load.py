@@ -762,7 +762,8 @@ async def load_session(
         from kiro_crew.session_scratch_fabric import with_session_scratch  # noqa: PLC0415
 
         load_params = await with_session_scratch(self, load_params, session_key or "")
-        if getattr(before_send, "parked", False):  # while it was open, before its close
+        # Parked before its close, unless a refused load took it out of the start agent since.
+        if getattr(before_send, "parked", False) and not crew_web_port:
             parking = None
     budget = await self._session_start_budget()
     _add_start_phase(phases, "session_load.compose", compose_t0)

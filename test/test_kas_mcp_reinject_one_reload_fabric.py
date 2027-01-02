@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from acp_runtime_helpers import _fast_no_report_ceiling  # noqa: F401
@@ -25,10 +26,12 @@ from test_kas_reopen_parking import (  # noqa: F401 -- a fixture registers by im
 )
 
 from kiro_crew import cpu_lane
+from kiro_crew.acp import mcp_reattempt
 from kiro_crew.acp.kas_start_agent import START_AGENT_ID
 from kiro_crew.acp.session_handle import AcpRuntimeError
 from kiro_crew.acp.session_provider import AcpSessionProvider
 from kiro_crew.acp.types import METHOD_SESSION_CLOSE, METHOD_SESSION_LOAD, METHOD_SET_MODE
+from kiro_crew.dashboard import registry_loopback_site
 from kiro_crew.start_priority import StartPriority
 
 # The Runtime Fabric's own behaviour: it runs with the fabric on.
@@ -113,6 +116,27 @@ async def test_a_load_sent_again_while_the_close_runs_is_not_parked_either(tmp_p
         *[METHOD_SESSION_LOAD] * 2,
         _AGENT,
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_load_sent_again_over_loopback_parks(tmp_path, monkeypatch):
+    """The organization's sandbox rule refused Kiro Crew's own servers once the first load had
+    switched the session back to its agent: the second resumes in the start agent too."""
+    monkeypatch.setattr(registry_loopback_site, "web_port", AsyncMock(return_value=40123))
+    chat = await _Chat(tmp_path, monkeypatch, "first").open()
+    wait, refused = chat.runtime._wait_managed_mcp, []
+
+    async def wait_once_refused(handle: Any, *args: Any, **kwargs: Any) -> Any:
+        if not refused:
+            refused.append(handle.session_id)
+            await chat.runtime.evict_session(handle.session_id)  # as the wait's own exit does
+            raise mcp_reattempt.SandboxRuleRefusal("refused")
+        return await wait(handle, *args, **kwargs)
+
+    monkeypatch.setattr(chat.runtime, "_wait_managed_mcp", wait_once_refused)
+    await chat.change("first", "added")
+    assert refused == [_SID]
+    assert chat.wire.resumed_in == [START_AGENT_ID, _AGENT, START_AGENT_ID]
 
 
 @pytest.mark.asyncio
