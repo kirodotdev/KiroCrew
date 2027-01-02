@@ -44,9 +44,15 @@ def _documents(table: dict[str, object]) -> tuple[AsyncMock, list[str]]:
     return AsyncMock(side_effect=_fetch), asked
 
 
-async def _probe_bare_401(table: dict[str, object], challenge: str | None = None):
+async def _probe_bare_401(
+    table: dict[str, object],
+    challenge: str | None = None,
+    headers: dict[str, str] | None = None,
+    status: int = 401,
+    runs_headers_helper: bool = False,
+):
     resp = MagicMock()
-    resp.status = 401
+    resp.status = status
     resp.headers = {"WWW-Authenticate": challenge} if challenge else {}
     resp.__aenter__ = AsyncMock(return_value=resp)
     resp.__aexit__ = AsyncMock(return_value=False)
@@ -60,7 +66,14 @@ async def _probe_bare_401(table: dict[str, object], challenge: str | None = None
         patch("kiro_crew.mcp_discovery._runtime_grant_present", AsyncMock(return_value=False)),
         patch("kiro_crew.mcp_oauth_discovery._fetch_json", fetch),
     ):
-        row = await _probe_remote(McpServerInfo(name="remote", url=_URL))
+        row = await _probe_remote(
+            McpServerInfo(
+                name="remote",
+                url=_URL,
+                headers=headers or {},
+                runs_headers_helper=runs_headers_helper,
+            )
+        )
     return row, asked
 
 
@@ -121,6 +134,103 @@ class TestBareUnauthorized:
 
         assert row.auth_challenge is True
         assert asked == []
+
+
+class TestKeyInAnotherHeader:
+    """A key sent in a header other than ``Authorization`` that the server refused.
+
+    A server with no sign-in to offer cannot be signed in to, so the row reads as a
+    refused key: an ``HTTP 401`` error, which the page offers to fix by editing
+    the header and which counts toward the server's failure streak.
+    """
+
+    def setup_method(self) -> None:
+        _probe_cache.clear()
+
+    def teardown_method(self) -> None:
+        _probe_cache.clear()
+
+    @pytest.mark.asyncio
+    async def test_a_refused_key_with_no_sign_in_on_offer_is_an_error(self) -> None:
+        row, asked = await _probe_bare_401({}, headers={"X-Api-Key": "kc-61286-expired-key"})
+
+        assert row.status == "error"
+        assert row.error == "HTTP 401"
+        assert asked == [_PATH_DOC, _ROOT_DOC]
+        assert "kc-61286-expired-key" not in str(row.to_dict())
+
+    @pytest.mark.asyncio
+    async def test_a_server_that_offers_a_sign_in_still_needs_one(self) -> None:
+        """An OAuth server can be sent a plain header too; the sign-in is what it wants."""
+        row, _ = await _probe_bare_401({_PATH_DOC: _METADATA}, headers={"X-Region": "eu"})
+
+        assert row.status == "needs_auth"
+        assert row.auth_challenge is True
+
+    @pytest.mark.asyncio
+    async def test_a_header_challenge_still_needs_a_sign_in(self) -> None:
+        row, _ = await _probe_bare_401(
+            {}, challenge='Bearer scope="openid"', headers={"X-Region": "eu"}
+        )
+
+        assert row.status == "needs_auth"
+
+    @pytest.mark.asyncio
+    async def test_an_unfilled_reference_supplied_no_key(self, monkeypatch) -> None:
+        monkeypatch.delenv("KC_61286_UNSET", raising=False)
+        row, _ = await _probe_bare_401({}, headers={"X-Api-Key": "${KC_61286_UNSET}"})
+
+        assert row.status == "needs_auth"
+        assert row.error == ""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", [401, 403])
+    async def test_a_challenge_too_thin_to_sign_in_with_still_needs_a_sign_in(self, status) -> None:
+        """A realm-only ``Bearer`` challenge offers no scope, yet it asks for a sign-in."""
+        row, _ = await _probe_bare_401(
+            {}, challenge='Bearer realm="mcp"', headers={"X-Region": "eu"}, status=status
+        )
+
+        assert row.status == "needs_auth"
+        assert row.error == ""
+
+    @pytest.mark.asyncio
+    async def test_a_headers_helper_entry_sent_no_key(self) -> None:
+        """The probe does not run the helper, so the credential it supplies never left."""
+        row, _ = await _probe_bare_401({}, headers={"X-Tenant": "acme"}, runs_headers_helper=True)
+
+        assert row.status == "needs_auth"
+        assert row.error == ""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "headers",
+        [{"Accept": "application/json"}, {"Content-Type": "text/plain"}, {"X-Api-Key": "  "}],
+    )
+    async def test_a_header_the_probe_overwrote_or_left_blank_is_no_key(self, headers) -> None:
+        row, _ = await _probe_bare_401({}, headers=headers)
+
+        assert row.status == "needs_auth"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("key", ["kc-61286-expired-key", "1"])
+    async def test_the_page_offers_fix_key_with_no_quarantine_record(self, key) -> None:
+        """The hint comes from the probe's own answer, read before redaction.
+
+        With the quarantine threshold at 0 the store keeps no record, and a key of
+        ``1`` redacts the ``1`` out of ``HTTP 401`` in every copy of the text.
+        """
+        from kiro_crew.dashboard.handlers import mcp as mcp_mod
+
+        row, _ = await _probe_bare_401({}, headers={"X-Api-Version": key})
+        assert row.status == "error"
+        rows: list[dict] = [row.to_dict()]
+        with patch.object(mcp_mod.mcp_quarantine, "snapshot", return_value={}):
+            mcp_mod._annotate_quarantine(rows, [row])
+
+        assert rows[0]["lastErrorHint"] == "auth_rejected"
+        if len(key) > 1:
+            assert key not in str(rows[0])
 
 
 @pytest.mark.asyncio

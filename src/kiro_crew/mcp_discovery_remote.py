@@ -188,6 +188,30 @@ def _needs_authorization(
     return False
 
 
+# The probe sets these itself, over whatever the entry configured, so a
+# configured value for one of them never left the process as a key.
+_PROBE_OWN_HEADERS = frozenset({"content-type", "accept", "accept-encoding"})
+
+
+def _sent_a_key(server: McpServerInfo) -> bool:
+    """Whether the probe sent the entry's own key: a filled-in configured header.
+
+    Configured headers are the server's credentials as far as the probe can tell.
+    A blank value, a value still holding a ``${VAR}`` reference, and a header the
+    probe overwrote supplied nothing. An entry with a ``headersHelper`` gets its
+    key from the helper, which the probe does not run, so it sent no key at all.
+    """
+    if server.runs_headers_helper:
+        return False
+    return any(
+        k.lower() not in _PROBE_OWN_HEADERS
+        and isinstance(v, str)
+        and v.strip()
+        and not _header_reference_unresolved(v)
+        for k, v in (server.sent_headers or {}).items()
+    )
+
+
 # A challenge comes from an endpoint that has not authenticated anything yet, so
 # every bound here is on untrusted input.
 _MAX_CHALLENGE_LEN = 2048
@@ -482,10 +506,24 @@ async def _record_refusal(server: McpServerInfo, resp: aiohttp.ClientResponse) -
         # OAuth token and calls the server fine. The probe never
         # sees that token (Kiro Crew keeps no credentials), so
         # report "needs_auth" instead of a misleading error.
-        server.status = "needs_auth"
-        server.error = ""
         if not server.auth_challenge and resp.status == 401:
             server.auth_challenge = await advertises_protected_resource(server.url)
+        if (
+            resp.status == 401
+            and not any(k.lower() == "www-authenticate" for k in resp.headers)
+            and not server.auth_challenge
+            and _sent_a_key(server)
+        ):
+            # A key in another header (``X-Api-Key``) that a server with no
+            # sign-in on offer refused with a bare 401: nothing can sign in to
+            # it, so the row reads as a refused key the owner fixes by editing
+            # the header. Any challenge, even one too thin to sign in with,
+            # keeps ``needs_auth``.
+            server.status = "error"
+            server.error = _redirect_error(resp.status, resp.headers, server.url)
+            return
+        server.status = "needs_auth"
+        server.error = ""
         # The GRANT, unlike the challenge, is looked up only on
         # this branch. Its sole reader gates on ``needs_auth``, so
         # on an error row the stat would run -- and

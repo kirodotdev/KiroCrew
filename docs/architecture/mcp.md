@@ -1533,6 +1533,20 @@ one (`test/test_mcp_probe_stale_error.py`).
   is gated on `needs_auth`, so looking it up on an `error` row would run a stat —
   and let `grant_observed` write a critical SEL event — for an observation nothing
   reads.
+
+  A `401` on an entry whose key rides in another header (`X-Api-Key`) is `error`
+  too, when the server offers no sign-in: no challenge, and no protected-resource
+  metadata for this url. Nothing can sign in to such a server, so the row reads
+  as a refused key (`HTTP 401`, the `auth_rejected` hint), the page offers to fix
+  the header, and the failure counts toward the quarantine streak. A server that
+  does offer a sign-in stays `needs_auth` whatever plain headers it was sent, and
+  so does any reply with a `WWW-Authenticate` challenge, even one too thin to sign
+  in with, and any `403`. A blank header value, one still holding an unfilled
+  `${VAR}`, and a header the probe sets itself (`Accept`, `Content-Type`) supplied
+  no key; an entry with a `headersHelper` sent none, because the probe does not
+  run the helper. The `auth_rejected` hint is also read from the probe's own
+  answer, before redaction, so the page offers to fix the key with the quarantine
+  off (threshold `0`) or a short header value that redacts part of `HTTP 401`.
 - A remote server that refuses the connection reads "Nothing answers at
   `<host:port>`. Check the address and that the server is running, then test again.",
   not the HTTP library's own text. So does a name with several addresses that failed in
