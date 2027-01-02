@@ -2,7 +2,7 @@
 
 A systemd ``stop`` / ``restart`` and a launchd bootout / ``kickstart -k`` end the gateway
 without asking it, so the ask (``_refuse_if_held_off``) runs before the service manager
-is handed the command, and once: no later path asks again (#52327). The real
+is handed the command, and once: no later path asks again. The real
 ``service_controller`` dispatch runs, with only the platform verbs replaced, so each
 case holds for both service managers.
 """
@@ -42,7 +42,7 @@ def gateway():
     answers: dict = {}
     asked: list[str] = []
 
-    def send(req, port, timeout, *, operation):
+    def send(req, port, timeout, *, operation, expect_pid=None):
         asked.append(req.full_url)
         answer = answers[req.full_url]
         if isinstance(answer, BaseException):
@@ -105,6 +105,7 @@ def _quiet_side_effects():
         patch("kiro_crew.cli_server._stop_mcp_gateway_daemon"),
         patch("kiro_crew.cli_server._refuse_if_gateway_outlived_service_stop"),
         patch("kiro_crew.cli_server._print_running_cron_runs"),
+        patch("kiro_crew.cli_server._wait_for_stopping_gateway"),
         patch("kiro_crew.cli_server._print_token_url"),
         patch("kiro_crew.cli_server._print_resume_hint"),
         patch("kiro_crew.dashboard.headless.print_client_access"),
@@ -201,10 +202,7 @@ def test_a_stop_with_no_service_and_a_gateway_listener_asks_once(gateway, servic
     with (
         service(Platform.LAUNCHD, running=False),
         patch("kiro_crew.cli_server.platform_compat.find_listening_pids", return_value=[1234]),
-        patch(
-            "kiro_crew.cli_server.platform_compat.process_command_line",
-            return_value="python3 -m kiro_crew gateway",
-        ),
+        patch("kiro_crew.cli_server._is_kirocrew_process", return_value=True),
         patch("kiro_crew.cli_server.platform_compat.IS_WINDOWS", False),
         patch("kiro_crew.cli_server.platform_compat.pid_exists", return_value=False),
         patch("kiro_crew.cli_server._refuse_desktop_supervised", return_value=False),

@@ -782,9 +782,7 @@ def _stop(
         # Read before the request: a gateway removes its pid file as it exits. The
         # request is pinned to it, so the gateway waited for is the one that answered.
         recorded = _recorded_gateway_pid(port)
-        if _report_authenticated_shutdown(
-            port, expect_pid=recorded, held_off_asked=held_off_asked
-        ):
+        if _report_authenticated_shutdown(port, expect_pid=recorded, held_off_asked=held_off_asked):
             _wait_for_stopping_gateway([] if recorded is None else [recorded])
             return
         # The port probe found nothing, but the port probe is not how a gateway
