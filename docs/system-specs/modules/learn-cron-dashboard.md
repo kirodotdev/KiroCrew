@@ -682,6 +682,30 @@ gets their orphan notices below its interruption row, before or after this step
 reads it; `is_turn_interrupted` looks through them, so the chat resumes, or keeps its
 Resume, either way. Errors are logged, never raised.
 
+**A chat cut before its prompt reached the agent resumes with its message**
+(`dashboard/restart_unsent.py`). A turn writes the person's row and its in-flight marker
+before it builds its prompt, and the build can wait (to enter the memory pool). When a
+planned restart or a stop cuts such a turn, `record_running_slots` also writes, for each
+recorded chat whose running turn has not handed its prompt over, the text and queue meta
+Resume may send again (`turn_failures._unsent_resend`, the rule a `memory_unavailable` end
+records by: a person's own dashboard prompt, or a verbatim replay of one that Resume
+queued), with the opener's `mid`, the in-flight generation and the cut time. They go to a
+signed record of their own (`kept_grants.UNSENT_RESENDS_RECORD`, masked from the agent
+sandbox, HMAC-signed, at most 256 KB, one message at most 64 K characters, the record's
+messages at most 192 K). A restart or stop before the boot took the record adds to it,
+and one after keeps the entries of the chats the boot still holds. The name records keep
+their format, so the first boot of a new build reads an older build's record as before,
+and its chats resume with the usual body. The boot takes the message record with the
+others (read, then deleted before acting; one that cannot be deleted sends nothing; an
+entry older than 30 minutes, malformed or unsigned is dropped) and keeps the entries of
+the chats it resumes. The Continue that resumes a chat binds its entry to the chat's
+restart interruption row as the in-memory resend (`restart_unsent.bind`) only when the
+restored marker names the same opener and generation, the newest turn row is that
+interruption row and the turn row before it is that opener; either way the entry is used
+once. From then on `continue_turn.unsent_resend` decides as after a `memory_unavailable`
+end, so a later turn or a newer row keeps the usual body. The resent message runs with the
+resume's rights: from the boot, `user_origin=False`, no person's provenance.
+
 **A stop records the chats it cuts, and a boot resumes them only after an update.** The
 gateway's graceful shutdown (`_shutdown`: `kirocrew stop`, a service stop or
 restart, Ctrl-C, a desktop quit) calls `record_running_slots(stop=True)` as its

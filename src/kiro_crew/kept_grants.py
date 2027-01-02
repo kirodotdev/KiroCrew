@@ -24,7 +24,9 @@ ends them. This module is the store both kinds share:
   :data:`SESSION_YESES_RECORD` is written by a planned restart only, as one of its last
   steps (``dashboard.kept_session_yeses``), so any other exit leaves none. It also
   carries the restart card the restart ran for, with each asking chat's note for the
-  turn after it, which grants nothing.
+  turn after it, which grants nothing. Nor does :data:`UNSENT_RESENDS_RECORD`, which a user
+  stop leaves too: it holds the messages a restart or stop cut before the agent got them,
+  which the next start's resume sends again (``dashboard.restart_unsent``).
 
 Everything lives in :data:`KEPT_GRANTS_LEAF` under the data home, a directory the
 agent sandbox masks in every mode (``sandbox_leaves._CREW_HIDDEN_LEAVES``) and the
@@ -93,6 +95,9 @@ OPEN_CARDS_RECORD = "open_cards.json"
 #: Trust's once-a-session answers and a mode's AWS confirms, kept by a planned restart
 #: alone, with the restart card it ran for (``dashboard.kept_session_yeses``).
 SESSION_YESES_RECORD = "session_yeses.json"
+#: The messages a restart or stop cut before the agent got them, for the next start's
+#: resume to send again (``dashboard.restart_unsent``).
+UNSENT_RESENDS_RECORD = "unsent_resends.json"
 
 #: Boot verdicts.
 VERDICT_USER_STOP = "user_stop"
