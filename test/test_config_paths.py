@@ -609,6 +609,214 @@ class TestLedgerRoot:
         assert any("Refusing crew log root" in record.message for record in caplog.records)
 
 
+class TestCrewLogRootConfined:
+    @staticmethod
+    def _unlistable(
+        monkeypatch: pytest.MonkeyPatch, root: Path, exc: OSError | None = None
+    ) -> None:
+        real = os.scandir
+        refusal = exc or PermissionError(errno.EACCES, "Access is denied", str(root))
+
+        def scandir(path: str | int = ".") -> object:
+            if not isinstance(path, int) and Path(path) == root:
+                raise refusal
+            return real(path)
+
+        monkeypatch.setattr(paths.os, "scandir", scandir)
+
+    def test_a_linked_root_is_still_refused_when_confined(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        home = tmp_path / "home"
+        home.mkdir()
+        target = tmp_path / "outside"
+        target.mkdir()
+        make_dir_link(home / "crew-log", target)
+        self._unlistable(monkeypatch, home / "crew-log")
+        restricted: list[Path] = []
+
+        with caplog.at_level(logging.WARNING, logger=paths.__name__):
+            paths._ensure_crew_log_root(home, restricted.append, confined=True)
+
+        assert restricted == []
+        assert any("Refusing crew log root" in record.message for record in caplog.records)
+
+    def test_another_listing_error_still_warns_when_confined(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        home = tmp_path / "home"
+        root = home / "crew-log"
+        root.mkdir(parents=True)
+        self._unlistable(monkeypatch, root, OSError(errno.EIO, "I/O error", str(root)))
+        restricted: list[Path] = []
+
+        with caplog.at_level(logging.WARNING, logger=paths.__name__):
+            paths._ensure_crew_log_root(home, restricted.append, confined=True)
+
+        assert restricted == []
+        assert "Cannot restrict" in caplog.text
+
+    @pytest.mark.parametrize("confined", [True, False])
+    def test_an_unlistable_root_is_left_alone_only_when_confined(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        confined: bool,
+    ) -> None:
+        home = tmp_path / "home"
+        root = home / "crew-log"
+        root.mkdir(parents=True)
+        self._unlistable(monkeypatch, root)
+        restricted: list[Path] = []
+
+        with caplog.at_level(logging.WARNING, logger=paths.__name__):
+            paths._ensure_crew_log_root(home, restricted.append, confined=confined)
+
+        if confined:
+            assert restricted == []
+            assert not (root / "crews").exists()
+        else:
+            assert restricted == [root, root / "crews", root / "sessions"]
+        assert "Cannot restrict" not in caplog.text
+
+    def test_a_failed_tightening_of_a_listable_root_still_warns_when_confined(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        home = tmp_path / "home"
+        (home / "crew-log").mkdir(parents=True)
+
+        def refuse(path: Path) -> None:
+            raise PermissionError(errno.EACCES, "Access is denied", str(path))
+
+        with caplog.at_level(logging.WARNING, logger=paths.__name__):
+            paths._ensure_crew_log_root(home, refuse, confined=True)
+
+        assert "Cannot restrict" in caplog.text
+
+    @pytest.mark.parametrize("exists", [True, False])
+    def test_a_listable_or_missing_root_is_still_tightened_when_confined(
+        self, tmp_path: Path, exists: bool
+    ) -> None:
+        home = tmp_path / "home"
+        home.mkdir()
+        if exists:
+            (home / "crew-log").mkdir()
+        restricted: list[Path] = []
+
+        paths._ensure_crew_log_root(home, restricted.append, confined=True)
+
+        root = home / "crew-log"
+        assert restricted == [root, root / "crews", root / "sessions"]
+
+    @staticmethod
+    def _unreadable(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
+        """Refuse ``lstat`` of *root* as a macOS Seatbelt deny does (EPERM)."""
+        real = Path.is_symlink
+
+        def is_symlink(self: Path) -> bool:
+            if self == root:
+                raise PermissionError(errno.EPERM, "Operation not permitted", str(root))
+            return real(self)
+
+        monkeypatch.setattr(Path, "is_symlink", is_symlink)
+
+    @pytest.mark.parametrize("confined", [True, False])
+    def test_a_root_the_link_check_cannot_read_is_left_alone_only_when_confined(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        confined: bool,
+    ) -> None:
+        home = tmp_path / "home"
+        root = home / "crew-log"
+        root.mkdir(parents=True)
+        self._unreadable(monkeypatch, root)
+        restricted: list[Path] = []
+
+        with caplog.at_level(logging.DEBUG, logger=paths.__name__):
+            paths._ensure_crew_log_root(home, restricted.append, confined=confined)
+
+        assert restricted == []
+        if confined:
+            assert "Leaving" in caplog.text
+            assert "Cannot restrict" not in caplog.text
+        else:
+            assert "Cannot restrict" in caplog.text
+
+    def test_another_link_check_error_still_warns_when_confined(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Only a denial is left to the gateway; any other ``lstat`` error still warns."""
+        home = tmp_path / "home"
+        root = home / "crew-log"
+        root.mkdir(parents=True)
+        real = Path.is_symlink
+
+        def is_symlink(self: Path) -> bool:
+            if self == root:
+                raise OSError(errno.EIO, "I/O error", str(root))
+            return real(self)
+
+        monkeypatch.setattr(Path, "is_symlink", is_symlink)
+        restricted: list[Path] = []
+
+        with caplog.at_level(logging.DEBUG, logger=paths.__name__):
+            paths._ensure_crew_log_root(home, restricted.append, confined=True)
+
+        assert restricted == []
+        assert "Leaving" not in caplog.text
+        assert "Cannot restrict" in caplog.text
+
+    @pytest.mark.parametrize(
+        ("readable", "left_alone"), [(False, True), (True, False), (None, False)]
+    )
+    def test_ensure_data_home_leaves_crew_log_alone_only_when_seatbelt_denies_it(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        readable: bool | None,
+        left_alone: bool,
+    ) -> None:
+        """Only an explicit Seatbelt denial of the root skips the warning.
+
+        A sandbox that permits the read (the root refused by ordinary
+        permissions, e.g. left root-owned by a privileged run) and an unknown
+        answer both keep the repair and its warning.
+        """
+        from kiro_crew import data_home_owner, platform_compat
+
+        home = tmp_path / "home"
+        root = home / "crew-log"
+        root.mkdir(parents=True)
+        home.chmod(0o700)
+        self._unreadable(monkeypatch, root)
+        restricted: list[Path] = []
+        monkeypatch.setattr(paths, "config_dir", lambda: home)
+        monkeypatch.setattr(platform_compat, "restrict_dir_to_owner", restricted.append)
+        monkeypatch.setattr(data_home_owner, "repair_trust_root_acls", lambda _home: None)
+        asked: list[tuple[int, Path]] = []
+
+        def can_read(pid: int, path: Path) -> bool | None:
+            asked.append((pid, path))
+            return readable
+
+        monkeypatch.setattr(platform_compat, "process_can_read_under_sandbox", can_read)
+
+        with caplog.at_level(logging.DEBUG, logger=paths.__name__):
+            paths.ensure_data_home()
+
+        assert asked == [(os.getpid(), home.resolve() / "crew-log")]
+        assert restricted == [home]
+        if left_alone:
+            assert "Leaving" in caplog.text
+            assert "Cannot restrict" not in caplog.text
+        else:
+            assert "Cannot restrict" in caplog.text
+
+
 def _eperm(path: Path) -> PermissionError:
     return PermissionError(errno.EPERM, "Operation not permitted", str(path))
 
