@@ -1670,21 +1670,19 @@ def _listable(key: str, **fields: Any) -> tuple[dict[str, Any], SimpleNamespace]
 
 @pytest.mark.asyncio
 async def test_the_route_serves_exactly_the_ids_the_chat_list_shows(monkeypatch) -> None:
-    from kiro_crew.dashboard import crew_api_chat_rows, slot_list_pass
+    from kiro_crew.dashboard import crew_api_chat_rows
 
     listed_row, listed_slot = _listable("c1")
     secret_row, secret_slot = _listable("secret", memory_mode="incognito")
-    rows = [listed_row, secret_row]
     state = SimpleNamespace(
         owner_id=OWNER,
         _slots={"c1": listed_slot, "secret": secret_slot},
-        serialize_slot=lambda slot: dict(listed_row if slot is listed_slot else secret_row),
+        serialize_slot=lambda slot, **_kw: dict(listed_row if slot is listed_slot else secret_row),
+        _drop_orphaned_mcp_report=lambda _slot: None,
     )
-
-    async def _shared(_state, **_kw):
-        return [dict(r) for r in rows]
-
-    monkeypatch.setattr(slot_list_pass, "shared_slot_list", _shared)
+    monkeypatch.setattr(
+        crew_api_chat_rows, "visibility_fields", lambda st, slots: [*map(st.serialize_slot, slots)]
+    )
     monkeypatch.setattr("kiro_crew.dashboard.crew_api_instance._instance_id", lambda: "i1")
     monkeypatch.setattr("kiro_crew.dashboard.crew_api_models.usable_models", lambda: [])
     monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", lambda: False)

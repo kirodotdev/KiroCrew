@@ -7,9 +7,9 @@ stream ends once the owner joins that turn. A Shared Crew teammate gets ``403 ow
 from __future__ import annotations
 
 import asyncio
-import hmac
 import logging
 import re
+from collections.abc import Mapping
 from typing import Any, Final
 
 from aiohttp import web
@@ -40,7 +40,7 @@ def _bad(request: web.Request, message: str) -> web.Response:
     return contract_error(400, "invalid_request", message, request_id_for(request))
 
 
-def _shown(row: dict[str, Any], slot: Any, ctx: Any) -> bool:
+def _shown(row: Mapping[str, Any], slot: Any, ctx: Any) -> bool:
     """Whether the caller of *ctx* reaches the chat of *row*: for an app, one of its own
     chats (``crew_api_app_chats``), else a chat the owner's list shows."""
     if ctx.door_grant:
@@ -52,19 +52,13 @@ async def _find(state: Any, chat: str, grant: str = "") -> tuple[dict[str, Any],
     """The sidebar row, live slot and chat list context of the listed chat *chat*; of the
     chat *grant* made (``crew_api_app_chats``) when *grant* is given."""
     from kiro_crew.dashboard.crew_api_chats import _Context
-    from kiro_crew.dashboard.slot_list_pass import shared_slot_list
 
     owner_id = str(getattr(state, "owner_id", "") or "")
     ctx = await asyncio.to_thread(_Context, grant or None, owner_id, door=bool(grant))
-    rows = await shared_slot_list(state, include_check_status=False, dashboard_user=False)
-    for row in rows:
-        slot = state._slots.get(str(row.get("key") or ""))
-        if not _shown(row, slot, ctx):
-            continue
-        made = crew_api_chat_rows.chat_id(ctx.key, row["history_key"])
-        if hmac.compare_digest(made.encode(), chat.encode()):
-            return row, slot, ctx
-    return None
+    found = crew_api_chat_rows.rows_named(
+        state, ctx.key, chat, shown=lambda row, slot: _shown(row, slot, ctx)
+    )
+    return (*found[0], ctx) if found else None
 
 
 def _still_listed(state: Any, record: _Turn, ctx: Any) -> bool:

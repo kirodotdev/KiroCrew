@@ -5,10 +5,11 @@ app credential is refused ``403 owner_only`` before the handler (no row of
 ``crew_api_auth.APP_SERVED_ROUTES`` names the route), and any other caller in it.
 
 Which chats: exactly the ids ``GET /v1/crew/chats`` lists to the caller now. Each
-request walks the live slots, asks :func:`crew_api_chat_rows.listed` of each and
-compares the id it would list with ``hmac.compare_digest``; no id is kept between
-requests. An id no listed chat has, an incognito or temporary chat's included, is
-``404 not_found``, with the same body and the same audit row as an id nobody made.
+request asks :func:`crew_api_chat_rows.listed` of every live slot and compares its id, and
+builds the sidebar row only of one that passes both (:func:`crew_api_chat_rows.rows_named`);
+no id is kept between requests. An id no listed chat has, an incognito or temporary chat's
+included, is ``404 not_found``, with the same body and the same audit row as an id nobody
+made.
 
 What it answers: the list envelope of ``message`` items, oldest first with ``order=asc``
 and newest first with ``desc`` (the default), paged by ``after`` (an item id of
@@ -178,38 +179,38 @@ def _is_chat_id(value: str) -> bool:
     )
 
 
-def _find(
-    rows: list[dict[str, Any]],
-    slots: dict[str, Any],
-    wanted: str,
-    owner_id: str,
-    *,
-    any_creator: bool = False,
+async def _find(
+    state: Any, wanted: str, *, any_creator: bool = False
 ) -> tuple[Any, bytes, str] | None:
     """The live slot, the id key and the history key of the listed chat whose id is
-    *wanted*, else ``None``. *any_creator* for a teammate's read. Blocks: it reads the
-    gateway secret and the owner's principal ids."""
+    *wanted*, else ``None``. *any_creator* for a teammate's read."""
     from kiro_crew.dashboard.crew_api_chats import owner_test
     from kiro_crew.dashboard.token_secret import _get_secret
     from kiro_crew.shared_crew.owner import owner_principal_ids
     from kiro_crew.shared_crew.preview import preview_enabled
 
-    # No listed id has another shape, and ``compare_digest`` raises on a non-ASCII str.
+    # No listed id has another shape.
     if not _is_chat_id(wanted):
         return None
-    key = crew_api_chat_rows.id_key(_get_secret())
-    is_owner = owner_test(owner_principal_ids(owner_id))
-    shared = preview_enabled()
+    owner_id = str(getattr(state, "owner_id", "") or "")
+
+    def read() -> tuple[bytes, frozenset[str], bool]:
+        # Blocks: the gateway secret and the owner's principal ids are files.
+        key = crew_api_chat_rows.id_key(_get_secret())
+        return key, owner_principal_ids(owner_id), preview_enabled()
+
+    key, owner_ids, shared = await asyncio.to_thread(read)
+    is_owner = owner_test(owner_ids)
     found = None
-    for row in rows:
-        slot = slots.get(str(row.get("key") or ""))
-        if not crew_api_chat_rows.listed(
+    for row, slot in crew_api_chat_rows.rows_named(
+        state,
+        key,
+        wanted,
+        shown=lambda row, slot: crew_api_chat_rows.listed(
             row, slot, is_owner, shared=shared, any_creator=any_creator
-        ):
-            continue
-        # Every listed chat is compared, so the time taken does not say which one matched.
-        if hmac.compare_digest(crew_api_chat_rows.chat_id(key, row["history_key"]), wanted):
-            found = (slot, key, row["history_key"])
+        ),
+    ):
+        found = (slot, key, row["history_key"])
     return found
 
 
@@ -607,9 +608,6 @@ async def _list_items(request: web.Request) -> web.Response:
     try:
         if state is None:
             raise RuntimeError("no dashboard state")
-        from kiro_crew.dashboard.slot_list_pass import shared_slot_list
-
-        owner_id = str(getattr(state, "owner_id", "") or "")
 
         async def _listed_chat() -> tuple[Any, bytes, str] | None:
             if grant:
@@ -617,11 +615,7 @@ async def _list_items(request: web.Request) -> web.Response:
 
                 own = await _own(state, wanted, grant)
                 return None if own is None else (own[1], own[2].key, own[0]["history_key"])
-            # The app audience's rows, as the chat list reads them.
-            source = await shared_slot_list(state, include_check_status=False, dashboard_user=False)
-            return await asyncio.to_thread(
-                _find, source, dict(state._slots), wanted, owner_id, any_creator=teammate
-            )
+            return await _find(state, wanted, any_creator=teammate)
 
         found, loading = await tab_waits.crew_api_find(request, _listed_chat)
         if loading is not None:
