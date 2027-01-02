@@ -10,10 +10,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+from types import SimpleNamespace
 
 import pytest
 
 from kiro_crew import platform_compat, task_executor
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 
@@ -189,3 +191,40 @@ async def test_reap_process_group_kills_member_that_ignores_sigterm(monkeypatch)
                     proc.wait(), timeout=10
                 )
         task_executor._close_proc_pipes(proc)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("root_reaped", [False, True])
+async def test_windows_retries_a_failed_tree_kill_only_while_the_root_is_unreaped(
+    monkeypatch, root_reaped
+) -> None:
+    calls: list[tuple[int, float]] = []
+    proc = SimpleNamespace(pid=UNALLOCATABLE_PID, returncode=None)
+
+    async def wait() -> int:
+        proc.returncode = 1
+        return 1
+
+    async def kill(_pid: int, sig: int, *, timeout: float) -> bool:
+        calls.append((sig, timeout))
+        if len(calls) == 1:
+            if root_reaped:
+                proc.returncode = 1
+            raise TimeoutError("taskkill /T did not finish")
+        return True
+
+    async def never() -> int:
+        raise asyncio.TimeoutError
+
+    replies = iter([never, never] if root_reaped else [never, wait])
+    proc.wait = lambda: next(replies)()
+    monkeypatch.setattr(task_executor.platform_compat, "IS_POSIX", False)
+    monkeypatch.setattr(task_executor.platform_compat, "kill_process_tree_async", kill)
+    monkeypatch.setattr(
+        task_executor.platform_compat,
+        "kill_process_tree",
+        lambda *_a, **_k: pytest.fail("the tree kill ran off the subprocess executor"),
+    )
+    await task_executor._reap_process_group(proc)
+    signals = [task_executor.platform_compat.SIGTERM, task_executor.platform_compat.SIGKILL]
+    assert calls == [(sig, 30.0) for sig in signals[: 1 if root_reaped else 2]]

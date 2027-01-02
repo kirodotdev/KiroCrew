@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import errno
+import functools
 import logging
 import os
 import subprocess
@@ -234,12 +235,18 @@ def _killpg(pgid: int, sig: int) -> None:
         raise
 
 
-def kill_process_tree(pid: int, sig: int = SIGTERM, *, timeout: float = 5) -> bool:
+def kill_process_tree(
+    pid: int, sig: int = SIGTERM, *, timeout: float = 5, expected_start_time: str | None = None
+) -> bool:
     """Kill *pid* and all descendants. Returns True on success.
 
     *timeout* bounds the Windows ``taskkill /T`` run. It walks the whole tree,
     so a gateway with about 1,500 descendants took 11.9 s; a caller that stops
     one large tree on purpose passes a longer bound.
+
+    With *expected_start_time* on Windows, the root's handle opens only while the
+    pid still names the process with that creation time, and ``ProcessLookupError``
+    is raised without running taskkill when it does not.
 
     POSIX: ``os.killpg(os.getpgid(pid), sig)``; **lets exceptions
     propagate** (``ProcessLookupError`` if already dead, etc.).
@@ -294,7 +301,14 @@ def kill_process_tree(pid: int, sig: int = SIGTERM, *, timeout: float = 5) -> bo
     if taskkill_bin is None:
         raise OSError("taskkill not found in the trusted system directories")
     # Held across taskkill, so the pid names the same process for the walk after it.
-    root = _open_process_termination_handle(pid)
+    if expected_start_time is None:
+        root = _open_process_termination_handle(pid)
+    else:
+        root = open_process_termination_handle(pid, expected_start_time)
+        if root is None:
+            raise ProcessLookupError(
+                f"pid {pid} no longer names the process started at {expected_start_time}"
+            )
     try:
         identity = None if root is None else _windows_process_handle_identity(root)
         try:
@@ -739,7 +753,7 @@ async def kill_pid_async(pid: int, sig: int = SIGTERM) -> bool:
     return await loop.run_in_executor(subprocess_executor(), kill_pid, pid, sig)
 
 
-async def kill_process_tree_async(pid: int, sig: int = SIGTERM) -> bool:
+async def kill_process_tree_async(pid: int, sig: int = SIGTERM, *, timeout: float = 5) -> bool:
     """Async variant of :func:`kill_process_tree` — offloads Windows ``taskkill /T``.
 
     See :func:`kill_pid_async` for the offload rationale. POSIX
@@ -751,7 +765,9 @@ async def kill_process_tree_async(pid: int, sig: int = SIGTERM) -> bool:
     if IS_POSIX:
         return kill_process_tree(pid, sig)
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(subprocess_executor(), kill_process_tree, pid, sig)
+    return await loop.run_in_executor(
+        subprocess_executor(), functools.partial(kill_process_tree, pid, sig, timeout=timeout)
+    )
 
 
 #: Ceiling on waiting for a killed process tree. A descendant that ignores the

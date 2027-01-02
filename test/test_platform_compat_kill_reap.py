@@ -231,6 +231,45 @@ class TestKillProcessTreeSurvivors:
             pc.kill_process_tree(4242, pc.SIGKILL)
         assert drained == []
 
+    @pytest.mark.parametrize("matches", [True, False], ids=["same_process", "pid_reused"])
+    def test_a_start_time_pins_the_root_without_a_session_cleanup_slot(self, monkeypatch, matches):
+        drained: list[dict[int, int]] = []
+        runs: list[object] = []
+        closed = self._fake_windows_root(
+            monkeypatch, 0, lambda state, **_kw: drained.append(dict(state.handles)) or True
+        )
+        monkeypatch.setattr(
+            pc.subprocess,
+            "run",
+            lambda *a, **_kw: runs.append(a)
+            or types.SimpleNamespace(returncode=0, stdout=b"", stderr=b""),
+        )
+        monkeypatch.setattr(
+            pc,
+            "_open_process_termination_handle",
+            lambda *_a, **_kw: pytest.fail("the root was opened by bare pid"),
+        )
+        monkeypatch.setattr(
+            pc,
+            "open_process_termination_handle",
+            lambda pid, token: 7 if matches and (pid, token) == (4242, "100") else None,
+        )
+        monkeypatch.setattr(
+            pc,
+            "reserve_windows_tree_cleanup",
+            lambda *_a, **_kw: pytest.fail("a session cleanup slot was reserved"),
+        )
+
+        if matches:
+            assert pc.kill_process_tree(4242, pc.SIGKILL, expected_start_time="100") is True
+            assert drained == [{4242: 7}]
+            assert closed == [7]
+        else:
+            with pytest.raises(ProcessLookupError):
+                pc.kill_process_tree(4242, pc.SIGKILL, expected_start_time="100")
+            assert runs == []
+            assert drained == []
+
     @pytest.mark.parametrize("root_running", [False, True], ids=["root_gone", "root_running"])
     def test_a_survivor_is_named_once_the_drain_gives_up(self, monkeypatch, root_running):
         """A walk error is retried; a drain that runs out of time names what it could not
@@ -395,6 +434,36 @@ class TestKillAsyncVariants:
         loop = _asyncio.new_event_loop()
         with pytest.raises(ProcessLookupError):
             loop.run_until_complete(pc.kill_pid_async(1, pc.SIGKILL))
+
+    def test_windows_kill_process_tree_async_forwards_its_timeout_to_the_executor(
+        self, monkeypatch
+    ):
+        monkeypatch.setattr(pc, "IS_POSIX", False)
+        monkeypatch.setattr(pc, "IS_WINDOWS", True)
+        seen: list[tuple[int, int, float]] = []
+
+        def fake_kill_tree(pid: int, sig: int, *, timeout: float = 5) -> bool:
+            seen.append((pid, sig, timeout))
+            return True
+
+        from concurrent.futures import ThreadPoolExecutor
+
+        executor = ThreadPoolExecutor(max_workers=1)
+        used: list[object] = []
+        monkeypatch.setattr(pc, "kill_process_tree", fake_kill_tree)
+        monkeypatch.setattr(pc, "subprocess_executor", lambda: used.append(executor) or executor)
+        import asyncio as _asyncio
+
+        loop = _asyncio.new_event_loop()
+        try:
+            assert loop.run_until_complete(
+                pc.kill_process_tree_async(9999, pc.SIGKILL, timeout=FALLBACK_TIMEOUT_SECS)
+            )
+        finally:
+            loop.close()
+            executor.shutdown(wait=True)
+        assert seen == [(9999, pc.SIGKILL, FALLBACK_TIMEOUT_SECS)]
+        assert used == [executor]
 
     def test_windows_kill_pid_async_offloads_via_subprocess_executor(self, monkeypatch):
         """Windows branch: kill_pid_async submits the taskkill spawn to
