@@ -15,6 +15,7 @@ import sys
 import time
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -204,6 +205,73 @@ async def test_a_text_of_another_wake_store_is_not_swept(inbox):
     put(inbox, "whk_a", time.time() - 60, store="other.db#crew")
     await inbox.start()
     assert inbox._texts.get("whk_a", CHAT.inbox) is not None
+
+
+@pytest.mark.asyncio
+async def test_what_waits_for_a_chat_is_read_with_its_text_until_it_is_dropped(inbox, monkeypatch):
+    """The end of a remote credential names and drops each (``remote_ended.read_inboxes``)."""
+    here = webhook_wake_inbox.store_of(inbox._orch._wakes._entry)
+    monkeypatch.setattr(webhook_wake_inbox, "_store", here)
+    long = "build 9 failed\n" * 2400  # kept compressed
+    await keep(inbox, "whk_8", framed="build 8 failed")
+    await keep(inbox, "whk_9", framed=long)
+    held = await webhook_wake_inbox.held_for(CHAT.tab)
+    assert held == {"whk_8": "build 8 failed", "whk_9": long}
+    assert await webhook_wake_inbox.held_for("another-chat") == {}
+    assert await webhook_wake_inbox.drop_card(CHAT.tab, "whk_8")
+    assert list(await webhook_wake_inbox.held_for(CHAT.tab)) == ["whk_9"]
+    # One that waits in another wake store runs when that store is used again, so it stays.
+    put(inbox, "whk_a", time.time(), store="other.db#crew")
+    assert list(await webhook_wake_inbox.held_for(CHAT.tab)) == ["whk_9"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("start", ["whole", "failed", "no chat inbox", "chat inbox failed"])
+async def test_each_start_says_which_messages_run_here(inbox, monkeypatch, start):
+    """Those of this gateway's wake store, also when the reader could not start: they run after the
+    next start. With no store here, those of every store: one of them can be this gateway's again.
+    While that store is not known the end of a credential waits."""
+    for name in ("_running", "_store"):
+        monkeypatch.setattr(webhook_wake_inbox, name, None)
+    await keep(inbox, "whk_9", framed="build 9 failed")
+    put(inbox, "whk_a", time.time(), store="other.db#crew")
+    with pytest.raises(OSError):
+        await webhook_wake_inbox.held_for(CHAT.tab)
+    orch = inbox._orch if start in ("whole", "failed") else SimpleNamespace(dashboard_state=None)
+    begin = AsyncMock(side_effect=OSError if start == "failed" else None)
+    monkeypatch.setattr(webhook_wake_inbox.WakeWebhooks, "start", begin)
+    monkeypatch.setattr(webhook_wake_inbox.WakeWebhooks, "ensure_bot_reader", lambda _self: None)
+    await webhook_wake_inbox.start_webhook_wake_inbox(
+        orch, switched_on=False, wakes_expected=start != "no chat inbox"
+    )
+    if start == "chat inbox failed":
+        with pytest.raises(OSError):
+            await webhook_wake_inbox.held_for(CHAT.tab)
+        return
+    found = ["whk_9"] if start in ("whole", "failed") else ["whk_9", "whk_a"]
+    assert list(await webhook_wake_inbox.held_for(CHAT.tab)) == found
+    for one in found:
+        assert await webhook_wake_inbox.drop_card(CHAT.tab, one)
+    assert await webhook_wake_inbox.held_for(CHAT.tab) == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("store", ["", "here.db#crew"])
+async def test_an_old_file_that_is_no_database_holds_no_resume_where_no_store_runs(
+    keyed, monkeypatch, store
+):
+    """Nothing in it can ever run there. Where a store runs, nobody can say what it held."""
+    monkeypatch.setattr(webhook_wake_inbox, "_running", None)
+    monkeypatch.setattr(webhook_wake_inbox, "_store", store)
+    path = webhook_wake_inbox_boot.texts_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"no database at all. " * 200)
+    if store:
+        with pytest.raises(sqlite3.DatabaseError):
+            await webhook_wake_inbox.held_for(CHAT.tab)
+    else:
+        assert await webhook_wake_inbox.held_for(CHAT.tab) == {}
+        assert await webhook_wake_inbox.drop_card(CHAT.tab, "whk_9")
 
 
 # ── S7: same rights as webhooks/inbox.db ──

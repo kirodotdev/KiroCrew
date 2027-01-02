@@ -26,6 +26,7 @@ def isolate_pause_store(mp: pytest.MonkeyPatch, path: Path) -> Path:
     mp.setattr(crew_pause, "_resuming", {})
     mp.setattr(crew_pause, "_cards_wait", frozenset())
     mp.setattr(crew_pause, "_unsaved", False)
+    mp.setattr(crew_pause, "_seen", None)
     mp.setattr(crew_pause, "_stops", weakref.WeakValueDictionary(), raising=False)
     return path
 

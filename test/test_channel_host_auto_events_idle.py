@@ -102,7 +102,7 @@ async def test_a_start_only_peer_never_queues(monkeypatch: Any) -> None:
         return True
 
     slot = SimpleNamespace(
-        running=False, _queue=[{"id": "r1"}], enqueue_or_run_prompt=enqueue_or_run_prompt
+        key="bot", running=False, _queue=[{"id": "r1"}], enqueue_or_run_prompt=enqueue_or_run_prompt
     )
     monkeypatch.setattr(crew_pause, "holds_slot", lambda s: False)
     origin = session_deliver.peer(steer=False, untrusted=True, start_only=True)

@@ -967,22 +967,23 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     # gate; only the refusal path awaits (it records the turn as owed).
     from kiro_crew import crew_pause
 
-    if (
-        turn._agent_started
-        and slot._turn_kas_wake_sid
+    if turn._agent_started and (
+        crew_pause.takes_back(slot)
+        or slot._turn_kas_wake_sid
         and (crew_pause.holds_slot(slot) or crew_pause.resume_in_flight(slot.key))
     ):
-        # A Bot's job wake while the Bot is paused or its Resume runs: the engine
-        # already runs it, so its stream opens only to cancel it, as a Stop pressed
+        # A Bot's job wake while the Bot is paused or its Resume runs, or any turn the
+        # agent starts before the stopped one is continued, which it would replace: the
+        # engine already runs it, so its stream opens only to cancel it, as a Stop pressed
         # while it was prepared does. Nothing continues it; the job's record stays.
-        logger.info("Cancelling the job wake for %s: its Bot is paused", session_key)
+        logger.info("Cancelling the turn the agent started for %s: it is paused", session_key)
         turn._agent_cancel_owed = True
     elif crew_pause.holds_slot(slot):
         logger.info("Aborting dispatch for %s: its conductor mode crew is paused", session_key)
         # Its prompt is already in the transcript: Resume all must continue it,
         # whatever the pause's own Stop of this session answered.
         owner = turn._directive_owner_origin is True
-        void = not owner and crew_pause.voids_turn(slot.key)
+        void = [] if owner else crew_pause.void_roots(slot.key)
         try:
             owed = await asyncio.to_thread(
                 crew_pause.owe_turn, slot.key, asked=not turn._agent_started, owner=owner
@@ -990,8 +991,12 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
         except Exception:
             owed = True  # end it, as the hold says; Continue still reaches it
             logger.warning("crew pause: could not record the turn owed to %s", slot.key)
-        ends = void or owed or crew_pause.holds_slot(slot) or _stop_pressed(turn)
-        if ends and not void:
+        ends = bool(void) or owed or crew_pause.holds_slot(slot) or _stop_pressed(turn)
+        if void:
+            from kiro_crew.dashboard import remote_woken
+
+            await remote_woken.turn_voided(state, slot.key, void)
+        elif ends:
             # Also a turn that got here after Resume all read what the pause stopped.
             from kiro_crew.dashboard import pause_cut_note
 

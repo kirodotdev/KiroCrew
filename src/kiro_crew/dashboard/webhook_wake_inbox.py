@@ -77,6 +77,9 @@ _running: WakeWebhooks | None = None
 _starting = False
 #: Set when the setting is on and the store could not be opened: messages are refused.
 _failed = False
+#: The wake store whose messages run here, as :func:`store_of` names it: ``""`` when there is none,
+#: ``None`` until the start knows, or when the local chat inbox should run and did not start.
+_store: str | None = None
 
 
 def _size(value: object) -> int:
@@ -165,6 +168,24 @@ class _Texts(kept._Drops):
         """Remove *delivery_id*'s text only if it was kept for the inbox *address*."""
         with closing(self._connect()) as db, db:
             db.execute("DELETE FROM texts WHERE id=? AND address=?", (delivery_id, address))
+
+    def held_for(self, chat: str, store: str) -> dict[str, str]:
+        """The messages that wait for *chat* in the wake *store* and may still run: the text of
+        each, by its id. With *store* ``""`` those of every store: it can be this one's again."""
+        with closing(self._connect()) as db:
+            rows = db.execute(
+                "SELECT id, at, body FROM texts WHERE chat=? AND ? IN (store, '') ORDER BY at",
+                (chat, store),
+            ).fetchall()
+        found = {}
+        for one, at, body in rows:
+            if not self.holds(chat, one, at):
+                data = json.loads(body)
+                try:
+                    found[one] = _framed(data)
+                except (ValueError, zlib.error):
+                    found[one] = str(data.get("label") or "")
+        return found
 
     def count(self, chat: str, store: str) -> int:
         """How many of *chat*'s messages wait in the wake *store*: another store's do not
@@ -856,7 +877,23 @@ def _drops() -> _Texts | None:
         return _running._texts
     if not webhook_wake_inbox_boot.has_texts():
         return None
-    return _Texts(texts_path())
+    try:
+        return _Texts(texts_path())
+    except sqlite3.DatabaseError as exc:
+        if isinstance(exc, sqlite3.OperationalError) or _store != "":
+            raise
+        return None  # no store runs here, and that file is no database: nothing in it can run
+
+
+async def held_for(chat: str) -> dict[str, str]:
+    """:meth:`_Texts.held_for` of this gateway's wake store, also when the reader failed. Raises a
+    store error, and while nobody knows which store that is."""
+    texts = await asyncio.to_thread(_drops)
+    if texts is None:
+        return {}
+    if _store is None:
+        raise OSError("the wake store is not known yet")
+    return await asyncio.to_thread(texts.held_for, chat, _store)
 
 
 async def drop_card(chat: str, delivery_id: str) -> bool:
@@ -966,11 +1003,12 @@ async def start_webhook_wake_inbox(
 
 
 async def _start(orch: Any, switched_on: bool, wakes_expected: bool) -> None:
-    global _running, _failed
+    global _running, _failed, _store
     from kiro_crew.edition_locks import locked_off
 
-    _failed = False
+    _failed, _store = False, None
     if locked_off():
+        _store = ""
         if switched_on:
             logger.warning("%s is ignored in this build", SWITCH)
         return
@@ -981,9 +1019,11 @@ async def _start(orch: Any, switched_on: bool, wakes_expected: bool) -> None:
         _failed = switched_on
         return
     if wakes is None or not local_entry(wakes._entry):
+        _store = ""
         if switched_on:
             logger.warning("%s: no local chat inbox runs, so messages take the old path", SWITCH)
         return
+    _store = store_of(wakes._entry)
     try:
         texts = await asyncio.to_thread(_Texts, texts_path())
         inbox = WakeWebhooks(orch, texts, time.time())

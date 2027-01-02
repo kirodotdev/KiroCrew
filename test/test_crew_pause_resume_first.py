@@ -14,6 +14,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import test_dashboard_agent_started_turn as agent_turns
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 from chat_test_helpers import _make_state
@@ -348,6 +349,175 @@ async def test_every_automatic_start_asks_the_same_question(root_desk):
     assert not crew_pause.holds_automatic(desk.slot)
     assert terminal_run_wake._idle(desk.state, desk.slot) is True
     assert desk.turns == ["typed"]
+
+
+async def _agent_starts_a_turn(desk: Any, tmp_path: Any, *, slow: bool) -> AsyncMock:
+    """The agent starts a turn by itself on the free slot, as Claude Code does when a background
+    command ends. Returns its client once its stream is open; *slow*: a cancel does not end it."""
+    other, client = agent_turns._make_state(tmp_path)
+    desk.state.sessions = other.sessions
+    desk.state.sessions.get_mirror_link = MagicMock(return_value=None)
+    desk.agent_over = asyncio.Event()
+
+    async def _events(*_args: Any, **_kw: Any) -> Any:
+        yield agent_turns._text("The background command ended.")
+        await desk.agent_over.wait()
+        yield agent_turns._complete_event()
+
+    agent_turns._agent_turn_client(desk.state, client, [])
+    client.stream_unsolicited = MagicMock(side_effect=_events)
+    client.cancel = AsyncMock(side_effect=None if slow else lambda *_a: desk.agent_over.set())
+    desk.slot.task = asyncio.ensure_future(
+        agent_turns._run_chat(
+            desk.state, desk.slot, "", _agent_started=True, _synthetic_payload=True
+        )
+    )
+    await async_wait_until(lambda: client.stream_unsolicited.called)
+    return client
+
+
+@pytest.mark.parametrize("slow", [False, True], ids=["ends", "slow to stop"])
+@pytest.mark.asyncio
+async def test_a_turn_the_agent_starts_during_resume_never_replaces_the_stopped_one(
+    desk, tmp_path, monkeypatch, slow
+):
+    """It has no job's mark, so only what Resume still owes says that it must not run."""
+    _pause(desk, ending=True)
+    desk.looks.again.clear()
+    monkeypatch.setattr(handler, "_SETTLE_TRIES", 3 if slow else 10**7)
+    resume = await _resuming(desk)
+    await desk.looks.waiting.wait()
+    desk.ending.set()
+    await desk.slot.task
+    client = await _agent_starts_a_turn(desk, tmp_path, slow=slow)
+    assert desk.slot._turn_kas_wake_sid == ""
+    desk.looks.again.set()
+    body = await resume
+    client.cancel.assert_awaited_once()
+    assert body["paused"] is slow
+    if slow:  # it still ends when Resume gives up waiting: the stopped turn is owed
+        assert crew_pause.owes(desk.slot.key) and crew_pause.holds_turn(desk.slot.key)
+        desk.agent_over.set()
+        await async_wait_until(lambda: not desk.slot.running)
+        assert (await _resume(desk))["paused"] is False
+    assert await _settle(desk) == ["continued"]
+    assert crew_pause.record(ROOT) is None
+
+
+@pytest.mark.asyncio
+async def test_a_turn_the_agent_starts_during_a_cut_continue_leaves_the_member_held(
+    tmp_path, monkeypatch
+):
+    desk = _desk(tmp_path, monkeypatch, KEY)
+    _pause(desk)
+    here = asyncio.Event()
+
+    async def _waits(*_args: Any, **_kw: Any) -> None:
+        here.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(chat_handlers, "continue_slot_turn", _waits)
+    pressed = asyncio.ensure_future(_press_continue(desk))
+    await here.wait()
+    client = await _agent_starts_a_turn(desk, tmp_path, slow=False)
+    pressed.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await pressed
+    client.cancel.assert_awaited_once()
+    assert crew_pause.record(ROOT)["stopped"] == [KEY] and crew_pause.holds_turn(KEY)
+
+
+@pytest.mark.parametrize("queued", [False, True], ids=["nothing queued", "typed"])
+@pytest.mark.asyncio
+async def test_a_turn_the_agent_starts_after_resumes_wait_is_waited_for_too(
+    desk, tmp_path, monkeypatch, queued
+):
+    _pause(desk)
+    real, clients = handler.continues_first, []
+
+    async def _late(state: Any, slot: Any) -> bool:
+        if not clients:
+            clients.append(await _agent_starts_a_turn(desk, tmp_path, slow=True))
+            if queued:
+                desk.slot.queue_append("typed", directive_user_origin=True)
+            asyncio.get_running_loop().call_later(0.05, desk.agent_over.set)
+        return await real(state, slot)
+
+    monkeypatch.setattr(handler, "continues_first", _late)
+    body = await _resume(desk)
+    clients[0].cancel.assert_awaited_once()
+    assert body["paused"] is False and not body["failed"]
+    assert await _settle(desk) == ["typed" if queued else "continued"]
+
+
+async def _during_continue(desk: Any, monkeypatch: Any, lands: Any) -> int:
+    """The member's own Continue, with *lands* run once its hold has lifted."""
+    real = chat_handlers.continue_slot_turn
+
+    async def _here(*args: Any, **kwargs: Any) -> str:
+        assert not crew_pause.holds_slot(desk.slot)
+        await lands()
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(chat_handlers, "continue_slot_turn", _here)
+    return await _press_continue(desk)
+
+
+@pytest.mark.asyncio
+async def test_a_continue_with_no_stopped_turn_lets_the_agents_own_turn_run(tmp_path, monkeypatch):
+    """Nothing would continue it, and what its background command ended with is told in it."""
+    desk = _desk(tmp_path, monkeypatch, KEY)
+    crew_pause.pause(ROOT, [KEY], [])
+    clients: list[Any] = []
+
+    async def _agent() -> None:
+        clients.append(await _agent_starts_a_turn(desk, tmp_path, slow=True))
+
+    assert await _during_continue(desk, monkeypatch, _agent) == 409
+    clients[0].cancel.assert_not_awaited()
+    assert not crew_pause.holds_turn(KEY)
+    desk.agent_over.set()
+    await async_wait_until(lambda: not desk.slot.running)
+
+
+@pytest.mark.asyncio
+async def test_what_no_person_sent_waits_behind_a_members_own_continue(tmp_path, monkeypatch):
+    desk = _desk(tmp_path, monkeypatch, KEY)
+    _pause(desk)
+
+    async def _report() -> None:
+        assert crew_pause.holds_automatic(desk.slot)
+        assert _peer(desk) is False
+        # Nor does a drain that comes now start it.
+        assert await chat_runner._start_next_queued_turn(desk.state, desk.slot) is False
+
+    assert await _during_continue(desk, monkeypatch, _report) == 200
+    assert await _settle(desk) == ["continued", "peer"]
+    assert not crew_pause.holds_automatic(desk.slot)
+
+
+@pytest.mark.asyncio
+async def test_the_persons_words_during_a_members_own_continue_are_not_paused(
+    tmp_path, monkeypatch
+):
+    """They carry the thread on, as at Resume all: the stopped turn is not owed after them."""
+    desk = _desk(tmp_path, monkeypatch, KEY)
+    _pause(desk)
+    over = asyncio.Event()
+
+    async def _typed() -> None:
+        async def _run() -> None:
+            desk.slot._turns_started += 1
+            desk.turns.append("typed")
+            await over.wait()
+
+        desk.slot.task = asyncio.ensure_future(_run())
+        await asyncio.sleep(0)
+
+    assert await _during_continue(desk, monkeypatch, _typed) == 409
+    assert not crew_pause.holds_turn(KEY) and not crew_pause.owes(KEY)
+    over.set()
+    assert await _settle(desk) == ["typed"]
 
 
 @pytest.mark.parametrize("lands", ["before", "while preparing"])

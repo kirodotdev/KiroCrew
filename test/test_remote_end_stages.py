@@ -69,9 +69,7 @@ def _dropped(kit: Any) -> list[int]:
 
 
 async def _applied(kit: Any) -> None:
-    await async_wait_until(
-        lambda: remote_woken._woken == {} and woken._stored() == {}, ignoring=(PermissionError,)
-    )
+    await async_wait_until(woken._applied, ignoring=(PermissionError,))
 
 
 # ── a restart ────────────────────────────────────────────────────────────────
@@ -114,7 +112,6 @@ async def test_a_restart_holds_back_only_the_bot_whose_credential_is_in_doubt(
     kit, boot, monkeypatch, fault
 ) -> None:
     await _marked(kit)
-    monkeypatch.setattr(remote_woken, "START_WAIT_SECS", 0.05)  # flake-ok: this wait must run out
     _idle(kit)
     broken, real = [True], crew_pause._commit
 
@@ -184,7 +181,7 @@ async def test_a_turn_is_counted_on_disk_before_it_is_stopped(kit, monkeypatch) 
     from kiro_crew.dashboard import chat_handlers
 
     async def stop(_state: Any, slot: Any, **_kw: Any) -> dict[str, Any]:
-        at_stop.setdefault(slot.key, remote_woken._path().read_text())
+        at_stop.setdefault(slot.key, json.dumps(woken._stored()))
         return {"ok": True}
 
     monkeypatch.setattr(chat_handlers, "stop_slot_turn", stop)
@@ -230,6 +227,78 @@ async def test_a_turn_that_only_a_restart_cut_is_counted_once(kit, monkeypatch, 
     items = [meta["items"] for meta in kit.calls["notice"] if "dropped" in meta]
     assert items == [[{"kind": "worker", "text": "the work of w1"}]]
     await woken._stop(kit)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stops", [1, 2])
+async def test_an_ordinary_stop_counts_the_turns_it_cuts(kit, monkeypatch, tmp_path, stops) -> None:
+    """The next start resumes no turn that such a stop cut, so only the stop itself can count it."""
+    monkeypatch.setattr(restart_resume, "config_dir", lambda: tmp_path)
+    await _marked(kit)
+    for key in (BOT, "w1", "w2", "other"):
+        kit.slots[key].messages = [{"role": "user", "content": f"the work of {key}"}]
+        kit.slots[key]._turn_in_flight_generation = 1
+    kit.slots["w2"]._turn_owner_sent = True  # the end stops it, and drops no work of its own
+    kit.grants.ends[GRANT] = 0
+    remote_woken.grant_ended(kit.state, GRANT)
+    for _ in range(stops):
+        await restart_resume.record_running_slots(kit.state, stop=True)
+        _idle(kit)
+        for slot in kit.slots.values():
+            slot._turn_in_flight_generation = 0
+        monkeypatch.setattr(owed_tabs, "over", lambda _state: False)  # stopped again before it acts
+        await _restart(kit, monkeypatch)
+    monkeypatch.setattr(owed_tabs, "over", lambda _state: True)
+    remote_woken._watch(kit.state).look.set()
+    await _applied(kit)
+    assert _dropped(kit) == [2]
+    items = [meta["items"] for meta in kit.calls["notice"] if "dropped" in meta]
+    assert sorted(one["text"] for one in items[0]) == [f"the work of {BOT}", "the work of w1"]
+    await woken._stop(kit)
+
+
+@pytest.mark.asyncio
+async def test_a_stop_while_the_credential_works_counts_nothing(kit, monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(restart_resume, "config_dir", lambda: tmp_path)
+    await _marked(kit)
+    kit.slots["w1"]._turn_in_flight_generation = 1
+    await restart_resume.record_running_slots(kit.state, stop=True)
+    assert restart_resume.read_last_stop() == ["w1"]
+    assert woken._stored()[BOT]["done"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_count_that_fails_does_not_hold_the_stop(kit, monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(restart_resume, "config_dir", lambda: tmp_path)
+    await _marked(kit)
+    kit.slots["w1"]._turn_in_flight_generation = 1
+    remote_woken.grant_ended(kit.state, GRANT)
+
+    def refuses(*_a: Any) -> None:
+        raise OSError("the disk is full")
+
+    monkeypatch.setattr(remote_woken, "_write", refuses)
+    await restart_resume.record_running_slots(kit.state, stop=True)
+    assert restart_resume.read_last_stop() == ["w1"]
+
+
+@pytest.mark.asyncio
+async def test_a_record_that_goes_meanwhile_does_not_stop_the_count_of_others(
+    kit, monkeypatch
+) -> None:
+    await _marked(kit)
+    row = {**remote_woken._woken[BOT], "stage": remote_woken.ENDED}
+    monkeypatch.setattr(remote_woken, "_woken", {"gone": row, BOT: row})
+
+    async def sessions(_state: Any, root: str) -> list[str]:
+        if root == "gone":
+            remote_woken._woken.pop("gone")
+            return ["other"]
+        return [BOT, "w1"]
+
+    monkeypatch.setattr(remote_woken, "_sessions", sessions)
+    await remote_woken.count_cut(kit.state, {"other", "w1"})
+    assert len(woken._stored()[BOT]["done"]) == 1
 
 
 @pytest.mark.asyncio
@@ -312,7 +381,7 @@ async def test_while_the_end_is_not_off_the_disk_no_resume_and_one_notice(
     real, broken, refused = remote_woken.atomic_write, [True], []
 
     def write(path: Any, text: str, **kwargs: Any) -> None:
-        if broken and json.loads(text) == {}:
+        if broken and json.loads(text)[BOT]["stage"] == "over":
             refused.append(text)
             raise OSError("disk full")
         real(path, text, **kwargs)
@@ -467,7 +536,7 @@ def test_a_pause_after_the_resume_of_an_end_is_an_ordinary_one(again) -> None:
         crew_pause.load()
     else:
         crew_pause.forget_resuming(["w1"], root="root", pending=["w1"])
-    assert crew_pause.owes("w1") and not crew_pause.voids_turn("w1")
+    assert crew_pause.owes("w1") and not crew_pause.void_roots("w1")
     crew_pause.pause("root", ["w1", "w2"], [])  # the owner presses Pause
     assert "owner_only" not in crew_pause.record("root")
     assert crew_pause.owe_turn("w2") is True and crew_pause.owes("w2")

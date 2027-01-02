@@ -62,7 +62,7 @@ async def api_chat_slot_queue_cancel(request: web.Request) -> web.Response:
         )
     _user_origin = queue_entry_is_user_origin(_entry)
     # A webhook message the webhook inbox keeps is recorded as dropped there first, so a
-    # restart cannot run it again (``channel_servers.webhook_inbox``; off, a no-op).
+    # restart cannot run it again (``channel_servers.webhook_inbox``; also while off).
     from sys import modules as _loaded
 
     from kiro_crew.dashboard.session_deliver import DELIVERY_ID_META_KEY as _INBOX_ID

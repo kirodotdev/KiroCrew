@@ -1746,14 +1746,18 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             # A refused answer owes Resume all nothing: its row was taken back.
             held = _answer_row_written and crew_pause.holds_slot(slot)
             if held and slot._stop_generation == _stop_gen_before_hold:
+                owner = _host_owner_sent and not card_origin
+                void = [] if owner else crew_pause.void_roots(slot.key)
                 try:
-                    held = await asyncio.to_thread(
-                        crew_pause.owe_turn, slot.key, owner=_host_owner_sent and not card_origin
-                    )
+                    held = await asyncio.to_thread(crew_pause.owe_turn, slot.key, owner=owner)
                 except Exception:
                     # As at the dispatch gate: end it, as the hold says.
                     logger.warning("crew pause: could not record the turn owed to %s", slot.key)
-                held = held or crew_pause.holds_slot(slot)
+                held = held or bool(void) or crew_pause.holds_slot(slot)
+                if void:
+                    from kiro_crew.dashboard import remote_woken
+
+                    await remote_woken.turn_voided(state, slot.key, void)
             # An answer whose row never reached disk never entered the window either:
             # it is refused, its card is open again and the person can press again.
             if slot._stop_generation != _stop_gen_before_hold or held or not _answer_row_written:
