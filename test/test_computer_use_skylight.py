@@ -219,6 +219,34 @@ class TestTheBorrowedKeyWindow:
                 )
         assert spi.sent == []
 
+    @pytest.mark.parametrize("made", [1, 2])
+    def test_a_stop_between_two_presses_holds_the_next_one_back(self, spi, monkeypatch, made):
+        """Also of a click that a person allowed. The first press is the one off the window."""
+        steps = [(step, step) for step in sky.click_recipe(2)]
+        monkeypatch.setattr(sky, "_built_recipe", lambda *a, **k: nullcontext(steps))
+        monkeypatch.setattr(sky.apps_macos, "window_changed", lambda *_: "")
+        held: list = []
+        spi.post_to_pid = lambda _pid, step: held.append(macos_ffi._mouse_presses(step.event_type))
+        call = sky.served_call.ServedCall(
+            ended=lambda: "stopped" if held.count(True) >= made else None
+        )
+        with sky.served_call.serving(call):
+            with pytest.raises(ComputerUseError, match="stopped"):
+                sky.sky_click(
+                    pid=5,
+                    window_id=9,
+                    screen_x=10,
+                    screen_y=10,
+                    window_x=5,
+                    window_y=5,
+                    window_width=100,
+                    window_height=100,
+                    window_origin=(5.0, 5.0),
+                    click_count=2,
+                )
+        assert (held.count(True), held.count(False)) == (made, made)
+        assert spi.sent == ["activate", "release"]
+
     def test_the_window_is_made_key_and_given_back(self, spi):
         with sky.key_window(5, 9) as borrowed:
             assert borrowed is True

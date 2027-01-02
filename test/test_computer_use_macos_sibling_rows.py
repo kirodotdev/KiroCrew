@@ -99,6 +99,41 @@ class TestLaterSiblingsKeepTheirRows:
             assert element is not None
             assert found is not None and found.title == "Delete 3" and found.index == shown.index
 
+    @pytest.mark.parametrize("past", [0, 3, 40])
+    @pytest.mark.parametrize("title", ["Item", "Item 190", "Save", "status"])
+    def test_the_lookup_meets_the_rows_that_the_reading_has(
+        self, fakes: _Fakes, title: str, past: int
+    ):
+        """Up to *past* behind the element, also those held for what follows a spent budget."""
+        self._stage(fakes)
+        req, met = _req(max_nodes=200), []
+        snap = snapshot_macos.build_snapshot(_APP, req)
+        shown = next(rec for rec in snap.elements if rec.title == title)
+
+        with snapshot_macos.resolve_element(_APP, shown, req, past=past, met=met) as (element, _):
+            assert element is not None
+
+        assert [rec.title for rec in met] == _titles(snap)[: shown.index + past + 1]
+
+    def test_the_lookup_ends_with_the_report(self, fakes: _Fakes, monkeypatch: pytest.MonkeyPatch):
+        """It visits nothing behind the last row, however many it may go past the element."""
+        later = [_button(f"C{n}") for n in range(1, _HELD + 9)]
+        _stage_window(fakes, children=[_panel("Panel", 300), *later])
+        req, walk = _req(max_nodes=60), snapshot_macos._walk
+        last = snapshot_macos.build_snapshot(_APP, req).elements[-1]
+        visited: list[int] = []
+
+        def counted(*args, **kwargs):
+            out = walk(*args, **kwargs)
+            visited.append(out[1].visited)
+            return out
+
+        monkeypatch.setattr(snapshot_macos, "_walk", counted)
+        for past in (0, 40):
+            with snapshot_macos.resolve_element(_APP, last, req, past=past) as (element, _):
+                assert element is not None
+        assert last.title == f"C{_HELD}" and visited[0] == visited[1]
+
 
 class TestTheHoldRollsForward:
     """Each listed child holds rows for the next ``SIBLING_ROWS_HELD`` children."""

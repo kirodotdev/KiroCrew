@@ -48,7 +48,6 @@ def _quiet_audit(_floor_monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
 def _held(_floor_monkeypatch: pytest.MonkeyPatch) -> Any:
     """The gateway's hold, replaced by one whose poll thread never runs."""
     fresh = hold_mod.Hold(idle_reader=lambda _event: 1_000.0, frontmost=lambda _pid: True)
-    _floor_monkeypatch.setattr(fresh, "_start_poller_locked", lambda: None)
     _floor_monkeypatch.setattr(hold_mod, "_HOLD", fresh)
     yield fresh
     fresh.reset()

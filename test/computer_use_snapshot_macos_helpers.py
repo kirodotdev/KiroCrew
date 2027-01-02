@@ -36,7 +36,7 @@ import pytest
 from test_computer_use_ffi import _H_ELEMENT, _FakeFn, _Fakes, _in_dll
 
 from kiro_crew import platform_compat
-from kiro_crew.computer_use import macos_driver, macos_ffi, permissions, snapshot_macos
+from kiro_crew.computer_use import macos_ffi, permissions, scroll_bar_macos, snapshot_macos
 from kiro_crew.computer_use.types import AppRef, ElementRec, SnapshotRequest
 
 # This file replaces ctypes.CDLL, find_library or a cached libc handle for a test,
@@ -218,7 +218,7 @@ def _stage_scroll_bar(
 
     Returns the scroll area's record and the page-area handles pressed, in order.
     """
-    monkeypatch.setattr(macos_driver, "_SCROLL_SETTLE_INTERVAL_SECS", 0.0)
+    monkeypatch.setattr(scroll_bar_macos, "SETTLE_INTERVAL_SECS", 0.0)
     area, bar = fakes.new_element(), fakes.new_element()
     increment, decrement = fakes.new_element(), fakes.new_element()
     _stage_window(

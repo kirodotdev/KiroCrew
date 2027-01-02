@@ -9,7 +9,7 @@
  * shipped ones.
  *
  * Scenes: ?scene=live | paused | another | stale | stopped-off | stopped-disabled | back-on | off | relay
- *         | reason-<reason> | unsupported | waiting | waiting-off | first-shot | first-denied | first-no-desktop | busy | ended
+ *         | reason-<reason> | unsupported | waiting | waiting-off | first-shot | first-denied | first-check | first-no-desktop | busy | ended
  *         | expanded | sticky | stacked | away | refit | record | compare
  * Theme:  &theme=dark|light; language: &lang=<locale>, English by default.
  *
@@ -26,7 +26,7 @@
  * the agent's screenshot, `reason-<reason>` a live frame over that wire reason (`screen_locked`,
  * `not_driving` and so on; `&expand=1` opens it full screen,
  * `&app=1` shows it in the Mac app that offers the desktop agent's setup), and `first-shot` waits for that screenshot before the first frame.
- * `first-denied` and `first-no-desktop` are the first seconds of a run whose frames cannot leave: no
+ * `first-denied`, `first-check` and `first-no-desktop` are the first seconds of a run whose frames cannot leave: no
  * picture can come and no stream runs, so the empty picture drops its "yet" and its tip.
  *
  * `compare` puts a browser turn with its live card above the desktop turn, both
@@ -372,7 +372,7 @@ if (scene === 'off' || scene === 'relay') {
 } else if (scene === 'busy' || scene.startsWith('first-') || scene === 'unsupported') {
   await sleep(300)
   if (scene === 'unsupported') pushRelayFrame(4)
-  const reason = { busy: 'busy', unsupported: 'unsupported', 'first-denied': 'observation_withheld', 'first-no-desktop': 'no_desktop_session' }[scene] ?? 'consent_pending'
+  const reason = { busy: 'busy', unsupported: 'unsupported', 'first-denied': 'observation_withheld', 'first-check': 'check_pending', 'first-no-desktop': 'no_desktop_session' }[scene] ?? 'consent_pending'
   computerUseLiveStore.applyEvent({ session_key: LIVE_KEY, stream: '', state: 'ended', reason })
   await waitFor(() => card()?.getAttribute('data-state') === 'paused')
 } else if (scene === 'record') {

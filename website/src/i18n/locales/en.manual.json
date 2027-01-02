@@ -1942,9 +1942,12 @@
     "computerUseLive": {
       "agent_screenshot": "Agent's screenshot {{time}}",
       "last_live_picture": "Last live picture {{time}}",
+      "old_picture": "Last picture {{time}}",
       "live_view_off": "Live view is off",
       "live_view_on": "Live view is on, waiting to start.",
       "live_view_on_earlier_picture": "Live view is on, waiting to start. This picture is from earlier.",
+      "reason_no_screen_recording": "Allow Screen Recording in Settings",
+      "reason_check_pending": "Run check in Settings",
       "reason_another_window": "Live view paused: another window is busy. Resumes by itself.",
       "allow_screenshots_in_settings": "Allow screenshots in Settings",
       "allow_screenshots_in_mac_app": "Allow screenshots in the Mac app's Settings",

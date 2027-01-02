@@ -3,6 +3,7 @@ import { act, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from '../../test/helpers'
 import { useLocation } from 'react-router-dom'
 import type { ComputerUseConfigData } from '../../api/client'
+import { COMPUTER_USE_STATUS_HIGHLIGHT_ANCHOR } from '../../hooks/settingHighlightIds'
 
 /* ── api client mock ───────────────────────────────────────────────────────
  * The panel reads and writes only through these two methods, so mocking them
@@ -164,6 +165,34 @@ describe('ComputerUsePanel', () => {
     expect(screen.queryByTestId('cu-status-responsible')).not.toBeInTheDocument()
   })
 
+
+  // Where the chat's live card sends the person, so it must say what to do, with nothing to unfold.
+  it.each([
+    ['missing', 'Needs permission', 'Turn on Screen Recording for Kiro Crew'],
+    ['granted', 'Needs restart', 'Quit and reopen Kiro Crew'],
+  ])('says the step in its status when the gateway may not record the screen, with the grant %s', async (screen_recording, badge, step) => {
+    ;(api.getComputerUseConfig as ReturnType<typeof vi.fn>).mockResolvedValue(
+      snapshot({
+        enabled: true,
+        permissions: { accessibility: 'granted', screen_recording, may_record: false, responsible: { kind: 'this_app', name: 'Kiro Crew' } },
+      }),
+    )
+    ;(api.getComputerUseSetup as ReturnType<typeof vi.fn>).mockResolvedValue(
+      setupDoc('ready', { platform: 'macos', session: { kind: 'aqua' }, driver: { kind: 'native' } }),
+    )
+    renderWithProviders(<ComputerUsePanel />, { route: '/settings/computer-use' })
+    await screen.findByText(badge)
+    const status = document.querySelectorAll(`[data-setting-key="${COMPUTER_USE_STATUS_HIGHLIGHT_ANCHOR}"]`)
+    expect([...status].map(row => row.textContent)).toEqual([`Setup${badge}${step}`])
+    // The dialog has nothing to add to a restart, so no button opens it.
+    if (screen_recording === 'granted') {
+      expect(screen.queryByTestId('cu-open-setup')).not.toBeInTheDocument()
+      return
+    }
+    fireEvent.click(screen.getByTestId('cu-open-setup'))
+    const dialog = await screen.findByTestId('cu-setup-dialog', {}, LAZY_DIALOG)
+    await waitFor(() => expect(within(dialog).getByRole('heading', { level: 3 })).toHaveTextContent(step), LAZY_DIALOG)
+  })
 
   it('opens the dialog on the permission step the card reads', async () => {
     // One derivation: the badge says Needs permission exactly where the dialog shows the step.

@@ -16,6 +16,7 @@ import ast
 import asyncio
 import contextlib
 import inspect
+import threading
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -130,7 +131,6 @@ class _Idle:
 def held(monkeypatch: pytest.MonkeyPatch) -> hold_mod.Hold:
     """The gateway's hold, replaced by one on fakes whose poll thread never runs."""
     fresh = hold_mod.Hold(idle_reader=_Idle(), frontmost=lambda _pid: True, clock=lambda: 50.0)
-    monkeypatch.setattr(fresh, "_start_poller_locked", lambda: None)
     monkeypatch.setattr(hold_mod, "_HOLD", fresh)
     yield fresh
     fresh.reset()
@@ -442,7 +442,7 @@ async def test_the_words_of_an_ask_start_its_run_with_what_is_so_then(
     before = hold.snapshot()
     facts.facts = OFF
     assert await _begins(panel, slot, asked) is None
-    facts.facts = replace(ON, screenshots=True)
+    facts.facts = replace(ON, screenshots=True, screen=mod.SCREEN_SCREENSHOTS_ON)
     monkeypatch.setattr(mod, "preview_on", lambda: False)
     assert await _begins(panel, slot, asked) is None
     assert hold.snapshot() == before and slot._pending_context == []
@@ -930,7 +930,7 @@ def test_the_request_entry_names_the_app_window_and_screen_mode(monkeypatch) -> 
         mod.prompt_front(
             mod.FrontApp("Pages", "com.apple.Pages", window_title=f"a\nb {long_title}")
         ),
-        screenshots=True,
+        screen=mod.SCREEN_SCREENSHOTS_ON,
     )
     lines = text.split("\n")
     assert lines[0] == mod.DESKTOP_AGENT_REQUEST_PREFIX
@@ -952,7 +952,7 @@ def test_the_request_entry_names_the_app_window_and_screen_mode(monkeypatch) -> 
 
 
 def test_the_request_entry_with_no_app_says_unknown() -> None:
-    text = mod.request_entry_text(mod.prompt_front(None), screenshots=False)
+    text = mod.request_entry_text(mod.prompt_front(None), screen=mod.SCREEN_TEXT_ONLY)
     assert "Front app: unknown" in text and "Front window: unknown" in text
 
 
@@ -966,7 +966,7 @@ def test_a_credential_in_the_window_title_never_reaches_the_entry(monkeypatch, l
                 "Terminal", "com.apple.Terminal", window_title=f"{lead} {SAMPLE_SLACK_BOT_TOKEN}"
             )
         ),
-        screenshots=False,
+        screen=mod.SCREEN_TEXT_ONLY,
     )
     assert SAMPLE_SLACK_BOT_TOKEN[:9] not in text
     assert "Front app: Terminal" in text
@@ -988,7 +988,7 @@ def test_a_refused_entry_is_seated_without_the_window_title(monkeypatch) -> None
     monkeypatch.setattr(chat_handlers, "_build_pending_context_entry", screen)
     _judges_no_plain_front(monkeypatch)
     front = mod.prompt_front(mod.FrontApp("Notes", "com.apple.Notes", window_title="Secret window"))
-    assert mod._seat_request(slot, front, screenshots=False) is True
+    assert mod._seat_request(slot, front, screen=mod.SCREEN_TEXT_ONLY) is True
     assert len(seen) == 2
     content = str(slot._pending_context[0]["content"])
     assert "Secret window" not in content and "Front window: unknown" in content
@@ -997,7 +997,7 @@ def test_a_refused_entry_is_seated_without_the_window_title(monkeypatch) -> None
 def test_nothing_goes_around_the_one_way_to_a_prompt() -> None:
     """A front app itself is no text for a model, and no other code makes what is."""
     with pytest.raises(TypeError):
-        mod.request_entry_text(mod.FrontApp("Notes", "com.apple.Notes"), screenshots=False)  # type: ignore[arg-type]
+        mod.request_entry_text(mod.FrontApp("Notes", "com.apple.Notes"), screen="")  # type: ignore[arg-type]
     tree = ast.parse(Path(mod.__file__).read_text(encoding="utf-8"))
     made: dict[str, set[str]] = {"PromptFront": set(), "AppName": set(), "window_title": set()}
     for fn in ast.walk(tree):
@@ -1267,14 +1267,22 @@ async def test_pause_with_no_run_changes_nothing(panel: _Panel) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_panel_mark_is_kept_and_moves_nothing(panel: _Panel) -> None:
+async def test_a_panel_mark_is_kept_and_moves_nothing(panel: _Panel, monkeypatch) -> None:
     await panel.call("POST", f"{BASE}/ask")
     frames = len(panel.state.frames)
-    assert panel.agent.hold._panel_mark_at is None
+    assert panel.agent.hold._marks == ()
+    # A key went down on the panel just now, and the hold's clock reads 50.0.
+    asked: "set[threading.Thread]" = set()
+
+    def idle(kind: int) -> float:
+        asked.add(threading.current_thread())
+        return 0.0 if kind == 10 else 99.0
+
+    monkeypatch.setattr(panel.agent.hold, "_idle_reader", idle)
     status, body = await panel.call("POST", f"{BASE}/panel-input")
     assert (status, body) == (200, {"ok": True})
-    # The hold's clock reads 50.0: the mark is when it arrived.
-    assert panel.agent.hold._panel_mark_at == 50.0
+    assert asked and threading.current_thread() not in asked  # macOS is asked off the loop
+    assert panel.agent.hold._marks == ((hold_mod.CG_EVENT_KEY_DOWN, 50.0),)
     assert panel.agent.hold.snapshot().state == hold_mod.RUN_RUNNING
     assert len(panel.state.frames) == frames
 
@@ -1284,7 +1292,7 @@ async def test_a_refused_panel_mark_is_not_kept(held, facts) -> None:
     for who in ("internal", "app", "other-session"):
         status, body = await _call_as(who, "POST", f"{BASE}/panel-input")
         assert status == 403 and body["code"]
-    assert held._panel_mark_at is None
+    assert held._marks == ()
 
 
 @pytest.mark.asyncio
@@ -1309,11 +1317,11 @@ async def test_a_change_from_another_thread_is_pushed_on_the_loop(panel: _Panel)
         return await deliver(msg_type, data)
 
     panel.state.deliver_ws_host_owners = recording  # type: ignore[method-assign]
-    await asyncio.to_thread(panel.agent.hold.pause, hold_mod.REASON_TAKEOVER)
+    await asyncio.to_thread(panel.agent.hold.pause)
     await await_until(delivered, what="the frame pushed from the pausing thread")
     await panel.drain()
     assert len(panel.state.frames) == before + 1
-    assert panel.state.frames[-1]["data"]["run"]["reason"] == hold_mod.REASON_TAKEOVER
+    assert panel.state.frames[-1]["data"]["run"]["reason"] == hold_mod.REASON_PERSON
 
 
 @pytest.mark.asyncio

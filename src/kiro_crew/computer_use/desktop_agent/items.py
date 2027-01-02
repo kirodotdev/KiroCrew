@@ -372,6 +372,19 @@ def presses_default(key: str) -> bool:
     return _parts_of(key) == ("return", ())
 
 
+def sends_a_form(key: str) -> bool:
+    """Whether *key* can send a form or a message: Return, alone or with Ctrl. With another key held
+    it breaks the line."""
+    last, held = _parts_of(key)
+    return last == "return" and held in ((), ("ctrl",))
+
+
+def deletes(key: str) -> bool:
+    """Whether *key* is Delete, whatever is held with it: it takes what is selected, and in a text a
+    letter, a word or a line."""
+    return _parts_of(key)[0] in ("delete", "forwarddelete")
+
+
 def key_waits(
     key: str,
     focus: "Item | None",
@@ -387,18 +400,19 @@ def key_waits(
         return True
     if (last, held) == _MAIL_KEY:
         return _can_send(focus, items, chat)
-    if last == "return":  # with another key held than Ctrl it breaks the line
-        return held in ((), ("ctrl",)) and return_waits(focus, items, title, chat=chat)
-    # Delete says what it does, but in a text it takes a letter, a word or a line. Backspace, which
-    # is the same key on a Mac (:func:`on_a_mac`), elsewhere goes back or does nothing.
+    if last == "return":
+        return sends_a_form(key) and return_waits(focus, items, title, chat=chat)
+    # Delete says what it does, but for a text. Backspace, which is the same key on a Mac
+    # (:func:`on_a_mac`), elsewhere goes back or does nothing.
     in_text = focus is not None and (focus.types or focus.kind == "password field")
-    return last in ("delete", "forwarddelete") and not in_text
+    return deletes(key) and not in_text
 
 
 __all__ = [
     "PRESSED",
     "Item",
     "commits_in_mail",
+    "deletes",
     "has_logo_key",
     "is_chat",
     "is_headline",
@@ -411,5 +425,6 @@ __all__ = [
     "presses_default",
     "presses_focus",
     "return_waits",
+    "sends_a_form",
     "waits_for_a_click",
 ]

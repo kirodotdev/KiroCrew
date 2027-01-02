@@ -35,7 +35,14 @@ from computer_use_snapshot_macos_helpers import (  # noqa: F401 -- the fixture i
 )
 from test_computer_use_ffi import _Fakes
 
-from kiro_crew.computer_use import effect, macos_driver, macos_ffi, snapshot_macos
+from kiro_crew.computer_use import (
+    effect,
+    macos_driver,
+    macos_ffi,
+    scroll_bar_macos,
+    served_call,
+    snapshot_macos,
+)
 from kiro_crew.computer_use.index import SnapshotIndex
 from kiro_crew.computer_use.service import ComputerUseService
 from kiro_crew.computer_use.types import (
@@ -170,6 +177,17 @@ def test_an_unreadable_bar_still_counts_its_press(fakes: _Fakes, monkeypatch: py
     assert not [a for (n, a) in fakes.cg.calls if n == "CGEventPostToPid"]
 
 
+def test_a_scroll_ended_between_two_pages_tells_how_many_it_made(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+):
+    rec, presses = _stage_scroll_bar(fakes, monkeypatch, position=0.0)
+    there = served_call.ServedCall(refusal=lambda: "they are typing there" if presses else None)
+    with served_call.serving(there):
+        result = macos_driver.MacOSBackend().scroll(_APP, rec, "down", 3.0)
+    assert (result.ok, len(presses)) == (True, 1), result.text
+    assert "down 1 of 3 page(s)" in result.text
+
+
 def test_a_page_refused_after_an_accepted_one_ends_on_the_accessibility_route(
     fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
 ):
@@ -190,13 +208,13 @@ def test_a_bar_that_moves_the_other_way_is_not_confirmed(
 ):
     """A scroll down that left the bar higher did not do what was asked, whatever it did,
     so the move is not confirmed and no more pages are pressed the same way."""
-    real_page_area = macos_driver._page_area
+    real_page_area = scroll_bar_macos.page_area
 
     def swapped(bar: object, direction: str) -> object:
         return real_page_area(bar, "up" if direction == "down" else "down")
 
     rec, presses = _stage_scroll_bar(fakes, monkeypatch, position=0.7)
-    monkeypatch.setattr(macos_driver, "_page_area", swapped)
+    monkeypatch.setattr(scroll_bar_macos, "page_area", swapped)
     result = macos_driver.MacOSBackend().scroll(_APP, rec, "down", 3.0)
     assert result.ok is True
     assert result.effect == EffectFact(READBACK_INCONCLUSIVE, True)
@@ -217,14 +235,14 @@ def test_a_bar_unread_before_the_press_and_read_after_it_is_inconclusive(
     first two reads are the one before the accessibility action and the one before
     the press."""
     rec, presses = _stage_scroll_bar(fakes, monkeypatch, position=0.0)
-    real_position = macos_driver._scroll_bar_position
+    real_position = scroll_bar_macos.position_of
     reads: list[object] = []
 
     def first_unread(bar: object) -> "float | None":
         reads.append(bar)
         return None if len(reads) <= 2 else real_position(bar)
 
-    monkeypatch.setattr(macos_driver, "_scroll_bar_position", first_unread)
+    monkeypatch.setattr(scroll_bar_macos, "position_of", first_unread)
     result = macos_driver.MacOSBackend().scroll(_APP, rec, "down", 2.0)
     assert result.ok is True, result.text
     assert result.effect == EffectFact(READBACK_INCONCLUSIVE, True)

@@ -619,8 +619,10 @@ def borrows(key: str, flags: int) -> bool:
 
 def press(app: AppRef, keycode: int, flags: int, key: str, borrowed: bool) -> None:
     """Post one key where *app*'s focus is, and keep a borrowed window until it is taken."""
-    check_keys(app)
+    # Whether it may can wait for the app, in which another window can take the keys meanwhile.
     served_call.check()
+    check_keys(app)
+    served_call.check_over()
     macos_ffi.post_key(app.pid, keycode, flags, name=key)
     if borrowed:
         time.sleep(KEY_WAIT_SECS)

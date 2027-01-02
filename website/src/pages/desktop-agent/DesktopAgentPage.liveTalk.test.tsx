@@ -127,6 +127,16 @@ it('the icon says who speaks, then what goes on', async () => {
   expect([ring(), mood()]).toEqual(['attention', 'waiting'])
 })
 
+it('a run that waits for the person looks like it, though the voice has its task at work', async () => {
+  const to = await talking()
+  await get({ type: 'tasks', tasks: [task('running')] })
+  await to('running', { run: { state: 'running', reason: '', target_app: 'Notes', waits_in: 'Notes' } })
+  await waitFor(() => expect(ring()).toBe('waiting'))
+  expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent('Waiting while you use Notes')
+  await to('running')
+  await waitFor(() => expect(ring()).toBe('working'))
+})
+
 it('a screen reader is told of a state only once the voice has ended', async () => {
   await talking()
   const status = screen.getByTestId('desktop-agent-status')
@@ -179,13 +189,20 @@ it('a warning on a card and an answer that failed are no alerts while the voice 
 
 it("the panel's own run keeps its Stop under the card of a task, and not as that card's", async () => {
   const store = createTestStore()
-  await (await talking(store))('running')
+  const moves = await talking(store)
+  await moves('running')
   act(() => {
     store.dispatch(appendSlotMessage({ slot: 'chat-7', message: { role: 'permission', content: 'Run command', cls: '', meta: { approval_id: 'r1', tool_input: 'rm notes.txt' } } as never }))
   })
   await get({ type: 'tasks', tasks: [task('permission')] })
   const own = await screen.findByTestId('desktop-agent-own-run')
   expect(own).toHaveTextContent('Working in Calculator')
+  // It waits in the app the person uses, which before the first step is no target yet.
+  for (const target_app of ['', 'Mail']) {
+    await moves('running', { run: { state: 'running', reason: '', target_app, waits_in: 'Notes' } })
+    await waitFor(() => expect(own).toHaveTextContent('Waiting while you use Notes'))
+    await moves('running')
+  }
   expect(own).toContainElement(screen.getByTestId('desktop-agent-stop'))
   expect(screen.getByTestId('desktop-agent-approval-head')).toHaveTextContent('Needs your OK')
   // The icon's ring follows the microphone here too, so no level bars stand beside Stop listening.

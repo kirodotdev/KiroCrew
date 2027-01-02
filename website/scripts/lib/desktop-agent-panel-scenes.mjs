@@ -79,6 +79,12 @@ export function panelScenes(kit) {
   const el = (page, id) => page.getByTestId(`desktop-agent-${id}`)
   const shows = async (page, ...ids) => { for (const id of ids) assert(`${id} shows`, await el(page, id).isVisible()) }
   const lacks = async (page, ...ids) => { for (const id of ids) assert(`no ${id}`, (await el(page, id).count()) === 0) }
+  /** The icon's mark and the grip, which the pointer on the icon brings, are never there together. */
+  const markOrGrip = async (page, mark) => {
+    const grip = await page.locator('[data-desktop-agent-grip]').evaluate(node => getComputedStyle(node).opacity === '1')
+    const seen = await el(page, 'icon-mark').isVisible()
+    assert(`only the ${mark ? 'mark' : 'grip'} is at the lower right`, seen === mark && grip !== mark, JSON.stringify({ seen, grip }))
+  }
   const text = async (page, id, want) => { const got = (await el(page, id).innerText()).trim(); assert(`${id} says "${want}"`, got === want, got) }
   /** Whether a person sees the button that hides the panel. */
   const cross = async (page, seen) => {
@@ -230,7 +236,17 @@ export function panelScenes(kit) {
       check: page => text(page, 'run-label', 'Queued requests: 1'),
     },
     { name: 'panel-waiting-next', ...oneWaits, keepPointer: true, check: async page => { await shows(page, 'reply', 'stop'); await text(page, 'waiting', 'Queued requests: 1'); await text(page, 'stop-word', 'Stop queued') } },
-    { name: 'panel-paused', ...running, state: agentState({ state: 'paused', reason: 'takeover', target_app: 'Notes' }), view0: 'mark', keepPointer: true, act: over, check: page => shows(page, 'stop', 'resume') },
+    { name: 'panel-paused', ...running, state: agentState({ state: 'paused', reason: 'person', target_app: 'Notes' }), view0: 'mark', keepPointer: true, act: over, check: page => shows(page, 'stop', 'resume') },
+    { name: 'panel-paused-icon', ...running, state: agentState({ state: 'paused', reason: 'person', target_app: 'Notes' }), view0: 'mark', check: page => text(page, 'run-label', 'Paused') },
+    {
+      name: 'panel-waits-for-person', ...running, state: agentState({ state: 'running', target_app: 'TextEdit', waits_in: 'TextEdit' }), view0: 'mark',
+      check: page => text(page, 'run-label', 'Waiting while you use TextEdit'),
+    },
+    {
+      name: 'panel-waits-for-person-pointer', ...running, state: agentState({ state: 'running', target_app: 'TextEdit', waits_in: 'TextEdit' }), view0: 'mark', keepPointer: true,
+      act: async page => { await over(page); await markOrGrip(page, false); await el(page, 'now').hover(); await page.waitForTimeout(200) },
+      check: async page => { await text(page, 'now', 'Waiting while you use TextEdit'); await shows(page, 'stop', 'pause'); await lacks(page, 'resume'); await markOrGrip(page, true) },
+    },
     {
       name: 'panel-card-waits', ...running, view0: 'mark',
       act: async (page, ctl) => { await page.waitForTimeout(800); ctl.push('chat_message', onSlot(TYPE_CARD)); await page.locator('[data-testid="desktop-agent-icon-mark"][data-mark="needs"]').waitFor({ timeout: 10_000 }) },

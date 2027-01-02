@@ -33,8 +33,8 @@ The person stays in control:
 - The panel shows every action as it happens.
 - Stop shows as the person points at the icon or presses it (settled point 8, as built, says each way to it).
 - Pressing the shortcut again stops a run.
-- The person's own input to the driven app pauses the run.
-- Screenshots never leave the Mac unless the person turns on one switch.
+- The person's own input to the driven app makes the run wait (section 10, "As built").
+- One switch keeps screenshots on the Mac (section 11, "As built").
 
 What this RFC does not add or change:
 
@@ -96,7 +96,7 @@ The repository owner decided the following points. This RFC designs within them.
 1. **No approval gate or countdown in the first release.** The panel shows each action and an always-visible Stop. The `tool.risk` badge first listed here went away when the owner removed that decision point on 2026-12-19, because Approve for me already judges each call.
 2. **The default shortcut** is not Control+Space, Command+Space or Option+Space. It avoids the app's own reservations, and the person can change it at setup.
 3. **One dedicated desktop chat per owner.** It is a normal session on the operator's ACP harness and agent, with model "auto", and it shows in History. Follow-ups continue it; New starts a fresh one.
-4. **A per-person screenshot switch, off by default.** While it is off, only accessibility text leaves the Mac, both on the ACP path and to the decision model, and the panel shows a list of actions instead of a picture.
+4. **A per-person screenshot switch, off by default.** While it is off, only accessibility text leaves the Mac, both on the ACP path and to the decision model, and the panel shows a list of actions instead of a picture. As built since: on by default (section 11).
 5. **Local Mac only, and macOS only.**
 6. **Realtime reuses the shape of the browser reflex loop.** It adds no 12th `computer_*` tool and changes none of the 11.
 7. **First-release keyboard listening:**
@@ -121,8 +121,8 @@ The repository owner decided the following points. This RFC designs within them.
 1. Summon from any app with one shortcut, then speak or type.
 2. Plan: the operator's normal agent with the 11 tools, in one desktop chat that shows in History.
 3. Realtime: short tasks that fit finish in a few seconds, with no new tool and no bypass of `_dispatch`.
-4. The person always sees what is happening and can stop it: each action as it happens, an always-visible Stop, the shortcut pressed again, and a pause when they take over. As built since: the icon always shows that a run works, and Stop is drawn only while the person attends to the panel (settled point 8 says each way to it).
-5. Screenshots stay on the Mac unless the person turns on the switch.
+4. The person always sees what is happening and can stop it: each action as it happens, an always-visible Stop, the shortcut pressed again, and a pause when they take over. As built since: the agent waits for them instead (section 10), the icon always shows that a run works, and Stop is drawn only while the person attends to the panel (settled point 8 says each way to it).
+5. Screenshots stay on the Mac when the person turns the switch off. As built since: it is on by default (section 11).
 6. No permission prompt except from the person's click on a step. Setup never operates System Settings for the person.
 7. The design fits the existing seams:
    - the single Computer Use on/off row;
@@ -278,7 +278,7 @@ The check is lock-free, never raises, and answers "desktop" whenever it cannot t
 - **Inside the chat turn (8.1, 9).** The loop runs in the turn the person's words start, before an agent session is claimed. So a hand-over is the same turn going on, and the panel needs no new frame. There is no mode setting and no chip: the consent switch turns fast runs on, and they always behave as Auto.
 - **A smaller move set (8.3).** Press, type and wait, and starting the app. No named keys, no set-value and no scroll yet.
 - **Hard to undo (8.5).** Stricter: anything but a clear "it can be undone" stops the run before the move, a missing answer hands it to the agent, and code refuses closed lists of acts and apps first. A request that names such an act does not start a run: it goes to the agent as before, where every gate and permission card applies. "Needs you" is for a move that a run meets on its way.
-- **No resume (9).** A pause, or the person taking the app back, ends the run and hands it to the agent, which the same pause holds. The design let the loop wait and read again.
+- **No resume (9).** A pause ends the run and hands it to the agent, which the same pause holds. While the person works in the same app the next call waits (section 10).
 - **Scope (8.4, 13).** `desktop_app_text`, not `desktop_text`. That name was taken in the meantime for what is heard near the Mac, and a yes to one category never covers another.
 - **`dispatch_structured`** wraps `dispatch_tool` rather than splitting `_dispatch`. The rows are collected where the tree becomes text.
 - **The shortcut (8.1 item 5)** is not checked: the gateway cannot see the registration, and the panel that is the only way to ask shows Stop.
@@ -436,8 +436,9 @@ Pointer-moving verbs get one more rule. Any input from the person less than 1 s 
 
 **Takeover detection**
 
+- **As built, changed on 2026-12-30 by the owner:** the person's own input never pauses a run. A call on the app they type or click in waits until they have been still for 2 s and goes on by itself; scrolling, and work in another app, hold nothing up. No poll thread runs and no state is sticky but Pause and Stop. This replaces the "sticky pause" and the poll below, exit criterion 6 of Phase 1, and the takeover stop in 8.5. [`computer-use.md`, "Step 6b"](../system-specs/modules/computer-use.md#the-desktop-agent-macos) owns the behaviour.
 - While a desktop run or Plan turn is live, a gateway thread polls `CGEventSourceSecondsSinceLastEventType` every 50 to 100 ms. It reads the HID system state once per event type, for key down, the three mouse-button downs and scroll wheel; mouse moves are ignored for pausing. It never reads the any-event value: measured on a real Mac on 2026-12-15, an AXPress left every per-type idle time unchanged, and a key posted to the app's pid moved the any-event idle time but not the key-down one. The function is newly bound through ctypes in `macos_ffi_bind.py` and needs no Input Monitoring.
-- **As built:** every app the run has driven is watched, not only the target of the last call, and input in any of them pauses the whole run, sub-agents included. One target was enough while a run was one worker.
+- **As built until 2026-12-30:** every app the run had driven was watched, not only the target of the last call, and input in any of them paused the whole run, sub-agents included. One target was enough while a run was one worker.
 - The time of the person's last input is compared with the run's start and with the last Resume. Input newer than both, while the target app is frontmost (`apps_macos.is_frontmost`; a `None` answer counts as frontmost), sets a sticky pause.
 - The person's own Enter, Stop or Resume click happens before the route call it triggers, so it never pauses the run it starts or resumes.
 - A probe read that fails counts as "the person is active".
@@ -448,7 +449,7 @@ Pointer-moving verbs get one more rule. Any input from the person less than 1 s 
 **The switch.** The screenshot switch is a new flat leaf, `desktop_agent_screenshots`, in the keystone `computer_use.json`:
 
 - It is written only through `keystone_patch`, next to `enabled`, `keep_screen_awake`, `allowed_apps` and `extra_denied_apps`.
-- Only a literal `true` turns it on; absent or anything else means off.
+- Only a literal `true` turns it on; absent or anything else means off. **As built, changed on 2026-12-30 by the owner:** absent means on, since only the owner's switch ever writes it; `false` stays off. The cost was named: pictures of windows go to the model. A window with a password field is never captured. While it is absent, the first picture waits until the owner's Run check passed once on this Mac, because a first capture can make macOS ask.
 - The leaf is READONLY in the sandbox, so the agent can read it but cannot turn it on.
 - It is a consent leaf, not a governance scope: no `POLICY ∩ PROFILE` evaluator reads it, and it can only narrow what desktop sessions observe.
 
@@ -482,7 +483,7 @@ A desktop session refuses exactly what every chat refuses. This RFC adds no app 
 | Mode | config `computer_use.desktop_agent.mode` | `auto` | `auto`, `plan` or `realtime`. A preference, not a scope; live, no restart. |
 | Speak replies | config `computer_use.desktop_agent.speak_replies` | `false` | |
 | Approval mode for new chats | config `computer_use.desktop_agent.start_mode` | `approve_for_me` | As built since: Normal, Reads or Approve for me; a stricter choice for every chat wins. |
-| Share screenshots | keystone `computer_use.json` leaf `desktop_agent_screenshots` | absent (off) | Only literal `true` counts. |
+| Share screenshots | keystone `computer_use.json` leaf `desktop_agent_screenshots` | absent (off; as built since: on) | Only literal `true` or no leaf counts as on. |
 | Desktop text to the decision model | decisions consent scope `desktop_text` | absent (no) | Strict, like `memory_text`. |
 
 Budgets are code constants, not settings. There is no capability row and no `computer_use.*` scope.
@@ -655,7 +656,7 @@ Exit criteria:
 - **Scheduled work escapes the desktop rules.** Work that the desktop agent schedules, such as a cron job, runs as its own session under the operator's normal settings, not under the desktop rules. **As built:** except a routine that works in apps, which runs under the desktop rules as a run in a panel chat of its own, as often as its schedule says, and waits up to four hours for a request that goes on or a locked screen. Only the person's own request in the panel makes one, and no card is shown for it, as the repository owner decided on 2026-12-26. [`computer-use.md`, "Routines"](../system-specs/modules/computer-use.md#the-desktop-agent-macos) owns the behaviour.
 - **Content protection.** It hides the panel from the person's own screen shares and recordings.
 - **Unrelated unresolved callers.** An `unresolved:` caller from another chat during a live desktop run gets the stricter desktop treatment.
-- **Synthetic input and the idle probe.** The per-type idle times ignored the driver's own AXPress and pid-posted key in the 2026-12-15 measurement. A macOS release that changes that would make runs pause on their own moves; the proof re-measures it, and takeover detection would then move to Phase 4.
+- **Synthetic input and the idle probe.** The per-type idle times ignored the driver's own AXPress and pid-posted key in the 2026-12-15 measurement. A macOS release that changes that would make runs wait for their own moves; the proof re-measures it.
 
 ## Alternatives considered
 

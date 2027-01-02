@@ -117,6 +117,10 @@ html[data-desktop-agent-island] [data-ring="paused"] circle {
   stroke: var(--warn);
   stroke-dasharray: 2.5307 2.5307;
 }
+html[data-desktop-agent-island] [data-ring="waiting"] circle {
+  stroke-dasharray: 0 6.074;
+  stroke-linecap: round;
+}
 html[data-desktop-agent-island] [data-ring="stopping"] circle {
   stroke: var(--muted);
   stroke-dasharray: 2.5307 2.5307;
@@ -208,6 +212,10 @@ html[data-desktop-agent-island] [data-desktop-agent-mark="draft"] {
   bottom: 5.5px;
   width: 6px;
   height: 6px;
+}
+/* The grip has the mark's place while it shows. */
+html[data-desktop-agent-island] :is([data-pointed="true"] [data-desktop-agent-icon]:hover:has([data-desktop-agent-grip]), [data-desktop-agent-icon]:has([data-desktop-agent-grip]:is(:focus-visible, [data-desktop-agent-grip="held"]))) [data-desktop-agent-mark] {
+  visibility: hidden;
 }
 
 /* With nothing beside the icon the pill has drawn back into it, and is not there. */
