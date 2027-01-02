@@ -40,6 +40,9 @@ SOURCE_MCP = "mcp"
 #: kind, so a build that reads only ``mcp`` rows never loads one and never wakes on its
 #: raw events.
 SOURCE_WATCH = "watch"
+#: The server and event a watch row polls: the one pair of names every module reads.
+WATCH_SERVER = "kirocrew-watch"
+WATCH_EVENT = "pull_request.changed"
 SOURCE_KINDS = (SOURCE_RESOURCE, SOURCE_MCP, SOURCE_WATCH)
 
 #: Rows one maker may hold per source kind (``rfc-mcp-events.md`` §4.7): event rows are

@@ -170,6 +170,10 @@ def __init__(
     from kiro_crew.dashboard import dev_switches_at_start
 
     dev_switches_at_start.record(cfg, no_crons=self._no_crons)
+    # And whether pull request watches run on the Event service (off by default).
+    from kiro_crew.dashboard import watches_on_events
+
+    watches_on_events.record(cfg, no_crons=self._no_crons)
     self._channel_restart_gen = {}
     self._session_environments_ready = False
     self._config_subs = []

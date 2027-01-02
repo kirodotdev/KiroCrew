@@ -449,7 +449,9 @@ async def _add_unserialized(
         replaced_bridge: Any = None
         if existing is None:
             # A bridge loop holds the slot the same way: one loop per slot across stores.
-            held = schedule_bridge.view_by_slot(self, slot_key)
+            held = schedule_bridge.view_by_slot(self, slot_key) or schedule_bridge.arm_holder(
+                self, slot_key
+            )
             if held is not None:
                 if not replace_existing and (held.active or not replace_stopped):
                     raise MonitorUpdateConflict(SLOT_TAKEN)
@@ -457,7 +459,9 @@ async def _add_unserialized(
                     # A directive re-arm over the bridge loop's stop: the same evidence
                     # rule as below. It holds no default patrol, monitor or credentials.
                     _refuse_retained_stop(held, default_patrol=default_patrol)
-                replaced = schedule_bridge.by_slot(self, slot_key)
+                replaced = schedule_bridge.by_slot(self, slot_key) or schedule_bridge.by_id(
+                    self, held.id
+                )
                 # Left as it is until the new loop is on disk: a failed arm changes
                 # nothing of it (``schedule_bridge.join_loop_jobs`` settles a leftover).
                 replaced_bridge = (replaced, held) if replaced is not None else None

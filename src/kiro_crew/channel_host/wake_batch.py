@@ -83,7 +83,7 @@ class Row:
     #: What this gateway signed for the chat: True or False (whether it follows the chat's
     #: mode), None when it signed nothing.
     signed: bool | None
-    #: Whether its turn is the chat's own (``wake_rights.runs_in_chat_mode``): its trust class.
+    #: Whether its turn is the chat's own (:func:`chat_mode`): its trust class.
     trusted: bool = False
     attempt: int = 1
     #: Whether its turn is one like the listed sender's that set it
@@ -243,23 +243,27 @@ def resource_subscription(row: Row) -> str | None:
     return stem[len("evt_") :]
 
 
+def chat_mode(inbox: str, event: dict[str, Any]) -> bool:
+    """Whether *event* starts the chat's own turn: a setter's own signed text
+    (``wake_rights.runs_in_chat_mode``), or a pull request watch's wake that may run as
+    today's engine runs it (``wake_rights.runs_as_watch_wake``). Blocking."""
+    from kiro_crew.channel_host import wake_rights
+
+    return wake_rights.runs_in_chat_mode(inbox, event) or wake_rights.runs_as_watch_wake(
+        inbox, event
+    )
+
+
 def watch_wake(row: Row) -> tuple[str, str] | None:
     """The ``(watch row, occurrence)`` a verified pull request watch's wake is for, or None
     for any other row (a watch row's notice included). Read from what is signed: the type,
     the id ``evt_<row>_<occurrence>`` of an Event service row (``evs_...``), and the payload
     naming the watch row."""
-    from kiro_crew.events.api import TYPE_MATCH
+    from kiro_crew.channel_host.wake_rights import watch_wake_of
 
-    if row.signed is None or row.event.get("type") != TYPE_MATCH:
+    if row.signed is None:
         return None
-    data = row.event.get("data")
-    payload = data.get("payload") if isinstance(data, dict) else None
-    watch = payload.get("watch") if isinstance(payload, dict) else None
-    prefix = f"evt_{watch}_" if isinstance(watch, str) and watch.startswith("evs_") else ""
-    event_id = str(row.event["id"])
-    if not prefix or not event_id.startswith(prefix) or len(event_id) == len(prefix):
-        return None
-    return str(watch), event_id[len(prefix) :]
+    return watch_wake_of(row.event)
 
 
 def resource_held(row: Row, session_key: str) -> bool | None:
@@ -514,9 +518,7 @@ class Batcher:
             try:
                 follows = self._follows or wake_rights.event_follows
                 signed = await asyncio.to_thread(follows, inbox, event)
-                trusted = signed is True and await asyncio.to_thread(
-                    wake_rights.runs_in_chat_mode, inbox, event
-                )
+                trusted = signed is True and await asyncio.to_thread(chat_mode, inbox, event)
                 listed = signed is False and await asyncio.to_thread(
                     wake_rights.runs_as_listed, inbox, event
                 )

@@ -255,6 +255,8 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
             "channel_servers.patrol_wake_outbox",
             # Whether a Bot's event source needs the owner's pinned approval.
             "mcp_gateway.event_subscriptions.bot_bindings",
+            # Which engine new pull request watches arm on, and the rights their wakes run with.
+            "channel_servers.watches_on_events",
         ),
     ),
     OwnerRule(

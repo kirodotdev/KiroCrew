@@ -497,6 +497,15 @@ export default function AutoNudgePopover({ slotKey, loop, open, onOpenChange, on
         if (resp.status === 409 && data.code === 'goal_stale_baseline') {
           throw new StaleGoalBaseline(i18nT('components.autoNudgePopover.goal_stale_baseline', { action: playName }))
         }
+        // A pull request watch that must keep naming its pull request: worded with this
+        // popover's own field and button, not the server's "message" and "judge brief".
+        if (data.code === 'watch_link_kept' && typeof data.url === 'string') {
+          throw new Error(i18nT('components.autoNudgePopover.goal_watch_link_kept', {
+            url: data.url,
+            field: i18nT('components.autoNudgePopover.goal_description'),
+            action: playName,
+          }))
+        }
         throw new Error(data.error || `HTTP ${resp.status}`)
       }
       return data.loop

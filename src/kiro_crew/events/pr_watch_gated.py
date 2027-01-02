@@ -99,6 +99,16 @@ COMPOSE_SECS_MAX = 5.0
 _COMPOSING: dict[str, "asyncio.Future[str]"] = {}
 
 
+def message_fits(message: str) -> bool:
+    """Whether *message*, redacted as a gated row keeps it, fits the row
+    (:data:`MESSAGE_CHARS_MAX`)."""
+    from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+
+    plain, _ = redact_exfiltration_urls(message.strip())
+    plain, _ = redact_credentials(plain)
+    return len(plain) <= MESSAGE_CHARS_MAX
+
+
 def message_too_long(limit: int) -> str:
     """Why a message over *limit* characters is refused."""
     return (

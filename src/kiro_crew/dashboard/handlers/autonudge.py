@@ -1155,7 +1155,10 @@ async def api_monitor_restart(request: web.Request) -> web.Response:
         also_wake_claim={},
     )
     on_events = await event_bridge.restart(svc, state, loop.id, restart_monitor)
-    if on_events is not None:
+    # A watch armed under channel_servers.watches_on_events while that path is off here:
+    # today's engine arms it again, and its stopped row then goes.
+    to_todays = on_events == event_bridge.TO_TODAYS_ENGINE
+    if on_events is not None and not to_todays:
         watch, why, code_status = on_events
         if watch is None:
             code = "monitor_not_found" if code_status == 404 else "monitor_restart_denied"
@@ -1173,8 +1176,11 @@ async def api_monitor_restart(request: web.Request) -> web.Response:
             source="dashboard",
             caller=request.remote or "",
             monitor=restart_monitor,
-            expected_existing_monitor_id=loop.id,
-            expected_existing_config_generation=monitor.config_generation,
+            expected_existing_monitor_id=None if to_todays else loop.id,
+            expected_existing_config_generation=None if to_todays else monitor.config_generation,
+            # Onto today's engine, it takes only an empty chat: a loop there stays, and the
+            # restart is refused with nothing changed.
+            replace_existing=not to_todays,
             creation_surface=monitor.creation_surface,
             grant_owner_provider_credentials=True,
         )
@@ -1184,6 +1190,8 @@ async def api_monitor_restart(request: web.Request) -> web.Response:
         return _monitor_error(str(exc), "monitor_restart_denied", status=400)
     if error is not None:
         return _monitor_error(error, "monitor_restart_denied", status=status)
+    if to_todays:
+        await event_bridge.removed_after_restart(svc, loop.id)
     return web.json_response({"ok": True, "monitor": _serialize_monitor(restarted)})
 
 
@@ -1465,6 +1473,12 @@ async def api_autonudge_update(request: web.Request) -> web.Response:
             # Coded so the popover can tell this refusal from every other 409, re-read
             # the baseline and word it in the reader's language.
             return web.json_response({"error": error, "code": "goal_stale_baseline"}, status=status)
+        if error.startswith(event_bridge.LINK_KEPT_PREFIX):
+            # Coded too: the popover words it with its own field and button names.
+            url = error[len(event_bridge.LINK_KEPT_PREFIX) :].split(". ", 1)[0]
+            return web.json_response(
+                {"error": error, "code": "watch_link_kept", "url": url}, status=status
+            )
         return web.json_response({"error": error}, status=status)
     return web.json_response({"ok": True, "loop": _serialize(loop)})
 

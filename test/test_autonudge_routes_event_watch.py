@@ -265,7 +265,9 @@ async def test_a_typed_watch_is_read_stopped_edited_cleared_and_restarted_as_a_m
     world, svc, typed, client = await _typed_setup(home, monkeypatch)
     rearmed: list[tuple[str, str]] = []
 
-    async def rearm(_state: Any, made_by: str, monitor: Any, loop_id: str, interval: int) -> str:
+    async def rearm(
+        _state: Any, made_by: str, monitor: Any, loop_id: str, interval: int, *_keys: Any
+    ) -> str:
         # What the arm does for a Restart: the same row, armed again from now.
         rearmed.append((made_by, loop_id))
         row = world.row(loop_id)
@@ -330,7 +332,7 @@ async def test_a_restart_whose_first_reading_ends_it_gives_back_the_ended_watch(
     world, svc, typed, client = await _typed_setup(home, monkeypatch)
 
     async def rearm_and_end(
-        _state: Any, made_by: str, monitor: Any, loop_id: str, interval: int
+        _state: Any, made_by: str, monitor: Any, loop_id: str, interval: int, *_keys: Any
     ) -> str:
         row = world.row(loop_id)
         await world.source.subscribe(
@@ -369,6 +371,84 @@ async def test_a_restart_whose_first_reading_ends_it_gives_back_the_ended_watch(
         assert world.watch(typed).outcome is MonitorOutcome.SUCCESS, "ended on its reading"
         assert world.watch(typed).cadence_secs == 120, "with its edited interval"
         assert world.row(typed)["health"] == HEALTH_GONE, "and nothing polls it again"
+    finally:
+        await client.close()
+        svc.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("switch", [False, True])
+async def test_a_switch_watch_restarts_where_this_gateway_routes_it(
+    key: None, home: Path, quiet_sel: None, monkeypatch: pytest.MonkeyPatch, switch: bool
+) -> None:
+    """A stopped watch armed under ``channel_servers.watches_on_events`` restarts on
+    today's engine while this gateway does not route there, on the same pull request,
+    and its stopped row goes; with the switch on it restarts on its own row."""
+    from kiro_crew.dashboard import session_directive_apply_monitor as applier
+    from kiro_crew.dashboard import watches_on_events
+
+    world, svc, typed, client = await _typed_setup(home, monkeypatch)
+    app_state = client.server.app["state"]  # type: ignore[attr-defined]
+    app_state._slots[SLOT].is_closing = False
+    app_state.get_slot.return_value = app_state._slots[SLOT]  # The arm's own tab.
+    state = world.row(typed)["state"]
+    world.source._events.set_state(typed, {**state, "under_switch": True, "chat_mode": True})
+    monkeypatch.setattr(
+        watches_on_events, "_facts", watches_on_events._Facts(switch=switch, events_path=True)
+    )
+    target = world.watch(typed).target
+    rearmed: list[str] = []
+
+    async def rearm(_state: Any, _made_by: str, _monitor: Any, loop_id: str, *_a: Any) -> str:
+        rearmed.append(loop_id)
+        raise AssertionError("armed on the Event service")
+
+    monkeypatch.setattr(applier, "restart_events_watch", rearm)
+    try:
+        await client.post(f"/api/monitors/{typed}/stop")
+        event_bridge.bridge_of(svc).changed(world.row(typed))  # type: ignore[union-attr]
+        restarted = await client.post(f"/api/monitors/{typed}/restart")
+        if switch:
+            assert rearmed == [typed], "on its own row, as an opt-in watch restarts"
+            return
+        assert restarted.status == 200, await restarted.text()
+        body = await restarted.json()
+        assert body["monitor"]["id"] != typed and body["monitor"]["active"] is True
+        own = svc._loops[body["monitor"]["id"]]
+        assert own.slot_key == SLOT and own.monitor.target == target, "the same pull request"
+        assert rearmed == [] and world.source._events.get(typed) is None, "its row went"
+    finally:
+        await client.close()
+        svc.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_switch_watch_restart_onto_todays_engine_leaves_the_chats_loop_alone(
+    key: None, home: Path, quiet_sel: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The chat armed a loop on today's engine after the watch stopped: the Restart is
+    refused with nothing changed, the loop still runs and the stopped watch stays."""
+    from kiro_crew.dashboard import watches_on_events
+
+    world, svc, typed, client = await _typed_setup(home, monkeypatch)
+    app_state = client.server.app["state"]  # type: ignore[attr-defined]
+    app_state._slots[SLOT].is_closing = False
+    app_state.get_slot.return_value = app_state._slots[SLOT]
+    state = world.row(typed)["state"]
+    world.source._events.set_state(typed, {**state, "under_switch": True, "chat_mode": True})
+    monkeypatch.setattr(
+        watches_on_events, "_facts", watches_on_events._Facts(switch=False, events_path=True)
+    )
+    try:
+        await client.post(f"/api/monitors/{typed}/stop")
+        event_bridge.bridge_of(svc).changed(world.row(typed))  # type: ignore[union-attr]
+        mine = await svc.add(
+            slot_key=SLOT, message="check the build", idle_secs=3600, replace_existing=False
+        )
+        restarted = await client.post(f"/api/monitors/{typed}/restart")
+        assert restarted.status == 409, await restarted.text()
+        assert svc.get_by_id(mine.id) is not None and svc._loops[mine.id].active
+        assert world.source._events.get(typed) is not None, "the stopped watch stays"
     finally:
         await client.close()
         svc.stop()

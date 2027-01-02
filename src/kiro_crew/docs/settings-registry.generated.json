@@ -2452,6 +2452,15 @@
       "guidable": true
     },
     {
+      "id": "developer.use-the-new-checker-for-pull-request-goals-in-chats",
+      "label": "Use the new checker for pull request goals in chats",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=key%3Achannel_servers.watches_on_events",
+      "configKey": "channel_servers.watches_on_events",
+      "searchWords": "pull request goals, goals on events, event service, pull request goal on mcp events, new goal checker, pr goal without deliver",
+      "guidable": true
+    },
+    {
       "id": "developer.visual-refresh",
       "label": "Visual refresh",
       "tab": "developer",

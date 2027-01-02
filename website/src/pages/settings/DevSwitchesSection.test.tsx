@@ -58,6 +58,7 @@ const ALL_OFF = {
   'channel_servers.webhook_wake_inbox': false,
   'channel_servers.missed_minute_at_start': false,
   'channel_servers.patrol_wake_outbox': false,
+  'channel_servers.watches_on_events': false,
 }
 
 let qc: QueryClient
@@ -105,6 +106,7 @@ describe('DevSwitchesSection', () => {
       [CLAIM, 'channel_servers.wake_policy_at_claim'],
       [MISSED, 'channel_servers.missed_minute_at_start'],
       [PATROL, 'channel_servers.patrol_wake_outbox'],
+      [{ name: /Use the new checker for pull request goals in chats/ }, 'channel_servers.watches_on_events'],
     ]
     for (const [name, key] of pairs) {
       const toggle = await screen.findByRole('switch', name)

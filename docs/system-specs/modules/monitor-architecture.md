@@ -1441,6 +1441,79 @@ the service (a chat's close, `/goal`, the conductor's patrol, an app's own loops
 compaction, metrics) leaves them out, as before they could be seen, and a close never deletes
 one.
 
+With `channel_servers.watches_on_events` on (off by default; Settings > Developer, owner only,
+read at start, `dashboard/watches_on_events.py`) and every start fact true (MCP event
+subscriptions, a chat wake inbox that carries events and a stub server, read from the boot
+config; `kirocrew-watch` offered and not shadowed, read once off the event loop by
+`watches_on_events.read_offer` before the way back and the source's start ask), a dashboard chat's
+`monitor_watch` on one GitHub pull request with no `also_wake_on`, and its `monitor_start`
+naming one explicit github.com pull request with no `{{STOP_FILE}}` and a message that fits the
+watch row, arm on the Event service with no `deliver` (`dashboard/watch_route.py`), when the
+chat holds no loop, loop job or watch on MCP events (running, paused or stopped), is not a Bot's
+own thread nor a crew or member chat, may use `kirocrew-watch` itself (the source's permission
+check, asked for the qualified `kirocrew-core/monitor_watch` or `kirocrew-core/monitor_start`
+that row check asks), and the signing key reads; anything else goes to today's engine. Such a
+row carries `under_switch` and `chat_mode` (whether the arming turn followed the chat's mode).
+It holds the chat for an old-engine arm while it is running or paused
+(`event_bridge.switch_watch`, `schedule_bridge.arm_holder`: refused, or retired by a person's
+replace), and its wake runs in the chat's mode only through `wake_rights.runs_as_watch_wake`
+(channel-host.md). This does not go against the decisions that keep an MCP event wake
+untrusted ([2026-12-18](../../decisions/2026-12-18-a-listed-senders-live-slack-message-to-a-channel-server-bot-follows-the-chats-approval-settings.md),
+[2026-12-28](../../decisions/2026-12-28-a-wake-up-a-listed-slack-senders-turn-sets-follows-the-chats-trust.md)):
+their reason is that such a wake carries text a server wrote. This wake's turn reads only
+text this gateway wrote from its own reading of the pull request, plus the words of the
+person who set the watch, and no field the server sent (`test_watches_on_events_text.py`);
+it gets the right today's engine already gives the same watch's wake, and every other MCP
+event wake stays untrusted. An edit of its message or judge brief must keep naming its pull request
+in one of them (a link, or a bare number that resolves to it): today's engine finds the pull
+request only there, so an edit that names none is refused with the watched link, where an
+opt-in watch, and a loop on today's engine, take it (that loop then wakes on every interval
+without reading the pull request). An edit of the interval, the limits or a Pause is never
+refused for this. A Restart of a stopped one keeps both keys while this gateway routes
+there; otherwise it arms on today's engine only into a chat that holds no loop there (one
+that does is refused 409 with nothing changed) and the stopped row goes
+(`event_bridge.TO_TODAYS_ENGINE`).
+
+With the switch off at a later start, or a start fact false, each such live row goes back to
+today's engine at boot (`autonudge_service/event_way_back.before_arm`, the service's
+`before_arm` hook, which the gateway sets from `watches_on_events.way_back_hook`): inside `AutoNudgeService.start`, after the store is loaded and before any
+timer is armed, and before the Event source starts (its start task awaits
+`watches_on_events.way_back_done`, only while the store holds such a row, and a service
+that does not start releases it), so no timer, tick, cancel, re-arm or Resume reaches a row
+while it moves. The source does not resume such a row meanwhile: the gateway hands the
+switch's check in (`McpSource(held_back=watches_on_events.held_back)`; a source handed none
+holds nothing), and an ended one drains its outbox. The pair of names a watch row polls
+(`WATCH_SERVER`, `WATCH_EVENT`) lives in `events.api`, and the gateway side imports it
+from there. Each row is ended `moving_back` only if it is still there;
+then every moving row's whole loop (id, settings, reading, pull request, counts, pause,
+approval hold and wake claim; a runtime budget over a lowered ceiling held to it; a gated
+one due a cadence after its last fire, so an overdue one stays overdue) is written
+in one store write, a paused one paused from the start; then the rows are deleted. A row left
+`moving_back` is finished at the next start whatever the switch says; one whose loop is
+already in the store under its id was written whole, and only its row is deleted. Each
+delete is tried on its own: one that fails marks its row `moved_back` (held, never drained),
+which the next start only deletes, so a loop removed meanwhile never comes back. A failed
+write keeps every row `moving_back` and held for the next start, and the service's other
+loops start as they would; a hook that fails never stops the start. A row whose chat holds
+another loop ends stopped `chat_holds_another_loop`, shown and clearable as a stopped watch.
+A wake the row decided goes with it: one whose turn started is waited on as a dispatched
+wake (as today's engine waits after a kill in mid-turn), and one no turn took (held for the
+signing key in the outbox, or taken by the inbox and not started) is a busy claim today's
+engine sends once, or a gated loop's owed turn, and its Event copy is dropped with the row.
+The turn journal (`mcp_watch_turns`'s kept ends) is read as yes or no only and never
+applied; the Event source alone replays it. A gated row goes back paused,
+`interrupted_cycle` with the goal popover's own words, its stored counts kept, no wake
+owed and its chat told once, when the journal keeps an end of its wake in flight (an
+unanswered approval's included) or a landed mark of its chat while the row holds a failure
+streak; Resume continues it. A typed row whose wake in flight has a kept end has that
+claim spent and reads on; when one of those ends is an unanswered approval it ends
+`approval_stall`, as `pr_watch.turn_ended` and today's engine end it, and its chat is told
+once with the gateway's stop notice. That turn's tokens are not charged, so after such a
+crash a token budget can be overrun by that one turn. A landed mark never changes a typed
+row. A row moved back is deleted from the Event store, so the journal's facts reach
+nothing later, and a second start finds nothing to pause.
+Running watches are not carried over to Event yet.
+
 The service and the Event source join whichever starts second: the source's
 `mcp_watch_turns.bind` joins a running service, and the service's start in
 `nudge_wiring` calls `mcp_watch_turns.service_started`, which joins a source bound before

@@ -982,6 +982,12 @@ def _reset_home_bound_globals() -> None:
     chat_trust_restart._reset_for_tests()
     # The switch values the last boot started with, read from its home's config.
     dev_switches_at_start._at_start = None
+    # And the start facts of ``channel_servers.watches_on_events`` read beside them.
+    from kiro_crew.dashboard import watches_on_events
+
+    watches_on_events._facts = None
+    watches_on_events._gateway = None
+    watches_on_events._ran.clear()
     dashboard_updates._auto_effect = None
     dashboard_updates._auto_effect_task = None
     dashboard_updates._shape_effect = None

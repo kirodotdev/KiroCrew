@@ -22,6 +22,8 @@ from kiro_crew.events.api import (
     HEALTH_PAUSED,
     HEALTH_RETRYING,
     SOURCE_WATCH,
+    WATCH_EVENT,
+    WATCH_SERVER,
 )
 
 if TYPE_CHECKING:
@@ -47,6 +49,27 @@ CAUSE_STRUCTURAL = "structural_terminal"
 
 #: The last number :func:`next_seq` gave.
 _LAST_SEQ = [0]
+
+
+def holds_nothing(row: dict[str, Any]) -> bool:
+    """The hold a source with no check handed in applies: none."""
+    return False
+
+
+def chat_mode_row(row: dict[str, Any], state: dict[str, Any]) -> bool:
+    """Whether watch row *row*, with *state*, may send a wake that runs in the chat's mode:
+    armed under the switch by a turn that followed the chat's mode, on the gateway-owned
+    ``kirocrew-watch``. Every other row, an opt-in ``deliver: "events"`` one included, is
+    no (``dashboard.mcp_event_sink.signed_event``)."""
+    found = row.get("source")
+    source: dict[str, Any] = found if isinstance(found, dict) else {}
+    return (
+        isinstance(state, dict)
+        and state.get("under_switch") is True
+        and state.get("chat_mode") is True
+        and source.get("server") == WATCH_SERVER
+        and source.get("event") == WATCH_EVENT
+    )
 
 
 def next_seq() -> int:
@@ -128,12 +151,20 @@ class WatchRows:
     _sleep: Callable[[float], Awaitable[None]]
     _on_watch_notice: Optional[Callable[[dict[str, Any], str], Awaitable[None]]]
     _on_watch_ended: Optional[Callable[[dict[str, Any]], Awaitable[None]]]
+    #: The gateway's check of whether a row's way back to today's engine is due
+    #: (``dashboard.watches_on_events.held_back``); :func:`holds_nothing` when none.
+    _held_back: Callable[[dict[str, Any]], bool] = holds_nothing
     #: Stores the kept turn facts in order and answers the conversations whose facts are
     #: not all stored yet (``mcp_watch_turns``), given by :meth:`journal`.
     _journal_drain: Optional[Callable[[], Awaitable[set[str]]]] = None
     #: The conversations whose kept facts were not all stored when :meth:`start` read the
     #: rows: their rows neither poll nor send until they are.
     _journal_held: frozenset[str] = frozenset()
+
+    def _watch_held_back(self, row: dict[str, Any]) -> bool:
+        """Whether the source must not resume watch row *row* at start: the check handed in
+        says its way back to today's engine is due. Only watch rows are asked."""
+        return _src().source_kind(row) == SOURCE_WATCH and bool(self._held_back(row))
 
     if TYPE_CHECKING:
 
@@ -259,7 +290,10 @@ class WatchRows:
         :meth:`wake_live` for rows not listed: they are gone."""
         for row in rows:
             if _src().source_kind(row) == SOURCE_WATCH:
-                self._note_flight(row, row["state"], live=not _src()._terminal(row))
+                # A row held back (moving to today's engine) has no wake in flight here: one
+                # the inbox still holds is dropped at delivery, never run beside the move.
+                live = not _src()._terminal(row) and not self._watch_held_back(row)
+                self._note_flight(row, row["state"], live=live)
         self.__dict__["_flights_seeded"] = True
 
     def _wake_taken(self, row: dict[str, Any], body: dict[str, Any]) -> Optional[dict[str, Any]]:
@@ -321,12 +355,18 @@ class WatchRows:
         from kiro_crew.events import pr_watch
 
         gated: set[str] = self.__dict__.setdefault("_gated_ids", set())
+        chat_mode: set[str] = self.__dict__.setdefault("_chat_mode_ids", set())
         if not live:
             self._flights.pop(row["id"], None)
             gated.discard(row["id"])
+            chat_mode.discard(row["id"])
             return
         if pr_watch_gated.is_gated(state):
             gated.add(row["id"])
+        if chat_mode_row(row, state):
+            chat_mode.add(row["id"])
+        else:
+            chat_mode.discard(row["id"])
         flight = pr_watch.flight_of(state)
         occurrence = str((flight or {}).get("occurrence") or "")
         self._flights[row["id"]] = (
@@ -345,6 +385,20 @@ class WatchRows:
         if found is None and not self.__dict__.get("_flights_seeded"):
             return None
         return bool(occurrence) and found is not None and found[0] == occurrence
+
+    def wake_in_chat_mode(self, row_id: str, occurrence: str, inbox: str) -> bool:
+        """Whether the wake *occurrence* of watch row *row_id* may run in the chat's mode
+        (``channel_host.wake_rights.runs_as_watch_wake``): the row is that wake's in flight
+        now, it wakes *inbox*, and it is a ``kirocrew-watch`` row armed under
+        ``channel_servers.watches_on_events`` by a turn that followed the chat's mode
+        (:func:`chat_mode_row`). Anything else, or not known yet, is no."""
+        found = self._flights.get(row_id)
+        return (
+            self.wake_live(row_id, occurrence) is True
+            and found is not None
+            and found[1] == inbox
+            and row_id in self.__dict__.get("_chat_mode_ids", set())
+        )
 
     @property
     def _marks(self) -> dict[str, int]:

@@ -350,6 +350,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.keep-waiting-messages-with-the-chat-s-scheduled-wake-ups': ['webhook wake inbox', 'webhook messages through the chat inbox', 'webhook messages with schedules'],
   'developer.send-a-recurring-message-missed-while-kiro-crew-was-stopped': ['missed minute at start', 'missed wake-up after restart', 'catch up missed schedule', 'late cron wake'],
   'developer.resend-work-reports-cut-off-by-a-kiro-crew-restart': ['patrol wake outbox', 'conductor patrol restart', 'work ledger wake on disk', 'patrol wake sent again', 'missed check-in'],
+  'developer.use-the-new-checker-for-pull-request-goals-in-chats': ['pull request goals', 'goals on events', 'event service', 'pull request goal on mcp events', 'new goal checker', 'pr goal without deliver'],
 
   // General: the agent import and the Back up & restore configuration card.
   'general.back-up-restore-configuration': ['import', 'import configuration', 'import settings', 'import config', 'restore', 'restore settings', 'backup', 'export', 'export settings', 'snapshot', 'config snapshot', 'settings snapshot'],

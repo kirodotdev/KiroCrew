@@ -116,7 +116,7 @@ def occupant(
     own = svc._find_by_slot(slot_key)
     if shown(svc, own):
         return own, None, None
-    job = view_by_slot(svc, slot_key)
+    job = view_by_slot(svc, slot_key) or arm_holder(svc, slot_key)
     if job is not None and not replace_existing and (job.active or not replace_stopped):
         raise MonitorUpdateConflict(SLOT_TAKEN)
     if job is not None and not replace_existing:
@@ -131,7 +131,7 @@ async def vacate(svc: AutoNudgeService, hidden: NudgeLoop | None, job: NudgeLoop
     if hidden is not None:
         svc.remove_sync(hidden.id, persist=False, emit=False)
         svc._revoke_self_arm_for(hidden)
-    bridge = schedule_of(svc)
+    bridge = by_id(svc, job.id) if job is not None else None
     if job is not None and bridge is not None:
         await bridge.retire(job.id)
 
@@ -263,6 +263,16 @@ def by_id(svc: AutoNudgeService, loop_id: str) -> Bridge | None:
     if not svc._bridges or _OWN_STORE.get() or own_by_id(svc, loop_id) is not None:
         return None
     return next((bridge for bridge in svc._bridges if bridge.by_id(loop_id) is not None), None)
+
+
+def arm_holder(svc: AutoNudgeService, slot_key: str) -> NudgeLoop | None:
+    """A running watch on MCP events armed under ``channel_servers.watches_on_events`` in
+    *slot_key*'s chat: it holds no place for the service's readers (:func:`holds_slot`),
+    but an old-engine arm there is refused or replaces it, one automation per chat, as it
+    is for a loop job. None for any other chat, and always with the switch off."""
+    from kiro_crew.autonudge_service import event_bridge
+
+    return event_bridge.switch_watch(svc, slot_key)
 
 
 def holds_slot(bridge: Bridge) -> bool:

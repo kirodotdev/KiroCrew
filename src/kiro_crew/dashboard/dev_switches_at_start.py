@@ -7,8 +7,8 @@ reports :func:`at_start`. Only a switch that waits for a gateway restart
 (``config.schema.requires_restart``: ``channel_servers.webhook_inbox``,
 ``channel_servers.loops_on_schedule``, ``channel_servers.slack_listen_rules``,
 ``channel_servers.wake_policy_at_claim``,
-``channel_servers.webhook_wake_inbox``, ``channel_servers.missed_minute_at_start`` and
-``channel_servers.patrol_wake_outbox``) is
+``channel_servers.webhook_wake_inbox``, ``channel_servers.missed_minute_at_start``,
+``channel_servers.patrol_wake_outbox`` and ``channel_servers.watches_on_events``) is
 reported;
 the three ``mcp_gateway`` switches apply on the running gateway, so the page has
 nothing to compare them with and tags none of them. A restart re-runs the process,
@@ -36,6 +36,7 @@ DEV_SWITCH_KEYS: tuple[str, ...] = (
     "channel_servers.webhook_wake_inbox",
     "channel_servers.missed_minute_at_start",
     "channel_servers.patrol_wake_outbox",
+    "channel_servers.watches_on_events",
 )
 
 
