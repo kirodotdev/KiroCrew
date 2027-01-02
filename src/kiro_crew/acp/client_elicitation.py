@@ -14,7 +14,7 @@ caller.
 Every decision this client makes itself and every answer relayed through it leaves
 a SEL record (:func:`_audit_elicitation_decision`), as the handle's twin does.
 
-Instance fields written: ``_pending_elicitations``.
+Instance fields written: ``_cancel_doubt``, ``_pending_elicitations``.
 
 Instance fields read: ``_session_id``, ``_session_key``, ``accepts_elicitation``.
 """
@@ -120,6 +120,7 @@ async def _handle_elicitation_request(self: AcpClient, msg: JsonRpcMessage) -> A
             msg.method,
             self._session_id,
         )
+        self._cancel_doubt = True
         if msg.id is not None:
             await self._audit_elicitation_decision(
                 msg.id, ELICITATION_DECLINE, "unrenderable_request"
@@ -129,6 +130,7 @@ async def _handle_elicitation_request(self: AcpClient, msg: JsonRpcMessage) -> A
             )
         return None
     if not self.accepts_elicitation:
+        self._cancel_doubt = True
         logger.info(
             "elicitation: declining -- this client's consumer cannot put the ask to a "
             "person [mode=%s tool_call=%s session=%s]",
@@ -212,6 +214,8 @@ async def answer_elicitation(
     else:
         payload = elicitation_reply(request.method, action, person=person)
     self._pending_elicitations.pop(request_id, None)
+    if action != ELICITATION_ACCEPT:
+        self._cancel_doubt = True
     await self._audit_elicitation_decision(
         request_id, action, "consumer", tool_call_id=request.tool_call_id, mode=request.mode
     )

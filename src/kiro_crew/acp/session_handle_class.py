@@ -637,6 +637,9 @@ class AcpSessionHandle:
         # Background-task state for a session whose host keeps none (``_raw_sdk``).
         self._raw_sdk_own = RawSdkState()
         self._cancelled = False
+        # Something sent in this turn can have cancelled it (``types_stop.engine_cancelled``).
+        self._cancel_doubt = False
+        self._stray_cancel = False
         # Unresponsive-cancel tracking (mirrors AcpClient._cancel_ts /
         # _cancel_grace_secs). Set by cancel(); the dispatch loop uses them to
         # unblock the caller if kiro-cli never acks the cancel.

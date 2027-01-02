@@ -9,7 +9,7 @@ Each function here whose first parameter is ``self`` is an ``AcpClient`` method:
 class binds it by name, so it reads and writes the session's own state on the instance,
 and a patch of the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_drain_mode_reports``, ``_mcp_notifications``,
+Instance fields written: ``_cancel_doubt``, ``_drain_mode_reports``, ``_mcp_notifications``,
 ``_mcp_report_frame_floor``, ``_mimocode_governed_stop``, ``_permission_gate_events``,
 ``_permission_options``, ``_pi_gate_asked_ids``, ``_pi_gate_denied_ids``,
 ``_pi_gate_flushed_ids``, ``_pi_gate_request_tool``, ``_routing_answer_floor``,
@@ -577,6 +577,7 @@ async def reject_tool(self: AcpClient, request_id: str | int, reason: str = "") 
     # Read by the concurrent-prompt steer settle: this denial may end the turn
     # before a steer sent into it is read.
     self._turn_permission_denied = True
+    self._cancel_doubt = True  # codex and kiro-cli can end the turn on a refusal
     reject_id = recorded.get("reject") if recorded else None
     if reject_id:
         response: dict[str, Any] = {"outcome": {"outcome": OUTCOME_SELECTED, "optionId": reject_id}}

@@ -5985,6 +5985,22 @@ When the ACP agent acknowledges a cancel, the `session/prompt` response carries 
 - `"end_turn"` — normal turn completion (`STOP_REASON_END_TURN`)
 - `""` — field absent or not a dict result
 
+An engine can also answer `cancelled` when nobody asked. `AcpEvent.engine_cancelled`
+(`types_stop.engine_cancelled`) says which it was:
+
+- `True`: nothing was sent that could have cancelled the turn, so the engine ended it.
+- `False`: Kiro Crew sent `session/cancel` for the turn (`_cancelled`) or ended the
+  process (`AcpRuntime._killed`, the client's `_kill_sent`).
+- `None`: the turn was not cancelled, or the cause is in doubt. `_cancel_doubt` is this
+  turn's: a refused permission or a declined form, one the transport declines by itself
+  included. `_stray_cancel` is a cancel aimed at an earlier turn, or the end of the
+  session, which can still reach this turn. `open_cancel_doubt` starts each turn: it
+  drops the last turn's doubt and keeps only a stray cancel sent since.
+
+Every `session/cancel` sender sets `_cancelled` or `_stray_cancel`; a new one that sets
+neither fails `test_engine_cancelled_turn.py`. A runtime started again after a failed
+start clears `_killed`.
+
 ### Cancel Grace Window
 
 Setting `_cancelled = True` does not short-circuit `_read_message`. Instead, a 10-second grace window (`_CANCEL_GRACE_SECS = 10.0`) allows the agent to deliver its `stopReason` acknowledgement. If no response arrives within the window, `_read_message` raises `AcpError("Cancel grace window exceeded; agent unresponsive")`. This preserves the escape hatch for broken agents without sabotaging cooperative cancels. The idle reader reads with this check off (`check_cancel=False`): it starts only after the cancelled turn has ended. So does `_wait_for_response`: `_cancelled` stays set until the next prompt, and a config write or command sent after the Stop (an effort or model change) waits on its own deadline, not on the cancelled turn's window.
