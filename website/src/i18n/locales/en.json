@@ -2011,6 +2011,10 @@
         "answer_failed": "Couldn't save your choice. Try again.",
         "undo_failed": "Couldn't undo your choice. Try again.",
         "read_failed": "Couldn't load the buttons for bot notifications. Try again."
+      },
+      "cronScriptOfferBar": {
+        "convert": "Convert",
+        "not_for_this_job": "Not for this job"
       }
     },
     "onboardingChapterShell": {

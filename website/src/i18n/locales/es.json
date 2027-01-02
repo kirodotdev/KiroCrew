@@ -4735,6 +4735,11 @@
         "repeated_failures_body": "Algunas llamadas a herramientas del agente fallaron una y otra vez esta semana. Abre este aviso para verlas y convertir una en lección.",
         "low_battery_title": "Host con batería",
         "low_battery_body": "Queda {{n}}%. Conecta a la corriente el ordenador que ejecuta {{productName}} para que sus agentes sigan funcionando.",
+        "cron_script_offer_title": "¿Convertir \"{{name}}\" en una tarea de script?",
+        "cron_script_offer_same_body": "Sus últimas {{runs}} ejecuciones correctas dieron la misma respuesta, salvo por los números. Una tarea de script hace la comprobación sin un turno del modelo, por lo que sus ejecuciones no consumen créditos y solo activa su chat cuando algo cambia.",
+        "cron_script_offer_same_bot_body": "Sus últimas {{runs}} ejecuciones correctas dieron la misma respuesta, salvo por los números. Una tarea de script hace la comprobación sin un turno del modelo, por lo que sus ejecuciones no consumen créditos y solo activa a {{bot}} cuando algo cambia.",
+        "cron_script_offer_noop_body": "{{repeated}} de sus últimas {{runs}} ejecuciones correctas parecen no haber encontrado nada que hacer. Una tarea de script hace la comprobación sin un turno del modelo, por lo que sus ejecuciones no consumen créditos y solo activa su chat cuando algo cambia.",
+        "cron_script_offer_noop_bot_body": "{{repeated}} de sus últimas {{runs}} ejecuciones correctas parecen no haber encontrado nada que hacer. Una tarea de script hace la comprobación sin un turno del modelo, por lo que sus ejecuciones no consumen créditos y solo activa a {{bot}} cuando algo cambia.",
         "mcp_share_paused_title": "Un servidor MCP compartido está en pausa",
         "mcp_share_paused_body": "En pausa: {{names}}. Revisa los servidores compartidos y aprueba la actualización para volver a compartirlo.",
         "mcp_share_paused_link": "Revisar servidores compartidos",
@@ -4938,6 +4943,10 @@
         "answer_failed": "No se pudo guardar tu elección. Inténtalo de nuevo.",
         "undo_failed": "No se pudo deshacer tu elección. Inténtalo de nuevo.",
         "read_failed": "No se pudieron cargar los botones de las notificaciones de Bot. Inténtalo de nuevo."
+      },
+      "cronScriptOfferBar": {
+        "convert": "Convertir",
+        "not_for_this_job": "No para esta tarea"
       },
       "notificationCard": {
         "from_app": "De {{name}}"

@@ -19,8 +19,9 @@ from typing import Any
 from kiro_crew import crew_pause
 from kiro_crew.cron_service.identity import agent_sequence_dispatches
 
-#: The run result of a Heartbeat, check-in or schedule skipped while its Bot is paused.
-PAUSED_SKIP = "skipped: the Bot is paused"
+# Defined beside the run fold that leaves these rows out, which the cron chat
+# helper loads without this module; the Bot-side writers keep reading it here.
+from kiro_crew.cron_service.repeat_runs import PAUSED_SKIP  # noqa: F401
 
 
 def is_bot_thread_key(slot_key: str) -> bool:

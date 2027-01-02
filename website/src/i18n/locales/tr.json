@@ -6130,6 +6130,11 @@
         "repeated_failures_body": "Bazı ajan araç çağrıları bu hafta tekrar tekrar başarısız oldu. Bunları görmek ve birini derse dönüştürmek için bu notu açın.",
         "low_battery_title": "Ana makine pilde",
         "low_battery_body": "%{{n}} kaldı. Ajanlarının çalışmaya devam etmesi için {{productName}} çalıştıran bilgisayarı prize takın.",
+        "cron_script_offer_title": "“{{name}}” görevi betik görevine dönüştürülsün mü?",
+        "cron_script_offer_same_body": "Son {{runs}} başarılı çalıştırma, sayılar dışında aynı yanıtı verdi. Betik görevi kontrolü model turu olmadan yapar; bu nedenle çalıştırmaları kredi harcamaz ve yalnızca bir şey değiştiğinde sohbetini uyandırır.",
+        "cron_script_offer_same_bot_body": "Son {{runs}} başarılı çalıştırma, sayılar dışında aynı yanıtı verdi. Betik görevi kontrolü model turu olmadan yapar; bu nedenle çalıştırmaları kredi harcamaz ve yalnızca bir şey değiştiğinde {{bot}} için uyarı gönderir.",
+        "cron_script_offer_noop_body": "Son {{runs}} başarılı çalıştırmanın {{repeated}} tanesi yapacak bir şey bulamamış görünüyor. Betik görevi kontrolü model turu olmadan yapar; bu nedenle çalıştırmaları kredi harcamaz ve yalnızca bir şey değiştiğinde sohbetini uyandırır.",
+        "cron_script_offer_noop_bot_body": "Son {{runs}} başarılı çalıştırmanın {{repeated}} tanesi yapacak bir şey bulamamış görünüyor. Betik görevi kontrolü model turu olmadan yapar; bu nedenle çalıştırmaları kredi harcamaz ve yalnızca bir şey değiştiğinde {{bot}} için uyarı gönderir.",
         "repeated_failures_title": "Araç hataları tekrarlanıyor",
         "resource_wake_budget_paused_title": "Kaynak aboneliği duraklatıldı",
         "skill_set_aside_body": "Yerleşik “{{name}}” becerisiyle eşleşmediği için bu adı yerleşik sürüm aldı. Kopyanız {{path}} konumuna taşındı ve artık yüklenmiyor. Yeniden kullanmak için bu klasörü, baştaki nokta olmadan, hiçbir yerleşik becerinin kullanmadığı bir adla yeniden adlandırın.",
@@ -6180,6 +6185,10 @@
         "wake_chat_deleted_body": "“{{text}}” zamanı {{due}} idi. Buna hâlâ ihtiyacınız varsa başka bir sohbette isteyin.",
         "wake_bot_deleted_title": "Bot silindiği için iptal edildi",
         "wake_bot_deleted_body": "“{{text}}” zamanı {{due}} idi. Buna hâlâ ihtiyacınız varsa başka bir Bot'tan isteyin."
+      },
+      "cronScriptOfferBar": {
+        "convert": "Dönüştür",
+        "not_for_this_job": "Bu görev için değil"
       },
       "notificationCard": {
         "from_app": "{{name}} tarafından"

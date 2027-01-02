@@ -124,13 +124,33 @@ def _refuse_redactable_key(key: object) -> web.Response | None:
     return None
 
 
+def _refuse_reserved_key(key: object, operation: str) -> web.Response | None:
+    """The refusal for a key reserved for the script job offer, or None."""
+    from kiro_crew.notifications.cron_script_offer_note import GROUP_KEY_PREFIX
+
+    if isinstance(key, str) and key.startswith(GROUP_KEY_PREFIX):
+        _sel().log_api_access(
+            caller="agent",
+            operation=operation,
+            outcome="denied",
+            source="notifications_api",
+            error="key reserved for the script job offer",
+        )
+        return web.json_response(
+            {"error": "key is reserved for a system note", "code": "key_reserved"},
+            status=400,
+        )
+    return None
+
+
 async def api_notification_agent_push(request: web.Request) -> web.Response:
     """POST /api/notifications/agent — send_notification MCP tool (RFC Phase 5).
 
     Agent sessions publish schema-v2 notifications through the system.agent
     channel. Body: ``{"title": str, "body"?: str, "priority"?: str,
     "url"?: str, "group_key"?: str, "key"?: str, "actions"?: [{id,label,url?}]}``.
-    A ``key`` replaces the agent note already published under it.
+    A ``key`` replaces the agent note already published under it. A key reserved
+    for the gateway's script job offer is refused.
     ``source``/``channel``/``slot`` are server-fixed (never body-supplied), and the
     full payload validation applies — internal-path urls, action caps,
     length caps. Durability mirrors the app push: a 200 awaits the persist.
@@ -160,6 +180,9 @@ async def api_notification_agent_push(request: web.Request) -> web.Response:
     if actions is not None and not isinstance(actions, list):
         return web.json_response({"error": "actions must be a list"}, status=400)
     key_refusal = _refuse_redactable_key(body.get("key"))
+    if key_refusal is not None:
+        return key_refusal
+    key_refusal = _refuse_reserved_key(body.get("key"), "notification_agent_push")
     if key_refusal is not None:
         return key_refusal
     # Attribution comes from an attested, non-app session header, never the
@@ -231,7 +254,8 @@ async def api_notification_agent_dismiss(request: web.Request) -> web.Response:
     Body: ``{"key": str}``. Removes the system.agent note published under that key
     from the bell, every open view and history. Keys are shared by every agent
     session, as on publish, so any of the person's sessions can dismiss a note
-    another one posted. ``dismissed`` says whether a note held the key.
+    another one posted. A key reserved for the gateway's script job offer is
+    refused. ``dismissed`` says whether a note held the key.
     """
     state: DashboardState = request.app["state"]
     refusal = _refuse_unattributable_caller(request, state, "notification_agent_dismiss")
@@ -253,6 +277,9 @@ async def api_notification_agent_dismiss(request: web.Request) -> web.Response:
             status=400,
         )
     key_refusal = _refuse_redactable_key(key)
+    if key_refusal is not None:
+        return key_refusal
+    key_refusal = _refuse_reserved_key(key, "notification_agent_dismiss")
     if key_refusal is not None:
         return key_refusal
     dismissed, persisted = await state.dismiss_notification(source="system", key=key)
