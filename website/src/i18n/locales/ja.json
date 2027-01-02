@@ -4239,6 +4239,9 @@
     "markdownPanel": {
       "open_in_remote_editor": "{{editor}} で開く",
       "partial_copy_cannot_save": "このファイルは一部のみ読み込まれました（{{reason}}）。ディスク上のファイルに上書き保存できません。",
+      "file_changed_on_disk": "開いたか最後に保存した後で、ディスク上のファイルが変更されました。",
+      "reload_from_disk": "再読み込み",
+      "overwrite_disk": "上書き",
       "partial_copy_preview": "プレビューにはこのファイルの一部のみ表示されています（{{reason}}）。全体を見るには ⋯ メニューからファイルをダウンロードしてください。",
       "add_to_artifact_library": "アーティファクトライブラリに追加",
       "add_to_artifacts": "アーティファクトに追加",

@@ -4322,6 +4322,9 @@
     "markdownPanel": {
       "open_in_remote_editor": "In {{editor}} öffnen",
       "partial_copy_cannot_save": "Nur ein Teil dieser Datei wurde geladen ({{reason}}). Sie kann nicht über die Datei auf der Festplatte gespeichert werden.",
+      "file_changed_on_disk": "Die Datei hat sich auf dem Datenträger geändert, seit du sie geöffnet oder zuletzt gespeichert hast.",
+      "reload_from_disk": "Neu laden",
+      "overwrite_disk": "Überschreiben",
       "partial_copy_preview": "Die Vorschau zeigt nur einen Teil dieser Datei ({{reason}}). Lade die Datei über das ⋯-Menü herunter, um sie vollständig zu sehen.",
       "add_to_artifact_library": "Zur Artefaktbibliothek hinzufügen",
       "add_to_artifacts": "Zu Artefakten hinzufügen",

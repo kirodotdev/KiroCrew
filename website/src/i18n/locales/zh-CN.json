@@ -4239,6 +4239,9 @@
     "markdownPanel": {
       "open_in_remote_editor": "在 {{editor}} 中打开",
       "partial_copy_cannot_save": "只加载了此文件的一部分（{{reason}}）。无法用它覆盖磁盘上的文件。",
+      "file_changed_on_disk": "打开或上次保存后，磁盘上的此文件已更改。",
+      "reload_from_disk": "重新加载",
+      "overwrite_disk": "覆盖",
       "partial_copy_preview": "预览只显示此文件的一部分（{{reason}}）。从 ⋯ 菜单下载文件以查看全部内容。",
       "add_to_artifact_library": "添加到产物库",
       "add_to_artifacts": "添加到产物",

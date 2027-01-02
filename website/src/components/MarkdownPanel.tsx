@@ -6,6 +6,7 @@ import { RefreshCw, Hash, WrapText, Minimize2, Copy, X, FileText, FileDiff, File
 import { useQueryClient } from '@tanstack/react-query'
 import DetailPanel from './DetailPanel'
 import ErrorNotice from './ErrorNotice'
+import { Btn } from './ui'
 import { errMessage } from '../utils/thunkError'
 import { useConfirm } from './ConfirmDialog'
 import Clickable from './Clickable'
@@ -104,7 +105,8 @@ interface Props {
    *  the caller has no verdict to report and the stored one stands. `partial`
    *  travels the same way, for the same read. */
   onDiskContent?: (c: string, binary?: boolean, partial?: PartialCause | false) => void
-  onSave: (filePath: string, content: string) => Promise<void>
+  /** `expected`: the baseline the disk must hold, else it throws code `file_changed`. */
+  onSave: (filePath: string, content: string, expected?: string) => Promise<void>
   /** `commentAsked` is true when the close guard already asked about, and the
    *  user confirmed discarding, a comment, so a host need not ask again. */
   onClose: (commentAsked: boolean) => void | boolean | Promise<void | boolean>
@@ -580,7 +582,13 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
    *  close, a discard, another file or no panel at all) and stops, leaving the
    *  decision to whatever replaced it. */
   const closeGenRef = useRef(0)
-  useEffect(() => () => { closeGenRef.current++ }, [filePath])
+  /** Which saves still stand. A confirmed discard, a close that got past its
+   *  file-edit prompt (even one cancelled or declined after that), a path change
+   *  or an unmount moves it on, and a save queued behind a write still in flight
+   *  that sees another number does not start: the user let that text go, or the
+   *  panel that queued it (and the chat it saves for) is gone. */
+  const saveGenRef = useRef(0)
+  useEffect(() => () => { closeGenRef.current++; saveGenRef.current++ }, [filePath])
 
   // Discard pending edits (matches the artifact detail page's Cancel button).
   // Re-reads the file from disk into the buffer, clearing dirty. Confirms first
@@ -596,11 +604,14 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     if (!(await confirm({
       title: i18nT('components.markdownPanel.discard_unsaved_changes'),
       confirmLabel: i18nT('components.markdownPanel.discard_changes_button'),
+      // The stale-save notice's Reload reaches this from the full-screen shell (z-[9999]).
+      layer: 'top',
     }))) return
     // The discard is the newer decision. A close still waiting on the disk
     // stops here: asking again, it would overtake this re-read, keep the edits
-    // just let go and ask about them once more.
+    // just let go and ask about them once more. A queued save is let go too.
     closeGenRef.current++
+    saveGenRef.current++
     setRefreshing(true)
     try {
       if (onRefresh) { await onRefresh(filePath) }
@@ -1182,25 +1193,70 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
    *  catch-up latch left `due` by the first edit, the clean flip would start a
    *  read that puts the just-written text back over it. */
   const editGenRef = useRef(0)
-  const handleSave = useCallback(async () => {
+  /** Set when the gateway refused a save because the file changed on disk. */
+  const [staleSave, setStaleSave] = useState(false)
+  // The text the next save must find on disk; a save moves it before the host re-renders.
+  const baselineRef = useRef(savedBaseline)
+  useEffect(() => { baselineRef.current = savedBaseline }, [savedBaseline])
+  /** The last save asked for: the write in flight, or the one queued behind it. */
+  const tailRef = useRef<{ p: Promise<boolean>; content: string; overwrite: boolean; gen: number } | null>(null)
+  // True when the disk now holds the buffer. `overwrite` sends no baseline.
+  const saveBuffer = useCallback((overwrite: boolean): Promise<boolean> => {
     // Every path to a save (button, Cmd+S, Snapshot) lands here.
-    if (partial) { setSaveError(i18nT('components.markdownPanel.partial_copy_cannot_save', { reason: partialReason(partial) })); return }
-    setSaving(true); setSaveError(null)
+    if (partial) { setSaveError(i18nT('components.markdownPanel.partial_copy_cannot_save', { reason: partialReason(partial) })); return Promise.resolve(false) }
+    // Read at the request: a keystroke typed while this save waits is not in `content`.
     const editGen = editGenRef.current
-    try {
-      await onSave(filePath, content)
-      // The disk now holds `content`, so whatever the shared `['file-read',
-      // path]` entry holds predates it: dropped, not rewritten. This panel puts
-      // no body into the shared cache -- it only reads the disk -- and a
-      // consumer opening the path inside the window refetches. The post-save
-      // catch-up read is a fresh fetch either way (see readFromDisk).
-      evictFileRead()
-      if (editGenRef.current === editGen) setDirty(false)
-      invalidateFileDiffs(qc, filePath)
+    const saveGen = saveGenRef.current
+    // One at a time, in the order asked: a second write would read the first
+    // one's write as a change. A request for the same text as the last one
+    // asked for joins it; any other waits for the one before it to succeed.
+    // A save dropped by a discard is neither joined nor read as a failure: a
+    // request made after the discard still waits its turn, then runs.
+    const prior = tailRef.current
+    const priorDropped = prior !== null && prior.gen !== saveGen
+    if (prior && !priorDropped && prior.content === content && prior.overwrite === overwrite) return prior.p
+    const run = async (): Promise<boolean> => {
+      if (saveGenRef.current !== saveGen) return false
+      setSaving(true); setSaveError(null); setStaleSave(false)
+      const expected = overwrite ? undefined : baselineRef.current
+      try {
+        await (expected === undefined ? onSave(filePath, content) : onSave(filePath, content, expected))
+        if (baselineRef.current !== undefined) baselineRef.current = content
+        // The disk now holds `content`, so whatever the shared `['file-read',
+        // path]` entry holds predates it: dropped, not rewritten. This panel puts
+        // no body into the shared cache -- it only reads the disk -- and a
+        // consumer opening the path inside the window refetches. The post-save
+        // catch-up read is a fresh fetch either way (see readFromDisk).
+        evictFileRead()
+        if (editGenRef.current === editGen) setDirty(false)
+        invalidateFileDiffs(qc, filePath)
+        return true
+      }
+      catch (err) {
+        if ((err as { code?: unknown } | null)?.code === 'file_changed') setStaleSave(true)
+        else setSaveError(err instanceof Error ? err.message : i18nT('components.markdownPanel.save_failed'))
+        return false
+      }
+      finally { setSaving(false) }
     }
-    catch (err) { setSaveError(err instanceof Error ? err.message : i18nT('components.markdownPanel.save_failed')) }
-    finally { setSaving(false) }
+    const entry = { p: Promise.resolve(false), content, overwrite, gen: saveGen }
+    tailRef.current = entry
+    entry.p = (prior ? prior.p.then(ok => (ok || priorDropped) && run()) : run())
+      .finally(() => { if (tailRef.current === entry) tailRef.current = null })
+    return entry.p
   }, [filePath, content, partial, onSave, qc, evictFileRead])
+  const handleSave = useCallback(() => saveBuffer(false), [saveBuffer])
+  const handleOverwrite = useCallback(() => saveBuffer(true), [saveBuffer])
+  // The editor's own Cmd+S, like the document's: a clean buffer has nothing to write.
+  const handleEditorSave = useCallback(() => { if (dirtyRef.current) void handleSave() }, [handleSave])
+  useEffect(() => { if (!dirty) setStaleSave(false) }, [dirty])
+  // No hand-off: the buffer holds the unsaved edits this save refused to write.
+  const staleNotice = staleSave && dirty ? (
+    <ErrorNotice className="mx-3 my-2" testId="markdown-panel-stale-save" message={i18nT('components.markdownPanel.file_changed_on_disk')} actions={<>
+      <Btn disabled={saving || refreshing} onClick={handleCancel} data-testid="markdown-panel-stale-reload">{i18nT('components.markdownPanel.reload_from_disk')}</Btn>
+      <Btn disabled={saving || refreshing} onClick={() => { void handleOverwrite() }} data-testid="markdown-panel-stale-overwrite">{i18nT('components.markdownPanel.overwrite_disk')}</Btn>
+    </>} />
+  ) : null
 
   const handleSaveRef = useRef(handleSave)
   useEffect(() => { handleSaveRef.current = handleSave }, [handleSave])
@@ -1295,6 +1351,12 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
         confirmLabel: i18nT('components.markdownPanel.discard_changes_button'),
       }))) return
     }
+    // From here the close keeps no file edit: the buffer was clean, or the user
+    // just let the edits go. A queued save must not start while the comment
+    // prompt or the host's own close still waits. If the comment prompt is
+    // cancelled or the host declines, the queued save stays dropped: the buffer
+    // keeps the edits, and the next save the user asks for writes them.
+    saveGenRef.current++
     const closeDraftSnapshot = snapshotCloseDrafts()
     const commentDraftAtStake = hasCommentDraft() || hasKeptImageDraftText() || Object.keys(closeDraftSnapshot).length > 0
     // Added comments are safe to close over only once stored: a full
@@ -1506,7 +1568,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
       reportActionError(i18nT('components.markdownPanel.binary_file_cannot_be_added'))
       return
     }
-    if (dirty) await handleSave()
+    if (dirty && !(await handleSave())) return
     artifactState.snapshot()
   }, [undecodedBytes, dirty, handleSave, artifactState, reportActionError])
 
@@ -1621,6 +1683,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
               </div>
             </div>
           </div>
+          {staleNotice}
           {lastCopy && <MissingFileBanner onDownload={downloadLastCopy} onCopy={() => { void copyLastCopy() }} copied={lastCopyCopied} partial={partialCopy} />}
           {/* In markdown preview the scroll box runs flush to the panel's right
               border so the outline rail sits on that edge; pr-6 keeps the text
@@ -1639,7 +1702,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
             {viewBuilt && !showBinaryCard && !zeroDiff && !diffUnavailable && !(diffChecking && diffData == null) && (
               <DiffViewBlock flush sideBySide={diffSplit} diffMode={diffViewShown} fileName={fileName} originalContent={originalContent} content={comparedContent} gitPatch={gitPatch} lineNums={lineNums} wordWrap={wordWrap} collapseUnchanged={collapseUnchanged} autoLineByLine={active} pagedPath={pagedDiffPath} pagedView={pagedDiffView} gatewayPath={gatewayPairPath} />
             )}
-            {viewBuilt && previewShown && <ImageCommentCtx.Provider value={imageCommentHost}><ContentRenderer flush themeScope isRichType={isRichType} richSource={canEditRich && editing} truncated={partial === 'truncated'} placeholder={placeholder} fileType={fileType} filePath={filePath} content={content} editing={editing} lang={lang} lineNums={lineNums} wordWrap={wordWrap} onChange={handleChange} onSave={handleSave}
+            {viewBuilt && previewShown && <ImageCommentCtx.Provider value={imageCommentHost}><ContentRenderer flush themeScope isRichType={isRichType} richSource={canEditRich && editing} truncated={partial === 'truncated'} placeholder={placeholder} fileType={fileType} filePath={filePath} content={content} editing={editing} lang={lang} lineNums={lineNums} wordWrap={wordWrap} onChange={handleChange} onSave={handleEditorSave}
               diffBase={diffMode && editing && !liveDiffTooLargeText ? (originalContent || null) : undefined} diffSplit={diffSplit} diffExpandUnchanged={!collapseUnchanged} onLiveDiffDegraded={reportLiveDiffDegraded}
               previewRef={previewRef} displayContent={displayContent} isMarkdown={isMarkdown} frontmatterStrip={markdownPreview} onFileOpen={onFileOpen} onFolderOpen={onFolderOpen} markdownClassName="msg-content text-sm leading-relaxed" editorRef={setRevealEditor} /></ImageCommentCtx.Provider>}
           </div>
@@ -1723,7 +1786,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
             <button className="p-1.5 rounded-md border border-border text-muted hover:text-text hover:border-border-strong cursor-pointer transition-all" onClick={() => { void guardDraft(() => setFullscreen(false)) }} title={i18nT('components.markdownPanel.exit_full_screen_esc')} aria-label={i18nT('components.markdownPanel.exit_full_screen')}><Minimize2 size={14} /></button>
           </div>
         </div>
-        {panelNotices && <div className="px-16">{panelNotices}</div>}
+        {(panelNotices || staleNotice) && <div className="px-16">{panelNotices}{staleNotice}</div>}
         {isMarkdown && !editing && onSubmitComments && hint.show && <div className="px-16"><CommentHint image={hint.image} isNew={hint.isNew} onDismiss={hint.dismiss} /></div>}
         {lastCopy && <div className="px-4 sm:px-16"><MissingFileBanner onDownload={downloadLastCopy} onCopy={() => { void copyLastCopy() }} copied={lastCopyCopied} partial={partialCopy} /></div>}
         {/* Body */}
@@ -1739,7 +1802,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
             {!showBinaryCard && liveDiffTooLargeText && (liveDiffRefused ? <div className="px-3 pt-2"><ErrorNotice message={liveDiffTooLargeText} askAgent={false} testId="markdown-panel-live-diff-refused-fullscreen" /></div> : <p className="px-3 pt-2 text-[12px] text-muted" role="note" data-testid="markdown-panel-live-diff-too-large-fullscreen">{liveDiffTooLargeText}</p>)}
             {!showBinaryCard && diffNoBaselineText && !editing && <ZeroDiffNotice message={diffNoBaselineText} onExitDiff={readOnly ? undefined : toggleDiffMode} />}
             {!showBinaryCard && !zeroDiff && !diffUnavailable && !(diffChecking && diffData == null) && <DiffViewBlock sideBySide={diffSplit} diffMode={diffViewShown} fileName={fileName} originalContent={originalContent} content={comparedContent} gitPatch={gitPatch} lineNums={lineNums} wordWrap={wordWrap} collapseUnchanged={collapseUnchanged} autoLineByLine={active} pagedPath={pagedDiffPath} pagedView={pagedDiffView} gatewayPath={gatewayPairPath} />}
-            {previewShown && <ImageCommentCtx.Provider value={imageCommentHost}><ContentRenderer themeScope isRichType={isRichType} richSource={canEditRich && editing} truncated={partial === 'truncated'} placeholder={placeholder} fileType={fileType} filePath={filePath} content={content} editing={editing} lang={lang} lineNums={lineNums} wordWrap={wordWrap} onChange={handleChange} onSave={handleSave}
+            {previewShown && <ImageCommentCtx.Provider value={imageCommentHost}><ContentRenderer themeScope isRichType={isRichType} richSource={canEditRich && editing} truncated={partial === 'truncated'} placeholder={placeholder} fileType={fileType} filePath={filePath} content={content} editing={editing} lang={lang} lineNums={lineNums} wordWrap={wordWrap} onChange={handleChange} onSave={handleEditorSave}
               diffBase={diffMode && editing && !liveDiffTooLargeText ? (originalContent || null) : undefined} diffSplit={diffSplit} diffExpandUnchanged={!collapseUnchanged} onLiveDiffDegraded={reportLiveDiffDegraded}
               previewRef={fullscreenPreviewRef} displayContent={displayContent} isMarkdown={isMarkdown} frontmatterStrip={markdownPreview} onFileOpen={fullscreenFileOpen} onFolderOpen={fullscreenFolderOpen} previewStyle={mdPreviewStyle} editorRef={setRevealEditor} /></ImageCommentCtx.Provider>}
           </div>

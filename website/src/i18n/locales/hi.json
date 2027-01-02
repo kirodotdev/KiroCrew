@@ -4322,6 +4322,9 @@
     "markdownPanel": {
       "open_in_remote_editor": "{{editor}} में खोलो",
       "partial_copy_cannot_save": "इस फ़ाइल का केवल कुछ हिस्सा लोड हुआ ({{reason}})। इसे डिस्क पर मौजूद फ़ाइल के ऊपर सहेजा नहीं जा सकता।",
+      "file_changed_on_disk": "तुम्हारे खोलने या पिछली बार सेव करने के बाद डिस्क पर फ़ाइल बदल गई।",
+      "reload_from_disk": "फिर से लोड करो",
+      "overwrite_disk": "ओवरराइट करो",
       "partial_copy_preview": "प्रीव्यू इस फ़ाइल का केवल कुछ हिस्सा दिखाता है ({{reason}})। पूरी फ़ाइल के लिए उसे ⋯ मेन्यू से डाउनलोड करो।",
       "add_to_artifact_library": "आर्टिफ़ैक्ट लाइब्रेरी में जोड़ें",
       "add_to_artifacts": "आर्टिफ़ैक्ट में जोड़ें",

@@ -2695,6 +2695,9 @@
     "markdownPanel": {
       "open_in_remote_editor": "Open in {{editor}}",
       "partial_copy_cannot_save": "Only part of this file was loaded ({{reason}}). It can't be saved over the file on disk.",
+      "file_changed_on_disk": "The file changed on disk since you opened or last saved it.",
+      "reload_from_disk": "Reload",
+      "overwrite_disk": "Overwrite",
       "partial_copy_preview": "The preview shows only part of this file ({{reason}}). Download the file from the ⋯ menu for all of it.",
       "add_to_artifact_library": "Add to artifact library",
       "adding": "Adding…",

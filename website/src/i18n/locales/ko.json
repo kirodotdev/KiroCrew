@@ -4239,6 +4239,9 @@
     "markdownPanel": {
       "open_in_remote_editor": "{{editor}}에서 열기",
       "partial_copy_cannot_save": "이 파일의 일부만 불러왔습니다({{reason}}). 디스크의 파일 위에 저장할 수 없습니다.",
+      "file_changed_on_disk": "파일을 열거나 마지막으로 저장한 후 디스크에서 변경되었습니다.",
+      "reload_from_disk": "다시 불러오기",
+      "overwrite_disk": "덮어쓰기",
       "partial_copy_preview": "미리 보기에는 이 파일의 일부만 표시됩니다({{reason}}). 전체를 보려면 ⋯ 메뉴에서 파일을 다운로드하세요.",
       "add_to_artifact_library": "아티팩트 라이브러리에 추가",
       "add_to_artifacts": "아티팩트에 추가",

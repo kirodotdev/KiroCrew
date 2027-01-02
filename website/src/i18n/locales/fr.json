@@ -4405,6 +4405,9 @@
     "markdownPanel": {
       "open_in_remote_editor": "Ouvrir dans {{editor}}",
       "partial_copy_cannot_save": "Seule une partie de ce fichier a été chargée ({{reason}}). Elle ne peut pas être enregistrée par-dessus le fichier sur le disque.",
+      "file_changed_on_disk": "Le fichier a changé sur le disque depuis que tu l'as ouvert ou enregistré pour la dernière fois.",
+      "reload_from_disk": "Recharger",
+      "overwrite_disk": "Écraser",
       "partial_copy_preview": "L’aperçu n’affiche qu’une partie de ce fichier ({{reason}}). Télécharge le fichier depuis le menu ⋯ pour l’avoir en entier.",
       "add_to_artifact_library": "Ajouter à la bibliothèque d'artefacts",
       "add_to_artifacts": "Ajouter aux artefacts",

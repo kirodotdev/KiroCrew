@@ -459,7 +459,7 @@ describe('MarkdownPanel — save and cancel', () => {
     const onSave = vi.fn(async () => {})
     mountDirty({ onSave })
     fireEvent.click(screen.getByText('Save'))
-    await waitFor(() => expect(onSave).toHaveBeenCalledWith('/tmp/notes.md', 'edited body'))
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith('/tmp/notes.md', 'edited body', 'disk body'))
   })
 
   it('surfaces the failure message when the save is rejected', async () => {
@@ -1187,7 +1187,7 @@ describe('MarkdownPanel — artifact promotion', () => {
     await screen.findByLabelText('Open as artifact')
     openPanelMenu()
     fireEvent.click(await screen.findByText('Snapshot version'))
-    await waitFor(() => expect(onSave).toHaveBeenCalledWith('/tmp/notes.md', 'edited body'))
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith('/tmp/notes.md', 'edited body', 'disk body'))
     expect(api.updateArtifact).toHaveBeenCalled()
   })
 })

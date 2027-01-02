@@ -189,7 +189,7 @@ function FileTabBody({ tab, active, slot, projectDir, scrollMemoryKey, onContent
    *  binary verdict of that read moves with both. */
   onDiskContent: (c: string, binary?: boolean, partial?: PartialCause | false) => void
   onDiffModeChange: (diffMode: boolean) => void
-  onFileSave: (fp: string, c: string) => Promise<void>
+  onFileSave: (fp: string, c: string, expected?: string) => Promise<void>
   onFileOpen?: (p: string, opts?: { diffMode?: boolean; line?: number; endLine?: number; replaceId?: string; canReplace?: () => boolean }) => void
   /** The header path menu's "Show folder in side panel" target. */
   onFolderOpen?: (p: string) => void
@@ -216,6 +216,10 @@ function FileTabBody({ tab, active, slot, projectDir, scrollMemoryKey, onContent
   }, [onPanelHandle, tabId])
   return (
     <MarkdownPanel
+      // Keyed by chat: tab bodies are keyed by tab id only, so two chats'
+      // `file:/x` tabs would share one panel, and a save finishing in one chat
+      // would move the baseline the other chat's next save expects.
+      key={slot}
       ref={setPanelRef}
       embedded
       active={active}
@@ -379,7 +383,7 @@ function TabBody({ tab, active, slot, browserFollowKeys, browserFollowTitles, pr
   /** Folder tabs navigate internally; lift the new cwd back to the tab record
    *  so the strip label tracks where the user actually is. */
   onPathChange: (p: string) => void
-  onFileSave: (fp: string, c: string) => Promise<void>
+  onFileSave: (fp: string, c: string, expected?: string) => Promise<void>
   onFileOpen?: (p: string, opts?: { diffMode?: boolean; line?: number; endLine?: number; replaceId?: string; canReplace?: () => boolean }) => void
   /** Open a directory as a folder tab: the file tab header's "Show folder in
    *  side panel" row. */

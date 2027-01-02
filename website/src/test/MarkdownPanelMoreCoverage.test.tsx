@@ -139,6 +139,9 @@ function installFetch() {
   }))
 }
 
+/** For a lookup that waits on a chain of queries. */
+const CHAIN = { timeout: 5_000 }
+
 const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 
 /** Renders the current pathname so a navigate() can be asserted on. */
@@ -269,6 +272,7 @@ interface MountOpts {
   content?: string
   savedBaseline?: string
   onRefresh?: (p: string) => Promise<void>
+  onSave?: (p: string, c: string, expected?: string) => Promise<void>
   onContentChange?: (c: string) => void
   onSubmitComments?: (m: string) => void
   initialDiffMode?: boolean
@@ -279,7 +283,7 @@ function panelProps(opts: MountOpts) {
     filePath: opts.filePath ?? '/tmp/notes.md',
     content: opts.content ?? '# Title\n\nalpha beta gamma\n',
     onContentChange: opts.onContentChange ?? vi.fn(),
-    onSave: vi.fn(async () => {}),
+    onSave: opts.onSave ?? vi.fn(async () => {}),
     onClose: vi.fn(),
     onRefresh: opts.onRefresh,
     onSubmitComments: opts.onSubmitComments,
@@ -310,6 +314,19 @@ describe('MarkdownPanel — snapshot failure', () => {
     // The failure lands in the panel's shared ErrorNotice, not a blocking alert.
     expect(await screen.findByTestId('markdown-panel-action-error')).toHaveTextContent('artifact is read-only')
     expect(window.alert).not.toHaveBeenCalled()
+  })
+
+  it('takes no snapshot when the save before it is refused', async () => {
+    vi.mocked(api.artifacts).mockResolvedValue({ artifacts: [{ slug: 'notes-md', name: 'notes.md' }] } as never)
+    const onSave = vi.fn(async () => { throw Object.assign(new Error('changed'), { code: 'file_changed' }) })
+    mountPanel({ content: 'edited body', savedBaseline: 'disk body', onSave })
+    // Chained: the artifact list query, then the detail query for its row.
+    await screen.findByLabelText('Open as artifact', undefined, CHAIN)
+    openPanelMenu()
+    fireEvent.click(await screen.findByText('Snapshot version'))
+    await screen.findByTestId('markdown-panel-stale-save')
+    expect(onSave).toHaveBeenCalledWith('/tmp/notes.md', 'edited body', 'disk body')
+    expect(api.updateArtifact).not.toHaveBeenCalled()
   })
 })
 

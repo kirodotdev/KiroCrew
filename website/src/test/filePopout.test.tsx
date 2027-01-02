@@ -146,7 +146,7 @@ describe('popping a side-panel file out to its own window', () => {
 
     await act(async () => { fireEvent.click(screen.getAllByRole('button', { name: 'Save' })[0]) })
     expect(fetchMock).toHaveBeenCalledWith('/api/file-write?slot=chat-1', expect.objectContaining({
-      method: 'POST', body: JSON.stringify({ path: '/w/main.py', content: 'print(2)\n' }),
+      method: 'POST', body: JSON.stringify({ path: '/w/main.py', content: 'print(2)\n', expected: 'print(1)\n' }),
     }))
     await waitFor(() => expect(closeAsks()).toBe(false))
   })
