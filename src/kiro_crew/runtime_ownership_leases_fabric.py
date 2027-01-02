@@ -1284,17 +1284,20 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         it back for teardown, and the live engine kept owning its sessions: a new
         engine that loaded one had its prompts refused ("loaded in another program").
         Each of *session_keys* waits for this reap before it is placed again
-        (:meth:`_await_reap`). Needs a running loop; without one nothing is done.
+        (:meth:`_await_reap`), whoever's start found the runtime dead
+        (``cpu_lane.outliving_task``). Needs a running loop; without one nothing is done.
         """
+        from kiro_crew.cpu_lane import outliving_task
+
         process = getattr(runtime, "_process", None)
         kill = getattr(runtime, "kill", None)
         if process is None or getattr(process, "returncode", 0) is not None or kill is None:
             return
         try:
-            loop = asyncio.get_running_loop()
+            asyncio.get_running_loop()
         except RuntimeError:
             return
-        task = loop.create_task(self._reap(runtime, process))
+        task = outliving_task(self._reap(runtime, process))
         self._reaps.add(task)
         for session_key in session_keys:
             self._reaping.setdefault(session_key, set()).add(task)

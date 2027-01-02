@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any, cast
 from kiro_crew import platform_compat
 from kiro_crew.acp.runtime_process_tree import _direct_children
 from kiro_crew.acp.types import ACP_BACKEND_KAS, METHOD_CANCEL, METHOD_INITIALIZE, METHOD_PROMPT
+from kiro_crew.cpu_lane import outliving_task
 from kiro_crew.platform_compat_stopped import process_is_stopped
 from kiro_crew.platform_compat_tree_end import freeze_tree
 from kiro_crew.runtime_ownership import authorize_runtime_kill, table
@@ -81,13 +82,15 @@ _watches: "weakref.WeakKeyDictionary[Any, _Watch]" = weakref.WeakKeyDictionary()
 
 
 def note_ask(runtime: AcpRuntime, method: str, request_id: int) -> None:
-    """*runtime* is being sent *method* as *request_id*: watch it until it answers."""
+    """*runtime* is being sent *method* as *request_id*: watch it until it answers.
+
+    The watch is every chat's on the engine, whoever asked first (``outliving_task``)."""
     if method in (PROBE_METHOD, METHOD_INITIALIZE):
         return
     watch = _watches.setdefault(runtime, _Watch())
     watch.asks[request_id] = method != METHOD_PROMPT
     if watch.task is None or watch.task.done():
-        watch.task = asyncio.ensure_future(_watch(runtime, watch))
+        watch.task = outliving_task(_watch(runtime, watch))
 
 
 def note_notification(runtime: AcpRuntime, method: str, params: dict[str, Any]) -> None:

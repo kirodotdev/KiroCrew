@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING
 
+from kiro_crew.cpu_lane import outliving_task
+
 if TYPE_CHECKING:
     from kiro_crew.acp.runtime import AcpRuntime
 
@@ -40,7 +42,8 @@ def record_tree_queued(self: AcpRuntime, *, retry_when_empty: bool = False) -> N
         self._tree_scan_queued = None
         await self._snapshot_descendants(retry_when_empty=self._tree_scan_queued_retry)
 
-    task = asyncio.ensure_future(_pass())
+    # Every kill of the runtime waits for it, whichever start asked.
+    task = outliving_task(_pass())
     self._tree_scan_queued = task
     scans.add(task)
     task.add_done_callback(scans.discard)

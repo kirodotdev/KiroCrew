@@ -37,6 +37,7 @@ from kiro_crew.acp.kas_mcp_session_scope import (
     scope_owner,
     scope_stdio_servers,
 )
+from kiro_crew.cpu_lane import outliving_task
 from kiro_crew.edition_locks import runtime_fabric_on
 
 #: The longest a session start waits for running launchers' answers, all keys together.
@@ -133,11 +134,12 @@ async def _ask(key: str) -> bool:
 def _shared_ask(key: str) -> asyncio.Task[bool]:
     # shortcut: a start joins an ask begun just before it, which a change made in
     # between those two moments can miss; a start of its own per session would ask
-    # each running server once per session start.
+    # each running server once per session start. Shared, it is no one start's work
+    # (``outliving_task``).
     slot = (id(asyncio.get_running_loop()), key)
     task = _IN_FLIGHT.get(slot)
     if task is None or task.done():
-        task = asyncio.ensure_future(_ask(key))
+        task = outliving_task(_ask(key))
         _IN_FLIGHT[slot] = task
         task.add_done_callback(
             lambda done: _IN_FLIGHT.pop(slot, None) if _IN_FLIGHT.get(slot) is done else None

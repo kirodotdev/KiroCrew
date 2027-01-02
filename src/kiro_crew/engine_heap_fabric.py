@@ -38,6 +38,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Iterable
 
+from kiro_crew.cpu_lane import outliving_task
+
 if TYPE_CHECKING:
     from kiro_crew.runtime_ownership_leases_fabric import _Entry
 
@@ -262,8 +264,8 @@ class EngineHeap:
         self.limits = {p: v for p, v in self.limits.items() if p in pids}
         self._full &= pids
         if known := {sid: self.histories.get(sid) for sid in wanted if sid != own}:
-            loop = asyncio.get_running_loop()
-            self._look = loop.run_in_executor(None, _read_histories, known, self._reading)
+            # Every placement's look, whichever start begins it.
+            self._look = outliving_task(asyncio.to_thread(_read_histories, known, self._reading))
             self._look.add_done_callback(self._looked)
 
     def _looked(self, look: asyncio.Future[_Histories]) -> None:

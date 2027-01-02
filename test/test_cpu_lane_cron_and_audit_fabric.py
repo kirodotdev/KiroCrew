@@ -1,8 +1,9 @@
 """What background work starts and must not be late is held at no gate of the CPU lane.
 
 A task and a thread call copy their creator's context, its work class included. The cron
-timer a finished run arms, and the audit row a background turn writes, would therefore
-wait at the gate that holds background calls while a person's turn is built
+timer a finished run arms, the audit row a background turn writes, and the work on a
+shared engine that a background turn starts and every chat there waits for would
+therefore wait at the gate that holds background calls while a person's turn is built
 (``cpu_lane.ThreadGate``).
 """
 
@@ -10,14 +11,20 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, Awaitable, Callable
 
 import pytest
 
-from kiro_crew import cpu_lane
+from kiro_crew import cpu_lane, engine_heap_fabric
+from kiro_crew.acp import engine_stuck_fabric, fabric_runtime_wire, kas_mcp_list_ask
+from kiro_crew.acp.fabric_runtime_tree_kill import record_tree_queued
+from kiro_crew.acp.runtime import AcpRuntime
+from kiro_crew.acp.runtime_tree_kill import wait_tree_recorded
 from kiro_crew.cron import CronService
 from kiro_crew.dashboard.session_control_parts import caller_access
 from kiro_crew.enqueue_only_pool_fabric import GatedEnqueueOnlyThreadPoolExecutor
+from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.testing.wait import (
     FALLBACK_TIMEOUT_SECS,
@@ -29,15 +36,23 @@ from kiro_crew.testing.wait import (
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
 
-@pytest.mark.asyncio
-async def test_an_audit_row_of_background_work_is_held_at_no_gate(monkeypatch):
-    """It names the time it is written at. The work that writes it is held as before."""
+def _background_beside_a_person(monkeypatch: pytest.MonkeyPatch) -> cpu_lane.ThreadGate:
+    """The caller is background work, and a person's turn is being built: the gate of the
+    loop's default pool, which now holds each call the caller makes."""
     monkeypatch.setattr(cpu_lane, "THREAD_HOLD_MAX_SECS", FALLBACK_TIMEOUT_SECS)
     gate = cpu_lane.ThreadGate()
     gate.person_started()
-    loop = asyncio.get_running_loop()
-    loop.set_default_executor(GatedEnqueueOnlyThreadPoolExecutor(2, "mc-default", gate=gate))
+    pool = GatedEnqueueOnlyThreadPoolExecutor(2, "mc-default", gate=gate)
+    asyncio.get_running_loop().set_default_executor(pool)
     cpu_lane.set_priority(StartPriority.BACKGROUND)
+    return gate
+
+
+@pytest.mark.asyncio
+async def test_an_audit_row_of_background_work_is_held_at_no_gate(monkeypatch):
+    """It names the time it is written at. The work that writes it is held as before."""
+    gate = _background_beside_a_person(monkeypatch)
+    loop = asyncio.get_running_loop()
     held, written = threading.Event(), threading.Event()
     before = loop.run_in_executor(None, held.set)
     caller_access._sel_off_loop(written.set, "a row")
@@ -47,6 +62,74 @@ async def test_an_audit_row_of_background_work_is_held_at_no_gate(monkeypatch):
     gate.person_ended()
     await await_until(before)
     await await_until(after)
+
+
+def _frozen_engine_watch(monkeypatch: pytest.MonkeyPatch, call: Callable[[], None]) -> Any:
+    engine = AcpRuntime(work_dir=".")
+    monkeypatch.setattr(engine_stuck_fabric, "_watch", lambda *_: asyncio.to_thread(call))
+    engine_stuck_fabric.note_ask(engine, "session/load", 1)
+    return engine_stuck_fabric._watches[engine].task
+
+
+def _dead_engine_reap(_monkeypatch: pytest.MonkeyPatch, call: Callable[[], None]) -> Any:
+    process = SimpleNamespace(returncode=None)
+
+    async def kill(**_named: Any) -> None:
+        await asyncio.to_thread(call)
+        process.returncode = 0
+
+    table = FabricRuntimeOwnership()
+    table._reap_dead(SimpleNamespace(_process=process, kill=kill), ["dashboard:chat-a"])
+    return table._await_reap("dashboard:chat-a")
+
+
+def _engine_cpu_reading(monkeypatch: pytest.MonkeyPatch, call: Callable[[], None]) -> Any:
+    monkeypatch.setattr(fabric_runtime_wire, "_tree_cpu", lambda _pid: call())
+    return fabric_runtime_wire._shared_tree_cpu(SimpleNamespace(), 1, newer_than=0)
+
+
+def _tool_list_ask(monkeypatch: pytest.MonkeyPatch, call: Callable[[], None]) -> Any:
+    monkeypatch.setattr(kas_mcp_list_ask, "running_launchers", lambda _key: call() or [])
+    return kas_mcp_list_ask._shared_ask("a-server")
+
+
+def _tree_record_a_kill_waits_for(_monkeypatch: pytest.MonkeyPatch, call: Any) -> Any:
+    async def snapshot(**_named: Any) -> None:
+        await asyncio.to_thread(call)
+
+    engine: Any = SimpleNamespace(_snapshot_descendants=snapshot)
+    record_tree_queued(engine)
+    return wait_tree_recorded(engine)
+
+
+def _open_histories_look(monkeypatch: pytest.MonkeyPatch, call: Callable[[], None]) -> Any:
+    monkeypatch.setattr(engine_heap_fabric, "_read_histories", lambda *_: call() or {})
+    heap = engine_heap_fabric.EngineHeap(arriving={"dashboard:chat-a": ("a-session", 0.0)})
+    heap._look_at_all([], set(), 0.0, "")
+    return heap._look
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "start",
+    [
+        _frozen_engine_watch,
+        _dead_engine_reap,
+        _engine_cpu_reading,
+        _tool_list_ask,
+        _tree_record_a_kill_waits_for,
+        _open_histories_look,
+    ],
+)
+async def test_what_every_chat_on_an_engine_waits_for_is_held_at_no_gate(monkeypatch, start):
+    """Background work came first and started it. The person's turn that is being built can
+    be the one waiting for it, and would hold up its own answer."""
+    gate = _background_beside_a_person(monkeypatch)
+    ran = threading.Event()
+    waited_for: Awaitable[Any] = asyncio.ensure_future(start(monkeypatch, ran.set))
+    await async_wait_until(lambda: ran.is_set() or gate._held)
+    assert not gate._held
+    await finished(waited_for, "what the chats wait for")
 
 
 async def _timer_after_a_run(service: CronService) -> "asyncio.Task[None]":

@@ -213,6 +213,9 @@ once (`PROBE_METHOD`), and has two verdicts:
   reading of a tree's CPU, so there the silent verdict takes the 120 s.
 - **A pause of the gateway or of the host is not silence.** A look counts at most two
   seconds, on the clock that stops while the host sleeps.
+- **The watch is every chat's**, whoever asked first. So it keeps no class
+  (`cpu_lane.outliving_task`, [acp-client](acp-client.md)), and neither does the reap of a
+  dead engine below: no look of theirs waits for a person's turn to be built.
 - **A model that thinks is not silence** either: the probe is answered meanwhile. While
   only prompts are owed the silent verdict needs an engine that answered a probe before,
   and a harness never measured to answer an unknown request (any but KAS) is judged by the

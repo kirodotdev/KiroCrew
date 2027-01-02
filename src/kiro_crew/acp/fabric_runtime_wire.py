@@ -12,6 +12,8 @@ import sys
 import time
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
+from kiro_crew.cpu_lane import outliving_task
+
 if TYPE_CHECKING:
     from kiro_crew.acp.runtime import AcpRuntime
 
@@ -174,7 +176,8 @@ async def _shared_tree_cpu(
         seq = int(getattr(runtime, "_tree_cpu_seq", 0) or 0) + 1
         runtime._tree_cpu_seq = seq
         submitted = _now()
-        future = asyncio.ensure_future(asyncio.to_thread(_timed_tree_cpu, pid))
+        # Every writer's reading, whichever asked first.
+        future = outliving_task(asyncio.to_thread(_timed_tree_cpu, pid))
 
         def _keep(done: asyncio.Future[tuple[float, int | None]], seq: int = seq) -> None:
             if not done.cancelled() and done.exception() is None:

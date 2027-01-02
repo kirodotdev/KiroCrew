@@ -9324,8 +9324,18 @@ waited out the 2 s hold behind that chat's own turn: about six in a row, 12-13 s
 one `session/load`. The start that opened the engine keeps its mark. The stderr drain
 and the exit watch stay in the starter's context: the drain's one thread call records
 a refused start that nobody waits on, and the watch makes none. A task or thread that
-outlives a marked start and then answers other sessions takes the same helper. With
-the fabric off the reader is a plain task, as on main.
+outlives a marked start and then answers other sessions takes the same helper. So does
+work on an engine that the first to ask starts and every chat there waits for: the watch
+that ends a stuck one (`engine_stuck_fabric.note_ask`), the reap of a dead one
+(`FabricRuntimeOwnership._reap_dead`), the record of its process tree that each kill
+waits for (`fabric_runtime_tree_kill.record_tree_queued`), the reading of that tree's
+CPU for a stalled write (`fabric_runtime_wire._shared_tree_cpu`), the ask for a server's
+tool lists (`kas_mcp_list_ask._shared_ask`) and a placement's look at the open sessions'
+histories (`engine_heap_fabric.EngineHeap._look_at_all`). With the class of a background
+turn that came first, each would be held behind the very person waiting for it: a
+stopped engine is then found after 15 s, not 9 s, and a chat of a dead one is placed
+after 4 to 6 s, not at once (`test_cpu_lane_cron_and_audit_fabric.py`). With the fabric
+off the reader is a plain task, as on main.
 
 **An agent file KAS skipped is logged, not dropped.** KAS rescans the agents
 directories on every `session/new` and reports each file it cannot load as
