@@ -268,8 +268,12 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: config owner, ``kiro_crew.config.sections_dashboard_favorites``, which the sections
 #: facade imports with the rest of its owners; every module it imports was loaded
 #: already, so that one file is the whole rise.
+#: Raised by 1 for ``mcp-core`` (536 to 537): the wrapper payload reader
+#: ``security.shell_normalizer_wrappers`` is a new owner the shell reader and
+#: ``security.argv_rules`` import at load; the module count rose by that one file
+#: and nothing new loads. The other servers had room.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 536,
+    "mcp-core": 537,
     "mcp-cron": 390,
     "mcp-guide": 384,
     "mcp-mate": 388,

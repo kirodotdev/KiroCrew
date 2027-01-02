@@ -161,7 +161,6 @@ def test_a_local_git_read_at_a_variable_dir_after_a_shell_script_is_allowed(cmd)
         "git -C $R log",
         "git -C ${R} diff --stat",
         'git -C "$@" log',
-        'pwsh -C "$R"',
         'fish -C "$R"',
         'make -C "$R"',
         "git -C $R fetch",
@@ -194,6 +193,19 @@ def test_an_unread_part_after_a_variable_dir_is_still_refused(tail):
     cmd = "bash build.sh && " + tail
     assert is_denied(cmd) is not None, cmd
     assert security._is_git_tar_to_self(cmd.lower(), raw_text=cmd), cmd
+
+
+def test_a_powershell_command_flag_reads_the_same_in_any_case():
+    # PowerShell reads ``-C`` as ``-c`` (``-Command``), so both walks find the same
+    # ``$R`` payload and the line is judged as ``pwsh -c "$R"`` and ``bash -c "$R"``
+    # are. Before the wrapper reader, only the lowered walk paired, and the mismatch
+    # refused it.
+    for cmd in ('bash build.sh && pwsh -C "$R"', 'bash build.sh && pwsh -c "$R"'):
+        assert security._is_git_tar_to_self(cmd.lower(), raw_text=cmd) == (
+            security._is_git_tar_to_self(
+                'bash build.sh && bash -c "$r"', raw_text='bash build.sh && bash -c "$R"'
+            )
+        ), cmd
 
 
 def _repeated_use_line(uses: int, length: int) -> str:
