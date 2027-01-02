@@ -1155,6 +1155,7 @@
       "add_files_options": "Add files & options",
       "allow_once": "Allow once",
       "allow_session": "Allow for this session",
+      "annotate": "Annotate",
       "scope_commands": "all {{command}} commands",
       "allow_session_for": "Allow for this session: {{scopes}}",
       "attach_files": "Attach files",
@@ -2968,15 +2969,20 @@
     },
     "sketchDialog": {
       "title": "Sketch pad",
+      "annotate_title": "Annotate image",
+      "attach_original_too": "Attach original too",
       "draw_something_first": "Draw something first",
       "loading": "Loading sketch pad…",
+      "loading_image": "Opening the image…",
+      "image_removed": "The image is no longer on the canvas — undo to bring it back",
       "export_failed": "Couldn't export the sketch — try again",
       "insert_hint": "Attaches the image plus an editable source file your crew can read as data",
       "attach_to_message": "Attach to message",
       "new_sketch": "New sketch",
       "confirm_discard": "Discard drawing",
       "already_attached": "Attached — edit the canvas to sketch again",
-      "load_failed": "Couldn't load the sketch pad — check your connection and reload the page"
+      "load_failed": "Couldn't load the sketch pad — check your connection and reload the page",
+      "image_load_failed": "Couldn't open this image — remove it and attach it again"
     },
     "directDeploy": {
       "deploy_via_agent": "Deploy via agent",

@@ -1,5 +1,5 @@
 import type { ReactNode, Ref } from 'react'
-import { X } from 'lucide-react'
+import { X, type LucideIcon } from 'lucide-react'
 import { fileTypeIcon, fileTypeLabel } from '../../lib/fileTypeIcon'
 
 /** The one tile shape every composer attachment uses: staged file, folder and
@@ -7,16 +7,25 @@ import { fileTypeIcon, fileTypeLabel } from '../../lib/fileTypeIcon'
  *  one height and an upload finishing does not move its neighbours. */
 export const TILE_BOX = 'group/preview relative shrink-0 h-16 rounded-lg bg-bg-elevated ring-1 ring-inset ring-border'
 
-/** The corner ✕ shared by every tile: remove a staged file, cancel an upload. */
-export function TileCornerButton({ label, onClick }: { label: string; onClick: (e: React.MouseEvent<HTMLButtonElement>) => void }) {
+/** The corner control shared by every tile: by default the top-right ✕ that
+ *  removes a staged file or cancels an upload. An image tile puts its Annotate
+ *  pencil in the bottom-right corner in the same look, above the "resized"
+ *  bar that spans the tile's bottom edge. */
+export function TileCornerButton({ label, onClick, icon: Icon = X, corner = 'top' }: {
+  label: string
+  onClick: (e: React.MouseEvent<HTMLButtonElement>) => void
+  icon?: LucideIcon
+  corner?: 'top' | 'bottom'
+}) {
+  const place = corner === 'top' ? '-top-1.5 z-10' : '-bottom-1.5 z-20'
   return (
     <button
       type="button"
       aria-label={label}
       title={label}
       onClick={onClick}
-      className="absolute -top-1.5 -right-1.5 z-10 grid place-items-center size-5 rounded-full bg-bg-elevated ring-1 ring-border text-muted hover:text-text cursor-pointer focus-ring-accent"
-    ><X size={12} aria-hidden="true" /></button>
+      className={`absolute ${place} -right-1.5 grid place-items-center size-5 rounded-full bg-bg-elevated ring-1 ring-border text-muted hover:text-text cursor-pointer focus-ring-accent`}
+    ><Icon size={12} aria-hidden="true" /></button>
   )
 }
 

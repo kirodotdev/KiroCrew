@@ -10205,6 +10205,33 @@ bytes are left to send. A request reports its start when it is sent, so one that
 never reaches the gateway stalls too; files still being prepared (a HEIC conversion,
 a resize) are not sent yet and do not.
 
+A staged image tile in a composer that can upload (`ChatInput`: the main chat, split
+panes, the side chat and the crew window; not an app's `ChatEmbed`) carries an
+Annotate pencil in its bottom-right corner (`useImageAnnotation`). A click opens
+the Sketch pad at once on an "Opening the image…" status while the image is read
+from the same `/api/file-raw` address as the thumbnail; the pad (`SketchDialog`
+with `background`) then shows it as one locked Excalidraw element at its own
+pixel size, zoomed to fit the pad, so a stray drag cannot move it. Attach stays
+held until something is drawn on top, and while the image itself is on the
+canvas: the canvas menu offers no "Reset the canvas", and if "Unlock all" lets
+the image be deleted, the header says to undo. Attach exports one PNG with no
+padding (a stroke past the image's edge widens it) and no `.excalidraw` sidecar,
+which would carry the image again, and stages it through the same upload. By
+default it replaces the original, but only once the annotated copy is in the
+staged list, so a failed or cancelled upload leaves the original in place; the
+copy is recognised by the upload result's resize record or its stem, since a
+PNG over the byte cap lands re-encoded as `.jpg`. "Attach original too" keeps
+both. Enter does what Attach does, checkbox included, and does nothing while
+Attach is held. It is taken in the capture phase, so a shape the canvas still
+has selected attaches instead of starting a text label in it. A text label being
+typed, a line being edited, a modified Enter (Cmd/Ctrl+Enter is Excalidraw's line
+editor), an IME composition and a focused button or text field keep their own
+Enter. The free sketch pad keeps Excalidraw's Enter. Focus goes back to the
+pencil on Cancel. An annotation is never written to
+the free sketch's `mc-sketch-scene` storage and offers no "New sketch". An image
+that cannot be read, or has no size of its own (an SVG without one), opens the
+pad on an `ErrorNotice` instead. Paste, drop and the file picker are unchanged.
+
 Audio upload accepts `.mp3`, `.m4a`, `.wav`, `.ogg`, `.oga`, `.opus`, and `.flac`.
 `_sniff_media_type` validates each container family before any bytes reach the
 unpublished temp file;

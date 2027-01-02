@@ -7,6 +7,7 @@ import { safeGetItem, safeSetItem } from '../utils/safeStorage'
 import { Dialog, DialogContent, DialogTitle } from './ui/dialog'
 import ErrorBoundary from './ErrorBoundary'
 import ErrorNotice from './ErrorNotice'
+import { Checkbox } from './ui'
 import { i18nT } from '../i18n/t'
 import { usePaneOnline } from '../lib/offlineReading'
 import { offlineProps } from '../utils/offline'
@@ -109,14 +110,54 @@ const EXCALIDRAW_LANG: Record<string, string> = {
   ru: 'ru-RU',
 }
 
+/** An image to annotate: the pad opens with it as a locked background. */
+export interface SketchBackground {
+  dataURL: string
+  mimeType: string
+  width: number
+  height: number
+}
+
 interface SketchDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  /** Receives the exported files (PNG + .excalidraw source) on insert. */
-  onInsert: (files: File[]) => void
+  /** Receives the exported files on insert: PNG + .excalidraw source for a
+   *  sketch; for an annotation one PNG, plus whether the person ticked
+   *  "Attach original too". */
+  onInsert: (files: File[], annotation?: { keepOriginal: boolean }) => void
   /** Focused when the dialog closes — the launcher row unmounts with the menu,
    *  so Radix's default restore target is `body`. */
   returnFocusRef?: React.RefObject<HTMLElement | null>
+  /** Annotate this image instead of sketching on a blank canvas. The scene is
+   *  then the image plus what is drawn on it, and lives only for this open:
+   *  it never replaces the free sketch kept in localStorage. */
+  background?: SketchBackground | null
+  /** The image to annotate could not be read: the pad says so instead of
+   *  opening on a blank canvas. */
+  backgroundFailed?: boolean
+  /** The image to annotate is still being read: the dialog opens on a
+   *  loading state, and the pad appears once `background` arrives. */
+  backgroundLoading?: boolean
+}
+
+/** The background image's file id in the annotation scene. */
+const BACKGROUND_FILE_ID = 'annotate-background'
+
+/** Whether a canvas element is the image being annotated. */
+const isBackground = (e: { type: string; fileId?: unknown }) => e.type === 'image' && e.fileId === BACKGROUND_FILE_ID
+
+/** The annotation scene's starting point: the image, locked so a stray drag
+ *  cannot move or delete it, at its own pixel size so the export is the image
+ *  at full resolution. */
+function annotationScene(mod: typeof ExcalidrawModuleType, bg: SketchBackground) {
+  const fileId = BACKGROUND_FILE_ID as never
+  return {
+    elements: mod.convertToExcalidrawElements([
+      { type: 'image', fileId, x: 0, y: 0, width: bg.width, height: bg.height, locked: true },
+    ]),
+    files: { [BACKGROUND_FILE_ID]: { id: fileId, dataURL: bg.dataURL as never, mimeType: bg.mimeType as never, created: Date.now() } },
+    scrollToContent: true,
+  }
 }
 
 /** Where the last scene survives a reload or session switch — the drawing
@@ -178,14 +219,14 @@ function readStoredScene(): StoredScene | null {
  *  dialog can learn that its "draw something first" hint has nothing to point
  *  at. Layout effect, not passive, so the hint is gone in the same paint the
  *  error appears in. */
-function SketchLoadFailed({ onShown, onHandoff }: { onShown: () => void; onHandoff: () => void }) {
+function SketchLoadFailed({ onShown, onHandoff, message }: { onShown: () => void; onHandoff: () => void; message?: string }) {
   useLayoutEffect(() => {
     onShown()
   }, [onShown])
   return (
     <div className="w-full h-full flex items-center justify-center p-6">
       <ErrorNotice
-        message={i18nT('components.sketchDialog.load_failed')}
+        message={message ?? i18nT('components.sketchDialog.load_failed')}
         askAgent
         onHandoff={onHandoff}
       />
@@ -193,7 +234,20 @@ function SketchLoadFailed({ onShown, onHandoff }: { onShown: () => void; onHando
   )
 }
 
-export default function SketchDialog({ open, onOpenChange, onInsert, returnFocusRef }: SketchDialogProps) {
+export default function SketchDialog({ open, onOpenChange, onInsert, returnFocusRef, background = null, backgroundFailed = false, backgroundLoading = false }: SketchDialogProps) {
+  /** Whether the canvas holds something to attach. An annotation needs its
+   *  image AND something drawn on it: the image is one locked element, but
+   *  Excalidraw's "Unlock all" lets it be deleted, and an export without it
+   *  would replace the original with the strokes alone. */
+  const drawable = useCallback((elements: readonly { type: string; fileId?: unknown }[]) => (
+    background ? elements.length > 1 && elements.some(isBackground) : elements.length > 0
+  ), [background])
+  /** The image was on the canvas and is gone: the header says how to get it back. */
+  const [imageGone, setImageGone] = useState(false)
+  const sawBackground = useRef(false)
+  /** The image has been zoomed to fit the pad once; later changes leave the view alone. */
+  const fitted = useRef(false)
+  const [keepOriginal, setKeepOriginal] = useState(false)
   const paneOnline = usePaneOnline()
   const paneOnlineRef = useRef(paneOnline)
   paneOnlineRef.current = paneOnline
@@ -324,7 +378,10 @@ export default function SketchDialog({ open, onOpenChange, onInsert, returnFocus
    *  the previous session would otherwise greet the next open as a stale
    *  red alert. */
   useEffect(() => {
-    if (open) setExportFailed(false)
+    if (open) {
+      setExportFailed(false)
+      setKeepOriginal(false)
+    }
   }, [open])
 
   // The resolved display mode ('dark' | 'light') is what to paint; reading it
@@ -333,20 +390,36 @@ export default function SketchDialog({ open, onOpenChange, onInsert, returnFocus
 
   const handleApi = useCallback((api: ExcalidrawImperativeAPI) => {
     apiRef.current = api
-    setHasElements(api.getSceneElements().length > 0)
-  }, [])
+    setHasElements(drawable(api.getSceneElements()))
+  }, [drawable])
 
   const handleChange = useCallback(() => {
     const api = apiRef.current
     if (!api) return
     const elements = api.getSceneElements()
+    setHasElements(drawable(elements))
+    setAttached(false)
+    if (background) {
+      const image = elements.find(isBackground)
+      if (image) sawBackground.current = true
+      setImageGone(sawBackground.current && !image)
+      // `initialData.scrollToContent` only centres the image at 100 %, and a
+      // staged image (up to 1568 px) is wider than the pad on most screens.
+      // Once it is on the canvas, zoom it to fit, once. `maxZoom: 1` keeps a
+      // small image at its own size instead of blowing it up to fill the pad.
+      if (image && !fitted.current) {
+        fitted.current = true
+        api.scrollToContent([image], { fitToViewport: true, viewportZoomFactor: 0.95, maxZoom: 1, animate: false })
+      }
+    }
+    // An annotation lives only for this open: neither the in-memory scene nor
+    // the stored one may take it, or the + menu pad would reopen on it.
+    if (background) return
     sceneRef.current = {
       elements,
       appState: api.getAppState() as unknown as Record<string, unknown>,
       files: api.getFiles(),
     }
-    setHasElements(elements.length > 0)
-    setAttached(false)
     // Debounced localStorage write: Excalidraw fires onChange per pointer
     // move, and a synchronous serialize of a large scene on every event
     // would jank the stroke being drawn. The payload is `serializeAsJSON`
@@ -379,13 +452,13 @@ export default function SketchDialog({ open, onOpenChange, onInsert, returnFocus
         // Quota or serialization failure: in-memory restore still works.
       }
     }, 500)
-  }, [])
+  }, [background, drawable])
 
   const handleInsert = useCallback(async () => {
     const api = apiRef.current
     if (!api || exporting || !paneOnlineRef.current) return
     const elements = api.getSceneElements()
-    if (!elements.length) return
+    if (!drawable(elements)) return
     setExporting(true)
     setExportFailed(false)
     try {
@@ -395,6 +468,23 @@ export default function SketchDialog({ open, onOpenChange, onInsert, returnFocus
       if (!mod) return
       const appState = api.getAppState()
       const files = api.getFiles()
+      if (background) {
+        // No padding, so the copy is the image's own size unless a stroke
+        // runs past its edge (the export frames every element). No sidecar:
+        // its file map would carry the whole image again.
+        const blob = await mod.exportToBlob({
+          elements,
+          appState: { ...appState, exportBackground: true },
+          files,
+          mimeType: 'image/png',
+          exportPadding: 0,
+        })
+        const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+        if (!paneOnlineRef.current) return
+        onInsert([new File([blob], `annotated-${ts}.png`, { type: 'image/png' })], { keepOriginal })
+        onOpenChange(false)
+        return
+      }
       const blob = await mod.exportToBlob({
         elements,
         appState: { ...appState, exportBackground: true },
@@ -430,7 +520,7 @@ export default function SketchDialog({ open, onOpenChange, onInsert, returnFocus
     } finally {
       setExporting(false)
     }
-  }, [exporting, onInsert, onOpenChange])
+  }, [exporting, onInsert, onOpenChange, background, drawable, keepOriginal])
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -455,6 +545,27 @@ export default function SketchDialog({ open, onOpenChange, onInsert, returnFocus
             || Object.keys(s.selectedElementIds ?? {}).length > 0
           if (busy) e.preventDefault()
         }}
+        // An annotation attaches on Enter, as the Attach button does. Capture
+        // phase, so it runs before the canvas's own Enter (start a text label in
+        // a selected shape), which then never sees the key. Left alone: a text
+        // label being typed (Enter is its newline), a line being edited, any
+        // modified Enter (Cmd/Ctrl+Enter is the canvas's line editor), an IME
+        // composition, and a focused button or text field (its own Enter). A
+        // held Attach makes Enter a no-op through handleInsert's own guards
+        // and the check below. The free sketch pad keeps the canvas's Enter.
+        onKeyDownCapture={background ? e => {
+          if (e.key !== 'Enter' || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.nativeEvent.isComposing) return
+          const t = e.target as HTMLElement
+          if (t.closest('button, textarea, select, [contenteditable="true"]')
+            || (t instanceof HTMLInputElement && t.type !== 'checkbox')) return
+          const api = apiRef.current
+          if (!api || !hasElements || exporting || !paneOnline) return
+          const s: ExcalidrawAppState = api.getAppState()
+          if (s.editingTextElement || s.editingLinearElement || s.newElement) return
+          e.preventDefault()
+          e.stopPropagation()
+          void handleInsert()
+        } : undefined}
         // Radix records `body` as the restore target because the Sketch menu
         // row unmounts in the same commit that mounts this dialog — so without
         // this, Escape/close strands keyboard focus at the top of the document
@@ -472,7 +583,7 @@ export default function SketchDialog({ open, onOpenChange, onInsert, returnFocus
             confuses most. */}
         <div className="flex items-center flex-wrap gap-x-3 gap-y-1 px-4 py-2 min-h-12 shrink-0 border-b border-border">
           <DialogTitle className="text-sm font-semibold m-0 truncate min-w-0">
-            {i18nT('components.sketchDialog.title')}
+            {background || backgroundFailed || backgroundLoading ? i18nT('components.sketchDialog.annotate_title') : i18nT('components.sketchDialog.title')}
           </DialogTitle>
           <div className="flex-1 min-w-0" />
           {exportFailed && (
@@ -480,19 +591,31 @@ export default function SketchDialog({ open, onOpenChange, onInsert, returnFocus
               {i18nT('components.sketchDialog.export_failed')}
             </span>
           )}
-          {!exportFailed && !loadFailed && (
+          {!exportFailed && !loadFailed && !backgroundLoading && (
             // Wraps (no truncate): this is the only place the two-chip outcome
             // is explained, and phone width is where it matters most — the
             // wrapping header absorbs the extra line. Hidden once the chunk
             // failed to load: "draw something first" beside an error saying
             // the pad never loaded is a hint nobody can satisfy.
             <span className="text-[11.5px] text-muted min-w-0">
-              {!hasElements
+              {imageGone
+                ? i18nT('components.sketchDialog.image_removed')
+                : !hasElements
                 ? i18nT('components.sketchDialog.draw_something_first')
-                : attached
-                  ? i18nT('components.sketchDialog.already_attached')
-                  : i18nT('components.sketchDialog.insert_hint')}
+                : background
+                  // An annotation attaches one picture; the sketch's two-file
+                  // hint and its reopen state do not apply.
+                  ? null
+                  : attached
+                    ? i18nT('components.sketchDialog.already_attached')
+                    : i18nT('components.sketchDialog.insert_hint')}
             </span>
+          )}
+          {background && (
+            <label className="flex items-center gap-1.5 text-[12px] text-text shrink-0 cursor-pointer">
+              <Checkbox checked={keepOriginal} onChange={e => setKeepOriginal(e.target.checked)} />
+              {i18nT('components.sketchDialog.attach_original_too')}
+            </label>
           )}
           <button
             // mr-10, not mr-6: the dialog's built-in close X occupies the last
@@ -503,7 +626,9 @@ export default function SketchDialog({ open, onOpenChange, onInsert, returnFocus
             // Offline the attach is refused upstream; holding the button keeps
             // the sketch open and unmarked instead of closing on a refusal.
             disabled={!hasElements || exporting || !paneOnline}
-            title={hasElements || loadFailed ? undefined : i18nT('components.sketchDialog.draw_something_first')}
+            title={hasElements || loadFailed
+              ? undefined
+              : imageGone ? i18nT('components.sketchDialog.image_removed') : i18nT('components.sketchDialog.draw_something_first')}
             // After `title`, so the reconnect tooltip wins while offline.
             {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.add_files')))}
             aria-label={i18nT('components.sketchDialog.attach_to_message')}
@@ -523,7 +648,20 @@ export default function SketchDialog({ open, onOpenChange, onInsert, returnFocus
               {i18nT('components.sketchDialog.loading')}
             </div>
           )}
-          {open && placed && (
+          {open && placed && backgroundFailed && (
+            <SketchLoadFailed
+              message={i18nT('components.sketchDialog.image_load_failed')}
+              onShown={markLoadFailed}
+              onHandoff={() => onOpenChange(false)}
+            />
+          )}
+          {open && placed && backgroundLoading && (
+            <div role="status" aria-busy="true" className="w-full h-full flex items-center justify-center gap-2 text-muted text-[13px]">
+              <Loader2 size={16} className="animate-spin lucide-inline" aria-hidden="true" />
+              {i18nT('components.sketchDialog.loading_image')}
+            </div>
+          )}
+          {open && placed && !backgroundFailed && !backgroundLoading && (
             // A rejected lazy import (offline with an uncached chunk) throws
             // through Suspense at render time — without this boundary it
             // climbs to the chat route's ErrorBoundary and replaces the whole
@@ -553,6 +691,7 @@ export default function SketchDialog({ open, onOpenChange, onInsert, returnFocus
                 // `restore()` output needs no collaborators patch — it
                 // normalizes appState itself.
                 initialData={() => {
+                  if (background) return excalidrawModule ? annotationScene(excalidrawModule, background) : null
                   const scene = sceneRef.current ?? readStoredScene()
                   if (!scene) return null
                   return {
@@ -567,7 +706,9 @@ export default function SketchDialog({ open, onOpenChange, onInsert, returnFocus
                 // there breaks the two-button row cap. The canvas toolbar
                 // is a structurally separate region, and the discard action
                 // sits next to the drawing it discards.
-                renderTopRightUI={() => (
+                // An annotation offers no "New sketch": resetting would wipe
+                // the image; Excalidraw's own undo takes strokes back.
+                renderTopRightUI={background ? undefined : () => (
                   <button
                     className={`text-[12px] px-2.5 py-1 rounded-lg bg-transparent border cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0 ${
                       discardArmed
@@ -615,6 +756,9 @@ export default function SketchDialog({ open, onOpenChange, onInsert, returnFocus
                     export: false,
                     saveToActiveFile: false,
                     loadScene: false,
+                    // "Reset the canvas" deletes every element, the locked
+                    // image included; an annotation has Excalidraw's undo.
+                    clearCanvas: !background,
                   },
                 }}
               />

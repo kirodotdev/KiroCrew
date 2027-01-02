@@ -1,5 +1,5 @@
 import { useEffect, type ReactNode } from 'react'
-import { Folder } from 'lucide-react'
+import { Folder, PenLine } from 'lucide-react'
 import { InstantTip, useInstantTip } from '../InstantTip'
 import { dispatchLightbox } from '../MarkdownRenderer'
 import { useScrollEdges } from '../../hooks/useScrollEdges'
@@ -8,22 +8,25 @@ import type { ResizeInfo } from '../../utils/resizeImage'
 import { i18nT } from '../../i18n/t'
 import { pathBasename, backslashIsSeparator, displayBasename, shownPath, uploadDisplayName } from '../../utils/pathBasename'
 import { FileTile, TileCornerButton, TILE_BOX } from './AttachmentTile'
+import { stagedImageSrc } from './annotationImage'
 
 /** A word bar along the bottom edge of a downscaled image tile, overlaid so
  *  the tile stays 64×64 like every other tile in the row. It sits clear of the
- *  number badge (top-left) and the corner ✕ (top-right). A long locale's word
+ *  number badge (top-left) and the corner ✕ (top-right); where the Annotate
+ *  pencil sits on its right end (`clearPencil`), the word keeps clear of that
+ *  corner. A long locale's word
  *  ellipsizes inside the 64px; the aria-label and the tooltip carry the full
  *  text. Hover (or focus, or a tap) shows the resize details through the
  *  shared `InstantTip`, portal-rendered so the tray's overflow-x-auto can't
  *  clip it. */
-function ResizeBadge({ resize }: { resize: ResizeInfo }) {
+function ResizeBadge({ resize, clearPencil = false }: { resize: ResizeInfo; clearPencil?: boolean }) {
   const { tip, tipHandlers, tipId } = useInstantTip({ openOnTap: true })
   return (
     <>
       <button
         type="button"
         aria-label={i18nT('components.chatInput.resized_to_fit_model_limits_2', { fromW: resize.fromW, fromH: resize.fromH, toW: resize.toW, toH: resize.toH })}
-        className="absolute inset-x-0 bottom-0 z-10 block px-1 py-px rounded-b-lg bg-black/60 text-white text-[10px] font-semibold leading-tight text-center truncate cursor-default"
+        className={`absolute inset-x-0 bottom-0 z-10 block ${clearPencil ? 'pl-1 pr-4' : 'px-1'} py-px rounded-b-lg bg-black/60 text-white text-[10px] font-semibold leading-tight text-center truncate cursor-default`}
         {...tipHandlers}
       >{i18nT('components.chatInput.resized')}</button>
       <InstantTip tip={tip} tipId={tipId} className="w-max max-w-[calc(100vw-1rem)]">
@@ -50,11 +53,14 @@ const NO_DIRS: string[] = []
  *  tellable apart for every user. Per-tile controls carry bare verbs
  *  ("Remove"), announced inside their own file's group.
  */
-export function FilePreviewStrip({ files, dirs = NO_DIRS, resizedInfo, onRemove, onRemoveDir, rootRef, trailing }: {
+export function FilePreviewStrip({ files, dirs = NO_DIRS, resizedInfo, onRemove, onAnnotate, onRemoveDir, rootRef, trailing }: {
   files: string[]
   dirs?: string[]
   resizedInfo?: Record<string, ResizeInfo>
   onRemove?: (path: string) => void
+  /** Offered on image tiles only: open the image to draw on it. A host that
+   *  does not pass it shows no Annotate control. */
+  onAnnotate?: (path: string) => void
   onRemoveDir?: (path: string) => void
   rootRef?: (node: HTMLDivElement | null) => void
   /** Tiles rendered after the staged ones (uploads in flight). */
@@ -80,6 +86,7 @@ export function FilePreviewStrip({ files, dirs = NO_DIRS, resizedInfo, onRemove,
   const dirLabels = buildFileLabels(dirs.map(normDir))
   if (!files.length && !dirs.length && !trailing) return null
   const removeLabel = i18nT('components.chatInput.remove')
+  const annotateLabel = i18nT('components.chatInput.annotate')
   return (
     // The wrapper anchors the edge cues: children of the scroller itself would
     // travel with the scrolled content.
@@ -103,7 +110,7 @@ export function FilePreviewStrip({ files, dirs = NO_DIRS, resizedInfo, onRemove,
             />
           )
         }
-        const src = `/api/file-raw?path=${encodeURIComponent(path)}`
+        const src = stagedImageSrc(path)
         const resize = resizedInfo?.[path]
         return (
           <div key={path} role="group" data-attach-tile="" aria-label={shown} className="shrink-0 flex flex-col items-start gap-0.5" title={shown}>
@@ -128,8 +135,9 @@ export function FilePreviewStrip({ files, dirs = NO_DIRS, resizedInfo, onRemove,
             {/* The tile's ring, drawn over the picture: a light image otherwise
                 covers the inset ring and its edge reads larger than the cards. */}
             <span aria-hidden="true" className="pointer-events-none absolute inset-0 rounded-lg ring-1 ring-inset ring-border" />
-            {resize && <ResizeBadge resize={resize} />}
+            {resize && <ResizeBadge resize={resize} clearPencil={!!onAnnotate} />}
             {onRemove && <TileCornerButton label={removeLabel} onClick={() => onRemove(path)} />}
+            {onAnnotate && <TileCornerButton label={annotateLabel} icon={PenLine} corner="bottom" onClick={() => onAnnotate(path)} />}
             </div>
             {isWidened(path) && (
               <span className="w-16 text-[10px] leading-tight text-muted truncate" title={shown}>{labelOf(path)}</span>

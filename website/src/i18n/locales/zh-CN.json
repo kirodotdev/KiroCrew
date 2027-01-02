@@ -2652,6 +2652,7 @@
       "agent": "代理：{{name}}",
       "allow_once": "允许一次",
       "allow_session": "在本会话中允许",
+      "annotate": "标注",
       "scope_commands": "所有 {{command}} 命令",
       "allow_session_for": "在本会话中允许：{{scopes}}",
       "approve": "批准",
@@ -6755,15 +6756,20 @@
     },
     "sketchDialog": {
       "title": "草图板",
+      "annotate_title": "标注图片",
+      "attach_original_too": "同时附加原图",
       "draw_something_first": "先画点什么吧",
       "loading": "正在加载草图板…",
+      "loading_image": "正在打开图片…",
+      "image_removed": "图片已不在画布上——撤销即可恢复",
       "export_failed": "草图导出失败，请重试",
       "insert_hint": "同时附上图片和可编辑源文件，团队可将其作为结构化数据读取",
       "attach_to_message": "附加到消息",
       "new_sketch": "新建草图",
       "confirm_discard": "丢弃画作",
       "already_attached": "已附加——继续编辑画布可再次草图",
-      "load_failed": "草图板加载失败——请检查网络后重新加载页面"
+      "load_failed": "草图板加载失败——请检查网络后重新加载页面",
+      "image_load_failed": "无法打开此图片——请移除后重新附加"
     },
     "pinSurfaceButton": {
       "pin_limit_reached": "侧边栏最多置顶 {{n}} 项 - 请先取消置顶一项"

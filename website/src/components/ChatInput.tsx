@@ -98,6 +98,7 @@ import { useOptimizeBeforeSend, usePromptOptimizer, usePromptOptimizerEnabled } 
 import { usePasteTokens } from '../chat-core/composer/pasteEditor'
 import { useOwnDraft } from '../chat-core/composer/ownDraft'
 import { FilePreviewStrip } from './chat-input/FilePreviewStrip'
+import { useImageAnnotation } from './chat-input/useImageAnnotation'
 import { UploadingStrip } from './chat-input/UploadingStrip'
 import { useComposerUploadsRunning } from '../utils/composerSendHolds'
 import { TypingLockBanner } from './chat-input/TypingLockBanner'
@@ -820,6 +821,7 @@ function ChatInput({
   // measurement waits for a strip box that would never appear.
   const hasQuote = !!pendingQuote
   const uploadsRunning = useComposerUploadsRunning(uploadSlot)
+  const imageAnnotation = useImageAnnotation({ files: pendingFiles, resizedInfo, uploading: uploading || uploadsRunning, onUploadFiles, removeFile: removeFileEndingUndoBurst, returnFocusRef: composerAnchorRef })
   const { terminalHeaderRef, fileStripRef, sessionStripRef, stripH } = useStripHeights({
     terminalActive: terminal.active, pendingFilesCount: pendingFiles.length, pendingDirsCount: pendingDirs.length, hasSessionRefs, uploadsRunning, setManualHeight, dragMinHRef,
   })
@@ -1231,6 +1233,7 @@ function ChatInput({
           nowhere, and the hidden input would still be a keyboard tab stop. */}
       {onUploadFiles && <ComposerAttach id={fileInputId} ref={fileInputRef} aria-label={i18nT('components.chatInput.attach_files')} multiple className="sr-only" onFiles={onUploadFiles} />}
       {onUploadFiles && <SketchDialog open={sketchOpen} onOpenChange={setSketchOpen} onInsert={onUploadFiles} returnFocusRef={composerAnchorRef} />}
+      {imageAnnotation.dialog}
       {appActions.popover}
 
       {!terminal.active && <><KasComposerApprovals slotId={slotApprovalChrome ? slotId : null} /><ComposerPickerMenus pickers={pickers} value={value} onChange={onChange} composerAnchorRef={composerAnchorRef} sendOnEnter={sendOnEnter} hiddenCommands={hiddenCommands} project={project} agentName={agentName} onFileSelect={onFileSelect} onFileOpen={onFileOpen} filePathTail={!!mention} /></>}
@@ -1355,7 +1358,7 @@ function ChatInput({
         </AnimatePresence>
         <SessionRefStrip refs={pendingSessions} onRemove={onRemoveSessionRef} rootRef={sessionStripRef} />
         <FilePreviewStrip
-          files={pendingFiles} dirs={pendingDirs} resizedInfo={resizedInfo} onRemove={removeFileEndingUndoBurst} onRemoveDir={removeDirEndingUndoBurst} rootRef={fileStripRef}
+          files={pendingFiles} dirs={pendingDirs} resizedInfo={resizedInfo} onRemove={removeFileEndingUndoBurst} onAnnotate={imageAnnotation.onAnnotate} onRemoveDir={removeDirEndingUndoBurst} rootRef={fileStripRef}
           trailing={uploadsRunning && <UploadingStrip slot={uploadSlot} focusAfterLast={() => { const trigger = plus.plusBtnRef.current; if (trigger) trigger.focus(); else composerControl()?.focus() }} />}
         />
 
