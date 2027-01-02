@@ -210,9 +210,12 @@ MERGE_TRANSCRIPT_OPENS = 3
 SKIP_TRANSCRIPT_OPENS = 1
 
 
-def _merges(spy: Spy, key: str) -> int:
-    """Metadata merges into *key*'s transcript counted so far: another chat's are not."""
-    return sum(1 for args, _ in spy.calls.get("binding:merge", []) if args[1:2] == (key,))
+def _merges(spy: Spy, key: str) -> tuple[int, int]:
+    """Metadata merges into *key*'s transcript counted so far, another chat's not: those that
+    carried a field, then those that carried none and so only asked the line, under its lock."""
+    calls = spy.calls.get("binding:merge", [])
+    carried = [bool(args[2]) for args, _ in calls if args[1:2] == (key,)]
+    return carried.count(True), carried.count(False)
 
 
 def _drop_line0_field(path, name: str) -> None:
@@ -244,14 +247,16 @@ async def test_a_warm_plain_chat_send_merges_no_binding_its_line_holds(monkeypat
     io = TranscriptIO(sessions).install(monkeypatch)
     spy.wrap(ConversationLog, "update_metadata_if", "binding:merge", record=True)
 
-    async def send(text: str) -> tuple[int, int]:
+    async def send(text: str, *, asks: int = 0) -> tuple[int, int]:
         _set_stream(client, [LLMEvent(kind=EVENT_TEXT_CHUNK, text=text), _complete()])
         spy.reset()
         io.reset()
         await _drive(state, slot, text)
         if client.stream.call_count != 1:
             harness_fail(f"the {text} send never reached the provider stream")
-        return _merges(spy, key), io.opens
+        merges, asked = _merges(spy, key)
+        assert asked == asks, f"the {text} send asked its line {asked} times, not {asks}"
+        return merges, io.opens
 
     cold_merges, _ = await send("first")
     warm_merges, warm_opens = await send("second")
@@ -285,8 +290,10 @@ async def test_a_warm_plain_chat_send_merges_no_binding_its_line_holds(monkeypat
     )
 
     # A line that lost a field of its binding differs from it: the next send writes it.
+    # Its save finds a file that the chat's last save did not leave, so it only adds its rows,
+    # and asks the line once whether it may.
     await asyncio.to_thread(_drop_line0_field, ConversationLog()._path(key), "memory_mode")
-    changed_merges, _ = await send("fourth")
+    changed_merges, _ = await send("fourth", asks=1)
     line = await asyncio.to_thread(ConversationLog().get_metadata, key)
     assert changed_merges == 1, f"a changed binding was merged {changed_merges} times"
     assert line.get("memory_mode") == "persistent", f"the binding was not written back: {line}"

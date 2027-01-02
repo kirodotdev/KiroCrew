@@ -409,11 +409,12 @@ async def close_archive(
     """Write a closing *slot*'s archive with *save*, again when a queue save overtook it.
 
     A message queued just before the close is still being written. That write can land
-    after the archive read the queue and before it commits; the archive is then refused,
-    so that it does not put an older queue back. The next read holds the newer one.
+    after the archive read the queue and before it commits. The archive then reads the
+    queue again, and is refused when it moves at every read, so that it does not put an
+    older queue back. The next try reads the settled one.
     """
     for _ in range(3):
-        queue_on_disk = slot._queue_persisted_sig
+        queue_commits = slot._queue_commits
         if await save(
             state,
             slot,
@@ -424,7 +425,7 @@ async def close_archive(
             takeover_basis=basis(),
         ):
             return True
-        if slot._queue_persisted_sig == queue_on_disk:
+        if slot._queue_commits == queue_commits:
             break
     return False
 

@@ -136,7 +136,8 @@ class _ChatSlot:
         "_stream_epoch",
         "_stream_handoffs",
         "_queue",
-        "_queue_persisted_sig",
+        "_queue_persisted_raw",
+        "_queue_commits",
         "_queue_persist_inflight",
         "_queue_persist_owed",
         "_last_enqueue_ts",
@@ -386,16 +387,20 @@ class _ChatSlot:
         "_disk_older_chained_rows",
         "_disk_tab_files",
         "_disk_older_rebases",
+        "_disk_commits",
+        "_disk_edits",
         "_rotation_owed",
         "_rotation_retry_at",
         "_unknown_row_fields_bytes",
         "_disk_window_len",
+        "_disk_row_ids",
         "_disk_meta_created_at",
         "_disk_meta_observed",
         "_disk_meta_key",
         "_disk_tail_ts",
         "_frozen_prefix_cache",
         "_append_basis",
+        "_disk_left",
         "_late_results",
         "_foreign_reported",
         "_pending_rewrite",
@@ -766,7 +771,8 @@ class _ChatSlot:
     _stream_epoch: int
     _stream_handoffs: dict[int, list[dict[str, str]]]
     _queue: list[dict[str, Any]]
-    _queue_persisted_sig: str
+    _queue_persisted_raw: str
+    _queue_commits: int
     _queue_persist_inflight: bool
     _queue_persist_owed: bool
     _last_enqueue_ts: str
@@ -1079,13 +1085,17 @@ class _ChatSlot:
     _disk_older_chained_rows: int
     _disk_tab_files: TabFiles
     _disk_older_rebases: int
+    _disk_commits: int
+    _disk_edits: int
     _rotation_owed: bool
     _rotation_retry_at: float
     _disk_window_len: int
+    _disk_row_ids: list[tuple[str | None, str | None]] | None
     _disk_tail_ts: str | None
     # The prefix entry is its text, or ``(offset, size[, crc, msgs])`` in the file.
     _frozen_prefix_cache: tuple[float, int, int, str | tuple[int | None, ...], list[str]] | None
     _append_basis: tuple[str, tuple[int, int, int, int], int, str, list[bytes], int] | None
+    _disk_left: tuple[str, tuple[int, int, int, int], str] | None
     _late_results: SlotResults
     _foreign_reported: frozenset[int]
     _pending_rewrite: bool
@@ -1393,6 +1403,22 @@ class _ChatSlot:
             # impossible and a missed bump can only cause an extra (harmless)
             # flush, never a skipped one.
             self._dirty_gen += 1
+
+    @property
+    def _queue_persisted_sig(self) -> str:
+        """The signature of the queue value that this slot's file has.
+
+        A property so that ``_queue_commits`` counts each change of it, whichever writer
+        commits. A save asks the count whether its queue is the older one: two commits can
+        bring the value back to the one it read.
+        """
+        return self._queue_persisted_raw
+
+    @_queue_persisted_sig.setter
+    def _queue_persisted_sig(self, value: str) -> None:
+        if value != self._queue_persisted_raw:
+            self._queue_commits += 1
+        self._queue_persisted_raw = value
 
     @property
     def _stop_state(self) -> str:
