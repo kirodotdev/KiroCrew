@@ -1249,6 +1249,10 @@ async def _press_key(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
     if key == "Space":
         key = " "
     modifiers = keys.modifier_mask(args.get("modifiers"))
+    # A character pressed into a field the walker's secret rule names (an OTP or token
+    # box) is kept out of the turn replay, as ``type`` keeps its text out: the result is
+    # marked secret and the step label does not name the key.
+    secret_char = False
     if len(key) == 1 or modifiers:
         # A printable key is a character typed into whatever holds focus: the same
         # refusal ``type`` applies, so a password cannot be spelled one key at a time.
@@ -1293,11 +1297,12 @@ async def _press_key(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
             and not modifiers & keys.NON_TEXT_MODIFIERS
         ):
             return _password_refusal(None)
+        secret_char = bool(focused and len(key) == 1 and active.get("secretish") is True)
     elif refused := await _checks().refuse_named_key(ctx, key):
         return refused
-    await _step(ctx, f"Press {key.strip() or 'Space'}")
+    await _step(ctx, "Press a key" if secret_char else f"Press {key.strip() or 'Space'}")
     await ctx.helper("press_key", key=key, modifiers=modifiers)
-    return {"ok": True, "key": key, "modifiers": modifiers}
+    return _landed(secret_char, {"ok": True, "key": key, "modifiers": modifiers})
 
 
 async def _select_option(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
