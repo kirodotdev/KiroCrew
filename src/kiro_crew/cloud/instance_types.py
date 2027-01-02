@@ -198,7 +198,8 @@ def find_offered(name: str, profile: str, region: str) -> OfferedType:
     row = next((r for r in rows if r.instance_type == name), None)
     if row is None:
         raise ValueError(
-            f"{name} is not offered in {region}: pick a type from the list for this Region"
+            f"{name} is not among the types Kiro Crew can launch in {region} (current "
+            "generation, not bare metal): pick a type from the list for this Region"
         )
     if row.memory_gib < MIN_MEMORY_GIB:
         raise ValueError(
