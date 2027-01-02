@@ -766,9 +766,7 @@ async def load_session(
         load_params = await with_session_scratch(self, load_params, session_key or "")
         # Parked before its close, unless a refused load took it out of the start agent since.
         parked = getattr(before_send, "parked", False) and not crew_web_port
-        if parking and (
-            parked or not parking_needed(self, load_params, kas_agents or [], session_key or "")
-        ):
+        if parked or (parking and not parking_needed(self, load_params, kas_agents, session_key)):
             parking = None
         load_params, parking = last_turn_only(self.acp_backend, load_params, parking)
     budget = await self._session_start_budget()

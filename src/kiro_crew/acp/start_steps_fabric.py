@@ -29,7 +29,10 @@ from kiro_crew.start_priority import StartPriority
 
 
 def parking_needed(
-    runtime: object, load: dict[str, Any], agents: list[dict[str, Any]], session_key: str
+    runtime: object,
+    load: dict[str, Any],
+    agents: list[dict[str, Any]] | None,
+    session_key: str | None,
 ) -> bool:
     """Whether the servers this start waits for could stand behind others when *load*, a KAS
     ``session/load`` a person waits on, is sent as it is.
@@ -38,7 +41,7 @@ def parking_needed(
     first. True too where the order cannot be known: one waited for is not a web server, or
     the engine starts the ``mcp.json`` servers itself.
     """
-    stamp = agents[0].get(CREW_SETTINGS_MCP_KEY)
+    stamp = (agents or [{}])[0].get(CREW_SETTINGS_MCP_KEY)
     if not isinstance(stamp, dict) or stamp["optedIn"] or stamp["legacy"]:
         return True
     own = load["_meta"]["kiro"]["customAgents"][0]
@@ -53,7 +56,8 @@ def parking_needed(
     # sent on the session stand behind Kiro Crew's (``hoist_servers_for_session``).
     ahead = sum("command" not in server for server in own.get("mcpServers", {}).values())
     table = cast(FabricRuntimeOwnership, runtime_ownership.table())
-    return table.web_places_beside(runtime, session_key) + ahead + len(waited) > WEB_SLOTS
+    beside = table.web_places_beside(runtime, session_key or "")
+    return beside + ahead + len(waited) > WEB_SLOTS
 
 
 def switch_needed(agents: list[dict[str, Any]] | None, answer: dict[str, Any], mode: str) -> bool:
