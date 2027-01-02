@@ -33,7 +33,7 @@ binding: `store_inventory.py` rebinds them, so a copy on the facade would go sta
 |---|---|
 | `session_storage_parts/store_layout.py` | the trash, staging and manifest names, `BUCKET_DAYS`, `MIN_RECLAIM_AGE_DAYS`, `MUTATION_LOCK_NAME`, the unit-id shape, `SessionStorageError`, the index, unit, report and batch types, an empty's callbacks and `SKIP_*` codes, `BatchIdentity`, `trash_root` and the transcript directories, the archive index, and the tree walk (`_tree_files`, `_tree_bytes`) |
 | `session_storage_parts/batch_manifest.py` | a batch's manifest: the header and entries, `_manifest_records` under `_MANIFEST_RECORD_CAP`, `_read_manifest`, the summary and rewrite, `_manifest_rels`, `_rels_digest`, `_header_names_this_batch`, and making a batch durable (`_sync_batch`) |
-| `session_storage_parts/crew_staging.py` | a session's crew logs in the trash: `_stage_crew_logs`, putting them back, the holds file, the staged units no manifest lists (which nothing that removes the batch may remove), and discarding a batch's staging after an empty |
+| `session_storage_parts/crew_staging.py` | a session's crew logs in the trash: `_stage_crew_logs`, putting them back, the holds file, the staged units no manifest lists (which nothing that removes the batch may remove), and discarding a batch's staging after an empty, with the retry of what a held file kept |
 | `session_storage_parts/store_inventory.py` | the read side: the cached scan (`_scan_units`, `_scan_raw`, `invalidate_scan_cache`), `_unit_paths`, `measure` and its Claude Code figure (`_claude_code_usage`), `list_units`, `select_reclaimable`, `cotenant_sids`, `reclaim_block_reason` and `list_trash` |
 | `session_storage_parts/pinned_delete.py` | deleting a batch's listed files by descriptor (`_FD_SAFE_DELETE`, `_delete_listed_files`), renaming a batch aside and back (`_stage_batch_by_name`), and the coarse path (`_coarse_remove`, `_sweep_staged`) |
 | `session_storage_parts/file_moves.py` | `_mutation_lock`, `_batch_dir`, the no-follow movers and the cross-filesystem copy, `_rollback`, `_canonical_origin`, `_origin_path` and `_unlisted_files` |
@@ -449,7 +449,17 @@ session is restored whole or its batch is emptied. Only emptying the batch the u
 crew-log staging: the batch directory is agent-writable, so a batch missing from it
 approves nothing, and its staging is kept. On Windows that removal is `_sweep_staged`: a file
 another process holds open does not keep the rest, and a junction is removed as a link, its
-target untouched. What stays is not retried; a last warning names its folder. `list_trash`
+target untouched. What stays is named in a last warning and retried by the next empty. For that,
+the gateway writes the batch's id to `<batch>/.deletion-approved`, beside the crew logs.
+A retry reads that mark from the pinned directory it will sweep and removes the mark last. A
+missing, linked, unreadable or malformed mark keeps the staging, as does a batch of the same
+name still in the trash. Automatic retry refuses a link at `crew-log/trash`, even though
+explicit deletion supports a trash root on another drive. An invalid entry with the mark's
+name counts as unlisted data, so its batch is not emptied. Leftovers from before the mark
+existed therefore stay. The mark is no barrier against code running as the user: whoever can write
+it can delete the files beside it. What a retry frees is logged, not added to the empty job's
+bytes. Restoring a session from a batch that was put back by hand removes the mark. Linux and macOS
+write no mark and retry nothing. `list_trash`
 adds the staged crew-log bytes to each batch. That size, the empty job's total and the bytes
 it reports as freed are one sum (`_tree_bytes`), without links and without what cannot be read.
 
