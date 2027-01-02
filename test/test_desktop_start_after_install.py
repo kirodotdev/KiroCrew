@@ -151,6 +151,11 @@ def start(after, install, monkeypatch):
         monkeypatch.setattr(gateway_entry, step, lambda: None)
     monkeypatch.setattr(gateway_entry, "maybe_reexec", lambda argv: False)
     monkeypatch.setattr(after, "leave_start_to_install", lambda: _STARTER)
+    # A start by a person, whatever session the test runner itself runs in.
+    from kiro_crew.computer_use import windows_desktop
+
+    monkeypatch.setattr(windows_desktop, "session_id", lambda: 1)
+    monkeypatch.setattr(platform_compat, "get_ppid", lambda pid: -1)
     monkeypatch.delenv(gateway_entry._DESKTOP_HOSTED, raising=False)
     monkeypatch.setattr(beacon, "distribution", lambda: desktop.NSIS_DISTRIBUTION)
 
@@ -200,8 +205,9 @@ def test_no_other_start_loads_the_updater(start, monkeypatch, other):
         start()
 
 
-def test_the_early_spellings_are_the_updaters():
+def test_the_early_spellings_are_the_updaters(after):
     assert gateway_entry._INSTALL_RECORD == desktop.RESULT_FILE
+    assert gateway_entry._LEFT_STOPPED == after.LEFT_STOPPED_FILE
     assert gateway_entry._WINDOWS_INSTALLER_DIST == desktop.NSIS_DISTRIBUTION
     assert gateway_entry._DESKTOP_HOSTED == update_boot_apply.DESKTOP_HOSTED_ENV
 
@@ -222,3 +228,180 @@ def test_the_hand_off_records_the_install_before_its_helper_can(monkeypatch, tmp
     desktop._result_path().parent.mkdir(parents=True, exist_ok=True)
     desktop.hand_off(prepared, wait_pids=(), restart=False, spawn=lambda argv, *, env: _HELPER)
     assert desktop.read_result() == {"version": "0.13.1", "phase": "started", "pid": _HELPER}
+
+
+def _prepared(tmp_path):
+    release = desktop.FeedRelease(
+        version="0.13.1", url="https://example.invalid/a.exe", sha512="A", size=1, channel="stable"
+    )
+    return desktop.Prepared(
+        release=release,
+        installer=tmp_path / "a.exe",
+        publishers=("Example Publisher",),
+        scope=desktop.SCOPE_CURRENT_USER,
+        root=tmp_path,
+    )
+
+
+def _volume(monkeypatch, volume):
+    """A data home with hard links, or without them on Windows or elsewhere."""
+    if volume == "links":
+        return
+
+    def no_links(src, dst):
+        raise OSError("no hard links on this volume")
+
+    monkeypatch.setattr(os, "link", no_links)
+    on_windows = volume == "no_links_windows"
+    monkeypatch.setattr(desktop, "_on_windows", lambda: on_windows)
+    if on_windows:
+        rename = os.rename  # rename-ok: the real rename under a fake of Windows refusal
+
+        def windows_rename(src, dst):
+            if os.path.lexists(dst):
+                raise FileExistsError(dst)
+            rename(src, dst)
+
+        monkeypatch.setattr(os, "rename", windows_rename)
+
+
+_VOLUMES = ["links", "no_links_windows", "no_links_other"]
+
+
+@pytest.mark.parametrize("volume", _VOLUMES)
+def test_the_hand_off_keeps_the_error_of_a_helper_that_failed_at_once(
+    monkeypatch, tmp_path, volume
+):
+    """The helper's own record is the reason; the start record must not cover it."""
+    monkeypatch.setattr(desktop, "helper_argv", lambda plan: ["helper"])
+    _volume(monkeypatch, volume)
+    failed = {"version": "0.13.1", "ok": False, "error": "the installer is not signed"}
+
+    def spawn(argv, *, env):
+        desktop._result_path().write_text(json.dumps(failed), encoding="utf-8")
+        return _HELPER
+
+    desktop._result_path().parent.mkdir(parents=True, exist_ok=True)
+    desktop.hand_off(_prepared(tmp_path), wait_pids=(), restart=False, spawn=spawn)
+    assert desktop.read_result() == failed
+    assert sorted(p.name for p in desktop._result_path().parent.glob("*.start")) == []
+
+
+@pytest.mark.parametrize("volume", _VOLUMES)
+def test_the_hand_off_records_the_start_on_any_volume(monkeypatch, tmp_path, volume):
+    monkeypatch.setattr(desktop, "helper_argv", lambda plan: ["helper"])
+    _volume(monkeypatch, volume)
+    desktop._result_path().parent.mkdir(parents=True, exist_ok=True)
+    desktop.hand_off(
+        _prepared(tmp_path), wait_pids=(), restart=False, spawn=lambda argv, *, env: _HELPER
+    )
+    assert desktop.read_result() == {"version": "0.13.1", "phase": "started", "pid": _HELPER}
+    assert sorted(p.name for p in desktop._result_path().parent.glob("*.start")) == []
+
+
+def test_a_script_that_gives_up_on_the_installer_leaves_a_notice(after, install):
+    script = after._script((_HELPER,))
+    assert f"$LeftStoppedPath = '{_notice_path()}'" in script
+    given_up = script[script.index("Log 'the installer is still running") :]
+    given_up = given_up[: given_up.index("} else { Restart-Gateway }")]
+    # Created new or not at all, so a file already at that name is never written.
+    assert "[IO.File]::Open($LeftStoppedPath, 'CreateNew').Close()" in given_up
+    assert "Set-Content" not in given_up
+    assert desktop.helper_log_path() in after._left_stopped_text()
+
+
+def _notice_path():
+    return desktop._result_path().with_name("desktop_start_left_stopped")
+
+
+_GAVE_UP = "A gateway start waited for an update of Kiro Crew that did not finish in time"
+
+
+def test_kirocrew_status_shows_the_notice(after, install, monkeypatch, capsys):
+    from kiro_crew import cli_server_status
+
+    def refused(*_args, **_kwargs):
+        raise ConnectionRefusedError(111, "Connection refused")
+
+    # Only the marker's presence counts: what a file there holds is never shown.
+    _notice_path().write_text("planted text", encoding="utf-8")
+    monkeypatch.setattr("kiro_crew.cli_server.loopback_urlopen", refused)
+    with pytest.raises(SystemExit):
+        cli_server_status._status(argparse.Namespace(port=5476))
+    gave_up = (
+        f"{_GAVE_UP}, so the gateway was not started. Installer log: {desktop.helper_log_path()}"
+    )
+    assert capsys.readouterr().out.splitlines() == [
+        "Kiro Crew gateway is not running.",
+        f"  {gave_up}",
+        "  Start it with: kirocrew gateway",
+    ]
+    assert _notice_path().exists()  # status leaves it for the next start
+
+
+@pytest.mark.parametrize("record", [True, False])
+def test_the_next_start_shows_the_notice_once(start, after, install, monkeypatch, capsys, record):
+    alive, _record = install
+    alive.clear()  # the install is over
+    monkeypatch.setattr(after, "leave_start_to_install", lambda: None)
+    if not record:
+        desktop._result_path().unlink()
+    _notice_path().touch()
+    with pytest.raises(_WentOn):
+        start()
+    assert f"⚠ {_GAVE_UP}" in capsys.readouterr().err
+    assert not _notice_path().exists()
+    # A second start has nothing left to say.
+    with pytest.raises(_WentOn):
+        start()
+    assert _GAVE_UP not in capsys.readouterr().err
+
+
+def test_a_start_the_desktop_app_hosts_takes_the_notice_too(start, monkeypatch, capsys):
+    """The gateway runs again, so a later offline ``kirocrew status`` must not show it."""
+    monkeypatch.setenv(gateway_entry._DESKTOP_HOSTED, "1")
+    _notice_path().touch()
+    with pytest.raises(_WentOn):
+        start()
+    assert not _notice_path().exists()
+    assert _GAVE_UP not in capsys.readouterr().err
+
+
+def test_a_supervised_start_fails_so_its_supervisor_starts_it_again(
+    start, after, monkeypatch, capsys
+):
+    """A gateway the script started would run outside of the service or the task."""
+    from kiro_crew.computer_use import windows_desktop
+
+    monkeypatch.setattr(windows_desktop, "session_id", lambda: 0)
+    with pytest.raises(SystemExit) as stop:
+        start()
+    assert stop.value.code == 1
+    out, err = capsys.readouterr()
+    assert "Start the gateway again in a minute" in err
+    assert "starts by itself" not in out
+
+
+@pytest.mark.parametrize(
+    ("session", "chain", "supervised"),
+    [
+        (0, [], True),
+        (1, ["cmd.exe", "svchost.exe"], True),
+        (1, ["services.exe"], True),
+        (1, ["kirocrew.exe", "cmd.exe", "WindowsTerminal.exe", "svchost.exe"], False),
+        (1, ["explorer.exe"], False),
+        (1, [], False),
+        (None, ["Code.exe"], False),
+    ],
+)
+def test_a_service_or_a_task_is_told_from_a_person(after, monkeypatch, session, chain, supervised):
+    from kiro_crew.computer_use import windows_desktop
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(windows_desktop, "session_id", lambda: session)
+    pids = [os.getpid(), *range(9001, 9001 + len(chain))]
+    parents = dict(zip(pids, pids[1:]))
+    names = dict(zip(pids[1:], chain))
+    monkeypatch.setattr(platform_compat, "get_ppid", lambda pid: parents.get(pid, -1))
+    monkeypatch.setattr(platform_compat, "process_image_name", lambda pid: names.get(pid, ""))
+    assert after._supervised() is supervised

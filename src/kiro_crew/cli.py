@@ -1078,6 +1078,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.gateway_entry import (  # noqa: F401
         _DESKTOP_HOSTED,
         _INSTALL_RECORD,
+        _LEFT_STOPPED,
         _LIVE_TARGET_FILE,
         _LIVE_TARGET_HANDED_OVER,
         _NO_LIVE_TARGET,

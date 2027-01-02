@@ -48,7 +48,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from kiro_crew.atomic_write import replace_with_retry
+from kiro_crew.atomic_write import rename_with_retry, replace_with_retry
 from kiro_crew.bounded_read import bounded_read
 from kiro_crew.kiro_cli_bundle import powershell_single_quoted
 
@@ -1313,15 +1313,36 @@ def _record_started(version: str, pid: int) -> None:
     """Write the helper's start record for it: it needs a second or two to do so itself.
 
     A gateway started in that moment must see that an install is under way
-    (:mod:`kiro_crew.platform.desktop_start_after_install`).
+    (:mod:`kiro_crew.platform.desktop_start_after_install`). A record already there
+    is the helper's own, its failure included, so it is never replaced: the record is
+    written under a private name and hard-linked into place, which a taken name refuses.
     """
     from kiro_crew.atomic_write import atomic_write
 
     record = {"version": version, "phase": "started", "pid": pid}
+    target = _result_path()
+    staging = target.with_name(f".{target.name}.{uuid.uuid4().hex}.start")
     try:
-        atomic_write(_result_path(), json.dumps(record), restrict_to_owner=True)
+        atomic_write(staging, json.dumps(record), restrict_to_owner=True)
+        try:
+            os.link(staging, target)
+        except FileExistsError:
+            pass  # the helper wrote first
+        except OSError:
+            # No hard links on this volume. A Windows rename refuses a taken name too.
+            if _on_windows():
+                try:
+                    rename_with_retry(staging, target)
+                except FileExistsError:
+                    pass
+            # shortcut: elsewhere the check and the write can race the helper by a
+            # moment; the helper runs on Windows only, so no install reaches it.
+            elif not target.exists():
+                replace_with_retry(staging, target)
     except OSError:
         logger.debug("could not record the installer helper's start", exc_info=True)
+    finally:
+        _unlink_quietly(staging)
 
 
 @dataclass(frozen=True)

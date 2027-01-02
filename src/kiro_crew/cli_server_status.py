@@ -87,6 +87,12 @@ def _status(args: argparse.Namespace) -> None:
             ended = ended_helper_error(armed.armed_version) if armed.armed else None
             if ended:
                 print(f"  {ended}")
+            # A start that waited for the installer in vain left a line too.
+            from kiro_crew.platform.desktop_start_after_install import left_stopped_notice
+
+            left = left_stopped_notice()
+            if left:
+                print(f"  {left}")
             print("  Start it with: kirocrew gateway")
             sys.exit(1)
         return
