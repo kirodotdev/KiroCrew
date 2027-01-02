@@ -14,9 +14,9 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
-from kiro_crew.validation_parts.text_sanitizer import sanitize_string
+from kiro_crew.validation_parts.text_sanitizer import sanitize_keeping_edges, sanitize_string
 
 # ── Exceptions ──
 
@@ -119,6 +119,9 @@ class FieldSpec:
     # ``normalize_tag`` NFC-normalizes and refuses hidden characters itself, so
     # that work lives in the one shared rule rather than in this field pass.
     item_no_sanitize: bool = False
+    # For a text that goes on as it is, such as one typed into an app: a space or a line
+    # break at its start or end is part of it. It is cleaned like any other, but not trimmed.
+    keep_edges: bool = False
     # False for a field kept only so an old caller is not refused: the tool list
     # does not serve it, so an unknown-field refusal does not list it either.
     advertised: bool = True
@@ -364,7 +367,7 @@ def validate_field(value: Any, spec: FieldSpec) -> Any:
     # String validation
     if isinstance(value, str):
         if not spec.item_no_sanitize:
-            value = sanitize_string(value)
+            value = (sanitize_keeping_edges if spec.keep_edges else sanitize_string)(value)
         if not value and spec.required:
             raise ValidationError(spec.name, "required (empty after sanitization)")
         if spec.max_len and len(value) > spec.max_len:
@@ -438,13 +441,19 @@ def validate_field(value: Any, spec: FieldSpec) -> Any:
 _ACCEPTED_FIELDS_MAX_CHARS = 400
 
 
-def _accepted_fields_hint(schema: ToolSchema, others: list[Any] | None = None) -> str:
-    """The tail of an unknown-field refusal, after the field it names.
+def _accepted_fields_hint(
+    schema: ToolSchema,
+    others: list[Any] | None = None,
+    *,
+    others_are: Literal["unknown", "missing"] = "unknown",
+) -> str:
+    """The tail of an unknown-field or missing-field refusal, after the field it names.
 
-    *others* are the call's other unknown fields, listed first as ``also unknown:
-    ...`` so one refusal answers for all of them. Then ``accepted fields: ...``,
-    the advertised fields in declaration order; a field kept only so an old caller
-    is not refused (``advertised=False``) is left out.
+    *others* are the call's other unknown fields, or with ``others_are="missing"`` the
+    other required fields it left out or sent as null, listed first as ``also unknown:
+    ...`` (``also missing: ...``) so one refusal answers for all of them. Then
+    ``accepted fields: ...``, the advertised fields in declaration order; a field kept
+    only so an old caller is not refused (``advertised=False``) is left out.
     """
 
     def cut(names: list[str]) -> str:
@@ -465,7 +474,7 @@ def _accepted_fields_hint(schema: ToolSchema, others: list[Any] | None = None) -
     accepted = f"accepted fields: {cut(names)}" if names else "it accepts no fields"
     if not others:
         return accepted
-    return f"also unknown: {cut([str(name) for name in others])}; {accepted}"
+    return f"also {others_are}: {cut([str(name) for name in others])}; {accepted}"
 
 
 def _call_level_hint(
@@ -517,16 +526,25 @@ def validate_tool_args(args: dict[str, Any], schema: ToolSchema) -> dict[str, An
         )
 
     for spec in schema.fields:
-        # Only process fields that are explicitly in args OR are required
+        if spec.required and args.get(spec.name) is None:
+            # Left out or sent as null: name every such field and the ones the tool
+            # takes, as the unknown-field refusal does.
+            others = [
+                s.name
+                for s in schema.fields
+                if s is not spec and s.required and args.get(s.name) is None
+            ]
+            raise ValidationError(
+                spec.name,
+                f"required by tool '{schema.tool_name}'; "
+                f"{_accepted_fields_hint(schema, others, others_are='missing')}",
+            )
         if spec.name in args:
             raw = args[spec.name]
             try:
                 cleaned[spec.name] = validate_field(raw, spec)
             except ValidationError as exc:
                 raise _call_level_hint(exc, spec, known_fields) from exc
-        elif spec.required:
-            # Required field missing - validate_field will raise error
-            cleaned[spec.name] = validate_field(None, spec)
         elif spec.default is not None:
             # Field not in args, but has a default - include it
             cleaned[spec.name] = spec.default

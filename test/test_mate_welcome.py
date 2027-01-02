@@ -275,7 +275,11 @@ class TestGoalWelcome:
         member_goals.set_goal("scout", "scout", "Watch the queue", by=member_goals.BY_USER)
         assert await cg.maybe_start_first_greeting(state, "scout") == cg.STARTED
         [kickoff] = dispatched.kickoffs
-        assert kickoff.startswith(cg.GOAL_WELCOME.format(name="Scout"))
+        from kiro_crew import crewmate_prompts
+
+        # A saved goal is confirmed with no card, so the kickoff drops welcome.goal_tools.
+        assert kickoff.startswith(cg._GOAL_HELLO.format(name="Scout"))
+        assert crewmate_prompts.text("welcome.goal_tools") not in kickoff
         assert "described as: 'Watch the queue'" in kickoff
         assert "in place of asking what your goal should be" in kickoff
 

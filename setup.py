@@ -118,12 +118,13 @@ class BuildWithFrontend(build_py):
         self._stamp_edition()
         base = os.path.dirname(os.path.abspath(__file__))
         src_dist = os.path.join(base, "src", "kiro_crew", "static", "dist")
-        if os.path.isdir(src_dist):
-            build_dist = os.path.join(
-                self.build_lib, "kiro_crew", "static", "dist"
-            )
-            if os.path.isdir(build_dist):
-                shutil.rmtree(build_dist)
+        build_dist = os.path.join(self.build_lib, "kiro_crew", "static", "dist")
+        # First, so a reused build/ never ships the dashboard of an earlier build.
+        if os.path.isdir(build_dist):
+            shutil.rmtree(build_dist)
+        # The index, not the directory: a gateway started before the first build can
+        # leave static/dist linked to an empty website/dist on Windows.
+        if os.path.isfile(os.path.join(src_dist, "index.html")):
             shutil.copytree(src_dist, build_dist)
         else:
             print(

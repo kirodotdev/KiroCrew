@@ -198,6 +198,31 @@ class TestWrapArgvDockerGuidance:
             wrap_argv(["kiro-cli", "chat"], mode="auto")
         assert "install a supported sandbox backend" not in str(exc_info.value)
 
+    def test_a_restricted_host_gets_the_host_profile_step(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Neither seccomp nor `apparmor=unconfined` lifts the host's own restriction."""
+        from kiro_crew import sandbox
+
+        self._patch_no_backend_docker(monkeypatch)
+        monkeypatch.setattr(
+            sandbox,
+            "_last_unshare_failure",
+            (
+                False,
+                "unshare(CLONE_NEWNS) failed with errno 1 (EPERM)",
+                sandbox.REMEDY_CONTAINER_APPARMOR_USERNS,
+            ),
+        )
+        with pytest.raises(sandbox.SandboxUnavailableError) as exc_info:
+            sandbox.wrap_argv(["kiro-cli", "chat"], mode="auto")
+        message = str(exc_info.value)
+        assert "docker run --security-opt apparmor=kirocrew-docker" in message
+        assert sandbox.CONTAINER_APPARMOR_GUIDE_URL in message
+        assert "KIROCREW_ALLOW_UNSANDBOXED" in message
+        assert "service install" not in message
+        assert "apparmor=unconfined" not in message
+
     def test_docker_error_kind_is_no_backend(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Error kind is 'no_backend', not 'transient' or 'foreign_sandbox'."""
         from kiro_crew.sandbox import SandboxUnavailableError, wrap_argv

@@ -9,8 +9,9 @@ at a tool call without its last word gets that word the same way.
 Only an ordinary result goes this way. :func:`fitted` says which one is, for the save that
 would write it and for every read: what does not pass is written whole, and is not put back.
 
-Both rows are always in the live file: a rotation puts each result on its own row before it
-cuts (:func:`settled`), so a row in the archive is whole and is read as it is.
+A rotation puts each result on its own row before it cuts (:func:`settled`), so a row this
+release archives is whole. An earlier release cuts without that: a row in its archive may have
+its result on a later row there, or in the live file, and the readers of the archive look there.
 
 The key sits inside ``crew_tool`` because each way out of the gateway, in this release and
 in the ones before it, already leaves that key off (``dashboard/crew_tool_data.py``). A row
@@ -34,7 +35,7 @@ from itertools import islice
 from pathlib import Path
 from typing import Any, BinaryIO, NamedTuple
 
-from kiro_crew import history_patience
+from kiro_crew import history_patience, history_state_line
 from kiro_crew.history_cache import _LRUCache
 from kiro_crew.jsonl_util import RECORD_CAP, bounded_records
 
@@ -233,6 +234,18 @@ def merged(rows: list[dict]) -> list[dict]:
     return list(newest_first(reversed(rows)))[::-1]
 
 
+def carried_on(rows: list[dict]) -> dict[str, dict[str, Any]]:
+    """What *rows*, read whole and oldest first, carry for a row that is not one of them."""
+    results: dict[str, dict[str, Any]] = {}
+    for row in reversed(rows):
+        # Newest first: a row takes what later rows carry for it, and not what it carries.
+        if results and isinstance(mid := _meta(row).get("mid"), str):
+            results.pop(mid, None)
+        for mid, gained in carried(row).items():
+            results[mid] = joined(gained, results.get(mid) or {})
+    return results
+
+
 def put_on(rows: list[dict], results: dict[str, dict[str, Any]]) -> list[dict]:
     """*rows* with *results*, which rows after them carried: each on the newest row it fits."""
     if not results:
@@ -371,16 +384,24 @@ def end_of(prefix: str, path: Path) -> int:
         return at + len(kept)
     # The save shortened a row, or the file has ``\r``: the number of lines is the same.
     lines = prefix.count("\n") + (not prefix.endswith("\n"))  # after the metadata line
-    end = next(islice(re.finditer(rb"\r\n?|\n", raw), lines, None), None)
-    return end.end() if end else len(raw)
+    at = 0
+    for end in re.finditer(rb"\r\n?|\n", raw):
+        if not history_state_line.is_line(raw[at : at + len(history_state_line.MARK)]):
+            lines -= 1  # a state line is in the file and not in *prefix*
+        at = end.end()
+        if lines < 0:
+            return at
+    return len(raw)
 
 
 def file_copy(raw: bytes) -> bytes:
     """The transcript *raw* for a reader outside Kiro Crew: each result is on its own row.
 
     A row can still carry what no read gives to a row, but not a piece of a reply: it says
-    nothing without the rest. Bytes that are not UTF-8 are given back as they are.
+    nothing without the rest. Bytes that are not UTF-8 are given back as they are. The
+    chat's state is on the first line and no state line is left.
     """
+    raw = history_state_line.folded(raw)
     if MARK not in raw:
         return raw
     try:
@@ -426,37 +447,61 @@ def completed(rows: list[dict], path: Path, start: int) -> list[dict]:
     when a tool row of *rows* is not done, or a reply may still grow. BLOCKING; may raise
     ``OSError``.
     """
+    return completed_from(rows, [(path, start)])
+
+
+def completed_from(rows: list[dict], files: Iterable[tuple[Path, int]]) -> list[dict]:
+    """:func:`completed` for rows whose later rows are in several *files*, oldest first."""
     whole = merged(rows)
-    open_rows = {mid for row in whole if (mid := open_mid(row)) and not _meta(row).get("done")}
-    handle = _opened(path) if open_rows else None
-    if handle is None:
-        return whole
-    results: dict[str, dict[str, Any]] = {}
-    looked = dict.fromkeys(open_rows, start)
-    with handle, closing(_carrying(handle, path, start, RECORD_CAP, open_rows)) as found:
-        for at, row in found:
-            for mid, gained in carried(row).items():
-                if mid not in open_rows:
-                    continue
-                if next(_open_rows_at(handle, mid, looked[mid], at), None) is not None:
-                    open_rows.discard(mid)  # A nearer copy of the row gets it and the later ones.
-                    continue
-                looked[mid] = at
-                results[mid] = joined(results.get(mid), gained)
-                if _complete(results[mid]):
-                    open_rows.discard(mid)
-            if not open_rows:
-                break
+    results = results_for(still_open(whole), files)
     return merged([*rows, carrying({}, results)])[:-1] if results else whole
 
 
-def newest_first(rows: Iterable[dict]) -> Iterator[dict]:
+def still_open(rows: Iterable[dict]) -> set[str]:
+    """The ids of those of *rows* that a later row may carry something for."""
+    return {mid for row in rows if (mid := open_mid(row)) and not _meta(row).get("done")}
+
+
+def results_for(wanted: set[str], files: Iterable[tuple[Path, int]]) -> dict[str, dict[str, Any]]:
+    """What the rows of *files*, each from its byte on, carry for the rows *wanted* names.
+
+    A file is only read while a row still waits for something. A missing one has nothing.
+    """
+    open_rows = set(wanted)
+    results: dict[str, dict[str, Any]] = {}
+    for path, start in files:
+        handle = _opened(path) if open_rows else None
+        if handle is None:
+            continue
+        looked = dict.fromkeys(open_rows, start)
+        with handle, closing(_carrying(handle, path, start, RECORD_CAP, open_rows)) as found:
+            for at, row in found:
+                for mid, gained in carried(row).items():
+                    if mid not in open_rows:
+                        continue
+                    if next(_open_rows_at(handle, mid, looked[mid], at), None) is not None:
+                        # A nearer copy of the row gets it and the later ones.
+                        open_rows.discard(mid)
+                        continue
+                    looked[mid] = at
+                    results[mid] = joined(results.get(mid), gained)
+                    if _complete(results[mid]):
+                        open_rows.discard(mid)
+                if not open_rows:
+                    break
+    return results
+
+
+def newest_first(
+    rows: Iterable[dict], results: dict[str, dict[str, Any]] | None = None
+) -> Iterator[dict]:
     """*rows*, newest first, each tool row with the results the rows before it carried.
 
     A result goes to the nearest row before it that lacks one: :func:`oldest_first`,
-    :func:`completed` and :func:`settled` give it to the same row.
+    :func:`completed` and :func:`settled` give it to the same row. *results*, when given, is
+    what newer rows still carry; it holds what is left once the rows are read.
     """
-    results: dict[str, dict[str, Any]] = {}
+    results = {} if results is None else results
     for row in rows:
         own = open_mid(row) if results else None
         # Given away with its row: only what no row has taken yet is held.

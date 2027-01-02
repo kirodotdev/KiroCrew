@@ -702,7 +702,8 @@ def _save(self: CronService, jobs: list[CronJob] | None = None) -> None:
     """Atomic write (tmp → rename) and update mtime tracking.
 
     ``jobs`` is the list to write, ``self._jobs`` by default; the held-record
-    save passes copies so a running job is written without being changed.
+    save passes copies so a running job is written without being changed, and a
+    batch removal passes the list as it will be, so memory changes after the disk.
 
     RAISES :exc:`CronStoreUnreadable` when the last :meth:`_load` could not
     read the store: that load left an empty list, and writing it would wipe a
@@ -733,6 +734,7 @@ def _save(self: CronService, jobs: list[CronJob] | None = None) -> None:
     _ack_job_locked                 _file_lock  ack_job_async → to_thread; sync
     _unack_job_locked               _file_lock  unack_job_async → to_thread; sync
     _record_crew_api_stop_locked    _file_lock  record_crew_api_stop_async → to_thread
+    _take_later_success_locked      _file_lock  take_later_success → to_thread
     _merge_job_result               _file_lock  _run_job_isolated → to_thread; BACKGROUND
     _merge_terminal_state_locked    _file_lock  _force_reap / cancel → to_thread; BACKGROUND
     _drain_pending_removals_locked    (caller)  _tick_scan_locked holds _file_lock; BACKGROUND

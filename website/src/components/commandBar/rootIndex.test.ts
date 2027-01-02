@@ -136,6 +136,28 @@ describe('rankRootRows', () => {
     expect(command.matchField).toBe('subtitle')
   })
 
+  it("ranks a Customize tab below the reader's own sessions that hold the typed text", () => {
+    const order = (query: string, tab: string, own: string, group: RootRow['group'] = 'recent', usage: UsageMap = {}) =>
+      rankRootRows([row({ id: 'tab', title: tab, group: 'customize' }), row({ id: 'own', title: own, group })], query, usage, DAY).map(r => r.id)
+    expect(order('bot', 'Bots', 'Bot setup')).toEqual(['own', 'tab'])
+    expect(order('agent', 'Custom agents', 'Fix the agent login')).toEqual(['own', 'tab'])
+    expect(order('bot', 'Bots', 'Bot setup', 'attention')).toEqual(['own', 'tab'])
+    // Also when the tab was opened from the bar before.
+    expect(order('bot', 'Bots', 'Bot setup', 'recent', { tab: { count: 9, last: DAY } })).toEqual(['own', 'tab'])
+    // Letters that only stand scattered in a title do not push the tab down.
+    expect(order('bot', 'Bots', 'Big report')).toEqual(['tab', 'own'])
+    // The title is read as the matcher reads it: a full-width "bot" and a missing accent fold.
+    expect(order('\uff42\uff4f\uff54', 'Bots', 'Bot setup')).toEqual(['own', 'tab'])
+    expect(order('competences', 'Compétences', 'Compétences de mars')).toEqual(['own', 'tab'])
+  })
+
+  it("keeps the best Customize tabs under the cap below one of the reader's own sessions", () => {
+    const tabs = ['Bots', 'Custom agents', 'Hooks', 'Kiro Powers', 'MCP Servers', 'Prompts', 'Skills', 'Steering']
+    const rows = [...tabs.map(title => row({ title, group: 'customize' })), row({ title: 'Review deployment logs', group: 'recent' })]
+    expect(rankRootRows(rows, 's', {}, DAY).map(r => r.title))
+      .toEqual(['Review deployment logs', 'Skills', 'Steering', 'MCP Servers', 'Bots', 'Custom agents', 'Hooks'])
+  })
+
   it('still files the SAME rows into group blocks on an empty query', () => {
     // The other half of the split, and the guard on it. Frecency is what makes the
     // regroup load-bearing here: the app is used daily so it OUTSCORES the command,

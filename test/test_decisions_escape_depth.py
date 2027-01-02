@@ -19,7 +19,6 @@ from test_decisions_gate import install_impl  # noqa: F401 - fixture
 from test_decisions_gate import log_home  # noqa: F401 - fixture
 from test_decisions_gate import POINT, QUESTIONS, _config
 
-from kiro_crew.computer_use.desktop_agent import addressed
 from kiro_crew.decisions import gate
 from kiro_crew.decisions.points import (
     compaction_keep,
@@ -161,15 +160,12 @@ def test_a_question_is_not_asked_without_its_own_words(decide, place, spelling, 
         assert refusal is None and "plain" in sent
 
 
-#: Each point that clips a message, a page or speech: ``text -> the text it sends of it``.
+#: Each point that clips a message or a page: ``text -> the text it sends of it``.
 CLIPS = {
     "skill message": lambda text: skills_select.build_state_rows(text, [], [])["message"],
     "mid-turn message": lambda text: message_steer.build_state(text)["message"],
     "routed message": lambda text: model_route.build_state(text)["message"],
     "recall question": lambda text: memory_recall.build_state(text, [])["message"],
-    "speech": lambda text: addressed.request_state(
-        text, last_line="", spoke_recently=False, front_app="", text_limit=2000
-    )["utterance"],
 }
 
 

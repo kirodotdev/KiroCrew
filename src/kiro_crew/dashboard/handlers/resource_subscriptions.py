@@ -102,7 +102,7 @@ def _unavailable(caller: str, operation: str) -> web.Response:
         code = REFUSED_GATEWAY_UNAVAILABLE
         reason = (
             "resource subscriptions are on but their service is not running yet; "
-            "the switch takes effect after a restart"
+            "it starts once the MCP gateway's broker is up"
         )
     _audit(caller, operation, "denied", f"refused={code}")
     return _refused(code, reason)
@@ -365,7 +365,7 @@ async def api_resource_subscribe(request: web.Request) -> web.Response:
     bind_for = None
     if events:
         bind_for, refused = await sink.bind_for_call(
-            state, turn, sk, server, uri, instruction, steer
+            state, turn, sk, server, uri, instruction, steer, body.get("tool_call_id")
         )
         if refused:
             _audit(sk, operation, "denied", f"server={server} refused=not_own_chat")

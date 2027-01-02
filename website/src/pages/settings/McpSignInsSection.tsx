@@ -11,8 +11,8 @@ const KAS_PERSIST_MCP_SIGN_IN = 'agent.kas_persist_mcp_sign_in'
 /**
  * Whether Kiro Agent (KAS) keeps remote MCP sign-ins across sessions (#26891),
  * at the foot of Settings → Connections. The gateway's own config value, PATCHed
- * like any other; a KAS process reads it when it starts, so the schema's restart
- * pill sits beside the switch. Hidden until the config read answers; a failed
+ * like any other; a KAS process reads it when it starts, so a change restarts the
+ * engine processes and the schema's part pill sits beside the switch. Hidden until the config read answers; a failed
  * read says so.
  */
 export function McpSignInsSection() {
@@ -39,13 +39,15 @@ export function McpSignInsSection() {
       )}
       {typeof stored === 'boolean' && (
         <SettingsCard>
+          {/* The switch keeps a 15rem floor, so on a narrow screen the part pill wraps
+              under it instead of squeezing the label into a column of single words. */}
           <div className="flex flex-wrap items-center gap-2">
-            <div className="min-w-0 flex-1">
+            <div className="min-w-0 flex-1 basis-60">
               <SettingsToggle
                 settingId="connections.remember-mcp-sign-ins-across-sessions"
                 configKey="agent.kas_persist_mcp_sign_in"
                 label={i18nT('pages.settings.connectionsPanel.remember_sign_ins')}
-                hint={i18nT('pages.settings.connectionsPanel.remember_sign_ins_hint')}
+                description={i18nT('pages.settings.connectionsPanel.remember_sign_ins_hint')}
                 checked={stored}
                 onChange={value => saveMut.mutate(value)}
                 disabled={saveMut.isPending}

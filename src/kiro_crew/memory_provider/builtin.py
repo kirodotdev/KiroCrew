@@ -897,6 +897,11 @@ class BuiltinMemoryProvider(BlockingProvider):
                     # back on its own (its write path files that as a review proposal),
                     # so the import names it instead of reporting a duplicate.
                     return WriteResult("refused", id=_FACT_PREFIX + key, reason="deleted_in_crew")
+                if outcome == "rejected":
+                    # The insert says only that it refused; the check says why (a size, say).
+                    refusal = vectors.validate_semantic(key, value, 0.9, "owner")
+                    reason = refusal[1] if refusal else outcome
+                    return WriteResult("refused", id=_FACT_PREFIX + key, reason=reason)
                 return WriteResult(_ABSENT_OUTCOMES.get(outcome, "refused"), id=_FACT_PREFIX + key)
             existed = vectors.get_semantic(key) is not None
             refusal = vectors.set_semantic(

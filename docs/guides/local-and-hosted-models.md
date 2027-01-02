@@ -42,7 +42,7 @@ offers when the harness is missing:
 
 | Harness | Install | What it installs |
 |---|---|---|
-| OpenCode | `npm i -g opencode-ai@1` | The `opencode` binary, which serves ACP itself (`opencode acp`). This is OpenCode 1, the line the launch is tested against; a binary of any other major is refused. OpenCode's [intro](https://opencode.ai/docs/) lists its other installers. |
+| OpenCode | `npm i -g --allow-scripts=opencode-ai opencode-ai@1` | The `opencode` binary, which serves ACP itself (`opencode acp`). This is OpenCode 1, the line the launch is tested against; a binary of any other major is refused. OpenCode's [intro](https://opencode.ai/docs/) lists its other installers. |
 | Pi | `npm i -g pi-acp@0.0.36 @earendil-works/pi-coding-agent` | The `pi-acp` adapter at the release Kiro Crew is tested against, and the latest `pi` agent it starts (Kiro Crew names no tested release of the agent, only a minimum). Pi needs Node.js 22.19 or newer. |
 | goose | `curl -fsSL https://raw.githubusercontent.com/block/goose/main/download_cli.sh \| GOOSE_VERSION=1.64.0 bash` | A standalone `goose` binary at the release Kiro Crew is tested against (the installer's own default is the latest stable release), which also serves ACP itself (`goose acp`). No Node and no separate adapter package. On Linux the installer needs `bzip2`. |
 
@@ -67,9 +67,8 @@ ends in "(not checked here)" and prints the sign-in advice instead of a state:
 Claude, Codex, OpenCode, Pi and goose keep their sign-in in a file of their own,
 and Strands and DeepSeek use a key in **Settings → Secrets**. Doctor also checks the installed binary only for
 Claude and Codex, so use the Agent Harness tab to confirm an OpenCode, Pi, or
-goose binary is present.) A
-chat started on a `pi` too old for the adapter fails with a message that names
-the update command.
+goose binary is present.) The tab also reports a `pi` too old for the adapter,
+and a chat started on one fails with a message that names the update command.
 
 New chats start on the selected harness. Bot DM threads follow
 `agent.member_acp_backend` when it holds a value; when it is unset they follow
@@ -466,7 +465,7 @@ and configure it:
 | Aspect | OpenCode | Pi | goose |
 |---|---|---|---|
 | Project | [OpenCode](https://opencode.ai) (sst) | [Pi](https://github.com/badlogic/pi-mono/tree/main/packages/coding-agent) | [goose](https://block.github.io/goose/) (Block) |
-| Install | `npm i -g opencode-ai@1` (Node/npm) | `npm i -g pi-acp@0.0.36 @earendil-works/pi-coding-agent` (Node 22.19+) | `curl … download_cli.sh \| GOOSE_VERSION=1.64.0 bash` (standalone installer, no Node) |
+| Install | `npm i -g --allow-scripts=opencode-ai opencode-ai@1` (Node/npm) | `npm i -g pi-acp@0.0.36 @earendil-works/pi-coding-agent` (Node 22.19+) | `curl … download_cli.sh \| GOOSE_VERSION=1.64.0 bash` (standalone installer, no Node) |
 | Binary override env var | `OPENCODE_BIN` | `PI_ACP_BIN` / `PI_ACP_PI_COMMAND` | `GOOSE_BIN` |
 | Provider config | `provider.<id>` block in `opencode.json`, `@ai-sdk/openai-compatible` for a local/compatible endpoint | `providers.<id>` block in `~/.pi/agent/models.json`, `api: "openai-completions"` for a local/compatible endpoint | `goose configure` / `~/.config/goose/config.yaml` |
 | Hosted-provider sign-in | `opencode auth login` (OpenRouter and others) | `/login <provider>` inside the `pi` TUI | Per-provider, through `goose configure` |
@@ -516,7 +515,7 @@ command that installs it.
 | `opencode models openrouter` answers "Provider not found" | No OpenRouter key is stored yet. Run `opencode auth login` and choose OpenRouter. |
 | A turn on Ollama stalls or loops without using tools | The chosen Ollama model likely lacks tool/function-calling support. Pick a tool-capable model from [ollama.com/library](https://ollama.com/library). |
 | New chats still hit the cloud after switching to a local harness | The switch applies on the next session - start a new chat. Re-read `agent.acp_backend` with `kirocrew config get agent.acp_backend`; an explicit value that is unrecognized or unselectable falls back to the KAS floor, or, outside an LTS build, to the first remaining selectable harness in sorted order when a policy denies KAS. Outside an LTS build, a policy that denies every harness keeps KAS only as a placeholder, and new chats refuse to start until an administrator allows a harness. |
-| The selected harness is not installed | **Settings → Agent Harness** reports a missing harness binary and prints the command that installs it (`npm i -g opencode-ai@1`, Pi's install command, or goose's `download_cli.sh`). OpenCode's own installer folder (`~/.opencode/bin`) is searched too, and on Windows so is npm's global folder (`%APPDATA%\npm`) for a harness installed with `npm i -g`, so **Check again** finds an install made while the gateway runs. If the binary lives somewhere unusual, set `OPENCODE_BIN` / `PI_ACP_BIN` / `GOOSE_BIN`. |
+| The selected harness is not installed | **Settings → Agent Harness** reports a missing harness binary and prints the command that installs it (`npm i -g --allow-scripts=opencode-ai opencode-ai@1`, Pi's install command, or goose's `download_cli.sh`). OpenCode's own installer folder (`~/.opencode/bin`) is searched too, and on Windows so is npm's global folder (`%APPDATA%\npm`) for a harness installed with `npm i -g`, so **Check again** finds an install made while the gateway runs. If the binary lives somewhere unusual, set `OPENCODE_BIN` / `PI_ACP_BIN` / `GOOSE_BIN`. |
 | A Bot DM does not use the model | Bot threads follow `agent.member_acp_backend` when it is set; when it is unset they follow `agent.acp_backend` only onto a harness that can carry their workers, which OpenCode and goose cannot, so they run on KAS, or elsewhere where a policy denies KAS. See section 1. |
 
 For the authoritative backend reference, see the `agent.acp_backend` section of

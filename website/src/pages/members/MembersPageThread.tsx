@@ -14,7 +14,7 @@
  * a component's effects in registration order, so moving one is a behaviour
  * change even when every test of the moved code still passes.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject, type Dispatch, type SetStateAction, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject, type Dispatch, type SetStateAction, type RefObject } from 'react'
 import { type NavigateFunction, type Location, type SetURLSearchParams } from 'react-router-dom'
 import { RotateCw } from 'lucide-react'
 import { useReducedMotion } from 'framer-motion'
@@ -26,11 +26,13 @@ import { ApiError, isPermissionRefusal } from '../../api/apiError'
 import { crewDisplayName } from '../../components/AgentSelector'
 import { hasOtherMates, isAssistantMember } from '../../lib/assistantMember'
 import { useFirstGreeting } from './useFirstGreeting'
+import { rememberBotChat } from '../../api/earlyBots'
 import { MEMBERS_ROSTER_QUERY_KEY, memberThreadQueryKey, type MemberThreadOutcome } from '../../api/membersQuery'
 import { useMutation, type QueryClient } from '@tanstack/react-query'
 import { timeAgo } from '../../utils/timeAgo'
 import { findReport, type ErrorReport } from '../../utils/errorReport'
 import { useAppDispatch, useAppSelector } from '../../store'
+import { hasMessageJumpFor, requestMessageJump } from '../../lib/pendingMessageJump'
 import { selectSlotStreamState } from '../../store/chatSlice'
 import { markSlotRead, confirmOrphanUnread } from '../../store/dashboardSlice'
 import { localCovered } from '../../store/instancesSlice'
@@ -41,6 +43,7 @@ import { setViewedThreadSlot, clearViewedThreadSlot } from '../../lib/viewedThre
 import { setMountedMemberThreadSlot, clearMountedMemberThreadSlot } from '../../lib/mountedMemberThread'
 import { PILL_ACTIVITY_KEY, type PillActivityKind } from './pillActivity'
 import { useSlotActivity } from './useSlotActivity'
+import { useRunningBotTasks } from './BotTaskRows'
 import { AWAITING_REPLY_ACTIVITY } from '../../components/chat/useCrewmateAwaitingReply'
 import ChatPane from '../../components/ChatPane'
 import { ClosedSessionCtx } from '../../components/markdown/contexts'
@@ -308,6 +311,7 @@ export function useMembersPageThread({
         return
       }
       setThreadOutcome(m.name, () => ({ slot_key: r.slot_key }))
+      rememberBotChat(m.name, r.slot_key)
       // The crewmate created moments ago has its chat: the follow-up is over.
       if (pendingOpens.current.delete(m.name)) releaseFollowUp(m.name)
       if (m.slot_key !== r.slot_key) {
@@ -521,6 +525,9 @@ export function useMembersPageThreadView({
   const pillResting = !!active && !isRunning(active) && pillStreamState === 'idle'
   const pillLastActive = (activeView ?? active)?.last_active_ts
   const pillPaused = activeView?.paused === true
+  // The Bot rests while a job it started still runs: the pill says so, on every
+  // width and with the side panel closed.
+  const pillTasks = useRunningBotTasks(thread.confirmedSlot || '').length
   // The pill names no app: it reads only the live slot's state, never app labels.
   const pillWakeKey = pillAct === pillWakeAct && pillWake ? pillWake.key : ''
   const pillActivity = useMemo(() => {
@@ -534,11 +541,13 @@ export function useMembersPageThreadView({
           : pillAct.kind === 'idle' && pillPaused
             // It answers nothing until Resume; the roster row's own word.
             ? t('pages.membersPage.bot_paused')
+            : pillAct.kind === 'idle' && pillTasks > 0
+              ? t('pages.membersPage.pill_tasks_running', { count: pillTasks })
             : pillAct.kind === 'idle' && pillResting && pillLastActive
               ? <PillIdleLine since={pillLastActive} />
               : t(PILL_ACTIVITY_KEY[pillAct.kind as Exclude<PillActivityKind, 'tool' | 'thinking'>])
     return { kind: pillAct.kind, label }
-  }, [pillAct, t, pillResting, pillPaused, pillLastActive, pillWakeKey, pillWake?.pending_approval])
+  }, [pillAct, t, pillResting, pillPaused, pillLastActive, pillWakeKey, pillWake?.pending_approval, pillTasks])
   // Reactive document visibility AND focus, so the read effect below re-runs
   // when the user returns to a hidden tab or focuses the window — a plain
   // document.hidden read would leave the effect settled and the reveal
@@ -573,6 +582,29 @@ export function useMembersPageThreadView({
   // purpose: the roster's read marking above keeps its own meaning of a viewed
   // thread.
   const chatUncovered = threadShown && !(layout.panelVisible && !layout.beside) && !profileFloating && !rosterDrawerMounted
+  // Mark unread on a reply here is held from the moment it is set in the open
+  // thread until the thread is opened again, as in a Sessions chat. Opening
+  // the thread lands on the marked reply, and the read effect below reads it.
+  // A layout effect, so it runs before that read in the same commit.
+  const markedReply = useAppSelector((s) => (activeSlot ? s.dashboard.unreadFrom?.[activeSlot] : undefined))
+  const markHeld = useRef(false)
+  const openedSlot = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    if (!activeSlot) {
+      // No Bot open (a team view): the next Bot opened is a fresh open.
+      openedSlot.current = null
+      markHeld.current = false
+      return
+    }
+    if (openedSlot.current !== activeSlot) {
+      openedSlot.current = activeSlot
+      markHeld.current = false
+      // A link to one of its messages, still waiting, lands there instead.
+      if (markedReply && !hasMessageJumpFor(activeSlot)) requestMessageJump({ slotKey: activeSlot, ...markedReply })
+    } else {
+      markHeld.current = !!markedReply
+    }
+  }, [activeSlot, markedReply])
   useEffect(() => {
     // Viewing the thread is the read — but only a VISIBLE view is a view. A
     // hidden member tab neither clears its own badge nor relays one; on
@@ -582,7 +614,7 @@ export function useMembersPageThreadView({
     // lit, and a visible view here retires that too. Throttled per slot by
     // the relay module; watermarked at the slot's newest known message ts.
     if (activeSlot && threadShown) {
-      if (activeSlotUnread) {
+      if (activeSlotUnread && !markHeld.current) {
         dispatch(markSlotRead(activeSlot))
         void dispatch(confirmOrphanUnread(activeSlot))
       }
@@ -680,7 +712,10 @@ export function MembersPageThreadColumn({
   const { t } = useTranslation()
   // A bot messaging channel open with no Bot picked still needs the column on a phone.
   const channelOpen = useOpenChannel() !== null
-  const { rosterQuery, loaded, loadError, members } = rosterRead
+  const { rosterQuery, loaded, loadError, rowsUnconfirmed, members } = rosterRead
+  // Its row goes with it while the connection banner speaks: no blank strip above the chat.
+  const rosterNoticeHidden = useNoticeHidden(rowsUnconfirmed ? t('pages.membersPage.roster_refresh_failed') : null, true)
+  const rosterNoticeShown = rowsUnconfirmed && !rosterNoticeHidden
   const { crewAgentsQuery, closeCrewEditor, openCrewDangerZone, profileRegistryQuery } = crewEditing
   const { teamsNoticeShown, dismissTeamsNotice, activeTeam, setTeamDialog } = teamsRead
   const { rosterPinned, landingPending } = layout
@@ -710,7 +745,7 @@ export function MembersPageThreadColumn({
   // cannot stream in under the entrance; it fades back as the face lands.
   const entranceOnStage = !!entrance && entrance.phase === 'stage'
   const {
-    openMemberSideChat, openCrewWorkLog, sessionRoster, retryThreadsFlag, threadsFlagFailed,
+    openMemberSideChat, openMemberPins, hostPinError, openCrewWorkLog, sessionRoster, retryThreadsFlag, threadsFlagFailed,
     threadsFlagRetrying, threadsOn, threadsQuery, threadHooks, actionError, setActionError, actionInfo,
     openFileGuarded, openFolderGuarded, openSessionGuarded, closedSessionActions, openBotCapabilities,
   } = sidePanel
@@ -724,7 +759,7 @@ export function MembersPageThreadColumn({
   // The thread answers the move-to-background chord on its dictation key's
   // terms (`pushToTalk` below): its pane is not `focused`, and the Crew
   // composer has no stop key, so neither answers it there.
-  useMoveToBackgroundShortcut(activeSlot && threadView.chatUncovered && !sidePanel.panelSessionFocused ? activeSlot : null)
+  useMoveToBackgroundShortcut(thread.confirmedSlot && threadView.chatUncovered && !sidePanel.panelSessionFocused ? thread.confirmedSlot : null)
   const { patrol } = rosterSignals
   const { openMember, openArtifactInThread } = navigation
   const { closeTeamView, teamMembers } = teamView
@@ -948,11 +983,34 @@ export function MembersPageThreadColumn({
                     is visible and this wrapper steps aside; below md the roster is
                     hidden regardless of the pin. No hand-off: the Profile card may
                     hold an unsaved schedule draft, and Ask the agent navigates away. */}
-                {(patrol.failed || teamsNoticeShown || starError || ownerCheckFailed) && (
+                {(rosterNoticeShown || patrol.failed || teamsNoticeShown || starError || ownerCheckFailed) && (
                   <div
                     className={`${rosterPinned ? 'md:hidden' : ''} flex flex-col gap-2 px-4 pb-2 empty:hidden`}
                     data-testid="member-main-roster-errors"
                   >
+                    {/* To the right at md and up: the unread column's pills float over
+                        the left edge here. */}
+                    {rosterNoticeShown && (
+                      <div className="flex flex-wrap items-center gap-2 pt-2 md:self-end md:pt-0 md:pl-32">
+                        <ErrorNotice
+                          message={t('pages.membersPage.roster_refresh_failed')}
+                          read
+                          variant="inline"
+                          askAgent={false}
+                          testId="member-main-roster-load-error"
+                        />
+                        <HiddenWhileWaiting message={t('pages.membersPage.roster_refresh_failed')} read>
+                          <Btn
+                            onClick={() => { if (!rosterQuery.isFetching) void rosterQuery.refetch() }}
+                            aria-disabled={rosterQuery.isFetching || undefined}
+                            className="aria-disabled:opacity-30 aria-disabled:cursor-not-allowed"
+                            data-testid="member-main-roster-retry"
+                          >
+                            {t('pages.membersPage.roster_load_retry')}
+                          </Btn>
+                        </HiddenWhileWaiting>
+                      </div>
+                    )}
                     {/* The owner check behind Import from file failed: the roster
                         says so, and this is its copy while the roster is folded,
                         so the switcher's missing Import is explained. */}
@@ -1292,6 +1350,10 @@ export function MembersPageThreadColumn({
                         // reads as no, so a first open stays as it is.
                         historyKnown={active?.has_dm_message === true}
                         openSideChat={openMemberSideChat}
+                        // Pin and Mark unread only on the slot the gateway confirmed
+                        // for this Bot: a cached key kept through a refusal is shown, never written.
+                        onShowPins={thread.confirmedSlot === activeSlot ? openMemberPins : undefined}
+                        hostPinError={hostPinError}
                         threads={threadHooks}
                         onFileOpen={openFileGuarded}
                         onFolderOpen={openFolderGuarded}

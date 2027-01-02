@@ -7,9 +7,10 @@ session permit's release, the turn identity's clear and the unclaimed-directive 
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.dashboard.chat_utils import _broadcast_expired_oauth_banners
+from kiro_crew.dashboard.conversation_reset_mark import ConversationResetMark
 from kiro_crew.dashboard.slack_reconnect_wait import (
     TURN_END_NOTICE,
     slack_reply_client,
@@ -227,7 +228,7 @@ def _arm_pending_reset_retry(state: "DashboardState", slot: "_ChatSlot") -> None
                     # would then lose its context. Its own end is the boundary.
                     ticks += 1
                     continue
-                await _consume_pending_reset(state, slot, allow_discard=True)
+                await _consume_pending_reset(state, slot, allow_discard=True, holds_for_jobs=True)
                 if held is not None and slot._pending_discard_conversation_key is None:
                     # The hold is over even if the reset is still owed. Respawn the
                     # dropped session as the turn-path consume does for its own.
@@ -362,14 +363,40 @@ async def _strip_session_images(sid: str) -> None:
             logger.warning("Took no images out of session %s", sid)
 
 
+def _jobs_keep_session(provider: Any) -> bool:
+    """Whether *provider*'s session has a job's result still to tell.
+
+    Beside a job that runs or a turn on its way (``provider_jobs_held``), a notice the
+    last turn ended well without reading, however old its job's end: the engine starts
+    a turn for it next. It starts none after a failed turn, or in a restored session.
+    """
+    from kiro_crew.agent_sdk import background_tasks as bt
+
+    if bt.provider_jobs_held(provider):
+        return True
+    session_id = bt.provider_session(provider)[0] if provider is not None else ""
+    if not session_id:
+        return False
+    pending = bt.STORE.pending_wakes(session_id)
+    return pending.waiting and pending.last_turn_failed is False
+
+
 async def _consume_pending_reset(
-    state: DashboardState, slot: _ChatSlot, *, allow_discard: bool = False, own_turn: bool = False
+    state: DashboardState,
+    slot: _ChatSlot,
+    *,
+    allow_discard: bool = False,
+    own_turn: bool = False,
+    holds_for_jobs: bool = False,
 ) -> bool:
     """Apply a deferred session reset queued on *slot*, if any.
 
     Returns whether a teardown actually ran, so a caller can decide whether a
     respawn is owed. A deferral that tore nothing down returns False; a teardown
     that leaves the project reset owed (below) returns True.
+
+    With ``holds_for_jobs``, a project or model reset waits while the session runs a
+    job or awaits or holds its unread result turn.
 
     Two independent deferrals share this consumer, and both are queued rather
     than applied inline because their producer runs INSIDE the turn they would
@@ -515,9 +542,14 @@ async def _consume_pending_reset(
                     # next slot signal, and a cancel after the pop would leak the
                     # process holding the session lock. Cancelled, the flag stays armed.
                     # ``forget_unused_start``: a start no turn prompted is not resumed.
+                    refusal: dict[str, Any] = {}
+                    if holds_for_jobs:
+                        refusal["refuse_if"] = lambda: _jobs_keep_session(
+                            state.sessions.get_provider(pending_key)
+                        )
                     reset_ok = await asyncio.shield(
                         state.sessions.reset(
-                            pending_key, skip_if_busy=True, forget_unused_start=True
+                            pending_key, skip_if_busy=True, forget_unused_start=True, **refusal
                         )
                     )
                 except Exception:
@@ -572,6 +604,8 @@ async def _consume_pending_reset(
                         _arm_pending_reset_retry(state, slot)
     if allow_discard and slot._pending_discard_conversation_key:
         discard_key = slot._pending_discard_conversation_key
+        # Before the checks below, which must stay the last awaits before the discard.
+        await ConversationResetMark.prepare(state, slot, discard_key)
         if await subagents_attached_async(state, slot, discard_key, "consume_pending_discard"):
             # Left armed on purpose: releasing the shared runtime now would kill
             # children that are still running, queued, or delivering a result.
@@ -628,11 +662,13 @@ async def _consume_pending_reset(
             # the transcript into the fresh conversation returns most of what the
             # reset reclaimed. The flag exists on the manager for the HTTP route,
             # which does let a caller choose.
+            mark = ConversationResetMark(slot, discard_key)
             discarded = await state.sessions.discard_conversation(
                 discard_key,
                 replay=False,
                 skip_if_busy=True,
                 refuse_if=lambda: _a_foreign_turn_owns_the_slot(slot, own_turn=own_turn),
+                on_discarded=mark.stage,
             )
             if not discarded:
                 logger.debug(
@@ -677,6 +713,7 @@ async def _consume_pending_reset(
             # Freshness push for open tabs (verdict-driven — see
             # _broadcast_expired_oauth_banners).
             _broadcast_expired_oauth_banners(state, slot)
+            await mark.persist(state)
         except Exception:
             logger.warning(
                 "Failed to consume pending conversation discard for slot %s",

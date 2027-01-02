@@ -1,6 +1,7 @@
 import type { AcpBackendProbe } from '../../api/client'
 import { AgentInstallDetail } from './AgentDetail'
 import { CopyCommand } from './CopyCommand'
+import { ContainerHostProfile } from './ContainerHostProfile'
 import { WslSwitch } from './WslSwitch'
 import { ExternalLink } from 'lucide-react'
 import { i18nT } from '../../i18n/t'
@@ -132,6 +133,11 @@ export function AgentNotReadyDetail({
               {sandboxFixCommand
                 ? <><p>{i18nT('components.kiroPrerequisiteGate.sandbox_fix_appimage')}</p><CopyCommand><code>{sandboxFixCommand}</code></CopyCommand></>
                 : <><p>{i18nT('components.kiroPrerequisiteGate.sandbox_fix_needs_administrator')}</p><CopyCommand><code>kirocrew service install</code></CopyCommand></>}
+            </div>
+          )}
+          {sandboxRemedy === 'container_apparmor_userns' && (
+            <div data-testid="sandbox-blocked-container-fix">
+              <ContainerHostProfile />
             </div>
           )}
           {sandboxRemedy === 'wsl_no_user_ns' && (

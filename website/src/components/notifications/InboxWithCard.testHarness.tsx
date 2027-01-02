@@ -26,7 +26,8 @@ export function InboxWithCard({ inbox: given, narrow = false, onOpenChat = () =>
     wasAnswered: (id: string) => answered.current === id,
     questionSending: () => false,
   }))
-  const inbox = { ...memory, ...given }
+  const [kindMuted, setKindMuted] = useState<NotificationInboxData['kindMuted']>(null)
+  const inbox = { ...memory, ...given, kindMuted: given.kindMuted ?? kindMuted, setKindMuted: given.setKindMuted ?? setKindMuted }
   const item = openId ? inbox.items.find(i => i.id === openId) ?? null : null
   return <div>
     <NotificationInbox inbox={inbox} openId={openId} onOpen={setOpenId} autoOpen={!narrow} openInbox={openInbox} onOpenChat={onOpenChat} onOpenUrl={onOpenUrl} />

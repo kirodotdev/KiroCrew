@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING
 from kiro_crew import cron_script, platform_compat
 from kiro_crew.cron_history import CronRunRecord
 from kiro_crew.cron_service.claims import _RunClaim
-from kiro_crew.cron_service.execution import run_parks_one_shot
+from kiro_crew.cron_service.execution import routine_changed, run_parks_one_shot
 from kiro_crew.cron_service.model import _JOB_TIMEOUT_SECS
 from kiro_crew.cron_service.service.run_kill import without_fenced_start
 from kiro_crew.executors import subprocess_executor
@@ -295,7 +295,7 @@ async def _force_reap(
             # of the job resets ``ran``'s runtime-only fields during the awaits below.
             ending_run = copy.copy(ran)
             park_one_shot = taken.started_monotonic is not None and run_parks_one_shot(ran)
-            if park_one_shot:
+            if park_one_shot and not routine_changed(ran, job):
                 job.enabled = False
             # A reaped run that started counts toward auto-pause, like the
             # deadline wait's timeout arm; one that never started does not. The same
@@ -536,7 +536,7 @@ async def cancel(self: CronService, job_id: str, *, job_removed: bool = False) -
             # failed-run auto-pause only reaches a run whose payload started,
             # so a cancel that lands before that would leave it due.
             park_one_shot = job.schedule.kind == "at"
-            if park_one_shot:
+            if park_one_shot and not routine_changed(claim.job, job):
                 job.enabled = False
             # Why the park was not saved, or None once a store write that
             # holds it has returned (the merge's own answer).
@@ -601,7 +601,9 @@ async def cancel(self: CronService, job_id: str, *, job_removed: bool = False) -
                         park_failure = seams._PARK_NEWER_CHOICE
             if park_one_shot and park_failure is not None:
                 if live is not None and (
-                    live.run_generation > generation or live.schedule.kind != "at"
+                    live.run_generation > generation
+                    or live.schedule.kind != "at"
+                    or routine_changed(claim.job, live)
                 ):
                     live.enabled = not (live.user_paused or live.auto_paused)
                 elif live is not None and live.run_generation < generation:

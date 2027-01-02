@@ -35,6 +35,7 @@ from typing import Any, Final
 from aiohttp import web
 
 from kiro_crew.config.paths import data_home
+from kiro_crew.dashboard import decision_cards_gate
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES, request_limit
 from kiro_crew.dashboard.crew_api_errors import CREW_API_VERSION, contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
@@ -75,6 +76,9 @@ FEATURES: Final = (
     "owner_bot_mcp_servers",
     "chat_message_files",
     "gateway_settings_change",
+    "owner_bot_mcp_servers_change",
+    "chat_queue",
+    "decision_cards",
 )
 #: The features a Crew API route on this gateway serves. A name is added here by the
 #: change that makes the route serve it.
@@ -87,6 +91,8 @@ SERVED_FEATURES: Final[frozenset[str]] = frozenset(
         "chat_create",
         "chat_edit",
         "chat_message_files",
+        "chat_queue",
+        "decision_cards",
         "file_uploads",
         "gateway_settings",
         "gateway_settings_change",
@@ -94,6 +100,7 @@ SERVED_FEATURES: Final[frozenset[str]] = frozenset(
         "mid_turn_question",
         "tool_call_details",
         "owner_bot_mcp_servers",
+        "owner_bot_mcp_servers_change",
     }
 )
 #: The served features only the machine owner's routes give: ``false`` to an app.
@@ -105,12 +112,15 @@ OWNER_FEATURES: Final[frozenset[str]] = frozenset(
         "chat_create",
         "chat_edit",
         "chat_message_files",
+        "chat_queue",
+        "decision_cards",
         "gateway_settings",
         "gateway_settings_change",
         "inbound_webhooks",
         "mid_turn_question",
         "tool_call_details",
         "owner_bot_mcp_servers",
+        "owner_bot_mcp_servers_change",
     }
 )
 
@@ -171,6 +181,8 @@ async def _capabilities(request: web.Request) -> web.Response:
     served = SERVED_FEATURES if credential is None else SERVED_FEATURES - OWNER_FEATURES
     if "chat_create" in served and not await available_to(request):
         served = served - {"chat_create"}
+    if "decision_cards" in served and not await asyncio.to_thread(decision_cards_gate.enabled):
+        served = served - {"decision_cards"}
     return web.json_response(
         {
             "api_version": {"current": CREW_API_VERSION},

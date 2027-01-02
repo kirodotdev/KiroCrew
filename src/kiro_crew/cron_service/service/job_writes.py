@@ -13,7 +13,8 @@ it on each call (``seams``).
 
 Instance fields written: ``_changed_script_pending``, ``_jobs``, ``_timeout_alerts``.
 
-Instance fields read: ``_changed_script_alert``, ``_history``, ``_push_refresh``.
+Instance fields read: ``_changed_script_alert``, ``_dir``, ``_history``, ``_path``,
+``_push_refresh``.
 """
 
 from __future__ import annotations
@@ -26,17 +27,20 @@ import logging
 from typing import TYPE_CHECKING, Any, Callable
 
 from kiro_crew import milestones
+from kiro_crew.cron_history import CronRunRecord, _finished_at, _served_row
+from kiro_crew.cron_service.auto_vouch import carry_unchecked
 from kiro_crew.cron_service.fields import (
     _validate_cron_string_fields,
     check_delivery_pin,
+    edited_since,
     validate_managed_by,
 )
 from kiro_crew.cron_service.identity import agent_sequence_dispatches, bind_cron_memory
 from kiro_crew.cron_service.model import CronJob
-from kiro_crew.cron_service.schedule import runs_more_than_once_a_day
 
 if TYPE_CHECKING:
     from kiro_crew.cron import CronService
+    from kiro_crew.cron_service.claims import _RunClaim
 
 #: The cron service's logger: operators filter, and tests ``caplog``, on ``kiro_crew.cron``.
 logger = logging.getLogger("kiro_crew.cron")
@@ -89,6 +93,8 @@ def add_job(
     person_owner: bool = False,
     works_in_apps: bool = False,
     owner_grant: tuple[str, str] = ("", ""),
+    hook: str = "",
+    creator_agents: tuple[str, ...] = (),
 ) -> CronJob:
     """Add a new job. Provide one of ``every_secs``, ``at_ts``, or ``cron_expr``.
 
@@ -149,15 +155,13 @@ def add_job(
         timeout_secs=timeout_secs,
         auto_pause_after_failures=auto_pause_after_failures,
         alert_after_failures=alert_after_failures,
+        hook=hook,
     )
     # Only MCP ``cron_add`` knows this. A key, not a flag: a moved session_key voids it.
     if person_owner:
         job.person_owner_key = job.session_key
-    if works_in_apps and runs_more_than_once_a_day(job.schedule):
-        raise ValueError(
-            "a routine that works in apps runs at most once a day: every run opens a chat"
-        )
     job.works_in_apps = works_in_apps
+    job.creator_agents = list(creator_agents)
     job.owner_member_id, job.owner_approval_mode = owner_grant
     self._persist_add_locked(job)
     self._arm_timer()
@@ -396,6 +400,7 @@ async def add_job_async(
     channel_type: str = "",
     target_id: str = "",
     crew_api_conversation: str = "",
+    hook: str = "",
 ) -> CronJob:
     """Event-loop-safe :meth:`add_job`: the lock+save runs off the loop.
 
@@ -449,6 +454,7 @@ async def add_job_async(
         timeout_secs=timeout_secs,
         auto_pause_after_failures=auto_pause_after_failures,
         alert_after_failures=alert_after_failures,
+        hook=hook,
     )
     # Dashboard-only template provenance. Set on the freshly-built job
     # BEFORE the off-loop persist -- the object has no other reference yet,
@@ -790,6 +796,113 @@ def _record_continued_run_locked(
             vars(job).update(vars(before))
             raise
         return True
+
+
+async def file_later_end(
+    self: CronService, claim: _RunClaim, said: str, ended_at: float, status: str = "failure"
+) -> bool:
+    """The run of *claim*, filed as failed while a person's yes was open, went on after it: its
+    history row has *said*, *ended_at* and *status* from now on. The job has its own part of it
+    (:func:`take_later_success`). ``False`` when the row could not be written for now, so that the
+    caller asks again, with the same *ended_at*."""
+    if claim.task is not None:
+        await asyncio.wait({claim.task})  # it writes its row at its very end
+    if claim.taken or claim.job is None:
+        return True  # Cancel ended it
+
+    def went_on(record: CronRunRecord, lines: list[bytes], at: int) -> int:
+        record.status, record.summary = status, said
+        record.trace, record.error = ("", said) if status == "failure" else (said, "")
+        record.duration_ms += int((ended_at - record.finished_at) * 1000)
+        record.finished_at = ended_at
+        # It moves down to the first run that ended later, which there is when a full disk
+        # kept this end from the file for a while. A row without an end time holds nothing up.
+        line = lines.pop(at)
+        ends = (_finished_at(_served_row(row) or {}) for row in lines[at:])
+        at += next((n for n, end in enumerate(ends) if end > ended_at), len(lines) - at)
+        lines.insert(at, line)
+        return at
+
+    filed = await self._history.file_again(claim.job.id, claim.marker_run, went_on)
+    if filed and self._push_refresh:
+        self._push_refresh("cron_history")
+    return filed
+
+
+async def take_later_success(
+    self: CronService, claim: _RunClaim, said: str, ended_at: float
+) -> bool:
+    """The run of *claim*, filed as failed while a person's yes was open, was done after all, at
+    *ended_at* and with *said*: that is its job's outcome too, the next run is counted from then,
+    and the pause that the failure brought ends. A one-time job is done with it, so it goes as
+    after a run that is done at once. ``False`` when that could not be written for now, so that
+    the caller asks again: a newer run ends the asking, at the latest."""
+    fired = claim.job
+    if claim.taken or fired is None:
+        return True  # Cancel ended it
+    write = self._take_later_success_locked
+    try:
+        wrote = await asyncio.to_thread(write, claim, fired, said, ended_at)
+    except (OSError, ValueError, RuntimeError):  # busy, full, or not to be read, as a grant can be
+        logger.debug("Cron: the later end of job %s waits", fired.id, exc_info=True)
+        return False
+    if wrote:
+        self._arm_timer()
+        if self._push_refresh:
+            self._push_refresh("crons")
+    return True
+
+
+def _take_later_success_locked(
+    self: CronService, claim: _RunClaim, fired: CronJob, said: str, ended_at: float
+) -> bool:
+    """Lock/reload/mutate/save core of :func:`take_later_success`: whether it wrote. *fired*: the
+    job as the run had it.
+
+    Only while the job is as that run left it. A newer run, going or over, an edit, and a pause
+    or a resume by hand each make its state somebody else's. A jobs file that somebody moved
+    away is not written back from memory."""
+
+    def as_left(job: CronJob) -> bool:
+        return (
+            job.id == fired.id
+            and job.run_generation == claim.generation
+            and self._claims.get(job.id) in (None, claim)
+            and job.user_pause_generation == claim.pauses
+            and not edited_since(fired, job)
+            and self._path.exists()
+        )
+
+    if fired.delete_after_run and not fired.run_before_due:
+        gone, _missing = self._remove_jobs_locked([fired.id], as_left)
+        if gone:
+            self.audit_one_shot_removal(fired.id, "cron_later_success")
+        return bool(gone)
+    with self._file_lock():
+        self._sync_for_write()
+        job = next(filter(as_left, self._jobs), None)
+        if job is None:
+            return False
+        # Else the failure, when it could not be written yet, would be written over this.
+        self._save_held_run_records_locked()
+        # A copy, so that nobody reads from memory what is not on disk.
+        was, done = dict(vars(job)), copy.copy(job)
+        carry_unchecked(self._dir, job, done)
+        paused = done.auto_paused
+        if paused:
+            done.auto_paused, done.enabled = False, not done.user_paused
+        done.set_run_result(said, ended_at)
+        done.last_status, done.last_error, done.last_error_kind = "ok", None, ""
+        done.record_success()
+        # The run was over then, so the next one counts from there. Its retries stay its own.
+        if done.last_retry_run_ts == done.last_run_ts:
+            done.last_retry_run_ts = ended_at
+        done.last_run_ts = ended_at
+        self._save([done if j is job else j for j in self._jobs])
+        vars(job).update({k: v for k, v in vars(done).items() if v is not was.get(k)})
+        if paused:  # once it is on disk, and once: a full disk has this tried again
+            job._audit_pause_change("auto_pause_cleared")
+    return True
 
 
 async def record_crew_api_stop_async(

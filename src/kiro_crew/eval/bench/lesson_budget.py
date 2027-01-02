@@ -168,6 +168,17 @@ def _startup_block(store: VectorMemoryStore, query_text: str) -> str:
     )
 
 
+def _turn_read(store: VectorMemoryStore, message: str, startup_block: str) -> list[tuple[str, str]]:
+    """The per-message read for *message* in a session whose session-start block is *startup_block*."""
+    return store.turn_lessons(
+        message,
+        shown=_admission._ShownLessons(startup_block).shown,
+        max_rows=_admission._TURN_LESSONS_MAX,
+        max_chars=_admission._TURN_LESSONS_CHARS,
+        render_lesson=_markers._scrub_turn_lesson,
+    )
+
+
 def _write(store: VectorMemoryStore, lessons: list[_Lesson]) -> None:
     """Write every lesson, refusing a merged write."""
     for index, les in enumerate(lessons):
@@ -203,13 +214,7 @@ def run_lesson_budget(size: int, *, seed: int = 0) -> LessonBudgetReport:
             report.questions = len(sample)
             report.questions_user = sum(les.user_taught for les in sample)
             for les in sample:
-                turn = store.turn_lessons(
-                    les.question,
-                    shown=_admission._ShownLessons(base).shown,
-                    max_rows=_admission._TURN_LESSONS_MAX,
-                    max_chars=_admission._TURN_LESSONS_CHARS,
-                    render_lesson=_markers._scrub_turn_lesson,
-                )
+                turn = _turn_read(store, les.question, base)
                 recalled = store.recall(les.question, cap=RECALL_CAP)
                 hits = {
                     "first_message": _present(les, _startup_block(store, les.question)),

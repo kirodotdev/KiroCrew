@@ -477,11 +477,9 @@ class TestDurableMobileSetupConfig:
             }
         }
 
-        changed, restart, persistent = tailnet_mobile._apply_mobile_setup_config(
-            data, "owner@example.com"
-        )
+        changed, persistent = tailnet_mobile._apply_mobile_setup_config(data, "owner@example.com")
 
-        assert (changed, restart, persistent) == (True, True, True)
+        assert (changed, persistent) == (True, True)
         dashboard = data["dashboard"]
         assert dashboard["qr_session_until_restart"] is True
         assert dashboard["qr_session_persist_across_restart"] is True
@@ -505,7 +503,6 @@ class TestDurableMobileSetupConfig:
         }
         assert tailnet_mobile._apply_mobile_setup_config(data, "owner@example.com") == (
             False,
-            False,
             True,
         )
 
@@ -516,10 +513,8 @@ class TestDurableMobileSetupConfig:
                 "tailscale": {"enabled": True},
             }
         }
-        changed, restart, persistent = tailnet_mobile._apply_mobile_setup_config(
-            data, "owner@example.com"
-        )
-        assert (changed, restart, persistent) == (True, True, False)
+        changed, persistent = tailnet_mobile._apply_mobile_setup_config(data, "owner@example.com")
+        assert (changed, persistent) == (True, False)
         assert data["dashboard"]["qr_session_until_restart"] is False
         assert "qr_session_persist_across_restart" not in data["dashboard"]
 
@@ -719,14 +714,16 @@ class TestConfigureEndpoint:
 
         assert resp.status == 200
         payload = json.loads(resp.body)
-        assert payload == {"restart_required": True}
+        # A timed session needs no identity trust, and the origin follows the
+        # saved setting live, so nothing here waits on a restart.
+        assert payload == {"restart_required": False}
 
     @pytest.mark.asyncio
     async def test_retry_after_overlay_removal_still_requires_live_trust_restart(
         self, tmp_path, _unrestricted, _quiet_audit
     ) -> None:
-        """The prior conflicting attempt already wrote the base file, but the
-        running middleware still has the old disabled trust snapshot."""
+        """The prior conflicting attempt already wrote the base file, so this
+        retry writes nothing, and the trust in force here still cannot hold it."""
         cfg_path = tmp_path / "config.json"
         cfg_path.write_text(
             json.dumps(

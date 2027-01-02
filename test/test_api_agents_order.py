@@ -90,8 +90,8 @@ class TestAgentOrdering:
         log.append("s_beta", "user", "hi", agent="beta")
         log.append("s_alpha", "user", "hi", agent="alpha")
         # Equal count (1 each); make beta more recent than alpha.
-        os.utime(tmp_path / "s_alpha.jsonl", (1000, 1000))
-        os.utime(tmp_path / "s_beta.jsonl", (5000, 5000))
+        os.utime(tmp_path / "s_alpha.jsonl", (1_600_001_000, 1_600_001_000))
+        os.utime(tmp_path / "s_beta.jsonl", (1_600_005_000, 1_600_005_000))
 
         data = await _get_agents(state, CONFIG_ORDER)
         order = [a["name"] for a in data["agents"]]

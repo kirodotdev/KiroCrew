@@ -1207,7 +1207,7 @@ and only while it has no message, no turn and no bound item. Until then it is in
 no session list, the Board does not show or count it, the open-tab snapshot
 leaves it out so a restart does not reopen it, and it closes with its conductor.
 Its conductor's `session_status` has no row for it either, while it is open and
-after it is closed untaken: it has no title and no message, no crew log edge,
+after it is closed untaken: it leaves no transcript, no crew log edge,
 and the live source leaves it out.
 The create's gates are asked again at the take, as a dry run, so a paused crew
 or a switched-off surface refuses the dispatch as before. The conductor's
@@ -1228,8 +1228,15 @@ gate (`governance.may_skip_gate_now`, which folds in the ceiling,
 or an error while asking, opens none. Where the create asks a person first or is
 refused, no session is opened ahead of it. One opened while allowed stays until
 its conductor's next create takes or closes it, its conductor closes, or the
-session idle sweep ends it, whichever a later rule leaves reachable. A broadcast to all of a conductor's sessions leaves an
-untaken ready worker out. A host short
+session idle sweep ends it, whichever a later rule leaves reachable. The next create closes it
+too when the signed-in account or an MCP server has changed since it started
+(`SessionManager.prestart_stamp`). When it is closed or the gateway stops, the transcript of one
+that nobody used is deleted (`ready_worker.forget`), so it is no session to revive. The notice
+that a changed MCP server needs a new chat goes into no ready worker. A taken one is in the lists
+at once and can get it before the create's answer: it is then closed too, and the create opens its
+own, unless somebody has used it. A broadcast to all of a conductor's sessions leaves an
+untaken ready worker out, a model picked for all chats passes it over, and its
+title names nothing. A host short
 of memory refuses the early start itself, and the dispatch then starts the
 session as before.
 
@@ -2179,7 +2186,16 @@ itself opened. Member sessions also bypass the provider warm pool
 default backend, so a warm hit would skip both the member backend route and
 the mount. The member backend is `agent.member_acp_backend` (default `kas`),
 and requires a wire-capable backend (`ACP_BACKENDS_MEMBER_DISPATCH`: the
-claude seam, KAS, codex, opencode, goose, deepseek and pi). A stored `kiro`
+claude seam, KAS, codex, opencode, goose, deepseek and pi). A Bot's chat on
+strands mounts it too, where the gateway serves an agent socket
+(`member_dispatch_backends()`, which asks when it is called): session control
+alone, with no crew panel, and its server authenticates on that socket, as
+`kirocrew-core` does there. Native Windows has no agent socket, and elsewhere
+the bind can fail; with no socket strands is outside and its Bot chat is a
+plain chat. The same holds on a gateway that is pid 1 (a container's first
+process), whose pickups the server's client drops. A Bot
+reaches strands only through a stored `agent.member_acp_backend`, since a Bot
+that inherits or is pinned to strands runs on KAS. A stored `kiro`
 there reads as KAS at config load (`_read_backend_choice`), because Bots
 run on KAS as their Kiro backend. kiro-cli v2 reads its template from disk and
 exposes no per-session channel, so a member session that still lands on it (the
@@ -2927,7 +2943,13 @@ finished and failed to report. The wake also carries `worker=closed`,
 wake skips the quiet window, `work_ledger_undelivered.not_started_at`) or `worker=idle`, with
 `closed_by=person` or `stopped_by=person` when a person ended its work (`worker_ended`: that
 wake skips the quiet window, and the conductor asks before it sends the work again; it reads
-`idle`, not `not_started`, when both hold), and for
+`idle`, not `not_started`, when both hold. A Stop on a worker whose turn Pause all had stopped
+counts as well. `worker_ended.save` stores the note before the
+Stop or the close answers, so it outlives a gateway restart. When the disk refuses the write, a
+notice says so (`GATEWAY_NOTICE_WORKER_STOP_UNSAVED`: in the stopped worker's chat, or in its
+conductor's for a close), and the next Stop or turn start writes all notes again. It ends with the worker's next turn,
+a Continue included; that turn does not wait for the delete, so a crash or a full disk at that
+moment can cost one extra question after a restart, never a second run), and for
 an idle worker whose harness launched background work (a backgrounded command)
 `background_launched=<N>m_ago` (`ledger_wake.stall_brief`), so a worker parked on its own
 command reads apart from one that died; that is the newest launch's age, not proof it still
@@ -3116,9 +3138,10 @@ carry the same two fields from the same helper, `_pending_approval_fields`; the
 row's `status` stays `working`.
 
 The cursor deliberately stops **before the streaming tail**. `chat_runner`
-appends a `chunk` row per token burst and `_flush_segment` then deletes that
-trailing run, replacing it with one durable assistant message — so chunk rows are
-always a suffix, never interleaved. Counting them would inflate `total`, the
+appends a `chunk` row per token burst and `_flush_segment` then deletes them,
+putting one durable assistant message at the end — so chunk rows are a suffix,
+except that a notice posted while the reply streams (a workflow run's end, say)
+stands between them and stays in its place. Counting them would inflate `total`, the
 flush would shrink the list back under it, and the next `since=next_since` read would
 skip the finished reply permanently. A read taken mid-reply therefore reports
 `streaming: true`, so an empty window while the target is composing is
@@ -3475,7 +3498,7 @@ With the switch on, `work_ledger_read` first pulls each open remote item (at mos
 
 Each crew is read once per pull with `POST api/chat/work-items/pull` (`dashboard/handlers/remote_batch_pull.py` on the hub, `remote_work_items_pull.py` on the peer; owner token, read only, the same preview gate and redaction as the per-slot read), every crew at once, each cut off at one item's 4 s budget. Per item the hub sends its slot, up to 16 of the peer event ids the fold holds as filed (newest last), the binding's newest filed peer stamp and a digest of its worker fields (`remote_ingest_peer.worker_digest`); nothing new is stored for it. The peer answers each item's `live`, `running`, `pending_approval` and `trust_active` from its own slot table (`closed` is a slot that is not live), and the copy with its events from the newest report the hub filed onward (the whole log when it holds none of them) only when that report is not its newest, its `last_report_at` differs from the stamp, or the digest differs. Each answered item is filed exactly as above, before any per-item read, so a stalled crew never spends their deadline. A crew that answers a plain 404 or anything that is not a batch reply, or one not connected or version-matched, is read per item as described above.
 
-With the switch on, the hub also runs that pull with no model turn on each work-ledger patrol tick (`autonudge_service/firing.py` `_pull_remote_reports`, bound by the gateway to `dashboard/handlers/remote_puller.py` `pull_on_patrol`): at the start of the tick, before the person-wait hold and the probe read the ledger, it pulls the loop's own board once, only when that board holds an open crew-bound item or a retired slot still to close (`work_ledger.board_has_open_remote`) and its cache is not flagged dirty (a dirty board waits for a rebuild). A board with only local items makes no peer call. The pull is cut off at 10 s, so an unreachable crew delays only its own conductor's tick, and a failed pull never fails the tick. A board a read is already pulling is skipped. Nothing pulls between ticks: there is no background task. A filing the crew log refuses is retried for the same peer snapshot (stamp and worker fields) only after 10 minutes (`remote_ingest.UNRECORDED_RETRY_SECS`), on a read too; a changed snapshot is filed at once. A pulled report is filed exactly as on a read, so the hold and the probe gate see a remote `done`, `question`, `blocked` or `reply` on that same tick (its crew-log push may also arm a tick, which pulls again and finds nothing new). The person-wait hold (`probes/work_ledger.py` `person_wait_fingerprint`) applies to a board with a remote item only while every remote item's last pull is fresh (`work_ledger.remote_pull_fresh`: connected, slot list read, no error, at most two patrol intervals old, `work_ledger.REMOTE_PULL_FRESH_SECS`); a stale or failed pull, or the switch off, lets the patrol run.
+With the switch on, the hub also runs that pull with no model turn on each work-ledger patrol tick (`autonudge_service/tick_bounds.py` `_pull_remote_reports`, bound by the gateway to `dashboard/handlers/remote_puller.py` `pull_on_patrol`): at the start of the tick, before the person-wait hold and the probe read the ledger, it pulls the loop's own board once, only when that board holds an open crew-bound item or a retired slot still to close (`work_ledger.board_has_open_remote`) and its cache is not flagged dirty (a dirty board waits for a rebuild). A board with only local items makes no peer call. The pull is cut off at 10 s, so an unreachable crew delays only its own conductor's tick, and a failed pull never fails the tick. A board a read is already pulling is skipped. Nothing pulls between ticks: there is no background task. A filing the crew log refuses is retried for the same peer snapshot (stamp and worker fields) only after 10 minutes (`remote_ingest.UNRECORDED_RETRY_SECS`), on a read too; a changed snapshot is filed at once. A pulled report is filed exactly as on a read, so the hold and the probe gate see a remote `done`, `question`, `blocked` or `reply` on that same tick (its crew-log push may also arm a tick, which pulls again and finds nothing new). The person-wait hold (`probes/work_ledger.py` `person_wait_fingerprint`) applies to a board with a remote item only while every remote item's last pull is fresh (`work_ledger.remote_pull_fresh`: connected, slot list read, no error, at most two patrol intervals old, `work_ledger.REMOTE_PULL_FRESH_SECS`); a stale or failed pull, or the switch off, lets the patrol run.
 
 A remote row adds `worker_instance_id`, `crew_state`, `crew_down_since`, `pending_approval`, `remote_error` and `remote_reports_skipped` (compact rows too; `null` when the work fold cannot be read). Its `stale`, the Crew board's and the work-ledger probe's stall wake all answer liveness from that stored record through `work_ledger.item_liveness`, never from this gateway's slot table; with no pull yet it reads neither running nor closed. A stored `running` counts only while the record's `crew_state` is `connected` or `connecting` and the last pull that reached the crew is at most `work_ledger.REMOTE_PULL_FRESH_SECS` old (`work_ledger_remote._crew_seen_recently`, the same age bound `remote_pull_fresh` uses). A crew that goes down keeps its last answers, so without this bound a worker last seen running there would never read quiet and not running; with it, the item goes stale. A recorded `decide` on a remote item then PATCHes `api/chat/slots/{s}/work-item {decision}` (scrubbed); the reply carries `remote_decide` `{ok}` or `{ok: false, code}`, and the local decision stands either way. The whole forward (its per-item lock, the settled read and the PATCH) is bounded at 10 s (`DECIDE_DEADLINE_SECS`), under the record tool's 30 s wait, and past it answers `crew_decide_timeout`. The pull and the forward run on a patrol wake too; see the patrol-wake exception under the owner-only caller rule. With the switch off none of this runs and a board with no remote item reads and records exactly as before.
 

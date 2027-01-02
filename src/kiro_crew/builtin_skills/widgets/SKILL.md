@@ -1,7 +1,7 @@
 ---
 name: widgets
 description: "Load when emitting an `<mcwidget>`: render rich HTML inline with theme-aware styling, so the iframe inherits the dashboard theme instead of clashing with light, dark or custom palettes."
-triggers: mcwidget, widget iframe, chart, visual, dashboard, render widget
+triggers: mcwidget, widget iframe, chart of, chart this, chart it, chart the data, make a chart, create a chart, draw a chart, show a chart, generate a chart, plot chart, bar chart, line chart, pie chart, make it visual, visual explainer, dashboard widget, render widget
 ---
 
 # Inline widgets (`<mcwidget>`)
@@ -14,9 +14,8 @@ cards, visual summaries, simple interactive probes.
 
 Tailwind is preloaded and ready without any setup — it is served from the
 dashboard's own origin, not from `cdn.tailwindcss.com`, which the iframe CSP
-does NOT allow. Draw charts and diagrams as inline SVG: other libraries
-(Chart.js, D3, etc.) load from a CDN listed under Rules below, and many
-corporate networks block those CDNs, which leaves the widget blank.
+does NOT allow. Use only inline SVG for charts and diagrams. Keep their
+data and theme-variable colours in the HTML so they need no library or network.
 
 ## When to use
 
@@ -34,17 +33,43 @@ corporate networks block those CDNs, which leaves the widget blank.
   picture.** No sentences inside boxes.
 - **You default to cards of text.** For *how does X work*, draw the
   mechanism; for *what are the steps*, draw the flow. Cards are only for lists.
-- **Lint a drawing before you show it:** `python3 scripts/lint.py body.html`
-  (`scripts/` beside this file) draws it and prints a JSON list of geometry
-  faults. If the list is not empty, fix exactly those items once. Change
-  nothing else; a last `more-faults` item means run it once more. Exit 3
-  means no browser could draw it: say you checked the code, not the pixels.
 - **Draw the shape the content has**: a sequence as lanes, a flow as arrows,
   a quantity as a chart; cards and tables are for lists. Lead with the part
   the question asks about.
 - **Every word reads in light and dark**, dimmed text too: dim with
   `var(--muted)`, not text opacity below 0.6.
 - **Nothing clips at 390 px wide.**
+
+## Check it before you show it
+
+Write the body (or the whole tag) to a file and run the lint beside this file:
+
+```bash
+python3 scripts/lint.py body.html --shots <scratch-dir>
+```
+
+It draws at 800 px in light and dark and at 390 px, and prints a JSON list of
+faults. If the list is not empty, fix exactly those items once. A last
+`more-faults` item means run it once more. Open `light.png`, `dark.png` and
+`390.png` in the shots directory. Check for empty, cramped or unreadable parts.
+The lint cannot load CDN scripts; use inline SVG for charts instead.
+
+| Fault | Means |
+|---|---|
+| `script-error` | a script threw, or a script file did not load |
+| `resource-error` | an image or another non-script resource did not load |
+| `csp-refused` | the frame refused a fetch, `eval` or a remote image |
+| `wider-than-frame` | an element runs past the frame's right edge |
+| `unknown-icon` | no Lucide icon has that name |
+| `icon-from-script` | a script adds an unresolved `data-lucide` element; the host only inlines icons present when it builds the frame |
+| `no-kc-root` | kit classes sit outside a `kc` root and have no styles of their own; for new widgets, use self-contained styles instead |
+| `clipped-390`, `tiny-text-390` | cut off or too small on a phone |
+| `text-past-box`, `overlap`, `arrow-through-box`, `past-viewbox` | an SVG drawing's parts collide or are cut off |
+| `low-contrast-dark` | text under 3:1 in a dark palette |
+
+The icon and kit faults help when editing existing widgets. They are not a
+reason to add the kit to a new widget. Use inline SVG for new icons too.
+Exit 3 means no browser could draw it: say you checked the code, not the pixels.
 
 ## Theme-aware styling (critical)
 
@@ -176,28 +201,12 @@ Rules:
 - One `<mcwidget>` per visual payload — don't nest widgets.
 - Keep the body self-contained: Tailwind classes, inline `style=`, or a
   short `<style>` block are all fine. Inline `<script>` is permitted for
-  small visualization code; third-party `<script src="…">` must target one
-  of the CSP-allowed CDNs (`cdn.jsdelivr.net`, `cdnjs.cloudflare.com`).
-- If you do use Chart.js, pull the library from jsdelivr and instantiate
-  against a `<canvas>` inside the widget body, e.g.:
-  ```html
-  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-  <canvas id="c"></canvas>
-  <script>new Chart(document.getElementById('c'), { /* config */ })</script>
-  ```
-- **Give a responsive canvas a definite height, or leave the aspect ratio
-  alone.** The Chart.js defaults (`responsive: true`,
-  `maintainAspectRatio: true`) are safe exactly as written above. Only set
-  `maintainAspectRatio: false` when the canvas's parent has an explicit pixel
-  height:
-  ```html
-  <div style="height:180px"><canvas id="c"></canvas></div>
-  ```
-  Without one, the canvas and its parent size each other and the self-sizing
-  iframe re-feeds the loop, so the chart never settles and the widget renders
-  blank. Any library that sizes a canvas from its container — Chart.js,
-  ECharts, Plotly's responsive mode — carries the same hazard; inline SVG with
-  a fixed `viewBox` has no feedback path at all.
+  small interactions. Use only inline SVG for charts, with a fixed `viewBox`
+  and theme variables. Do not load a chart library from a CDN.
+- When editing an existing widget, the chat frame's script policy allows only
+  two CDN hosts: `cdn.jsdelivr.net` and `cdnjs.cloudflare.com`. A CDN script
+  may still be blocked by the network or a stricter frame, such as a welcome
+  brief. The lint cannot load it. Allowed does not mean available.
 - The iframe CSP is `default-src 'none'`, which forbids more than script
   sources: there are **no network calls** (`connect-src 'none'`, so `fetch`,
   XHR and websockets fail), **no remote images or web fonts** (`img-src data:

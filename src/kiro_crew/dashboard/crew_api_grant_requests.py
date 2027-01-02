@@ -322,10 +322,10 @@ async def _waited(stopping: Coroutine[Any, Any, None]) -> None:
 async def _stop_turns_of(request: web.Request, grant_id: str) -> None:
     """Stop the turns of grant *grant_id*, which is refused whatever happens here, so a stop
     that raises is logged."""
-    from kiro_crew.dashboard.crew_api_response_cancel import stop_turns_of_grant
+    from kiro_crew.dashboard.crew_api_response_cancel import end_grant_turns
 
     try:
-        await stop_turns_of_grant(request, grant_id)
+        await end_grant_turns(request, grant_id)
     except Exception:  # noqa: BLE001 - the grant is refused already
         logger.warning("could not stop the turns of a revoked local grant", exc_info=True)
 
@@ -342,7 +342,8 @@ async def _delete_schedules_of(request: web.Request, grant_id: str) -> None:
 
 
 async def _end_work_of(request: web.Request, grant_id: str) -> None:
-    """Stop the turns of the revoked grant *grant_id* and delete its schedules."""
+    """Settle the chats of the revoked grant *grant_id* and stop its turns
+    (``crew_api_response_cancel.end_grant_turns``), then delete its schedules."""
     await _stop_turns_of(request, grant_id)
     await _delete_schedules_of(request, grant_id)
 
@@ -373,6 +374,11 @@ async def revoke_grant(request: web.Request) -> web.Response:
 
     # Here and not only in the thread: revokes that wait for the record can hold them all.
     attempt = revoke_asked.ask(grant_id)
+    # Refused from here, so no drain may start what its chats hold while the record is
+    # written; ``end_grant_turns`` settles them again with the stop.
+    from kiro_crew.dashboard.crew_api_app_chats import settle_revoked
+
+    settle_revoked(request.app.get("state"), grant_id)
 
     def revoke() -> bool:
         try:

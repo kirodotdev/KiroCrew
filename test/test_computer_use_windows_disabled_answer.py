@@ -123,7 +123,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> _Calls:
     monkeypatch.setattr(ffi, "prop_value_ex", seen.read)
     monkeypatch.setattr(ffi, "dpi_awareness_scope", contextlib.nullcontext)
     monkeypatch.setattr(apps_windows, "hwnd_owns_point", lambda app, x, y: True)
-    monkeypatch.setattr(point_hit_windows, "confirm", lambda app, point, element, rec: None)
+    monkeypatch.setattr(point_hit_windows, "confirm", lambda *_: None)
     return seen
 
 

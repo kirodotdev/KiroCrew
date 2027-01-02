@@ -128,6 +128,27 @@ def test_undo_still_takes_the_goal_back_after_the_heartbeat_was_turned_off_by_ha
     assert exc.value.code == "changed_meanwhile"
 
 
+def test_undo_takes_back_a_heartbeat_paused_by_hand_since(tmp_path: Path, _card_owner) -> None:
+    """With another goal kept, the Heartbeat step itself turns the paused Heartbeat off."""
+    _seed()
+    slug = _slug(ORDINARY)
+    state = _CardState(tmp_path)
+    member_goals.set_goal(slug, ORDINARY, "Keep the site up", by="user")
+    rec = _propose_card(state, KIND, {"member": ORDINARY, "long_term": "Ship the docs"})
+    assert _offer_row(rec) is not None
+    assert _run_card_plan(state, rec, "apply") == [200, 200]
+    (job,) = _schedules(state, slug, "heartbeat")
+    assert state.crons.svc.enable_job(job.id, enabled=False)
+
+    stored = state._change_card_store.get(rec["id"])
+    assert _run_card_plan(state, stored, "undo") == [200, 200]
+
+    after = _record(slug)
+    assert [g["text"] for g in after["goals"]] == ["Keep the site up"]
+    assert after["schedules"]["heartbeat"] is False
+    assert _schedules(state, slug, "heartbeat") == []
+
+
 def test_apply_never_claims_a_heartbeat_the_user_turned_on_before_it(
     tmp_path: Path, _card_owner
 ) -> None:

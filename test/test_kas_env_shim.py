@@ -260,7 +260,7 @@ def test_main_on_windows_runs_the_server_as_a_child(home, monkeypatch):
     _write(home, json.dumps(_doc()).encode())
     seen: list[list[str]] = []
 
-    def _spawn(argv, env):
+    def _spawn(argv, env, own_path=False):
         seen.append(argv)
         raise SystemExit(0)
 
@@ -322,21 +322,32 @@ def test_the_windows_child_exits_with_the_servers_status(monkeypatch, tmp_path, 
     assert started == [[str(tmp_path / "server-bin"), "--flag"]]
 
 
-def test_the_windows_child_that_cannot_start_ends_with_the_one_line(monkeypatch, tmp_path, capsys):
+@pytest.mark.parametrize(
+    ("found", "shown"),
+    [
+        # A fixed path, so no temp root decides what the line says.
+        ("C:\\tools\\server-bin.exe", "C:\\tools\\server-bin.exe"),
+        # A path with a space is never named: the choice, written down.
+        ("C:\\Program Files\\nodejs\\npx.cmd", "(not shown)"),
+    ],
+)
+def test_the_windows_child_that_cannot_start_ends_with_the_one_line(
+    monkeypatch, capsys, found, shown
+):
     def _popen(*_a, **_k):
         raise FileNotFoundError(2, "The system cannot find the file specified")
 
     monkeypatch.setattr(kas_env_shim.os, "name", "nt")
-    monkeypatch.setattr(kas_env_shim.shutil, "which", lambda name, path=None: name)
+    monkeypatch.setattr(kas_env_shim, "windows_child_resolution", lambda *_a: (found, "path[0]"))
     monkeypatch.setattr(kas_env_shim.subprocess, "Popen", _popen)
-    env = {"PATH": str(tmp_path), "TOKEN_FOR_TEST": "value"}
+    env = {"PATH": "C:\\tools", "TOKEN_FOR_TEST": "value"}
     with pytest.raises(SystemExit) as exc:
         kas_env_shim._spawn_child(["server-bin", "--flag"], env)
     assert exc.value.code == 127
     err = capsys.readouterr().err
     assert err == (
         f"kirocrew: MCP server resolved program: command=server-bin "
-        f"path={home_collapsed(str(tmp_path / 'server-bin'))} via=path[0]\n"
+        f"path={home_collapsed(shown)} via=path[0]\n"
         "kirocrew: MCP server command 'server-bin' could not be started: "
         "The system cannot find the file specified\n"
     )

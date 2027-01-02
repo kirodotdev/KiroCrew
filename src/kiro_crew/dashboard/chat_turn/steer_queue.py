@@ -25,9 +25,11 @@ from kiro_crew.dashboard.chat_utils import (
     MCP_APP_MESSAGE_KIND,
     STEER_POSSIBLY_DELIVERED_META,
     SUBAGENT_COMPLETION_KIND,
+    RecoveryProvenance,
     _remove_queued_by_id,
     _stamped_turn_actor,
     extend_user_authority,
+    has_recovery_provenance,
     is_synthetic_payload_item,
     is_system_injection_item,
 )
@@ -416,7 +418,8 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
     turn's natural end); without this it would vanish silently.
 
     Requeues at the HEAD of the slot queue — steers were meant to be injected
-    before any queued item ran — preserving their relative order, and
+    before any queued item ran — preserving their relative order (automation's
+    steer goes behind the continue of a turn that was cut before it read the steer), and
     broadcasts a ``queue_push`` per message so open clients render the card.
     The card is visible and individually cancellable: a user whose STOP meant
     "discard" dismisses it with one click; nothing is ever silently lost.
@@ -630,8 +633,17 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
         _channels: dict[str, Any] = (
             {"source_channels": _source_channels} if _source_channels else {}
         )
+        # Automation's steer (a wake, or a cron's or a resource's, which carry a kind)
+        # runs behind the continue of the turn that was cut before it read the steer.
+        # In front, its turn would finish the cut work and leave the continue nothing.
+        _index = 0
+        if _kind or _nudge is not None:
+            for _at, _item in enumerate(slot._queue):
+                if has_recovery_provenance(_item, RecoveryProvenance.TRANSIENT_RETRY):
+                    _index = _at + 1
+                    break
         qid = slot.queue_insert(
-            0,
+            _index,
             steer_msg,
             kind=_kind,
             meta=_meta,
@@ -910,6 +922,7 @@ def _drop_stale_admissions(
     # circular import: session_control imports this package's modules at module level.
     from kiro_crew.dashboard import session_control as _sc
     from kiro_crew.dashboard.queue_removal import save_removal, when_removal_known
+    from kiro_crew.dashboard.slot_queue_repository import ADMISSION_DROPPED_KEY
 
     now = _sc.containment_snapshot(state, slot, on_probe_failure=True)
     _mirror_unverified = bool(now.get("mirror_unverified"))
@@ -951,6 +964,7 @@ def _drop_stale_admissions(
         slot.queue_remove_by_id(q["id"])
         _remove_queued_by_id(slot.messages, q["id"])
         removal = save_removal(state, slot, [q])
+        q[ADMISSION_DROPPED_KEY] = True
         # Announced once the save is known, which is now when none is needed.
         when_removal_known(
             removal,
@@ -1207,6 +1221,9 @@ async def _on_steer_consumed(turn: _ChatTurn, event) -> None:
         # when a person's steer normally has its own row. Text held after a quiet end is
         # old too: it is replayed right after this. An echo that names no steer (no
         # text) or no session cuts nothing.
+        if turn._steer_break_owed is None:
+            # Only the first one read after the text says what that text is.
+            turn._answer_before_notice = event.side_notice
         turn._steer_break_owed = len(turn._echo_held) + len(turn._held_after_terminal)
     turn._user_authority_text, _authority_overflowed = extend_user_authority(
         turn._user_authority_text, (_s for _s in _user_steers if _s in _consumed)

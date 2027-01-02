@@ -132,6 +132,8 @@ from kiro_crew.atomic_write import fsync_dir, read_bytes_with_retry
 from kiro_crew.dashboard.crew_api_event_records import (
     _FIELDS,
     _GAP,
+    DECISION_CARD_REQUESTED,
+    DECISION_CARD_RESOLVED,
     EVENTS_KIND,
     MAX_FILE_BYTES,
     QUESTION_REQUESTED,
@@ -189,6 +191,8 @@ TYPES: Final = (
     CHAT_TURN_STARTED,
     QUESTION_REQUESTED,
     QUESTION_RESOLVED,
+    DECISION_CARD_REQUESTED,
+    DECISION_CARD_RESOLVED,
     *RESPONSE_ENDS,
 )
 #: The ``data`` keys of a wake's turn event.
@@ -209,11 +213,22 @@ _CHAT_DATA: Final = {
     CHAT_TURN_STARTED: frozenset({"chat", "turn"}),
     QUESTION_REQUESTED: frozenset({"chat", "question_id", "kind"}),
     QUESTION_RESOLVED: frozenset({"chat", "question_id", "state"}),
+    DECISION_CARD_REQUESTED: frozenset({"chat", "card_id", "open_id"}),
+    DECISION_CARD_RESOLVED: frozenset({"chat", "card_id", "open_id", "state"}),
 }
 #: The keys a chat event may hold besides.
 _CHAT_DATA_MAY: Final = {QUESTION_RESOLVED: frozenset({"ended_reason"})}
 #: The keys that hold one word or id each.
-_CHAT_WORDS: Final = ("result", "status", "question_id", "kind", "state", "ended_reason")
+_CHAT_WORDS: Final = (
+    "result",
+    "status",
+    "question_id",
+    "kind",
+    "state",
+    "ended_reason",
+    "card_id",
+    "open_id",
+)
 
 #: A grant's id as local authorization makes it: ``grt_`` and ``token_urlsafe(12)``.
 _GRANT_ID: Final = re.compile(r"grt_[A-Za-z0-9_-]{16}")
@@ -278,7 +293,7 @@ def _checked(raw: Any, after: int) -> dict[str, Any]:
 def _chat_data(kind: str, conversation: Any, data: dict[str, Any]) -> bool:
     """Whether a chat event's line holds what it may: no conversation, a ``chat_`` id,
     and for its type an integer turn, a result word, the changed field names and a
-    status word, or a question's id and state words."""
+    status word, or a question's or a decision card's ids and state words."""
     must = _CHAT_DATA[kind]
     may = _CHAT_DATA_MAY.get(kind, frozenset())
     if conversation is not None or not must <= set(data) <= must | may:
@@ -462,10 +477,16 @@ class InstanceLog(EventLog):
             logger.warning("What old wakes used was not removed: %s", type(exc).__name__)
         return kept
 
-    def events_after(self, key: str, since: int | None, limit: int) -> dict[str, Any]:
+    def events_after(
+        self,
+        key: str,
+        since: int | None,
+        limit: int,
+        sent: Callable[[str], bool] | None = None,
+    ) -> dict[str, Any]:
         # One hold of the lock, so no line goes between an event's read and its own.
         with RETENTION_LOCK:
-            page = super().events_after(key, since, limit)
+            page = super().events_after(key, since, limit, sent)
             ends = {e["event_id"]: e for e in page["events"] if e["type"] == BOT_TURN_COMPLETED}
             try:
                 lines = self._used_lines(key) if ends else []

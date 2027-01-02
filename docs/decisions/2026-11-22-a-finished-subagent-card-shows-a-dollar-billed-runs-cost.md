@@ -1,5 +1,6 @@
 # A finished subagent card shows a dollar-billed run's cost instead of "Credit usage not reported"
 
+Summary: A finished managed subagent card shows the run's dollar cost when it reports no credits and a positive cost, formatted like the chat's turn line; credits keep their line, and "Credit usage not reported" stays only when neither is reported.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-22
 

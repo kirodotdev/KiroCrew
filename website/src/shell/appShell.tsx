@@ -8,7 +8,7 @@ import { sseStatus, setEnabledAppIds } from '../store/dashboardSlice'
 import { armSlotListFallback, showShortList } from '../store/shortList'
 import { isRelayCrewPane, isRelayCrewPaneHeader, isRelayCrewWindow, offlineCover, offlineReason } from '../utils/offlineReason'
 import { useHostOfflineCover } from './useHostOfflineCover'
-import { noteFirstChatSettled } from '../lib/firstScreen'
+import { noteFirstScreenPath } from '../lib/firstScreen'
 import { readsOffline } from '../lib/offlineReading'
 import { selectAllSurfacesAttention, surfaceLabel, surfaceMachineValue, useSurfaceCountInputs } from '../surfaces/registry'
 import { switchSlot, selectActiveSlotProject, stageToMainComposer, setPendingInput } from '../store/chatSlice'
@@ -24,6 +24,7 @@ import {
 } from '../utils/navIntent'
 import { hardNavigate, installSoftNavigate } from '../utils/errorReport'
 import { fetchNotifications, armBootNotificationsFallback } from '../store/notificationsSlice'
+import { localCovered, setActiveId } from '../store/instancesSlice'
 import { useWebSocket } from '../hooks/useWebSocket'
 import { useDashboardHealthProbe } from '../hooks/useDashboardHealthProbe'
 import { useGatewayConnecting } from '../hooks/useConnected'
@@ -68,12 +69,14 @@ import { escapeFromAnotherDialog } from '../components/chat-input/escapeOwners'
 import { isEditableElement } from '../utils/editableTarget'
 import { useDrawerSwipe, animateDrawer, registerDrawerTargets, takeOverDrawer, safeAreaLeft } from '../hooks/useDrawerSwipe'
 import { useTopbarCollapse } from '../lib/useTopbarCollapse'
+import { switchOrResumeLinkedSession } from '../lib/openClosedSession'
 import { usePersistedBool } from '../hooks/usePersistedBool'
 import { usePaletteShortcutsEnabled } from '../hooks/useCommandPalette'
 import { showNativeDevTools, subscribeGuideHandoff, subscribeNativeNavigate, useMacFullscreen } from './platform/electronBridge'
 import { useNativeHistoryStep } from './platform/nativeHistoryStep'
 import { useFullScreenExitHint } from './platform/fullScreenExitHint'
 import { useCrewAddressLink, usePaneOpenSlot } from '../lib/crewDeepLink'
+import { closeCrewWindow, currentCrewWindow } from '../pages/chat/crew-window/crewWindowStore'
 import { labelCurrentRouteEntry } from '../lib/routeHistoryLabels'
 import { isUntitledSession } from '../utils/sessionDisplayTitle'
 import AppIcon from '../components/AppIcon'
@@ -478,13 +481,30 @@ export function useAppShell() {
     if (isPopout || isEmbed) return
     const apply = (intent: NavIntent, mayLeave: () => boolean) =>
       applyNavIntentInMain(intent, {
-        navigate,
-        switchSlot: (slotKey) => { dispatch(switchSlot({ key: slotKey, announceOnMissing: true, pick: true })) },
+        // The page is the local Crew's: once the one on screen may be left, a Remote Crew in front makes way.
+        navigate: to => {
+          if (localCovered(appStore.getState())) dispatch(setActiveId(null))
+          navigate(to)
+        },
+        switchSlot: (slotKey) => {
+          if (intent.slotIdentity) switchOrResumeLinkedSession(slotKey, dispatch, appStore.getState, { identity: intent.slotIdentity })
+          else dispatch(switchSlot({ key: slotKey, announceOnMissing: true, pick: true, leaveSplit: intent.leaveSplit }))
+        },
         mayLeave,
         appendToOpenComposer: (slotKey, text) => {
           const path = pathnameRef.current
           const onChat = path === '/chat' || path.startsWith('/chat/')
           if (!onChat || appStore.getState().chat.activeSlot !== slotKey) return false
+          // A Remote Crew, one still connecting too, or the window of one of its chats may cover this chat:
+          // nobody would see the text arrive. An open that a later pick replaced draws no cover (RelayCrewPaneHost),
+          // and one more pick for it would drop a closed session the person is opening here.
+          const state = appStore.getState()
+          const connecting = state.instances.relayOpening?.gen === (state.instances.pickSeq ?? 0)
+          if (localCovered(state) || connecting) dispatch(setActiveId(null))
+          // Closes without asking, by choice, as its Close button and a switch to another chat do: its typed draft
+          // is stored; an unsent edit of an older message and a staged quote go, as each time this window closes.
+          // Only an open one: a close call also stops a session still being created from opening.
+          if (currentCrewWindow()) closeCrewWindow()
           dispatch(stageToMainComposer({ slot: slotKey, text }))
           return true
         },
@@ -1195,9 +1215,7 @@ export function useAppShell() {
   const closeMobileNav = isMobile ? closeMobileNavDrawer : undefined
   const { activePath, libraryNavActive, discoverNavActive, isChat, needsFixedHeight, navRowActive } =
     useRouteActiveModel(location.pathname, location.search, advertisedNavItems)
-  // A load that has left the chat page, by a link the app opened or a press, has no chat to
-  // wait for: what the page on screen reads goes out.
-  useEffect(() => { if (!isChat) noteFirstChatSettled() }, [isChat])
+  useEffect(() => { noteFirstScreenPath(location.pathname) }, [location.pathname])
   // Browser tab title and history label: see `ShellTabTitle`. The active
   // session's title is read there, not here: this hook renders the whole
   // shell, and a session switch would re-render all of it only to retitle the tab.

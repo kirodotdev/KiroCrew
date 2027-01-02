@@ -27,6 +27,10 @@ import { i18nT } from '../../i18n/t'
  * yet", the words say why. The visible text is the badge's only accessible
  * text, so a screen reader hears the same cause. `sandboxOff` is read before
  * `blocked` because it is the more specific of the two.
+ *
+ * Last comes an installed harness whose release can't be read (`required_version`).
+ * It may work, so it keeps the word "Installed", on `warn`; the row's detail says
+ * the cause in a sentence, for a screen reader too.
  */
 export function AgentStatusBadge({
   probe,
@@ -72,6 +76,17 @@ export function AgentStatusBadge({
   }
   if (sandboxOff) return <SandboxPill off />
   if (blocked) return <SandboxPill />
+  // Its release can't be read, and another than `required_version` is refused: the
+  // word stays, the green goes, so the badge agrees with the sentence in the detail.
+  // The row's control gets no description of it on purpose: a screen reader reads that
+  // sentence in the detail once the row is chosen or opened, with no second text.
+  if (probe.required_version) {
+    return (
+      <Badge variant="warn">
+        <AlertTriangle className="lucide-inline" /> {i18nT('components.kiroPrerequisiteGate.agent_installed')}
+      </Badge>
+    )
+  }
   return (
     <Badge variant="ok">
       <CheckCircle2 className="lucide-inline" /> {i18nT('components.kiroPrerequisiteGate.agent_installed')}

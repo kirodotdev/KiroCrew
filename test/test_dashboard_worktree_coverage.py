@@ -524,6 +524,33 @@ class TestCheckoutFilter:
         git.table = {("config",): (0, f"core.bare\n  {key}  \n", "")}
         assert wt._checkout_filter("/srv/repo") == key
 
+    @pytest.mark.parametrize("scope", ["--local", "--worktree"])
+    @pytest.mark.parametrize("char", ["\v", "\f", "\r", "\x1c", "\x85", "\u2028"], ids=ascii)
+    def test_filter_name_with_a_line_separator_is_reported(
+        self, tmp_path, monkeypatch, char, scope
+    ):
+        """git allows these in a filter name, and ``str.splitlines`` cuts on each.
+
+        Real git; only the OS sandbox around it is left out, so this runs on every host.
+        """
+        monkeypatch.setattr(
+            wt,
+            "sandboxed_spawn_argv",
+            lambda argv, mode, env=None: (
+                list(argv),
+                dict(os.environ if env is None else env),
+                None,
+            ),
+        )
+        key = f"filter.a{char}b.smudge"
+        for args in (
+            ["init", "-q", "--template="],
+            ["config", "extensions.worktreeConfig", "true"],
+            ["config", scope, key, "cat"],
+        ):
+            subprocess.run(["git", *args], cwd=tmp_path, check=True, timeout=FALLBACK_TIMEOUT_SECS)
+        assert wt._checkout_filter(str(tmp_path)) == key
+
     @pytest.mark.parametrize("key", ["filter.evil.required", "filterfoo.process", "filter.x"])
     def test_non_driver_keys_are_ignored(self, git, monkeypatch, key):
         monkeypatch.setattr(wt, "_worktree_extension_on", lambda root: False)

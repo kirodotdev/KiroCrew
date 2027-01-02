@@ -139,6 +139,8 @@ def test_a_hard_exit_in_an_early_run_parks_nothing(started_at, parks) -> None:
         schedule=CronSchedule(kind="at", at_ts=100.0),
         delete_after_run=True,
     )
-    marker = SimpleNamespace(phase="running", trigger="manual", started_at=started_at)
+    marker = SimpleNamespace(
+        phase="running", trigger="manual", started_at=started_at, routine=False
+    )
     assert marker.phase != cron_inflight.JITTER_PHASE
     assert stall_breaker._parks_cut(job, marker) is parks

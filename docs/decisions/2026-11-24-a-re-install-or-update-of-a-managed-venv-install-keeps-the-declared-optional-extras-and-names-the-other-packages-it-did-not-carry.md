@@ -1,5 +1,6 @@
 # A re-install or update of a managed-venv install keeps the declared optional extras and names the other packages it did not carry
 
+Summary: A `cli.sh` re-run over a managed-venv install keeps every declared optional extra the existing install has, failing and keeping the previous install when one cannot be installed; a re-run and an in-app update both name the other packages they did not carry, with the command that adds them back, and install none.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-24
 

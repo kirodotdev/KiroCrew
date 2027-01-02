@@ -1100,6 +1100,12 @@ def test_only_unpinned_broken_budgets_adopt_themselves():
         # materialized, and holding it makes every recall read the whole store; an
         # off a 0.16+ build wrote or an acknowledged one is kept.
         "memory.index.mode",
+        # Every whole-config save wrote the 15, and holding it closes a chat's browser
+        # window with what a person typed in it; any other number is the owner's.
+        "browser.windows.idle_minutes",
+        # The same saves wrote the 4, and holding it tells a fifth chat that the browser is
+        # busy now that no window closes by itself; any other number is the owner's.
+        "browser.windows.max_open",
     }
     # The other side as an exact set too, so an appended row has to be placed on
     # one side by name. Each of these keeps its old value because that value is a

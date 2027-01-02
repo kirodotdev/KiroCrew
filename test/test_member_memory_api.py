@@ -179,6 +179,7 @@ async def test_private_taskrunner_start_forwards_protected_origin(env):
     runner = SimpleNamespace(
         _work_dir=env.home / "tasks",
         _ctx=env.state.context_builder,
+        _runs={},
         start_background=mock.AsyncMock(return_value="run-1"),
         _capture_execution=read_session_execution,
     )

@@ -11,6 +11,7 @@ import dataclasses
 import json
 import os
 from collections.abc import Callable
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -56,6 +57,7 @@ from kiro_crew.dashboard import (
     chat_runner,
     chat_tool_data,
     deferred_approvals,
+    gateway_wake,
     session_approvals,
     slot_retention,
     stop_report_hold,
@@ -70,6 +72,7 @@ from kiro_crew.dashboard.state import (
     _mark_permission_resolved,
 )
 from kiro_crew.deny_notice import DENY_CAUSE_APPROVAL_DEFERRED
+from kiro_crew.hooks import HookManager, HooksConfig
 from kiro_crew.testing.clock import ManualClock
 
 _AFTER = AcpEvent(kind=EVENT_TEXT_CHUNK, text="on with the rest")
@@ -244,6 +247,254 @@ async def test_a_yes_after_the_turn_starts_one_that_can_use_it(prompts: list) ->
     assert text.startswith(APPROVAL_ANSWERED_RECOVERY_PREFIX) and "make deploy" in text
     assert record.then is not None
     assert [request for request, _ in _answered(record.then, "approve_tool")] == ["req-9"]
+
+
+def _flagged(request_id: str = "req-1") -> AcpEvent:
+    """The call as Kiro Agent sends it on a turn that Approve for me judges."""
+    return dataclasses.replace(_ask(request_id), kas_flagged="Kiro flagged this: it deploys.")
+
+
+def _asked(slot: Any) -> list[tuple[str, str, bool]]:
+    """Each card: its request, how it ended, and whether it said that the call is flagged."""
+    return [
+        (card["request_id"], card.get("resolved", ""), card.get("safety_flagged") == "1")
+        for card in _cards(slot)
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("again", [_ask, _flagged], ids=["unflagged there", "flagged again"])
+async def test_a_late_yes_to_a_flagged_call_runs_it_once_in_the_turn_it_starts(
+    prompts: list, again: Callable[[str], AcpEvent]
+) -> None:
+    """That turn is not the owner's own, so the engine sends the same call unflagged there."""
+    slots: list[Any] = []
+    record = await run_turn(
+        _own_turn(
+            events=[_flagged(), Do(lambda ctx: slots.append(ctx.slot)), _click(), _DONE],
+            then=_own_turn(
+                events=[again("req-2"), _flagged("req-3"), Wait(1), _DONE], user_row=False
+            ),
+        )
+    )
+    assert [kind for kind, _ in prompts] == [APPROVAL_ANSWERED_PROMPT_KIND]
+    assert record.then is not None
+    assert [request for request, _ in _answered(record.then, "approve_tool")] == ["req-2"]
+    # The yes is used up: made once more, the call asks once more.
+    assert [request for request, _ in _answered(record.then, "reject_tool")] == ["req-3"]
+    first, second, third = _asked(slots[0])
+    assert first == ("req-1", "approved", True)
+    assert second == ("req-2", "approved", again is _flagged)
+    assert third[0] == "req-3" and third[2] and slots[0]._late_answers == {}
+
+
+@pytest.mark.asyncio
+async def test_an_open_flagged_card_is_the_one_card_of_the_call(prompts: list) -> None:
+    slots: list[Any] = []
+    look = Do(lambda ctx: slots.append(ctx.slot))
+    record = await run_turn(_own_turn(events=[_flagged(), _ask("req-2"), look, _DONE]))
+    assert [request for request, _ in _answered(record, "reject_tool")] == ["req-1", "req-2"]
+    assert [request for request, _, _ in _asked(slots[0])] == ["req-1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("card_open", [True, False])
+async def test_no_rule_answers_a_call_whose_flagged_card_waits(
+    prompts: list, card_open: bool
+) -> None:
+    """The person's own auto-approve list lets the same call through when it comes unflagged."""
+    slots: list[Any] = []
+
+    def own_list(ctx: TurnContext) -> None:
+        slots.append(ctx.slot)
+        hooks = HookManager(HooksConfig(auto_approve_tools=["notes_send"]))
+        ctx.state.context_builder = SimpleNamespace(hooks=hooks)
+
+    def note(call: AcpEvent) -> AcpEvent:
+        kind = {"title": "notes_send", "tool_name": "notes_send", "tool_kind": "other"}
+        return dataclasses.replace(call, is_shell=False, **kind)
+
+    first = [note(_flagged())] if card_open else []
+    record = await run_turn(_own_turn(events=[Do(own_list), *first, note(_ask("req-2")), _DONE]))
+    ran = [request for request, _ in _answered(record, "approve_tool")]
+    assert ran == ([] if card_open else ["req-2"])
+    assert [request for request, _, _ in _asked(slots[0])] == (["req-1"] if card_open else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("card_open", [True, False])
+async def test_approve_for_me_passes_no_rule_whose_flagged_card_waits(
+    prompts: list, monkeypatch: pytest.MonkeyPatch, card_open: bool
+) -> None:
+    """It passes a deny rule that stops at Normal, but not while the card on that rule, of
+    this same call, is open and says that the call is flagged."""
+    _no_pins(monkeypatch)
+    monkeypatch.setattr("kiro_crew.dashboard.deny_override._overlay_patterns", lambda: set())
+    monkeypatch.setattr("kiro_crew.security.deny_scope.rule_stop", lambda _key: "normal")
+    mode = ["normal"]
+    monkeypatch.setattr("kiro_crew.dashboard.grant_answers.deny_rule_mode", lambda *_: mode[0])
+    slots: list[Any] = []
+
+    def start(ctx: TurnContext) -> None:
+        ctx.state.context_builder = _scripted_gate([_CHMOD_777])
+        slots.append(ctx.slot)
+
+    first = dataclasses.replace(_ask("req-1", "chmod 777 a"), kas_flagged="It opens a file.")
+    record = await run_turn(
+        _own_turn(
+            setup=start,
+            provider=_WaiverProvider,
+            events=[
+                *([first] if card_open else []),
+                Do(lambda _ctx: mode.__setitem__(0, "approve_for_me")),
+                _ask("req-2", "chmod 777 a"),
+                _DONE,
+            ],
+        )
+    )
+    ran = [request for request, _ in _answered(record, "approve_tool")]
+    assert ran == ([] if card_open else ["req-2"])
+    assert [request for request, _, _ in _asked(slots[0])] == (["req-1"] if card_open else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("first", "second"), [(True, False), (True, True), (False, True)])
+async def test_a_call_keeps_one_open_card_when_its_deny_rule_is_turned_off(
+    prompts: list, monkeypatch: pytest.MonkeyPatch, first: bool, second: bool
+) -> None:
+    """The card on the rule is still that call's: an open flagged one answers it, and a
+    flagged call takes the place of one that said nothing."""
+    _no_pins(monkeypatch)
+    monkeypatch.setattr("kiro_crew.dashboard.deny_override._overlay_patterns", lambda: set())
+    seen: list[Any] = []
+
+    def ask(request_id: str, flag: bool) -> AcpEvent:
+        note = "It opens a file." if flag else ""
+        return dataclasses.replace(_ask(request_id, "chmod 777 a"), kas_flagged=note)
+
+    def rules(*keys: str) -> Do:
+        return Do(lambda ctx: setattr(ctx.state, "context_builder", _scripted_gate([*keys])))
+
+    await run_turn(
+        _own_turn(
+            provider=_WaiverProvider,
+            events=[
+                rules(_CHMOD_777),
+                ask("req-1", first),
+                rules(),
+                ask("req-2", second),
+                Do(lambda ctx: seen.append(_asked(ctx.slot))),
+                _DONE,
+            ],
+        )
+    )
+    replaced = [("req-1", "stale", False), ("req-2", "", True)]
+    assert seen == [[("req-1", "", True)] if first else replaced]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flag", ["", "It opens a file."])
+async def test_a_no_on_a_flagged_card_leaves_no_yes_given_on_a_deny_rule(
+    prompts: list, monkeypatch: pytest.MonkeyPatch, flag: str
+) -> None:
+    """The rule was off while the call came flagged, and is on again."""
+    _no_pins(monkeypatch)
+    monkeypatch.setattr("kiro_crew.dashboard.deny_override._overlay_patterns", lambda: set())
+    seen: list[Any] = []
+
+    def rules(*keys: str) -> Do:
+        return Do(lambda ctx: setattr(ctx.state, "context_builder", _scripted_gate([*keys])))
+
+    def allow(ctx: TurnContext) -> None:
+        _mark_permission_resolved(ctx.slot.messages, "req-1", "approved")
+        ctx.slot._approval_futures["req-1"].set_result(DENY_OVERRIDE_ONCE)
+
+    def kept(ctx: TurnContext) -> None:
+        seen.append([answer.allowed for answer in ctx.slot._late_answers.values()])
+
+    call = _ask("req-1", "chmod 777 a")
+    record = await run_turn(
+        _own_turn(
+            provider=_WaiverProvider,
+            events=[
+                rules(_CHMOD_777),
+                dataclasses.replace(call, kas_flagged=flag),
+                Do(allow),
+                Wait(1),
+                Do(kept),
+                rules(),
+                _click_later(5, _click("req-2", approved=False)),
+                dataclasses.replace(call, request_id="req-2", kas_flagged="It opens a file."),
+                Wait(6),
+                _AFTER,
+                rules(_CHMOD_777),
+                dataclasses.replace(call, request_id="req-3"),
+                _DONE,
+            ],
+        )
+    )
+    assert seen == [[True]] and not record.calls("approve_tool")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("action", "flagged", "status"),
+    [
+        ("trust_reads", {"safety_flagged": "1"}, 400),
+        ("trust_reads", {}, 200),
+        ("approved_trust_reads", {}, 400),
+    ],
+    ids=["flagged", "not flagged", "the route's own name for it"],
+)
+async def test_a_flagged_card_takes_no_reads(
+    tmp_path: Any, action: str, flagged: dict, status: int
+) -> None:
+    """It offers none; one from a client that sends it anyway changes no mode."""
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("src")
+    row = slot.append("permission", "make deploy", json.dumps({"request_id": "req-1", **flagged}))
+    future = asyncio.get_running_loop().create_future()
+    slot.register_approval("req-1", future, row)
+    async with TestClient(TestServer(_make_app(state))) as client:
+        body = {"action": action, "request_id": "req-1"}
+        answer = await client.post("/api/chat/slots/src/approve", json=body)
+        assert answer.status == status, await answer.text()
+    assert future.done() is (status == 200)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("yes_before", "allowed"),
+    [(True, False), (False, False), (False, True)],
+    ids=["yes kept, then a no", "card open, then a no", "card open, then a yes"],
+)
+async def test_a_card_that_said_nothing_of_a_flag_answers_no_flagged_call(
+    prompts: list, yes_before: bool, allowed: bool
+) -> None:
+    """The flagged call asks for itself, on a card that takes the place of the earlier one."""
+    slots: list[Any] = []
+    record = await run_turn(
+        _own_turn(
+            events=[
+                Do(lambda ctx: slots.append(ctx.slot)),
+                _ask(),
+                _AFTER,
+                *([_click(), Wait(1)] if yes_before else []),
+                _click_later(5, _click("req-2", approved=allowed)),
+                _flagged("req-2"),
+                Wait(6),
+                _AFTER,
+                _ask("req-3"),
+                _DONE,
+            ]
+        )
+    )
+    first, second, third = _asked(slots[0])
+    assert first == ("req-1", "approved" if yes_before else "stale", False)
+    assert second == ("req-2", "approved" if allowed else "rejected", True)
+    # The last word counts: a no leaves nothing of the earlier card, a yes runs the call once.
+    ran = [request for request, _ in _answered(record, "approve_tool")]
+    assert third[0] == "req-3" and ran == (["req-3"] if allowed else [])
 
 
 @pytest.mark.asyncio
@@ -718,22 +969,25 @@ class _WaiverProvider(ScriptedProvider):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("answer", "ends", "for_the_session"),
+    ("answer", "flag", "ends", "for_the_session"),
     [
-        (DENY_OVERRIDE_ONCE, ["approved", None, "approved"], set()),
-        (DENY_OVERRIDE_SESSION, ["approved", None, "approved"], {_CHMOD_777}),
-        ("rejected", ["rejected", None, None], set()),
+        (DENY_OVERRIDE_ONCE, "", ["approved", None, "approved"], set()),
+        (DENY_OVERRIDE_SESSION, "", ["approved", None, "approved"], {_CHMOD_777}),
+        (DENY_OVERRIDE_SESSION, "It opens a file.", ["approved", None, "approved"], set()),
+        ("rejected", "", ["rejected", None, None], set()),
     ],
-    ids=["once", "session", "reject"],
+    ids=["once", "session", "session on a flagged card", "reject"],
 )
 async def test_a_late_answer_on_a_security_rule_card_counts_as_the_button_says(
     prompts: list,
     monkeypatch: pytest.MonkeyPatch,
     answer: str,
+    flag: str,
     ends: list[str | None],
     for_the_session: set[str],
 ) -> None:
-    """Its allow is an answer of its own, and its reject refuses that one command."""
+    """Its allow is an answer of its own, and its reject refuses that one command. A card
+    whose call is flagged offers that one call only, and gives no more."""
     _no_pins(monkeypatch)
     monkeypatch.setattr("kiro_crew.dashboard.deny_override._overlay_patterns", lambda: set())
     slots: list[Any] = []
@@ -754,7 +1008,7 @@ async def test_a_late_answer_on_a_security_rule_card_counts_as_the_button_says(
             setup=start,
             provider=_WaiverProvider,
             events=[
-                _ask("req-1", "chmod 777 a"),
+                dataclasses.replace(_ask("req-1", "chmod 777 a"), kas_flagged=flag),
                 _ask("req-2", "chmod 777 b"),
                 Do(press),
                 Wait(1),
@@ -767,6 +1021,7 @@ async def test_a_late_answer_on_a_security_rule_card_counts_as_the_button_says(
     [cards] = seen
     allowed = answer != "rejected"
     assert all(card["deny_override_rule"] for card in cards)
+    assert cards[0].get("deny_override_once_only") == ("1" if flag else None)
     assert [card.get("resolved") for card in cards] == ends
     approved = [request for request, _ in _answered(record, "approve_tool")]
     assert approved == (["req-3"] if allowed else [])
@@ -841,9 +1096,14 @@ def _retire(ctx: TurnContext) -> None:
 async def test_the_security_log_says_once_how_an_open_card_ended(
     prompts: list, end: Do, logged: tuple[str, dict[str, str]]
 ) -> None:
-    record = await run_turn(_own_turn(events=[_ask(), end, Wait(1), _DONE]))
+    slots: list[Any] = []
+    look = Do(lambda ctx: slots.append(ctx.slot))
+    record = await run_turn(_own_turn(events=[_ask(), end, Wait(1), look, _DONE]))
     rows = [(row["outcome"], row["metadata"]) for row in record.audits(request_id="req-1")]
     assert rows == [("rejected", {"reason": DENY_CAUSE_APPROVAL_DEFERRED}), logged]
+    # Counted for who looks at the chat only now and then: each end but a yes.
+    refused = logged[0] == "rejected"
+    assert slots[0]._cards_refused == refused and not slots[0]._deferred_approvals
 
 
 @pytest.mark.asyncio
@@ -1280,7 +1540,7 @@ async def test_a_finished_terminal_command_starts_its_turn_past_an_open_card(
     def look(ctx: TurnContext) -> None:
         # As once the turn is over: only the card is left.
         ctx.state.pending_coordinator_approvals = lambda _key: []
-        monkeypatch.setattr(terminal_run_wake, "_free", lambda _slot: True)
+        monkeypatch.setattr(gateway_wake, "free", lambda _slot: True)
         monkeypatch.setattr(chat_handlers, "subagents_hold_user_messages", lambda *_a: False)
         monkeypatch.setattr(chat_runner, "idle_slot_admits_drain", lambda *_a: True)
         idle.append(terminal_run_wake._idle(ctx.state, ctx.slot))
@@ -1388,6 +1648,31 @@ def _chat_with_a_card(rows_before: int, rows_after: int) -> tuple[_ChatSlot, dic
     for at in range(rows_after):
         slot.append("assistant", f"after {at}")
     return slot, row
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("key", "first_flagged", "waits", "closed"),
+    [
+        ("k", False, False, True),
+        ("first", False, False, True),
+        ("first", True, True, False),
+        ("other", False, False, False),
+    ],
+)
+async def test_a_card_for_a_second_question_answers_the_first_by_what_that_card_said(
+    key: str, first_flagged: bool, waits: bool, closed: bool
+) -> None:
+    """The open card carries the yes its call's first question got."""
+    slot, row = _chat_with_a_card(1, 1)
+    future = _leave_open(slot, row)
+    first = dataclasses.replace(_yes(), flagged=first_flagged)
+    slot._deferred_approvals["req-1"].earlier.append(("first", first))
+    assert deferred_approvals.is_waiting(slot, key) is (key != "other")
+    assert deferred_approvals.is_waiting(slot, key, flagged=True) is waits
+    if not waits:
+        deferred_approvals.close_replaced_card(slot, key)
+    assert future.done() is closed and ("req-1" not in slot._deferred_approvals) is closed
 
 
 @pytest.mark.asyncio

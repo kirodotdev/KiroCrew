@@ -21,10 +21,9 @@ one owed reload runs once however many turn ends start a try. A queued notice is
 queued message: it starts no turn, so no turn end would come.
 
 A background job that runs does not make a session busy: a setting its owner changed
-applies now, and the teardown stops the job. The chat then gets a turn that names what
-was stopped (``interrupted_job_turns.wake_after_reload``), since the end it waits for
-never comes. A job that has just ended does, until the turn its end starts has read the
-result, which the teardown would lose.
+applies now, and the teardown stops the job and starts a turn that names it
+(``interrupted_job_turns.wake_after_reset``). A job that has just ended does, until the
+turn its end starts has read the result, which the teardown would lose.
 """
 
 from __future__ import annotations
@@ -157,15 +156,8 @@ async def reload_if_idle(
     """
     from kiro_crew.dashboard.chat_handlers import reload_slot_session
     from kiro_crew.dashboard.chat_utils import effective_session_key
-    from kiro_crew.dashboard.interrupted_job_turns import running_jobs, wake_after_reload
 
     key = getattr(slot, "key", "")
-    jobs: list[tuple[str, str]] = []
-
-    def result_due(session_key: str) -> bool:
-        jobs[:] = running_jobs(state, key)  # the last read before the teardown stops them
-        return _result_due(state, session_key)
-
     try:
         if state._slots.get(key) is not slot:
             return GONE
@@ -189,7 +181,8 @@ async def reload_if_idle(
             still_ours=lambda _after: state._slots.get(key) is slot,
             denied=lambda _session_key: None,
             busy=lambda sk: _is_busy(state, slot, sk) or _result_due(state, sk),
-            refuse_if=result_due,  # a job can end while the reset waits for its lock
+            # A job can end while the reset waits for its lock.
+            refuse_if=lambda sk: _result_due(state, sk),
             notice=notice,
         )
     except Exception:  # noqa: BLE001 - a missed reload leaves the next spawn to read it
@@ -205,7 +198,6 @@ async def reload_if_idle(
     _mark(state, slot, False)
     logger.info("Bot session %s reloaded onto its updated spec", key)
     _run_on_reloaded(on_reloaded, key)
-    _run_on_reloaded(lambda: wake_after_reload(state, slot, jobs), key)
     return RELOADED
 
 
@@ -291,15 +283,21 @@ def _run_on_reloaded(on_reloaded: OnReloaded | None, key: str) -> None:
         logger.warning("Bot reload of %s: its follow-up failed", key, exc_info=True)
 
 
+def _member_id_of(member: str) -> str:
+    """The id crewmate *member*'s workers are known by; ``""`` when it has none. Blocking."""
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    record = KiroCrewConfig.load().agents.get(member)
+    return str(getattr(record, "member_id", "") or "") if record is not None else ""
+
+
 def _workers_of(state: Any, member: str) -> list[Any]:
     """The live slots that are crewmate *member*'s own workers. Blocking (record reads)."""
-    from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.dashboard.chat_utils import slot_history_key
     from kiro_crew.execution_context import read_session_execution
     from kiro_crew.mate_worker import MATE_WORKER_AGENT
 
-    record = KiroCrewConfig.load().agents.get(member)
-    member_id = str(getattr(record, "member_id", "") or "") if record is not None else ""
+    member_id = _member_id_of(member)
     if not member_id:
         return []
     out = []
@@ -321,13 +319,23 @@ async def reload_workers(state: Any, member: str, *, notice: str = _NOTICE) -> d
     """Reload every live worker of crewmate *member* (idle now, busy at turn end).
 
     Each reloaded chat gets *notice*. Returns ``{slot key: outcome}``. Never raises.
+    A worker with no chat (a hidden scheduled job that keeps its session between runs)
+    is ended the same way (``crewmate_worker_running.end_chatless``) and is not in the
+    answer.
     """
     try:
         workers = await asyncio.to_thread(_workers_of, state, member)
     except Exception:  # noqa: BLE001 - no roster names no worker
         logger.debug("Bot reload: workers of %s unreadable", member, exc_info=True)
         return {}
-    return {slot.key: await reload_if_idle(state, slot, notice=notice) for slot in workers}
+    outcomes = {slot.key: await reload_if_idle(state, slot, notice=notice) for slot in workers}
+    from kiro_crew.dashboard.crewmate_worker_running import end_chatless
+
+    try:
+        await end_chatless(state, await asyncio.to_thread(_member_id_of, member))
+    except Exception:  # noqa: BLE001 - its next start reads the file anyway
+        logger.warning("Bot reload: a worker of %s with no chat was not ended", member)
+    return outcomes
 
 
 def schedule_reload_workers(

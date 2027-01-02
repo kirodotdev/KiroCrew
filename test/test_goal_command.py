@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from turn_harness import TurnScript, run_turn
 
 import kiro_crew.dashboard.chat_runner as chat_runner
 
@@ -193,6 +194,66 @@ async def test_arm_bare_max_flag_shows_usage(monkeypatch: pytest.MonkeyPatch) ->
 
     assert "Usage:" in _last_assistant_body(slot)
     svc.add.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_goal_over_the_loop_message_limit_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    svc = _fake_service(loop=None)
+    audit = _install(monkeypatch, svc)
+    monkeypatch.setattr(chat_runner, "data_home", lambda: tmp_path)
+    slot, state = _make_slot(), _make_state()
+
+    await chat_runner._handle_goal_command(state, slot, "/goal x")
+    # What the limit leaves for the goal beside the instructions around it.
+    room = 8000 - len(svc.add.await_args.kwargs["message"])
+    await chat_runner._handle_goal_command(state, slot, f"/goal x{'y' * room}")
+    assert len(svc.add.await_args.kwargs["message"]) == 8000
+    assert audit.log_tool_invocation.call_args.kwargs["outcome"] == "ok"
+
+    # The running goal's stop file: a refused command must not take it away.
+    stop_file = Path(svc.add.await_args.kwargs["stop_sentinel_path"])
+    stop_file.parent.mkdir(parents=True)
+    stop_file.write_text("stop", encoding="utf-8")
+    await chat_runner._handle_goal_command(state, slot, f"/goal x{'y' * (room + 7)}")
+
+    assert svc.add.await_count == 2
+    assert _last_assistant_body(slot) == (
+        "Goal not set: message too long (max 8000 chars). Characters to cut from the goal: 7."
+    )
+    assert stop_file.exists()
+    logged = audit.log_tool_invocation.call_args.kwargs
+    assert (logged["outcome"], logged["error"]) == ("denied", "message too long (max 8000 chars)")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("goal", "from_channel", "posts"),
+    [("y" * 8001, True, 1), ("y" * 8001, False, 0), ("ship it", True, 0)],
+)
+async def test_only_a_length_refusal_reaches_the_thread_it_was_typed_in(
+    monkeypatch: pytest.MonkeyPatch, goal: str, from_channel: bool, posts: int
+) -> None:
+    svc = _fake_service(loop=None)
+    monkeypatch.setattr(chat_runner, "get_instance", lambda: svc)
+    posted: list[str] = []
+
+    async def deliver(_state, _slot, _sessions, _key, text: str) -> None:
+        posted.append(text)
+
+    monkeypatch.setattr(chat_runner, "_deliver_linked_slack_message", deliver)
+    record = await run_turn(
+        TurnScript(
+            message=f"/goal {goal}",
+            run_kwargs={"_directive_user_origin": True, "_directive_channel_origin": from_channel},
+        )
+    )
+
+    assert len(posted) == posts
+    assert all(text.startswith("Goal not set: message too long") for text in posted)
+    assert svc.add.await_count == (1 if goal == "ship it" else 0)
+    assert record.provider_calls == ()
 
 
 @pytest.mark.asyncio

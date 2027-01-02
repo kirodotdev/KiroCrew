@@ -186,6 +186,7 @@ from kiro_crew.config.loader import (
 )
 from kiro_crew.config.paths import config_dir
 from kiro_crew.crew_teams import TeamsUnreadable, document_lock, read_teams
+from kiro_crew.history_state_line import is_line as is_state_line
 from kiro_crew.jsonl_util import (
     OversizedRecord,
     UnreadableRecord,
@@ -625,7 +626,7 @@ def _transcript_has_a_turn(path: Path, *, missing_is_doubt: bool = False) -> boo
                 return True
             try:
                 for line in strict_raw_records(fh, path, cap=_TRANSCRIPT_META_LINE_MAX):
-                    if line.strip():
+                    if line.strip() and not is_state_line(line):
                         return True
             except OversizedRecord:
                 # A row too long to hold is still a row: a turn was written.

@@ -341,6 +341,8 @@ class TestEmitMcpOAuthRequest:
         m = slot.messages[0]
         assert m["meta"]["remedy"] == "oauth_endpoints.json"
         assert "oauth_endpoints.json" in m["content"]
+        assert "must first be on your own list of sign-in pages" in m["meta"]["error"]
+        assert "credential or exfiltration" not in m["meta"]["error"]
 
     # A Cloudflare Access per-tenant consent URL with a real-world shape:
     # PKCE + state + redirect push the query past the 200-char length gate, and
@@ -388,6 +390,29 @@ class TestEmitMcpOAuthRequest:
         path.write_text(json.dumps({"additional_authorization_endpoints": [entry]}))
         assert not oauth_url_contains_credential(url)
 
+    def test_a_built_in_provider_is_not_called_unknown(self):
+        """A built-in endpoint gets the advice too when its client_id passes only at an
+        endpoint the operator listed. The words must be true there, and the entry must work."""
+        from kiro_crew.config.loader import oauth_endpoints_path
+        from kiro_crew.security import _OAUTH_AUTHORIZATION_ENDPOINTS
+
+        entry = {"host": "mcp.notion.com", "path": "/authorize"}
+        assert tuple(entry.values()) in _OAUTH_AUTHORIZATION_ENDPOINTS
+        # 40 letters and digits, as a registration server may hand out.
+        client_id = "".join(f"{c}{n % 10}" for n, c in enumerate("aBcDeFgHiJkLmNoPqRsT"))
+        url = f"https://mcp.notion.com/authorize?response_type=code&client_id={client_id}"
+        assert oauth_url_contains_credential(url)
+        slot = _ChatSlot("s1")
+        _emit_mcp_oauth_request(MagicMock(), slot, "notion", url)
+        error = slot.messages[0]["meta"]["error"]
+        assert "does not know" not in error
+        assert "list of sign-in pages (endpoint: mcp.notion.com/authorize)" in error
+        assert json.dumps(entry) in error
+        path = oauth_endpoints_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"additional_authorization_endpoints": [entry]}))
+        assert not oauth_url_contains_credential(url)
+
     @pytest.mark.parametrize(
         "url",
         [
@@ -410,6 +435,7 @@ class TestEmitMcpOAuthRequest:
         assert m["meta"]["failed"] is True
         assert "additional_authorization_endpoints" not in m["meta"]["error"]
         assert "If you trust" not in m["meta"]["error"]
+        assert "your own list of sign-in pages" not in m["meta"]["error"]
 
     def test_rejection_banner_survives_unparseable_url(self):
         """A URL that cannot be parsed to a hostname still rejects with the

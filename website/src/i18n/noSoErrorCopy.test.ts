@@ -1,13 +1,13 @@
 /**
  * No "X, so Y" in English error and failure copy.
  *
- * "Gmail did not ask for a sign-in, so nothing was connected." spends the
- * reader's first sentence on a cause and on a result the screen already shows.
- * An error line opens with what the reader does next: "Turn on MCP sign-in by
- * Kiro Crew, then press Connect again."
+ * "Gmail did not ask for a sign-in, so nothing was connected." starts with the
+ * cause. An error line starts with what the user was trying to do: "Your message
+ * failed because your Kiro profile is no longer available."
  *
- * The rule and its examples: website/docs/i18n-catalog.md, "Error lines say what
- * to do". Translations follow English, so the scan reads the English source.
+ * The rule and its examples: website/docs/i18n-catalog.md, "Error lines start
+ * with what the user was trying to do". Translations follow English, so the scan
+ * reads the English source.
  *
  * shortcut: a string counts as an error by its key name only, so an error under
  * a neutral key is not scanned; name such keys for what they are when you touch

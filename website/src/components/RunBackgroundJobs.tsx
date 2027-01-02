@@ -40,9 +40,10 @@ export default function RunBackgroundJobs(props: Props) {
   return <RunJobsList {...props} />
 }
 
-/** The run's owner alone may read this list: a teammate is refused, finally. */
+/** The run's owner alone may read this list: a teammate is refused, finally. The
+ *  header says so when the deadline cut the body; a 403 with neither is a failed read. */
 function ownerOnly(e: unknown): boolean {
-  return e instanceof ApiError && e.status === 403 && apiErrorCode(e) === 'owner_only'
+  return e instanceof ApiError && e.status === 403 && (apiErrorCode(e) === 'owner_only' || e.refusal === 'owner_only')
 }
 
 /** *set* with *id* added or taken out, as a new set. */

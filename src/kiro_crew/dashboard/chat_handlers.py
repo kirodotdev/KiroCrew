@@ -85,9 +85,11 @@ from kiro_crew.dashboard.approve_for_me import (  # noqa: F401
     owner_allows as approve_for_me_owner_allows,
 )
 from kiro_crew.dashboard.approve_for_me import (  # noqa: F401
+    picker_shows as approve_for_me_picker_shows,
+)
+from kiro_crew.dashboard.approve_for_me import (  # noqa: F401
     profile_binds as approve_for_me_profile_binds,
 )
-from kiro_crew.dashboard.approve_for_me import reads_on as approve_for_me_reads_on  # noqa: F401
 from kiro_crew.dashboard.body_numbers import body_int  # noqa: F401
 from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
 from kiro_crew.dashboard.channel_slots import channel_slot_name, note_slot_closed  # noqa: F401
@@ -165,7 +167,6 @@ from kiro_crew.dashboard.chat_api.app_admission import (  # noqa: F401
 )
 from kiro_crew.dashboard.chat_api.chat_send import (  # noqa: F401
     _api_chat_send,
-    _send_harness_command,
     api_chat,
 )
 from kiro_crew.dashboard.chat_api.conductor_close import (  # noqa: F401
@@ -285,6 +286,7 @@ from kiro_crew.dashboard.chat_api.send_decision import (  # noqa: F401
 from kiro_crew.dashboard.chat_api.send_gates import (  # noqa: F401
     _committed_if_accepted,
     _composer_locked_answer,
+    _send_harness_command,
     _send_id_of,
     _settle_send_race,
     _wait_over_refusal,
@@ -394,6 +396,7 @@ from kiro_crew.dashboard.chat_api.slot_effort import (  # noqa: F401
     _pin_row_field,
     _push_live_effort,
     _restart_for_approve_for_me,
+    _workflow_launch_field,
     _write_session_switch,
     api_chat_slot_approve_for_me,
     api_chat_slot_auto_mode,
@@ -486,6 +489,7 @@ from kiro_crew.dashboard.chat_api.slot_settings import (  # noqa: F401
     _save_dropping_commit_on_cancel,
     _slot_agent_autocompact_fields,
     _slot_harness_managed_backend,
+    _slot_manual_compact_unsupported_backend,
     _slot_next_agent_autocompact_default,
     _turn_timeout_body_value,
     _turn_timeout_payload,
@@ -849,6 +853,7 @@ from kiro_crew.history import (  # noqa: F401
     transcript_stems,
 )
 from kiro_crew.history_projection import TranscriptRevisionChanged  # noqa: F401
+from kiro_crew.history_state_places import without_a_search  # noqa: F401
 from kiro_crew.hooks import dispatch_session_lane_changed_bulk  # noqa: F401
 from kiro_crew.jsonl_util import OversizedRecord, SplitlinesBoundaryRecord  # noqa: F401
 from kiro_crew.llm_helpers import (  # noqa: F401
@@ -1136,6 +1141,7 @@ async def _reset_slot_session(
     *,
     skip_if_busy: bool = False,
     refuse_if: Callable[[], bool] | None = None,
+    wake_jobs: bool = True,
 ) -> bool:
     """Reset a slot's agent session, releasing anything blocked on the old one.
 
@@ -1167,7 +1173,12 @@ async def _reset_slot_session(
     workspace) or restarts it outright, so keeping the old report would leave
     the UI presenting a dead session's server list as the live one's — the
     stale-evidence failure that report exists to remove.
+
+    A background job ends with the session, and the turn its end would start never
+    comes, so a chat with one gets a turn that names it
+    (``interrupted_job_turns.wake_after_reset``) unless *wake_jobs* is False.
     """
+    from kiro_crew.dashboard import interrupted_job_turns
     from kiro_crew.dashboard.warm_task_brief import cancel_warm_task_brief
 
     cancel_warm_task_brief(state, slot.key)
@@ -1181,6 +1192,8 @@ async def _reset_slot_session(
         # so this is the position from which a test can hold one teardown open and
         # put a second in flight over the same key.
         await _test_interleave("reset:pre_pop")
+    jobs = interrupted_job_turns.running_jobs(state, slot.key) if wake_jobs else []
+    provider = state.sessions.get_provider(session_key) if jobs else None
     try:
         # ``forget_unused_start``: a session no turn ever prompted (an eager
         # prewarm the person switched away from before typing) holds no
@@ -1197,6 +1210,10 @@ async def _reset_slot_session(
         # cannot vouch for, so neither is its verdict. Unknown fails open.
         slot.forget_session_model_state()
         raise
+    finally:
+        # A raise can come once the session, and its jobs with it, is gone.
+        if jobs and state.sessions.get_provider(session_key) is not provider:
+            interrupted_job_turns.wake_after_reset(state, slot, jobs)
     if _test_interleave is not None:
         # The far side of the pop, ahead of the verdict-gated bookkeeping below.
         # That bookkeeping describes the session this call just tore down, and a
@@ -1310,6 +1327,7 @@ _TURN_OPENING_INJECT_KINDS = frozenset(
         "resource",
         "subagent_health",
         "terminal_run",
+        "card_result",
         "approval_answered",
         "webhook",
     }

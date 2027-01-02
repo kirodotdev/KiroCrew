@@ -44,7 +44,7 @@ from kiro_crew.cron_service.identity import (
     app_schedule_lacks_agent,
     app_update_lacks_agent,
 )
-from kiro_crew.dashboard import session_control, token_auth
+from kiro_crew.dashboard import remote_woken, session_control, token_auth
 from kiro_crew.dashboard.handlers import cron as cron_handlers
 from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef, bind_session_execution
 from kiro_crew.slack import gateway as gw
@@ -56,6 +56,12 @@ OWN_AGENT = "shop-helper"
 APP_SESSION = "dashboard:shop-1"
 FLOOR_SESSION = "dashboard:shop-2"
 OPS = planted.NAME
+
+
+@pytest.fixture(autouse=True)
+def _no_woken_bot(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """As on a gateway that started: the record of woken Bots was read, and no Bot is in it."""
+    _floor_monkeypatch.setattr(remote_woken, "_woken", {})
 
 
 def _template(name: str) -> ExecutionContext:
@@ -1126,8 +1132,12 @@ def test_a_failed_release_restores_the_owner_and_app_origin(svc, monkeypatch, re
     maker = f"cron:{parent.id}:finished-run"
     child = svc.add_job("child", "task", every_secs=3600, session_key=maker)
 
-    def fail_save() -> None:
-        assert (child.session_key, child.released_app_origin, child.created_by) == ("", APP, "")
+    def fail_save(jobs=None) -> None:
+        # The batch saves a list of its own, and the child it lists stays as it is till then.
+        assert (jobs is None) is (release != "batch")
+        assert jobs is None or child.session_key == maker
+        saved = next(job for job in jobs or svc._jobs if job.id == child.id)
+        assert (saved.session_key, saved.released_app_origin, saved.created_by) == ("", APP, "")
         raise OSError(28, "No space left on device")
 
     with monkeypatch.context() as mp, pytest.raises(OSError, match="No space left on device"):

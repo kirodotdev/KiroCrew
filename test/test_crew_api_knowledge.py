@@ -17,7 +17,6 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import test_crew_api_app_credential as kit
-import yaml
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 from crew_api_published_credential import (  # noqa: F401 -- autouse fixture
@@ -25,6 +24,7 @@ from crew_api_published_credential import (  # noqa: F401 -- autouse fixture
 )
 from jsonschema import Draft202012Validator
 from token_auth_helpers import clear_nonces  # noqa: F401 -- autouse fixture
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.dashboard import crew_api_auth
 from kiro_crew.dashboard import crew_api_knowledge as kn
@@ -45,8 +45,8 @@ ENTITLEMENT = "knowledge.read"
 #: one is then left out, and the grant keeps the other.
 BOTH = f"{SCOPE} conversations:read"
 _SPEC = Path(__file__).resolve().parents[1] / "docs/request-for-change/assets/crew-api"
-_COMPONENTS = yaml.safe_load((_SPEC / "components.yaml").read_text(encoding="utf-8"))["components"]
-_PATHS = yaml.safe_load((_SPEC / "crew-public.yaml").read_text(encoding="utf-8"))["paths"]
+_COMPONENTS = load_yaml_file(_SPEC / "components.yaml")["components"]
+_PATHS = load_yaml_file(_SPEC / "crew-public.yaml")["paths"]
 #: A generated token of a credential's shape, so the source holds no such literal.
 SECRET = github_classic(seed=31)
 

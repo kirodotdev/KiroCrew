@@ -31,9 +31,12 @@ import pkgutil
 from pathlib import Path
 from types import ModuleType
 
+import pytest
+
 import kiro_crew.cron as cron_module
 from kiro_crew.cron import CronService
 from kiro_crew.cron_service import service
+from kiro_crew.cron_service.service import job_removal
 
 SANCTIONED_HELPER = "_remove_job_rows"
 
@@ -47,6 +50,7 @@ ALLOWED_WRITERS = {
     "_load",  # rebuilds from disk; its malformed-entry skip is outside this gate
     "_persist_add_if_absent_locked",  # append-only add
     "_persist_add_locked",  # append-only add
+    "_save_changed_routine",  # puts the changed copy of one job in that job's place
 }
 
 _MUTATING_METHODS = {
@@ -187,3 +191,35 @@ def test_remove_job_rows_filters_rows_and_returns_rollback(tmp_path):
     assert restore == [
         (child, f"cron:{parent.id}", "")
     ], "rollback list must name each released child with its previous owner and creator"
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_batch_is_gone_from_memory_only_once_it_is_saved(tmp_path, monkeypatch, fails):
+    """A list request that cannot wait for the store reads memory, also while a save goes on."""
+    crons = CronService(base_dir=tmp_path)
+    parent = crons.add_job("parent", "run", every_secs=3600, created_by="app:notes")
+    child = crons.add_job("child", "run", every_secs=3600, session_key=f"cron:{parent.id}")
+    other = crons.add_job("other", "run", every_secs=3600, session_key="dashboard:x")
+
+    def rows(jobs):
+        return [(job.id, job.session_key, job.released_app_origin) for job in jobs]
+
+    before, save, during = rows(crons._jobs), crons._save, []
+    after = [(child.id, "", "notes"), (other.id, "dashboard:x", "")]
+
+    def watched(*args):
+        during.append(rows(crons._jobs))
+        if fails:
+            raise OSError(28, "No space left on device")
+        save(*args)
+
+    monkeypatch.setattr(crons, "_save", watched)
+    if fails:
+        with pytest.raises(OSError):
+            job_removal._remove_jobs_locked(crons, [parent.id])
+    else:
+        assert job_removal._remove_jobs_locked(crons, [parent.id]) == ([parent], [])
+    assert during == [before]
+    assert rows(crons._jobs) == (before if fails else after)
+    assert crons.get_job(child.id) is child, "a run of it holds this object"
+    assert rows(CronService(base_dir=tmp_path).list_jobs()) == rows(crons._jobs)

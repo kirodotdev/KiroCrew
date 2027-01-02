@@ -128,7 +128,7 @@ yeses and the asking chats' notes in signed records, and restarts.
 ## PR 0: Land the design
 
 - [ ] Commit `docs/request-for-change/rfc-agent-self-change.md` and `.zh-CN.md`.
-- [ ] Add an index row to `docs/request-for-change/README.md` (status `draft`), and add
+- [ ] Give the RFC its one-line `summary:` (status `draft`), and add
       this plan with its row in `plans/README.md`.
 - [ ] Write the decision entries, each quoting the owner's words from the design
       conversation, with the evidence link set to the owner's "yes" on this PR:
@@ -619,7 +619,7 @@ tests that assert the mark, and regenerates the baseline.
 - Create `src/kiro_crew/config/component_restart.py`.
 - In the schema, field metadata `component="<name>"` replaces `restart=True` on the 64
   fields and serializes as `restartsComponent` plus `interrupts`.
-- `RestartRequiredBadge.tsx` shows "Restarts <part>".
+- `RestartRequiredBadge.tsx` shows "Changing this restarts <part>".
 - The `setting.change` preview names what the press interrupts.
 
 **Interfaces:**
@@ -632,7 +632,7 @@ tests that assert the mark, and regenerates the baseline.
 | D3a | the registry, the badge and the card line, plus the cron pool (`cron.max_workers`: a new pool takes new runs while the old one drains) and the channel connections (`messaging.dm_scope`, `slack.transport`, `channel_servers.wakes`: the dispatcher reconnects) |
 | D3b | the KAS engines (the 9 `agent.kas_*` fields and `native_skill_projection`): retire them the way `kas_login._retire_runtimes_after_sign_out` does, idle now and busy at their next turn; the chat carries on |
 | D3c | the MCP broker (every other `mcp_gateway.*` field and `mcp.extra_path_dirs`, via the drain `_apply_mcp_stub` uses), and the subscription service (`event_service`, `remote_enabled`, restored from its store) |
-| D3d | the extra listeners (`dashboard.entry_port`, `shared_crew.ssm`, `ssm_port`, `tailnet_direct`, `tailnet_direct_https_port`); the instances manager (`instances.enabled`); the shared embedder (11 `memory.*`, through `memory_embeddings._apply_embedding_model`); the tunnel and relay clients (every other `tunnel.*` field) |
+| D3d | the extra listeners (`dashboard.entry_port`, `shared_crew.ssm`, `ssm_port`, `tailnet_direct`, `tailnet_direct_https_port`); the instances manager (`instances.enabled`); the shared embedder (11 `memory.*`, through `memory_embeddings._apply_embedding_model`); the tunnel and relay clients (every other `tunnel.*` field). **Deferred to #61310.** These keep `restart=True` and the restart card for now, with `instances.tunnel_base_port` and `dashboard.loop_stall_exit_after_secs`: the tunnel is security-sensitive, a live embedder switch could clear every stored vector, `entry_port` has boot readers, and `instances.enabled` reaches the UI in 14 locales |
 
 `tunnel.relay_enabled` stays restart-marked (my call: it picks the provider when the
 platform context is composed, and is security-sensitive).
@@ -648,8 +648,14 @@ platform context is composed, and is security-sensitive).
 ### D4: The MCP daemon admits a new target live
 
 The first half is built another way (#61187): `replace-targets` also takes the servers
-added to and dropped from the shared set, so there is no `admit-targets` frame. The Bot
-worker's new server below is still open.
+added to and dropped from the shared set, so there is no `admit-targets` frame. A Bot
+worker's new server is taken the same way: the save hands the routed names to
+`_apply_mcp_stub`, which sends `replace-targets` first. Only a second launch of a server the
+broker already serves cannot be taken in place (`target_replace.plan_swap` holds one launch
+per name); for that save the capabilities, worker-kit and **Add abilities** previews show the
+`mcp_broker` part rows and a gateway-wide scope before the press, and a save no owner
+previewed (an app's `members.create`) never restarts the broker. The files below were not
+needed.
 
 **Files:**
 - Create `src/kiro_crew/mcp_gateway/daemon/admit_targets.py` (the handler, with an audit

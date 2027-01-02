@@ -69,7 +69,12 @@ from kiro_crew.dashboard.slot_ownership import (
     app_owns_slot,
     app_owns_slot_session,
 )
-from kiro_crew.dashboard.state import DashboardState, _normalize_slot_key, load_window_off_loop
+from kiro_crew.dashboard.state import (
+    DashboardState,
+    _normalize_slot_key,
+    append_and_surface,
+    load_window_off_loop,
+)
 from kiro_crew.dashboard.turn_dispatch import chat_turn_timeout_secs
 from kiro_crew.prompt_segments import (
     SOURCE_INJECTED,
@@ -167,7 +172,10 @@ def _flatten_messages(messages: list[dict[str, Any]]) -> str:
     last_user = ""
     system_parts: list[str] = []
     context_parts: list[str] = []
-    for msg in messages:
+    request_at = max(
+        (i for i, msg in enumerate(messages) if msg.get("role", "user") == "user"), default=-1
+    )
+    for index, msg in enumerate(messages):
         role = msg.get("role", "user")
         content = msg.get("content") or ""
         if isinstance(content, list):
@@ -178,7 +186,9 @@ def _flatten_messages(messages: list[dict[str, Any]]) -> str:
             # A scalar (or null) content is off-spec but must not 500: coerce
             # before the scrubbers, which are string-only.
             content = "" if content is None else str(content)
-        content = _scrub_caller_fences(_neutralize_structural_markers(content))
+        # The request keeps the code it holds, as ``build_message`` leaves it.
+        content = _neutralize_structural_markers(content, typed=index == request_at)
+        content = _scrub_caller_fences(content)
         if role == "user":
             if last_user:
                 context_parts.append(f"[Previous user message] {last_user}")
@@ -735,7 +745,10 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
             return _app_unscoped()
         slot_name = chat_names.ClearedName(f"oai-{completion_id}")
         freshly_created = True
-        slot = state.get_or_create_slot(slot_name)
+        # A person's new chat runs in its Bot's workspace. A caller that is not signed in
+        # as one (the internal secret, whatever holds it) keeps the default one.
+        place = "default" if request.get("internal_auth") is True else None
+        slot = state.get_or_create_slot(slot_name, workspace=place)
         # One request's slot, popped when it returns: nobody views its card.
         slot._dashboard_card_exempt = True
 
@@ -947,7 +960,22 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
         # `POST /api/chat`, so a regenerate of a one-message request keeps the
         # agent's limits too.
         row_meta = {**(row_meta or {}), TURN_ACTOR_META_KEY: "crew"}
-    slot.append("user", prompt, "msg msg-u", meta=row_meta)
+    if freshly_created:
+        # A slot of this request alone: no chat shows it, so the row goes nowhere live.
+        slot.append("user", prompt, "msg msg-u", meta=row_meta)
+    else:
+        # A named chat may be open, and the caller is a program, not its composer: the
+        # row is sent now, with the display redaction (it can repeat model output).
+        append_and_surface(
+            state,
+            slot,
+            "user",
+            prompt,
+            "msg msg-u",
+            meta=row_meta,
+            broadcast_user=True,
+            display_redacted=True,
+        )
 
     # SEL audit for tool invocation visibility
     sel().log_api_access(

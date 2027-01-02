@@ -54,7 +54,6 @@ def test_a_regular_file_is_read(own, asks) -> None:
 
 
 @pytest.mark.parametrize("asks", [False, True], ids=["plain caller", "caller with unread"])
-@pytest.mark.skipif(os.name == "nt", reason="creates a symlink")
 def test_a_link_put_in_after_the_checks_is_refused(own, monkeypatch, asks) -> None:
     other = own.parent / "other.json"
     other.write_text(json.dumps({"name": "other"}), encoding="utf-8")
@@ -89,7 +88,6 @@ def test_a_failed_look_at_the_name_is_told_only_to_a_caller_that_asks(own, monke
     assert unread == [own]
 
 
-@pytest.mark.skipif(os.name == "nt", reason="creates a symlink")
 def test_a_link_to_a_file_whose_name_differs_only_in_case_is_refused(own, monkeypatch) -> None:
     """A macOS or Windows folder can hold both names, so the name does not say which file it is."""
     monkeypatch.setattr(platform_compat, "IS_MACOS", True)

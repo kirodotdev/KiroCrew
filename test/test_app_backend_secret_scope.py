@@ -25,6 +25,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from kiro_crew.apps.backend_runtime import ports
+from kiro_crew.apps.backend_runtime.tracking import AppProcess
 from kiro_crew.dashboard import token_auth, token_auth_tokens
 from kiro_crew.dashboard.origin import request_is_unix_socket
 from kiro_crew.dashboard.server_internal_paths import (
@@ -314,3 +315,414 @@ async def test_falling_back_to_tcp_leaves_an_app_backend_an_app_backend(
         assert await asyncio.to_thread(ask, None) == dict.fromkeys(_ASKED, reached * combinations)
     finally:
         await runner.cleanup()
+
+
+#: As ``_ASK``, for each session key too ("" sends none), once told to start.
+_ASK_AS = """
+import itertools, json, sys, urllib.error, urllib.request
+src, base, sockets, secret, keys, *asked = sys.argv[1:]
+sys.path.insert(0, src)
+from kiro_crew.loopback_http import loopback_urlopen
+sys.stdin.readline()
+answers = {}
+for key, name, path in itertools.product(keys.split(","), sockets.split(","), asked):
+    req = urllib.request.Request(base + path)
+    req.add_header("X-Internal-Secret", secret)
+    if key:
+        req.add_header("X-Session-Key", key)
+    try:
+        with loopback_urlopen(req, timeout=30, unix_socket_path=name) as resp:
+            answer = [resp.status, ""]
+    except urllib.error.HTTPError as exc:
+        answer = [exc.code, json.loads(exc.read())["code"]]
+    answers.setdefault(f"{key} {path}", []).append(answer)
+print(json.dumps(answers))
+"""
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="reads the TCP caller's process from /proc")
+@pytest.mark.asyncio
+async def test_a_named_session_or_an_adopted_backend_is_still_the_app(
+    monkeypatch: pytest.MonkeyPatch, short_sock_dir: Path
+) -> None:
+    """Real processes over the socket and TCP: spawned, adopted, and no app at all."""
+    monkeypatch.setattr(token_auth, "sessionless_internal_call_mode", lambda: "log")
+    app = _server("/api/apps")
+    live = short_sock_dir / "live"
+    runner = build_hardened_runner(app)
+    await runner.setup()
+    try:
+        await web.TCPSite(runner, "127.0.0.1", 0).start()
+        base = "http://127.0.0.1:%d" % runner.addresses[0][1]
+        await web.UnixSite(runner, str(live)).start()
+        src = str(Path(token_auth.__file__).parents[2])
+        keys = ("", "dashboard:s1", "slack:anything")
+        sockets = f"{live},{short_sock_dir / 'nothing'}"
+        argv = [sys.executable, "-I", "-c", _ASK_AS, src, base, sockets, SECRET]
+        argv += [",".join(keys), *_ASKED]
+
+        def ask(kind: str) -> dict[str, list[list[Any]]]:
+            def start() -> subprocess.Popen[bytes]:
+                return subprocess.Popen(
+                    argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True
+                )
+
+            child = ports._attributed_spawn(APP, start) if kind == "spawned" else start()
+            try:
+                if kind == "adopted":
+                    recorded = {child.pid: ports._proc_start_time(child.pid)}
+                    adopted = AppProcess(
+                        app_name=APP, adopted_pids=[child.pid], adopted_start_times=recorded
+                    )
+                    monkeypatch.setitem(ports._processes, APP, adopted)
+                out = child.communicate(b"go\n", timeout=FALLBACK_TIMEOUT_SECS)[0]
+                return json.loads(out)
+            finally:
+                child.kill()
+                child.wait(timeout=FALLBACK_TIMEOUT_SECS)
+                ports._processes.pop(APP, None)
+
+        outside_a, outside_b, own = _ASKED
+        refused, reached = [[403, "app_token_required"]] * 2, [[REACHED, ""]] * 2
+        for kind in ("spawned", "adopted"):
+            app[SEEN].clear()
+            assert await asyncio.to_thread(ask, kind) == {
+                f"{key} {path}": reached if path == own else refused
+                for key in keys
+                for path in _ASKED
+            }, kind
+            assert {seen["app"] for seen in app[SEEN]} == {APP}, kind
+        app[SEEN].clear()
+        assert await asyncio.to_thread(ask, "host") == {
+            f"{key} {path}": reached for key in keys for path in _ASKED
+        }
+        assert not [seen for seen in app[SEEN] if seen.get("app")]
+    finally:
+        await runner.cleanup()
+
+
+@pytest.mark.asyncio
+@MODES
+async def test_a_named_session_from_an_unreadable_caller_keeps_its_answer(
+    monkeypatch: pytest.MonkeyPatch, placement: dict, mode: str
+) -> None:
+    """Only a positive match limits a call that names a session."""
+    from kiro_crew import member_memory_auth
+
+    monkeypatch.setattr(token_auth, "sessionless_internal_call_mode", lambda: mode)
+    monkeypatch.setitem(
+        ports._processes,
+        APP,
+        AppProcess(app_name=APP, adopted_pids=[2**22 + 1], adopted_start_times={2**22 + 1: "x"}),
+    )
+
+    def _unreadable(*_args: Any, **_kwargs: Any) -> Any:
+        raise OSError("unreadable")
+
+    for reader in (lambda *_a, **_k: frozenset(), _unreadable):
+        monkeypatch.setattr(member_memory_auth, "_request_peer_pids", reader)
+        async with TestClient(TestServer(_server())) as client:
+            resp = await client.get("/api/crons", headers=_secret("dashboard:s1"))
+            assert resp.status == REACHED
+
+
+def test_the_candidates_reach_below_each_backend_and_its_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A worker's worker and a session member are candidates; another process is not."""
+    monkeypatch.setattr(ports, "_spawned_children", {})
+    monkeypatch.setattr(ports, "_spawned_sessions", {10: (APP, "s")})
+    monkeypatch.setattr(ports, "_exited_root_left_workers", lambda _root: True)
+    adopted = AppProcess(app_name=APP, adopted_pids=[20], adopted_start_times={20: "s"})
+    monkeypatch.setattr(ports, "_processes", {APP: adopted})
+    monkeypatch.setattr(ports, "_adopted_owner_live", lambda _pid, _start: True)
+    monkeypatch.setattr(
+        ports.platform_compat,
+        "proc_child_map",
+        lambda **_kw: {10: [11], 11: [12], 20: [21], 1: [10, 20, 99]},
+    )
+    assert ports.backend_process_candidates() == {10, 11, 12, 20, 21}
+
+
+@pytest.fixture
+def single_process_chain(monkeypatch):
+    monkeypatch.setattr(ports, "process_ancestry", lambda pid: [pid])
+    if ports.platform_compat.IS_POSIX:
+        monkeypatch.setattr(ports.os, "getsid", lambda pid: pid)
+
+
+def test_a_stopping_adopted_backend_is_still_named_until_its_process_ends(
+    monkeypatch: pytest.MonkeyPatch,
+    single_process_chain,
+) -> None:
+    started: dict[int, str | None] = {20: "s"}
+    monkeypatch.setattr(ports, "_proc_start_time", started.get)
+    monkeypatch.setattr(ports.platform_compat, "get_process_start_id", started.get)
+    monkeypatch.setattr(ports, "_verified_adopted", {})
+    monkeypatch.setattr(ports, "_retiring_adopted", {})
+    monkeypatch.setattr(ports, "_processes", {})
+    monkeypatch.setattr(ports, "_spawned_children", {})
+    monkeypatch.setattr(ports, "_spawned_sessions", {})
+    monkeypatch.setattr(ports, "_spawned_job_roots", {})
+    adopted = AppProcess(app_name=APP, adopted_pids=[20], adopted_start_times={20: "s"})
+    with ports._lock:
+        ports._retire_adopted_locked(APP, adopted)
+    assert ports.backends_may_be_running()
+    assert ports.adopted_backend_apps(20) == {APP}
+
+    monkeypatch.setattr(ports.platform_compat, "pid_exists", lambda _: False)
+    started[20] = None
+    assert not ports.adopted_backend_apps(20)
+    assert not ports.backends_may_be_running()
+
+
+def test_no_process_table_is_read_once_the_last_backend_has_exited(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(ports, "_retiring_adopted", {})
+    monkeypatch.setattr(ports, "_processes", {})
+    monkeypatch.setattr(ports, "_spawned_children", {})
+    monkeypatch.setattr(ports, "_spawned_sessions", {10: (APP, "s")})
+    monkeypatch.setattr(ports, "_spawned_job_roots", {})
+    monkeypatch.setattr(ports, "_exited_root_left_workers", lambda _root: False)
+
+    def _listed(**_kw: Any) -> Any:
+        raise AssertionError("the process table was read")
+
+    monkeypatch.setattr(ports.platform_compat, "proc_child_map", _listed)
+    assert ports.backend_process_candidates() == frozenset()
+    assert not ports.backends_may_be_running()
+
+
+@pytest.mark.asyncio
+@MODES
+async def test_a_connection_two_apps_share_is_refused(
+    monkeypatch: pytest.MonkeyPatch, placement: dict, mode: str
+) -> None:
+    from kiro_crew import member_memory_auth
+    from kiro_crew.apps import backend
+    from kiro_crew.dashboard import token_auth_sessionless as sessionless
+
+    monkeypatch.setattr(token_auth, "sessionless_internal_call_mode", lambda: mode)
+    monkeypatch.setattr(backend, "backends_may_be_running", lambda: True)
+    monkeypatch.setattr(backend, "backend_process_candidates", lambda: None)
+    monkeypatch.setattr(backend, "spawned_child_app", {2**22 + 1: APP, 2**22 + 2: "other"}.get)
+    monkeypatch.setattr(
+        member_memory_auth,
+        "_request_peer_pids",
+        lambda *_a, **_k: frozenset({2**22 + 1, 2**22 + 2}),
+    )
+    monkeypatch.setattr(sessionless, "_still_running", lambda pid, start_id: True)
+    async with TestClient(TestServer(_server())) as client:
+        # "other" sorts first: picking one app would admit the call to its own path.
+        resp = await client.get("/api/apps/other/x", headers=_secret("dashboard:s1"))
+        assert resp.status == 403
+
+
+def test_a_stop_keeps_the_adopted_owners_named(monkeypatch: pytest.MonkeyPatch) -> None:
+    from kiro_crew.apps import backend
+
+    monkeypatch.setattr(ports, "_retiring_adopted", {})
+    adopted = AppProcess(app_name=APP, adopted_pids=[20], adopted_start_times={20: "s"})
+    monkeypatch.setitem(backend._processes, APP, adopted)
+    backend.stop_app_backend(APP)
+    assert ports._retiring_adopted == {(APP, 20): "s"}
+
+
+def test_a_matched_adopted_owner_is_read_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    reads: list[int] = []
+
+    def _recorded(pid: int) -> str:
+        reads.append(pid)
+        return "s"
+
+    monkeypatch.setattr(ports, "_proc_start_time", _recorded)
+    monkeypatch.setattr(ports.platform_compat, "get_process_start_id", lambda _pid: "id")
+    monkeypatch.setattr(ports, "_verified_adopted", {})
+    assert ports._adopted_owner_live(20, "s") and ports._adopted_owner_live(20, "s")
+    assert reads == [20]
+    monkeypatch.setattr(ports.platform_compat, "get_process_start_id", lambda _pid: "later")
+    assert ports._adopted_owner_live(20, "s")
+    assert reads == [20, 20]
+
+
+def test_an_adopted_owner_that_exited_on_its_own_costs_no_process_scan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gone = AppProcess(app_name=APP, adopted_pids=[20], adopted_start_times={20: "s"})
+    monkeypatch.setattr(ports, "_processes", {APP: gone})
+    monkeypatch.setattr(ports.platform_compat, "get_process_start_id", lambda _pid: None)
+    monkeypatch.setattr(ports.platform_compat, "pid_exists", lambda _pid: False)
+
+    def _read(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("read for an owner that is gone")
+
+    monkeypatch.setattr(ports, "_proc_start_time", _read)
+    monkeypatch.setattr(ports.platform_compat, "proc_child_map", _read)
+    assert ports.backend_process_candidates() == frozenset()
+
+
+def test_a_replaced_adoption_record_drops_its_cached_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(ports, "_retiring_adopted", {})
+    monkeypatch.setattr(ports, "_verified_adopted", {20: ("s", "id"), 30: ("t", "id")})
+    now = AppProcess(app_name=APP, adopted_pids=[30], adopted_start_times={30: "t"})
+    monkeypatch.setattr(ports, "_processes", {APP: now})
+    with ports._lock:
+        ports._adopted_records_locked()
+    assert list(ports._verified_adopted) == [30]
+
+
+@pytest.mark.asyncio
+@MODES
+async def test_no_owner_lookup_once_no_backend_is_left(
+    monkeypatch: pytest.MonkeyPatch, placement: dict, mode: str
+) -> None:
+    from kiro_crew import member_memory_auth
+    from kiro_crew.apps import backend
+
+    reads: list[None] = []
+
+    def _looked_up(*_args: Any, **_kwargs: Any) -> Any:
+        reads.append(None)
+        return frozenset()
+
+    monkeypatch.setattr(token_auth, "sessionless_internal_call_mode", lambda: mode)
+    monkeypatch.setattr(backend, "backends_may_be_running", lambda: True)
+    monkeypatch.setattr(backend, "backend_process_candidates", lambda: frozenset())
+    monkeypatch.setattr(member_memory_auth, "_request_peer_pids", _looked_up)
+    async with TestClient(TestServer(_server())) as client:
+        resp = await client.get("/api/crons", headers=_secret("dashboard:s1"))
+        assert resp.status == REACHED
+    assert reads == []
+
+
+@pytest.mark.parametrize(
+    "apps, spawn_exited", [([APP], False), ([APP], True), ([APP, OTHER], False)]
+)
+def test_each_adopted_owner_counts_on_both_auth_paths(
+    monkeypatch, single_process_chain, apps, spawn_exited
+):
+    from kiro_crew import member_memory_auth
+    from kiro_crew.apps import backend
+    from kiro_crew.dashboard import token_auth_sessionless as sessionless
+
+    pid = 2**22 + 1
+    records = {
+        name: AppProcess(app_name=name, adopted_pids=[pid], adopted_start_times={pid: "s"})
+        for name in apps
+    }
+    monkeypatch.setattr(ports, "_processes", records)
+    monkeypatch.setattr(ports, "_adopted_owner_live", lambda *_: True)
+    monkeypatch.setattr(
+        backend,
+        "spawned_child_app",
+        MagicMock(side_effect=OSError) if spawn_exited else lambda _: None,
+    )
+    monkeypatch.setattr(token_auth, "request_is_unix_socket", lambda _: True)
+    monkeypatch.setattr(member_memory_auth, "_request_peer_pids", lambda *_: {pid})
+    monkeypatch.setattr(ports.platform_compat, "get_process_start_id", lambda _: "s")
+    monkeypatch.setattr(sessionless, "_still_running", lambda *_: True)
+    expected = APP if len(apps) == 1 and not spawn_exited else None
+    request = MagicMock(transport=asyncio.BaseTransport())
+    assert sessionless._named_session_app(request) == expected
+    assert sessionless._caller_placement(request) == expected
+
+
+def test_adopted_worker_and_ancestor_claims_are_combined(monkeypatch):
+    names = {22: APP, 21: OTHER, 20: "listener", 19: "session-leader"}
+    records = {
+        name: AppProcess(app_name=name, adopted_pids=[pid], adopted_start_times={pid: "s"})
+        for pid, name in names.items()
+    }
+    monkeypatch.setattr(ports, "_processes", records)
+    monkeypatch.setattr(ports, "_retiring_adopted", {})
+    monkeypatch.setattr(ports, "_adopted_owner_live", lambda *_: True)
+    monkeypatch.setattr(ports, "process_ancestry", lambda _: [22, 21, 20, 1])
+    monkeypatch.setattr(ports.os, "getpid", lambda: 1)
+    if ports.platform_compat.IS_POSIX:
+        monkeypatch.setattr(ports.os, "getsid", lambda _: 19)
+    expected = {APP, OTHER, "listener"}
+    if ports.platform_compat.IS_POSIX:
+        expected.add("session-leader")
+    assert ports.adopted_backend_apps(22) == expected
+
+
+def test_rebound_owner_survives_an_unreadable_identity_until_pid_reuse(
+    monkeypatch, single_process_chain
+):
+    from kiro_crew.apps.backend_runtime import supervision
+
+    ap = AppProcess(app_name=APP, adopted_pids=[20], adopted_start_times={20: "old"})
+    monkeypatch.setitem(supervision._processes, APP, ap)
+    monkeypatch.setattr(supervision, "_capture_adopted_owners", lambda *_: ([30], {30: "new"}))
+    assert supervision._rebind_adopted_owners(ap, "/health")
+    starts = {20: None, 30: "new"}
+    monkeypatch.setattr(ports, "_proc_start_time", starts.get)
+    monkeypatch.setattr(ports.platform_compat, "get_process_start_id", starts.get)
+    monkeypatch.setattr(ports.platform_compat, "pid_exists", lambda _: True)
+    with ports._lock:
+        assert (APP, 20, "old") in ports._adopted_records_locked()
+    starts[20] = "old"
+    assert ports.adopted_backend_apps(20) == {APP}
+    starts[20] = "reused"
+    with ports._lock:
+        assert (APP, 20, "old") not in ports._adopted_records_locked()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX sessions")
+def test_adopted_session_of_a_stable_ancestor_counts(monkeypatch):
+    ap = AppProcess(app_name=APP, adopted_pids=[20], adopted_start_times={20: "s"})
+    monkeypatch.setattr(ports, "_processes", {APP: ap})
+    monkeypatch.setattr(ports, "_adopted_owner_live", lambda *_: True)
+    monkeypatch.setattr(ports.os, "getsid", {22: 22, 21: 20, 1: 1}.__getitem__)
+    monkeypatch.setattr(ports, "process_ancestry", lambda _: [22, 21, 1])
+    assert ports.adopted_backend_apps(22) == {APP}
+    monkeypatch.setattr(ports, "process_ancestry", MagicMock(side_effect=[[22, 21, 1], [22, 1]]))
+    assert ports.adopted_backend_apps(22) == {APP, ports._INCONCLUSIVE_OWNER}
+
+
+@pytest.mark.parametrize("direct", [False, True])
+def test_changed_chain_keeps_matched_owners_and_marks_the_lookup_ambiguous(monkeypatch, direct):
+    owners = {21: OTHER}
+    if direct:
+        owners[22] = APP
+    records = {
+        name: AppProcess(app_name=name, adopted_pids=[pid], adopted_start_times={pid: "s"})
+        for pid, name in owners.items()
+    }
+    monkeypatch.setattr(ports, "_processes", records)
+    monkeypatch.setattr(ports, "_retiring_adopted", {})
+    monkeypatch.setattr(ports, "_adopted_owner_live", lambda *_: True)
+    monkeypatch.setattr(ports.os, "getpid", lambda: 1)
+    monkeypatch.setattr(ports.os, "getsid", lambda pid: pid, raising=False)
+    monkeypatch.setattr(ports, "process_ancestry", MagicMock(side_effect=[[22, 21, 1], [22, 1]]))
+    assert ports.adopted_backend_apps(22) == {*owners.values(), ports._INCONCLUSIVE_OWNER}
+
+
+def test_a_direct_adopted_owner_stays_named_when_its_parents_cannot_be_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    adopted = AppProcess(app_name=APP, adopted_pids=[20], adopted_start_times={20: "s"})
+    monkeypatch.setattr(ports, "_processes", {APP: adopted})
+    monkeypatch.setattr(ports, "_retiring_adopted", {})
+    monkeypatch.setattr(ports, "_adopted_owner_live", lambda _pid, _start: True)
+    monkeypatch.setattr(ports.os, "getsid", lambda pid: pid, raising=False)
+
+    def _gone(_pid: int) -> Any:
+        raise OSError("a parent exited")
+
+    monkeypatch.setattr(ports, "process_ancestry", _gone)
+    assert ports.adopted_backend_apps(20) == {APP, ports._INCONCLUSIVE_OWNER}
+    with pytest.raises(OSError):
+        ports.adopted_backend_apps(21)
+
+
+@pytest.mark.parametrize("failing", ["spawned_child_app", "adopted_backend_apps"])
+def test_one_failed_lookup_marks_the_other_lookups_match_ambiguous(monkeypatch, failing):
+    monkeypatch.setattr(ports, "spawned_child_app", lambda _: APP)
+    monkeypatch.setattr(ports, "adopted_backend_apps", lambda _: {OTHER})
+    monkeypatch.setattr(ports, failing, MagicMock(side_effect=OSError("a parent exited")))
+    matched = OTHER if failing == "spawned_child_app" else APP
+    assert ports.backend_process_apps(20) == {matched, ports._INCONCLUSIVE_OWNER}

@@ -197,7 +197,9 @@ def remote_fields_error(
     return _error(request, status, code, message, field)
 
 
-async def _not_its_bot(request: web.Request, agent: Any) -> web.Response | None:
+async def _not_its_bot(
+    request: web.Request, agent: Any, operation: str = "crew_api.owner_bots.write"
+) -> web.Response | None:
     """403 when an ``owner_remote`` credential would change a Bot it did not make.
 
     The twin then holds the Bot to the one read here (:func:`_expect_identity`)."""
@@ -206,16 +208,16 @@ async def _not_its_bot(request: web.Request, agent: Any) -> web.Response | None:
         return None
     await _audit_soon(
         request,
-        "crew_api.owner_bots.write",
+        operation,
         "denied",
-        {"bot": request.match_info["name"]},
+        {"bot": request.match_info.get("name") or request.match_info["slug"]},
         error="not-made-by-this-credential",
     )
     return _error(
         request,
         403,
         "insufficient_scope",
-        "this credential may change only the Bots it made",
+        "this credential may do this only with the Bots it made",
         "slug",
     )
 
@@ -326,10 +328,14 @@ async def _audit_soon(
 
     if sel_is_warm():
         _audit(request, operation, outcome, resources, error=error)
-    else:
+        return
+    try:
         await asyncio.to_thread(
             functools.partial(_audit, request, operation, outcome, resources, error=error)
         )
+    except (OSError, RuntimeError) as exc:
+        # The row tells what has happened already, so its loss must not change the answer.
+        logger.warning("%s was not recorded: %s", operation, type(exc).__name__)
 
 
 def _encoded(resources: Mapping[str, Any]) -> str:
@@ -360,6 +366,25 @@ def _shortened(value: Any, limit: int) -> Any:
     if isinstance(value, dict):
         return {k: _shortened(v, limit) for k, v in value.items()}
     return value
+
+
+async def remote_refusal(
+    request: web.Request, name: str, cfg: Any, operation: str
+) -> web.Response | None:
+    """Why the ``owner_remote`` credential of *request* may not use the Bot *name* of *cfg*
+    now: it did not make that Bot (403), or its grant has stopped (401). Both are in the
+    security log. ``None`` for the machine owner. No await follows a grant that works, so a
+    caller that acts at once acts while it does."""
+    remote = crew_api_owner_remote.admitted(request)
+    if remote is None:
+        return None
+    foreign = await _not_its_bot(request, cfg.agents.get(name), operation)
+    if foreign is not None:
+        return foreign
+    if await crew_api_owner_remote.stopped_meanwhile(request):
+        await _audit_soon(request, operation, "denied", {"bot": name}, error="token-revoked")
+        return _error(request, 401, "token_revoked", "the credential no longer works")
+    return None
 
 
 def _expect_identity(request: web.Request, agent: Any) -> None:
@@ -452,11 +477,11 @@ def _memory_line(route: tuple[str, str], name: str, body: Any, before: Any) -> N
 Step = Callable[[web.Request, Handler, str, Any], Awaitable[web.StreamResponse]]
 
 
-def _bot_twin(twin: Handler, operation: str, step: Step) -> Handler:
+def _bot_twin(twin: Handler, operation: str, step: Step, *, audit_required: bool = True) -> Handler:
     """The Owner twin of *twin*, for the Bot the path names, run through *step*.
 
     The machine owner alone; the Bot's config name goes in ``match_info["name"]``,
-    where *twin* reads it.
+    where *twin* reads it. *audit_required*: see :func:`audit_gated`.
     """
 
     async def _served(request: web.Request) -> web.StreamResponse:
@@ -472,11 +497,16 @@ def _bot_twin(twin: Handler, operation: str, step: Step) -> Handler:
         request.match_info["name"] = name
         return await step(request, twin, name, cfg)
 
-    return audit_gated(owner_route(_served, operation), twin)
+    return audit_gated(owner_route(_served, operation), twin, required=audit_required)
 
 
-def audit_gated(gated: Handler, twin: Handler) -> Handler:
-    """*gated*, answered ``503 audit_unavailable`` while the audit log cannot start."""
+def audit_gated(gated: Handler, twin: Handler, *, required: bool = True) -> Handler:
+    """*gated*, answered ``503 audit_unavailable`` while the audit log cannot start.
+
+    With *required* false it is served all the same, unrecorded: only for a route that
+    takes something away, which the owner must always be able to do, or for the read that
+    removal needs first. Who may call it is still *gated*'s to judge.
+    """
 
     async def _logged(request: web.Request) -> web.StreamResponse:
         from kiro_crew.sel import sel, sel_is_warm
@@ -489,7 +519,7 @@ def audit_gated(gated: Handler, twin: Handler) -> Handler:
                 await asyncio.to_thread(sel)
             except (OSError, RuntimeError):
                 pass
-        if not sel_is_warm():
+        if required and not sel_is_warm():
             # Still cold: the gate and the twin would retry the start on the loop, and
             # neither a refusal nor an Owner change may go unrecorded. So every caller,
             # one the gate would refuse included, gets 503.

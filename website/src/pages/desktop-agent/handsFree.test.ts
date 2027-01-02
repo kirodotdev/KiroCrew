@@ -1,39 +1,39 @@
 /**
- * The hands-free session's rules (`handsFree.ts`): who an utterance is for, the
+ * The hands-free session's rules (`handsFree.ts`): the name said first, the
  * self-echo guard and barge-in. Every time is passed in, so nothing here waits.
  */
 import { describe, expect, it } from 'vitest'
 import {
-  addressee,
+  areMisheard,
   asksQuestion,
   BARGE_IN_LEVEL,
   BARGE_IN_QUIET_MS,
   BARGE_IN_SPEECH_MS,
   BARGE_IN_STOP_MS,
   BargeIn,
+  beganWith,
   casefold,
   ECHO_STRIKES,
   ECHO_TAIL_MS,
   echoShare,
-  FOLLOW_UP_MS,
   isEcho,
-  leadingAddress,
+  LATE_WORDS_MS,
   SESSION_IDLE_MS,
   SOUND_WITHOUT_WORDS_MS,
   SPEECH_ONSET_LEVEL,
   SpeechStart,
+  type Stretch,
   tokens,
-  type Heard,
-  voiceAt,
+  withoutAddress,
+  withoutLines,
 } from './handsFree'
 
 const NAME = 'Kiro Crew'
-const quiet: Heard = { voice: 'clear', followUp: false, spoken: [], productName: NAME }
 
 describe('the constants the RFC names', () => {
-  it('holds the session for 5 minutes, a follow-up for 8 s, and barge-in to 300 ms within 150 ms', () => {
+  it('holds the session for 5 minutes, late words for 8 s, and barge-in to 300 ms within 150 ms', () => {
     expect(SESSION_IDLE_MS).toBe(5 * 60_000)
-    expect(FOLLOW_UP_MS).toBe(8_000)
+    expect(LATE_WORDS_MS).toBe(8_000)
     expect(BARGE_IN_SPEECH_MS).toBe(300)
     expect(BARGE_IN_STOP_MS).toBe(150)
     expect(ECHO_STRIKES).toBe(3)
@@ -48,54 +48,54 @@ describe('tokens', () => {
   })
 })
 
-describe('leadingAddress: the name said first, as whole casefolded tokens', () => {
+describe('withoutAddress: the name said first, as whole casefolded tokens', () => {
   it('takes the full name or its first word at the start, and its mark', () => {
-    expect(leadingAddress('Kiro Crew, open Notes', NAME)).toEqual({ named: true, rest: 'open Notes' })
-    expect(leadingAddress('kiro: open Notes', NAME)).toEqual({ named: true, rest: 'open Notes' })
-    expect(leadingAddress('KIRO open Notes', NAME)).toEqual({ named: true, rest: 'open Notes' })
+    expect(withoutAddress('Kiro Crew, open Notes', NAME)).toBe('open Notes')
+    expect(withoutAddress('kiro: open Notes', NAME)).toBe('open Notes')
+    expect(withoutAddress('KIRO open Notes', NAME)).toBe('open Notes')
   })
 
   it('takes it after one greeting word, the greeting with it', () => {
-    expect(leadingAddress('Hey Kiro Crew, open Mail', NAME)).toEqual({ named: true, rest: 'open Mail' })
-    expect(leadingAddress('hi kiro open mail', NAME)).toEqual({ named: true, rest: 'open mail' })
-    expect(leadingAddress('Hello, Kiro. Open Mail', NAME)).toEqual({ named: true, rest: 'Open Mail' })
-    expect(leadingAddress('OK Kiro, open Mail', NAME)).toEqual({ named: true, rest: 'open Mail' })
-    expect(leadingAddress('Okay Kiro Crew: open Mail', NAME)).toEqual({ named: true, rest: 'open Mail' })
+    expect(withoutAddress('Hey Kiro Crew, open Mail', NAME)).toBe('open Mail')
+    expect(withoutAddress('hi kiro open mail', NAME)).toBe('open mail')
+    expect(withoutAddress('Hello, Kiro. Open Mail', NAME)).toBe('Open Mail')
+    expect(withoutAddress('OK Kiro, open Mail', NAME)).toBe('open Mail')
+    expect(withoutAddress('Okay Kiro Crew: open Mail', NAME)).toBe('open Mail')
   })
 
   it('a greeting alone, two of them, or another word first is no address', () => {
-    expect(leadingAddress('Hey, open Mail', NAME)).toEqual({ named: false, rest: 'Hey, open Mail' })
-    expect(leadingAddress('hey hey Kiro open Mail', NAME).named).toBe(false)
-    expect(leadingAddress('please kiro crew open mail', NAME).named).toBe(false) // brand-ok: a transcript in lowercase
-    expect(leadingAddress('so Kiro, open Mail', NAME).named).toBe(false)
+    expect(withoutAddress('Hey, open Mail', NAME)).toBe('Hey, open Mail')
+    expect(withoutAddress('hey hey Kiro open Mail', NAME)).toBe('hey hey Kiro open Mail')
+    expect(withoutAddress('please kiro crew open mail', NAME)).toBe('please kiro crew open mail') // brand-ok: a transcript in lowercase
+    expect(withoutAddress('so Kiro, open Mail', NAME)).toBe('so Kiro, open Mail')
   })
 
   it('the name anywhere but first is a mention: nothing is taken out', () => {
     const room = 'Tell Kiro Crew to open Mail when you get back'
-    expect(leadingAddress(room, NAME)).toEqual({ named: false, rest: room })
-    expect(leadingAddress('open Mail, Kiro', NAME)).toEqual({ named: false, rest: 'open Mail, Kiro' })
-    expect(leadingAddress('what is Kiro Crew?', NAME)).toEqual({ named: false, rest: 'what is Kiro Crew?' })
+    expect(withoutAddress(room, NAME)).toBe(room)
+    expect(withoutAddress('open Mail, Kiro', NAME)).toBe('open Mail, Kiro')
+    expect(withoutAddress('what is Kiro Crew?', NAME)).toBe('what is Kiro Crew?')
   })
 
   it('never matches inside a word or the second word alone', () => {
-    expect(leadingAddress('Kirov is a city', NAME).named).toBe(false)
-    expect(leadingAddress('crew, open Mail', NAME).named).toBe(false)
-    expect(leadingAddress('kirocrew open Mail', NAME).named).toBe(false)
+    expect(withoutAddress('Kirov is a city', NAME)).toBe('Kirov is a city')
+    expect(withoutAddress('crew, open Mail', NAME)).toBe('crew, open Mail')
+    expect(withoutAddress('kirocrew open Mail', NAME)).toBe('kirocrew open Mail')
   })
 
   it('follows the name the edition gives, not a fixed one', () => {
-    expect(leadingAddress('Nova, open Mail', 'Nova Desk')).toEqual({ named: true, rest: 'open Mail' })
-    expect(leadingAddress('Kiro, open Mail', 'Nova Desk').named).toBe(false)
+    expect(withoutAddress('Nova, open Mail', 'Nova Desk')).toBe('open Mail')
+    expect(withoutAddress('Kiro, open Mail', 'Nova Desk')).toBe('Kiro, open Mail')
   })
 
   it('a bare name, greeted or not, leaves nothing', () => {
-    expect(leadingAddress('Kiro.', NAME)).toEqual({ named: true, rest: '' })
-    expect(leadingAddress('Hey Kiro Crew!', NAME)).toEqual({ named: true, rest: '' })
+    expect(withoutAddress('Kiro.', NAME)).toBe('')
+    expect(withoutAddress('Hey Kiro Crew!', NAME)).toBe('')
   })
 
   it('a later mention of the name stays in the request', () => {
-    expect(leadingAddress('Kiro, what is Kiro Crew?', NAME)).toEqual({ named: true, rest: 'what is Kiro Crew?' })
-    expect(leadingAddress('Kiro Crew, what is Kiro?', NAME)).toEqual({ named: true, rest: 'what is Kiro?' })
+    expect(withoutAddress('Kiro, what is Kiro Crew?', NAME)).toBe('what is Kiro Crew?')
+    expect(withoutAddress('Kiro Crew, what is Kiro?', NAME)).toBe('what is Kiro?')
   })
 })
 
@@ -117,92 +117,115 @@ describe('the self-echo guard', () => {
   })
 })
 
+/** A line read to its end: as written, and as a duplex provider said it. */
+const line = (...forms: string[]) => ({ forms, said: forms[forms.length - 1], from: 0, whole: true })
+/** One that text-to-speech reads as *said*. */
+const reads = (text: string, said: string) => ({ ...line(text), said })
+
+describe('withoutLines', () => {
+  const [opened, pages, read] = [line('I opened it.'), line('It has 2 pages.', 'It has two pages'), line('Read them?')]
+  const played = [opened, pages, read]
+
+  it('takes whole lines off the front, in the order they played', () => {
+    expect(withoutLines('I opened it. It has two pages. Read them? No.', played)).toEqual({ rest: 'No.', off: played, left: [] })
+    expect(withoutLines('i opened it! Read them? -5', played)).toEqual({ rest: '-5', off: [opened, read], left: [] })
+    expect(withoutLines('Read them? I opened it.', played)).toEqual({ rest: 'I opened it.', off: [read], left: [] })
+    expect(withoutLines('It has 2 pages. Read it', played)).toEqual({ rest: 'Read it', off: [pages], left: [opened, read] })
+    expect(withoutLines('I opened it. Opened it.', [opened, { ...opened }])).toEqual({ rest: 'Opened it.', off: [opened], left: [opened] })
+    expect(withoutLines('我打开了。好的', [line('我打开了。')])).toMatchObject({ rest: '好的', left: [] })
+    expect(withoutLines('Two.', [reads('2.', 'two.')])).toBeNull()
+    expect(withoutLines('One hundred.', [reads('100', 'one hundred')])).toBeNull()
+    expect(withoutLines('One, pull weeds. Make it red.', [reads('1, Pull weeds.', 'one, Pull weeds.')])).toMatchObject({ rest: 'Make it red.', left: [] })
+  })
+
+  it('takes nothing from the middle or the end, no part of a line, and none the sentence goes on after', () => {
+    for (const heard of ['Please say: I opened it.', 'I opened.', 'I opened it and closed it.', 'It has 2 pages, read them', 'It has -2 pages. Go on.']) {
+      expect(withoutLines(heard, played)).toBeNull()
+    }
+    expect(withoutLines('I opened it. Go on.', [{ ...opened, whole: false }])).toBeNull()
+    expect(withoutLines('Use 4-2. Go on.', [line('Use 4+2.')])).toBeNull()
+  })
+})
+
+describe('areMisheard: lines heard wrongly and nothing else, by their letters', () => {
+  const list = [reads('1, Pull weeds.', 'one, Pull weeds.'), reads('2, Water plants.', 'two, Water plants.'), reads('3, Mow the grass.', 'three, Mow the grass.')]
+
+  it.each([
+    // What the recognizers wrote on a Mac for these lines.
+    ['One, poweeds.', list],
+    ['One did the soil.', [reads('1. Dig the soil.', 'one. Dig the soil.')]],
+    ['One, loose and hard soil.', [reads('1. Loosen hard soil.', 'one. Loosen hard soil.')]],
+    ['Trash Ken Harmer River.', [line('Trash can harm a river.')]],
+    ['To mail.', [reads('2, Mail.', 'two, Mail.')]],
+    ['One, well known park.', [reads('1, Well-known parks.', 'one, Well-known parks.')]],
+    // With its digit, several lines in one sentence, each in its own, and some of them heard right.
+    ['1. Pull wheats.', list],
+    ['8. Guess list.', [reads('8, Guest list.', 'eight, Guest list.')]],
+    ['One, poweeds, two, water plans.', list],
+    ['One, poweeds. Two, water plans. Three, now the grass.', list],
+    ['One, poweeds. Done. Two, water plans. Ready.', [list[0], line('Done.'), list[1], line('Ready.')]],
+    ['One, poweeds. Done. Ready.', [list[0], line('Done.'), line('Ready.')]],
+    ['The third one lifts tools for winter. Which one should I open?', [line('The third one lists tools for winter.'), line('Which one should I open?')]],
+  ])('%s', (heard, played) => {
+    expect(areMisheard(heard, played)).toBe(true)
+  })
+
+  it.each([
+    ['another first word', 'No, pull weeds.', list],
+    ['its first word alone', 'Three.', [reads('3, May.', 'three, May.')]],
+    ['a sentence that goes on after it', 'One, pull weeds, stop.', list],
+    ['its first word and something else', 'One more coffee, please.', list],
+    ['a later line', 'Two, waiter plants.', list],
+    ['a correction behind it', 'One, poweeds. No, Sunday.', [list[0], reads('2, Sunday.', 'two, Sunday.')]],
+    ['that correction in the same sentence', 'One, poweeds, no Sunday.', [list[0], reads('2, Sunday.', 'two, Sunday.')]],
+    ['a word behind it that a later line has', 'One, poweeds. Stop.', [list[0], line('Water the garden.'), line('Stop.')]],
+    ['a word behind it, also one that was read', 'One, poweeds. Two, water plans. Two.', list],
+    ['a request behind sixty of them', `${'Pull wheats now. '.repeat(60)}Stop it.`, Array.from({ length: 60 }, () => line('Pull weeds now.'))],
+    ['an answer like the question behind it', 'One, poweeds. Open Maps.', [list[0], line('Open Mail?')]],
+    ['an answer like a question in quotes', 'Open Maps.', [line('“Open Mail?”')]],
+    ['an answer like a Chinese question in quotes', '打开地图。', [line('「打开地址？」')]],
+    ['a number with another sign', 'Set it to -5 degrees.', [line('Set it to 5 degrees.')]],
+    ['a number without its sign', 'Set it to 5.', [line('Set it to -5.')]],
+    ['another number', 'Room 15, floor 3.', [line('Room 14, floor 2.')]],
+    ['another number in words', 'Room forty.', [reads('Room 14.', 'Room fourteen.')]],
+    ['a number with one more word', 'Set a timer for fifty five minutes.', [reads('Set a timer for 50 minutes.', 'Set a timer for fifty minutes.')]],
+    ['another number that begins the line', '-5% discount.', [line('5% discount.')]],
+    ['the number of an item in two words', 'Twenty one.', [reads('21, May.', 'twenty-one, May.')]],
+    ['every word of the line with one more', 'One, pull five weeds.', list],
+    ['two sentences where the line has one', 'Stop. Record.', [line('Stop recording.')]],
+    ['the number of an item and a word like the item', 'One. Stop.', [reads('1, Shop.', 'one, Shop.')]],
+    ['that number in digits', '1. Stop.', [reads('1, Shop.', 'one, Shop.')]],
+    ['that number and a request like the item', 'One. Stop recording.', [reads('1, Start recording.', 'one, Start recording.')]],
+    ['a line that was stopped', 'One, poweeds.', [{ ...list[0], whole: false }]],
+    ['nothing read', 'One, poweeds.', []],
+  ])('not for %s', (_what, heard, played) => {
+    expect(areMisheard(heard, played)).toBe(false)
+  })
+})
+
 describe('asksQuestion', () => {
   it('reads a line that ends with a question mark, in any script', () => {
     expect(asksQuestion('Which file should I open?')).toBe(true)
     expect(asksQuestion('要打开哪个文件？  ')).toBe(true)
     expect(asksQuestion('I opened it.')).toBe(false)
   })
-})
 
-describe('voiceAt', () => {
-  it('is over while the voice plays, tail for a short while after it, clear otherwise', () => {
-    expect(voiceAt(1_000, [])).toBe('clear')
-    expect(voiceAt(1_000, [{ since: 500, ended: null }])).toBe('over')
-    expect(voiceAt(400, [{ since: 500, ended: null }])).toBe('clear')
-    expect(voiceAt(2_000, [{ since: 500, ended: 2_000 }])).toBe('over')
-    expect(voiceAt(2_001, [{ since: 500, ended: 2_000 }])).toBe('tail')
-    expect(voiceAt(2_000 + ECHO_TAIL_MS, [{ since: 500, ended: 2_000 }])).toBe('tail')
-    expect(voiceAt(2_001 + ECHO_TAIL_MS, [{ since: 500, ended: 2_000 }])).toBe('clear')
-  })
-
-  it('counts every stretch of a reply, not only the latest', () => {
-    // The echo began in the first stretch's tail; a second stretch began after it.
-    const spans = [
-      { since: 500, ended: 2_000 },
-      { since: 3_000, ended: null },
-    ]
-    expect(voiceAt(1_200, spans)).toBe('over')
-    expect(voiceAt(2_200, spans)).toBe('tail')
-    expect(voiceAt(2_800, spans)).toBe('clear')
-    expect(voiceAt(3_100, spans)).toBe('over')
-  })
-})
-
-describe('addressee: the core rules, in order', () => {
-  it('no words is empty', () => {
-    expect(addressee('  ', quiet)).toEqual({ to: 'empty' })
-  })
-
-  it('the agent\'s own voice is echo, even with the name in it', () => {
-    const heard: Heard = { ...quiet, voice: 'over', spoken: ['Kiro Crew opened Notes for you.'] }
-    expect(addressee('Kiro Crew opened Notes', heard)).toEqual({ to: 'echo' })
-  })
-
-  it('begun while the voice played, it is echo even in a follow-up window', () => {
-    const heard: Heard = { ...quiet, voice: 'over', followUp: true, spoken: ['Which should I open, Notes or Mail?'] }
-    expect(addressee('Notes or Mail', heard)).toEqual({ to: 'echo' })
-  })
-
-  it('begun just after the voice, a follow-up window takes it before the echo rule', () => {
-    const heard: Heard = { ...quiet, voice: 'tail', followUp: true, spoken: ['Which should I open, Notes or Mail?'] }
-    expect(addressee('Mail', heard)).toEqual({ to: 'agent', words: 'Mail' })
-  })
-
-  it('begun just after the voice with no window open, words that repeat it are echo', () => {
-    const heard: Heard = { ...quiet, voice: 'tail', spoken: ['Kiro Crew opened Notes for you.'] }
-    expect(addressee('opened Notes', heard)).toEqual({ to: 'echo' })
-  })
-
-  it('the same words, begun after the voice, are not echo', () => {
-    const heard = { ...quiet, spoken: ['Kiro Crew opened Notes for you.'] }
-    expect(addressee('Kiro Crew opened Notes', heard)).toEqual({ to: 'agent', words: 'opened Notes' })
-  })
-
-  it('the name said first makes it meant for the agent, and the address is taken out', () => {
-    expect(addressee('Kiro, open Notes', quiet)).toEqual({ to: 'agent', words: 'open Notes' })
-    expect(addressee('Hey Kiro Crew, open Mail', quiet)).toEqual({ to: 'agent', words: 'open Mail' })
-    expect(addressee('Kiro, what is Kiro Crew?', quiet)).toEqual({ to: 'agent', words: 'what is Kiro Crew?' })
-  })
-
-  it('the name said anywhere else is for the decision model, with every word kept', () => {
-    const room = 'Tell Kiro Crew to open Mail when you get back'
-    expect(addressee(room, quiet)).toEqual({ to: 'open', words: room })
-    expect(addressee('open Mail, Kiro', quiet)).toEqual({ to: 'open', words: 'open Mail, Kiro' })
-  })
-
-  it('a bare name opens a follow-up and sends nothing', () => {
-    expect(addressee('Kiro', quiet)).toEqual({ to: 'name' })
-    expect(addressee('Hey Kiro', quiet)).toEqual({ to: 'name' })
-  })
-
-  it('a follow-up is meant for the agent as it is, a mention of the name included', () => {
-    expect(addressee('the second one', { ...quiet, followUp: true })).toEqual({ to: 'agent', words: 'the second one' })
-    expect(addressee('ask Kiro Crew later', { ...quiet, followUp: true })).toEqual({ to: 'agent', words: 'ask Kiro Crew later' })
-  })
-
-  it('anything else is for the decision model to judge', () => {
-    expect(addressee('did you see the game', quiet)).toEqual({ to: 'open', words: 'did you see the game' })
+  it.each<[string, boolean]>([
+    ['"Open Mail?"', true],
+    ['“Open Mail?”', true],
+    ['‘Open Mail?’', true],
+    ['„Open Mail?“', true],
+    ['« Open Mail ? »', true],
+    ['「打开邮件？」', true],
+    ['『打开邮件？』', true],
+    ['“打开邮件？”', true],
+    ['（打开邮件？）', true],
+    ['(Open Mail?)', true],
+    ['Open Mail?!', true],
+    ['“Open Mail.”', false],
+    ['“Open Mail?” is what it asks.', false],
+  ])('with marks behind it: %s', (line, asks) => {
+    expect(asksQuestion(line)).toBe(asks)
   })
 })
 
@@ -456,6 +479,57 @@ describe('SpeechStart: when an utterance began, and whether one is in progress',
     const later = 3_000 + SOUND_WITHOUT_WORDS_MS
     s.level(later, QUIET)
     expect(s.at(later + 300)).toBe(later)
+  })
+})
+
+describe('beganWith: whether what was heard began as a line of the reply did', () => {
+  const from = 10_000
+  it.each<[string, boolean, number, Stretch[]]>([
+    ['its sound began with the line', true, from, []],
+    ['just before the time an echo takes is over', true, from + ECHO_TAIL_MS, []],
+    ['just after it', false, from + ECHO_TAIL_MS + 1, []],
+    ['it began with an earlier line, and nothing is heard later', true, 8_000, [{ from: 8_000, until: 9_900 }]],
+    ['it began with an earlier line, and the next sound came late', false, 8_000, [{ from: 8_000, until: 9_900 }, { from: 11_500, until: null }]],
+    ['one of its sounds began with the line', true, 8_000, [{ from: 8_000, until: 9_900 }, { from: 10_200, until: 10_900 }, { from: 11_500, until: null }]],
+    ['a short word of the line is heard, and then the rest of it', true, 8_000, [{ from: 8_000, until: 9_900 }, { from: 10_100, until: 10_400 }, { from: 10_700, until: 11_200 }]],
+    ['one sound goes on from the line before', true, 8_000, [{ from: 8_000, until: from + ECHO_TAIL_MS + 1 }, { from: 11_500, until: 12_000 }]],
+    ['the line before is heard to its end, and the next sound came late', false, 8_000, [{ from: 8_000, until: from + ECHO_TAIL_MS }, { from: 11_500, until: 12_000 }]],
+    ['the sound of the line before goes on', true, 8_000, [{ from: 8_000, until: null }]],
+  ])('%s: %s', (_what, with_, since, sounds) => {
+    expect(beganWith({ ...line('Block Alice.'), from }, since, sounds)).toBe(with_)
+  })
+
+  it('the sounds are those of the utterance in progress, a short break in one left out', () => {
+    const s = new SpeechStart(0)
+    s.level(100, SPEECH_ONSET_LEVEL)
+    s.level(1_000, 0)
+    s.level(1_000 + BARGE_IN_QUIET_MS - 1, SPEECH_ONSET_LEVEL)
+    s.level(1_500, 0)
+    s.level(1_900, BARGE_IN_LEVEL)
+    s.level(1_950, 0)
+    expect(s.sounds(2_200)).toEqual([{ from: 100, until: 1_500 }, { from: 1_900, until: 1_950 }])
+    // Long over they date nothing that comes, and are its sounds all the same.
+    const late = 1_950 + SOUND_WITHOUT_WORDS_MS
+    expect([s.at(late), s.hears(late), s.sounds(late).length]).toEqual([0, false, 2])
+  })
+
+  it('a sound that began after the last words, or goes on at the end, is the next one\'s', () => {
+    const s = new SpeechStart(0)
+    s.level(100, SPEECH_ONSET_LEVEL)
+    s.words(600)
+    // The one it began with is its own, also while it goes on.
+    expect(s.sounds(700)).toEqual([{ from: 100, until: null }])
+    s.level(1_000, 0)
+    s.level(1_300, BARGE_IN_LEVEL)
+    s.level(1_400, 0)
+    // It is over by then, and began after the words.
+    expect(s.sounds(1_600)).toEqual([{ from: 100, until: 1_000 }])
+    s.level(1_700, BARGE_IN_LEVEL)
+    s.words(1_800)
+    // The words came with the end: the one that goes on is kept for the next utterance.
+    expect(s.sounds(1_800)).toEqual([{ from: 100, until: 1_000 }, { from: 1_300, until: 1_400 }])
+    s.ended(1_800, s.at(1_800))
+    expect(s.at(2_000)).toBe(1_700)
   })
 })
 

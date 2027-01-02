@@ -25,6 +25,11 @@ const mkJob = (overrides: Partial<CronJob> = {}): CronJob => ({
   ...overrides,
 } as CronJob)
 
+const crew = vi.hoisted(() => ({ held: false }))
+vi.mock('../hooks/sharedCrew/useOwnerOnlyAction', () => ({
+  useOwnerOnlyAction: (action: string, _client: unknown, enabled = true) => enabled && crew.held && action === 'routines.start',
+}))
+
 vi.mock('../api/client', () => ({
   api: {
     crons: vi.fn(),
@@ -109,12 +114,12 @@ async function sendToCronTopic(jobs: CronJob[], names: string[], beforePick?: (r
 // Each test starts from these mocks' own answers: a cleared mock keeps the answer
 // an earlier test set, and the next test would read it.
 const restoreApiDefaults = captureMockDefaults(api)
-beforeEach(restoreApiDefaults)
+beforeEach(() => { restoreApiDefaults(); crew.held = false })
 
 describe('batchTargets', () => {
   const running = new Set<string>()
   it('keeps only the jobs each action changes', () => {
-    const ids = (a: Parameters<typeof batchTargets>[0]) => batchTargets(a, JOBS, running).map(j => j.id)
+    const ids = (a: Parameters<typeof batchTargets>[0]) => batchTargets(a, JOBS, running, false).map(j => j.id)
     expect(ids('pause')).toEqual(['a', 'c'])
     expect(ids('resume')).toEqual(['b'])
     expect(ids('strict_on')).toEqual(['a', 'c'])
@@ -123,7 +128,7 @@ describe('batchTargets', () => {
   })
 
   it('skips a job whose run was just started from this page', () => {
-    expect(batchTargets('run', JOBS, new Set(['a']))).toEqual([])
+    expect(batchTargets('run', JOBS, new Set(['a']), false)).toEqual([])
   })
 })
 
@@ -250,6 +255,30 @@ describe('SchedulePage batch actions', () => {
     act(() => { store.dispatch(triggerCronRefresh()) })
     await waitFor(() => expect(vi.mocked(api).crons.mock.calls.length).toBeGreaterThan(loads))
 
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Run Now' }))
+    await waitFor(() => expect(api.runCron).toHaveBeenCalledTimes(1))
+    expect(api.runCron).toHaveBeenCalledWith('a')
+  })
+
+  it('leaves a routine to the owner: neither Run Now nor Resume counts or sends it', async () => {
+    crew.held = true
+    const { api } = await import('../api/client')
+    vi.mocked(api).crons.mockResolvedValue({ jobs: [
+      mkJob({ id: 'a', name: 'Alpha job' }), mkJob({ id: 'b', name: 'Beta job', enabled: false }),
+      mkJob({ id: 'r', name: 'Notes', works_in_apps: true }), mkJob({ id: 's', name: 'Mail', works_in_apps: true, enabled: false }),
+    ] })
+    renderWithProviders(<SchedulePage />)
+    await waitFor(() => expect(screen.getByText('Alpha job')).toBeInTheDocument())
+    for (const name of ['Alpha job', 'Beta job', 'Notes', 'Mail']) check(name)
+    openMenu()
+    expect(menuItem('Run Now')).toHaveTextContent('changes 1 job')
+    expect(menuItem('Resume')).toHaveTextContent('changes 1 job')
+    // Pausing one is anybody's.
+    expect(menuItem('Pause')).toHaveTextContent('changes 2 jobs')
+    fireEvent.click(menuItem('Run Now'))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(within(dialog).getByTestId('schedule-run-skipped')).getAllByRole('listitem').map(li => li.textContent))
+      .toEqual(['Beta job (paused)', 'Notes (only the owner can run it)', 'Mail (only the owner can run it)'])
     fireEvent.click(within(dialog).getByRole('button', { name: 'Run Now' }))
     await waitFor(() => expect(api.runCron).toHaveBeenCalledTimes(1))
     expect(api.runCron).toHaveBeenCalledWith('a')

@@ -43,6 +43,7 @@ from typing import Set, Tuple
 
 import pytest
 
+from kiro_crew import platform_compat
 from kiro_crew.agent_sdk import backend_cards as cards_mod
 from kiro_crew.agent_sdk import backends as sdk_backends
 from kiro_crew.agent_sdk.backends import (
@@ -53,6 +54,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_PI,
     Routing,
 )
+from kiro_crew.dashboard import agent_ipc
 
 VOCABULARY_MODULE = Path(sdk_backends.__file__)
 
@@ -346,7 +348,22 @@ def test_the_core_card_is_the_approved_seven() -> None:
     )
 
 
-def test_core_counts_per_harness_are_pinned() -> None:
+@pytest.fixture
+def no_agent_socket(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+    """Name the host for a test that counts strands' lines, and hand back the patcher.
+
+    strands' member line asks whether this process serves an agent socket, off native
+    Windows and off pid 1 (``member_dispatch_backends``). Named here, neither a path
+    another test left bound in this process, nor the host, nor the pid pytest runs
+    as can move a count.
+    """
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    monkeypatch.setattr(agent_ipc, "agent_socket_bound", lambda: False)
+    monkeypatch.setattr("os.getpid", lambda: 4242)
+    return monkeypatch
+
+
+def test_core_counts_per_harness_are_pinned(no_agent_socket: pytest.MonkeyPatch) -> None:
     """A coherence check on the whole projection, not on one line.
 
     The measured core count of every known harness. A count moving is either a
@@ -375,11 +392,20 @@ def test_core_counts_per_harness_are_pinned() -> None:
         "mimocode": 4,
         "opencode": 6,
         "pi": 6,
-        # Crew's tools, read-only side chat, and effort and model (both moved by a
-        # relaunch that reloads the session): no member dispatch, no steer, no compact.
-        "strands": 4,
+        # Crew's tools, read-only side chat, /compact (served by Crew's gate module),
+        # and effort and model (both moved by a relaunch that reloads the session):
+        # no steer, and no member dispatch where no agent socket is served.
+        "strands": 5,
     }
     assert counts["kas"] == len(cards_mod.USER_FACING_LINES)
+    no_agent_socket.setattr(agent_ipc, "agent_socket_bound", lambda: True)
+    with_a_socket = {
+        card.policy_id: sum(1 for line in card.capabilities if line.available)
+        for card in _every_card()
+    }
+    # With an agent socket served, on this fixture's host (not native Windows, a
+    # gateway pid above 1): strands' five lines above and its member dispatch line.
+    assert with_a_socket == {**counts, "strands": 6}
 
 
 def test_crew_tools_are_available_on_both_channels_and_absent_on_neither() -> None:

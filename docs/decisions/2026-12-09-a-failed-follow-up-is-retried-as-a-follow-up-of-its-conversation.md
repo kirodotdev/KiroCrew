@@ -1,5 +1,6 @@
 # A failed follow-up is retried as a follow-up of its conversation
 
+Summary: Retry on a failed sub-agent follow-up sends its task again as a follow-up of the conversation it ran in, with the failed run's settings, where a follow-up of that conversation starts; a run that is not a follow-up retries as a fresh run.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-09
 

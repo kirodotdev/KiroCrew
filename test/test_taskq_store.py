@@ -1040,6 +1040,8 @@ def test_two_quarantines_in_the_same_second_keep_both_copies(tmp_path: Path, mon
     copies = []
     for payload in (b"first corrupt copy\n" * 64, b"second corrupt copy\n" * 64):
         path.parent.mkdir(parents=True, exist_ok=True)
+        for suffix in ("-wal", "-shm"):  # a close keeps them, and SQLite would recover from them
+            path.with_name(path.name + suffix).unlink(missing_ok=True)
         path.write_bytes(payload)
         store = TaskStore(path, window=8, network_fs=False).open()
         try:

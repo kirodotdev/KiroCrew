@@ -13,6 +13,7 @@ from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
+from kiro_crew.channel_host import chat_gone
 from kiro_crew.notifications.bus import (
     NotificationPayload,
     NotificationValidationError,
@@ -119,26 +120,29 @@ def _note(
     when = datetime.fromtimestamp(due, get_local_tz()[1]).strftime("%Y-%m-%d %H:%M %Z")
     params: dict[str, Any] = {"due": due, **({"text": text} if text else {})}
     meta: dict[str, Any] = {}
-    saved = chat_wakes.saved_meta(state, chat)
+    saved = chat_gone.saved_meta(state, chat)
     if bot_deleted:
         if not text:
             return None  # An event the deleted Bot subscribed to: nobody waits for it.
-        title = "Wake-up of a deleted Bot"
-        body = f"“{text}” was due {when}. Its Bot is deleted, so it cannot come."
+        title = "Canceled because its bot was deleted"
+        body = f"“{text}” was due {when}. If you still need this, ask another bot."
         copy = "wake_bot_deleted"
-    elif chat_wakes.is_deleted(state, chat):
+    elif chat_gone.is_deleted(state, chat):
         if not text:
             return None  # An event the deleted chat subscribed to: nobody waits for it.
-        title = "Wake-up of a deleted chat"
-        body = f"“{text}” was due {when}. Its chat is deleted, so it cannot come."
+        title = "Canceled because its chat was deleted"
+        body = f"“{text}” was due {when}. If you still need this, ask in another chat."
         copy = "wake_chat_deleted"
     else:
         name = str(saved.get("title") or "").strip()
         if name:
             params["chat"] = name
-        title = f"Wake-up waiting in “{name}”" if name else "Wake-up waiting in a closed chat"
-        body = f"“{text}” was due {when}." if text else f"It was due {when}."
-        body += " It comes when you open the chat."
+        title = f"Open “{name}” to continue" if name else "Open the chat to continue"
+        body = (
+            f"“{text}” was due {when}. The agent will start on it when you open the chat."
+            if text
+            else f"This chat was due to continue {when}. The agent will start when you open it."
+        )
         copy = "wake_waits" + ("_named" if name else "") + ("" if text else "_event")
         meta["slot"] = chat.tab
         # A tab not named after its transcript (a Task Runner result) opens by this key. A

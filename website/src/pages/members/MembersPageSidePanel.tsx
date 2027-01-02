@@ -29,7 +29,8 @@ import CrewDashboardTab from './CrewDashboardTab'
 import { useDashboardPanelLinkOpener } from './dashboardPanelLinks'
 import BotSessionsPanelTab from './BotSessionsPanelTab'
 import BotSessionListSwitches from './BotSessionListSwitches'
-import { memberCapabilitiesLink, type CapabilityFix } from '../chat/ErrorCard'
+import { useRunningBotTasks } from './BotTaskRows'
+import { memberCapabilitiesLink, type CapabilityFix } from '../chat/errorCardKinds'
 import { isDashboardPreview, withoutDashboardPreview } from './dashboardPreview'
 import { claimDashboardOnLoad } from './dashboardOnLoad'
 import { sendCardReply } from './sendCardReply'
@@ -69,6 +70,9 @@ import type { ClosedSessionActions } from '../../components/markdown/contexts'
 import { hearConfirms } from '../../components/ConfirmDialog'
 import { useAppDispatch, type RootState } from '../../store'
 import { stageDashboardDraft } from './crewDashboardStage'
+import { useChatPins } from '../../hooks/useChatPins'
+import { composerRowFor, requestMessageJump } from '../../lib/pendingMessageJump'
+import { selectSlotMessages } from '../../store/chatSlice'
 
 /** The chat side panel's right-dock mount preset — module-pure, so one
  *  constant serves every render. */
@@ -414,6 +418,9 @@ export function useMembersPageSidePanel({
     setActionError(message)
     if (!besideRef.current) setOverlayOpen(false)
   }, [setOverlayOpen])
+  const showStopFailed = useCallback((message: string, slot: string) => {
+    if (slot === activeSlotRef.current) showActionError(message)
+  }, [showActionError])
   // Every caller just opened a tab for the person to look at, so an open reply
   // thread, drawn opaque over the whole panel, steps aside for it.
   const revealPanelAfterOpen = useCallback(() => {
@@ -421,6 +428,34 @@ export function useMembersPageSidePanel({
     if (besideRef.current) setDockedOpen(true)
     else setOverlayOpen(true)
   }, [closeReplyThread, setDockedOpen, setOverlayOpen])
+  // The Pins tab of the bot's chat, fed by the same pins query its messages
+  // pin through. A pin's jump lands in the thread (`useCrewmateMessageJump`).
+  const { pins, loading: pinsLoading, listFailed: pinsLoadFailed, unpinById, error: pinsError, clearError: clearPinsError } = useChatPins(confirmedSlot || undefined)
+  // A failed unpin from the tab shows in the thread's pin notices (`hostPinError`).
+  const hostPinError = useMemo(() => ({ error: pinsError, onDismiss: clearPinsError }), [pinsError, clearPinsError])
+  const openMemberPins = useCallback(() => {
+    if (!confirmedSlot) return
+    tabsCtl.openView('pins')
+    revealPanelAfterOpen()
+  }, [confirmedSlot, tabsCtl, revealPanelAfterOpen])
+  const jumpToPin = useCallback((messageTs: string, mid?: string) => {
+    if (!confirmedSlot) return
+    // As an overlay the panel covers the thread the jump lands in.
+    if (!besideRef.current) setOverlayOpen(false)
+    requestMessageJump({ slotKey: confirmedSlot, ts: messageTs, mid })
+  }, [confirmedSlot, setOverlayOpen])
+  // Put in composer on a pinned message the person wrote: the thread lands on
+  // it and its full text (pastes expanded) joins the thread's draft, never
+  // sent, once its row is loaded (`useCrewmateMessageJump`). True only when
+  // the row is loaded now, so the button claims nothing a page-in may fail.
+  const pinStore = useStore<RootState>()
+  const putPinInComposer = useCallback((messageTs: string, mid?: string): boolean => {
+    if (!confirmedSlot) return false
+    if (!besideRef.current) setOverlayOpen(false)
+    requestMessageJump({ slotKey: confirmedSlot, ts: messageTs, mid, fill: true })
+    return !!composerRowFor(selectSlotMessages(pinStore.getState(), confirmedSlot), messageTs, mid)
+  }, [confirmedSlot, pinStore, setOverlayOpen])
+  const unpin = useCallback((id: string) => { void unpinById(id).catch(() => {}) }, [unpinById])
   // A Sessions row's Live shows that worker's browser big in this panel's
   // Preview tab, as on the chat page. Expand or Replay on the Bot's own browser
   // card in its thread keeps the full-screen sheet that card hosts: the host
@@ -675,12 +710,13 @@ export function useMembersPageSidePanel({
   }, [activeMemberName, beside, closeOverlay, openProfile, navigate, schedAtStakeRef, schedGuardRef])
 
   return {
-    panelDefaultW, profileCardW, activeMemberKey, tabsCtl, projectDir, hiddenViews, openMemberSideChat,
+    panelDefaultW, profileCardW, activeMemberKey, tabsCtl, projectDir, hiddenViews, openMemberSideChat, openMemberPins, hostPinError,
+    pins, pinsLoading, pinsLoadFailed, jumpToPin, putPinInComposer, unpin,
     activeThreadRunning: activeLiveSlot?.running === true,
     openCrewWorkLog, openBotCapabilities, openCrewView, sessionRoster, retryThreadsFlag, threadsFlagFailed, threadsFlagRetrying,
     threadsOn, openThreadMid, threadsQuery, closeReplyThread, threadHooks, setShownTabId,
     dashboardVisitedFor, closeOverlay, sidePanelOnScreen,
-    sidePanelHiddenNow, actionError, setActionError, actionInfo, showActionError, revealPanelAfterOpen, openArtifact,
+    sidePanelHiddenNow, actionError, setActionError, actionInfo, showActionError, showStopFailed, revealPanelAfterOpen, openArtifact,
     openFile, openWorkingTreeDiff, saveFile, submitComments, runInTerminalScope, openFileGuarded, openFolderGuarded, openArtifactGuarded,
     openSessionGuarded, closedSessionActions, drivingSessions, openPanelSession, setOpenPanelSession, openSessionInPanel, slotsLoaded,
     panelSessionFocused, setPanelSessionFocused, browserFollowKeys, browserFollowTitles, watchSessionBrowser,
@@ -726,10 +762,11 @@ export function MembersPageSidePanel({
   const {
     panelDefaultW, activeMemberKey, tabsCtl, projectDir, hiddenViews, threadsOn, openThreadMid, activeThreadRunning,
     closeReplyThread, setShownTabId, dashboardVisitedFor, closeOverlay, sidePanelOnScreen, sidePanelHiddenNow,
-    openFile, openWorkingTreeDiff, saveFile, submitComments, dashboardPreviewLink, leaveDashboardPreview, showActionError,
+    openFile, openWorkingTreeDiff, saveFile, submitComments, dashboardPreviewLink, leaveDashboardPreview, showActionError, showStopFailed,
     requestCloseOverlay, drivingSessions, openPanelSession, setOpenPanelSession, openSessionGuarded, slotsLoaded,
     setPanelSessionFocused, historySearchOpen, historySearchOnScreen, setHistorySearchHost, openHistorySearch, closeHistorySearch,
     browserFollowKeys, browserFollowTitles, watchSessionBrowser, sessionLinkKey, settleSessionLink, openBotCapabilities,
+    pins, pinsLoading, pinsLoadFailed, jumpToPin, putPinInComposer, unpin,
   } = sidePanel
   const { reduceMotion } = profileFlight
   const { openArtifactInPanel } = navigation
@@ -819,6 +856,8 @@ export function MembersPageSidePanel({
   // approval or an open question), read from the open slots the page already
   // holds: a closed session waits on nobody, so no list read is needed.
   const needsYou = drivingSessions.filter((s) => s.pending_approval || s.needs_input).length
+  // With nobody waiting, the chip says how much runs: sessions and background tasks.
+  const runningNow = drivingSessions.filter((s) => s.running || s.subagents_running).length + useRunningBotTasks(confirmedSlot || '').length
   // The side panel's host tabs: the dynamic Dashboard, then the Bot's Sessions.
   // The Workspace file browser is the one chat view left unwithheld (see
   // MEMBERS_WITHHELD_VIEWS); together they are the whole strip.
@@ -834,11 +873,14 @@ export function MembersPageSidePanel({
       id: CREW_SESSIONS_TAB_ID,
       title: t('pages.membersPage.profile_sessions_tab'),
       icon: <Route className="lucide-inline" aria-hidden="true" />,
-      badge: needsYou > 0 ? needsYou : undefined,
+      badge: needsYou > 0 ? needsYou
+        : runningNow > 0 ? <span className="text-[12px] font-normal text-muted"><span aria-hidden="true">{runningNow}</span><span className="sr-only">{t('pages.chat.backgroundTasks.count_running', { count: runningNow })}</span></span> : undefined,
       render: () => (
         <BotSessionsPanelTab
           key={activeMemberKey}
           root={activeMemberKey}
+          taskSlot={confirmedSlot || ''}
+          onStopFailed={showStopFailed}
           mateName={crewDisplayName(activeView ?? active)}
           header={(activeView ?? active) && <BotSessionListSwitches member={(activeView ?? active)!} displayName={crewDisplayName(activeView ?? active)} />}
           liveSlots={drivingSessions}
@@ -888,6 +930,7 @@ export function MembersPageSidePanel({
   // `confirmedSlot` for the same reason. No bottom dock: this page has
   // no bottom grid row for it to move into.
   const panelProps = {
+    backgroundTasksBar: false,
     tabsCtl,
     slot: activeSlot,
     // The member is the chat's identity while its slot is still being
@@ -910,6 +953,12 @@ export function MembersPageSidePanel({
     onActiveTabChange: setShownTabId,
     // The + menu's Search: the bot chat's own history search.
     onOpenHistorySearch: openHistorySearch,
+    pins,
+    pinsLoading,
+    pinsLoadFailed,
+    onJumpToPin: jumpToPin,
+    onPutPinInComposer: putPinInComposer,
+    onUnpin: unpin,
     projectDir,
     onFileOpen: openFile,
     onOpenWorkingTreeDiff: openWorkingTreeDiff,

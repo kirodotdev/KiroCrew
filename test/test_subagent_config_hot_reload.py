@@ -117,7 +117,7 @@ class TestReconfigureDerivesEveryField:
         fresh.agent.subagent_stall_idle_secs = 77
         fresh.agent.subagent_spawn_stagger_secs = 0.25
         fresh.agent.subagent_result_ttl_secs = 123
-        fresh.agent.approval_mode = "auto"  # boot-only: must NOT be adopted
+        fresh.agent.approval_mode = "auto"
         fresh.agent.completion_keep = "tail"
         fresh.agent.completion_keep_chars = 1234
 
@@ -128,7 +128,7 @@ class TestReconfigureDerivesEveryField:
             "agent.subagent_stall_idle_secs",
             "agent.subagent_spawn_stagger_secs",
             "agent.subagent_result_ttl_secs",
-            "agent.approval_mode",  # dispatched, ignored by the manager
+            "agent.approval_mode",
             "agent.completion_keep",
             "agent.completion_keep_chars",
         )
@@ -140,9 +140,8 @@ class TestReconfigureDerivesEveryField:
         assert mgr._stall_idle_secs == 77
         assert mgr._spawn_stagger_secs == 0.25
         assert mgr._result_ttl_secs == 123
-        # ``agent.approval_mode`` is restart-marked: every channel dispatcher
-        # resolves it once at start, so the manager keeps its boot value too.
-        assert mgr._global_approval_mode == "interactive"
+        # The parentless spawn's fallback follows the setting, as every channel does.
+        assert mgr._global_approval_mode == "auto"
         assert mgr._completion_keep == "tail"
         assert mgr._completion_keep_chars == 1234
 

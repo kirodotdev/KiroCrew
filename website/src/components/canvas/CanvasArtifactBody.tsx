@@ -293,11 +293,10 @@ export default function CanvasArtifactBody({ artifact, isCurrent, onStatus, noti
   // Leaving unmounts the only copy of edits the server does not hold yet, so an
   // exit waits for them. A waiting or in-flight save is finished here, while the
   // page still exists to show if it fails; the exit is refused meanwhile, and the
-  // next one goes through once the save has landed. The guard cannot resume the
-  // exit itself: the shell's registry does not pass its target. Edits a failed or
-  // refused save left behind ask before they are dropped.
+  // next one goes through once the save has landed. Edits a failed or refused
+  // save left behind ask before they are dropped, and then the exit goes on.
   usePublishNavigationStake(state !== 'saved')
-  useRegisterNavigationLeaveGuard(() => {
+  useRegisterNavigationLeaveGuard(resume => {
     const now = stateRef.current
     if (now === 'saved' && !draftRef.current && !inFlight.current) return true
     if (now === 'pending' || now === 'saving') {
@@ -307,7 +306,7 @@ export default function CanvasArtifactBody({ artifact, isCurrent, onStatus, noti
     void confirm({
       title: t('pages.artifactDetailPage.discard_unsaved_changes'),
       confirmLabel: t('pages.artifactDetailPage.discard_changes_button'),
-    }).then(ok => { if (ok) discard() })
+    }).then(ok => { if (ok) { discard(); resume?.() } })
     return false
   })
 

@@ -196,6 +196,16 @@ _SIGN_IN_HELPS = (
     "error loading sso token",
     "invalidclienttokenid",
 )
+#: What it says where none is, though a word above is there too: a profile's name, a certificate
+#: that ran out, and a clock that is wrong. Whole phrases: a name can hold "certificate".
+_SIGN_IN_DOES_NOT_HELP = (
+    "could not be found",
+    "certificate verify failed",
+    "certificate_verify_failed",
+    "certificate has expired",
+    "signature expired",
+    "requestexpired",
+)
 
 _probe_cache: dict[tuple[str, str], tuple[float, "Identity"]] = {}
 
@@ -1117,9 +1127,10 @@ async def probe_identity(
 
     if rc != 0:
         detail = _redacted(err) or "Credentials did not resolve."
-        # Not for a timeout, nor for an unknown profile, whose name is in the CLI's words.
         said = detail.lower()
-        sign_in = "could not be found" not in said and any(why in said for why in _SIGN_IN_HELPS)
+        sign_in = any(why in said for why in _SIGN_IN_HELPS) and not any(
+            why in said for why in _SIGN_IN_DOES_NOT_HELP
+        )
         identity = Identity(ok=False, detail=detail, sign_in=sign_in)
     else:
         try:

@@ -164,9 +164,9 @@ export default function AgentSelector({ agents, defaultAgent, value, onChange, m
   const activeLabel = activeAgent ? crewDisplayName(activeAgent) : active
 
   const filtered = useMemo(
-    () => filter
+    () => filter.trim()
       ? agents.filter(a =>
-          (a.name + ' ' + crewDisplayName(a)).toLowerCase().includes(filter.toLowerCase()))
+          (a.name + ' ' + crewDisplayName(a)).toLowerCase().includes(filter.trim().toLowerCase()))
       : agents,
     [agents, filter],
   )

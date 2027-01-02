@@ -260,6 +260,7 @@ if TYPE_CHECKING:
         _spec_failure_kind,
         _unreadable_spec_remedy,
         _warn_unreadable_spec_once,
+        _with_command_picture,
     )
     from kiro_crew.dashboard.handlers.sessions_parts.restart import (  # noqa: F401
         _SHUTDOWN_TIMEOUT_SECS,
@@ -335,6 +336,7 @@ if TYPE_CHECKING:
     from kiro_crew.cron import cron_owner_matches  # noqa: F401
     from kiro_crew.cron_service.identity import is_stateless_cron_run_key  # noqa: F401
     from kiro_crew.dashboard import directive_queue  # noqa: F401
+    from kiro_crew.dashboard import kept_pause  # noqa: F401
     from kiro_crew.dashboard.body_numbers import body_int  # noqa: F401
     from kiro_crew.dashboard.chat_utils import effective_session_key  # noqa: F401
     from kiro_crew.dashboard.chat_utils import slot_history_key  # noqa: F401
@@ -362,6 +364,8 @@ if TYPE_CHECKING:
     from kiro_crew.history import transcript_stem  # noqa: F401
     from kiro_crew.history import transcript_stems  # noqa: F401
     from kiro_crew.history import transcript_withholds_derivation  # noqa: F401
+    from kiro_crew.history_listing_async import list_sessions_indexed  # noqa: F401
+    from kiro_crew.history_listing_async import run_on_listing_pool  # noqa: F401
     from kiro_crew.history_search import SearchRows  # noqa: F401
     from kiro_crew.history_search import _has_user_content  # noqa: F401
     from kiro_crew.history_search import search_candidate_cap  # noqa: F401

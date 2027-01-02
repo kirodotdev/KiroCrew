@@ -203,6 +203,7 @@ async def test_a_step_is_not_saved_as_passed_before_its_review_accepted_it(
     run = _registered(runner, tmp_path, step)
     run.branch_name = "task/r1"
     seen: list[StepStatus] = []
+    reviews: list[int] = []
 
     async def execute(_run, task: Step, *_a, **_kw) -> bool:
         task.status = StepStatus.PASSED
@@ -217,7 +218,8 @@ async def test_a_step_is_not_saved_as_passed_before_its_review_accepted_it(
         await runner._apersist_runs()
         seen.append(_after_a_crash(tmp_path)[1])
         task.error = "Self-review: wrong"
-        return not rejected
+        reviews.append(1)
+        return not rejected or len(reviews) == 2
 
     monkeypatch.setattr(task_executor, "execute_task", execute)
     monkeypatch.setattr(task_executor, "self_review", review)
@@ -225,6 +227,6 @@ async def test_a_step_is_not_saved_as_passed_before_its_review_accepted_it(
     monkeypatch.setattr(git_coord, "revert_step", AsyncMock(return_value=True))
     assert await runner._execute_single_task(run, step, "hk") is True
 
-    assert len(seen) == (3 if rejected else 2)
+    assert len(seen) == (4 if rejected else 2)
     assert StepStatus.PASSED not in seen
     assert _after_a_crash(tmp_path)[1] is StepStatus.PASSED

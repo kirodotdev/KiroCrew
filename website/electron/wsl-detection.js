@@ -8,7 +8,7 @@
 //
 
 const { execFile } = require("child_process");
-const { windowsSystemToolPaths } = require("./windows-port");
+const { defaultWindowsRoot, windowsSystemToolPaths } = require("./windows-port");
 
 /**
  * Strict regex for valid WSL distribution names.
@@ -195,6 +195,7 @@ function parseWslListOutput(stdout) {
  * @param {NodeJS.ProcessEnv} [opts.env=process.env]
  * @param {(file: string, args: string[], options: object, callback: Function) => any} [opts.execFileFn=execFile]
  * @param {number} [opts.timeoutMs=5000]
+ * @param {typeof import("fs")} [opts.fsModule=require("fs")] reads the kernel's Windows directory
  * @returns {Promise<{
  *   available: boolean,
  *   distros: Array<{ name: string, state: string, stateLabel: string, version: number, isDefault: boolean }>,
@@ -208,6 +209,7 @@ function detectWsl2({
   env = process.env,
   execFileFn = execFile,
   timeoutMs = 5000,
+  fsModule = require("fs"),
 } = {}) {
   return new Promise((resolve) => {
     if (platform !== "win32") {
@@ -221,11 +223,10 @@ function detectWsl2({
 
     let wslBinary;
     try {
-      // Resolved through windows-port's System32 table (validated root shape)
-      // rather than PATH lookup, so a planted wsl.exe cannot be adopted.
-      wslBinary = windowsSystemToolPaths(
-        env.SystemRoot || env.WINDIR || "C:\\Windows"
-      ).wsl;
+      // Resolved through windows-port's System32 table (`defaultWindowsRoot`: the
+      // Windows directory the kernel names, else the variables as before), rather
+      // than PATH, so a wsl.exe planted on PATH cannot be adopted.
+      wslBinary = windowsSystemToolPaths(defaultWindowsRoot(platform, fsModule, env)).wsl;
     } catch (err) {
       return resolve({
         available: false,

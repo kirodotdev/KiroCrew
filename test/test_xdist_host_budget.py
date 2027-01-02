@@ -1343,3 +1343,15 @@ def test_a_real_explicit_n_run_is_clamped_by_held_slots(tmp_path: pathlib.Path) 
     assert out.returncode == 0, combined[-4000:]
     assert "created: 1/1 worker" in combined, combined[-4000:]
     assert "-n 3 clamped to 1" in combined, combined[-4000:]
+
+
+def test_the_expected_count_is_the_resolved_one_and_claims_nothing(
+    budget_host: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The gate plans its test set for this many workers before pytest starts them."""
+    assert [ct.expected_workers(cap) for cap in (4, 12)] == [4, 10]
+    monkeypatch.setattr(ct, "_host_total_gib", lambda: 16)
+    expected = ct.expected_workers(12)
+    assert expected < 10 and not list(budget_host.glob("*.lock"))
+    monkeypatch.setenv(ct._XDIST_ENV_CAP, "12")
+    assert ct.resolve_workers() == expected

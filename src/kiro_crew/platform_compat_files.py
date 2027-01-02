@@ -796,6 +796,7 @@ def remove_with_retry(
     attempts: int | None = None,
     file_only: bool = False,
     expect: tuple[int, int] | None = None,
+    log_path: bool = True,
 ) -> None:
     """Remove a file or a directory tree, retrying the Windows sharing-violation window.
 
@@ -817,7 +818,8 @@ def remove_with_retry(
     found at *path* instead of removing its tree. *expect* is the ``(st_dev, st_ino)``
     of the entry the caller chose, compared right before every try: anything else that
     has taken *path* by then is left alone. The check and the removal are two calls on
-    one name, so a swap between the two is not seen.
+    one name, so a swap between the two is not seen. *log_path* ``False`` keeps the
+    path out of the retry log, for a name that carries a secret.
     """
     # atomic_write imports platform_compat, so this import cannot sit at module top.
     from kiro_crew.atomic_write import on_event_loop
@@ -848,7 +850,7 @@ def remove_with_retry(
                 ) from exc
             logger.debug(
                 "delete contended at %s; retrying (attempt %d/%d)",
-                held,
+                held if log_path else "a withheld path",
                 attempt + 1,
                 budget,
             )

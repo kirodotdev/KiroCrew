@@ -163,6 +163,8 @@ const NOTICE_FAMILIES = {
   signed_in_refused: { role: 'error', card: 'error' },
   sign_in_not_renewed: { role: 'error', card: 'error' },
   kiro_profile_gone: { role: 'error', card: 'error' },
+  kiro_no_answer: { role: 'error', card: 'error' },
+  mcp_settings_unread: { role: 'error', card: 'error' },
   windows_spawn_blocked: { role: 'error', card: 'error' },
   install_removed: { role: 'error', card: 'error' },
   tools_not_ready: { role: 'error', card: 'error' },
@@ -175,6 +177,7 @@ const NOTICE_FAMILIES = {
   terminal_output_not_read: { role: 'notice', card: 'notice', tone: 'warn' },
   terminal_output_waiting: { role: 'notice', card: 'notice', tone: 'info' },
   webhook_message_waiting: { role: 'notice', card: 'notice', tone: 'warn' },
+  worker_stop_unsaved: { role: 'notice', card: 'notice', tone: 'warn' },
   queue_removal_unsaved: { role: 'notice', card: 'notice', tone: 'warn' },
   program_wake_failed: { role: 'error', card: 'error' },
   decision_card_save_failed: { role: 'error', card: 'error' },
@@ -303,6 +306,8 @@ const COPY_KEY = {
   signed_in_refused: 'pages.chat.gatewayNotice.signed_in_refused',
   sign_in_not_renewed: 'pages.chat.gatewayNotice.sign_in_not_renewed',
   kiro_profile_gone: 'pages.chat.gatewayNotice.kiro_profile_gone',
+  kiro_no_answer: 'pages.chat.gatewayNotice.kiro_no_answer',
+  mcp_settings_unread: 'pages.chat.gatewayNotice.mcp_settings_unread',
   windows_spawn_blocked: 'pages.chat.gatewayNotice.windows_spawn_blocked',
   install_removed: 'pages.chat.gatewayNotice.install_removed',
   tools_not_ready: 'pages.chat.gatewayNotice.tools_not_ready',
@@ -315,6 +320,7 @@ const COPY_KEY = {
   terminal_output_not_read: 'pages.chat.gatewayNotice.terminal_output_not_read',
   terminal_output_waiting: 'pages.chat.gatewayNotice.terminal_output_waiting',
   webhook_message_waiting: 'pages.chat.gatewayNotice.webhook_message_waiting',
+  worker_stop_unsaved: 'pages.chat.gatewayNotice.worker_stop_unsaved',
   queue_removal_unsaved: 'pages.chat.gatewayNotice.queue_removal_unsaved',
   program_wake_failed: 'pages.chat.gatewayNotice.program_wake_failed',
   decision_card_save_failed: 'pages.chat.gatewayNotice.decision_card_save_failed',
@@ -341,6 +347,8 @@ const RESUME_KEY = {
   tool_stalled_give_up: 'pages.chat.errorCard.retry_tool_stalled',
   tools_not_ready: 'pages.chat.errorCard.retry_tools_not_ready',
   kiro_profile_gone: 'pages.chat.errorCard.retry_kiro_profile_gone',
+  kiro_no_answer: 'pages.chat.errorCard.retry_kiro_no_answer',
+  mcp_settings_unread: 'pages.chat.errorCard.retry_mcp_settings_unread',
 } as const satisfies Partial<Record<GatewayNoticeToken, string>>
 
 const RESTORED_KEY = 'pages.chat.transientNotice.restored'
@@ -378,6 +386,8 @@ const RECOVERED_KEY = {
   turn_stalled_give_up: 'pages.chat.gatewayNotice.turn_stalled_recovered',
   tool_stalled_give_up: 'pages.chat.gatewayNotice.tool_stalled_recovered',
   tools_not_ready: 'pages.chat.gatewayNotice.tools_not_ready_recovered',
+  kiro_no_answer: 'pages.chat.gatewayNotice.kiro_no_answer_recovered',
+  mcp_settings_unread: 'pages.chat.gatewayNotice.mcp_settings_unread_recovered',
   sign_in_not_renewed: 'pages.chat.gatewayNotice.sign_in_not_renewed_recovered',
   organization_blocked: 'pages.chat.gatewayNotice.organization_blocked_recovered',
 } as const satisfies Partial<Record<GatewayNoticeToken, string>>
@@ -793,6 +803,10 @@ const LEGACY: readonly Legacy[] = [
   {
     re: /^A webhook message is waiting because the webhook settings can't be read\. It runs when they can be read again\.$/u,
     token: 'webhook_message_waiting',
+  },
+  {
+    re: /^A worker was stopped, but this is not saved yet\. If its work starts again after a restart, stop it\.$/u,
+    token: 'worker_stop_unsaved',
   },
   {
     re: /^A queued message was removed, but this is not saved yet\. If it runs after a restart, stop it\.$/u,

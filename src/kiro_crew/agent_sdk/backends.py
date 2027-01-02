@@ -140,6 +140,10 @@ with no row here.
      - pre-session registry query (whether manual ``/compact`` is offered at all)
    * - ``ACP_BACKENDS_INLINE_COMPACTION``
      - semantic question (``SessionCapabilities.compacts_inline``)
+   * - ``ACP_BACKENDS_UNHELPFUL_COMPACT_KEEPS_SESSION``
+     - semantic question (``SessionCapabilities.keeps_session_on_unhelpful_compaction``:
+       whether an automatic ``/compact`` that fails or frees too little is answered
+       by the cooldown and not by a restart or a reset)
    * - ``ACP_BACKENDS_UNMARKED_COMPACTION_PAIR``
      - frame translation (whether a compaction pair with no marker is read)
    * - ``ACP_BACKENDS_SENT_IMAGE_RECORD``
@@ -1400,6 +1404,7 @@ from kiro_crew.agent_sdk.backends_members import (  # noqa: E402,F401 - re-expor
     ACP_BACKENDS_MEMBER_PANEL,
     ACP_BACKENDS_MEMBER_TOOL_LIMITS,
     crewmate_inherited_backend,
+    member_dispatch_backends,
 )
 from kiro_crew.agent_sdk.backends_models import (  # noqa: E402,F401 - re-exported vocabulary
     _EFFORT_MODEL_REFUSAL_PHRASE_BY_BACKEND,
@@ -1543,6 +1548,7 @@ from kiro_crew.agent_sdk.backends_turns import (  # noqa: E402,F401 - re-exporte
     ACP_BACKENDS_SUMMARIZED_THINKING,
     ACP_BACKENDS_TOOL_TITLE_REFINEMENT,
     ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR,
+    ACP_BACKENDS_UNHELPFUL_COMPACT_KEEPS_SESSION,
     ACP_BACKENDS_UNMARKED_COMPACTION_PAIR,
     ADVERTISED_PROMPT_TYPE,
     CLAUDE_PROMPT_CACHE_TTL_ENV,

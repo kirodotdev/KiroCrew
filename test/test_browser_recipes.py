@@ -546,6 +546,7 @@ def route(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
         env.ran.append((key, recipe.name))
         return {"ok": True, "recipe": recipe.name, "steps": len(recipe.steps)}
 
+    monkeypatch.setattr(browser_sites, "app_browser_read_only", lambda app: False)
     monkeypatch.setattr(browser_ops, "app_browser_sites", lambda app: env.sites)
     monkeypatch.setattr(br, "app_browser_recipes", lambda app: env.approved)
     monkeypatch.setattr(br, "preview_on", lambda: env.preview)

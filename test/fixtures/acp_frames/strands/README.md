@@ -1,7 +1,7 @@
 # Strands captures: how each drive is rebuilt
 
-The eight scripted-model drives are in the repo: `scripts/capture_strands_frames.py`
-(the six stdio drives, `cancel-*` and `mcp-relaunch-*`) and
+The ten scripted-model drives are in the repo: `scripts/capture_strands_frames.py`
+(the eight stdio drives, `cancel-*`, `mcp-relaunch-*` and `compact*`) and
 `scripts/capture_strands_recorder_frames.py` (the two in-product recorder drives). Each
 writes to `build/strands-captures/`; review a capture and move it in by hand. The
 Bedrock drives (`cancel-midturn`, `mcp-stdio-mount`, `permission-deny-allow`,

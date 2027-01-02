@@ -38,6 +38,7 @@ from kiro_crew.dashboard.state import (
     DENY_CAUSE_INVALID_NAME,
     DENY_CAUSE_POLICY,
     REFUSAL_INBAND_RECOVERY_PREFIX,
+    build_refusal_recovery_prompt,
     build_refusal_steer_notice,
     should_queue_refusal_recovery,
 )
@@ -603,6 +604,9 @@ class TestInvalidNameExplainsItself:
             refusal_notices=None,
         )
         assert reasons and reasons[0][1] == "name too long"
+        # The continuation names the same cause as the notice would have.
+        assert "blocked by a Kiro Crew safety policy" not in build_refusal_recovery_prompt(reasons)
+        assert "reissue" in build_refusal_recovery_prompt(reasons).lower()
 
 
 class TestHookErrorExplainsItself:

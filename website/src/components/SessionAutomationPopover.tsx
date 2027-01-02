@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { offlineProps } from '../utils/offline'
 import { usePaneOnline } from '../lib/offlineReading'
-import { Activity, Goal, Radar, RotateCw, Square, Trash2, X } from 'lucide-react'
+import { Activity, ChevronLeft, Goal, Radar, RotateCw, Square, Trash2, X } from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, ApiError, type MonitorWrite } from '../api/client'
 import {
@@ -20,13 +20,19 @@ import { fmtDateTimeNumeric, fmtNumber, fmtUnit, type FormatUnit } from '../i18n
 import { Badge, Btn, IconButton, Input, SendBtn } from './ui'
 import { uiLocation } from '../uiLocations/uiLocation'
 import { useGuidePredicate } from '../guide/guidePredicates'
-import { PopoverContent } from './ui/popover'
 import AutoNudgePopover, { type AutoNudgeLoop } from './AutoNudgePopover'
 import { i18nT } from '../i18n/t'
 import MonitorRadar from './MonitorRadar'
 import MonitorAlsoWakeList from './MonitorAlsoWakeList'
 import ErrorNotice from './ErrorNotice'
 import { useQueryIsFetching } from '../hooks/useQueryIsFetching'
+import WakeupsList from './wakeups/WakeupsList'
+import AddWakeupMenu, { type AddWakeupItem } from './wakeups/AddWakeupMenu'
+import { wakeupCountText, wakeupRows } from './wakeups/wakeupRows'
+import WakeupsSurface, { SheetHeader } from './wakeups/WakeupsSurface'
+import { useChatSchedules, useWakeupActions } from './wakeups/useChatWakeups'
+import ReadNotice from './wakeups/ReadNotice'
+import { useGuide } from '../guide/GuideContext'
 
 interface Props {
   slotKey: string
@@ -274,6 +280,12 @@ export default function SessionAutomationPopover({
   const [errorsByEditor, setErrorsByEditor] = useState<Record<string, FormErrors>>({})
   const editor = editors[editorKey] ?? incomingEditor()
   const errors = errorsByEditor[editorKey] ?? {}
+  /* THE WAKE-UP LIST. A chat with a schedule opens on the list of every wake-up it holds;
+     one with only a goal loop or a watch opens on that editor, as before. `editor` is a
+     row opened from the list, which shows an "All wake-ups" link back. */
+  const [wakeupView, setWakeupView] = useState<'list' | 'editor'>('list')
+  /** The person pressed "All wake-ups": the list shows even while a guide runs. */
+  const [listChosen, setListChosen] = useState(false)
   const [confirmStop, setConfirmStop] = useState(false)
   /* Separate from confirmStop: the two act on different states and one erases.
      A shared flag would let a stop confirmation land on the clear. */
@@ -330,6 +342,8 @@ export default function SessionAutomationPopover({
        draft is not lost by this; it stays keyed on the editor and is there
        again the moment the offer is pressed. */
     setBoundedModeSlot(automation?.kind === 'structured_monitor' ? slotKey : null)
+    setWakeupView('list')
+    setListChosen(false)
     setConfirmStop(false)
     setConfirmClear(false)
   }, [open, automation?.id, automation?.kind, slotKey])
@@ -583,6 +597,73 @@ export default function SessionAutomationPopover({
     })
   }
 
+  /** A written loop or watch record from the list (or null once removed), kept only while
+   *  the parent still holds the record the press was made on, as `onChange` below. */
+  function applyRecord(captured: AutomationRecord | null, next: AutomationRecord | null) {
+    if (automationRef.current !== captured) {
+      queryClient.invalidateQueries({ queryKey: ['session-automation', slotKey] })
+      return
+    }
+    onChange(next)
+  }
+  const chatSchedules = useChatSchedules(slotKey, open)
+  const wakeupActions = useWakeupActions(slotKey, next => applyRecord(automation, next))
+  const listMode = chatSchedules.schedules.length > 0
+  /* A running guide whose step points at the editor's Pause or Stop monitor finds it in the
+     editor, so the list waits for it, unless the person asked for the list. */
+  const guideView = useGuide()?.view
+  const guideStatus = guideView?.guide.status
+  const guideStep = guideView?.step
+  const guideTarget = guideStep?.target.kind === 'location' ? guideStep.target.id : ''
+  const guiding = (guideStatus === 'active' || guideStatus === 'target_missing') && (
+    guideTarget === 'composer.automation.pause' || guideTarget === 'composer.automation.stop-monitor'
+    || !!guideStep?.requires?.some(id => id === 'goal_loop_running' || id === 'monitor_running'))
+  const showList = listMode && wakeupView === 'list' && (!guiding || listChosen)
+  // The goal loop row's countdown is worded when the rows are built, so it ticks here.
+  const [nowTs, setNowTs] = useState(() => Date.now() / 1000)
+  useEffect(() => {
+    if (!open || !showList) return
+    setNowTs(Date.now() / 1000)
+    const timer = setInterval(() => setNowTs(Date.now() / 1000), 1000)
+    return () => clearInterval(timer)
+  }, [open, showList])
+  const rows = wakeupRows(automation, chatSchedules.schedules, nowTs)
+  /* What "Add a wake-up" offers: a chat holds one goal loop or one pull request watch, so
+     with either one present there is nothing to add, and the line is not shown. */
+  const addItems: AddWakeupItem[] = automation ? [] : [
+    { kind: 'goal_loop', onSelect: () => { setBoundedModeSlot(null); setWakeupView('editor') } },
+    { kind: 'pull_request_watch', onSelect: () => { setBoundedModeSlot(slotKey); setWakeupView('editor') } },
+  ]
+  const backToList = listMode ? (
+    <Btn
+      type="button"
+      data-testid="wakeups-back"
+      onClick={() => { setWakeupView('list'); setListChosen(true) }}
+      className="mb-2 gap-0.5 border-none bg-transparent p-0 text-[12px] text-accent hover:bg-transparent hover:underline"
+    >
+      <ChevronLeft size={14} aria-hidden /> {i18nT('components.wakeupsList.all_wakeups')}
+    </Btn>
+  ) : null
+  /* The schedules could not be read and none is known: the editor below may not be all that
+     wakes this chat, so it says so. A chat whose read works shows nothing here. */
+  const schedulesUnknown = !listMode && chatSchedules.failed ? (
+    /* No hand-off: the editor below may hold an unsaved goal, idle and max-cycle edit. */
+    <ReadNotice
+      message={i18nT('components.wakeupsList.read_failed_wakeups')}
+      onRetry={chatSchedules.refetch}
+      testId="wakeups-read-failed"
+      handoff={false}
+    />
+  ) : null
+  const editorHeader = backToList || schedulesUnknown ? <>{backToList}{schedulesUnknown}</> : null
+  /* The footer sits under the goal editor, so it does not offer the goal loop it already shows. */
+  const footerItems = addItems.filter(item => item.kind !== 'goal_loop')
+  const addFooter = !listMode && footerItems.length > 0 ? (
+    <div className="mt-3 border-t border-border pt-2" data-testid="add-wakeup-footer">
+      <AddWakeupMenu items={footerItems} />
+    </div>
+  ) : null
+
   return (
     <AutoNudgePopover
       key={legacyLoop?.id ?? `bounded:${slotKey}`}
@@ -609,6 +690,8 @@ export default function SessionAutomationPopover({
         if (armed) onChange(armed)
       }}
       onSetUpBoundedMonitor={legacyLoop ? undefined : () => setBoundedModeSlot(slotKey)}
+      header={editorHeader}
+      footer={addFooter}
       absenceUnknown={legacyAbsenceUnknown}
       startBlocked={!legacyLoop && !creationReady}
       onRetryRead={() => {
@@ -619,7 +702,11 @@ export default function SessionAutomationPopover({
       trigger={(
         <IconButton
           // Inline, not a variable: the index reads this label's catalog keys.
-          aria-label={legacyLoop?.active
+          /* In the list the number is how many wake-ups the chat holds; the tip says so. */
+          {...(listMode ? { title: i18nT('components.wakeupsList.title', { count: rows.length }) } : {})}
+          aria-label={listMode
+            ? i18nT('components.wakeupsList.title', { count: rows.length })
+            : legacyLoop?.active
             ? i18nT(interrupted ? 'components.autoNudgePopover.goal_interrupted_cycle' : 'components.autoNudgePopover.goal_active_cycle', { cycle: legacyCycle })
             : monitor
               ? i18nT('components.sessionAutomationPopover.monitor_status', { status: statusLabel })
@@ -639,26 +726,54 @@ export default function SessionAutomationPopover({
               fixes in the label -- and there is no probing to depict. Once
               anything IS armed the radar is accurate and carries the
               action-running pulse. */}
-          {monitor || legacyLoop ? (
+          {listMode ? (
+            <>
+              <MonitorRadar actionRunning={status === 'action_running'} />
+              <span className="text-[11px]" data-testid="wakeups-count">{wakeupCountText(rows.length)}</span>
+            </>
+          ) : monitor || legacyLoop ? (
             <MonitorRadar actionRunning={status === 'action_running'} />
           ) : (
             <Goal className="lucide-inline shrink-0" aria-hidden />
           )}
-          {monitor ? (
+          {listMode ? null : monitor ? (
             <span className="text-[11px] font-mono">{fmtNumber(monitor.usage.probes)}</span>
           ) : legacyLoop?.cycleCount ? (
             <span className="text-[11px] font-mono">{legacyCycle}</span>
           ) : null}
         </IconButton>
       )}
-      content={legacyView ? undefined : (
-        <PopoverContent
+      content={showList ? (
+        <WakeupsList
+          rows={rows}
+          actions={wakeupActions}
+          onEdit={row => {
+            setBoundedModeSlot(row.kind === 'pull_request_watch' ? slotKey : null)
+            setWakeupView('editor')
+          }}
+          onClose={() => requestOpenChange(false)}
+          // Add only once the slot read proved nothing is armed: a chat holds one loop or watch.
+          addItems={snapshotFailed || absenceUnproven ? [] : addItems}
+          schedulesReadFailed={chatSchedules.failed}
+          onRetrySchedules={chatSchedules.refetch}
+          loopReadFailed={snapshotFailed}
+          onRetryLoop={() => {
+            void queryClient.refetchQueries({ queryKey: ['session-automation', slotKey], exact: true })
+          }}
+          loopWritesDisabled={sessionModeUnsupported}
+        />
+      ) : legacyView ? undefined : (
+        <WakeupsSurface
           side="top"
           align="start"
           className="w-[min(calc(100vw-1rem),32rem)] max-h-[min(80vh,42rem)] flex flex-col p-0 text-[12px]"
+          sheetLabel={i18nT('components.sessionAutomationPopover.title')}
+          /* Its own parts are padded, and its action row stays below the scrolling form. */
+          flush
         >
         <div className="min-h-0 overflow-y-auto px-4 pt-4 pb-1">
-        <div className="flex items-start justify-between gap-3 mb-3">
+        {editorHeader}
+        <SheetHeader className="flex items-start justify-between gap-3 mb-3">
           <div className="min-w-0">
             <h2 className="flex items-center gap-2 text-sm font-semibold text-text">
               <Radar className="lucide-inline text-accent shrink-0" aria-hidden />
@@ -671,7 +786,7 @@ export default function SessionAutomationPopover({
           <IconButton aria-label={i18nT('components.sessionAutomationPopover.close')} onClick={() => requestOpenChange(false)}>
             <X className="lucide-inline" aria-hidden />
           </IconButton>
-        </div>
+        </SheetHeader>
 
         {sessionModeUnsupported ? (
           <p
@@ -688,7 +803,8 @@ export default function SessionAutomationPopover({
               <Badge variant={terminal ? (status === 'success' ? 'ok' : status === 'blocked' ? 'err' : 'warn') : 'aim'}>
                 {statusLabel}
               </Badge>
-              <span className="min-w-0 truncate text-muted" translate="no">{monitor.target}</span>
+              {/* Wraps: a stopped watch hides its URL field, so this is its only full copy. */}
+              <span className="min-w-0 break-all text-muted" translate="no">{monitor.target}</span>
             </div>
             {monitor.alsoWakeOn ? (
               <MonitorAlsoWakeList extras={monitor.alsoWakeOn} stopped={!!terminal} />
@@ -1065,7 +1181,7 @@ export default function SessionAutomationPopover({
             </>
           )}
         </div>
-        </PopoverContent>
+        </WakeupsSurface>
       )}
     />
   )

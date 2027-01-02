@@ -30,16 +30,21 @@ Dependency direction is ``teams -> messaging`` (allowed).
 from __future__ import annotations
 
 import asyncio
+import importlib as _importlib
 import logging
+import sys as _sys
 import time
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, cast
+from weakref import WeakValueDictionary
 
+from kiro_crew import _facade_mirror
 from kiro_crew.agent_switch_command import (
     ChannelAgentPicks,
     LiveDefaultAgent,
     handle_channel_agent_command,
 )
+from kiro_crew.approval_mode_live import ApprovalModeSource, LiveApprovalMode
 from kiro_crew.config import live
 from kiro_crew.config.sections import _normalize_threshold_pair
 from kiro_crew.history import _redact_at_write_boundary, mint_row_mid
@@ -51,9 +56,7 @@ from kiro_crew.messaging.commands import (
     compact_unsupported_backend,
     compact_unsupported_reply,
     context_recycle_warning,
-    format_ttl,
     is_channel_owner,
-    parse_dashboard_ttl,
     recycle_backend,
     recycle_warning_should_send,
     run_yolo_command,
@@ -104,6 +107,7 @@ from kiro_crew.safety_override import safety_override
 from kiro_crew.sel import sel
 from kiro_crew.session_lifecycle import compaction_in_flight
 from kiro_crew.start_priority import person_priority
+from kiro_crew.teams import transport_dispatch_commands as _commands
 from kiro_crew.teams.approvals import TeamsApprovalDecider
 from kiro_crew.teams.attachments import (
     append_attachment_context,
@@ -133,6 +137,15 @@ from kiro_crew.teams.session_resume import (
     TeamsSessionResume,
 )
 from kiro_crew.teams.transport import TEAMS_CAPABILITIES, allowed_emails_from_config
+from kiro_crew.teams.transport_dispatch_line import (
+    _HELD_POLL_SECS,
+    _LINE_FULL,
+    _MAX_WAITING,
+    _NEVER_WAITS,
+    _NO_LINE,
+    _Line,
+    _Place,
+)
 from kiro_crew.teams.transport_dispatch_origin import (  # noqa: F401
     _CHANNEL,
     _NOT_A_SENDER,
@@ -216,6 +229,12 @@ class TeamsDispatcher:
     construction.
     """
 
+    # Bound from transport_dispatch_commands.py.
+    _handle_yolo = _commands._handle_yolo
+    _handle_dashboard = _commands._handle_dashboard
+
+    approval_mode = LiveApprovalMode()
+
     def __init__(
         self,
         *,
@@ -224,7 +243,7 @@ class TeamsDispatcher:
         cfg: "KiroCrewConfig",
         agent: str | None = None,
         conv_log: "ConversationLog | None" = None,
-        approval_mode: str = APPROVAL_INTERACTIVE,
+        approval_mode: ApprovalModeSource = APPROVAL_INTERACTIVE,
         allowed_emails: "set[str] | None" = None,
     ) -> None:
         self.sessions = sessions
@@ -255,6 +274,8 @@ class TeamsDispatcher:
         # answered and resolve an option chip against the labels that turn
         # actually offered. Read by _handle_card_action.
         self._active_renderers: dict[str, TeamsRenderer] = {}
+        self._lines: WeakValueDictionary[str, _Line] = WeakValueDictionary()
+        self.waiting = 0  # handler tasks waiting in any line
         self._turn_conversations = TurnPlaces()  # the conversation a held turn answers in
         # Session keys whose compaction prompt this dispatcher is running; the mid-turn
         # steer reads it.
@@ -414,13 +435,86 @@ class TeamsDispatcher:
             len(text or ""),
         )
 
-        # An Adaptive Card click is not a turn: it answers a prompt this process
-        # is already awaiting. Handled before command parsing because its payload
-        # carries no text to parse.
-        if inbound.is_card_action:
-            await self._handle_card_action(inbound)
-            return
+        line = self._lines.get(inbound.conversation_id)
+        # A session pick changes where messages go, as /unlink does, so it waits too.
+        session_pick = (parse_submit(inbound.card_value) or {}).get("kc") == KIND_SESSION
+        if (
+            cmd in _NEVER_WAITS
+            or (inbound.is_card_action and not session_pick)
+            # A picked option has already settled its card, and a drained message is
+            # older than anything in the line.
+            or option_session_key is not None
+            or not (files or (line is not None and drain))
+        ):
+            place = _Place()
+        else:
+            # ``drain`` is off for a queued message's replay: it was already accepted.
+            if line is not None and line.locked() and drain and self.waiting >= _MAX_WAITING:
+                await self._reply(inbound, _LINE_FULL)
+                return
+            place = _Place(self._lines.setdefault(inbound.conversation_id, _Line()))
+        recheck = line is not None
+        line = None  # only ``place`` keeps it alive
+        # A replay runs in no handler task of the client's, or in one that is a turn's.
+        counted = int(drain)
+        self.waiting += counted
+        try:
+            await place.wait()
+        except BaseException:
+            place.leave()
+            raise
+        finally:
+            self.waiting -= counted
+        try:
+            if recheck and not await inbound_permitted("teams", text=text if cmd == "stop" else ""):
+                return
+            ids = (i.lower() for i in self._identities(inbound))
+            if recheck and self._allowed_emails.isdisjoint(ids):
+                return  # taken off the roster while it waited
+            if place.stopped():
+                return
+            # An Adaptive Card click is not a turn: it answers a prompt this process
+            # is already awaiting. Handled before command parsing because its payload
+            # carries no text to parse.
+            if inbound.is_card_action:
+                await self._handle_card_action(inbound)
+                return
+            await self._route_message(
+                inbound,
+                email,
+                text,
+                cmd,
+                files,
+                inbound_route=inbound_route,
+                interpret_commands=interpret_commands,
+                drain=drain,
+                option_session_key=option_session_key,
+                place=place,
+            )
+        finally:
+            place.leave()
 
+    async def _route_message(
+        self,
+        inbound: "TeamsInbound",
+        email: str,
+        text: str,
+        cmd: str | None,
+        files: list[Any],
+        *,
+        inbound_route: InboundRoute,
+        interpret_commands: bool,
+        drain: bool,
+        option_session_key: str | None,
+        place: _Place,
+    ) -> None:
+        """Run a permitted message: a command, a steer or queue entry, or a turn.
+
+        *place* lets this chat's next message in once this one's turn holds the
+        session, or needs none.
+        """
+        assert self.client is not None, "TeamsDispatcher.client must be set"
+        typed = text
         override_mode: str | None = None
         # Resume routing runs BEFORE the intercept, and its answer is used by the
         # commands below. `/compact` and `/stop` act on the RESOLVED session, so after a
@@ -499,6 +593,8 @@ class TeamsDispatcher:
         # binding change between the decision and its use, which is the silent mis-route
         # the single-decision shape exists to prevent.
         session_key = route.resumed_key or self._session_key(email)
+        if place.stopped():
+            return
         if option_session_key is not None and session_key != option_session_key:
             # Re-checked here, after the one routing decision, because the
             # binding can change between the card handler's check and route().
@@ -527,19 +623,28 @@ class TeamsDispatcher:
                     principal=email,
                     inbound_route=inbound_route,
                     drain=drain,
+                    place=place,
                 )
                 return
+
             # A fallback re-entry keeps this call's flags, so a drained "/new"
             # that finds the lease free again still reaches the model as text.
-            await self._handle_busy(
-                inbound,
-                session_key,
-                text,
-                override_mode,
-                rerun=lambda: self.handle_message(
-                    inbound, interpret_commands=interpret_commands, drain=drain
-                ),
-            )
+            async def _rerun() -> None:
+                # Not through handle_message: this message keeps its place in the line.
+                await self._route_message(
+                    inbound,
+                    email,
+                    typed,
+                    cmd,
+                    files,
+                    inbound_route=inbound_route,
+                    interpret_commands=interpret_commands,
+                    drain=drain,
+                    option_session_key=None,
+                    place=place,
+                )
+
+            await self._handle_busy(inbound, session_key, text, override_mode, rerun=_rerun)
             return
 
         await self._run_admitted(
@@ -552,6 +657,7 @@ class TeamsDispatcher:
             # Read with the resumed key: the attachment download can wait before the turn.
             resumed_gen=self._conv.current_gen(email) if route.resumed_key is not None else None,
             option_session_key=option_session_key,
+            place=place,
         )
 
     async def _run_admitted(
@@ -565,6 +671,7 @@ class TeamsDispatcher:
         resumed_key: str | None,
         resumed_gen: int | None = None,
         option_session_key: str | None = None,
+        place: _Place = _NO_LINE,
     ) -> None:
         """Fetch the attachments and run one turn for a message already admitted.
 
@@ -581,12 +688,21 @@ class TeamsDispatcher:
         # them.
         temp_paths: list[str] = []
         images: list[str] = []
+        watch: asyncio.Task[None] | None = None
+        # A busy-path retry waited since the gate in ``handle_message``, and the driver's
+        # own check comes after the fetch.
+        if file_attachments(inbound.attachments) and not await inbound_permitted("teams", text=""):
+            return
         if inbound.attachments and TEAMS_CAPABILITIES.files_inbound:
             result = await process_teams_attachments(self.client, inbound.attachments)
             temp_paths = list(result.temp_paths)
             images = list(result.image_paths)
             text = append_attachment_context(text, result)
         try:
+            if place.stopped():
+                return  # the sender's /stop during the download covers this message
+            if place.holding:
+                watch = asyncio.create_task(self._open_line_once_held(place, email, resumed_key))
             await self._run_turn(
                 inbound,
                 email,
@@ -597,12 +713,27 @@ class TeamsDispatcher:
                 resumed_gen=resumed_gen,
                 option_session_key=option_session_key,
                 images=images,
+                place=place,
             )
         finally:
+            if watch is not None:
+                watch.cancel()
             if temp_paths:
                 # In a worker: one syscall per file on a directory that is not
                 # guaranteed to be local disk.
                 await asyncio.to_thread(cleanup_attachments, temp_paths)
+
+    async def _open_line_once_held(
+        self, place: _Place, email: str, resumed_key: str | None
+    ) -> None:
+        """Let the next message in once any turn holds the session.
+
+        This message's own turn does, or another that got there first. This one is next
+        for it then, so the rest may queue behind them instead of waiting that turn out.
+        """
+        while not self.sessions.is_busy(resumed_key or self._session_key(email)):
+            await asyncio.sleep(_HELD_POLL_SECS)
+        place.let_next_in()
 
     async def _run_turn(
         self,
@@ -616,6 +747,7 @@ class TeamsDispatcher:
         resumed_gen: int | None = None,
         option_session_key: str | None = None,
         images: Sequence[str] = (),
+        place: _Place = _NO_LINE,
     ) -> None:
         """Rotate, build the renderer, drive one turn, then drain what arrived."""
         assert self.client is not None
@@ -687,6 +819,7 @@ class TeamsDispatcher:
         def _bind_provider(provider: Any) -> None:
             nonlocal bound
             bound = True
+            place.let_next_in()
             self._active_renderers[session_key] = renderer
             self._turn_conversations.hold(
                 session_key, _answering, inbound.conversation_id, provider
@@ -783,6 +916,7 @@ class TeamsDispatcher:
                 # it) still owns its chips; no running turn holds the slot.
                 self._active_renderers[session_key] = renderer
 
+        place.let_next_in()  # a hook's reply held no session; the replay below waits in line too
         # Answer anything that arrived mid-turn. Runs after the semaphore is
         # released so the drained turn can acquire it.
         if drain:
@@ -798,6 +932,7 @@ class TeamsDispatcher:
         principal: str = "",
         inbound_route: InboundRoute,
         drain: bool,
+        place: _Place = _NO_LINE,
     ) -> None:
         """A message arrived while the RESUMED dashboard session is mid-turn.
 
@@ -871,6 +1006,7 @@ class TeamsDispatcher:
                         drain=drain,
                         resumed_key=session_key,
                         resumed_gen=gen,
+                        place=place,
                     )
 
                 await self._handle_busy(
@@ -1114,7 +1250,8 @@ class TeamsDispatcher:
             # backstop.
             await self._reply(inbound, _STALE_OPTIONS_REFUSAL)
             return
-        if self.sessions.is_busy(session_key):
+        line = self._lines.get(inbound.conversation_id)
+        if self.sessions.is_busy(session_key) or (line is not None and line.locked()):
             # Refused here too, before settling, so the chips stay live for a retry
             # once the turn ends; handle_message keeps the same check as a backstop.
             await self._reply(inbound, _BUSY_OPTIONS_REFUSAL)
@@ -1427,6 +1564,12 @@ class TeamsDispatcher:
         ``dm_scope = "unified"`` this queue also holds other people's messages, and on
         another transport too.
         """
+        line = self._lines.get(inbound.conversation_id)
+
+        def _drop_waiting() -> None:
+            if line is not None:
+                line.stops += 1
+
         await stop_running_turn(
             self.sessions,
             resumed_key or self._session_key(self._identity(inbound)),
@@ -1434,129 +1577,8 @@ class TeamsDispatcher:
             surface=self._receipt_surface(inbound),
             owner=_entry_owner(inbound),
             deliver=lambda text: self._reply(inbound, text),
+            on_accept=_drop_waiting,
         )
-
-    # ── /yolo (this conversation's auto-approve grant) ─────────────────────
-
-    async def _handle_yolo(self, inbound: "TeamsInbound", arg: str) -> None:
-        """Report or change the process-wide auto-approve grant.
-
-        The SAME grant the dashboard toggle drives, through the shared
-        ``run_yolo_command`` -- exactly like Telegram, Webex, WeCom, iLink and
-        iMessage. Teams keeps NO grant of its own, deliberately: a channel-local
-        trusted-session store would be a second grant with its own lifetime, its own
-        audit trail and its own way to disagree with the dashboard about whether
-        auto-approve is on, and "is YOLO on?" must have one answer.
-
-        The card's "Trust session" button arms this same grant, so the button and the
-        command cannot diverge either.
-
-        It does not weaken the PreToolUse gate: the sensitive-path keystone, the
-        governance ceiling and the deny-list all run ahead of the auto-approve ladder
-        in ``TurnDriver``, so a hard DENY still wins. Expiry, renewal and the SEL row
-        all belong to the shared helper.
-        """
-        identity = self._identity(inbound)
-        from kiro_crew.dashboard.chat_yolo import chat_app_refusal
-
-        reply = await run_yolo_command(
-            arg,
-            source="teams",
-            caller=identity or "unknown",
-            caller_is_owner=self._is_owner(inbound),
-            phrasing=YOLO_PHRASING_MARKDOWN,
-            settings_refusal=chat_app_refusal,
-        )
-        await self._reply(inbound, reply)
-
-    # ── /dashboard (presigned login link) ──────────────────────────────────
-
-    async def _handle_dashboard(self, inbound: "TeamsInbound", arg: str) -> None:
-        """Mint and send a presigned dashboard login link.
-
-        Teams is personal-scope only, so unlike Telegram there is no group case to
-        refuse: every authorized conversation here is already a 1:1 with an
-        allow-listed user. The link is still a CREDENTIAL, so issuance is audited
-        either way.
-
-        ``generate_token`` is called directly rather than through a shell, and the
-        TTL parse comes from the shared helper so ``/dashboard 2h`` and Telegram's
-        ``/kirocrew dashboard 2h`` cannot disagree about durations.
-        """
-        # Imported here, not at module scope: `messaging` must not import
-        # `dashboard`, and this keeps the dashboard token module off the Teams
-        # import path until a user actually asks for a link.
-        from kiro_crew.dashboard.token_auth import (
-            MAX_SESSION_TTL_SECS,
-            generate_token,
-            owner_mint_extra,
-            parse_duration,
-        )
-        from kiro_crew.dashboard.urls import (
-            dashboard_origin,
-            login_link_host,
-            parse_dashboard_url,
-        )
-
-        identity = self._identity(inbound)
-        ttl_secs = min(
-            parse_dashboard_ttl(arg, parse_duration=parse_duration), MAX_SESSION_TTL_SECS
-        )
-        try:
-            # The owner's own link carries the owner's dashboard session, as the
-            # owner's Slack link does: the sender must be the identity the owner
-            # named as theirs (``teams.owner_id``, the KIROCREW_OWNER_ID of this
-            # channel), read live so a removed owner stops at once, and compared
-            # case-insensitively as the allow-list is, against both forms the
-            # activity attests (email and AAD object id): the allow-list may have
-            # admitted the sender on the other one. Being the only allow-listed
-            # identity is NOT that proof. The subject is the one the dashboard's
-            # owner gate admits (its owner id, else ``local-app``), so the link
-            # needs the dashboard attached. Every other link stays under the
-            # sender's own identity, which the owner's chat refuses.
-            owner_id = self._live_cfg().teams.owner_id
-            owner = owner_id.strip().lower() if isinstance(owner_id, str) else ""
-            attested = {f.lower() for f in (inbound.user_email, inbound.aad_object_id) if f}
-            state = getattr(self, "dashboard_state", None)
-            if state is not None and owner and owner in attested:
-                from kiro_crew.shared_crew.owner import DEFAULT_OWNER_SUBJECT
-
-                subject = str(getattr(state, "owner_id", "") or "") or DEFAULT_OWNER_SUBJECT
-                token = generate_token(subject, ttl_seconds=ttl_secs, extra=owner_mint_extra())
-            else:
-                token = generate_token(identity or "teams", ttl_seconds=ttl_secs)
-            origin = dashboard_origin(self.cfg.dashboard.url)
-            if not origin:
-                # No configured dashboard.url: fall back to the local port, which
-                # parse_dashboard_url resolves with the KIROCREW_PORT override.
-                _, port = parse_dashboard_url(self.cfg.dashboard.url)
-                origin = f"http://{login_link_host('localhost', port)}:{port}"
-            sel().log_api_access(
-                caller=identity or "unknown",
-                operation="teams.dashboard_token",
-                outcome="ok",
-                source="teams",
-                resources=f"ttl={ttl_secs}",
-            )
-            await self._reply(
-                inbound,
-                f"🔗 Dashboard link (valid {format_ttl(ttl_secs)}):\n{origin}/?token={token}",
-            )
-        except Exception as exc:
-            logger.warning("Teams /dashboard: token generation failed", exc_info=True)
-            try:
-                sel().log_api_access(
-                    caller=identity or "unknown",
-                    operation="teams.dashboard_token",
-                    outcome="error",
-                    source="teams",
-                    resources=f"ttl={ttl_secs}",
-                )
-            except Exception:
-                # The audit trail must never turn a user-facing failure reply into
-                # a crash; the warning above already captured the cause.
-                pass
-            await self._reply(inbound, f"⚠️ Could not generate a dashboard link: {exc}")
 
     # ── /link, /unlink (dashboard mirror) ──────────────────────────────────
 
@@ -1945,3 +1967,29 @@ class TeamsDispatcher:
         finally:
             self._compacting.discard(session_key)
             self.sessions.release(session_key)
+
+
+# A write of a name through this module (``monkeypatch.setattr``, ``mock.patch``) reaches
+# each owner below that binds it, and a read of a name only an owner binds is answered by
+# that owner (:mod:`kiro_crew._facade_mirror`).
+#: Owner modules, lowest layer first: the first holder of a name answers its reads.
+_OWNERS = (
+    "kiro_crew.teams.transport_dispatch_line",
+    "kiro_crew.teams.transport_dispatch_commands",
+)
+for _owner in _OWNERS:
+    _importlib.import_module(_owner)
+del _owner
+#: Names this module serves without binding them: only the commands owner reads them.
+_SERVED = ("format_ttl", "parse_dashboard_ttl")
+#: Name this module serves but does not bind -> the owner that answers a read of it.
+_EXPORTS: dict[str, str] = {}
+_EXPORTS.update(
+    _facade_mirror.install(
+        _sys.modules[__name__],
+        _OWNERS,
+        excluded=(),
+        surface=frozenset(globals()) | frozenset(_SERVED),
+    ).served
+)
+_sys.modules[__name__].__class__ = _facade_mirror.MirroredModule

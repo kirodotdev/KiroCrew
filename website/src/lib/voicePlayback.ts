@@ -30,6 +30,8 @@ export class VoicePcmPlayer {
     private onError: (code: string) => void,
     private isPaused: () => boolean,
     private onAudible: (tag: string | null) => void = () => {},
+    /** Where the sound goes, the loudspeaker by default: a caller can meter it on the way. */
+    private output: (context: AudioContext) => AudioNode = context => context.destination,
   ) {}
 
   private hear(): void {
@@ -72,7 +74,7 @@ export class VoicePcmPlayer {
       if (generation !== this.generation) return
       const source = context.createBufferSource()
       source.buffer = buffer
-      source.connect(context.destination)
+      source.connect(this.output(context))
       this.sources.add(source)
       source.onended = () => {
         source.disconnect()
@@ -106,6 +108,13 @@ export class VoicePcmPlayer {
 
   resume(): void {
     void this.context?.resume().catch(() => {})
+  }
+
+  /** How many ms after the player the loudspeaker is heard, half a second or more with some wireless
+   *  ones, or null: a browser that does not know says 0 or nothing. */
+  latency(): number | null {
+    const { baseLatency = 0, outputLatency = 0 }: Partial<AudioContext> = this.context ?? {}
+    return outputLatency > 0 ? (baseLatency + outputLatency) * 1000 : null
   }
 
   private settle(): void {
@@ -157,12 +166,24 @@ export function voiceSentences(text: string): string[] {
   return pieces
 }
 
+/** Whether *line*, up to a stop, is a list item's number alone ("1", "**12"): that stop ends
+ *  no sentence. */
+function isItemNumber(line: string): boolean {
+  let digits = 0
+  for (const ch of line) {
+    if (ch >= '0' && ch <= '9') digits++
+    else if (digits || !' \t#*_>-'.includes(ch)) return false
+  }
+  return digits > 0 && digits <= 3
+}
+
 /** Every safe speech boundary after *consumed*, in order. With *sentences*,
  *  only where a sentence, a code fence or a table ends: a stop, `!` or `?`
  *  before a space the text already holds, a CJK stop, a closed fence, or the
- *  first line after a table's rows. Never a line break, a clause, a mark
- *  inside a word or a stop inside a table row, so a table and a link's `?`
- *  stay in one piece, and text still arriving is never cut at its end. */
+ *  first line after a table's rows. A numbered item's line begins one too, and
+ *  its number stays with it in either mode. Never another line break, a clause,
+ *  a mark inside a word or a stop inside a table row, so a table and a link's
+ *  `?` stay in one piece, and text still arriving is never cut at its end. */
 function voiceBoundaries(text: string, consumed: number, sentences = false): number[] {
   const boundaries: number[] = []
   let fenced = false
@@ -197,9 +218,13 @@ function voiceBoundaries(text: string, consumed: number, sentences = false): num
     if (text[i] === '`') { inline = !inline; continue }
     if (inline || i < consumed) continue
     const ch = text[i]
+    const ends = i + 1 < text.length && text[i + 1].trim() === ''
+    if (ch === '.' && isItemNumber(text.slice(lineStart, i))) {
+      if (sentences && ends && lineStart > consumed) boundaries.push(lineStart)
+      continue
+    }
     if (sentences) {
       if (row) continue
-      const ends = i + 1 < text.length && text[i + 1].trim() === ''
       if ('。！？'.includes(ch) || ('.!?'.includes(ch) && ends)) boundaries.push(i + 1)
       continue
     }

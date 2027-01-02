@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 import * as sdk from '../src/index.js';
-import { cancelChatTurn, createChat, createChatMessage, createCrew, createInboundWebhook, CrewApiError, getConversation, getOwnerBotHealth, listModels, listOwnerBotMcpServers, StreamClosedError, unwrap } from '../src/index.js';
+import { cancelChatTurn, createChat, createChatMessage, createCrew, createInboundWebhook, CrewApiError, deleteQueuedChatMessage, getConversation, getOwnerBotHealth, listModels, listOwnerBotMcpServers, StreamClosedError, unwrap } from '../src/index.js';
 import type { Error as CrewErrorBody, OwnerQuestion } from '../src/index.js';
 
 // Compiled to dist/test/, so the spec is three levels up.
@@ -139,6 +139,21 @@ test('cancelChatTurn names the turn and reads the 200', async () => {
   assert.equal(request.method, 'POST');
   assert.equal(new URL(request.url).pathname, '/v1/crew/chats/chat_1/cancel');
   assert.deepEqual(await request.json(), { response_id: 'resp_1' });
+});
+
+test('a message can wait and be taken back', async () => {
+  const answers = [
+    json(202, { id: 'msg_1', object: 'chat.message', chat: 'chat_1', status: 'queued', response_id: null }),
+    json(200, { id: 'msg_1', object: 'chat.queued_message', deleted: true }),
+  ];
+  const { seen, fetch } = fake(() => answers.shift()!);
+  const { client } = createCrew({ baseUrl: 'http://crew.test', token: 'tok-1', fetch });
+  unwrap(await createChatMessage({ client, path: { chat_id: 'chat_1' }, body: { text: 'hello', when_busy: 'queue' } }));
+  const gone = unwrap(await deleteQueuedChatMessage({ client, path: { chat_id: 'chat_1', message_id: 'msg_1' } }));
+  assert.equal(gone.deleted, true);
+  assert.deepEqual(await seen[0]!.json(), { text: 'hello', when_busy: 'queue' });
+  assert.equal(seen[1]!.method, 'DELETE');
+  assert.equal(new URL(seen[1]!.url).pathname, '/v1/crew/chats/chat_1/queue/msg_1');
 });
 
 test('a refusal is typed, and unwrap throws it', async () => {
@@ -616,6 +631,40 @@ test('every page of the waiting questions is read and one is answered', async ()
     ],
   );
   assert.deepEqual(await seen[2]!.json(), body);
+});
+
+test('the decision card operations send their method, path, query and body', async () => {
+  const { seen, fetch } = fake(() => json(200, {}));
+  const { client } = createCrew({ baseUrl: 'http://crew.test', token: 'tok-1', fetch });
+  const path = { card_id: 'c'.repeat(32) };
+  const open = { chat: 'chat_1', open_id: 'open_1' };
+  const answers: sdk.OwnerDecisionCardAnswer[] = [
+    { ...open, action: 'choose', answer_id: 'a', confirm_final: true },
+    { ...open, action: 'reply', text: 'Wait a day.', when_busy: 'queue' },
+    { ...open, action: 'decline' },
+  ];
+  unwrap(await sdk.listOwnerDecisionCards({ client, query: { after: path.card_id, limit: 5 } }));
+  unwrap(await sdk.getOwnerDecisionCard({ client, path }));
+  for (const body of answers) unwrap(await sdk.answerOwnerDecisionCard({ client, path, body }));
+
+  const root = 'http://crew.test/v1/crew/owner/decision-cards';
+  assert.deepEqual(
+    seen.map((request) => [request.method, request.url]),
+    [
+      ['GET', `${root}?after=${path.card_id}&limit=5`],
+      ['GET', `${root}/${path.card_id}`],
+      ...answers.map(() => ['POST', `${root}/${path.card_id}/answer`]),
+    ],
+  );
+  for (const [at, body] of answers.entries()) assert.deepEqual(await seen[at + 2]!.json(), body);
+});
+
+test('the picture of a decision card is read as bytes', async () => {
+  const { fetch } = fake(() => new Response(new Uint8Array([1, 2, 3]), { headers: { 'content-type': 'image/webp' } }));
+  const { client } = createCrew({ baseUrl: 'http://crew.test', token: 'tok-1', fetch });
+  const path = { card_id: 'c'.repeat(32), name: 'a.webp' };
+  const picture = unwrap(await sdk.getOwnerDecisionCardPicture({ client, path }));
+  assert.deepEqual([...new Uint8Array(await picture.arrayBuffer())], [1, 2, 3]);
 });
 
 test('an owner question keeps every field of its kind, and an unknown kind and state', async () => {

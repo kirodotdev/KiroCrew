@@ -17,7 +17,6 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 import test_crew_api_app_credential as kit
-import yaml
 from aiohttp import web
 from aiohttp.streams import StreamReader
 from aiohttp.test_utils import make_mocked_request
@@ -28,6 +27,7 @@ from real_dashboard_state import (  # noqa: F401 -- autouse fixture
 )
 from test_crew_api_chats import _grant
 from token_auth_helpers import clear_nonces  # noqa: F401 -- autouse fixture
+from yaml_helpers import load_yaml_file
 
 from kiro_crew import model_registry
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX, ACP_BACKEND_KIRO
@@ -61,8 +61,8 @@ OWNER = "U_HOST_OWNER"
 ROUTE_KEY = ("PATCH", names.CHAT_PATH)
 _SECRET = b"s" * 32
 _SPEC = Path(__file__).resolve().parents[1] / "docs/request-for-change/assets/crew-api"
-_COMPONENTS = yaml.safe_load((_SPEC / "components.yaml").read_text(encoding="utf-8"))["components"]
-_PUBLIC = yaml.safe_load((_SPEC / "crew-public.yaml").read_text(encoding="utf-8"))
+_COMPONENTS = load_yaml_file(_SPEC / "components.yaml")["components"]
+_PUBLIC = load_yaml_file(_SPEC / "crew-public.yaml")
 _AGENTS = [
     {"id": "kirocrew", "crew": {"kind": "agent"}},
     {"id": "helper", "crew": {"kind": "agent"}},

@@ -1,5 +1,6 @@
 # An `[OPTIONS:]` ask is read from the newest assistant reply only; the dashboard never walks back to resurrect an older one
 
+Summary: An `[OPTIONS:]` ask is read from the newest assistant reply only; the dashboard never walks back to resurrect an older one.
 Decided by: Joe Guo (maintainer, @iamwhatever)
 Date: 2026-09-13
 

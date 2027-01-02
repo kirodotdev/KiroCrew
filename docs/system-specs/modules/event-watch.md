@@ -103,7 +103,8 @@ failure that stopped it was saved (`checked_at`).
 reader's language (`watchText.failureText`) above the gateway's own words.
 
 The interval doubles per failure, up to an hour. A pause stores its code in
-`paused_reason`, shows on the row, is audited and rings the bell once. Resuming after a
+`paused_reason`, shows on the row, is audited and rings the bell once, with a note that waits
+on the person until the watch is resumed or deleted. Resuming after a
 failure keeps the seen-set, so missed news arrives, and that pause leaves no `cut_at`, so a
 message already queued still runs; resuming after the owner's own pause
 starts again from what is there.

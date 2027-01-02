@@ -34,6 +34,7 @@ from kiro_crew.dashboard import (
     token_secret,
 )
 from kiro_crew.dashboard.chat_utils import _history_key_for
+from kiro_crew.history import ConversationLog
 from kiro_crew.testing.wait import (
     async_wait_until,
     await_until,
@@ -83,8 +84,10 @@ def saved_home(tmp_path: Path, monkeypatch, *, focus: str = A) -> Path:
         write_chat(tmp_path, key)
         path = log._path(_history_key_for(key))
         first = first or path.stat().st_mtime_ns
-        # The newest one comes back first, and files written in a row can get one time.
-        os.utime(path, ns=(first + at * 1_000_000,) * 2)
+        # The newest one comes back first. Two seconds apart, so the order also holds on a volume
+        # that stores two-second stamps, and counted back from the first file's own time, so
+        # no chat is stamped after it.
+        os.utime(path, ns=(first + (at - 2) * 2_000_000_000,) * 2)
     registry = {"keys": [A, B, C], "ts": 0.0, "focus": focus}
     (tmp_path / "open_slots.json").write_text(json.dumps(registry), encoding="utf-8")
     return tmp_path
@@ -94,6 +97,16 @@ def no_pause_between_tries(monkeypatch, *, tries: int = 3) -> None:
     """The restore is started *tries* times at most, one right after the other."""
     none = (0,) * (tries - 1)
     monkeypatch.setattr(owed_tabs, "RETRY_PAUSES_S", none)  # flake-ok: no pause, not a bound
+
+
+def no_search_after_the_restore(monkeypatch) -> None:
+    """For a test that counts what the restore reads, or how long it waits for a file.
+
+    A start ends with a search of every transcript for its state line, on a thread that goes on
+    after the restore returned. A cancelled task does not stop it, so how much of it falls into
+    the count is chance. ``test_history_state_line.py`` tests the search itself.
+    """
+    monkeypatch.setattr(ConversationLog, "search_state_lines", lambda _log, _should_stop: None)
 
 
 def open_also(home: Path, *keys: str) -> None:

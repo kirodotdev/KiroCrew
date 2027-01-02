@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.dashboard.slack_reconnect_wait import wait_for_slack_reconnect
 from kiro_crew.dashboard.state import _mark_permission_resolved, row_mid
+from kiro_crew.deny_notice import DENY_CAUSE_ANSWER_FAILED
 from kiro_crew.shared_crew.decisions import settle_slot_approval
 from kiro_crew.slack.handler import resolve_linked_approval
 
@@ -34,13 +35,13 @@ class _OpenApproval:
     row: dict[str, Any]
     meta: dict[str, Any]
     decision_id: str
-    trace: Any
-    crew_log_session: str
-    crew_log_turn: Any
+    trace: Any = None
+    crew_log_session: str = ""
+    crew_log_turn: Any = None
     #: Its copy in the linked Slack thread, and the relay to a conductor's channel.
-    slack_channel: str
-    slack_ts: str | None
-    worker_relay: Any
+    slack_channel: str = ""
+    slack_ts: str | None = None
+    worker_relay: Any = None
     #: The crew log already has this card's end (``deferred_approvals.retire``).
     log_closed: bool = False
     #: Its ``ApprovalRequested`` hook fire, and the request and session it named: the
@@ -147,7 +148,8 @@ async def _close_approval(
     # The same attribution decides the approval hold: a decision
     # no host route made came from a person, and a loop paused for
     # approval on this slot resumes because someone is back.
-    if not (host_cause or host_cancelled or host_stopped):
+    # A yes that failed here (``answer_failed``) was a person's answer too.
+    if not (host_cause or host_cancelled or host_stopped) or host_cause == DENY_CAUSE_ANSWER_FAILED:
         from kiro_crew.autonudge import release_approval_hold_for
 
         release_approval_hold_for(slot.key, why="an approval was answered")

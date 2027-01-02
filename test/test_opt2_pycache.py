@@ -92,7 +92,94 @@ def packaged(tmp_path, monkeypatch) -> Path:
     monkeypatch.setattr(opt2_pycache, "_ready", opt2_pycache._UNDECIDED)
     # A test's fill must give up well inside the suite's own per-test timeout.
     monkeypatch.setattr(opt2_pycache, "_FILL_TIMEOUT_SECS", default_timeout())
+    # The real recorder imports every chat server (seconds); its own tests are below
+    # and in test_helper_codegen.py.
+    monkeypatch.setattr(opt2_pycache, "_record_codegen", lambda *_args: None)
     return package
+
+
+_REAL_RECORD_CODEGEN = opt2_pycache._record_codegen
+
+
+def _fake_recorder(tmp_path: Path, monkeypatch, body: str) -> None:
+    """Make the fill run *body* as its codegen recorder (``-m``), the real call around it."""
+    folder = tmp_path / "recorder"
+    folder.mkdir()
+    (folder / "fake_codegen_record.py").write_text(body, encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", str(folder))
+    monkeypatch.setattr(opt2_pycache, "_CODEGEN_MODULE", "fake_codegen_record")
+    monkeypatch.setattr(opt2_pycache, "_record_codegen", _REAL_RECORD_CODEGEN)
+
+
+@_POSIX_ONLY
+def test_the_fill_records_the_servers_codegen_with_their_flags(packaged, tmp_path, monkeypatch):
+    src = tmp_path / "src"
+    _module(src)
+    mode_file = tmp_path / "staging-mode"
+    record_mode = (
+        "import os\n"
+        f"open({str(mode_file)!r}, 'w').write("
+        "oct(os.stat(os.environ['PYTHONPYCACHEPREFIX']).st_mode & 0o777))\n"
+    )
+    _script(tmp_path, monkeypatch, record_mode + _compile_src(src))
+    _fake_recorder(
+        tmp_path,
+        monkeypatch,
+        "import json, sys\n"
+        "columns = next(compile('0', '', 'eval').co_positions())[2] is not None\n"
+        "json.dump({'optimize': sys.flags.optimize, 'columns': columns,"
+        " 'prefix': sys.pycache_prefix, 'writes': not sys.dont_write_bytecode},"
+        " open(sys.argv[1], 'w'))\n",
+    )
+    umask = os.umask(0o002)  # a group-shared umask: the fill still seals its directory
+    try:
+        opt2_pycache.refresh(sys.executable)
+    finally:
+        os.umask(umask)
+    target = opt2_pycache.cache_dir()
+    assert (target / ".complete").is_file()
+    # Private while the compiler writes and the recorder imports, then readable by the servers.
+    assert mode_file.read_text(encoding="utf-8") == oct(0o700)
+    assert target.stat().st_mode & 0o777 == 0o755  # nobody else may swap helper-codegen.bin
+    flags = json.loads((target / "helper-codegen.bin").read_text(encoding="utf-8"))
+    # The servers' own flags, over the bytecode this fill just compiled.
+    assert flags["optimize"] == 2 and flags["columns"] is False
+    assert flags["writes"] is False  # only the fill's own compile adds bytecode
+    assert Path(flags["prefix"]).parent == target.parent
+    assert Path(flags["prefix"]).name.startswith(".fill-")
+
+
+@_POSIX_ONLY
+def test_a_failed_recording_still_completes_the_cache(packaged, tmp_path, monkeypatch, caplog):
+    src = tmp_path / "src"
+    _module(src)
+    _script(tmp_path, monkeypatch, _compile_src(src))
+    _fake_recorder(tmp_path, monkeypatch, "raise SystemExit(3)\n")
+    opt2_pycache.refresh(sys.executable)
+    target = opt2_pycache.cache_dir()
+    assert (target / ".complete").is_file()
+    assert _server_import(src, target) == "real"
+    assert not (target / "helper-codegen.bin").exists()
+    assert "codegen not recorded (3)" in caplog.text
+    assert sorted(p.name for p in target.parent.iterdir()) == [target.name]  # no log left
+
+
+@_POSIX_ONLY
+def test_a_recording_the_gateways_exit_ended_completes_nothing(packaged, tmp_path, monkeypatch):
+    """The next start fills again, and records the codegen this one did not."""
+    src = tmp_path / "src"
+    _module(src)
+    _script(tmp_path, monkeypatch, _compile_src(src))
+    monkeypatch.setattr(opt2_pycache._compile, "stopping", False)
+
+    def stopped(*_args) -> None:
+        opt2_pycache._compile.stopping = True
+
+    monkeypatch.setattr(opt2_pycache, "_record_codegen", stopped)
+    opt2_pycache.refresh(sys.executable)
+    target = opt2_pycache.cache_dir()
+    assert not target.exists()
+    assert list(target.parent.iterdir()) == []
 
 
 @_POSIX_ONLY

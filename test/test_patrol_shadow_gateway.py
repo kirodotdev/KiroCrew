@@ -42,6 +42,7 @@ def _loop(loop_id="nl-1", board="chat-conductor", **over):
         approval_stalled=False,
         last_fire_ts=100.0,
         created_ts=50.0,
+        next_due_ts=0.0,
         ledger_seen_fp="",
         consecutive_start_failures=0,
         consecutive_failed_cycles=0,
@@ -57,6 +58,7 @@ class _Svc:
         self.observers = []
 
     _memory_held: dict = {}
+    _rearm_fail_count: dict = {}
 
     def list_all(self):
         return list(self.loops)
@@ -68,9 +70,16 @@ class _Svc:
 class _Recorder:
     def __init__(self):
         self.fires: list[OldFire] = []
+        self.notes: list[tuple] = []
 
     def note_old_fire(self, fire):
         self.fires.append(fire)
+
+    def note_turn_end(self, board, at):
+        self.notes.append(("turn_end", board, at > 0))
+
+    def note_old_tick(self, board, kind):
+        self.notes.append(("tick", board, kind))
 
     def note_old_charge(self, *_args):
         pass
@@ -181,28 +190,16 @@ class _StopRun(BaseException):
 
 
 class _Steps:
-    """A source whose first tick fails and whose next call ends the run."""
+    """A source whose first look fails and whose next one ends the run."""
 
-    def __init__(self, delay_fails: bool = False):
+    def __init__(self):
         self.calls: list[str] = []
-        self._delay_fails = delay_fails
 
-    def next_delay(self):
-        if self._delay_fails:
-            raise OSError("store unreadable")
-        return 0.0
-
-    def _step(self, name):
-        self.calls.append(name)
-        if len(self.calls) == 1 and not self._delay_fails:
+    def poll(self, _patrols):
+        self.calls.append("poll")
+        if len(self.calls) == 1:
             raise RuntimeError("tick defect")
         raise _StopRun()
-
-    def tick(self, _patrols):
-        self._step("tick")
-
-    def pushed(self, _patrols):
-        self._step("pushed")
 
     def note_old_charge(self, *_args):
         pass
@@ -211,7 +208,6 @@ class _Steps:
 def test_a_failed_tick_is_logged_and_the_next_one_still_runs(monkeypatch):
     from kiro_crew.events import ledger_source
 
-    monkeypatch.setattr(ledger_source, "TICK_SECS", 1e6)  # flake-ok: never due, push window only
     monkeypatch.setattr(ledger_source, "PUSH_POLL_SECS", 0.0)
     source = _Steps()
     shadow = patrol_shadow.PatrolShadow(_Svc([_loop()]), source)  # type: ignore[arg-type]
@@ -222,23 +218,46 @@ def test_a_failed_tick_is_logged_and_the_next_one_still_runs(monkeypatch):
 
     asyncio.run(run())
     shadow.close()
-    assert source.calls == ["tick", "pushed"], "the regular tick, then a push window"
+    assert source.calls == ["poll", "poll"], "a failed look, then the next window"
 
 
-def test_an_unreadable_first_delay_waits_one_interval(monkeypatch):
-    from kiro_crew.events import ledger_source
+def test_a_delivered_turns_end_is_the_first_deadline_after_its_fire():
+    loop = _loop()
+    recorder = _Recorder()
+    shadow = patrol_shadow.PatrolShadow(_Svc([loop]), recorder)  # type: ignore[arg-type]
+    shadow.on_event("updated", loop)
+    loop.monitor.wakes = 1
+    shadow.on_event("fired", loop)
+    shadow.on_event("updated", loop)
+    loop.next_due_ts = 4000.0
+    shadow.on_event("updated", loop)
+    shadow.on_event("updated", loop)
+    shadow._pool.shutdown(wait=True)
+    assert recorder.notes == [("turn_end", "chat-conductor", True)], "one end per delivered turn"
 
-    monkeypatch.setattr(ledger_source, "TICK_SECS", 0.0)
-    source = _Steps(delay_fails=True)
-    shadow = patrol_shadow.PatrolShadow(_Svc([]), source)  # type: ignore[arg-type]
 
-    async def run():
-        with pytest.raises(_StopRun):
-            await asyncio.wait_for(shadow.run(), timeout=default_timeout())
-
-    asyncio.run(run())
-    shadow.close()
-    assert source.calls == ["tick"]
+def test_the_old_sides_quiet_and_refused_ticks_are_handed_on():
+    loop = _loop(quiet_streak=3)
+    svc = _Svc([loop])
+    svc._rearm_fail_count = {}
+    recorder = _Recorder()
+    shadow = patrol_shadow.PatrolShadow(svc, recorder)  # type: ignore[arg-type]
+    shadow.on_event("updated", loop)
+    loop.monitor.quiet_streak = 4
+    shadow.on_event("updated", loop)
+    svc._rearm_fail_count = {"nl-1": 1}
+    shadow.note_refusals()
+    shadow.note_refusals()
+    svc._rearm_fail_count = {"nl-1": 2}
+    shadow.note_refusals()
+    svc._rearm_fail_count = {}
+    shadow.note_refusals()
+    shadow._pool.shutdown(wait=True)
+    assert recorder.notes == [
+        ("tick", "chat-conductor", "quiet"),
+        ("tick", "chat-conductor", "refused"),
+        ("tick", "chat-conductor", "refused"),
+    ]
 
 
 def test_a_record_that_fails_is_dropped_not_raised():
@@ -322,3 +341,13 @@ def test_the_shadow_wakes_nobody(tmp_path):
         (item_id, "report:question")
     ]
     assert asked == [], "the shadow asked the service for something besides its loops"
+
+
+def test_the_service_fields_the_shadow_reads_exist(tmp_path):
+    """The shadow reads two service fields by name; a rename must fail here, not turn
+    its refused-tick count and busy check silently to zero."""
+    from kiro_crew.autonudge import AutoNudgeService
+
+    svc = AutoNudgeService(base_dir=tmp_path / "nudges", slot_running=lambda key: key == "busy")
+    assert svc._rearm_fail_count == {}
+    assert patrol_shadow._turn_running(svc, "busy") and not patrol_shadow._turn_running(svc, "x")

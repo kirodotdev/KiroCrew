@@ -44,6 +44,17 @@ async def _review_rejects(r, s, sessions, agent, session_key="", *, ctx=None, **
     return False
 
 
+def _review_rejects_once():
+    """A review that rejects the step's first run and passes its re-run."""
+    calls: list[dict] = []
+
+    async def _review(r, s, *args, **kw):
+        calls.append(kw)
+        return len(calls) > 1 or await _review_rejects(r, s, *args)
+
+    return _review
+
+
 @pytest.mark.asyncio
 async def test_a_failed_rerun_after_a_review_rejection_sends_the_failure_notice(
     tmp_path: Path,
@@ -111,7 +122,7 @@ async def test_a_passing_rerun_after_a_review_rejection_sends_no_failure_notice(
     step = Step(index=1, title="Add widgets", description="d")
     run.tasks = [step]
 
-    with patch("kiro_crew.task_executor.self_review", side_effect=_review_rejects):
+    with patch("kiro_crew.task_executor.self_review", side_effect=_review_rejects_once()):
         success = await runner._execute_single_task(run, step, "key")
 
     assert success is True
@@ -216,7 +227,7 @@ async def test_a_rejected_step_is_told_what_it_already_did(tmp_path: Path, rever
     run.tasks = [step]
 
     with (
-        patch("kiro_crew.task_executor.self_review", side_effect=_review_rejects),
+        patch("kiro_crew.task_executor.self_review", side_effect=_review_rejects_once()),
         patch("kiro_crew.git_coord.commit_step", AsyncMock(return_value="abc123")),
         patch("kiro_crew.git_coord.revert_step", AsyncMock()) as revert,
     ):
@@ -229,6 +240,59 @@ async def test_a_rejected_step_is_told_what_it_already_did(tmp_path: Path, rever
     assert ("Its commit was then taken back" in again) is reverted
     assert revert.await_count == int(reverted)
     assert step.resume_hint == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("git", ["", "committed", "commit refused"])
+async def test_a_rerun_the_review_rejects_again_fails_the_step(tmp_path: Path, git: str) -> None:
+    """Neither a folder without git nor changed files show that the re-run succeeded."""
+    sessions = _make_mock_sessions()
+    provider, turns = _provider_done_then_raising(fail_from=99)
+    sessions.get_or_create = AsyncMock(return_value=(provider, True, False))
+    runner = TaskRunner(sessions=sessions, auto_test=False, work_dir=tmp_path)
+    notify = runner._notify = AsyncMock()
+    run = TaskRun(spec_path=str(tmp_path / "t.md"), spec_content="s", status="running")
+    step = Step(index=1, title="Deploy", description="run the check, it must exit 0")
+    run.tasks = [step]
+
+    run.branch_name = "kirocrew/task/t" if git else ""
+    coord = MagicMock(
+        left_run_branch=AsyncMock(return_value=False),
+        commit_step=AsyncMock(
+            side_effect=["sha1", RuntimeError("hook")] if "refused" in git else None
+        ),
+        revert_step=AsyncMock(return_value=True),
+        snapshot=AsyncMock(return_value="tip"),
+        mark_step_start=AsyncMock(),
+    )
+    with (
+        patch("kiro_crew.task_executor.git_coord", coord),
+        patch("kiro_crew.task_executor.self_review", side_effect=_review_rejects) as review,
+    ):
+        assert await runner._execute_single_task(run, step, "key") is False
+
+    assert step.status == StepStatus.FAILED
+    assert len(turns) == 2 and review.await_count == 2
+    asked = {k: v for k, v in review.await_args.kwargs.items() if k != "ctx"}
+    refused = {"commit_failed": True} if git == "commit refused" else {}
+    assert asked == {"need_verdict": True, **refused}
+    assert "widgets.py is never imported" in step.resume_hint
+    titles = [c.args[0] for c in notify.await_args_list]
+    assert titles.count("Error: Task 1/1 failed") == 1 and "Done: Task 1/1" not in titles
+
+
+@pytest.mark.parametrize("diff", ["", "+++ b/a.txt\n+a\n"], ids=["no diff", "diff"])
+def test_a_review_reads_what_the_step_said_about_its_own_failure(diff: str) -> None:
+    from kiro_crew.task_review_verdict import _REPORT_SHOWN, step_review_prompt
+
+    step = Step(index=1, title="Deploy", description="run ./deploy_check.sh, it must exit 0")
+    assert "Own Report" not in step_review_prompt(step, diff, [])
+
+    step.result = "x" * _REPORT_SHOWN + "deploy_check.sh ended with exit code 3."
+    prompt = step_review_prompt(step, diff, [])
+    assert "deploy_check.sh ended with exit code 3." in prompt
+    assert "x" * _REPORT_SHOWN not in prompt
+    assert "marks the step\nas failed" in prompt and "false and name the failure" in prompt
 
 
 def test_a_review_with_no_diff_knows_the_step_and_that_it_may_leave_no_file() -> None:
@@ -266,7 +330,7 @@ async def test_a_rejected_step_keeps_the_hint_until_it_passes(tmp_path: Path, en
     tests = AsyncMock(side_effect=[(True, ""), (False, "1 failed"), (True, ""), (True, "")])
 
     with (
-        patch("kiro_crew.task_executor.self_review", side_effect=_review_rejects) as review,
+        patch("kiro_crew.task_executor.self_review", side_effect=_review_rejects_once()) as review,
         patch("kiro_crew.task_executor.run_tests", tests),
     ):
         done = await runner._execute_single_task(run, step, "key")

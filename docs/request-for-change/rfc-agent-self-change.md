@@ -1,5 +1,6 @@
 ---
 title: Agent self-change — an agent changes its own Kiro Crew from the chat it is in
+summary: "Accepted 2026-12-28 by maintainer bolichen97 in [the design sign-off on #61009](https://github.com/kirodotdev/KiroCrew/pull/61009#issuecomment-8137384658); nothing built. An agent changes its own Kiro Crew from the chat it is in, through a card the person presses in every mode, and restarts only when nothing else can load the change. Chinese version: [rfc-agent-self-change.zh-CN.md](rfc-agent-self-change.zh-CN.md). Plan: [plans/2026-12-28-agent-self-change.md](plans/2026-12-28-agent-self-change.md)."
 status: accepted
 author: bolichen97
 created: 2026-12-28
@@ -49,7 +50,11 @@ Example: "Connect GitHub, and tell me when someone comments on my pull requests.
 1. The agent searches the app registry and the MCP registry and says in one line
    what it will add.
 2. A card appears in the chat. It shows what changes and, for an app, every agent
-   tool and permission the app asks for. The person presses **Apply**.
+   tool and permission the app asks for. The person presses **Apply**, which approves
+   the agent tools and installs the app, and the install approves the permissions an
+   install always approves; a permission an install never approves (a connection
+   call, the browser, a Bot) is approved on the app's page, and an app that asks to
+   approve tool calls in chats gets no card.
 3. A sign-in the change needs (OAuth, a token, a password) is a field or a button on
    the same card. It opens the provider's window, and the card turns done when the
    sign-in completes.
@@ -73,7 +78,7 @@ derives the preview, the risk, the apply plan and the undo.
 | Hooks, schedules, workflows | `hook.create`, `schedule.create`, `schedule.update`, `workflow.save`, `workflow.update` |
 | Bots | `crewmate.*` |
 | Connections, secrets | `connection.connect`, `secret.save` |
-| **Apps (new)** | install from the official registry or a registry the owner added, update, uninstall, enable, disable. The card lists the app's agent tools and grants; the press approves them, the same per-tool approval the app's page gives today |
+| **Apps (new)** | install from the official registry or a registry the owner added, update, uninstall, enable, disable. The card lists the app's agent tools and its other grants; the press approves the agent tools, the same per-tool approval the app's page gives today, the install approves the grants every install approves, and a grant an install never approves stays waiting for its own disclosure on the app's page |
 | **Skills (new)** | install a skill from the skill registry, remove one |
 | **Plugins (new)** | import a Claude Code or Codex plugin as an app (the existing `kirocrew app import`) |
 | **Restart (new)** | raised by the gateway itself, never chosen by the agent (see [When a restart cannot be avoided](#when-a-restart-cannot-be-avoided)) |
@@ -155,7 +160,7 @@ restore earlier versions. Saying "undo that" makes the agent raise the reverse c
 | A skill | At once: a gateway write clears the skill loader's cache |
 | An MCP server for the asking chat | In the continuation turn below |
 | An MCP server for other open chats | At their next turn |
-| A shared MCP server, or one on a Bot's worker | At once: the MCP gateway daemon admits a new launch target while it runs, where today it reads its targets only at start |
+| A shared MCP server, or one on a Bot's worker | At once: the running MCP gateway daemon takes a new server's launch in place (`replace-targets`), and other servers' calls go on. A Bot's second launch of a server the daemon already serves cannot be taken in place: that save restarts the shared MCP servers for the whole gateway, and its preview says so before the press |
 | An app | At once: enable starts its backend; its tools reach the asking chat in the continuation turn |
 | Hooks, schedules, workflows, Bots, templates | At once |
 | A setting | Within the live watcher's reload, unless it is one of the [settings that need a restart](#settings-that-need-a-restart) |
@@ -215,16 +220,17 @@ gateway cannot load live makes the card a restart card.
 ## Settings that need a restart
 
 Of the 1,075 settings, 110 are marked `restart=True`. Checked against their readers,
-only four are process-level. The rest become live, or restart one part of Kiro Crew
-at the press instead of all of it.
+only four are process-level. Most of the rest become live, or restart one part of Kiro
+Crew at the press instead of all of it. 37 keep the mark: the three read only at start,
+and 34 that take the restart card, 30 of them for now (listed below).
 
 | Verdict | Count | What it takes |
 |---|---|---|
 | Already live: the mark is stale | 3 | Drop the mark |
-| Live with a small change | 36 | A re-read at use or an applier, with the mark dropped: `config/live.py` refuses an applier under a marked path |
-| One part restarts, not Kiro Crew | 64 | Restart that part at the press (table below) |
+| Live with a small change | 33 | A re-read at use or an applier, with the mark dropped: `config/live.py` refuses an applier under a marked path |
+| One part restarts, not Kiro Crew | 37 | Restart that part at the press (table below) |
 | Read only at start | 3 | Saved now, used at the next start; no restart card, the card says when it takes effect |
-| A restart of Kiro Crew | 4 | The restart card |
+| A restart of Kiro Crew | 34 | The restart card |
 
 **Already live:** `agent.start_collect_timeout_secs`; `knowledge.extraction_effort`
 (the pool re-reads it when it restarts; a pool that never scales down also recycles
@@ -239,34 +245,28 @@ on a change); `whatsapp.db_path` (nothing reads it).
   shrink on its semaphore.
 - `hooks.confirm_tools`, `mcp.honour_auto_approve`: rebuild the agent specs on change.
 - `taskrunner.require_verification`, `taskrunner.test_command`: re-read at each run.
-- dashboard: `idle_slot_sweep_days`, `loop_stall_exit_after_secs`,
-  `restore_window_minutes`, `surface_channel_sessions`; the `shared_crew` section
+- dashboard: `idle_slot_sweep_days`, `restore_window_minutes`,
+  `surface_channel_sessions`; the `shared_crew` section
   apart from its listeners (`typing_idle_seconds` and the admission fields, most of
   which already refresh every five seconds); `tailscale.allowed_logins`,
   `tailscale.bind_refresh_chains`, `tailscale.enabled`, `tailscale.https_port`,
   `tailscale.pin_scope`, `tailscale.trust_identity` (one holder for the tailnet
   trust, swapped whole).
-- `instances.tunnel_base_port`, `tunnel.relay_handle_email_domains`.
+- `tunnel.relay_handle_email_domains`.
 - mcp_gateway: `resource_subscriptions.enabled`,
   `resource_subscriptions.wake_window_secs`, `resource_subscriptions.wakes_per_day`,
   `event_subscriptions.enabled`.
 - channel_servers: `servers` (its `apply_config` already replaces only the changed
-  servers), `auto_event_subscriptions`, `auto_event_sessions`, `inboxes`,
-  `webhook_inbox`.
+  servers), `auto_event_subscriptions`, `auto_event_sessions`, `inboxes`.
 
 **One part restarts:**
 
 | Part | Settings | What its restart interrupts |
 |---|---|---|
-| The agent engines | `agent.kas_api_key_first`, `kas_api_key_sign_in`, `kas_auth`, `kas_control_plane_endpoint`, `kas_endpoint`, `kas_machine_env_drop`, `kas_region`, `kas_token_path`, `kas_persist_mcp_sign_in`, `native_skill_projection` | Each chat's engine is replaced, the way a sign-out already retires them; the chat carries on |
-| The MCP broker | every other `mcp_gateway.*` field, `mcp.extra_path_dirs` | In-flight shared calls fail after a short drain and are retried; open chats reconnect; a sign-in a backend held only in memory is lost |
-| The MCP subscription service | `mcp_gateway.resource_subscriptions.event_service`, `resource_subscriptions.remote_enabled` | Subscriptions are restored from their store |
-| Channel connections | `messaging.dm_scope`, `slack.transport`, `channel_servers.wakes` | The channel reconnects |
-| The cron pool | `cron.max_workers` | A new pool takes new runs; the old one finishes its runs |
-| Extra listeners | `dashboard.entry_port`, `shared_crew.ssm`, `shared_crew.ssm_port`, `shared_crew.tailnet_direct`, `shared_crew.tailnet_direct_https_port` | Connections on that port drop and reconnect |
-| The instances manager | `instances.enabled` | Open SSH tunnels to other instances |
-| The shared embedder | the 11 `memory.embed*` and `memory.ollama_*` fields | Memory search waits while the stores re-embed, through the path the Settings page already uses |
-| The tunnel and relay clients | `tunnel.enabled`, `name_mode`, `name_override`, `relay_lease_credential`, `relay_lease_region`, `relay_lease_token_type`, `relay_lease_url` | Remote viewers reconnect |
+| Each chat's agent (its Kiro Agent engine process) | `agent.kas_api_key_first`, `kas_api_key_sign_in`, `kas_auth`, `kas_control_plane_endpoint`, `kas_endpoint`, `kas_machine_env_drop`, `kas_region`, `kas_token_path`, `kas_persist_mcp_sign_in`, `native_skill_projection` | No running turn: a turn finishes on the engine it started on. Each chat's next turn starts on a new engine process, the way a sign-out already retires them, with the chat's history replayed into it; new chats, sub-agents and background runs start on new processes |
+| The shared MCP servers | every other `mcp_gateway.*` field, `mcp.extra_path_dirs` | A call a running turn has open to a shared server fails with a retryable error after a short drain; each chat's agent process restarts, a running one once its turn ends, and reloads its conversation; resource subscriptions resume from their store; a sign-in a shared server held only in memory is lost |
+| Resource subscriptions | `mcp_gateway.resource_subscriptions.event_service`, `resource_subscriptions.remote_enabled` | No chat: each held subscription reconnects and resumes from its store; an update still waiting out its wake window is dropped, and the next update wakes the chat |
+| The cron worker pool | `cron.max_workers` | Nothing: running and waiting runs finish on the old pool; the next one starts on a pool of the new size |
 
 The card names what the press will interrupt. A part restart needs no restart card.
 
@@ -279,6 +279,17 @@ The card names what the press will interrupt. A part restart needs no restart ca
 store also holds open), `tunnel.relay_enabled` (it chooses the tunnel provider when the
 platform context is composed, and is security-sensitive). `channel_servers.servers` under the Slack relay transport
 also waits for a restart.
+
+These 30 keep the restart card for now. The instances manager (`instances.enabled`,
+`instances.tunnel_base_port`), the 11 memory embedder fields (`memory.embed*`,
+`memory.ollama_*`; a live switch could clear every stored vector), the seven tunnel and relay
+client fields (`tunnel.enabled`, `name_mode`, `name_override`, `relay_lease_*`;
+security-sensitive), the extra listeners (`dashboard.entry_port`, read at boot, and
+`shared_crew.ssm`, `ssm_port`, `tailnet_direct`, `tailnet_direct_https_port`) and
+`dashboard.loop_stall_exit_after_secs` (the watchdog's alarm, paging grace and exit all
+derive from it). And four whose readers start once at boot: `messaging.dm_scope`
+(session-key counters), `slack.transport` (the whole transport), `channel_servers.wakes`
+(its durable store) and `channel_servers.webhook_inbox` (its waiting rows).
 
 **Adding a shared MCP server without resetting chats.** A broker restart applies a
 new set of shared servers today, but resets every open chat. The daemon's

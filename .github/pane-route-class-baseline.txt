@@ -42,9 +42,11 @@ DELETE /v1/crew/artifacts/{artifact_id}
 DELETE /v1/conversations/{conversation_id}
 DELETE /v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}
 DELETE /v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}
+DELETE /v1/crew/chats/{chat_id}/queue/{message_id}
 DELETE /v1/crew/owner/bots/{slug}
 DELETE /v1/crew/owner/bots/{slug}/goals/items/{goal_id}
 DELETE /v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}
+DELETE /v1/crew/owner/bots/{slug}/mcp-servers/{server}
 DELETE /v1/crew/owner/grants/{grant_id}
 DELETE /v1/crew/schedules/{schedule_id}
 DELETE /v1/files/{file_id}
@@ -285,6 +287,7 @@ GET /v1/crew/bots/{bot_id}/reports
 GET /v1/crew/capabilities
 GET /v1/crew/chats
 GET /v1/crew/chats/{chat_id}/items
+GET /v1/crew/chats/{chat_id}/queue
 GET /v1/crew/chats/{chat_id}/stream
 GET /v1/crew/events
 GET /v1/crew/grant
@@ -294,6 +297,9 @@ GET /v1/crew/owner/approvals/{approval_id}
 GET /v1/crew/owner/bots/{slug}/mcp-servers
 GET /v1/crew/owner/bots/{slug}/mcp-servers/{server}
 GET /v1/crew/owner/cards
+GET /v1/crew/owner/decision-cards
+GET /v1/crew/owner/decision-cards/{card_id}
+GET /v1/crew/owner/decision-cards/{card_id}/pictures/{name}
 GET /v1/crew/owner/grant-requests
 GET /v1/crew/owner/grant-requests/{request_id}
 GET /v1/crew/owner/grants
@@ -316,6 +322,7 @@ PATCH /api/security/soft-confirm-allows
 PATCH /v1/crew/artifacts/{artifact_id}
 PATCH /v1/crew/chats/{chat_id}
 PATCH /v1/crew/owner/bots/{slug}
+PATCH /v1/crew/owner/bots/{slug}/mcp-servers/{server}
 PATCH /v1/crew/owner/grants/{grant_id}
 PATCH /v1/crew/owner/settings
 PATCH /v1/crew/schedules/{schedule_id}
@@ -325,6 +332,7 @@ POST /api/agent-ask/{ask_id}/withdraw
 POST /api/agent-decision/open
 POST /api/agent-decision/{card_id}/withdraw
 POST /api/agent-decision/list
+POST /api/agent-decision/command-picture
 POST /api/agent-panel/dashboard/apply
 POST /api/agent-panel/dashboard/preview
 POST /api/agent-panel/dashboard/record
@@ -422,9 +430,9 @@ POST /api/chat/slots/{slot}/question/dismiss
 POST /api/chat/slots/{slot}/question/steer
 POST /api/chat/slots/{slot}/start-now
 POST /api/chat/slots/{slot}/terminal-run
+POST /api/chat/slots/{slot}/workflow-launch
 POST /api/chat/work-items/pull
 POST /api/cloud/launch/{id}/forget
-POST /api/computer-use/desktop-agent/addressed
 POST /api/computer-use/desktop-agent/ask
 POST /api/computer-use/desktop-agent/opened
 POST /api/computer-use/desktop-agent/panel-input
@@ -448,6 +456,7 @@ POST /api/deploy/profiles
 POST /api/deploy/recall
 POST /api/deploy/verify
 POST /api/desktop-agent-screen/clear
+POST /api/desktop-agent-screen/clear-items
 POST /api/desktop-agent-screen/draw
 POST /api/desktop-agent-sessions/open
 POST /api/gateway/live-target/cutover
@@ -488,6 +497,7 @@ POST /api/mcp/project-servers/approve
 POST /api/mediated-secret-capability
 POST /api/mediated-secret-request
 POST /api/member-records/{slug}
+POST /api/member-routing/decision
 POST /api/member/self/capabilities
 POST /api/member/self/goals/key-result
 POST /api/member/self/goals/read
@@ -546,6 +556,7 @@ POST /api/security/bots-missing/put-back
 POST /api/security/bots-missing/undo
 POST /api/security/config-pending/{leaf}/apply
 POST /api/security/config-pending/{leaf}/discard
+POST /api/security/tool-grants/later
 POST /api/security/tool-grants/remove
 POST /api/send-message
 POST /api/session-control/adopt
@@ -635,6 +646,7 @@ POST /v1/crew/chats
 POST /v1/crew/chats/{chat_id}/cancel
 POST /v1/crew/chats/{chat_id}/close
 POST /v1/crew/chats/{chat_id}/messages
+POST /v1/crew/chats/{chat_id}/queue/{message_id}/run
 POST /v1/crew/chats/{chat_id}/reopen
 POST /v1/crew/github/commands/{command_id}
 POST /v1/crew/knowledge/search
@@ -644,9 +656,11 @@ POST /v1/crew/owner/approvals/{approval_id}/decision
 POST /v1/crew/owner/bots/{slug}/avatar
 POST /v1/crew/owner/bots/{slug}/goals/items/{goal_id}/restore
 POST /v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}/restore
+POST /v1/crew/owner/bots/{slug}/mcp-servers
 POST /v1/crew/owner/bots/{slug}/restart
 POST /v1/crew/owner/bots/{slug}/wake
 POST /v1/crew/owner/cards/{card_id}/decision
+POST /v1/crew/owner/decision-cards/{card_id}/answer
 POST /v1/crew/owner/grant-requests/{request_id}/decision
 POST /v1/crew/owner/grants/{grant_id}/renew
 POST /v1/crew/owner/grants/{grant_id}/resume

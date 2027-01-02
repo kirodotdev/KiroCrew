@@ -1,13 +1,13 @@
 /**
- * What the desktop agent's orb shows, apart from how it is drawn: the ring
- * around the ghost, the slot beside it, and the face the menu bar item takes.
- * One ruling for all three, so the panel, its slot and the menu bar never
+ * What the desktop agent's icon shows, apart from how it is drawn: the ring
+ * around the ghost, the glyph of an ending on the pill beside it, and the face the
+ * menu bar item takes. One ruling for all three, so they never
  * disagree. Pure, so the page and its tests read the same rulings.
  *
  * - The ring has its own shape for each state (`OrbRing`), so no state rests
  *   on color alone; the words or a control on the face say the same.
- * - The slot is column B of every face: the outcome glyph (`OrbSlot`), where
- *   no stop stands. The stops are `faceRuling`'s.
+ * - The slot is the start of the pill's first row: the outcome glyph (`OrbSlot`),
+ *   where no stop stands.
  * - The icon's mark (`IconMark`) says what waits, how a run ended or what is
  *   wrong while nobody attends to the panel, each by a shape of its own.
  * - The menu bar face (`TrayFace`) shows a card that waits as a bell, a
@@ -33,7 +33,7 @@ export type OrbRing =
   | 'error'
   | 'attention'
 
-/** The glyph column B shows, or none. */
+/** The glyph the slot shows, or none. */
 export type OrbSlot =
   | 'none'
   | 'done'
@@ -112,9 +112,9 @@ export function orbRing(s: OrbState): OrbRing {
   return 'none'
 }
 
-/** Column B's glyph for *s*: an ending's, the voice's state, or none: a live
- *  run and a listening face hold a stop there (`faceRuling`). Voice off and a blocked microphone hold nothing: the notes line under the
- *  face says each, with its own icon. */
+/** The slot's glyph for *s*: an ending's, the voice's state, or none: a live
+ *  run and a listening face hold a stop there. Voice off and a blocked microphone
+ *  hold nothing: the notes line under the row says each, with its own icon. */
 export function orbSlot(s: OrbState): OrbSlot {
   if (s.live) return 'none'
   if (s.ending) return ENDING_SLOT[s.ending]

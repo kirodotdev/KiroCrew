@@ -218,6 +218,12 @@ def denied_rule_for(app: AppRef, bot_name: str = "") -> DeniedApp | None:
     return None
 
 
+def is_ours(app: AppRef, bot_name: str = "") -> bool:
+    """Is *app* Kiro Crew itself, or a window that shows its dashboard?"""
+    rule = denied_rule_for(app, bot_name)
+    return rule is not None and rule.category == CATEGORY_KIROCREW_SELF
+
+
 def _deny_subjects(app: AppRef) -> tuple[tuple[str, ...], tuple[str, ...], str]:
     """``(bundle subjects, name subjects, title)`` the deny paths test *app* by.
 
@@ -450,8 +456,9 @@ def check_input_target(
        the same generic matchers the bash gate uses. This is explicitly a
        SECOND layer, not the primary control: the maintainers' own position
        (recorded in ``security.py``) is that chasing shell-parser completeness
-       in a text matcher is a losing game, which is why terminals are refused
-       wholesale by :func:`check_app`. The residual false-positive risk (prose
+       in a text matcher is a losing game. No rule here or in :func:`check_app`
+       refuses a terminal, so what is typed into one reaches a shell with this
+       scan alone. The residual false-positive risk (prose
        that happens to look like a destructive command) is accepted: these
        patterns are command-shaped, and refusing to type is recoverable while
        typing ``rm -rf`` into a shell is not.

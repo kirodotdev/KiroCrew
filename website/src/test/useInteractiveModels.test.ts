@@ -6,7 +6,7 @@ import { api } from '../api/client'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { resolve } from 'node:path'
 
-import { effortToCarry, filterInteractiveModels, legacyCodexEffort, normalizeHiddenModels, shouldSeparateModelEffort, switchGroupedModel, useModelPickerConfigured, useModelPickerHiddenModelsQuery } from '../hooks/useInteractiveModels'
+import { effortToCarry, filterInteractiveModels, legacyCodexEffort, modelIdToPin, modelIdToSend, normalizeHiddenModels, shouldSeparateModelEffort, switchGroupedModel, useModelPickerConfigured, useModelPickerHiddenModelsQuery } from '../hooks/useInteractiveModels'
 
 const MODELS = [
   { name: 'auto', description: '' },
@@ -124,6 +124,54 @@ describe('interactive model visibility', () => {
     ]
     expect(filterInteractiveModels(codexModels, [], [], true).map(model => model.name))
       .toEqual(['gpt-6-sol', 'gpt-6-astra', 'claude-opus-4.8[1m]'])
+  })
+
+  it('groups effort levels Crew does not name itself, such as ultra', () => {
+    // codex-acp 2.18.0 builds one `<model>[<effort>]` id per level Codex reports
+    // for the model, and its own level order runs none..ultra.
+    const levels = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
+    const codexModels = [
+      ...levels.map(level => ({ name: `us.openai.gpt-6.3-astra[${level}]` })),
+      { name: 'claude-opus-4.8[1m]' },
+    ]
+    expect(shouldSeparateModelEffort(true, [{ name: 'gpt-6.3-astra[ultra]' }])).toBe(true)
+    expect(filterInteractiveModels(codexModels, [], [], true).map(model => model.name))
+      .toEqual(['us.openai.gpt-6.3-astra', 'claude-opus-4.8[1m]'])
+  })
+
+  it('shows an old pair pin\'s level but carries only a standard one into a model pick', () => {
+    // A level outside the standard five is refused until a session advertises
+    // it, and a refused carry would abort the model pick it rides on.
+    expect(legacyCodexEffort('us.openai.gpt-6.3-astra[ultra]', '', true)).toBe('ultra')
+    expect(effortToCarry('us.openai.gpt-6.3-astra[ultra]', '', null, false, true)).toBeNull()
+    expect(effortToCarry('us.openai.gpt-6.3-astra[max]', '', null, false, true)).toBe('max')
+  })
+
+  it('writes an old non-standard pair pin itself when its own row is picked again', () => {
+    const pin = 'us.openai.gpt-6.3-astra[ultra]'
+    const astra = 'us.openai.gpt-6.3-astra'
+    const listed = [{ name: `${astra}[high]` }, { name: pin }]
+    expect(modelIdToSend(pin, '', astra, null, false, true, listed)).toBe(pin)
+    expect(modelIdToSend(pin, '', 'us.openai.gpt-6.3-sol', null, false, true, listed)).toBe('us.openai.gpt-6.3-sol')
+    expect(modelIdToSend(pin, '', astra, 'high', false, true, listed)).toBe(astra)
+    expect(modelIdToSend(pin, '', astra, null, true, true, listed)).toBe(astra)
+    expect(modelIdToSend(pin, 'high', astra, null, false, true, listed)).toBe(astra)
+    expect(modelIdToSend('us.openai.gpt-6.3-astra[max]', '', astra, 'max', false, true, listed)).toBe(astra)
+  })
+
+  it('pins an old non-standard pair pin to the agent as itself while it is advertised', () => {
+    const pin = 'us.openai.gpt-6.3-astra[ultra]'
+    const astra = 'us.openai.gpt-6.3-astra'
+    expect(modelIdToPin(pin, true, [{ name: pin }])).toBe(pin)
+    expect(modelIdToPin(pin, true, [{ name: `${astra}[high]` }])).toBe(astra)
+    expect(modelIdToPin(`${astra}[max]`, true, [{ name: `${astra}[max]` }])).toBe(astra)
+    expect(modelIdToPin(pin, false, [{ name: pin }])).toBe(pin)
+  })
+
+  it('sends the picked model when an old pair pin is no longer advertised', () => {
+    const listed = [{ name: 'us.openai.gpt-6.3-astra[low]' }, { name: 'us.openai.gpt-6.3-astra[high]' }]
+    expect(modelIdToSend('us.openai.gpt-6.3-astra[ultra]', '', 'us.openai.gpt-6.3-astra', null, false, true, listed))
+      .toBe('us.openai.gpt-6.3-astra')
   })
 
   it('uses an advertised base model for its own description and price', () => {

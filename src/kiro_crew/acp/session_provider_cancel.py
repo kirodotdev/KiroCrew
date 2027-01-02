@@ -30,16 +30,22 @@ if TYPE_CHECKING:
 logger = logging.getLogger("kiro_crew.acp.session_provider")
 
 
-async def cancel(self: AcpSessionProvider, *, wait_ack_timeout: float = 0.0) -> CancelOutcome:
+async def cancel(
+    self: AcpSessionProvider, *, wait_ack_timeout: float = 0.0, recovery: bool = False
+) -> CancelOutcome:
     """Cancel the current turn, or end its wait at the request limit gate."""
     if request_limit_gate.abort_waiting(self._handle):
         return "acked"
     if not self._handle.is_turn_active:
+        if recovery:
+            return await self.cancel_untracked_turn(
+                wait_ack_timeout=wait_ack_timeout, recovery=True
+            )
         return await self.cancel_untracked_turn(wait_ack_timeout=wait_ack_timeout)
     if not capabilities_for(self.backend).keeps_history_on_cancel:
         self.essential_delivery.invalidate()
     try:
-        await self._handle.cancel(grace_secs=wait_ack_timeout)
+        await self._handle.cancel(grace_secs=wait_ack_timeout, recovery=recovery)
         if wait_ack_timeout > 0:
             done = await self._handle.wait_turn_done(timeout=wait_ack_timeout)
             # A turn the handle ended itself because the agent never

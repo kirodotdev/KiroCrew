@@ -1185,6 +1185,26 @@ class TestScheduledDedupCadence:
         assert all(c["max_fuzzy_bucket"] == SCHEDULED_FUZZY_BUCKET_CAP for c in calls)
 
     @pytest.mark.asyncio
+    async def test_the_preview_log_escapes_control_codes_in_file_names(self, store, caplog):
+        w = self._watcher(store)
+        w._sweep_count = 4
+        title = "notes\x1b]0;owned\x07.md"
+        with (
+            patch("kiro_crew.knowledge.watcher.KiroCrewConfig") as cfg,
+            patch(
+                "kiro_crew.knowledge.watcher.dedup_sweep",
+                return_value=[{"loser": title, "winner": "b.md", "reason": "exact"}],
+            ),
+            caplog.at_level("WARNING", logger="kiro_crew.knowledge.watcher"),
+        ):
+            cfg.load.return_value = self._cfg(4)
+            await w._maybe_dedup_sweep()
+        text = caplog.text
+        assert "PREVIEW ONLY" in text
+        assert "\x1b" not in text and "\x07" not in text
+        assert repr(title) in text
+
+    @pytest.mark.asyncio
     async def test_a_failed_pass_does_not_arm_the_applying_one(self, store):
         """A raised sweep must not consume the preview: the next pass would delete
         without anything ever having been logged."""

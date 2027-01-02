@@ -98,6 +98,25 @@ function appBundlePath(resourcesPath) {
 }
 
 /**
+ * The real .app that a translocated copy is a view of, read from `mount` output:
+ * `/Applications/Foo.app on /private/var/.../AppTranslocation/<UUID> (nullfs, ...)`.
+ *
+ * @param {string} resourcesPath  process.resourcesPath of the translocated copy
+ * @param {string} mountTable     what /sbin/mount printed
+ * @returns {string} the source bundle, or "" when no line names it
+ */
+function translocationSource(resourcesPath, mountTable) {
+  if (typeof resourcesPath !== "string" || typeof mountTable !== "string") return "";
+  // /var is a link to /private/var, and either spelling can be handed over.
+  const real = (p) => (p.startsWith("/private/") ? p.slice("/private".length) : p);
+  for (const line of mountTable.split("\n")) {
+    const found = /^(\/.+\.app) on (\/.+\/AppTranslocation\/[^/]+) \(nullfs[,)]/.exec(line);
+    if (found && real(resourcesPath).startsWith(real(found[2]) + "/")) return found[1];
+  }
+  return "";
+}
+
+/**
  * The directory an install must be able to write in order to replace this bundle:
  * the parent of the .app itself. Given a resourcesPath
  * (`/x/Foo.app/Contents/Resources`) that is `/x`.
@@ -273,6 +292,7 @@ function describeLinuxInstall(kind, { imageWritable = true, packageFormat = "" }
 module.exports = {
   classifyBundleLocation,
   appBundlePath,
+  translocationSource,
   containingDirForBundle,
   canInstallUpdates,
   shouldOfferRelocation,

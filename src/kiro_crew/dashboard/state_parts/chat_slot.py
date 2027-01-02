@@ -11,7 +11,7 @@ from kiro_crew.approval_mode_policy import session_mode_permitted
 from kiro_crew.dashboard import deferred_steer
 from kiro_crew.dashboard import run_clock as _run_clock
 from kiro_crew.dashboard.bot_worker_jobs import note_trust_lost
-from kiro_crew.dashboard.chat_trust_restart import note_trust_changed
+from kiro_crew.dashboard.chat_trust_restart import clear_own_mode, note_trust_changed
 from kiro_crew.dashboard.recovery_replays import RecoveryReplays
 from kiro_crew.dashboard.side_state import SideState
 from kiro_crew.dashboard.slot_buffers import SlotBufferCoordinator
@@ -78,6 +78,7 @@ class _ChatSlot:
         "backend",
         "trigger_skills",
         "context_withheld",
+        "workflow_launch",
         "app_agent_owner",
         "reply_language",
         "session_title_notice",
@@ -104,6 +105,7 @@ class _ChatSlot:
         "_turn_admission_reserved",
         "_desktop_stopping",
         "_desktop_ask",
+        "_named_origins",
         "_turn_generation",
         "_run_started_at",
         "_run_started_wall",
@@ -115,6 +117,7 @@ class _ChatSlot:
         "_turns_started",
         "_unstarted_generation",
         "_stopped_generation",
+        "_pause_cut_owed",
         "_stopped_turn_ended",
         "_stopped_on",
         "_stop_check",
@@ -123,6 +126,7 @@ class _ChatSlot:
         "_handoff_mark",
         "_unsent_resends",
         "_wake_starting_task",
+        "_session_starting",
         "_turn_project_pin",
         "_chunk_seq",
         "event",
@@ -143,10 +147,13 @@ class _ChatSlot:
         "_deferred_approvals",
         "_late_answers",
         "_card_answers_out",
+        "_cards_refused",
         "_trust_held",
         "_trust_card_scoped",
         "_trust_owner_set",
         "_mode_own_pick",
+        "_own_mode",
+        "_panel_mode",
         "_trust_scope",
         "_trust_reads_held",
         "_posture_inherited",
@@ -188,6 +195,7 @@ class _ChatSlot:
         "_saved_created_by",
         "_unconfirmed_creator",
         "_lineage_minted",
+        "_workspace_from_bot",
         "_nest_parent",
         "_nest_minted",
         "_reports_to_creator",
@@ -204,6 +212,7 @@ class _ChatSlot:
         "_todo_recovery_pending",
         "_todo_rebuild_expected",
         "_mcp_report",
+        "_mcp_report_panel",
         "_mcp_report_session_id",
         "_tool_row_sessions",
         "_mcp_banner_shown",
@@ -243,6 +252,7 @@ class _ChatSlot:
         "_eager_spawn_reported_resume",
         "_eager_spawn_failures",
         "_eager_spawn_retry_at",
+        "_approve_for_me_missed_restarts",
         "_prefetch_ttl_task",
         "_dirty_flag",
         "_dirty_gen",
@@ -317,6 +327,7 @@ class _ChatSlot:
         "_last_turn_structural_terminal_loop_gen",
         "_last_turn_model_refused_loop_id",
         "_last_turn_model_refused_loop_gen",
+        "_last_turn_cause",
         "_prestream_exhausted_cycles",
         "_poisoned_reset_used",
         "_overflow_images_stripped",
@@ -349,6 +360,7 @@ class _ChatSlot:
         "_deferred_notes",
         "_dropped_note_ids",
         "_app",
+        "_grant_stop",
         "_human_seen",
         "_origin",
         "_pending_variants",
@@ -437,6 +449,7 @@ class _ChatSlot:
         "_steer_teammate_origin",
         "_turn_channel_narrowed",
         "_turn_out_of_memory",
+        "_app_rows_end",
         "_turn_foreign_steered",
         "_turn_steered",
         "_turn_takes_completion_steer",
@@ -447,6 +460,7 @@ class _ChatSlot:
         "_others_wrote",
         "_yolo_creator",
         "_wake_foreign_wrote",
+        "_cron_opener",
         "_wake_mark_restored",
         "_wake_card_wrote",
         "_turn_job_wake",
@@ -470,6 +484,8 @@ class _ChatSlot:
         "_kas_typed_mark",
         "_turn_wrote_text",
         "_turn_row",
+        "_asked_words",
+        "_typed_for_check",
         "_steer_admissions",
         "_steer_decision_strips",
         "_steer_possibly_delivered",
@@ -507,6 +523,11 @@ class _ChatSlot:
         "_row_redacted_memo",
         "_row_links_memo",
         "_slot_links_memo",
+        # When its last reply came, if that may hand the owner a command
+        # (``dashboard/run_yourself_fence.py``).
+        "_run_yourself_ts",
+        # The pictures its Bot drew for commands (``dashboard/command_pictures.py``).
+        "_command_pictures",
         # A per-slot record kept outside the slot (the code-channel sender record)
         # holds it weakly, so a closed slot is freed with everything it carries.
         "__weakref__",
@@ -527,6 +548,8 @@ class _ChatSlot:
     _row_redacted_memo: tuple[Any, ...] | None
     _row_links_memo: tuple[list[dict], list[dict]] | None
     _slot_links_memo: tuple[Any, ...] | None
+    _run_yourself_ts: str | None
+    _command_pictures: dict[str, Any]
 
     # Initialised by state_parts/slot_sidebar.py.
     _artifact: str
@@ -557,6 +580,7 @@ class _ChatSlot:
     backend: str
     trigger_skills: tuple[str, ...] | None
     context_withheld: frozenset[str]
+    workflow_launch: str
     app_agent_owner: str
     reply_language: str
     session_title_notice: dict[str, str] | None
@@ -611,12 +635,14 @@ class _ChatSlot:
     _saved_created_by: str
     _unconfirmed_creator: str
     _lineage_minted: bool
+    _workspace_from_bot: bool
     _nest_parent: str
     _nest_minted: bool
     _reports_to_creator: bool
     _work_aggregate: dict[str, Any] | None
     _revived_by: str
     _mcp_report: dict[str, Any] | None
+    _mcp_report_panel: dict[str, Any] | None
     _mcp_report_session_id: str
     _tool_row_sessions: dict[str, str]
     _mcp_banner_shown: dict[str, tuple[str, int, str]]
@@ -650,6 +676,7 @@ class _ChatSlot:
     _eager_spawn_reported_resume: bool
     _eager_spawn_failures: int
     _eager_spawn_retry_at: float
+    _approve_for_me_missed_restarts: int
     _prefetch_ttl_task: asyncio.Task[None] | None
     _slack_linked: bool
     _slack_channel: str
@@ -660,6 +687,8 @@ class _ChatSlot:
     _pending_thread_parent: tuple[str, str, str] | None
     _pending_memory_mode: str | None
     _app: str
+    #: In an app's own chat, why its grant ran no turn at the latest turn's admission.
+    _grant_stop: str
     _human_seen: bool
     _origin: str
     forked_from: str | None
@@ -697,6 +726,9 @@ class _ChatSlot:
     _desktop_stopping: bool
     #: The desktop panel's newest ask of this chat, until its words' turn (``desktop_run.Ask``).
     _desktop_ask: Any
+    #: The local ``host:port`` the owner named here, each after the session key that the chat
+    #: had then (``named_addresses``).
+    _named_origins: tuple[tuple[str, str], ...]
     _turn_generation: int
     # ``run_clock.now()`` when the first turn of the running run started, or
     # None between runs; the run's final ``chat_done`` reads and clears it.
@@ -720,6 +752,7 @@ class _ChatSlot:
     _turns_started: int
     _unstarted_generation: int
     _stopped_generation: int
+    _pause_cut_owed: bool
     _stopped_turn_ended: bool
     _stopped_on: Callable[[], object | None] | None
     _stop_check: Callable[[], bool] | None
@@ -728,6 +761,7 @@ class _ChatSlot:
     _handoff_mark: asyncio.Future[None] | None
     _unsent_resends: tuple[dict[str, Any], str, dict[str, Any]] | None
     _wake_starting_task: asyncio.Task[Any] | None
+    _session_starting: bool
     _turn_project_pin: tuple[int, str, str] | None
     _chunk_seq: int
     event: asyncio.Event
@@ -748,10 +782,13 @@ class _ChatSlot:
     _deferred_approvals: dict[str, DeferredApproval]
     _late_answers: dict[str, LateAnswer]
     _card_answers_out: int
+    _cards_refused: int
     _trust_held: bool
     _trust_card_scoped: bool
     _trust_owner_set: bool
     _mode_own_pick: bool
+    _own_mode: str
+    _panel_mode: str | None
     _trust_scope: str
     _trust_reads_held: bool
     _posture_inherited: bool
@@ -885,6 +922,7 @@ class _ChatSlot:
     _last_turn_structural_terminal_loop_gen: int
     _last_turn_model_refused_loop_id: str
     _last_turn_model_refused_loop_gen: int
+    _last_turn_cause: str
     _prestream_exhausted_cycles: float
     _poisoned_reset_used: bool
     _overflow_images_stripped: bool
@@ -920,6 +958,7 @@ class _ChatSlot:
     _steer_teammate_origin: dict[str, tuple[str, ...]]
     _turn_channel_narrowed: bool
     _turn_out_of_memory: bool
+    _app_rows_end: bool
     _turn_foreign_steered: bool
     _turn_steered: bool
     _turn_takes_completion_steer: bool
@@ -931,6 +970,7 @@ class _ChatSlot:
     #: The chat whose agent created this one (``yolo_lineage``). Memory only.
     _yolo_creator: "weakref.ref[Any] | None"
     _wake_foreign_wrote: bool
+    _cron_opener: str
     _wake_mark_restored: bool
     _wake_card_wrote: bool
     _turn_job_wake: bool
@@ -975,6 +1015,11 @@ class _ChatSlot:
     #: The row the running turn answers (its frozen ``_current_replay_message``);
     #: ``shared_crew.decisions.running_turn_initiator`` reads it.
     _turn_row: dict[str, Any] | None
+    #: What the person typed for the last prompt sent, kept in this process for a retry of
+    #: it (``turn_own_words.with_asked_words``), or ``""``.
+    _asked_words: str
+    #: The last turn's ``_typed_for_check``, kept in this process for a Continue of it.
+    _typed_for_check: "str | None"
     _steer_admissions: dict[str, dict]
     _steer_decision_strips: dict[str, dict]
     _steer_possibly_delivered: set[str]
@@ -1222,6 +1267,7 @@ class _ChatSlot:
     @workspace.setter
     def workspace(self, value: str) -> None:
         self._binding.workspace = value
+        self._workspace_from_bot = False
 
     @property
     def memory_store(self) -> str:
@@ -1406,6 +1452,7 @@ class _ChatSlot:
     # mode right away, so a grant ended just before a crash is not kept by the next boot.
     @_trust.setter
     def _trust(self, value: bool) -> None:
+        clear_own_mode(self, "trust", value)
         was = getattr(self, "_trust_held", False)
         self._trust_held = bool(value) and session_mode_permitted("trust")
         if self._trust_held != was:
@@ -1419,6 +1466,7 @@ class _ChatSlot:
 
     @_trust_reads.setter
     def _trust_reads(self, value: bool) -> None:
+        clear_own_mode(self, "trust_reads", value)
         was = getattr(self, "_trust_reads_held", False)
         self._trust_reads_held = bool(value) and session_mode_permitted("trust_reads")
         if self._trust_reads_held != was:
@@ -1753,6 +1801,7 @@ class _ChatSlot:
     set_mcp_report = _slot_session.set_mcp_report
     clear_mcp_report = _slot_session.clear_mcp_report
     mcp_report_payload = _slot_session.mcp_report_payload
+    mcp_report_panel_payload = _slot_session.mcp_report_panel_payload
     record_model_withheld = _slot_session.record_model_withheld
     record_served_model = _slot_session.record_served_model
     latch_crew_log_previous = _slot_session.latch_crew_log_previous

@@ -18,7 +18,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 // Kiro account is the first tab, so an address with no tab of its own lands there.
 vi.mock('../pages/developer/KiroAccountPanel', () => ({ KiroAccountPanel: () => <div data-testid="kiro-account-panel" /> }))
 vi.mock('../pages/settings/GeneralSettings', () => ({ GeneralSettings: () => <div data-testid="general-settings" /> }))
-vi.mock('../pages/settings/ImportPanel', () => ({ ImportPanel: () => null }))
+vi.mock('../pages/settings/ImportPanel', () => ({ ImportPanel: () => <div data-testid="import-panel" /> }))
 vi.mock('../pages/settings/MemoryPanel', () => ({ MemoryPanel: () => <div data-testid="memory-panel" /> }))
 vi.mock('../pages/settings/ChatPanel', () => ({ ChatPanel: () => <div data-testid="chat-panel" /> }))
 vi.mock('../pages/settings/DisplayPanel', () => ({ DisplayPanel: () => <div data-testid="display-panel" /> }))
@@ -265,6 +265,13 @@ describe('SettingsPage tabs', () => {
   it('sends an old bare ?view=memory link to Settings > Memory', () => {
     renderAt('/settings?view=memory&store=team&focus=lessons')
     expect(screen.getByTestId('loc').textContent).toBe('/settings/memory?store=team&focus=lessons')
+  })
+
+  it('draws the guide link of General at the foot of the page', () => {
+    renderAt('/settings/general')
+    const link = screen.getByRole('link', { name: 'Learn more' })
+    expect(link).toHaveAttribute('href', expect.stringMatching(/\/docs\/dashboard\.md#general$/))
+    expect(screen.getByTestId('import-panel').compareDocumentPosition(link)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
   })
 
   it('drops the memory store and focus when the rail picks another tab', () => {

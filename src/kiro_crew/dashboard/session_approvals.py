@@ -20,8 +20,9 @@ such a card covers the one call: a plain approve from a surface that shows no sc
 saved Always allow, a Trust press, an app's or a relayed pane's.
 
 The kinds live on the slot (``_ChatSlot._session_approvals``), in memory only: they
-end with the slot or a gateway restart, and never touch a settings file. A sub-agent
-reads the chat its spawn tree started from.
+end with the slot or a gateway restart, and never touch a settings file. A planned
+restart alone carries them to the next process, in a signed record
+(``kept_session_yeses``). A sub-agent reads the chat its spawn tree started from.
 """
 
 from __future__ import annotations
@@ -65,6 +66,21 @@ def note_session_yes(future: Any) -> None:
 def is_session_yes(future: Any) -> bool:
     """Whether the yes *future* took is for the session (:func:`note_session_yes`)."""
     return future in _SESSION_YES
+
+
+#: The futures whose "rejected" stands for a yes that could not be carried out.
+_FAILED_YES: weakref.WeakSet[Any] = weakref.WeakSet()
+
+
+def note_failed_yes(future: Any) -> None:
+    """Record, right before *future* takes a "rejected", that the person said yes."""
+    if future is not None and not future.done():
+        _FAILED_YES.add(future)
+
+
+def is_failed_yes(future: Any) -> bool:
+    """Whether the no *future* took is the host's (:func:`note_failed_yes`)."""
+    return future in _FAILED_YES
 
 
 def pass_session_yes(state: Any, approval_id: str, future: Any) -> None:

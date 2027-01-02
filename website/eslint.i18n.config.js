@@ -63,6 +63,12 @@ export default [
       // the module may contain ONLY paint data, so the filename IS the
       // boundary and its consumer (FolderGlyph.tsx) stays fully covered.
       'src/components/folderColorPaint.ts',
+      // A failed chunk's retry: its only string is Vite's `vite:preloadError` event
+      // name, dispatched so main.tsx takes its stale-chunk reload. Same named-boundary
+      // idiom as `folderColorPaint.ts` above. Verified copy-free: no render path and
+      // no user-visible text; its callers' notices stay covered. False-negative
+      // class, stated: copy added here would not be reported.
+      'src/lib/freshChunkImport.ts',
       // The memory graph's topic-name glow: one CSS `text-shadow` template of
       // lengths, `rgba()` and `var(--bg-elevated)`, never read as words. Same
       // named-boundary idiom as `folderColorPaint.ts` above. Stated as a
@@ -75,6 +81,17 @@ export default [
       // named-boundary idiom as `folderColorPaint.ts` above; copy added here
       // would not be reported. Its consumer `McpLoadingBar.tsx` stays covered.
       'src/pages/chat/mcpRingPaint.ts',
+      // The decision tray's paint: mask gradients, a clip polygon and a transition of
+      // lengths and theme-free colours, never read as words. Same named-boundary idiom
+      // as `folderColorPaint.ts` above; copy added here would not be reported. Its
+      // consumers `liftShadows.ts`, `realCard.ts`, `rowFade.ts` and `trayHold.ts` stay covered.
+      'src/decisionCards/tray/trayPaint.ts',
+      // A decision card's paint: the base stylesheet of its page, font stacks, system
+      // colour names, a clip polygon and the SVG markup of a filter, never read as
+      // words. Same named-boundary idiom as `folderColorPaint.ts` above; copy added here
+      // would not be reported. Verified copy-free -- no imports, no render path; its
+      // consumers `CardFrame.tsx` and `cardLook.ts` stay covered.
+      'src/decisionCards/cardPaint.ts',
       // The MCP App (SEP-1865) host theme token map: every string is a CSS custom
       // property name (`--bg`), a protocol variable key (`--color-text-primary`), a
       // CSS value (`400`, `9999px`) or the `color-mix()` wash template that derives
@@ -464,6 +481,13 @@ export default [
               // real copy ('Preview (', 'Rotate the image') is still reported.
               String.raw`^(?:(?:translate|translateX|translateY|rotate|scale|scaleX|scaleY|matrix)\(|px|deg|[-\d.%,\s()])+$`,
 
+              // The head of a page height built from a number, `calc(100dvh + ${n}px)`. It is
+              // written into el.style.height, not copy. The number is measured from the page
+              // while the phone's keyboard is up, so no stylesheet can know it. The whole-value
+              // `calc` shape below cannot match: interpolation cuts this one before its `)`.
+              // The plugin trims a string before it matches, so there is no space at the end.
+              String.raw`^calc\(100dvh \+$`,
+
               // A region-qualified BCP-47 language tag (`zh-CN`, `pt-PT`). These are
               // protocol identifiers handed to libraries that ship their own
               // translations (Excalidraw's `langCode`, Intl APIs), never rendered
@@ -717,6 +741,10 @@ export default [
               // that also holds a bracketed term is exempt. Copy does not take that
               // shape — a bracket in copy sits inside a phrase, not as a list member.
               '^(?=[^\\[]*\\[)(?:[a-z][a-z0-9]*|\\[[a-z\\-]+(?:[~|^$*]?=(?:"[^"]*"|\'[^\']*\'))?\\])(?:\\s*,\\s*(?:[a-z][a-z0-9]*|\\[[a-z\\-]+(?:[~|^$*]?=(?:"[^"]*"|\'[^\']*\'))?\\]))*$',
+              // A RESERVED MACHINE ID, e.g. `_typed`: one lowercase word behind an
+              // underscore, which marks a value no user-chosen id may take. Copy
+              // never opens with an underscore.
+              '^_[a-z]+$',
               // Identifiers, paths, URLs, mime types, storage keys.
               // camelCase identifiers only. A plain lowercase word must NOT be excluded
               // here: `saved`, `active` and `done` are all real UI copy, and a pattern of
@@ -1539,6 +1567,18 @@ export default [
   // centralizing suppression here exists to prevent.
   {
     files: ['src/components/commandBar/sessionFolder.ts'],
+    rules: {
+      'i18next/no-literal-string': 'off',
+    },
+  },
+
+  // DURABLE SERVER-SIDE NAMES ONLY, same category as `sessionFolder.ts` above: the
+  // KAS workflows chat-folder name (the key `ensureChatFolder` looks the folder up
+  // by, so a translation would fork a second folder per language) and the
+  // `Workflow: ` chat-title prefix the backend itself writes for workflow chats
+  // (`dashboard/workflow_inject.py`). Scoped to this one copy-free module.
+  {
+    files: ['src/components/workflows/kas/wireNames.ts'],
     rules: {
       'i18next/no-literal-string': 'off',
     },

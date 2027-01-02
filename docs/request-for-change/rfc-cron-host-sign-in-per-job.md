@@ -1,5 +1,6 @@
 ---
 title: Each scheduled job says whether it waits for the host sign-in
+summary: "Each scheduled agent job carries `wait_for_host_sign_in` (default true), which says whether it waits for an edition's host sign-in. On main since [#54918](https://github.com/kirodotdev/KiroCrew/pull/54918)."
 status: implemented
 author: buluoray
 created: 2026-12-17

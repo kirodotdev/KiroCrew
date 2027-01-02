@@ -1,5 +1,6 @@
 # A pod on an attached host gets the pods' key only after the owner acknowledges it for that host
 
+Summary: While pods sign in with the saved Kiro API key, a pod on an attached host gets it during `up`, sealed to the host for one wait, kept only in the host pods folder, and only after the machine owner acknowledged for that host the sentence that says so; every detach and every mode change away from the key removes it.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-22
 

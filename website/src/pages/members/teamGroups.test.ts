@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { CrewTeam, MemberRosterRow } from '../../api/client'
+import { deriveFollowUpOptions } from '../../app-sdk/protocol'
 import type { ChatMessage } from '../../types'
 import {
   NO_TEAM_ID,
@@ -97,6 +98,50 @@ describe('collapsed-team persistence', () => {
 })
 
 describe('unansweredQuestion', () => {
+  it('reads a question the raw steering note follows', () => {
+    const q = unansweredQuestion([msg('assistant', 'Close it?\n\n[STEERING steer-398b: I asked first.]')])
+    expect(q?.text).toBe('Close it?')
+    expect(unansweredQuestion([msg('assistant', '<thinking>Which one?</thinking>\nClose it?\n\n[STEERING steer-398b: ok]')])?.text).toBe('Close it?')
+  })
+
+  it('covers a credential that a steering note stood inside', () => {
+    expect(unansweredQuestion([msg('assistant', 'Use AKIAIOSF[STEERING steer-1a: ok]ODNN7EXAMPLE?')])?.text).toBe('Use [REDACTED]?')
+  })
+
+  it('looks past a row that is only a steering note, but not past a reply', () => {
+    const asked = msg('assistant', 'Close it?')
+    const note = msg('assistant', '[STEERING steer-398b: I asked first.]')
+    expect(unansweredQuestion([asked, note])?.text).toBe('Close it?')
+    expect(unansweredQuestion([asked, msg('user', 'yes'), note])).toBeNull()
+    expect(unansweredQuestion([asked, msg('queued', 'yes'), note])).toBeNull()
+    const picked = msg('inject', 'Keep it', { meta: { noteSession: 's1', optionAction: 'note' } })
+    expect(unansweredQuestion([asked, picked, note])).toBeNull()
+    const posted = msg('inject', 'Disk is full.\n[OPTIONS: Continue | Pause]', { meta: { noteSession: 's1' } })
+    expect(unansweredQuestion([asked, note, posted])).toBeNull()
+  })
+
+  it('offers the choices the chat offers, wherever a steering note stands', () => {
+    const asked = msg('assistant', 'Pick one.\n[OPTIONS: A | B]')
+    const note = '[STEERING steer-398b: ok]'
+    const quoting = '[STEERING steer-398b: The notice offered\n[OPTIONS: Retry | Skip]\n]'
+    for (const chat of [
+      [asked, msg('assistant', note)],
+      [asked, msg('assistant', note, { meta: { file_changes: [{ path: 'a.txt' }] } })],
+      [msg('assistant', `Pick one.\n[OPTIONS: A | B] ${note}`)],
+      [msg('assistant', `Pick one.\n[OPTIONS: A | B]\n${note}`)],
+      [msg('assistant', `Pick one.\n[OPTIONS: A | B]\n${quoting}`)],
+      [msg('assistant', `Done.\n\n${quoting}`)],
+      [asked, msg('assistant', note), msg('inject', 'Disk is full.', { meta: { noteSession: 's1' } })],
+    ]) {
+      const q = unansweredQuestion(chat)
+      expect(q?.options ?? []).toEqual(deriveFollowUpOptions(chat, false).followUpOptions)
+      expect(q?.text ?? '').not.toContain('STEERING')
+    }
+    expect(unansweredQuestion([asked, msg('assistant', note)])).toMatchObject({ text: 'Pick one.', options: ['A', 'B'] })
+    // The bubble keeps these labels as text, so no question is shown here without them.
+    expect(unansweredQuestion([msg('assistant', `Which one?\n[OPTIONS: A | B] ${note}`)])).toBeNull()
+  })
+
   it('finds a trailing assistant question, stripping the option marker into chips', () => {
     const q = unansweredQuestion([
       msg('user', 'triage #12493'),

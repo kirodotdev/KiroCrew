@@ -28,7 +28,7 @@ from operator import itemgetter
 from pathlib import Path
 from typing import IO, TYPE_CHECKING
 
-from kiro_crew import _facade_mirror, history_listing_memo, history_patience
+from kiro_crew import _facade_mirror, history_listing_memo, history_patience, history_state_line
 from kiro_crew._sqlite_compat import is_cjk_char, script_runs  # noqa: F401 - facade re-exports
 from kiro_crew.cron_service.identity import is_stateless_cron_run_key
 from kiro_crew.history_archive_text import iter_rotated_texts, row_identity
@@ -428,7 +428,7 @@ class SessionCatalogProjection:
                 try:
                     d = json.loads(ln)
                 except json.JSONDecodeError:
-                    content = True
+                    content = content or not history_state_line.tears(ln.encode())
                     continue
                 content = content or d.get("_type") != "metadata"
                 if d.get("role") == "user" and d.get("content"):

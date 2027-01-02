@@ -377,10 +377,13 @@ function StallNotice({ since }: { since: number }) {
  *  (ChatEmbed) passes a window wider than its poll interval, because its tick
  *  only advances once per poll and a shorter window would flash the indicator
  *  between every two reads of a reply that is still arriving. */
-const ChatFooter = memo(function ChatFooter({ running, stopping, state, lastRole, regenerating, stopState, streamTick = 0, sendUnconfirmed = false, streamIdleMs = STREAM_IDLE_MS, statusLabel, browserSessionKey = null, activityKey, sentHere = false, waitingOnUser = false, toolsReturned = false, thinkingTipRow = null, admissionQueued = false }: {
+const ChatFooter = memo(function ChatFooter({ running, stopping, state, lastRole, regenerating, stopState, streamTick = 0, sendUnconfirmed = false, streamIdleMs = STREAM_IDLE_MS, statusLabel, browserSessionKey = null, activityKey, sentHere = false, waitingOnUser = false, toolsReturned = false, thinkingTipRow = null, admissionQueued = false, sessionStarting = false }: {
   /** Shared Crew: the turn still waits in fair admission, so nothing runs yet and
    *  the queued message's own line is the only status. */
   admissionQueued?: boolean
+  /** The turn still waits for its agent session, whose start is slow
+   *  (`session_starting`): the line says that in place of "Thinking…". */
+  sessionStarting?: boolean
   running: boolean; stopping: boolean; state: string; lastRole: string; regenerating?: boolean; stopState?: StopState; streamTick?: number; sendUnconfirmed?: boolean; streamIdleMs?: number
   /** `transcriptActivityKey(messages)` whenever the host's transcript is
    *  authoritative (loaded, no switch in flight), running or not; a host may
@@ -460,13 +463,14 @@ const ChatFooter = memo(function ChatFooter({ running, stopping, state, lastRole
   // comment where it renders). Built here so the exploratory tip can sit after
   // it without adding a wrapper to the row when there is no tip.
   const showThinkingTip = !browserInControl && !statusLabel
+  const waitText = i18nT(sessionStarting ? 'components.artifactChatPanel.starting_session' : 'pages.chat.chatFooter.thinking')
   const statusRow = (
           <div
             className="inline-flex items-center gap-2"
             role="status"
             // The stage name only, not the ticking elapsed time, so assistive
             // tech is not re-announced every second.
-            aria-label={browserInControl ? i18nT('pages.chat.browserLiveCard.waiting_for_hand_back') : statusLabel ? statusLabel.stage : i18nT('pages.chat.chatFooter.thinking')}
+            aria-label={browserInControl ? i18nT('pages.chat.browserLiveCard.waiting_for_hand_back') : statusLabel ? statusLabel.stage : waitText}
           >
             {/* A throwing theme loader must not reach the route-level boundary and
                 blank the chat; it renders nothing (the label alone then carries
@@ -497,7 +501,7 @@ const ChatFooter = memo(function ChatFooter({ running, stopping, state, lastRole
               ? <span aria-hidden="true" className="text-muted text-[13px] font-mono">{i18nT('pages.chat.browserLiveCard.waiting_for_hand_back')}</span>
               : statusLabel
               ? <span aria-hidden="true" className="text-muted text-[13px] font-mono tabular-nums">{statusLabel.label}</span>
-              : <span aria-hidden="true" className="text-muted text-[13px] font-mono">{i18nT('pages.chat.chatFooter.thinking')}</span>}
+              : <span aria-hidden="true" className="text-muted text-[13px] font-mono">{waitText}</span>}
           </div>
   )
   // width from CSS var --mc-content-width

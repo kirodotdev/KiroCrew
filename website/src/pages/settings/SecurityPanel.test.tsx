@@ -185,9 +185,7 @@ describe('SecurityPanel — governance policy viewer', () => {  beforeEach(() =>
     renderWithProviders(<SecurityPanel />, { route: '/?section=governance' })
 
     expect(await screen.findByText('No enterprise policy in effect')).toBeInTheDocument()
-    expect(
-      screen.getByText(/No policy or host profile limits the host surface\./),
-    ).toHaveTextContent(/A policy change shows up after the next restart\.$/)
+    expect(screen.getByText(/^To set one, write/)).toHaveTextContent(/ and restart, or a .+ file for the host\.$/)
     // No governed rows are rendered in standalone mode.
     expect(screen.queryByText('policy ∩ profile')).not.toBeInTheDocument()
   })
@@ -443,7 +441,7 @@ describe('SecurityPanel — governance policy viewer', () => {  beforeEach(() =>
     const block = (await screen.findByText('Profile scopes not in this build')).parentElement!
     fireEvent.click(within(block).getByRole('button', { name: /more information/i }))
     expect(
-      await screen.findByText(/this build does not register.*no effect in this build/),
+      await screen.findByText('They have no effect in this build.'),
     ).toBeInTheDocument()
   })
 
@@ -1011,11 +1009,15 @@ describe('SecurityPanel — trusted third-party apps', () => {
     const row = await screen.findByTestId('trusted-app-launchdarkly')
     // The notice is a consequence of the response, so it is absent beforehand.
     expect(screen.queryByText(T.revokeDisables('launchdarkly'))).not.toBeInTheDocument()
+    const appsChanged = vi.fn()
+    window.addEventListener('mc:apps-changed', appsChanged, { once: true })
     fireEvent.click(within(row).getByRole('button', { name: T.revoke() }))
     const dialog = await screen.findByRole('dialog')
     fireEvent.click(within(dialog).getByRole('button', { name: T.revokeConfirmOk() }))
 
     expect(await screen.findByText(T.revokeDisables('launchdarkly'))).toBeInTheDocument()
+    // The app is off now: what shows it, such as an open chat's skill list, hears of it.
+    expect(appsChanged).toHaveBeenCalled()
   })
 
   it('does NOT surface the also-disabled notice when disabled is false', async () => {

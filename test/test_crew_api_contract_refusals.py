@@ -49,6 +49,9 @@ def _app(answer: Any) -> web.Application:
     for action in ("messages", "close", "reopen", "cancel", "other"):
         app.router.add_post(f"/v1/crew/chats/{{chat_id}}/{action}", answer)
     app.router.add_get(CREATE, answer)
+    app.router.add_get("/v1/crew/chats/{chat_id}/queue", answer)
+    app.router.add_delete("/v1/crew/chats/{chat_id}/queue/{message_id}", answer)
+    app.router.add_post("/v1/crew/chats/{chat_id}/queue/{message_id}/run", answer)
     return app
 
 
@@ -96,12 +99,22 @@ async def test_another_route_and_another_web_origin_keep_their_answer() -> None:
         for other in (
             await client.get(CREATE),
             await client.post(OTHER),
+            await client.get("/v1/crew/chats/chat_1/queue"),
             await client.post("/v1/crew/chats/a%2Fmessages/other"),
             await client.post(CREATE, headers={"Host": "demo.apps.localhost:7777"}),
             await client.post(CREATE, headers={"Host": "kcr-1.localhost:7777"}),
             await client.post(CREATE, headers={"Host": f"KCR-{_SID}.LOCALHOST.:7777"}),
         ):
             assert (other.status, await other.json()) == (403, body)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("method", "path"), [("DELETE", "/msg_1"), ("POST", "/msg_1/run")])
+async def test_the_queue_routes_that_change_something_are_covered(method, path) -> None:
+    refusing = _refusing(403, "Origin not allowed.", "returned")
+    async with TestClient(TestServer(_app(refusing))) as client:
+        resp = await client.request(method, "/v1/crew/chats/chat_1/queue" + path)
+        assert (resp.status, (await resp.json())["error"]["code"]) == (403, "origin_not_allowed")
 
 
 @pytest.mark.asyncio

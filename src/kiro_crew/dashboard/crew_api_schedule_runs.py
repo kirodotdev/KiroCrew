@@ -502,7 +502,7 @@ async def _turn(
             raise Refusal(429, "concurrency_limit", "too many sessions are live")
         suffix = response_id.removeprefix("resp_")
         if grant is None:
-            slot = state.get_or_create_slot(ClearedName("resp-" + suffix))
+            slot = state.get_or_create_slot(ClearedName("resp-" + suffix), workspace=None)
         else:
             slot = state.get_or_create_slot(
                 ClearedName(GRANT_SLOT_PREFIX + suffix),

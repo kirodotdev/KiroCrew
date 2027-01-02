@@ -48,6 +48,7 @@ import CrewNotesTab from './CrewNotesTab'
 import MateSessionsList from './MateSessionsList'
 import BotSessionListSwitches from './BotSessionListSwitches'
 import BotChannelsSection from './BotChannelsSection'
+import BotChannelsTab from './BotChannelsTab'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import CrewWakeSection from '../../components/CrewWakeSection'
 import { crewWakeQueryKey, wakesCrew } from '../../components/crew/wakesCrew'
@@ -588,7 +589,7 @@ export function MembersPageProfileCard({
   const { isRunning, activeView } = rosterView
   const { activeSlot, freshStart, askFreshStart, confirmedSlot, activeCollision } = thread
   const {
-    profileCardW, openCrewView, activeMemberKey, drivingSessions, openSessionInPanel,
+    profileCardW, openCrewView, activeMemberKey, drivingSessions, openSessionInPanel, showStopFailed,
   } = sidePanel
   const {
     schedAgentField, profileGoalsQuery, schedulesCountQuery, schedulesForActive, setSchedDraftDirty,
@@ -719,6 +720,8 @@ export function MembersPageProfileCard({
       <MateSessionsList
         key={activeMemberKey}
         root={activeMemberKey}
+        taskSlot={confirmedSlot || ''}
+        onStopFailed={showStopFailed}
         mateName={crewDisplayName(active)}
         liveSlots={drivingSessions}
         slotsLoaded={slotsLoaded}
@@ -813,8 +816,12 @@ export function MembersPageProfileCard({
       faceHidden={!!faceFlight}
       settingsBody={<Suspense fallback={null}><CrewProfileSettings member={activeView} slotKey={confirmedSlot || null} waiting={!confirmedSlot} onStartersDraftChange={onStartersDraftChange} openSetting={profile.setting} onSettingOpened={clearProfileSetting} /></Suspense>}
       // The owner's only, as Pause is; a Bot this gateway does not hold has no entry here.
+      // The card shows one of the two: the tab while the Channels tab preview is on.
       channelsBody={pauseOpen && activeSlug && activeMemberName && !activeCollision
         ? <BotChannelsSection slug={activeSlug} member={activeMemberName} name={crewDisplayName(activeView ?? active)} onChooseHarness={() => openProfile('profile', 'acp_backend')} />
+        : null}
+      channelsTabBody={pauseOpen && activeSlug && activeMemberName && !activeCollision
+        ? <BotChannelsTab slug={activeSlug} member={activeMemberName} name={crewDisplayName(activeView ?? active)} onChooseHarness={() => openProfile('profile', 'acp_backend')} />
         : null}
       onClose={requestCloseProfile}
       onRequestBack={requestProfileBack}

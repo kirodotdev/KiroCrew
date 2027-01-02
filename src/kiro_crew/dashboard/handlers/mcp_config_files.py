@@ -708,6 +708,21 @@ async def _offload_named_write(fn, /, *args, **kwargs):
         raise McpConfigWriteFailed(exc) from exc
 
 
+async def _offload_noted_write(note: list, fn, /, *args, **kwargs):
+    """:func:`_offload_named_write`, appending *fn*'s result to *note* in the worker.
+
+    The note is written before a cancellation unwinds the caller, so a caller that
+    must clean up after a write that landed can tell it did.
+    """
+
+    def _run():
+        result = fn(*args, **kwargs)
+        note.append(result)
+        return result
+
+    return await _offload_named_write(_run)
+
+
 def _atomic_write(path: Path, data: dict) -> None:
     """Atomic JSON write; secret-aware for the store owned by Kiro Crew.
 

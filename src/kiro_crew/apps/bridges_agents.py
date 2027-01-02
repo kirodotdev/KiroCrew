@@ -1334,6 +1334,7 @@ def _register_agents(
 
                 payload = (json.dumps(merged, indent=2) + "\n").encode("utf-8")
                 record_text = json.dumps(record, indent=2) + "\n"
+                owner_mode = agent_copies.owner_mode(link_path)
                 # Both files as this pass derived them again, the usual gateway start:
                 # nothing to write, so nothing to serialize, to own or to audit, unless a
                 # copy of the spec waits to be ended. Hooks that are not on record as Crew's
@@ -1352,7 +1353,7 @@ def _register_agents(
                             continue
                         if not unchanged:
                             with crew_written(link_path, hooks, payload=payload, copied=True):
-                                atomic_write(link_path, payload)
+                                atomic_write(link_path, payload, mode=owner_mode)
                             written = True
                             logger.info("Registered agent: %s (from %s)", link_name, agent_path)
                             for granted_names, switched_off_names in applied:
@@ -1363,7 +1364,7 @@ def _register_agents(
                                     switched_off=switched_off_names,
                                 )
                             try:
-                                atomic_write(record_path, record_text)
+                                atomic_write(record_path, record_text, mode=owner_mode)
                             except OSError as exc:
                                 # The spec is in place and the previous record stays, so a
                                 # value this write took from a changed template reads as

@@ -311,9 +311,24 @@ EXTERNAL_IDP_LOGIN_OPTION = "external_idp"
 #: Callback path the customer IdP redirects back to with the authorization code.
 IDP_CALLBACK_PATH = "/oauth/callback"
 
+#: ``login_option`` values of an AWS sign-in the Kiro page leaves to the client: Builder
+#: ID and IAM Identity Center. Their callback carries no code, only the choice and, for
+#: Identity Center, the start URL (``issuer_url``) and maybe its Region (``idc_region``).
+AWS_LOGIN_OPTIONS = frozenset({"builderid", "awsidc", "internal"})
+
 #: Answers the portal's external_idp leg: given its query, return the IdP
 #: authorization URL to redirect the browser to and the ``state`` that URL carries.
 IdpHandoff = Callable[[Mapping[str, str]], Awaitable[tuple[str, str]]]
+
+
+#: Query keys naming the choice a hand-off leg carries. The dashboard's "open the
+#: sign-in page again" replays the same leg; a leg naming another start URL or Region
+#: (another company picked on the reopened page) is not that replay.
+_HANDOFF_CHOICE_KEYS = ("login_option", "issuer_url", "idc_region", "external_idp_region")
+
+
+def _choice_of(query: Mapping[str, str]) -> tuple[str, ...]:
+    return tuple(query.get(key, "") for key in _HANDOFF_CHOICE_KEYS)
 
 
 def _page(text: str, status: int = 200) -> web.Response:
@@ -461,6 +476,7 @@ async def wait_for_callback(
     timeout_secs: float = 600,
     *,
     on_idp_handoff: IdpHandoff | None = None,
+    on_aws_choice: IdpHandoff | None = None,
     signed_in_page: Callable[[_T], str] | None = None,
     reach: ReachCheck | None = None,
 ) -> _T:
@@ -493,9 +509,19 @@ async def wait_for_callback(
     completes the sign-in. The second hit is the customer IdP's redirect with the
     code, handed to ``finish`` with ``login_option`` ``external_idp`` and ``path``
     :data:`IDP_CALLBACK_PATH`. A code before the hand-off fails the sign-in. The
-    hand-off leg again with this sign-in's own state (the dashboard's "open the
-    sign-in page again" replays the first portal URL) gets the same 302 and
-    changes nothing, nor does any other hit with that state after the hand-off.
+    hand-off leg again with this sign-in's own state and the same choice (the
+    dashboard's "open the sign-in page again" replays the first portal URL) gets the
+    same 302 and changes nothing, nor does any other hit with that state after the
+    hand-off: a leg naming another login option, start URL or Region is never sent
+    to the first one's page. A hand-off still running when the listener stops
+    (cancel, deadline) is stopped with it.
+
+    With *on_aws_choice* a first hit carrying this sign-in's state, no code and a
+    ``login_option`` in :data:`AWS_LOGIN_OPTIONS` (the Kiro page's Continue for an
+    AWS session) is handed off the same way, to the AWS sign-in page
+    *on_aws_choice* returns, on either listener. The AWS redirect's code is then
+    handed to ``finish`` with that ``login_option`` and ``path``
+    :data:`IDP_CALLBACK_PATH`.
 
     *signed_in_page* picks the tab's words from what ``finish`` returned, for a
     sign-in that listed its Kiro profiles; without it, or when it
@@ -512,12 +538,22 @@ async def wait_for_callback(
     expected = expected_state
     handed_off = False
     handoff_redirect = ""
+    # The login_option of the leg that was handed off, and the choice a replay must repeat.
+    handoff_option = ""
+    handoff_choice: tuple[str, ...] = ()
+    # The hand-off running for a hit, stopped with the listener (Cancel or the deadline).
+    handing: asyncio.Future[tuple[str, str]] | None = None
     # Serialises the callback decision: the hand-off awaits discovery, and a second
     # hit must not read the state or the hand-off while the first is still deciding.
     serial = asyncio.Lock()
-    after_failure = _USE_THE_CODE if on_idp_handoff is None else _RETRY
+
+    def _after_failure() -> str:
+        # A code is offered only for the sign-in the person started: a Google code
+        # does not finish an AWS account picked on the Kiro page.
+        return _RETRY if on_idp_handoff is not None or handed_off else _USE_THE_CODE
 
     async def _exchange_page(exchange: asyncio.Future[_T]) -> web.Response:
+        after_failure = _after_failure()
         try:
             await asyncio.shield(exchange)
         except asyncio.CancelledError:
@@ -543,7 +579,7 @@ async def wait_for_callback(
 
         None means *result* was settled here and the caller answers from it.
         """
-        nonlocal reason, expected, handed_off, handoff_redirect
+        nonlocal reason, expected, handed_off, handoff_redirect, handoff_option
         # First terminal outcome wins; a later hit (a refresh, a second tab) is told so.
         if result.done():
             return _page(_FINISHED_PAGE)
@@ -557,7 +593,7 @@ async def wait_for_callback(
             and portal_state
             and _matches(portal_state, expected_state)
             and not query.get("code")
-            and query.get("login_option") == EXTERNAL_IDP_LOGIN_OPTION
+            and _choice_of(query) == handoff_choice
         ):
             raise web.HTTPFound(handoff_redirect)
         # After the hand-off only the IdP's own state completes, and it is matched
@@ -572,49 +608,74 @@ async def wait_for_callback(
             # exchanged, and this sign-in keeps waiting for its own tab.
             return _page(_REPLACED_PAGE)
         error = query.get("error")
+        option = query.get("login_option", "")
         if error:
             reason = _PORTAL_ERROR_REASONS.get(error, "")
             result.set_exception(PortalAuthError(f"portal returned error: {error[:200]}"))
+        elif (
+            on_aws_choice is not None
+            and not handed_off
+            and not query.get("code")
+            and option in AWS_LOGIN_OPTIONS
+        ):
+            # The AWS side's own words already say what failed.
+            return await _hand_off(on_aws_choice, query, option, "")
         elif on_idp_handoff is not None and not handed_off:
-            if query.get("code") or query.get("login_option") != EXTERNAL_IDP_LOGIN_OPTION:
+            if query.get("code") or option != EXTERNAL_IDP_LOGIN_OPTION:
                 result.set_exception(
                     PortalAuthError("portal callback was not the organization sign-in hand-off")
                 )
                 return None
-            try:
-                redirect_url, next_state = await on_idp_handoff(query)
-            except Exception as err:  # noqa: BLE001 - every hand-off failure ends the login
-                handoff_error: Exception | None = err
-            else:
-                handoff_error = None
-            if result.done():
-                # The listener timed out or was cancelled while discovery ran.
-                return _page(_FINISHED_PAGE)
-            if handoff_error is not None:
-                result.set_exception(
-                    PortalAuthError(f"organization sign-in hand-off failed: {handoff_error}")
-                )
-                return None
-            handed_off = True
-            expected = next_state
-            handoff_redirect = redirect_url
-            raise web.HTTPFound(redirect_url)
+            return await _hand_off(
+                on_idp_handoff, query, option, "organization sign-in hand-off failed: "
+            )
         elif not query.get("code"):
             result.set_exception(PortalAuthError("portal callback carried no code"))
         else:
-            idp = on_idp_handoff is not None
             callback = {
-                "login_option": (
-                    EXTERNAL_IDP_LOGIN_OPTION if idp else query.get("login_option", "")
-                ),
+                "login_option": handoff_option if handed_off else option,
                 "code": query["code"],
                 "state": state,
-                "path": IDP_CALLBACK_PATH if idp else request.path,
+                "path": IDP_CALLBACK_PATH if handed_off else request.path,
                 # Held in memory for the caller only: never logged or persisted here.
-                "amplitude_device_id": None if idp else device_id,
+                "amplitude_device_id": None if handed_off else device_id,
             }
             result.set_result(asyncio.ensure_future(finish(callback)))
         return None
+
+    async def _hand_off(
+        handler: IdpHandoff, query: Mapping[str, str], option: str, prefix: str
+    ) -> web.Response | None:
+        """Send the tab on to the page *handler* names; from then on only its state finishes."""
+        nonlocal expected, handed_off, handoff_redirect, handoff_option, handoff_choice, handing
+        handing = asyncio.ensure_future(handler(query))
+        try:
+            redirect_url, next_state = await handing
+        except asyncio.CancelledError:
+            task = asyncio.current_task()
+            if not handing.cancelled() or (task is not None and task.cancelling()):
+                raise
+            return _page(_FINISHED_PAGE)
+        except Exception as err:  # noqa: BLE001 - every hand-off failure ends the login
+            handoff_error: Exception | None = err
+        else:
+            handoff_error = None
+        if result.done():
+            # The listener timed out or was cancelled while the hand-off ran.
+            return _page(_FINISHED_PAGE)
+        if isinstance(handoff_error, OrganizationBlockedError):
+            # Kept as it is, so the dashboard says the organization's rule refused it.
+            result.set_exception(handoff_error)
+            return _page(NOT_SIGNED_IN_PAGE)
+        if handoff_error is not None:
+            result.set_exception(PortalAuthError(f"{prefix}{handoff_error}"))
+            return None
+        handed_off = True
+        expected = next_state
+        handoff_redirect = redirect_url
+        handoff_option = option
+        handoff_choice = _choice_of(query)
+        raise web.HTTPFound(redirect_url)
 
     async def _handle(request: web.Request) -> web.Response:
         async with serial:
@@ -643,7 +704,7 @@ async def wait_for_callback(
             )
         return _page(
             "Sign-in could not finish here: the browser came back to an address this "
-            f"computer does not handle. {after_failure}",
+            f"computer does not handle. {_after_failure()}",
             status=404,
         )
 
@@ -681,6 +742,9 @@ async def wait_for_callback(
         if exchange is not None:
             # A sign-in abandoned mid-exchange stops it; a no-op once it finished.
             exchange.cancel()
+        if handing is not None:
+            # Nor does an abandoned hand-off go on to register a client; the tab is told.
+            handing.cancel()
         if signed_in:
             _close_later(runner, deadline - loop.time())
         else:

@@ -743,6 +743,14 @@ const notificationsSlice = createSlice({
       state.ackSeq = (state.ackSeq ?? 0) + 1
       ;(state.feedbackSeqByTs ??= {})[ts] = state.ackSeq
     },
+    /** An app said an unread note again (the `notification_repeat` frame): the row counts it. */
+    noteRepeated(state, action: PayloadAction<{ ts: unknown; repeats: unknown; repeated_at: unknown }>) {
+      const { ts, repeats, repeated_at } = action.payload
+      const n = state.items.find(i => i.ts === ts)
+      if (!n || typeof repeats !== 'number' || typeof repeated_at !== 'string') return
+      n.repeats = repeats
+      n.repeated_at = repeated_at
+    },
     unackNotificationByTs(state, action: PayloadAction<string>) {
       // A settled approval row is read in this tab and asks for nothing, so an
       // unread broadcast from another view leaves it read; the fetch merge
@@ -1045,7 +1053,7 @@ const notificationsSlice = createSlice({
   },
 })
 
-export const { addInboxDismissed, setRemoteWaiting, restoreHeldPriorities, addNotification, ackNotificationByTs, setNotificationFeedback, unackNotificationByTs, removeNotificationByTs, dismissNotificationByTs, endApprovalRow, dismissApprovalRow, clearAllNotifications, approvalDecisionBegan, approvalDecisionSettled } = notificationsSlice.actions
+export const { addInboxDismissed, setRemoteWaiting, restoreHeldPriorities, addNotification, ackNotificationByTs, setNotificationFeedback, noteRepeated, unackNotificationByTs, removeNotificationByTs, dismissNotificationByTs, endApprovalRow, dismissApprovalRow, clearAllNotifications, approvalDecisionBegan, approvalDecisionSettled } = notificationsSlice.actions
 export default notificationsSlice.reducer
 
 /** True for an approval row this tab raised itself, from an `approval` frame

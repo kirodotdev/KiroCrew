@@ -328,6 +328,29 @@ def show_now(app: AppRef) -> None:
         _show(app, was)
 
 
+def show_to_stay(app: AppRef) -> None:
+    """Take *app*'s window out of the Dock, and *app* out of hiding, for a person who asked to
+    see it. Nothing puts it back."""
+    with served_call.turn(_lock):
+        for state in _states(app) or ():
+            _write(app, state, False, may=served_call.check)
+
+
+def is_shown(app: AppRef) -> bool:
+    """Does *app* say now that nothing keeps its window off the screen?"""
+    return _states(app) == ()
+
+
+def as_shown_now(app: AppRef) -> AppRef:
+    """*app* with what keeps its window off the screen now. Unchanged when it does not say."""
+    try:
+        states = _states(app)
+    except Exception:
+        logger.debug("the state of a window could not be read", exc_info=True)
+        return app
+    return app if states is None else replace(app, off_screen=next(iter(states), ""))
+
+
 @contextmanager
 def _target(app: AppRef) -> "Iterator[tuple[Any, Any]]":
     """The app's element and the one of its window, or ``None`` for one not handed out."""
@@ -382,12 +405,17 @@ def all_listed(app: AppRef) -> "set[int] | None":
         return None if scope.timed_out else ids
 
 
-def _write(app: AppRef, state: str, value: bool) -> bool:
-    """Write one state, unless the app has it already: see the module's third fact. Was it sent?"""
+def _write(
+    app: AppRef, state: str, value: bool, *, may: "Callable[[], None]" = lambda: None
+) -> bool:
+    """Write one state, unless the app has it already: see the module's third fact. Was it sent?
+
+    *may* raises, right before the write, when it must not be sent any more."""
     with _target(app) as (app_elem, window):
         element, name = (app_elem, _AX_HIDDEN) if state == OFF_HIDDEN else (window, _AX_MINIMIZED)
         if element is None or macos_ffi.ax_bool_opt(element, name) is not (not value):
             return False
+        may()
         err = macos_ffi.ax_set_bool(element, name, value)
         logger.debug("%s of pid %s set to %s answered %s", name, app.pid, value, err)
         return True
@@ -450,11 +478,14 @@ __all__ = [
     "Shown",
     "all_listed",
     "as_it_was",
+    "as_shown_now",
     "await_put_back",
     "by_accessibility",
     "frame",
     "is_hidden",
+    "is_shown",
     "parked",
     "show_now",
+    "show_to_stay",
     "without_window",
 ]

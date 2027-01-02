@@ -31,6 +31,7 @@ from pathlib import Path
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.config.paths import peek_data_home
+from kiro_crew.platform_compat_files import _SHARING_VIOLATION_WINERRORS
 
 logger = logging.getLogger(__name__)
 
@@ -257,7 +258,9 @@ def replace_windows_exe(exe: Path, payload: bytes) -> None:
     application control or antivirus, say) leaves the ``.cmd``. A launcher
     Windows refuses to start is recorded in :data:`_REFUSED_NAME` beside *exe*,
     keyed by this version and *payload*, and is not staged or run again until
-    either changes. Never raises.
+    either changes. A start that fails because another process holds the staged
+    file (a scanner or indexer) is no refusal: nothing is recorded, and the next
+    start tries again. Never raises.
     """
     from kiro_crew import version_line  # noqa: PLC0415  import cycle
 
@@ -277,7 +280,8 @@ def replace_windows_exe(exe: Path, payload: bytes) -> None:
             proved = _prints_this_version(staged)
         except OSError as exc:
             logger.warning("Could not start %s: %s", staged, exc)
-            refused.write_text(key, encoding="ascii")
+            if getattr(exc, "winerror", None) not in _SHARING_VIOLATION_WINERRORS:
+                refused.write_text(key, encoding="ascii")
             return
         if not proved:
             return

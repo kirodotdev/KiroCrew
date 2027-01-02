@@ -1,5 +1,5 @@
 /**
- * The compact `ask_question` card, as the desktop agent's panel shows it: 340
+ * The compact `ask_question` card, as the desktop agent's panel shows it: 352
  * pt wide, on the panel's columns (the slot at 40 pt, the words at 72 pt).
  *
  * - The head row: the host's `lead` (the run's Stop, which the host follows
@@ -10,9 +10,12 @@
  *   at most 96 pt of it, with its own scroll, so the first choices show
  *   under a long one.
  * - The choices as pills, a check on the chosen one; a `multiSelect`
- *   question's pills carry boxes, any number of them on. Choices that say more
+ *   question's pills carry boxes, any number of them on, and those of a browser step's card
+ *   (`choicesOnly`) a round mark, on or off, so they read as a choice. Choices that say more
  *   (`description`) stand one under the other, each with its description in
- *   full under its label.
+ *   full under its label, or with what the asker says in its place (`short`, nothing when empty).
+ * - On a card that only a choice answers, all of them stay in sight: the question gives up its
+ *   height first, and there is no Dismiss, since a choice says no.
  * - One answer row: Custom answer, Dismiss, then Submit, or Next until the
  *   last page. On the last page of several, `{n} still unanswered` under it.
  * - Under them, what Dismiss does, in a quiet note: the agent goes on
@@ -50,9 +53,11 @@ import { fmtNumber } from '../i18n/format'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import { ASK_MAX_ANSWER_LEN, NATIVE_MAX_ANSWER_LEN } from '../utils/askQuestionTool'
 import type { DraftAnswers } from '../utils/questionAnswers'
+import { StepScript } from './chat-input/ExactCommand'
 import { useQuestionCard, type Question } from './useQuestionCard'
 import { ArmFade, COMMITS, usePressArm } from './pressArm'
 import { CARD_BUTTON_SM, CARD_BUTTON_TONE, CARD_FOCUS, CARD_ROOT } from './compactCard'
+import { desktopAgentBridge } from '../hooks/useDesktopAgent'
 
 /** How near the limit, in characters, the count of what is left shows. */
 const CHARS_LEFT_FROM = 20
@@ -74,19 +79,24 @@ export interface CompactQuestionCardProps {
   onDraftChange?: (answers: DraftAnswers) => void
   /** The head row's first control, in the slot: the run's Stop. */
   lead?: ReactNode
+  /** A voice speaks: the count of the pages is told after it. */
+  quiet?: boolean
   /** The page to open at, else the first question with no answer, and the page on screen. */
   at?: number
   onPage?: (page: number) => void
 }
 
-function CompactQuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, busy = false, closed = false, onDraftChange, lead, at, onPage }: CompactQuestionCardProps) {
+function CompactQuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, busy = false, closed = false, onDraftChange, quiet = false, lead, at, onPage }: CompactQuestionCardProps) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const [turn, setTurn] = useState(0)
-  const press = usePressArm(turn)
+  const press = usePressArm(turn, desktopAgentBridge()?.pointerAt)
   const answerLimit = askId ? ASK_MAX_ANSWER_LEN : NATIVE_MAX_ANSWER_LEN
   const card = useQuestionCard({ questions, onSubmit, draftAnswers, busy, onDraftChange, ready: press.ready, ownsEnter: true, resumes: true, at })
   const { q, page, paged, isLast, selections, questionTextId, selectionRuleId, allAnswered, unansweredCount } = card
   if (turn !== page) setTurn(page)
+  // What the live region holds changes only once no voice speaks.
+  const [told, setTold] = useState(page)
+  if (!quiet && told !== page) setTold(page)
   useEffect(() => { onPage?.(page) }, [onPage, page])
   const dismissHintId = `${useId()}-dismiss`
   const choiceId = `${useId()}-choice`
@@ -101,6 +111,8 @@ function CompactQuestionCard({ questions, askId, onSubmit, draftAnswers, onDismi
     if (!press.carried(e) && !busy) card.toggleOption(page, label, multi)
   }
   const says = q.options.some(opt => opt.description)
+  const choicesOnly = q.choicesOnly ?? false
+  const dismiss = choicesOnly ? undefined : onDismiss
   // A card with nothing for the head row (no Stop, one page) has none.
   const head = (lead !== null && lead !== undefined) || paged
   // The body's and the question's scrollbars are hidden at rest, so a cut
@@ -122,8 +134,8 @@ function CompactQuestionCard({ questions, askId, onSubmit, draftAnswers, onDismi
     measureBoxes()
   }, [page, measureBody, measureQuestion, measureBoxes])
   return (
-    <div ref={press.ref} className="flex min-h-0 w-85 max-w-full flex-col" {...CARD_ROOT} data-testid="compact-question-card" data-armed={press.armed ? 'true' : 'false'}>
-      {head && <div className="flex h-9 shrink-0 items-center justify-between gap-2 pr-2 pl-10" data-testid="compact-question-head">
+    <div ref={press.ref} className="flex min-h-0 w-88 max-w-full flex-col" {...CARD_ROOT} data-testid="compact-question-card" data-armed={press.armed ? 'true' : 'false'}>
+      {head && <div className="flex h-(--da-row) shrink-0 items-center justify-between gap-2 pr-2 pl-(--da-slot)" data-testid="compact-question-head">
         <span className="inline-flex h-6 min-w-0 items-center">{lead}</span>
         {paged && (
           <span className="inline-flex shrink-0 items-center gap-0.5 text-[12px] text-muted">
@@ -140,7 +152,7 @@ function CompactQuestionCard({ questions, askId, onSubmit, draftAnswers, onDismi
             {/* Announced on change, with the question's words: it swaps without a
                 focus move. */}
             <span aria-live="polite" aria-atomic="true" className="tabular-nums select-none">
-              <span className="sr-only">{i18nT('components.questionCard.question_x_of_y', { current: page + 1, total: questions.length })} {q.question}</span>
+              <span className="sr-only">{i18nT('components.questionCard.question_x_of_y', { current: told + 1, total: questions.length })} {questions[told]?.question}</span>
               <span aria-hidden="true">{fmtNumber(page + 1)}/{fmtNumber(questions.length)}</span>
             </span>
             <IconButton
@@ -160,24 +172,34 @@ function CompactQuestionCard({ questions, askId, onSubmit, draftAnswers, onDismi
       {/* The body: what scrolls between the head row and the answer row. It
           keeps a line of the question and a choice (48 pt, never more than its
           content has); past that the box around both scrolls. */}
-      <div ref={attachBody} data-page-scroll="" className={`min-h-12 overflow-y-auto ${edgeMask(bodyEdges)}`} {...edgeAttrs(bodyEdges)} data-testid="compact-question-body">
-        <div ref={attachBodyContent}>
-          <p ref={attachQuestion} data-page-scroll="" className={`${head ? '' : 'pt-2.25 '}max-h-24 overflow-y-auto pr-2.5 pl-18 text-[13px] leading-4.5 font-medium break-words text-text-strong ${edgeMask(questionEdges)}`} {...edgeAttrs(questionEdges)} data-testid="compact-question-text">
+      <div ref={attachBody} data-page-scroll="" className={`min-h-12 overflow-y-auto ${choicesOnly ? 'flex flex-col' : ''} ${edgeMask(bodyEdges)}`} {...edgeAttrs(bodyEdges)} data-testid="compact-question-body">
+        <div ref={attachBodyContent} className={choicesOnly ? 'flex min-h-0 flex-col' : undefined}>
+          {choicesOnly ? (
+            // A browser step's own card: the header, then the call as it runs, whole. The
+            // script gives way to the choices; opened, it does not, and the body scrolls to them.
+            <div className={`${head ? '' : 'pt-[calc((var(--da-row)-20px)/2)] '}flex min-h-0 flex-col pr-2.5 pl-(--da-words) has-[[data-cut]]:min-h-28 has-[[data-open]]:shrink-0`} data-testid="compact-question-text">
+              {q.header && <span className="block shrink-0 pb-1 text-[11px] leading-5 font-medium tracking-[.04em] text-muted uppercase" data-testid="compact-question-header">{q.header}</span>}
+              <StepScript key={page} id={questionTextId} text={q.question} label={q.header} cap="max-h-42" openCap="max-h-42" />
+            </div>
+          ) : (
+          <p ref={attachQuestion} data-page-scroll="" className={`${head ? '' : 'pt-[calc((var(--da-row)-20px)/2)] '}max-h-24 min-h-5 overflow-y-auto pr-2.5 pl-(--da-words) text-[14px] leading-5 font-medium break-words text-text-strong ${edgeMask(questionEdges)}`} {...edgeAttrs(questionEdges)} data-testid="compact-question-text">
             <span ref={attachQuestionContent} className="block">
               {q.header && <span className="mr-1.5 text-[11px] font-medium tracking-[.04em] text-muted uppercase" data-testid="compact-question-header">{q.header}</span>}
               <span id={questionTextId}>{q.question}</span>
             </span>
           </p>
+          )}
           {/* Named by the question and described by its selection rule; each
               choice says its state with aria-pressed. The panel's carried keys
               land on the group (`CARD_FOCUS`), outside the Tab order. Boxes stand
               one under the other, as on the chat's card. */}
-          <div role="group" tabIndex={-1} aria-labelledby={questionTextId} aria-describedby={selectionRuleId} className={`flex gap-1.5 pt-1.5 pr-2.5 pl-18 ${multi ? 'flex-col items-start' : 'flex-wrap'}`} {...CARD_FOCUS} data-testid="compact-question-choices">
+          <div role="group" tabIndex={-1} aria-labelledby={questionTextId} aria-describedby={selectionRuleId} className={`flex shrink-0 gap-1.5 pt-1.5 pr-2.5 pl-(--da-words) ${multi ? 'flex-col items-start' : 'flex-wrap'}`} {...CARD_FOCUS} data-testid="compact-question-choices">
             <span id={selectionRuleId} className="sr-only">
               {multi ? i18nT('components.questionCard.select_many_rule') : i18nT('components.questionCard.select_one_rule')}
             </span>
             {q.options.map((opt, i) => {
               const on = !!selections[page]?.has(opt.label)
+              const more = opt.short ?? opt.description
               return (
                 <Btn
                   key={opt.label}
@@ -185,21 +207,21 @@ function CompactQuestionCard({ questions, askId, onSubmit, draftAnswers, onDismi
                   data-testid="compact-question-choice"
                   aria-pressed={on}
                   aria-labelledby={`${choiceId}-${i}`}
-                  aria-describedby={opt.description ? `${choiceId}-${i}-more` : undefined}
+                  aria-describedby={more ? `${choiceId}-${i}-more` : undefined}
                   onClick={e => pick(e, opt.label)}
                   disabled={closed}
                   aria-disabled={busy || undefined}
                   className={`${CARD_BUTTON_SM} max-w-full aria-disabled:cursor-not-allowed aria-disabled:opacity-30 text-left break-words ${says ? 'w-full items-start rounded-[12px]' : ''} ${on ? 'border-accent bg-accent-subtle text-text-strong hover:border-accent hover:bg-accent-subtle' : CARD_BUTTON_TONE}`}
                 >
-                  {multi ? (
-                    <span aria-hidden="true" className={`inline-grid size-3 shrink-0 place-items-center rounded-[3px] ${on ? 'bg-accent text-accent-fg' : 'border-[1.5px] border-border-strong'}`}>
+                  {multi || choicesOnly ? (
+                    <span aria-hidden="true" className={`inline-grid size-3 shrink-0 place-items-center ${multi ? 'rounded-[3px]' : 'mt-0.5 rounded-full'} ${on ? 'bg-accent text-accent-fg' : 'border-[1.5px] border-border-strong'}`}>
                       {on && <Check size={9} strokeWidth={3} />}
                     </span>
                   ) : on && <Check size={12} className="shrink-0" aria-hidden="true" />}
                   <span className="min-w-0">
                     <span id={`${choiceId}-${i}`}>{opt.label}</span>
-                    {opt.description && (
-                      <span id={`${choiceId}-${i}-more`} className="block font-normal text-muted" data-testid="compact-question-description">{opt.description}</span>
+                    {more && (
+                      <span id={`${choiceId}-${i}-more`} className="block font-normal text-muted" data-testid="compact-question-description">{more}</span>
                     )}
                   </span>
                 </Btn>
@@ -210,8 +232,8 @@ function CompactQuestionCard({ questions, askId, onSubmit, draftAnswers, onDismi
       </div>
       {/* The answer row and the lines under it, pinned under the body. */}
       <div ref={attachAnswers} className="shrink-0" data-testid="compact-question-answers">
-        <div className="flex items-center justify-end gap-1 py-2 pr-2 pl-18">
-          {!q.choicesOnly && (
+        <div className="flex flex-wrap items-center justify-end gap-1 py-2 pr-2 pl-(--da-words)">
+          {!choicesOnly && (
             <Input
               ref={card.bindCustomInput}
               type="text"
@@ -224,14 +246,14 @@ function CompactQuestionCard({ questions, askId, onSubmit, draftAnswers, onDismi
               readOnly={busy}
               {...card.composition}
               onKeyDown={card.onCustomKeyDown}
-              className="h-7 min-w-24 flex-1 rounded-[14px] border-border-strong bg-bg-accent px-3 py-0 text-[13px] placeholder:text-muted read-only:opacity-30 disabled:opacity-30"
+              className="h-7 min-w-24 flex-1 rounded-[14px] border-border-strong bg-bg-accent px-3 py-0 text-[14px] placeholder:text-muted read-only:opacity-30 disabled:opacity-30"
               data-testid="compact-question-answer"
             />
           )}
-          {onDismiss && (
+          {dismiss && (
             <Btn
               type="button"
-              onClick={press.beside(onDismiss)}
+              onClick={press.beside(dismiss)}
               disabled={busy}
               aria-label={i18nT('components.questionCard.dismiss_question_without_answering')}
               aria-describedby={closed ? undefined : dismissHintId}
@@ -254,18 +276,18 @@ function CompactQuestionCard({ questions, askId, onSubmit, draftAnswers, onDismi
           </ArmFade>
         </div>
         {paged && isLast && unansweredCount > 0 && (
-          <p className="-mt-1 pr-2 pb-2 pl-18 text-[12px] leading-4 text-muted" data-testid="compact-question-unanswered">
+          <p className="-mt-1 pr-2 pb-2 pl-(--da-words) text-[12px] leading-4 text-muted" data-testid="compact-question-unanswered">
             {i18nT('components.questionCard.n_still_unanswered', { count: unansweredCount })}
           </p>
         )}
         {/* Always mounted, so the live region is there before the count lands in it. */}
-        <p aria-live="polite" className="-mt-1 pr-2 pb-2 pl-18 text-[12px] leading-4 text-muted empty:hidden" data-testid="custom-answer-chars-left">
+        <p aria-live={quiet ? 'off' : 'polite'} className="-mt-1 pr-2 pb-2 pl-(--da-words) text-[12px] leading-4 text-muted empty:hidden" data-testid="custom-answer-chars-left">
           {atLimit
             ? i18nT('components.questionCard.answer_at_limit', { count: answerLimit })
             : showCharsLeft && i18nT('components.questionCard.chars_left', { count: answerLimit - customLength })}
         </p>
-        {onDismiss && !closed && (
-          <p id={dismissHintId} className="-mt-1 pr-2.5 pb-2 pl-18 text-[12px] leading-4 text-muted" data-testid="compact-question-dismiss-hint">
+        {dismiss && !closed && (
+          <p id={dismissHintId} className="-mt-1 pr-2.5 pb-2 pl-(--da-words) text-[12px] leading-4 text-muted" data-testid="compact-question-dismiss-hint">
             {questions.length > 1
               ? i18nT('components.questionCard.dismiss_hint_short_all', { count: questions.length, n: fmtNumber(questions.length) })
               : i18nT('components.questionCard.dismiss_hint_short')}

@@ -1,5 +1,6 @@
 # A cloud-launched EC2 instance prefers IPv4 for its outbound connections
 
+Summary: A cloud-launched EC2 instance sorts IPv4 addresses first for every outbound connection, for its whole life (glibc's IPv4 precedence line, added by the bootstrap when absent); IPv6 stays available and the security group keeps both address families.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-14
 

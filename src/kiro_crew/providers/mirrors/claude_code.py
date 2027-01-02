@@ -295,6 +295,7 @@ class ClaudeCodeMirror(AgentConfigMirror):
             # MCP tool limits ride the seed's deny rules
             # (``session_mcp_crewmate.crewmate_worker_deny_rules``).
             session_key=str(kwargs.get("session_key") or ""),
+            spec_policy_backend=self.backend,
             worker_mcp_tool_limits_honoured=self.backend
             in ACP_BACKENDS_MATE_WORKER_MCP_TOOL_LIMITS,
             worker_native_tool_limits_honoured=self.backend

@@ -76,6 +76,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKENDS_REMOTE_MCP_OAUTH,
     ACP_BACKENDS_SPAWN_CALL_RECEIPTS,
     ACP_BACKENDS_TOOL_TITLE_REFINEMENT,
+    ACP_BACKENDS_UNHELPFUL_COMPACT_KEEPS_SESSION,
     model_registry_namespace,
 )
 from kiro_crew.agent_sdk.provider_identity import PROVIDER_ACP, PROVIDER_CLAUDE_CODE
@@ -190,6 +191,21 @@ class SessionCapabilities:
     #: caller must await it; awaiting a member instead strands that wait for its
     #: full timeout.
     compacts_inline: bool
+
+    #: Whether an automatic ``/compact`` that does not help leaves the session as it is.
+    #:
+    #: "Does not help" is a ``/compact`` that fails, or one that completes and frees
+    #: too little while the reading stays critical. True means the compaction
+    #: coordinator answers either with its cooldown and tries again later; nothing is
+    #: restarted or reset, so the agent keeps its whole history. False is every other
+    #: backend Crew compacts: a failure is answered by a restart (unless the harness
+    #: compacts on its own) and a still-critical reading by a reset. A ``/compact``
+    #: that outlives Crew's wait is cancelled first, so the kept process is free for
+    #: the next prompt; only a cancel that does not end the turn restarts. A channel's
+    #: ``/compact`` takes the same cancel (``messaging.commands.start_compaction``), and
+    #: a channel that discards the conversation after a failed one keeps it. Membership in
+    #: ``ACP_BACKENDS_UNHELPFUL_COMPACT_KEEPS_SESSION``, whose comment says why.
+    keeps_session_on_unhelpful_compaction: bool
 
     #: Whether Crew's turn loop must fire the agent spec's own ``hooks``.
     #:
@@ -501,6 +517,9 @@ def capabilities_for(backend: str) -> SessionCapabilities:
         # travels only as ``effortLevel``.
         effort_via_slash_command=backend in ACP_BACKENDS_KIRO_SLASH_COMMANDS,
         compacts_inline=backend in ACP_BACKENDS_INLINE_COMPACTION,
+        keeps_session_on_unhelpful_compaction=(
+            backend in ACP_BACKENDS_UNHELPFUL_COMPACT_KEEPS_SESSION
+        ),
         crew_fires_spec_hooks=backend in ACP_BACKENDS_CREW_FIRES_SPEC_HOOKS,
         crew_fires_spec_observer_hooks=backend in ACP_BACKENDS_CREW_FIRES_SPEC_OBSERVER_HOOKS,
         supports_native_todos=backend in ACP_BACKENDS_NATIVE_TODOS,
@@ -558,6 +577,7 @@ UNKNOWN_BACKEND_CAPABILITIES = SessionCapabilities(
     effort_via_config_option=False,
     effort_via_slash_command=False,
     compacts_inline=False,
+    keeps_session_on_unhelpful_compaction=False,
     crew_fires_spec_hooks=False,
     crew_fires_spec_observer_hooks=False,
     supports_native_todos=False,

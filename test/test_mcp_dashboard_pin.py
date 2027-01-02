@@ -121,8 +121,12 @@ class TestRefusals:
         assert dash.requests == []
 
     def test_both_arguments_are_required(self) -> None:
-        assert _pin({"session": "chat-3-300"})[0] == "Error: pinned: required"
-        assert _pin({"pinned": True})[0] == "Error: session: required"
+        assert _pin({"session": "chat-3-300"})[0].startswith(
+            "Error: pinned: required by tool 'chat_session_pin'; "
+        )
+        assert _pin({"pinned": True})[0].startswith(
+            "Error: session: required by tool 'chat_session_pin'; "
+        )
 
     def test_an_unknown_session_never_reaches_the_endpoint(self) -> None:
         out, dash = _pin({"session": "Nope", "pinned": True})

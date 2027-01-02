@@ -37,6 +37,7 @@ from kiro_crew.dashboard.slot_queue_repository import (
     stamp_channel_replies,
     stamp_live_sender,
     stamp_source_channels,
+    stamp_typed_for_check,
 )
 from kiro_crew.prompt_segments import SOURCE_INJECTED, segments_of, sole_user_segment
 from kiro_crew.shared_crew.turn_sender import of_retry
@@ -220,6 +221,7 @@ def _queue_recovery(
         # announced nothing, such as a Stop hook's block.
         logger.info("No recovery queued for agent-started turn on slot %s", turn.slot.key)
         return ""
+    turn._app_turn_replayed = True
     reopen_turn_end(turn)
     _commands_off = turn._commands_off
     _crew_log_actor = turn._crew_log_actor
@@ -445,6 +447,8 @@ def _queue_recovery(
     stamp_source_channels(slot, _recovery_qid, getattr(turn, "_directive_source_channels", ()))
     # And a retry of the creator's send is still the creator's.
     stamp_live_sender(slot, _recovery_qid, turn._vouched_sender)
+    # The check could not read the prompt this goes on with: it still counts no more there.
+    stamp_typed_for_check(slot, _recovery_qid, turn._typed_for_check)
     if _replays_this_turn:
         # The same message again: it may still be answered where it came from, as the
         # client that retries it mounts that facade (``channel_host.reply_grant``).
@@ -537,7 +541,17 @@ def _queue_recovery(
     # run on this same slot. Retract any dead-turn bell a terminal arm set
     # earlier this turn (a refusal arm whose Stop-hook continuation is queued
     # afterward, a transient give-up that is then re-queued), so the finally
-    # choke point does not ring "a chat stopped" while the chat continues.
+    # choke point does not ring "a chat stopped" while the chat continues. The
+    # turn's tail rings it if the queue drops this entry (``_notify_turn_tail``). A
+    # turn that landed has none to ring: only its follow-up is lost, and the chat says so.
+    _earlier = turn._queued_recovery
+    _note = turn.died_notice or (_earlier[1] if _earlier else None)
+    if _note is None and not turn._turn_lands:
+        _note = "chat_stopped_error"
+    for _entry in slot._queue:
+        if _entry.get("id") == _recovery_qid:
+            turn._queued_recovery = (_entry, _note)
+            break
     turn.died_notice = None
     return _recovery_qid
 

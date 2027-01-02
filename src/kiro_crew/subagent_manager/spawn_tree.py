@@ -101,6 +101,15 @@ def _under(manager: Any, root: str, work: list[_Work]) -> tuple[set[str], set[st
     return ours, unplaced
 
 
+def root_of_session(manager: Any, session_key: str) -> str:
+    """The chat whose tree the sub-agent session *session_key* is in, or ``""``: of a run this
+    process still has a record of."""
+    for info in _records(manager).values():
+        if session_key in (_key(info), f"subagent:{info.id}"):
+            return str(info.root_session_key or info.parent_session_key or "")
+    return ""
+
+
 async def tree_at_work(manager: Any, root: str) -> set[str]:
     """The ids of *root*'s tree with work left. Raises when the store cannot be read."""
     ours, unplaced = _under(manager, root, await _all(manager))
@@ -208,4 +217,4 @@ class TreeStop:
         return all(info.id in self._settled for info in unsure)
 
 
-__all__ = ["TreeStop", "tree_at_work"]
+__all__ = ["TreeStop", "root_of_session", "tree_at_work"]

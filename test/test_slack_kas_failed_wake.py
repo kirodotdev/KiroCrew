@@ -16,13 +16,13 @@ from test_slack_kas_wake_turns import (  # noqa: F401 - fixtures
     wake,
 )
 
-from kiro_crew.acp.types import TurnUsage
+from kiro_crew.acp.types import AcpPromptStats, TurnUsage
 from kiro_crew.agent_sdk import background_settle
 from kiro_crew.agent_sdk import background_tasks as bt
 from kiro_crew.agent_sdk import held_job_notices
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.providers.base import LLMEvent
-from kiro_crew.slack import wake_turns
+from kiro_crew.slack import failed_wake, wake_turns
 from kiro_crew.subagent import _TRANSIENT_CONTINUE_MSG
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
@@ -67,6 +67,19 @@ class _Failing(_Provider):
         if not self.rewinds:
             raise RuntimeError("not rewound")
         return True
+
+
+class _Billed(_Failing):
+    """Each prompt is billed 1 credit on stats of its own, as the session handle does."""
+
+    last_prompt_stats = AcpPromptStats()
+
+    async def stream(self, prompt, prompt_gate=None):
+        self.last_prompt_stats = AcpPromptStats()
+        self.last_prompt_stats.credits = 1.0
+        self.last_prompt_stats.request_ids = (f"r{len(self.prompts)}",)
+        async for event in super().stream(prompt, prompt_gate):
+            yield event
 
 
 @pytest.fixture
@@ -125,6 +138,23 @@ async def test_a_cut_after_a_tool_ran_continues_once_instead_of_starting_over(th
     assert provider.prompts == [background_settle.FAILED_WAKE_PROMPT, _TRANSIENT_CONTINUE_MSG]
     assert provider.discarded == 0
     assert wake_turns._FAILED_REPLY in _thread_text(w.slack)
+
+
+@pytest.mark.asyncio
+async def test_a_user_limit_the_gate_paces_after_a_tool_ran_continues_again(thread, monkeypatch):
+    monkeypatch.setattr("kiro_crew.agent_sdk.request_limit.paces", lambda exc: exc is _DROP)
+    tool = LLMEvent(kind="tool_call", title="write", tool_call_id="t1")
+    provider = _Failing([], [tool, _DROP], [_DROP], _TOLD)
+    w = thread.start(provider)
+    await w.fire()
+    assert provider.prompts == [
+        background_settle.FAILED_WAKE_PROMPT,
+        _TRANSIENT_CONTINUE_MSG,
+        _TRANSIENT_CONTINUE_MSG,
+    ]
+    # The refused continue is taken back, so the model reads one.
+    assert provider.discarded == 1
+    assert "Both numbers" in _thread_text(w.slack)
 
 
 @pytest.mark.parametrize("shown", [[], [LLMEvent(kind="text_chunk", text="Job 1 is ")]])
@@ -235,6 +265,61 @@ async def test_a_failed_turn_counts_once_with_the_usage_of_both(thread, monkeypa
     # Also when nothing of the prompt that goes on arrives.
     await thread.start(_Failing([], *([_DROP] for _ in range(4)))).fire()
     assert counted == [_KEY, _KEY]
+
+
+@pytest.mark.asyncio
+async def test_the_usage_counts_the_prompts_that_were_cut(thread, monkeypatch):
+    """Each send starts new stats, so what a cut prompt was billed is added to the end's."""
+    monkeypatch.setattr("kiro_crew.agent_sdk.request_limit.paces", lambda exc: exc is _DROP)
+    used: list[Any] = []
+    monkeypatch.setattr(
+        "kiro_crew.slack.handler.record_interaction_event",
+        lambda *a, usage=None, **k: used.append(usage),
+    )
+
+    tool = LLMEvent(kind="tool_call", title="write", tool_call_id="t1")
+    provider = _Billed([], [tool, _DROP], [tool, _DROP], _TOLD)
+    provider.usage = TurnUsage(credits=1.0, request_ids=("end",))
+    await thread.start(provider).fire()
+    # The job-end turn, two cut prompts and the one that ended it.
+    assert [usage.credits for usage in used] == [4.0]
+    assert set(used[0].request_ids) == {"end", "r0", "r1"}
+
+
+@pytest.mark.asyncio
+async def test_a_reply_another_jobs_turn_ends_keeps_the_usage_of_its_cut_prompt(
+    thread, monkeypatch
+):
+    ends: list[TurnUsage] = []
+    events = failed_wake.events
+
+    async def _seen(*args):
+        async for event in events(*args):
+            if event.kind == "complete":
+                ends.append(event.usage)
+            yield event
+
+    monkeypatch.setattr(failed_wake, "events", _seen)
+
+    class _Overtaken(_Billed):
+        async def stream(self, prompt, prompt_gate=None):
+            self.pending = True  # another job ends while this prompt runs
+            async for event in super().stream(prompt, prompt_gate):
+                yield event
+
+        async def stream_unsolicited(self, timeout=None):
+            if self.read:
+                self.events, self.stop = _TOLD, "end_turn"
+            async for event in super().stream_unsolicited(timeout):
+                yield event
+
+    provider = _Overtaken([], [LLMEvent(kind="text_chunk", text="Job 1 is "), _DROP])
+    provider.usage = TurnUsage(credits=1.0, request_ids=("end",))
+    await thread.start(provider).fire()
+    assert len(provider.prompts) == 1 and provider.read == 2
+    # The first reply is the failed turn and the prompt that was cut after it.
+    assert [end.credits for end in ends] == [2.0, 1.0]
+    assert set(ends[0].request_ids) == {"end", "r0"}
 
 
 @pytest.mark.asyncio

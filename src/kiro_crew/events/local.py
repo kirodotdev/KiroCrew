@@ -34,6 +34,7 @@ from kiro_crew.events.api import (
     Refused,
     Sender,
 )
+from kiro_crew.sqlite_uri import read_only_uri
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +102,23 @@ def _row(raw: sqlite3.Row) -> dict[str, Any]:
     }
 
 
+def revision_of(row: dict[str, Any]) -> str:
+    """The revision an update names: the row's ``generation``, which every save of its
+    subscription raises, and its ``created``, which a row ended and made again under the
+    same id does not share, so an old revision never names the new row."""
+    return f"{row['generation']}:{row['created']!r}"
+
+
+def _revision_read(revision: str) -> tuple[int, float] | None:
+    generation, _, created = revision.partition(":")
+    try:
+        read = (int(generation), float(created))
+    except ValueError:
+        return None
+    # SQLite's INTEGER is signed 64-bit: a larger number names no row.
+    return read if 0 <= read[0] < 2**63 else None
+
+
 def _text(value: Any, name: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise Refused("bad_arguments", f"{name} must be text")
@@ -123,6 +141,45 @@ def match_event(
         "coalesce": f"sub:{row['id']}",
     }
     return {"id": f"evt_{row['id']}_{occurrence}", "type": TYPE_MATCH, "data": data}
+
+
+def addresses_in(path: Path) -> set[str]:
+    """Every address a row of the store at *path* sends to: its own, and the one a send
+    written ahead names. Read with no source running; empty when there is no store yet.
+    Raises ``sqlite3.Error`` or ``OSError`` when it cannot be read."""
+    if not path.exists():
+        return set()
+    db = sqlite3.connect(read_only_uri(path), uri=True, timeout=10.0)
+    try:
+        made = db.execute("PRAGMA table_info(subscription)").fetchall()
+        raws = db.execute("SELECT to_address, pending FROM subscription").fetchall() if made else []
+    finally:
+        db.close()
+    found = {raw[0] for raw in raws}
+    found.update(json.loads(raw[1])["to"] for raw in raws if raw[1])
+    return found
+
+
+def rows_in(path: Path) -> list[dict[str, Any]]:
+    """Every row of the store at *path*, read with no source running; none only when there
+    is no store file. Raises ``sqlite3.Error`` or ``OSError`` when it cannot be read, and
+    :class:`Refused` (``store_newer``) for a newer build's file, as :class:`LocalEvents`
+    refuses it: its rows may mean more than this build can tell."""
+    try:
+        path.stat()
+    except FileNotFoundError:
+        return []
+    db = sqlite3.connect(read_only_uri(path), uri=True, timeout=10.0)
+    db.row_factory = sqlite3.Row
+    try:
+        found = db.execute("PRAGMA user_version").fetchone()[0]
+        if found > _VERSION:
+            raise Refused("store_newer", f"events store version {found}")
+        made = db.execute("PRAGMA table_info(subscription)").fetchall()
+        raws = db.execute("SELECT * FROM subscription").fetchall() if made else []
+    finally:
+        db.close()
+    return [_row(raw) for raw in raws]
 
 
 class LocalEvents:
@@ -209,6 +266,30 @@ class LocalEvents:
             raw = db.execute("SELECT * FROM subscription WHERE id=?", (row_id,)).fetchone()
         return _row(raw)
 
+    def revise(self, id: str, *, revision: str, instruction: str) -> dict[str, Any] | None:
+        """Set live row *id*'s ``source.instruction`` only while :func:`revision_of` it is
+        still *revision*, read and written in the one write transaction: the row after, or
+        None when it is gone, ended, made again or changed since *revision* was read, or
+        *revision* is not one :func:`revision_of` gives."""
+        read = _revision_read(revision)
+        if read is None:
+            return None
+        with self._db() as db:
+            raw = db.execute(
+                f"""SELECT * FROM subscription WHERE id=? AND generation=? AND created=?
+                    AND health NOT IN ({",".join("?" * len(HEALTHS_ENDED))})""",
+                (id, *read, *HEALTHS_ENDED),
+            ).fetchone()
+            if raw is None:
+                return None
+            source = {**json.loads(raw["source"]), "instruction": instruction}
+            db.execute(
+                "UPDATE subscription SET source=?, generation=generation+1 WHERE id=?",
+                (json.dumps(source, sort_keys=True), id),
+            )
+            raw = db.execute("SELECT * FROM subscription WHERE id=?", (id,)).fetchone()
+        return _row(raw)
+
     def delete(self, *, id: str) -> None:
         """Delete row *id* and every send its outbox still holds."""
         with self._db() as db:
@@ -262,11 +343,24 @@ class LocalEvents:
             ).fetchone()
         return (raw["seq"], json.loads(raw["body"])) if raw else None
 
-    def outbox_done(self, id: str, seq: int, *, wake: tuple[str, str] | None = None) -> None:
+    def outbox_done(
+        self,
+        id: str,
+        seq: int,
+        *,
+        wake: tuple[str, str] | None = None,
+        state: dict[str, Any] | None = None,
+    ) -> None:
         """Remove send *seq* of row *id*; with *wake* ``(key, day)``, count one wake of
-        that key on that UTC day in the same step."""
+        that key on that UTC day, and with *state* store the row's state, in the same
+        step."""
         with self._db() as db:
             db.execute("DELETE FROM outbox WHERE row_id=? AND seq=?", (id, seq))
+            if state is not None:
+                db.execute(
+                    "UPDATE subscription SET state=? WHERE id=?",
+                    (json.dumps(state, sort_keys=True), id),
+                )
             if wake is not None:
                 db.execute(
                     """INSERT INTO wakes(key, day, count) VALUES(?,?,1) ON CONFLICT(key)
@@ -326,6 +420,32 @@ class LocalEvents:
             ).fetchall()
         rows = [_row(raw) for raw in raws[:PAGE_ROWS]]
         return {"rows": rows, "next": rows[-1]["id"] if len(raws) > PAGE_ROWS else None}
+
+    def page_to(
+        self, *, to: str, keep: Callable[[dict[str, Any]], bool], after: str | None = None
+    ) -> dict[str, Any]:
+        """:meth:`page` of the rows sending to *to* that *keep* takes, whoever made them."""
+        # shortcut: reads every row of one address, which the per-maker limits keep to a
+        # few dozen; an index on the owner is the upgrade once one address holds hundreds.
+        with self._db() as db:
+            raws = db.execute(
+                "SELECT * FROM subscription WHERE to_address=? AND (? IS NULL OR id>?) ORDER BY id",
+                (to, after, after),
+            ).fetchall()
+        rows = [row for row in map(_row, raws) if keep(row)]
+        kept = rows[:PAGE_ROWS]
+        return {"rows": kept, "next": kept[-1]["id"] if len(rows) > PAGE_ROWS else None}
+
+    def live(self, *, owner: str, to: str, kind: str) -> list[dict[str, Any]]:
+        """*owner*'s rows of source *kind* sending to *to* that have not ended."""
+        with self._db() as db:
+            raws = db.execute(
+                f"""SELECT * FROM subscription WHERE made_by=? AND to_address=?
+                    AND source_key LIKE ? AND health NOT IN ({",".join("?" * len(HEALTHS_ENDED))})
+                    ORDER BY id""",
+                (owner, to, f"{kind}:%", *HEALTHS_ENDED),
+            ).fetchall()
+        return [_row(raw) for raw in raws]
 
     def rows(self, source: str) -> list[dict[str, Any]]:
         """Every row of *source* (``kind:server``), oldest first."""

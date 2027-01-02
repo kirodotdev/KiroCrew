@@ -1,5 +1,6 @@
 # A session dropped on a Split View pane shows in that pane
 
+Summary: In Split View a session dropped from the sessions list onto a pane shows in that pane, and a session already shown in a pane is refused with a visible note; the edge-band split is not part of it, and the Board layout and the single-chat drop stay as they are.
 Decided by: Bolin Chen (@bolichen97), maintainer
 Date: 2026-11-14
 

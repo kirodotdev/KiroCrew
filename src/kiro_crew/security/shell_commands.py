@@ -27,6 +27,7 @@ from . import shell_normalizer_walk as _walk
 from .call_views import (  # noqa: F401  (also served to importers)
     _CALL_VIEWS,
     once_per_call,
+    read_cut_short,
     sharing_views,
 )
 from .deny_gate_nesting import _MAX_SUBSTITUTION_DEPTH
@@ -42,6 +43,9 @@ _BLANKS = frozenset(" \t")
 #: characters per character of its text plus a floor, so a line of many substitutions stays
 #: linear; past it a double-quoted ``$(`` closes with the paren walk alone, as before.
 _REREAD_PER_CHAR, _REREAD_FLOOR = 8, 8192
+#: The characters whose commands one gate call keeps: each is a step of some 200 bytes, and
+#: the texts nested in one long line add up to its square.
+_KEPT_COMMANDS_CHARS = 256 * 1024
 
 
 class ShellStep(NamedTuple):
@@ -182,7 +186,7 @@ def _is_fd_prefix(raw: str) -> bool:
     return raw[:1] == "{" and raw[-1:] == "}" and name.isidentifier() and name.isascii()
 
 
-@once_per_call(fresh=list)
+@once_per_call(fresh=list, most=_KEPT_COMMANDS_CHARS)
 def read_commands(
     command: str,
     track: bool = True,
@@ -292,6 +296,7 @@ def read_commands(
                         past, past_proven, read = _reader_close(body)
                     except RecursionError:  # a caller already deep in the stack: the paren walk's
                         past, past_proven, read = close, False, budget
+                        read_cut_short()
                     budget -= read
                     if past_proven:
                         close, proven, moved = past, True, True
@@ -621,7 +626,7 @@ def xargs_handed_on(head: str) -> "list[str]":
             if past == 2:
                 break
             past = 1
-        elif past == 1 and _shell._program_basename(word) == "xargs":
+        elif past == 1 and _shell._program_basename(word).lower() == "xargs":
             past = 2
         elif past == 2 and not word.startswith("-"):
             past = 0  # the program itself is not handed on
@@ -660,6 +665,7 @@ def without_substitutions(command: str) -> str:
         pos = _shell._matching_close_paren(command, hit + 2, quote_at[hit + 2])[0]
 
 
+@once_per_call()
 def substitutions_read_out(command: str) -> str:
     """:func:`_spans_read_out`, then each program word bare (:func:`_program_words_bare`)."""
     return _program_words_bare(_spans_read_out(command))

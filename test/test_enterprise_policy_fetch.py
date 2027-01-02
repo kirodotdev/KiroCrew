@@ -20,7 +20,8 @@ import pytest
 from governance_distribution_helpers import _hermetic_governance_globals  # noqa: F401
 from governance_distribution_helpers import install_ceiling_fixture  # noqa: F401
 
-from kiro_crew import lts_boot
+from kiro_crew import __version__, lts_boot
+from kiro_crew.auth.login import control_plane
 from kiro_crew.auth.store import KasToken, TokenStore
 from kiro_crew.platform import enterprise_policy_fetch as epf
 from kiro_crew.platform import governance
@@ -194,13 +195,13 @@ class TestSuccess:
         assert req.get_method() == "POST"
         headers = {k.lower(): v for k, v in req.header_items()}
         assert headers["authorization"] == f"Bearer {_TOKEN}"
-        assert headers["x-amz-target"] == epf.TARGET
+        assert headers["x-amz-target"] == control_plane.SETTINGS_TARGET
         assert headers["content-type"] == "application/x-amz-json-1.0"
         assert "tokentype" not in headers
         assert cps.payload() == {
             "profileArn": _ARN,
             "clientSurface": "CREW",
-            "clientVersion": epf.__version__,
+            "clientVersion": __version__,
         }
 
     def test_an_external_idp_sign_in_sends_its_token_type(self, enterprise, vault, cps):

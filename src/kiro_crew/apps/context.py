@@ -47,6 +47,7 @@ from kiro_crew.apps.host_exports_sdk import HostExportsSDK
 from kiro_crew.apps.job_sdk import JobSDK
 from kiro_crew.apps.lifecycle_sdk import AppLifecycleSDK
 from kiro_crew.apps.mcp_inventory_sdk import McpInventorySDK
+from kiro_crew.apps.module_loader import _log_through_kiro_crew
 from kiro_crew.apps.owner_actions_sdk import AppOwnerActionsSDK
 from kiro_crew.apps.scrub_sdk import ScrubSDK
 from kiro_crew.apps.sealed_record_sdk import SealedRecordSDK
@@ -694,6 +695,8 @@ def build_app_context(
         AppContext with services populated based on permissions.
     """
     perms = permissions or {}
+    # ctx.logger's parent, so app records follow agent.log_level into gateway.log.
+    _log_through_kiro_crew("kirocrew.app")
     ctx_logger = logging.getLogger(f"kirocrew.app.{app_name}")
 
     # Build CronSDK if permitted

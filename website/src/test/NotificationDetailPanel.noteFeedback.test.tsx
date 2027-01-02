@@ -1,7 +1,7 @@
 /**
- * "Learn when to ping from my answers" in the notification detail panel: the
+ * "Let me choose how bots notify me" in the notification detail panel: the
  * answer control on a note that can teach, and the tag on a note a learned rule
- * shaped ("Raised" / "Held" / "Silenced by your rule"), whose Undo the machine
+ * shaped ("You chose: Show quietly"), whose Undo the machine
  * owner or an admitted teammate gets while that rule is still the pair's rule.
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest'
@@ -170,7 +170,7 @@ describe('the tag on a note a learned rule shaped', () => {
     mockApi.notificationBotRules.mockResolvedValue({ rules: [{ ...digestRule, id: OTHER_RULE_ID, rule: 'now', from: [digestRule.from[1], held.ts] }] })
     await renderPanel(held)
     expect(await screen.findByTestId('note-rule-line')).toHaveTextContent(
-      i18nT('components.notifications.noteFeedback.rule_line_now', { source: 'monitor', bot: 'Helper' }),
+      i18nT('components.notifications.noteFeedback.rule_line_now', { bot: 'Helper' }),
     )
     await noteFeedbackGateSettled()
     const tag = screen.getByTestId('note-rule-tag')

@@ -26,7 +26,9 @@ vi.mock('../../api/threads', async (importOriginal) => {
 // The markdown renderer pulls in the whole highlight/mermaid stack; the thread
 // panel's contract is the rows and the composer, not markdown rendering.
 vi.mock('../../components/MarkdownRenderer', () => ({
-  default: ({ content }: { content: string }) => <span>{content}</span>,
+  default: ({ content, redactions }: { content: string; redactions?: unknown }) => (
+    <span data-testid="md" data-redactions={JSON.stringify(redactions ?? null)}>{content}</span>
+  ),
 }))
 
 import ThreadPanel from './ThreadPanel'
@@ -131,6 +133,49 @@ describe('ThreadPanel', () => {
       threadLiveStore.apply({ slot: 'member-radar', mid: 'm-1', run_id: 'run-9', role: 'assistant', content: 'Yes, #4198 is covered.', final: true })
     })
     expect(screen.queryByTestId('thread-reply-live')).toBeNull()
+  })
+
+  it('shows no steering note on the parent or on a stored reply, and no bubble for the blanks before one', async () => {
+    const note = '\n\n[STEERING steer-398b: I left it alone.]'
+    mockDetail.mockResolvedValue({
+      parent: { ...PARENT, content: `Overnight triage${note}` },
+      replies: REPLIES.map((r) => (r.role === 'assistant' ? { ...r, content: r.content + note } : r)),
+      in_flight: true,
+    })
+    renderPanel()
+    await screen.findByTestId('thread-parent')
+    act(() => {
+      threadLiveStore.apply({ slot: 'member-radar', mid: 'm-1', run_id: 'run-8', role: 'assistant', content: '\n\n' })
+    })
+    expect(screen.queryByTestId('thread-reply-live')).toBeNull()
+    expect(screen.getByTestId('thread-replying')).toBeInTheDocument()
+    expect(screen.getByTestId('thread-panel')).toHaveTextContent('Overnight triage')
+    expect(screen.getByTestId('thread-panel')).not.toHaveTextContent(/STEERING|alone/)
+    act(() => {
+      threadLiveStore.apply({ slot: 'member-radar', mid: 'm-1', run_id: 'run-8', role: 'assistant', content: '', final: true })
+    })
+  })
+
+  it('covers a credential that a note stood inside, on the parent and on a reply', async () => {
+    const content = 'Use AKIAIOSF[STEERING steer-1a: ok]ODNN7EXAMPLE.'
+    mockDetail.mockResolvedValue({ parent: { ...PARENT, content }, replies: [{ ...REPLIES[1], content }], in_flight: false })
+    renderPanel()
+    await screen.findByTestId('thread-parent')
+    expect(screen.getAllByTestId('md').map((el) => el.textContent?.trim())).toEqual(['Use [REDACTED].', 'Use [REDACTED].'])
+  })
+
+  it('gives a credential after a note its own record, on the parent and on a reply', async () => {
+    const tag = '[REDACTED: credential]'
+    const said = {
+      content: `[STEERING steer-398b: I put ${tag} away.] Use ${tag}.`,
+      redactions: [{ ordinal: 0, label: 'old', reveal_id: 'a' }, { ordinal: 1, label: 'new', reveal_id: 'b' }],
+    }
+    mockDetail.mockResolvedValue({ parent: { ...PARENT, ...said }, replies: [{ ...REPLIES[1], ...said }], in_flight: false })
+    renderPanel()
+    await screen.findByTestId('thread-parent')
+    const drawn = screen.getAllByTestId('md')
+    expect(drawn.map((el) => el.textContent?.trim())).toEqual([`Use ${tag}.`, `Use ${tag}.`])
+    for (const el of drawn) expect(JSON.parse(el.dataset.redactions ?? '')).toEqual([{ ordinal: 0, label: 'new', reveal_id: 'b' }])
   })
 
   // The crewmate bubble's own class spans whatever column holds it, and the side

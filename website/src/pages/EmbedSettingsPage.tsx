@@ -7,6 +7,7 @@ import { DisplayPanel } from './settings/DisplayPanel'
 import { ChatPanel } from './settings/ChatPanel'
 import { NotificationsPanel } from './settings/NotificationsPanel'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs'
+import { SettingsLearnMore } from '../components/settings'
 
 import { i18nT } from '../i18n/t'
 
@@ -76,7 +77,7 @@ export default function EmbedSettingsPage() {
 
         {/* Panel content */}
         <div className="flex-1 min-h-0 overflow-y-auto px-4 py-4">
-          <TabsContent value="general"><GeneralSettings /></TabsContent>
+          <TabsContent value="general"><GeneralSettings /><SettingsLearnMore doc="dashboard.md#general" /></TabsContent>
           <TabsContent value="display"><DisplayPanel /></TabsContent>
           <TabsContent value="chat"><ChatPanel /></TabsContent>
           <TabsContent value="notifications"><NotificationsPanel /></TabsContent>

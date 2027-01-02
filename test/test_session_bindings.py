@@ -237,7 +237,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "destroy": ("function", True, "958babeb61c8", "teardown"),
     "destroy_if": ("function", True, "b2e16ab8f2dd", "teardown"),
     "detach_queue": ("function", False, "197b82a5019f", "claims"),
-    "discard_conversation": ("function", True, "882e8ae87fe9", "teardown"),
+    "discard_conversation": ("function", True, "1a0d5925f422", "teardown"),
     # Added confirm_teardown (bool) and unconfirmed_handle_out (list | None):
     # confirm_teardown=True makes shared-KAS close failures visible to callers
     # (trust-revocation path), unconfirmed_handle_out receives the runtime handle
@@ -316,9 +316,11 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "has_open_replay_gap": ("function", False, "1eda252b53bd", "teardown"),
     "open_task_session": ("function", True, "b6982a2383ce", "runtimes"),
     "parent_work_scratch_dir": ("function", False, "b0a47dac7d8f", "claims"),
+    "past_spawn_door": ("function", False, "1eda252b53bd", "claims"),
     "pause_turn_admission_for_update": ("function", True, "a6632a57e602", "claims"),
     "peek_background_runtime": ("function", False, "4a493fe5dab9", "runtimes"),
     "pending_identity_sweep_fingerprint": ("property", False, "bb418bb7ece8", "state_views"),
+    "prestart_stamp": ("function", False, "7b9c134b0d91", "runtimes"),
     "project_aws_profile": ("function", False, "cb2074e9df23", "claims"),
     "provider_switch_replay_delivered": ("function", False, "721800ecea8c", "turn_context"),
     "provider_switch_replay_pending": ("function", False, "1eda252b53bd", "turn_context"),

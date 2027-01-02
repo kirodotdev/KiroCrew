@@ -1035,8 +1035,8 @@ def _compute_next_run_ts_raw(job: CronJob, now: float | None = None) -> float | 
                         seams.datetime.fromtimestamp(end, tz=tz).replace(tzinfo=None), force=True
                     )
                     continue
-                # The slot that repeats the last run's occurrence in a new host zone
-                # is not its next run (see _already_ran_by_wall_clock).
+                # The slot that repeats the last run's occurrence in a new zone is
+                # not its next run (see _already_ran_by_wall_clock).
                 if _already_ran_by_wall_clock(job, local):
                     continue
                 return nxt
@@ -1128,17 +1128,50 @@ _SAME_OCCURRENCE_SECS = 120
 _RUN_STAMP_SLACK_SECS = 300
 
 
-def _already_ran_by_wall_clock(job: CronJob, slot: datetime) -> bool:
-    """Whether *slot* repeats, in a new host zone, the occurrence the job last ran.
+def _zones_between(job: CronJob, start: float, end: float) -> frozenset[str]:
+    """Every zone *job* followed at some instant from *start* to *end*: none when unknown.
 
-    For a job that follows the host. *slot* is an aware datetime in the zone the
-    job resolves to now. Moving west (Shanghai to San Francisco) brings a local
-    date and time round again; the slot whose date and time equal the occurrence
-    the last run belonged to, read in the zone the host was in then, does not
-    run a second time. Every other slot runs, so a frequent job keeps running
-    through the trip. Moving east skips the slots the clock jumped over; nothing
-    catches them up, as nothing catches up a slot the gateway slept through
-    for longer than :data:`_LATE_TICK_GRACE_SECS`.
+    *job*'s zone moves (its caller returns early for any other). One with a zone of its
+    own is ``local`` and follows the host. One with none follows the timezone setting
+    (its history; before that starts, the setting published now), the host while the
+    setting names none or ``local``, and ``UTC`` while it names a zone that cannot load,
+    the zone :func:`_job_tz` runs such a job in. ``start == end`` asks about one instant.
+    """
+    from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
+
+    if job_zone_name(job):
+        return host_timezone.host_timezones_between(start, end)
+    zones: set[str] = set()
+    name, since = seams.published_config_timezone() or "", start
+    # Each setting holds from its stamp to the next one's, and the newest until now.
+    for at, value in (*seams.published_config_timezone_history(), (math.inf, "")):
+        if at > start:
+            name = name.strip()
+            if not name or is_local_timezone(name):
+                zones |= host_timezone.host_timezones_between(since, min(at, end))
+            else:
+                zones.add(name if is_valid_timezone(name) else "UTC")
+            if at > end:
+                break
+            since = at
+        name = value
+    return frozenset(zones)
+
+
+def _already_ran_by_wall_clock(job: CronJob, slot: datetime) -> bool:
+    """Whether *slot* repeats, in a new zone, the occurrence the job last ran.
+
+    For a job whose zone moves (:func:`_zones_between`): a ``local`` one follows the
+    host's zone, which a laptop changes when it travels, and one with no zone of its
+    own follows the timezone setting. *slot* is an aware
+    datetime in the zone the job resolves to now. Moving west (Shanghai to San
+    Francisco, or the setting from New York to Los Angeles) brings a local date and
+    time round again; the slot whose date and time equal the occurrence the last
+    run belonged to, read in the zone the job was in then, does not run a second
+    time. Every other slot runs, so a frequent job keeps running through the trip.
+    Moving east skips the slots the clock jumped over; nothing catches them up, as
+    nothing catches up a slot the gateway slept through for longer than
+    :data:`_LATE_TICK_GRACE_SECS`.
 
     ``last_run_ts`` is stamped when a run ENDS, so from its dispatch the run spans
     up to the job's own longest jitter wait (:func:`jitter_bound`) plus its time
@@ -1146,20 +1179,22 @@ def _already_ran_by_wall_clock(job: CronJob, slot: datetime) -> bool:
     may have changed inside that span (during the jitter wait, or a lid closed
     mid-run on a flight): each zone other than the slot's over that span
     is compared, and only for an occurrence the scheduler could have dispatched
-    there, one the host was in that zone for at its instant. In an unchanged zone this is never true, so the repeated hour of
+    there, one the job was in that zone for at its instant. In an unchanged zone this is never true, so the repeated hour of
     a DST fall-back still runs as it did. ``False`` when no other zone is known
-    for that span: the zone history starts when this process first detected it.
+    for that span: the host's zone history starts when this process first detected
+    it, and the setting's when it first published one.
     """
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
 
     last = job.last_run_ts
     expr = job.schedule.cron_expr
-    if not last or not expr or not job_follows_host(job):
+    own = job_zone_name(job)
+    if not last or not expr or (own and not is_local_timezone(own)):
         return False
     # Dispatch to end: this job's longest jitter wait before the run, its time limit,
     # and the slack a reaped run's end stamp may lag its deadline by.
     span = jitter_bound(job) + (job.timeout_secs or seams._JOB_TIMEOUT_SECS) + _RUN_STAMP_SLACK_SECS
-    zones = host_timezone.host_timezones_between(last - span, last)
+    zones = _zones_between(job, last - span, last)
     slot_wall = slot.replace(tzinfo=None, second=0, microsecond=0)
     for zone in zones - {str(getattr(slot.tzinfo, "key", ""))}:
         try:
@@ -1169,12 +1204,21 @@ def _already_ran_by_wall_clock(job: CronJob, slot: datetime) -> bool:
             continue
         occurrence = _cron_occurrence_ts(expr, last, then)
         # Only an occurrence the scheduler could have dispatched in this zone: the
-        # host was in it at that very instant. A zone the host left before the
+        # job was in it at that very instant. A zone the job left before the
         # occurrence came round never ran it. No lower bound on the instant: a run
         # the host slept through ends long after its occurrence.
-        if occurrence is None or host_timezone.host_timezone_at(occurrence) != zone:
+        if occurrence is None or zone not in _zones_between(job, occurrence, occurrence):
             continue
-        if seams.datetime.fromtimestamp(occurrence, tz=then).replace(tzinfo=None) == slot_wall:
+        ran = seams.datetime.fromtimestamp(occurrence, tz=then)
+        if ran.replace(tzinfo=None) != slot_wall:
+            continue
+        # Only a move west brings a wall time round again: the slot's zone is behind the
+        # one the job was in, at the occurrence or at the slot. Behind at neither (an
+        # alias, or a zone whose clock reads the same through a fall-back), the slot is
+        # the repeated hour of that fall-back, which runs as in an unchanged zone.
+        if ran.astimezone(slot.tzinfo).replace(tzinfo=None) < slot_wall:
+            return True
+        if slot.astimezone(then).replace(tzinfo=None) > slot.replace(tzinfo=None):
             return True
     return False
 
@@ -1198,32 +1242,65 @@ def _cron_occurrence_ts(expr: str, ts: float, tz: tzinfo) -> float | None:
 
 #: The longest gap between two timer ticks whose skipped cron minutes still run. A
 #: tick lands late when the loop or the worker thread its store scan waits on is
-#: busy; a longer gap is a host that slept, which nothing catches up.
+#: busy; a longer gap is a host that slept, which nothing catches up but a routine.
 _LATE_TICK_GRACE_SECS = 10 * 60
+
+#: How late a routine that works in apps (``CronJob.works_in_apps``) still runs, once: it needs
+#: the person's screen, which was asleep, locked or in use at its time.
+LATE_ROUTINE_SECS = 4 * 3600.0
+
+
+def _minute_counts(job: CronJob, at: datetime) -> bool:
+    """Whether *job*'s expression matches the minute of *at*, a time in the job's zone. A routine
+    looks back for hours, over a midnight too, so a day it skips hides none of the day before."""
+    from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
+
+    if job.works_in_apps is True and at.strftime("%Y-%m-%d") in job.skip_dates:
+        return False
+    return bool(seams.cron_expr_matches(job.schedule.cron_expr or "", at))
 
 
 def _skipped_cron_minute(job: CronJob, now: float, since: float | None, tz: tzinfo) -> float | None:
     """The start of the cron minute a late timer tick skipped, which is due now, or ``None``.
 
-    ``since`` is the previous tick, at most the grace before ``now``. The minute is the
+    ``since`` is the previous tick, at most the grace before ``now``. For a routine it may be
+    any time ago, and the last :data:`LATE_ROUTINE_SECS` count. The minute is the
     latest one after its minute and before ``now``'s that the expression matches, after
     the job's creation and its last run's end, and not before a failure backoff ends. A
     process's first tick has no ``since``.
     """
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
 
-    if since is None or not job.schedule.cron_expr or now - since > _LATE_TICK_GRACE_SECS:
+    if since is None or not job.schedule.cron_expr:
+        return None
+    if job.works_in_apps is True:
+        since = max(since, now - LATE_ROUTINE_SECS)
+    elif now - since > _LATE_TICK_GRACE_SECS:
         return None
     floor = max(since, job.created_ts, job.last_run_ts or 0.0)
     backoff_end = job.failure_backoff_until() or 0.0  # often a slot itself, which is due
     minute = (int(now) // 60 - 1) * 60
     while minute > floor and minute >= backoff_end:
-        if seams.cron_expr_matches(
-            job.schedule.cron_expr, seams.datetime.fromtimestamp(minute, tz=tz)
-        ):
+        if _minute_counts(job, seams.datetime.fromtimestamp(minute, tz=tz)):
             return float(minute)
         minute -= 60
     return None
+
+
+def routine_time(job: CronJob, now: float, since: float | None) -> float | None:
+    """When the time of the routine *job* came, which is due at *now* (:func:`is_due`): how long
+    it may still wait counts from there. ``None``, from now, for one with an interval, which is
+    for no part of the day and runs however late it is found, and for any other job."""
+    from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
+
+    if job.works_in_apps is not True or job.schedule.kind == "every":
+        return None
+    if job.schedule.kind == "at":
+        return job.schedule.at_ts
+    tz = _job_tz(job)
+    if _minute_counts(job, seams.datetime.fromtimestamp(now, tz=tz)):
+        return float(int(now) // 60 * 60)
+    return _skipped_cron_minute(job, now, since, tz)
 
 
 def is_due(job: CronJob, now: float, since: float | None = None) -> bool:
@@ -1249,7 +1326,7 @@ def is_due(job: CronJob, now: float, since: float | None = None) -> bool:
     elif job.schedule.kind == "cron" and job.schedule.cron_expr:
         tz = _job_tz(job)
         dt = seams.datetime.fromtimestamp(now, tz=tz)
-        if not seams.cron_expr_matches(job.schedule.cron_expr, dt):
+        if not _minute_counts(job, dt):
             skipped = _skipped_cron_minute(job, now, since, tz)
             if skipped is None:
                 return False

@@ -51,6 +51,10 @@ Alongside these sit the request authentication for the dashboard (see
 that your settings cannot loosen, described
 [further down](#governance-the-enterprise-ceiling).
 
+The check for suspicious shell commands blocks nothing. `kirocrew security audit` reads
+the newest saved replies and tool calls and lists text that looks like a command that removes files, sends
+data out, or pipes output into a shell or an interpreter.
+
 One structural point matters more than any single layer: **the denied-command
 and governance checks are Kiro Crew's own, not the agent's.** They run in the
 gateway, so an agent configuration that omits or edits its own rule list cannot
@@ -98,8 +102,8 @@ pre-approves its work-ledger tools. The browser's `js`, `cdp`, `http_get` and
 YOLO ([Browser control](browser-control.md#what-the-agent-can-do-to-a-page)),
 and a governance policy that covers a pre-approved tool takes its pre-approval
 away. To make Kiro Crew's own tools ask, name one of them in
-`hooks.confirm_tools` (for example `@kirocrew-core/send_message`). From the next
-restart every agent Kiro Crew builds, a Bot's own chat included, loses the whole
+`hooks.confirm_tools` (for example `@kirocrew-core/send_message`). Once you save
+it, every agent Kiro Crew builds, a Bot's own chat included, loses the whole
 `@kirocrew-core` pre-approval, and those tools reach the approval prompt like
 any other. That covers `@kirocrew-core` only: the schedule, guide and Bot tools
 need a pattern of their own.
@@ -108,7 +112,7 @@ need a pattern of their own.
 those `@kirocrew-core` tools. Once one runs, its agent steps run with automatic
 approval whatever the chat's mode ([Dynamic workflows](workflows.md#starting-one)).
 Under the gateway's `interactive` and `reads` approval modes the start itself asks
-first, as a sub-agent spawn does: a workflow the agent starts or reruns waits for
+first: a workflow the agent starts or reruns waits for
 one approval card unless YOLO, Trust on that chat, a cron job set to `auto` or
 `hooks.auto_approve_subagent_spawn` lets it start.
 
@@ -139,7 +143,8 @@ ask](#what-trust-and-yolo-ask)); the always-on floors, the credential and
 self-protection rules, and the rules a governance policy pins still refuse. A YOLO grant is kept across a restart, an
 update, a crash or a reboot, and so are a chat's trust-everything and
 trust-read-only modes; of the ways Kiro Crew exits, only a stop you choose (`kirocrew stop`, Quit in the
-desktop app, or Ctrl+C on a gateway in your terminal) ends them early. A
+desktop app, or Ctrl+C on a gateway in your terminal) ends them early. An Ask Kiro Crew chat on
+Approve for me goes on in it after Quit ([Computer use](computer-use.md#the-desktop-agent-mac)). A
 declared auto-approve (`kirocrew gateway --approval yolo`,
 `agent.dangerously_skip_permissions`) is armed again at every start. Apart
 from YOLO and the per-tool grant, trust is scoped to the chat that granted it,
@@ -251,7 +256,8 @@ organization's policy can set another rule to ask even in YOLO. Rules with no ca
 no stop and keep their switch, and they refuse under YOLO as well.
 
 What Trust and YOLO answer covers the chat's sub-agents and background turns too.
-Approve for me answers only the agent's own call on a turn you sent. A chat's Trust
+Approve for me answers these cards only for the agent's own call on a turn you
+sent. A chat's Trust
 counts whoever turned it on: you, the session that created the chat, or the Bot's
 **Permissions**. A per-command trust rule and the `auto` default never answer these
 cards. An answer a mode gives is not kept, so turning the mode off stops it at once;
@@ -665,13 +671,13 @@ that should drive the host-versus-container decision at the end.
   alone, with network access. Codex adds no sandbox of its own there, because it
   cannot start inside Kiro Crew's.
 
-- **On Windows, Codex, OpenCode, Copilot CLI and Strands run behind a credential mask,
+- **On Windows, Codex, OpenCode, Copilot CLI, Pi and Strands run behind a credential mask,
   not a sandbox.** They run at Low integrity: they cannot read the credential
   files Kiro Crew masks (`.aws`, `.ssh`, `.netrc`, Kiro Crew's own secrets) and
   can write only their project, state, scratch and temp folders. The rest of
   your user folder stays readable, the network stays open, and Windows
   Credential Manager is not covered. The
-  [Windows install guide](https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/windows-install.md#codex-opencode-copilot-cli-and-strands-the-harness-mask)
+  [Windows install guide](https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/windows-install.md#codex-opencode-copilot-cli-pi-and-strands-the-harness-mask)
   lists the limits.
 
 - **A denied-command rule can be waived by its owner.** Where the override card
@@ -724,8 +730,8 @@ Putting the layers and their limits together:
   [Windows install guide](https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/windows-install.md#kiro-sandbox-delegation-and-the-unsandboxed-exec-opt-in)).
   Everywhere, set
   `agent.approval_mode="interactive"` so messaging channels ask before a tool call, or
-  deny it where they cannot ask, instead of auto-approving (restart Kiro Crew for it
-  to take effect), keep dashboard chats on Normal and Slack Code channels on `ask`,
+  deny it where they cannot ask, instead of auto-approving (it applies with no
+  restart), keep dashboard chats on Normal and Slack Code channels on `ask`,
   and set each Bot's
   **Permissions** to Normal, since a Bot with none set opens in Trust; and if
   outbound data is a concern, put the agent behind a network namespace or host

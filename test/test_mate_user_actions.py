@@ -689,3 +689,70 @@ def test_run_in_terminal_refuses_an_unknown_outcome(owner_gate, queued):
 
     assert asyncio.run(go()) == (400, 400)
     assert queued == []
+
+
+# ── the card-answer turn carries the person's card request ──
+
+
+@pytest.fixture
+def answer_turns(monkeypatch):
+    """Each ``[User action]`` turn started, as the future its thread runs."""
+    started: list[asyncio.Future] = []
+
+    def dispatch(state, slot, prompt, *, human_seen, **_kw):
+        slot.task = asyncio.get_running_loop().create_future()
+        started.append(slot.task)
+        return True
+
+    monkeypatch.setattr("kiro_crew.dashboard.mate_welcome.dispatch_hidden_turn", dispatch)
+    monkeypatch.setattr(wakes, "page_line", lambda slug: "", raising=False)
+    return started
+
+
+async def _answer_turn(state, mate, answer_turns, queue) -> bool:
+    """Queue what *queue* queues, start the thread's turn, and read it while it runs."""
+    from kiro_crew.dashboard.handlers import guide_turn_origin
+    from kiro_crew.testing.wait import async_wait_until
+
+    before = len(answer_turns)
+    queue()
+    await async_wait_until(lambda: len(answer_turns) > before, describe=lambda: "the turn")
+    carried = await guide_turn_origin.turn_carries_a_persons_request(state, mate)
+    answer_turns[-1].set_result(None)
+    await _settle(state)
+    return carried
+
+
+@pytest.mark.asyncio
+async def test_a_bots_card_answer_turn_and_only_it_carries_the_persons_card_request(
+    answer_turns,
+):
+    """Sessions, conductors and Bots read one provenance: the Bot's turn that tells a
+    card's answer continues that card, so it may raise the next one. A card no person's
+    request raised, a wake that answered no card and the thread's next turn do not."""
+    from change_cards_helpers import _propose
+
+    from kiro_crew.dashboard.handlers import guide_turn_origin
+
+    mate = _Slot("member-atlas", mate=True)
+    state = _State(mate)
+    store = CardStore(None)
+    state._change_card_store = store
+    asked = _propose(store, slot_key=mate.key, raised_on_person_turn=True)
+    unasked = _propose(
+        store,
+        params={"path": "chat.style", "value": "plain"},
+        slot_key=mate.key,
+        raised_on_person_turn=False,
+    )
+
+    def answer(rec):
+        return lambda: actions.note_card(state, rec, actions.CARD_DECLINED, own_wake=False)
+
+    assert await _answer_turn(state, mate, answer_turns, answer(asked)) is True
+    assert await _answer_turn(state, mate, answer_turns, answer(unasked)) is False
+    ran = lambda: wakes.queue_user_action(state, mate.key, "- ran ls")  # noqa: E731
+    assert await _answer_turn(state, mate, answer_turns, ran) is False
+    mate.task = asyncio.get_running_loop().create_future()  # the thread's next turn
+    assert await guide_turn_origin.turn_carries_a_persons_request(state, mate) is False
+    mate.task.set_result(None)

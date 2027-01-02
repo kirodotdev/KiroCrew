@@ -32,6 +32,7 @@ import`` note there.
 
 from __future__ import annotations
 
+import _thread
 import asyncio
 import dataclasses
 import hashlib
@@ -67,7 +68,7 @@ from kiro_crew.metrics.consent_pins import (  # noqa: F401
     outbound_consented,
     pin_env_var,
 )
-from kiro_crew.metrics.consent_worker_stacks import CONSENT_THREAD_NAME, describe_consent_workers
+from kiro_crew.metrics.consent_worker_stacks import describe_consent_workers
 from kiro_crew.metrics.otlp_session import _destination_headers, _OwnHeadersOnly  # noqa: F401
 from kiro_crew.metrics.recorder import MetricsRecorder
 from kiro_crew.metrics.recorder_build import _agent_key, _Build  # noqa: F401
@@ -1692,18 +1693,16 @@ def _schedule_consent_check_locked() -> None:
 
     Stamps nothing itself: the worker owns the clock, so a failed or superseded
     check cannot leave the window permanently expired. The in-flight flag is set
-    only once ``start()`` returned, so a thread that cannot start leaves no flag
+    only once the thread was made, so a thread that cannot start leaves no flag
     behind; the worker's ``finally`` (which needs ``_lock``, held here) clears it.
     """
     global _check_in_flight
     if _check_in_flight:
         return
-    threading.Thread(  # the worker reads the home and the pins seen here, never the env
-        target=run_with_data_home,
-        args=(data_home(), consent_pins.bind_env_pins(_consent_worker), _build_generation),
-        name=CONSENT_THREAD_NAME,
-        daemon=True,
-    ).start()
+    # The worker reads the home and the pins seen here, never the env. ``Thread.start()``
+    # would wait here until it runs: on the event loop, with ``_lock`` held.
+    worker = consent_pins.bind_env_pins(_consent_worker)
+    _thread.start_new_thread(run_with_data_home, (data_home(), worker, _build_generation))
     _check_in_flight = True
 
 

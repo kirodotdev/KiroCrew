@@ -1,5 +1,6 @@
 # An Ultra Mode row shows only what needs attention, and an ongoing chat can switch on
 
+Summary: With the preview on, an Ultra Mode Sessions row shows only "N needs you", "N stalled" (plus who stalled longest) and "N running", or "Done", with the full counts in its tooltip; an ongoing plain chat can switch on from the chip right of the permission button, one way; the Board reads **Workers** and **Back**, the welcome's first step **Projects** (supersedes the session count and one-word state in 2026-10-30-ultra-mode-is-marked-with-a-bolt-and-its-tab-is-the-board.md).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-02
 Supersedes: 2026-10-30-ultra-mode-is-marked-with-a-bolt-and-its-tab-is-the-board.md (in part: "The Sessions row counts sessions with the chat icon" and "An Ultra Mode row's own state is one short word")

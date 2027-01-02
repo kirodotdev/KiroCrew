@@ -23,6 +23,8 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from kiro_crew import history_state_line
+
 logger = logging.getLogger("kiro_crew.history")
 
 #: What :meth:`TranscriptReadProjection.metadata_line_state` answers about a
@@ -96,7 +98,9 @@ def read_metadata_state(directory: Path, stems: Sequence[str]) -> tuple[dict[str
             # Bytes, decoded by the parser: a first line that is not UTF-8 is a
             # damaged line no retry will ever read, not a read in flight.
             with open(path, "rb") as handle:
-                raw_first = handle.readline()
+                metadata, state = parse_metadata_line(handle.readline())
+                if metadata:
+                    metadata = history_state_line.overlay(metadata, handle, path)
         except OSError as exc:
             if attempt + 1 < METADATA_READ_ATTEMPTS:
                 _pause_between_attempts()
@@ -109,7 +113,7 @@ def read_metadata_state(directory: Path, stems: Sequence[str]) -> tuple[dict[str
                 exc_info=True,
             )
             return {}, METADATA_LINE_TRANSIENT
-        return parse_metadata_line(raw_first)
+        return metadata, state
     return {}, METADATA_LINE_READABLE
 
 

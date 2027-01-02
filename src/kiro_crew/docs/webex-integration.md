@@ -220,6 +220,24 @@ delivered it); a reply refusal with nothing in the log but a
 `denied_room_not_permitted` security event means the space is not in
 `allowed_room_ids`.
 
+In Settings:
+
+- **Enable Webex channel**: The channel starts with the gateway once a bot token is set. The
+  token is the bot's access token from developer.webex.com, under My Webex Apps.
+- **Allowed emails**: Webex account emails permitted to DM the bot. Empty = nobody (fail
+  closed). Anyone in an org can message a Webex bot. Add only your own.
+- **Answer in group spaces**: Off by default. A reply in a space is visible to everyone in it,
+  including people not on the allowed-emails list.
+- **Allowed space IDs**: Empty means no space is answered. Turning the switch on alone grants
+  nothing, and the sender must also be on the allowed-emails list. The steps above show how to
+  get the space's ID.
+- **Reply in thread**: Reply under the message's own thread when it has one, which keeps a busy
+  space readable.
+- **Soft context threshold %**: After a turn that passes this percentage, the bot suggests
+  `/compact` or `/new`.
+- **Hard context threshold %**: After a turn that passes this percentage, the bot compacts
+  without waiting for your reply. Both need an Agent Harness that takes `/compact`.
+
 ## Related docs
 
 - [Channel capabilities](channel-capabilities.md): the ten-channel matrix — streaming, buttons, uploads, reply length, approval timeout

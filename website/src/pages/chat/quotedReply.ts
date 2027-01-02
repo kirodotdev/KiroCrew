@@ -3,6 +3,7 @@ import remarkMath from 'remark-math'
 import remarkParse from 'remark-parse'
 import { unified, type PluggableList } from 'unified'
 import { REMARK_BASE_PLUGINS } from '../../components/markdown/remarkBase'
+import { languageGeneration } from '../../i18n/useLanguageGeneration'
 import { ALLOWED_TAGS, VERBATIM_CONTENT_TAGS } from '../../components/markdown/sanitize'
 import type { ChatMessage } from '../../types'
 import { capWhitespaceRuns } from '../../utils/markdownDepthBound'
@@ -40,16 +41,18 @@ function renderedText(node: MdastNodes): string {
   return 'children' in node ? (node.children as MdastNodes[]).map(renderedText).join(' ') : ''
 }
 
-/** Per row object, which the store keeps by reference while it is unchanged. */
-const replyWordsCache = new WeakMap<ChatMessage, { words: string; letters: string }>()
+/** Per row object, which the store keeps by reference while it is unchanged, and
+ *  per language: a callout's title is drawn in the current one. */
+const replyWordsCache = new WeakMap<ChatMessage, { words: string; letters: string; generation: number }>()
 
 function replyWords(m: ChatMessage) {
   let cached = replyWordsCache.get(m)
-  if (cached === undefined) {
+  const generation = languageGeneration()
+  if (cached?.generation !== generation) {
     const text = capWhitespaceRuns(m.content)
     // The source goes in as the file: `remarkLatexDelimiters` reads `\( … \)` from it.
     const words = wordsOf(renderedText(parser.runSync(parser.parse(text), text) as MdastRoot))
-    cached = { words: ` ${words} `, letters: words.replaceAll(' ', '') }
+    cached = { words: ` ${words} `, letters: words.replaceAll(' ', ''), generation }
     replyWordsCache.set(m, cached)
   }
   return cached

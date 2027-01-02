@@ -146,7 +146,7 @@ async def test_a_retry_from_a_later_step_keeps_the_file_an_error_named(
     assert two.status is StepStatus.PASSED
     # The rejected commit stays, so the re-run is told that, and a second review sees all of it.
     assert len(hints) == 3 and "nothing it did was undone" in hints[2]
-    assert len(prompts) == (1 if corrected else 2) and "+++ b/b.txt" in prompts[-1]
+    assert len(prompts) == 2 and "+++ b/b.txt" in prompts[-1]
     whole = await git_coord.get_step_diff(run, two)
     assert whole.count("+++ b/") == 2 and ("+corrected" if corrected else "+made") in whole
     listed = await real_git(run.repo_root, "ls-tree", "-r", "--name-only", run.branch_name)

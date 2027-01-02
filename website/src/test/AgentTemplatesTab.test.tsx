@@ -314,6 +314,18 @@ describe('AgentTemplatesTab roster', () => {
     expect(screen.queryByText(/No custom agents match/)).toBeNull()
   })
 
+  // #62953: a space behind the word, as a phone keyboard adds, hides nothing.
+  it('ignores the spaces around the filter text', async () => {
+    mockApi.agentTemplates.mockResolvedValue({
+      templates: [MINE, row({ name: 'weather-helper', filename: 'weather-helper.json', description: 'helps with forecasts', mcp_servers: [] })],
+    })
+    renderTab()
+    await screen.findByRole('option', { name: /^weather-helper/ })
+    fireEvent.change(screen.getByPlaceholderText(/filter/i), { target: { value: ' weather ' } })
+    await waitFor(() => expect(screen.queryByRole('option', { name: /^reviewer/ })).toBeNull())
+    expect(screen.getByRole('option', { name: /^weather-helper/ })).toBeInTheDocument()
+  })
+
   it('says plainly when no mate runs a template', async () => {
     renderTab()
     await waitFor(() => expect(mockApi.agentDetail).toHaveBeenCalledWith('reviewer'))

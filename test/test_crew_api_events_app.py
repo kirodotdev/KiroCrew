@@ -503,14 +503,15 @@ def _drop_all_but_the_newest(client, monkeypatch) -> None:
 
 
 def _count_looked_at(log, monkeypatch) -> list[int]:
-    """The number of events after the cursor of each read of *log* that names one."""
+    """The number of events after the cursor that each read of *log* that names one judges."""
     looked: list[int] = []
     real = log.events_after
 
-    def counting(key: str, since: int | None, limit: int) -> dict[str, Any]:
-        page = real(key, since, limit)
+    def counting(key: str, since: int | None, limit: int, sent: Any) -> dict[str, Any]:
+        seen: list[str] = []
+        page = real(key, since, limit, lambda kind: seen.append(kind) or sent(kind))
         if since is not None:
-            looked.append(len(page["events"]))
+            looked.append(len(seen))
         return page
 
     monkeypatch.setattr(log, "events_after", counting)

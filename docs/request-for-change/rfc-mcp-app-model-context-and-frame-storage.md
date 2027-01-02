@@ -1,5 +1,6 @@
 ---
 title: MCP App model context and frame storage, the two host gaps left by the null-origin bridge
+summary: "Nothing built; it changes no code. Answers [#43001](https://github.com/kirodotdev/KiroCrew/issues/43001) and [#43003](https://github.com/kirodotdev/KiroCrew/issues/43003) (both `tier:T3`, parked); design and security sign-off requested from a maintainer. Verified at `b095632047`: `McpAppFrame` answers `ui/update-model-context` with `-32601` and declares no `updateModelContext`, the frame is a null-origin `srcdoc` with no storage, and the spool record carries no `ui://` resource URI. Proposes text-only `ui/update-model-context` delivered once on the chat's next turn in an untrusted, app-labelled frame the user can see, and a host-backed `localStorage` shim keyed on the server by owner, server, resource URI and chat, with the sandbox attribute unchanged."
 status: draft
 author: unstablebrainiac
 created: 2026-12-08

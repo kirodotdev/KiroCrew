@@ -39,6 +39,7 @@ from kiro_crew.env import (
     describe_search_path,
     emit_env,
     expand_spec_args,
+    spec_launch_command,
 )
 from kiro_crew.mcp_cleanup import (
     adopt_copied_launch,
@@ -62,6 +63,7 @@ from kiro_crew.mcp_provenance import (
     SOURCE_KEY,
     WITHHELD_KEY,
     asked_by_mount,
+    chosen_by_mount,
     command_is_ours,
     is_missing_mute,
     is_withheld_mute,
@@ -333,7 +335,8 @@ def _load_scope(path: Path) -> tuple[dict[str, Any], bool]:
 def unmerged(path: str) -> bool:
     """Whether *path*, which gave :func:`_load_scope` no answer, cannot be read or has one now."""
     try:
-        data = user_json.loads_user_jsonc(Path(path).read_bytes().decode("utf-8"))
+        skip = Path(path).is_fifo() or Path(path).is_char_device()  # never opened: a read can wait
+        data = None if skip else user_json.loads_user_jsonc(Path(path).read_bytes().decode("utf-8"))
     except OSError:
         return True
     except (ValueError, RecursionError):
@@ -481,8 +484,7 @@ class McpSources(NamedTuple):
     #: Per edition server name, the highest-priority file declaring a server under
     #: it and that declaration, for :func:`unused_own_entries`.
     edition_claims: Mapping[str, tuple[Path, dict]] = MappingProxyType({})
-    #: The files :func:`_load_scope` got no answer from, each as ``str(path)``.
-    unanswered: frozenset[str] = frozenset()
+    unanswered: frozenset[str] = frozenset()  #: files ``_load_scope`` got no answer from
 
     @property
     def scopes(self) -> tuple[tuple[str, dict], ...]:
@@ -586,10 +588,10 @@ def _same_launch(entry: dict, spec: dict, *, server: str) -> bool:
 
         if not (isinstance(entry_cmd, str) and entry_cmd):
             return False
-        # Identity, not liveness: _commands_diverged also reports a resolved pin
-        # whose file is gone, and that pin still names this program (the merge
-        # re-resolves it once adopted). Only that branch is exempted here.
-        if _commands_diverged(source_cmd, entry_cmd) and not (
+        # Identity, not liveness: a resolved pin whose file is gone reads as diverged but
+        # still names this program (the merge re-resolves it), so that branch is exempt.
+        # Both sides follow a moved app runtime, as the declaration's comparison does.
+        if _commands_diverged(source_cmd, spec_launch_command(entry_cmd, server=server)) and not (
             _names_a_location(entry_cmd)
             and _basenames_match(entry_cmd, expand_spec_args([source_cmd], server=server)[0])
         ):
@@ -1308,9 +1310,8 @@ def _resolve_spec_command(
     *,
     server: str | None = None,
 ) -> tuple[str | None, str]:
-    # Resolution must search the same home/login-expanded values the spec emits.
-    if isinstance(cmd, str):
-        cmd = expand_spec_args([cmd], server=server)[0]
+    # Resolve the home/login-expanded values the spec emits, on the app's current runtime.
+    cmd = spec_launch_command(cmd, server=server)
     return resolve_command(
         cmd, _expand_env_values(env, server=server) if isinstance(env, dict) else env
     )
@@ -1705,8 +1706,8 @@ def sync_shared_server_refs(
     whose alias family it is in: every grant goes; :func:`add_sibling_grants` then grants each
     known tool no deny names when only the deny withholds an installed, non-*mount_only* server.
     Named in *mount_only* (mid-chat additions): the bare grant goes, per-tool ones stay; with an
-    Ask list (``ASK_TOOLS_KEY``) each other known tool is granted, under a deny too. A
-    placeholder that installs nothing (:func:`mcp_entry_installs_server`): nothing changes.
+    Ask list each other known tool is granted, with a ``CHOSEN_TOOLS_KEY`` list only its tools
+    are (an unreadable list: none), under a deny too. A placeholder that installs nothing: as is.
     Any other: the grants the spec holds stay, and a missing bare ``@server`` is added.
     """
     kirocrew_mcp = sources.kirocrew
@@ -1743,6 +1744,7 @@ def sync_shared_server_refs(
     _stand_in_refs: list[str] = []
     _shared_mount_only: list[str] = []
     _asked = asked_by_mount(kirocrew_mcp, _mounted_alias_by_source, mount_only)
+    _chosen = chosen_by_mount(kirocrew_mcp, _mounted_alias_by_source, mount_only)
     # ``disabled`` is TIGHTEST-WINS across scopes, because the scopes disagree by
     # design: ``POST /api/mcp/toggle enabled:false`` writes ``disabled: true``
     # into the kiro global ONLY, so a same-named dashboard-store entry legitimately
@@ -1907,8 +1909,8 @@ def sync_shared_server_refs(
             # A mount-only server (the default agent's mid-chat addition, see
             # ``template_mcp_additions``) is mounted and never takes the rebuild's
             # whole-server grant. Only the bare ``@server`` grant is the rebuild's
-            # own: a per-tool grant the user wrote is theirs, and the card that
-            # added the server lists it as still applying, so it is kept. When
+            # own: a per-tool grant the user wrote is theirs, and is kept unless
+            # the page's list of chosen tools (``_chosen``) says which ones hold. When
             # the ceiling withholds too, the ceiling's stricter arm below runs.
             # Matched on the server's own name, never its alias family: a
             # separately installed ``time-2`` is a different server, and its
@@ -1918,9 +1920,7 @@ def sync_shared_server_refs(
                     config.setdefault("tools", []).append(ref)
                     if ref not in _shared_added:
                         _shared_added.append(ref)
-                allowed_list = config.get("allowedTools")
-                if isinstance(allowed_list, list) and ref in allowed_list:
-                    allowed_list[:] = [t for t in allowed_list if t != ref]
+                _strip_owned_refs("allowedTools", strip_per_tool=alias in _chosen)
                 if ref not in _shared_mount_only:
                     _shared_mount_only.append(ref)
                 continue
@@ -1944,16 +1944,17 @@ def sync_shared_server_refs(
                 # grant they would have had. A mount-only one had none, but for an Ask list.
                 if (
                     mcp_entry_installs_server(spec)
-                    and (alias in _asked or (name not in mount_only and alias not in mount_only))
+                    and (alias in _asked or alias in _chosen or not {name, alias} & mount_only)
                     and not any(
                         _grant_ref_is_in_alias_family(ref, b) for b in _disabled_grant_families
                     )
                 ):
                     _stand_in_refs.append(ref)
     # After every scope's strip, so a later placeholder cannot remove them again.
-    _split = [ref[1:] for ref in _shared_mount_only if ref[1:] in _asked]
+    _split = [r[1:] for r in _shared_mount_only if r[1:] in _asked or r[1:] in _chosen]
+    _may = auto_approve._may_auto_approve
     _shared_stand_ins = add_sibling_grants(
-        config, _stand_in_refs, auto_approve._may_auto_approve, split=_split, asked=_asked
+        config, _stand_in_refs, _may, split=_split, asked=_asked, chosen=_chosen
     )
     if _shared_added:
         agent_mod.sel().log_api_access(

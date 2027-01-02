@@ -24,7 +24,7 @@
   },
   "overrides": {
     "fast-uri": "3.1.9",
-    "js-yaml": "4.3.2"
+    "js-yaml": "4.3.3"
   },
   "build": {
     "appId": "com.amazon.kiro.crew",
@@ -268,12 +268,14 @@
       "runtime/update/feed-lane.js",
       "runtime/update/staging-hold.js",
       "runtime/update/linux-manifest.js",
+      "runtime/update/appimage-disk.js",
       "runtime/update/policy-channel.js",
       "runtime/update/win-prepare.js",
       "runtime/update/mac-prepare.js",
       "runtime/update/mac-switch.py",
       "update-logger.js",
       "bundle-location.js",
+      "translocated-start.js",
       "mac-launch-services.js",
       "gateway-auth-hint.js",
       "blocking-prompt.js",

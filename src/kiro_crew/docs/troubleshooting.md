@@ -329,6 +329,28 @@ the socket it points to are both outside the hidden directories. These
 harnesses, and every agent under `strict`, receive `SSH_AUTH_SOCK` only once you
 allow it in Settings → Security → SSH agent.
 
+### Git over SSH fails in a Coder workspace
+
+In a Coder workspace, git over SSH can run `coder gitssh`, which needs
+`CODER_AGENT_TOKEN`. Kiro Crew does not pass the `CODER_AGENT_*` variables to
+agents, because that token can fetch your Coder Git SSH key. Fetching and
+pushing through `coder gitssh` then fails in a session, while it still works in
+your own terminal. Git then prints this line:
+
+```
+error: create agent client: CODER_AGENT_URL must be set
+```
+
+Other SSH errors, such as a key the server refuses, have another cause, and
+allowing the token does not fix them.
+
+To bring it back, the dashboard owner presses **Allow Coder token** in
+Settings → Security → SSH agent, then starts a new session. Or add
+`"coder_agent_env": true` to `~/.kiro/crew/ssh_auth_sock_consent.json` from a
+terminal outside Kiro Crew, keeping what the file already holds. Anything a
+session runs could then copy the token. Git over HTTPS does not need it. An MCP
+server shared between sessions never gets these variables.
+
 ### Agent config missing or stale
 
 ```bash
@@ -602,6 +624,7 @@ starts with. If none is set, it uses the proxy in the Windows or macOS settings.
   If your computer can look the host up itself, the proxy is asked for the host's address,
   not its name. A proxy that allows by name only can refuse that.
 - Only an `https://` address goes through the proxy. An `http://` address is reached directly.
+- A value without a scheme, such as `proxy.example.com:8080`, is used as `http://proxy.example.com:8080`.
 - A setup (PAC) script or a SOCKS proxy alone is not used. Set `HTTPS_PROXY` instead.
 
 Restart the gateway after a change to a variable, then start a new chat.
@@ -635,7 +658,7 @@ checklist: Atlassian's `access_denied` answer means either.
 ```bash
 kirocrew status                          # is the gateway running?
 kirocrew logs -n 200                     # what did it log before it stopped?
-curl http://localhost:5476/api/status    # is it answering on the expected port?
+curl http://localhost:5476/api/health    # is it answering? (default address: use your gateway's own address and port)
 ```
 
 If the port is taken by something else, either stop that process or run Kiro Crew
@@ -652,6 +675,11 @@ on another port with `KIROCREW_PORT`.
 - Run `kirocrew gateway -vv` for debug output
 
 ### Context window filling up
+
+To compact a chat yourself, open the context meter under the message box and
+press **Compact now**, or send `/compact`. Your messages stay on screen; the
+agent continues from a summary of them. The button is not shown on a backend
+that has no manual compaction, and it waits while a response is running.
 
 Kiro Crew auto-compacts at `session.autocompact_pct` context usage (70% by
 default for a new install — an existing `config.json` keeps whatever value it
@@ -696,7 +724,7 @@ dropped, compacts as an ordinary KAS chat does (above). If compaction fires ofte
 Building and testing apply to a Kiro Crew source checkout, not to an installed
 package. The backend's test tools live in the `dev` extra, so a plain
 `pip install -e .` has no `pytest`. Install with `pip install -e ".[dev]"` and run
-the change-scoped gate with `python3 scripts/local-gate.py`; the
+the tests your change can break with `python3 scripts/local-gate.py`; the
 [install guide](https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/install.md#b-from-source-development)
 and
 [CONTRIBUTING.md](https://github.com/kirodotdev/KiroCrew/blob/main/CONTRIBUTING.md#tests)
@@ -848,6 +876,10 @@ still uses it as its temp directory, as its working directory or through an open
 file. The gateway log names it and that process in a WARNING line when a sweep
 first keeps it for that process, then about once a day while it stays kept:
 `agent-scratch: keeping '<name>': its owners are dead, but live pid <pid> still uses it`.
+On a Linux host whose `/proc` is mounted with `hidepid=2`, a process can use the directory
+without being listed, so there each such directory is kept until three weeks with no write,
+unless the gateway holds `CAP_SYS_PTRACE` (root normally does, root in a container
+often does not) or is in the mount's `gid=` group. In a user namespace neither counts.
 A Codex runtime's private database directory goes sooner: when Kiro Crew stops
 that runtime and finds none of its processes left, it deletes the directory at
 once with the same checks, and leaves anything it cannot delete to the hourly
@@ -1102,6 +1134,24 @@ the workspace root that an older build left without a marker. The gateway only
 reclaims marked directories, so these stay; above 1000 the row becomes a warning
 and prints the manual move to do with the gateway stopped. Doctor itself deletes
 nothing.
+
+### Doctor warns that Windows long paths are off
+
+On Windows, `kirocrew doctor` prints a `long paths:` row. It shows `off` unless
+the registry value `LongPathsEnabled` is a DWORD of `1`, and Windows leaves it
+at `0` by default. While it is off, a file whose full path passes 259
+characters can fail to open or show as missing, for example a deep file in a
+Bot's git worktree. To turn it on, open PowerShell as administrator, run the
+command the row prints, then restart Kiro Crew:
+
+```powershell
+New-ItemProperty -Path HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem -Name LongPathsEnabled -Value 1 -PropertyType DWord -Force
+```
+
+This fixes it only in part: Windows lifts the limit just for programs built to
+use long paths, such as Python 3.6 and later from python.org. Other programs
+may still stop at 259 characters, and git needs its own `core.longpaths`
+setting. The row is a warning only: it does not make doctor fail.
 
 ### Kiro Crew files belong to another account
 

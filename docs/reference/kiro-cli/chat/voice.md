@@ -148,7 +148,8 @@ you can interrupt at any time by typing or speaking your next message.
 1. Open **Settings > Voice**.
 2. Toggle **Auto-speak Responses** on.
 3. Nothing else on macOS or Windows — the built-in engine is already selected.
-   Pick a voice matching your language if the OS default speaks another one.
+   Pick a voice matching your language if the OS default speaks another one. A Chinese,
+   Japanese or Korean reply is read by a voice of that language when the computer has one.
 
 ### Manual Replay
 

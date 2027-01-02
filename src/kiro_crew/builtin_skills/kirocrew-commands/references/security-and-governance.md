@@ -54,7 +54,8 @@ already-running app record -- restart it.
 | `kirocrew grants list` | List the grants apps hold, active and paused (`--status active\|paused`, `--json` for JSON) |
 | `kirocrew grants pause GRANT_ID` | Pause one grant: its credential is refused until it is resumed. It needs an interactive terminal and does not run from an agent session, so tell the user the exact command to run in their own terminal |
 | `kirocrew grants resume GRANT_ID` | Resume one paused grant; shows it and asks first (`--yes` skips the question). An agent's shell is refused this command and its `--help`, so tell the user the exact command to run in their own terminal |
-| `kirocrew grants create-remote NAME --scope SCOPE` | Make a credential for the owner's own program on another machine, used through the entry port; shows what it may do, asks for the name again and prints the secret once. `--scope` (repeatable): `responses:write`, `approvals:answer`, `bots:manage`, `owner:read`. `--days N`: 1 to 90, default 30. An agent's shell is refused this command and its `--help`, so tell the user the exact command to run in their own terminal |
+| `kirocrew grants resume-bot BOT` | Resume one paused Bot and its workers, such as one whose remote credential ended; asks first (`--yes` skips the question). An agent's shell is refused this command and its `--help`, so tell the user the exact command to run in their own terminal |
+| `kirocrew grants create-remote NAME --scope SCOPE` | Make a credential for the owner's own program on another machine, used through the entry port; shows what it may do, asks for the name again and prints the secret once. `--scope` (repeatable): `responses:write`, `approvals:answer`, `bots:manage`, `owner:read`, `bots:restart` (only together with `bots:manage`). `--days N`: 1 to 90, default 30. An agent's shell is refused this command and its `--help`, so tell the user the exact command to run in their own terminal |
 | `kirocrew grants renew-remote GRANT_ID` | Give a credential made with `create-remote` a new secret and a new end, expired ones included; the old secret stops working, and the id, name and scopes stay. `--days N`: 1 to 90, default 30. It asks and is refused to an agent's shell as `create-remote` is |
 | `kirocrew grants revoke GRANT_ID` | Revoke one grant for good; shows it and asks first (`--yes` skips the question). It needs an interactive terminal and does not run from an agent session, so tell the user the exact command to run in their own terminal |
 | `kirocrew eval` | Run smoke test evaluation (~30s) |
@@ -67,6 +68,7 @@ already-running app record -- restart it.
 | `kirocrew bench kb-retrieval` | Measure Knowledge Library recall/MRR/nDCG against a golden set (deterministic) |
 | `kirocrew bench lesson-recall` | Measure lesson ranking recall/MRR/nDCG against a golden set (deterministic) |
 | `kirocrew bench lesson-budget` | Measure what the session-start lesson budget leaves out (deterministic) |
+| `kirocrew bench lesson-effect` | Report whether each labelled task's lesson reaches the prompt (deterministic) |
 | `kirocrew bench session-recall` | Measure session search recall/MRR against a golden set (deterministic) |
 | `kirocrew bench compare A B` | Diff two saved JSON reports; refuses to attribute a delta when the runs disagree on corpus |
 | `kirocrew acceptance-check --json CHECK REF` | Answer a goal acceptance check that an installed edition provides; prints the report as one JSON object (`CHECK` names the edition's check, `REF` the item it is about) |

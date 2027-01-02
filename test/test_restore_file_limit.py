@@ -33,7 +33,7 @@ from restore_window_helpers import (
     write_chat,
 )
 
-from kiro_crew import history_patience, session_surface
+from kiro_crew import history_patience, history_state_places, session_surface
 from kiro_crew.dashboard import boot_tabs, chat_persistence, owed_tabs, restore_files
 from kiro_crew.testing.wait import (
     FALLBACK_TIMEOUT_SECS,
@@ -46,7 +46,10 @@ from kiro_crew.testing.wait import (
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
-    return saved_home(tmp_path, monkeypatch)
+    home = saved_home(tmp_path, monkeypatch)
+    # As a start does in a thread: no write below is the first to need it, on the loop.
+    history_state_places.load(home / "sessions")
+    return home
 
 
 @pytest.fixture

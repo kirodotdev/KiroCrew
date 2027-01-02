@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../api/client'
 import ErrorNotice from '../components/ErrorNotice'
+import StatusNotice from '../components/StatusNotice'
 import type { CronJob } from '../types'
 import { i18nT } from '../i18n/t'
 
@@ -37,6 +38,9 @@ export function JobRunText({ job }: { job: CronJob }) {
           <div className="text-[12px] text-muted font-medium">{i18nT('components.executionsView.held')}</div>
           <div className="text-[12px] text-muted whitespace-pre-wrap">{lastError}</div>
         </div>
+      )}
+      {job.routine_ended === true && (
+        <StatusNotice tone="info" message={i18nT('pages.schedulePage.routine_ended', { ask: i18nT('desktopAgent.ask') })} className="shrink-0" testId="schedule-job-routine-ended" />
       )}
       {lastError && job.usage_limit_held !== true && (
         <>

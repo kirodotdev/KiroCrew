@@ -47,7 +47,7 @@ import time
 from dataclasses import dataclass, replace
 from typing import Callable, Dict, List, Tuple
 
-from kiro_crew import env
+from kiro_crew import env, platform_compat
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_ANTIGRAVITY,
     ACP_BACKEND_CLAUDE,
@@ -179,11 +179,14 @@ class BackendInstallState:
 
     ``found_version`` is non-empty only on a ``MISSING`` verdict whose binary DOES
     resolve but runs a release other than the one Crew verified (Copilot CLI's
-    pin, OpenCode's major line): what is missing is that release, so the row names the release it found,
-    and ``install_command`` installs the verified one (empty for a too-old pi).
+    pin, OpenCode's major line, pi's floor): what is missing is that release, so the
+    row names the release it found, and ``install_command`` installs the verified one
+    (for a too-old pi, empty under its old npm name, on Windows and inside Check again's
+    rescan).
 
     ``install_instructions`` is prose for an install no one-line command performs
-    (Antigravity's archive download): the panel shows it as text, never in the
+    (Antigravity's archive download, the removal a too-old pi under its old npm name
+    needs before the new one): the panel shows it as text, never in the
     copy block ``install_command`` fills.
 
     ``present_components`` is non-empty only on a ``MISSING`` verdict whose ACP
@@ -462,14 +465,29 @@ def _probe_pi() -> BackendInstallState:
         missing.append(COMPONENT_PI_CLI)
 
     policy_id = _policy_id(ACP_BACKEND_PI)
-    if pi_present and env.checking_rescanned_node_dirs():
-        # A restart would not make this pi usable. No command: npm would act on the
-        # terminal's Node, and refuses the new package beside pi's old name.
-        found, floor = acp_driver.pi_too_old()
+    if pi_present:
+        # Every session start refuses a pi below its floor, and a restart would not
+        # change that: the row names the floor, the release found and the command. The
+        # release is read off a fresh resolve, like the presence above, so both describe
+        # the pi a restart runs, in this reading and in the one Check again's rescan
+        # takes; a gateway that holds an earlier path runs that one until Check again
+        # or a restart. A pi under its old npm name gets the session start's remove-first
+        # steps in place of the command: npm will not put the new package's ``pi`` beside
+        # it. On Windows and in the rescan's reading the row gets neither: npm would act
+        # on the terminal's Node.
+        found, floor, command, steps = acp_driver.pi_too_old(adapter_present)
         if found:
             missing.append(f"{COMPONENT_PI_CLI} {floor}")
+            if platform_compat.IS_WINDOWS or env.checking_rescanned_node_dirs():
+                command = steps = ""
             return BackendInstallState(
-                ACP_BACKEND_PI, policy_id, MISSING, tuple(missing), found_version=found
+                ACP_BACKEND_PI,
+                policy_id,
+                MISSING,
+                tuple(missing),
+                command,
+                found_version=found,
+                install_instructions=steps,
             )
     if not missing:
         return BackendInstallState(

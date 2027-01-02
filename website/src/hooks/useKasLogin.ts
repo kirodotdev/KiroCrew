@@ -13,6 +13,7 @@ import { clearCachedModels } from '../providers/adapters/acp'
 import { RELAY_VIEWER_CREWS_KEY, closeRelayCrews } from './useRelayViewerCrews'
 import type { KasLoginProvider } from '../components/kasProviderLabel'
 import { i18nT } from '../i18n/t'
+import { setHiddenProfiles } from '../lib/hiddenProfilesNotice'
 import { isUntaggedPodLinkHost } from '../lib/loopbackHost'
 import { BrowserNotLocalError, browserReaches } from '../utils/browserReach'
 import { forgetCompanySignIn, rememberCompanySignIn, sameCompanyPortal } from '../utils/companySignIn'
@@ -102,6 +103,11 @@ function browserOnLoopback(): boolean {
     h === 'localhost' || h === '127.0.0.1' || h === '[::1]' || h === '::1'
     || isUntaggedPodLinkHost(h, window.location.port)
   )
+}
+
+/** A Work account begin that names no organization: a code cannot start from it. */
+function needsLookup(provider: KasLoginProvider | undefined, extra?: KasLoginExtra): boolean {
+  return provider === 'external_idp' && !extra?.external_idp_domain && !extra?.external_idp_start_url
 }
 
 /** The begin-loopback `loopback_unavailable`: "take the device flow", not an error to
@@ -194,6 +200,8 @@ export function useSignInCacheReset() {
     void queryClient.invalidateQueries({ queryKey: ['sttConfig'] })
     // Team Crews are listed for the account: the new one's list, not the old one's.
     void queryClient.resetQueries({ queryKey: RELAY_VIEWER_CREWS_KEY })
+    // The Remote Crew launch form picks a new Crew's sign-in from this account.
+    void queryClient.resetQueries({ queryKey: ['cloud-identity'] })
   }, [queryClient])
 }
 
@@ -312,11 +320,12 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
     // 409 loopback_unavailable (busy ports, or the gateway decided against it) is
     // not a failure the user can act on: silently take the device path instead.
     // Nor is a browser on another computer: the code is simply its way, so the code
-    // screen explains no switch. The organization sign-in has no device path, so
-    // both stay an error there.
+    // screen explains no switch. The organization sign-in's code needs to know the
+    // organization, so without it both ask for it in the form (`needsLookup`).
     onError: (err, { provider, extra }) => {
       const remote = err instanceof BrowserNotLocalError
-      if (provider !== 'external_idp' && (remote || isLoopbackUnavailable(err)) && !abandoned.current) {
+      if (needsLookup(provider, extra)) return
+      if ((remote || isLoopbackUnavailable(err)) && !abandoned.current) {
         setFellBack(remote || refusalReason(err) === 'code_only' ? false : 'unreached')
         beginDevice.mutate({ provider, extra })
       }
@@ -362,6 +371,7 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
 
   const authorized = pollQuery.data?.status === 'authorized'
   const authorizedCode = pollQuery.data?.code
+  const authorizedHiddenProfiles = pollQuery.data?.hidden_profiles ?? 0
   useEffect(() => {
     if (!authorized) return
     rememberLandedCompanySignIn(sessionRef.current)
@@ -379,22 +389,26 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
     // over the signed-in view rather than dropped with the session, and cleared
     // only by the user or by the next sign-in attempt.
     setReplaceWarning(authorizedCode === 'previous_identity_not_removed')
+    setHiddenProfiles(authorizedHiddenProfiles)
     setSession(null)
     setFellBack(false)
     setReauth(false)
-  }, [authorized, authorizedCode, invalidateSignInCaches, queryClient])
+  }, [authorized, authorizedCode, authorizedHiddenProfiles, invalidateSignInCaches, queryClient])
 
   // Loopback degradation: a listener nobody reached (timeout — the browser is
   // not on this machine) or that failed before persisting a token restarts the
   // SAME provider on the device flow, unless a code would fail too (isDeadEnd).
   const pollCode = pollQuery.data?.code
   const pollStatus = pollQuery.data?.status
+  const pollAwsChoice = pollQuery.data?.aws_choice === true
   useEffect(() => {
     if (session?.kind !== 'loopback' || settling) return
-    // No device flow exists for the organization sign-in: its terminal answer is
-    // a problem screen, never a restart on another transport.
+    // The organization sign-in ends on a problem screen: its browser did come back
+    // here, or had ten minutes to, so a code is not the next step.
     if (session.provider === 'external_idp') return
     if (pollStatus !== 'expired' && pollStatus !== 'error') return
+    // Nor for an AWS account picked on the Kiro page: this provider's code would not finish it.
+    if (pollAwsChoice) return
     if (isDeadEnd(pollCode)) return
     const { provider, extra } = session
     setFellBack(
@@ -408,7 +422,7 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
     beginDevice.mutate({ provider, extra })
     // beginDevice is a stable mutation handle; listing it would re-fire on every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session, pollStatus, pollCode, settling])
+  }, [session, pollStatus, pollCode, pollAwsChoice, settling])
 
   const status = statusQuery.data
 
@@ -499,7 +513,7 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
     else next(prev)
   }
 
-  // The organization sign-in has no device flow to switch to.
+  // The organization sign-in offers no switch while its browser can come back.
   const switchToCode = () => {
     if (!session || session.provider === 'external_idp') return
     return replaceAttempt(({ provider, extra }) => {
@@ -552,13 +566,7 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
     beginLoopback.reset()
     setFellBack(false)
     setReplaceWarning(false)
-    // Every sign-in has a loopback flow with the device flow as fallback, except the
-    // organization sign-in: it is loopback only, and the chooser offers it only when
-    // `loopbackOk`.
-    if (provider === 'external_idp') {
-      beginLoopback.mutate({ provider, extra })
-      return
-    }
+    // Every sign-in has a loopback flow with the device flow as fallback.
     const { mutate: begin } = loopbackOk ? beginLoopback : beginDevice
     const startUrl = extra?.start_url
     if (provider !== 'idc' || !startUrl) {
@@ -617,13 +625,14 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
     beginError: beginDevice.error
       ? signInErrorText(beginDevice.error)
       : beginLoopback.error &&
-          (beginLoopback.variables?.provider === 'external_idp' ||
+          (needsLookup(beginLoopback.variables?.provider, beginLoopback.variables?.extra) ||
             !(beginLoopback.error instanceof BrowserNotLocalError || isLoopbackUnavailable(beginLoopback.error)))
         ? beginLoopback.error.message
         : '',
     beginErrorCode:
-      beginLoopback.variables?.provider === 'external_idp' && beginLoopback.error instanceof BrowserNotLocalError
-        ? 'browser_not_local'
+      needsLookup(beginLoopback.variables?.provider, beginLoopback.variables?.extra) &&
+      (beginLoopback.error instanceof BrowserNotLocalError || isLoopbackUnavailable(beginLoopback.error))
+        ? 'work_account_needs_lookup'
         : apiErrorCode(beginDevice.error ?? beginLoopback.error),
     /** The device begin's error, for the SSO form's refusal reason and report. */
     beginDeviceError: beginDevice.error,

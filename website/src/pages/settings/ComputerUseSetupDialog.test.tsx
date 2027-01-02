@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { createTestStore, renderWithProviders } from '../../test/helpers'
 import { sseStatus } from '../../store/dashboardSlice'
@@ -156,7 +157,7 @@ describe('ComputerUseSetupDialog', () => {
   it.each(['macos', 'windows', 'linux'] as const)('never labels the %s driver a preview', async platform => {
     getSetup.mockResolvedValue(setupDoc('ready', PLATFORM_DOC[platform]))
     renderWithProviders(<ComputerUseSetupStatus onOpenSetup={vi.fn()} permissions={grants()} />)
-    const row = await screen.findByTestId('cu-status-driver')
+    const row = await screen.findByTestId('cu-status-diagnostics')
     expect(row.textContent).not.toMatch(/preview/i)
   })
 
@@ -1053,11 +1054,11 @@ describe('ComputerUseSetupDialog', () => {
       await act(async () => answer(AT_CHECK))
     })
 
-    it('shows no failed check under a step that asks for a restart, since its heading is the fix', async () => {
+    it.each([false, true])('shows no failed check under a step that asks for a restart, since its heading is the fix (no window found: %s)', async no_window => {
       renderDialog(
         setupDoc('error', {
           ...MAC_NATIVE,
-          problem: { code: 'verify_failed', message: "the accessibility tree of 'TextEdit' could not be read", recoverable: true },
+          problem: { code: 'verify_failed', message: "the accessibility tree of 'TextEdit' could not be read", recoverable: true, no_window },
           steps: [{ id: 'verify', status: 'failed' }, { id: 'ready', status: 'pending' }],
         }),
         { cfg: config({ enabled: true, permissions: { accessibility: 'missing', screen_recording: 'granted', responsible: { kind: 'self', name: 'Python' } } }) },
@@ -1075,7 +1076,7 @@ describe('ComputerUseSetupDialog', () => {
     it.each([
       ['accessibility', 'Ask macOS for Accessibility'],
       ['screen_recording', 'Ask macOS for Screen Recording'],
-    ])('keeps Run check beside the ask on the %s step while the notice asks for a check', async (pane, askLabel) => {
+    ])('keeps Run check beside the ask on the %s step after a check that failed', async (pane, askLabel) => {
       withAsk(vi.fn(async () => 'asked'))
       renderDialog(
         setupDoc('error', {
@@ -1086,7 +1087,7 @@ describe('ComputerUseSetupDialog', () => {
         { cfg: pane === 'accessibility' ? cfgWith('missing', 'missing') : cfgWith('granted', 'missing') },
       )
       await screen.findByTestId(`cu-permission-ask-${pane}`)
-      expect(screen.getByTestId('cu-setup-problem')).toHaveTextContent('then run the check.')
+      expect(screen.queryByTestId('cu-setup-problem')).not.toBeInTheDocument()
       expect(actionLabels()).toEqual(['Run check', askLabel])
       fireEvent.click(screen.getByTestId('cu-permission-run-check'))
       await waitFor(() => expect(runAction).toHaveBeenCalledWith('verify'))
@@ -1103,6 +1104,7 @@ describe('ComputerUseSetupDialog', () => {
         { kind: 'terminal', name: 'Terminal' },
         { kind: 'this_app', name: 'Kiro Crew' },
         { kind: 'other_app', name: 'Some Editor' },
+        { kind: 'other_app', name: 'Some Editor', app_started_gateway: true },
         { kind: 'program', name: 'sshd-keygen-wrapper' },
         { kind: 'unknown', name: '' },
         { kind: 'self', name: 'Python' },
@@ -1126,13 +1128,18 @@ describe('ComputerUseSetupDialog', () => {
         }
         expect(screen.getByTestId('cu-setup-dialog')).toHaveAttribute('data-view', 'permission')
         // The ask is offered on a gateway the desktop app started, for both grants.
-        const want = permissionStep(step, responsible, ask)
+        const want = permissionStep(step, responsible, ask, { ownsGateway: ask })
         const restartTitle = want.need !== 'grant'
         expect(screen.getByRole('heading', { level: 3 }).textContent).toMatch(restartTitle ? /^(Quit and reopen|Start) / : /^Turn on /)
         const labels = [want.secondary, want.primary].filter((a): a is PermissionAction => a !== null).map(a => label(step, a))
         expect(actionLabels()).toEqual(labels)
         if (restartTitle) expect(labels).toEqual(['Close'])
         expect(hintText()).toBe(want.hint === null ? null : want.hint.endsWith('_unknown') ? HOLDER_HINT_UNKNOWN : HOLDER_HINT)
+        expect(screen.queryByTestId('cu-permission-instead')?.textContent ?? null).toBe(
+          ask && 'app_started_gateway' in responsible && step !== 'restart'
+            ? 'Or quit Kiro Crew and open it from the Dock or the Applications folder, to use its own permission. A reply in progress stops.'
+            : null,
+        )
         expect(screen.queryByTestId('cu-permission-restart-cost') !== null).toBe(want.line === 'restart_cost')
         // Every button but Run check runs no check.
         for (const label of labels.filter(l => l !== 'Run check')) {
@@ -1251,19 +1258,87 @@ describe('ComputerUseSetupDialog', () => {
       expect(getConfig.mock.calls.length).toBe(atBound + 2)
     })
 
-    it('keeps a failed check on the permission step while a grant reads missing, as one plain step', async () => {
+    it.each([
+      ['Accessibility', cfgWith('missing', 'granted')],
+      ['Screen Recording', cfgWith('granted', 'missing')],
+    ])('asks for a window on the %s step when the check found none, since the reading can be wrong', async (grant, cfg) => {
+      renderDialog(
+        setupDoc('error', {
+          ...MAC_NATIVE,
+          problem: { code: 'verify_failed', message: 'no window was found that Kiro Crew may read', recoverable: true, no_window: true },
+          steps: [{ id: 'verify', status: 'failed' }, { id: 'ready', status: 'pending' }],
+        }),
+        { cfg },
+      )
+      expect(await view()).toBe('permission')
+      expect(screen.getByRole('heading', { level: 3 })).toHaveTextContent(`Turn on ${grant} for Terminal`)
+      expect(screen.getByTestId('cu-setup-problem')).toHaveTextContent('Open a window in another app for the check to read, then run the check.')
+      expect(actionLabels()).toEqual(['Run check', 'Open System Settings'])
+    })
+
+    it.each([
+      ['Accessibility', cfgWith('missing', 'granted')],
+      ['Screen Recording', cfgWith('granted', 'missing')],
+    ])('says on the %s step that a check could not be recorded', async (grant, cfg) => {
+      runAction.mockResolvedValue({ ...AT_CHECK, problem: { code: 'action_failed', message: 'the check record could not be written', recoverable: true } })
+      renderDialog(AT_CHECK, { cfg })
+      getConfig.mockResolvedValue(cfg)
+      expect(await view()).toBe('permission')
+      fireEvent.click(screen.getByTestId('cu-permission-run-check'))
+      expect(await screen.findByTestId('cu-setup-problem')).toHaveTextContent('the check record could not be written')
+      expect(screen.getByRole('heading', { level: 3 })).toHaveTextContent(`Turn on ${grant} for Terminal`)
+    })
+
+    it('reads again on opening whether this app started the gateway, after a no while it was starting', async () => {
+      withAsk(vi.fn(async () => 'asked'), false)
+      const cfg = config({ enabled: true, permissions: { accessibility: 'missing', screen_recording: 'granted', responsible: { kind: 'other_app', name: 'Some Launcher', app_started_gateway: true } } })
+      const { queryClient } = renderDialog(AT_CHECK, { cfg })
+      queryClient.setDefaultOptions({ queries: { retry: false, staleTime: Infinity } })
+      expect(await view()).toBe('permission')
+      await waitFor(() => expect(win.gatewayRestartAPI?.available).toHaveBeenCalled())
+      expect(screen.queryByTestId('cu-permission-instead')).not.toBeInTheDocument()
+      withAsk(vi.fn(async () => 'asked'))
+      renderWithProviders(<QueryClientProvider client={queryClient}><ComputerUseSetupStatus part="summary" onOpenSetup={vi.fn()} permissions={cfg.permissions} /></QueryClientProvider>)
+      expect(await screen.findByTestId('cu-status-badge-instead')).toBeInTheDocument()
+    })
+
+    it.each([
+      ['asked', true],
+      ['not_owner', false],
+    ])('after the answer %s, shows the way out by quitting: %s', async (answer, shown) => {
+      withAsk(vi.fn(async () => answer))
+      const cfg = config({ enabled: true, permissions: { accessibility: 'missing', screen_recording: 'granted', responsible: { kind: 'other_app', name: 'Some Launcher', app_started_gateway: true } } })
+      const { queryClient } = renderDialog(AT_CHECK, { cfg })
+      fireEvent.click(await screen.findByTestId('cu-permission-ask-accessibility'))
+      await screen.findByTestId('cu-permission-grant-answer')
+      // The desktop app then says it did not start this gateway, so quitting it is no way out.
+      await waitFor(() => expect(screen.queryByTestId('cu-permission-instead') !== null).toBe(shown))
+      expect(hintText()).toBe(HOLDER_HINT)
+      // The card behind the dialog follows the same answer.
+      await act(() => queryClient.invalidateQueries({ queryKey: ['computer-use-grant-not-owner'] }))
+      renderWithProviders(<QueryClientProvider client={queryClient}><ComputerUseSetupStatus part="summary" onOpenSetup={vi.fn()} permissions={cfg.permissions} /></QueryClientProvider>)
+      await screen.findByTestId('cu-status-badge-grant')
+      await act(async () => {})
+      expect(screen.queryByTestId('cu-status-badge-instead') !== null).toBe(shown)
+    })
+
+    it.each([
+      ['Accessibility', cfgWith('missing', 'granted')],
+      ['Screen Recording', cfgWith('granted', 'missing')],
+    ])('keeps a failed check on the %s step while it reads missing, and asks for no window', async (grant, cfg) => {
       renderDialog(
         setupDoc('error', {
           ...MAC_NATIVE,
           problem: { code: 'verify_failed', message: "the accessibility tree of 'TextEdit' could not be read", recoverable: true },
           steps: [{ id: 'verify', status: 'failed' }, { id: 'ready', status: 'pending' }],
         }),
-        { cfg: cfgWith('missing', 'granted') },
+        { cfg },
       )
       expect(await view()).toBe('permission')
-      expect(screen.getByTestId('cu-setup-problem')).toHaveTextContent(
-        'Open a window in another app for the check to read, then run the check.',
-      )
+      expect(screen.getByRole('heading', { level: 3 })).toHaveTextContent(`Turn on ${grant} for Terminal`)
+      // No open window makes that check pass; the grant in the heading does.
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      expect(screen.queryByText(/Open a window/)).not.toBeInTheDocument()
       expect(screen.queryByText(/could not be read/)).not.toBeInTheDocument()
       expect(actionLabels()).toEqual(['Run check', 'Open System Settings'])
     })
@@ -1468,7 +1543,7 @@ describe('ComputerUseSetupDialog', () => {
       expect(screen.getByRole('alert')).toHaveTextContent(doc.problem?.message ?? i18nT('desktopAgent.permissions.restart_app'))
     })
 
-    it("never posts a check to an older gateway whose own check failed, and says nothing of its install", async () => {
+    it("never posts a check to an older gateway whose own check failed", async () => {
       const failed = { ...stale('error'), problem: { code: 'verify_failed', message: 'no window', recoverable: true } } as ComputerUseSetupDoc
       const { unmount } = renderDialog(failed)
       expect(await view()).toBe('error')
@@ -1480,10 +1555,9 @@ describe('ComputerUseSetupDialog', () => {
       cleanup()
       renderWithProviders(<ComputerUseSetupStatus onOpenSetup={vi.fn()} permissions={grants()} />)
       expect(await screen.findByTestId('cu-setup-status')).toBeInTheDocument()
-      expect(screen.queryByTestId('cu-status-driver')).toBeNull()
     })
 
-    it.each(['installing', 'install_failed'])("reads an older gateway's %s as an error, and the card says nothing of its install", async state => {
+    it.each(['installing', 'install_failed'])("reads an older gateway's %s as an error, and the card still shows", async state => {
       renderDialog(stale(state))
       expect(await view()).toBe('error')
       expect(screen.getByRole('heading', { level: 3 })).toHaveTextContent(i18nT('pages.settings.computerUseSetup.error_title'))
@@ -1492,7 +1566,6 @@ describe('ComputerUseSetupDialog', () => {
       getSetup.mockResolvedValue(stale(state))
       renderWithProviders(<ComputerUseSetupStatus onOpenSetup={vi.fn()} permissions={grants()} />)
       expect(await screen.findByTestId('cu-setup-status')).toBeInTheDocument()
-      expect(screen.queryByTestId('cu-status-driver')).toBeNull()
     })
   })
 })

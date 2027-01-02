@@ -1,5 +1,6 @@
 ---
 title: Arrival provenance filing — file every arriving session under Imported / from <sender>
+summary: "Shipped. Verified at `80bd0a81f`: `dashboard/arrival_folders.py` is the filing module — `store_folder_name` / `sender_folder_name` derive the `Imported` / `from <sender>` rows, `arrival_folder_id` does the find-or-create, and `mark_arrival_folder_shared` plus `discard_arrival_folders` handle adoption and cleanup — and `dashboard/session_transfer_install.py` imports it so an imported slot is filed instead of landing unfiled"
 status: implemented
 author: chenmingwei23
 created: 2026-09-20

@@ -19,8 +19,10 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -36,6 +38,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # conftest, one inside an app's ``tests`` package: the three directory shapes the walk meets.
 TARGETS = (
     "test/test_platform_compat.py",
+    "test/test_explicit_file_targets.py",
     "test/e2e/scenarios/test_settings_save.py",
     "src/kiro_crew/apps/builtins/workflows/tests/test_workflows_budget_bool.py",
 )
@@ -115,7 +118,7 @@ class Children:
     """The module's three nested pytest runs, started once and read by every test."""
 
     runner: subprocess.CompletedProcess[str]
-    offered: set[Path]
+    offered: Counter[Path]
     plain: subprocess.CompletedProcess[str]
     refusal: subprocess.CompletedProcess[str]
 
@@ -157,11 +160,7 @@ def children(tmp_path_factory: pytest.TempPathFactory) -> Children:
     runner_env["PYTHONPATH"] = os.pathsep.join((str(root / "plugin"), env["PYTHONPATH"]))
     runner_env["COLLECT_FILE_LOG"] = str(log)
     runner = _run(_runner_argv(root), runner_env)
-    offered = (
-        {Path(line).resolve() for line in log.read_text("utf-8").splitlines()}
-        if log.exists()
-        else set()
-    )
+    offered = Counter(Path(line).resolve() for line in log.read_text("utf-8").splitlines())
     plain = _run(_collect_only(root / "bt-plain", *TARGETS), env)
     refusal = _run(_collect_only(root / "bt-refusal", "-p", PLUGIN, "test/e2e/scenarios"), env)
     return Children(runner=runner, offered=offered, plain=plain, refusal=refusal)
@@ -171,7 +170,15 @@ def test_the_runner_argv_offers_pytest_only_its_targets(children: Children) -> N
     """``backend_argv``'s own pytest command reads the targets and not one sibling."""
     result = children.runner
     assert result.returncode == 0, result.stdout + result.stderr
-    assert children.offered == {(ROOT / target).resolve() for target in TARGETS}
+    assert set(children.offered) == {(ROOT / target).resolve() for target in TARGETS}
+
+
+def test_a_directory_is_walked_once_however_many_arguments_name_a_file_in_it(
+    children: Children,
+) -> None:
+    """Two targets sit in ``test/``. A second walk of it would offer both files again, and
+    with hundreds of targets that walk is what the collection of every worker waits for."""
+    assert max(children.offered.values()) == 1
 
 
 def test_the_plugin_collects_the_same_node_ids_as_the_plain_walk(children: Children) -> None:
@@ -209,3 +216,16 @@ def test_a_directory_argument_is_a_usage_error(children: Children) -> None:
     assert result.returncode == 4, result.stdout + result.stderr
     assert "collects only file arguments" in result.stderr
     assert "test/e2e/scenarios" in result.stderr
+
+
+def test_a_file_named_twice_is_a_usage_error() -> None:
+    """The kept directory report would collect it once, where pytest collects it twice."""
+    from scripts import explicit_file_targets as plugin
+
+    config = SimpleNamespace(
+        args=[TARGETS[0], TARGETS[0]],
+        invocation_params=SimpleNamespace(dir=ROOT),
+        option=SimpleNamespace(pyargs=False),
+    )
+    with pytest.raises(pytest.UsageError, match="once"):
+        plugin.pytest_configure(config)

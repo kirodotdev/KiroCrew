@@ -9,6 +9,7 @@ reader lists the refusal once, from the floor's row, classed by that reason.
 from __future__ import annotations
 
 import asyncio
+import copy
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -24,6 +25,24 @@ from kiro_crew.dashboard.handlers import debug as mod
 
 OWNER = "dashboard:chat-owner"
 REASON = "Blocked: access to sensitive path: /w/x/f"
+
+
+def test_a_gate_that_cannot_run_keeps_its_audit_row(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its reason carries a cause, and the writer deep-copies every row it appends."""
+    monkeypatch.setattr(sel_mod.SecurityEventLog, "_instance", None)
+    monkeypatch.setattr(sel_mod.SecurityEventLog, "_initialized", False)
+    log = sel_mod.SecurityEventLog(base_dir=tmp_path, sync=True)
+    monkeypatch.setattr(sel_mod, "sel", lambda: log)
+    event = AcpEvent(kind=EVENT_PERMISSION_REQUEST, request_id="req-1", title="Read f")
+    reason = permission_floor.REASON_GATE_UNAVAILABLE
+
+    permission_floor.audit_refusal(event, reason, request_id="req-1", session_key=OWNER)
+
+    got = mod._read_refusals(keys={OWNER}, since_ts=None, limit=50)
+    assert [entry["reason"] for entry in got["refusals"]] == [reason]
+    assert copy.deepcopy(reason).cause == reason.cause
 
 
 @pytest.mark.asyncio

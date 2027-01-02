@@ -1,5 +1,6 @@
 # The safety switches say only what each switch does, and how to clear a settings read that failed
 
+Summary: Settings → Security → Safety switches names the ask toggle's list as the auto-approve list in a tool server's settings and where Always allow is set, puts the protect toggle's terminal caveat on its own line, says a switch held on by a failed settings read stays on, and ends the degraded notice with the files to fix and a restart; the shared pending-review message is unchanged.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-22
 

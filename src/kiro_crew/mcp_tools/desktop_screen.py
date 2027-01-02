@@ -22,6 +22,7 @@ from kiro_crew.mcp_tools.catalog.desktop_screen import (  # noqa: F401
 #: Literals, so the call site scan resolves each one.
 DRAW_ROUTE: Final = "/api/desktop-agent-screen/draw"
 CLEAR_ROUTE: Final = "/api/desktop-agent-screen/clear"
+CLEAR_ITEMS_ROUTE: Final = "/api/desktop-agent-screen/clear-items"
 
 _UNVERIFIED: Final = "Error: this session's identity could not be verified, so {what}."
 #: It may have been done before the answer was lost, so this claims neither.
@@ -55,10 +56,17 @@ def screen_clear(name: str, args: dict[str, Any]) -> str:
     sk, err = mcp_core.require_strict_session_key(_UNVERIFIED.format(what=what))
     if err:
         return err
-    answer, error = _read(mcp_core._post(CLEAR_ROUTE, {}, session_key=sk, timeout=30), what)
+    if "ids" in args:
+        d = mcp_core._post(CLEAR_ITEMS_ROUTE, args, session_key=sk, timeout=30)
+    else:
+        d = mcp_core._post(CLEAR_ROUTE, {}, session_key=sk, timeout=30)
+    answer, error = _read(d, what)
     if error:
         return error
-    return "The screen is clear." if answer.get("cleared") else "Nothing was drawn on the screen."
+    cleared = answer.get("cleared")
+    if "ids" in args:
+        return f"{cleared} of those items cleared; the rest of your drawing stays."
+    return "Your drawing is off the screen." if cleared else "You had nothing on the screen."
 
 
 HANDLERS: dict[str, Callable[[str, dict[str, Any]], str]] = {

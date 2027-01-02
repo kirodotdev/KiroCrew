@@ -26,6 +26,7 @@ from dataclasses import dataclass, fields
 from typing import TYPE_CHECKING, Awaitable, Callable, Iterator, Mapping, Sequence
 
 from kiro_crew import autonudge_stop_log
+from kiro_crew.autonudge_service import event_bridge, schedule_bridge
 from kiro_crew.autonudge_service.maintenance import (
     _DurabilityDrain,
     _maintenance_lock,
@@ -242,7 +243,10 @@ async def _add_monitor_locked(
                     "session changed before monitor arm committed",
                     reason=NudgeAdmissionReason.SESSION_CHANGED,
                 )
-            existing = self._find_by_slot(slot_key)
+            # One loop per chat across both stores (``schedule_bridge.occupant``).
+            existing, hidden, held = schedule_bridge.occupant(
+                self, slot_key, replace_existing=replace_existing, replace_stopped=replace_stopped
+            )
             if expected_existing_monitor_id is not None:
                 existing_monitor = existing.monitor if existing is not None else None
                 if (
@@ -373,7 +377,7 @@ async def _add_monitor_locked(
             replacement_payload = {
                 "version": _STORE_VERSION,
                 "loops": self._serialized_loops(
-                    skip={existing.id} if existing is not None else None,
+                    skip={row.id for row in (existing, hidden) if row is not None} or None,
                     extra=[loop],
                 ),
             }
@@ -412,6 +416,7 @@ async def _add_monitor_locked(
                     deepcopy(loop),
                     False,
                 )
+            await schedule_bridge.vacate(self, hidden, held)
             self._loops[loop.id] = loop
             if self._on_monitor_tick is not None:
                 self._arm_from_deadline(loop)
@@ -658,6 +663,7 @@ def _set_monitor_deadline(self: AutoNudgeService, loop: NudgeLoop, deadline: flo
         loop.monitor.next_probe_at = deadline
 
 
+@event_bridge.routed("stop")
 async def stop_monitor(
     self: AutoNudgeService,
     monitor_id: str,
@@ -838,6 +844,7 @@ async def restore_monitor_after_failed_session_close(
     return loop
 
 
+@event_bridge.routed("update")
 async def update_monitor(
     self: AutoNudgeService,
     monitor_id: str,

@@ -1,5 +1,6 @@
 # A Windows test command that names a .cmd shim starts by its path, with its arguments as written
 
+Summary: On Windows, a Task Runner `taskrunner.test_command` whose bare program does not start and is a `.cmd` or `.bat` file on `PATH` (npm's `npm.cmd`) runs again by that file's full path through the same sandboxed spawn, its arguments reaching `cmd.exe` as written with no extra quoting and no refusal; a command that starts by name is never looked up.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-05
 

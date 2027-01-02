@@ -33,6 +33,10 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # config.json, which the operator writes and the agent cannot (a READONLY
         # leaf). No shell, stdin DEVNULL, env built from that same entry.
         "channel_host/host.py::_start",
+        # App snapshot: this interpreter, -P, a fixed program, and the staging folders and
+        # component list the gateway picks; cwd is its private scratch folder, stdin DEVNULL,
+        # no shell. The app names nothing and only gets the redacted copy made afterwards.
+        "apps/host_exports_sdk.py::_snapshot_apart",
         # Embedding child: this interpreter, -P, a fixed module and the gateway's
         # own pid and creation token; requests travel on its pipes as data, never
         # as argv. No agent input reaches the spawn.
@@ -222,6 +226,11 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # ``pdfplumber`` commits a page's whole character list before any caller
         # can measure it, so the memory bound has to sit one process down.
         "pdf_extract.py::extract_pdf_segments",
+        # The Office parser child, under the same terms: ONE fixed argv (``-P -m
+        # kiro_crew.office_extract_child --max-rss=N``, N a module constant), the
+        # document on stdin only, ``scrub_env()``, and ``popen_limited`` under
+        # ``RLIMIT_PROFILE_EXTRACTOR``. A process is what lets a parse be stopped.
+        "office_extract.py::_spawn",
         # ``asyncio.run`` driving the async consent gate — matched because the
         # detector's receiver set covers asyncio.* and attr set covers .run,
         # but this is an event-loop entrypoint, not a subprocess primitive.
@@ -1084,6 +1093,13 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # card showed the full command). No shell unless the operator wrote a string
         # helper; bounded in time and bytes; stdout is parsed as headers only.
         "kas_http_bridge.py::_run_helper",
+        # The managed-environment ProxyCommand's Windows branch, shaped like the shim: ssh
+        # (started by the owner's own Connect) runs the proxy, which starts
+        # ``session-manager-plugin`` found by the core's AWS tool lookup, with the argv
+        # and env ``plugin_env_and_argv`` builds for the POSIX ``os.execvpe``. Nothing
+        # agent-supplied. A spawn only because Windows has no in-place exec; the plugin
+        # must keep ssh's stdio pipe.
+        "managed_env/mint_and_attach.py::_run_plugin_as_child",
         # The update seam's one read-only git chokepoint: `git config` (the
         # `updates.source` pin's remote, the repo-driver probe, and which remote a
         # branch tracks) and `git ls-remote --get-url`. Fixed list-argv (no

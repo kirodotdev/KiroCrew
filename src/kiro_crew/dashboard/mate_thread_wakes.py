@@ -474,7 +474,7 @@ def _pending(state: Any) -> dict[str, dict[str, dict[str, Any]]]:
 
 
 def _delivering(state: Any) -> dict[str, dict[str, dict[str, Any]]]:
-    """Report batches removed from the pending map until dispatch is decided, or until
+    """Report batches taken from the pending map until dispatch is decided, or until
     their Bot is removed (:func:`forget_reports_of`)."""
     delivering = getattr(state, "_mate_wakes_delivering", None)
     if not isinstance(delivering, dict):
@@ -506,7 +506,7 @@ async def _shielded_written(state: Any, generation: int) -> tuple[bool, bool]:
 async def _written_then_bound_elsewhere(
     state: Any, generation: int, slug: str, key: str, agent: str
 ) -> tuple[bool, bool]:
-    """``(landed, bound elsewhere)``: the removal write's result, then, once it landed,
+    """``(landed, bound elsewhere)``: the delivery write's result, then, once it landed,
     whether *slug*'s binding has left thread *key* (:func:`_bound_elsewhere`)."""
     landed = await _written(state, generation)
     moved = bool(slug) and landed and await asyncio.to_thread(_bound_elsewhere, slug, key, agent)
@@ -808,15 +808,19 @@ def stop_held(state: Any, key: str) -> bool:
 
 def wake_held(state: Any, key: str, slot: Any) -> bool:
     """Whether no wake may start in thread *key*: a person's Stop or a Bot's Pause holds it,
-    or a Resume still runs, which continues the stopped turn first.
+    or a Resume still runs, which continues the stopped turn first, or the remote credential
+    that woke the Bot is not known to work.
 
-    What is pending stays: the thread's next turn end, or the end of Resume, schedules it
-    again.
+    What is pending stays: the thread's next turn end, the end of Resume, or the answer about
+    the credential schedules it again.
     """
     from kiro_crew import crew_pause
+    from kiro_crew.dashboard import remote_woken
 
-    return stop_held(state, key) or (
-        slot is not None and (crew_pause.holds_slot(slot) or crew_pause.resume_running(key))
+    return (
+        stop_held(state, key)
+        or (slot is not None and (crew_pause.holds_slot(slot) or crew_pause.resume_running(key)))
+        or remote_woken.holds_wake(state, key)
     )
 
 
@@ -866,8 +870,8 @@ async def hand_over_thread(state: Any, thread_key: str) -> bool:
         if thread_key
         in (getattr(slot, "_created_by", ""), getattr(slot, "_unconfirmed_creator", ""))
     ]
-    # A batch out for delivery comes back through ``return_from_delivery`` when its
-    # turn is refused; its sessions are fenced so it is not put back for the new Bot.
+    # A batch out for delivery is the deleted Bot's too: dropped below, so the record this
+    # call waits for does not keep it. ``_flush`` starts no turn for a batch that is gone.
     for batch in (_pending(state).get(thread_key), _delivering(state).get(thread_key)):
         fenced += [
             entry["key"]
@@ -879,7 +883,8 @@ async def hand_over_thread(state: Any, thread_key: str) -> bool:
     _handed_over(state).add(thread_key)
     counts = _hand_over_counts(state)
     counts[thread_key] = counts.get(thread_key, 0) + 1
-    if _pending(state).pop(thread_key, None):
+    going = _delivering(state).pop(thread_key, None)
+    if _pending(state).pop(thread_key, None) or going:
         logger.info("dropped the worker reports of deleted Bot thread %s", thread_key)
     generation = mate_pending_writer.changed(state)
     try:
@@ -1031,14 +1036,19 @@ def has_pending_report(state: Any, key: str) -> bool:
 
 def has_pending(state: Any, key: str) -> bool:
     """Whether anything waits for the flush of thread *key*."""
-    return bool(app_wakes(state).get(key)) or goes_before_wakes(state, key)
+    return bool(app_wakes(state).get(key) or _pending(state).get(key)) or goes_before_wakes(
+        state, key
+    )
 
 
 def goes_before_wakes(state: Any, key: str) -> bool:
     """Whether a report, an answer or a notice waits, which :func:`_flush` sends before
-    any app's or program's wake."""
+    any app's or program's wake. A report that was never sent and waits for an ask is none."""
+    passed = limited.wakes_may_pass(state, key) and not limited._may_send_held(
+        state, key, state.get_slot(key)
+    )
     return bool(
-        _pending(state).get(key)
+        (_pending(state).get(key) and not passed)
         or _delivering(state).get(key)
         or _user_actions(state).get(key)
         or key in _notices(state)
@@ -1082,6 +1092,7 @@ def _again(state: Any) -> set[str]:
 async def _flush(state: Any, key: str) -> bool:
     """Deliver *key*'s pending reports as one hidden turn once the thread is idle."""
     from kiro_crew.dashboard import crew_api_owner_bot_wake as owner_wake
+    from kiro_crew.dashboard import wake_lineage
     from kiro_crew.dashboard.mate_welcome import (
         app_is_stopping,
         dispatch_hidden_turn,
@@ -1121,8 +1132,10 @@ async def _flush(state: Any, key: str) -> bool:
         reports = _pending(state).get(key)
         held = app_wakes(state).get(key) or {}
         if reports and slot and not limited._may_send_held(state, key, slot):
-            # Held: it, and the wakes behind it, wait for an ask after the hold (ask_flush).
-            reports, held = None, {}
+            # Held: it, and the wakes behind a limit, wait for an ask after the hold (ask_flush).
+            reports = None
+            if not limited.wakes_may_pass(state, key):
+                held = {}
         apps = {app: refs for app, refs in held.items() if not owner_wake.is_owner_entry(app)}
         # What has waited longer goes first: the owner's program's refs, or the apps'.
         first = next((name for name in held if name in apps or name in runnable), "")
@@ -1182,16 +1195,19 @@ async def _flush(state: Any, key: str) -> bool:
             # What the user did with the crewmate's cards or commands: its own
             # turn, before any worker report, so a report never reads as news
             # the user's answer already made stale.
+            from kiro_crew.dashboard.handlers import guide_turn_origin as turn_origin
             from kiro_crew.dashboard.mate_user_actions import prompt as user_action_prompt
 
             _user_actions(state).pop(key, None)
             not_listed = _user_action_drops(state).pop(key, 0)
-            dispatch_hidden_turn(
+            answered = turn_origin.take_answered_cards(state, key)
+            if dispatch_hidden_turn(
                 state,
                 slot,
                 with_language(user_action_prompt(actions, not_listed), language, in_thread=True),
                 human_seen=False,
-            )
+            ):
+                turn_origin.note_card_answer_turn(state, slot, answered)
             logger.info("user action note started on %s (%d line(s))", key, len(actions))
             continue
         if _idle(slot) and owner and not reports:
@@ -1353,10 +1369,12 @@ async def _flush(state: Any, key: str) -> bool:
                 # behind them, wait for an ask after the hold (ask_flush).
                 limited.mark_held(state, key)
                 return False
-            # Remove the batch durably before dispatch: a crash after the write may lose
-            # the batch, but a restart can never deliver it twice. A wake a usage limit
-            # refuses owes it again (``limited._owe_again``), so a refusal the Bot had in
-            # fact received can deliver it twice.
+            # The record keeps the batch, marked as one whose turn is starting, until just
+            # before its prompt goes to the model (``limited.before_send``): a crash
+            # before that leaves it for the next start, and one after it can never deliver
+            # it twice. A wake a usage limit refuses owes it again
+            # (``limited._owe_again``), so a refusal the Bot had in fact received can
+            # deliver it twice.
             generation = mate_pending_writer.take_for_delivery(state, key, reports)
             limited.taken(state, key)
             if generation is None:
@@ -1366,7 +1384,7 @@ async def _flush(state: Any, key: str) -> bool:
             if generation == 0:
                 continue
             try:
-                # The binding is read last, after the removal write and with no await
+                # The binding is read last, after that write and with no await
                 # before the dispatch: a Bot deleted and made again under this name while
                 # this thread stayed open has bound its new thread, and these reports are
                 # the old Bot's, which a turn here would run under the new Bot's agent.
@@ -1409,39 +1427,36 @@ async def _flush(state: Any, key: str) -> bool:
                     # A scheduled run's (note_cron_result) has no link: it is none of the
                     # Bot's sessions.
                     if not worker.startswith("cron:") and not report.get("link"):
-                        report["link"] = thread_url(slot.agent, worker)
+                        mate_pending_writer.grow(report, link=thread_url(slot.agent, worker))
                 mirrored = _mirrored(state, slot)
                 superseded = _superseded_turns(state, key, reports)
                 told = [
                     {**report, "turns": report["turns"] + superseded.get(worker, 0)}
                     for worker, report in reports.items()
                 ]
-                started = dispatch_hidden_turn(
-                    state,
-                    slot,
-                    with_page(
-                        with_language(
-                            report_prompt(
-                                told,
-                                slot.agent,
-                                worker_spec=worker_spec,
-                                sign_ins={
-                                    worker: (names, sign_in_where.get(worker, ""))
-                                    for worker, names in sign_in_names.items()
-                                },
-                                links=_session_links(
-                                    list(reports.values()),
-                                    origin if mirrored else "",
-                                    mirrored=mirrored,
-                                ),
+                prompt = with_page(
+                    with_language(
+                        report_prompt(
+                            told,
+                            slot.agent,
+                            worker_spec=worker_spec,
+                            sign_ins={
+                                worker: (names, sign_in_where.get(worker, ""))
+                                for worker, names in sign_in_names.items()
+                            },
+                            links=_session_links(
+                                list(reports.values()),
+                                origin if mirrored else "",
+                                mirrored=mirrored,
                             ),
-                            language,
-                            in_thread=True,
                         ),
-                        page,
+                        language,
+                        in_thread=True,
                     ),
-                    human_seen=False,
-                    sound_automation=True,
+                    page,
+                )
+                started = dispatch_hidden_turn(
+                    state, slot, prompt, human_seen=False, sound_automation=True
                 )
                 if started is False:
                     restore_generation = mate_pending_writer.return_from_delivery(
@@ -1449,21 +1464,19 @@ async def _flush(state: Any, key: str) -> bool:
                     )
                     await _shielded_written(state, restore_generation)
                     return False
+                wake_lineage.note_report_turn(state, slot, tuple(reports))
                 signs_in = {name for names in sign_in_names.values() for name in names}
                 if signs_in:
                     _sign_in_told(state).setdefault(key, set()).update(signs_in)
                 logger.info("worker report woke %s (%d worker(s))", key, len(reports))
+                unsent = limited._unsent(state)
                 for other, (older, *_rest) in limited._carried(state).items():
                     # A chat closed under this key may still carry older reports of these
                     # workers: refused later, they would reach the Bot after the newer ones.
+                    kept = other in unsent and not unsent[other].leaving
                     for worker in reports.keys() & older.keys() if other.key == key else ():
-                        reports[worker]["turns"] += older.pop(worker)["turns"]
-                limited._carried(state)[slot] = (
-                    reports,
-                    next(reversed(limited._rows(slot)), None),
-                    signs_in,
-                )
-                limited._refused(state).discard(slot)
+                        mate_pending_writer.take_over(reports[worker], older.pop(worker), kept=kept)
+                limited.note_wake(state, slot, reports, signs_in, prompt)
                 return False
             finally:
                 if _delivering(state).get(key) is reports:

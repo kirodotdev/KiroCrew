@@ -1,9 +1,10 @@
 """Start and stop MCP event subscriptions with the MCP broker.
 
-Called from the broker's ready step only while ``mcp_gateway.event_subscriptions.enabled``
-is on, so with the switch off nothing here is imported. The holders run on the broker's
+Called by :mod:`kiro_crew.dashboard.mcp_subscription_switches` while
+``mcp_gateway.event_subscriptions.enabled`` is on: at the broker's ready step, and when the
+switch turns on. With it off nothing here is imported. The holders run on the broker's
 daemon; they start once the gateway is ready, as resource holders do, and stop with the
-broker's task.
+task, which the broker's stop or the switch turned off cancels.
 """
 
 from __future__ import annotations

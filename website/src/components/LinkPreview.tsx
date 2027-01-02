@@ -161,7 +161,7 @@ export function LinkChip({ meta, href, authored, children }: {
 }) {
   const label = meta.title || authored || meta.domain
   return (
-    <span className="group inline-flex max-w-full items-center gap-1 rounded-md border border-border/60 bg-accent/10 px-1.5 py-px align-baseline text-[13px] transition-colors hover:border-border hover:bg-accent/20 focus-within:border-border">
+    <span className="mc-md-chrome group inline-flex max-w-full items-center gap-1 rounded-md border border-border/60 bg-accent/10 px-1.5 py-px align-baseline text-[13px] transition-colors hover:border-border hover:bg-accent/20 focus-within:border-border">
       <a
         href={href}
         target="_blank"
@@ -210,7 +210,7 @@ export function LinkChip({ meta, href, authored, children }: {
 export function LinkCard({ meta, href, icon, authored }: { meta: LinkMeta; href: string; icon?: React.ReactNode; /** The author's name for the link, the card title when the page has none. */ authored?: string }) {
   const title = meta.title || authored || meta.domain
   return (
-    <span data-fills-bubble="" className="relative flex items-start gap-3 my-2 rounded-lg border border-border bg-card p-3 transition-colors hover:border-border-strong focus-within:border-border-strong">
+    <span data-fills-bubble="" className="mc-md-chrome relative flex items-start gap-3 my-2 rounded-lg border border-border bg-card p-3 transition-colors hover:border-border-strong focus-within:border-border-strong">
       <a
         href={href}
         target="_blank"

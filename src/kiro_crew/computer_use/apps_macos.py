@@ -59,6 +59,7 @@ from kiro_crew.computer_use import enable_state, floors, macos_ffi, other_space_
 # The real-pointer confinement verdict has its own module; this stays its import path.
 from kiro_crew.computer_use.point_guard_macos import (
     PointVerdict,
+    no_other_app_at,
     on_screen_windows,
     point_verdict,
     sharing_indicator_ids,
@@ -86,6 +87,10 @@ logger = logging.getLogger(__name__)
 PLIST_BUNDLE_ID_KEY = "CFBundleIdentifier"
 PLIST_BUNDLE_NAME_KEYS: tuple[str, ...] = ("CFBundleName", "CFBundleDisplayName")
 BUNDLE_SUFFIX = ".app"
+# The copy that Chrome makes of itself at each start, with its program file linked into it:
+# ``proc_pidpath`` then gives the running program by either name, and the two hold the same
+# ``Info.plist``. So this one kind of ``.bundle`` is the application (:func:`_app_bundle`).
+APP_COPY_SUFFIX = ".app.bundle"
 # A program can live in a bundle that is not an application: the administrator sign-in
 # prompt is drawn by ``SecurityAgent.bundle/Contents/MacOS/SecurityAgent``, with no
 # ``.app`` above it. Its id is read for the deny paths only (:func:`_program_bundle_id`).
@@ -340,7 +345,7 @@ def identified(app: AppRef) -> AppRef:
 def has_dock_icon(pid: int) -> bool:
     """Is *pid* an application of its own, and no agent or helper? Never raises."""
     bundle = bundle_of(pid)
-    if not bundle or BUNDLE_SUFFIX + "/" in bundle:
+    if not bundle or _app_bundle(bundle):
         return False  # inside another app: one of its helpers
     info = read_bundle_plist(bundle)
     return bool(info) and not any(
@@ -541,6 +546,28 @@ def is_launched(who: LaunchIdentity, name: str, bundle_id: str) -> bool:
     return bool(wanted) and wanted in (name.casefold(), bundle_id.casefold())
 
 
+def launched_is_front(who: LaunchIdentity) -> bool:
+    """Is *who* already the app in front? Asked before a launch, when there is no window.
+
+    The process is the system-wide ``AXFocusedApplication``, confirmed by
+    :func:`is_frontmost`. ``False`` also when either cannot be read, so that a launch
+    whose app then reads as in front is still reported.
+    """
+    try:
+        with (
+            macos_ffi.ax_system_wide() as everything,
+            macos_ffi.ax_owned_attr(everything, "AXFocusedApplication") as (app, _err),
+        ):
+            pid = macos_ffi.ax_pid(app)
+    except Exception:
+        logger.debug("the focused application could not be read", exc_info=True)
+        return False
+    if not pid:
+        return False
+    identity = resolve_identity(pid)
+    return is_launched(who, identity.display_name, identity.bundle_id) and is_frontmost(pid) is True
+
+
 def runs_unusable(who: LaunchIdentity) -> bool:
     """Does *who* run with a window on another Space, or with a hidden or minimized one? For a
     launch that found none to drive: that tells an app whose windows may not be driven from one
@@ -570,14 +597,18 @@ def resolve_identity(pid: int) -> AppIdentity:
       code path built on it would resolve nothing while looking correct.
     * The window-list dictionary carries no bundle-id key either.
     * So: ``proc_pidpath(pid)`` gives the absolute executable path, the nearest
-      enclosing ``*.app`` directory gives the bundle, and its ``Info.plist``
-      gives ``CFBundleIdentifier`` + ``CFBundleName``. Verified correct for every
-      app on screen, sub-millisecond per pid.
+      enclosing application directory (:func:`_app_bundle`) gives the bundle, and
+      its ``Info.plist`` gives ``CFBundleIdentifier`` + ``CFBundleName``. Verified
+      correct for every app on screen, sub-millisecond per pid.
 
     Returns an empty-but-``resolved``-False identity for an unbundled binary or a
     dead pid. That is deliberately NOT patched up with a guess: the gate denies an
     unidentifiable target, which is the right answer, and inventing an identity
     would create a governable name the operator never approved.
+
+    An answer with no id is kept only for a program whose path is in no app. For any other
+    a read may have failed, and one failed read must not hold a deny by id off until the
+    cache forgets it.
     """
     if pid <= 0:
         return AppIdentity()
@@ -588,6 +619,8 @@ def resolve_identity(pid: int) -> AppIdentity:
             return cached[1]
 
     identity = _resolve_identity_uncached(pid)
+    if not identity.bundle_id and (not identity.executable or _app_bundle(identity.executable)):
+        return identity
 
     with _identity_lock:
         # Evict expired entries opportunistically, then bound the map. Only a
@@ -644,11 +677,11 @@ def _resolve_identity_uncached(pid: int) -> AppIdentity:
 def _bundle_metadata(executable: str) -> tuple[str, str]:
     """``(bundle_id, display_name)`` from the bundle enclosing *executable*.
 
-    Walks UP from the executable looking for the nearest ``*.app`` directory,
+    Walks UP from the executable looking for the nearest application directory,
     because the binary always sits at ``Foo.app/Contents/MacOS/Foo`` and a helper
     can be nested deeper still. Returns ``("", "")`` for a plain binary.
     """
-    bundle = _enclosing_bundle(executable)
+    bundle = _app_bundle(executable)
     if not bundle:
         return "", ""
     return bundle_identity_at(bundle)
@@ -697,21 +730,21 @@ def bundle_identity_at(bundle: str) -> tuple[str, str]:
 
 
 def _program_bundle_id(executable: str) -> str:
-    """The id of the nearest ``*.bundle`` above *executable* when no ``*.app`` encloses it.
+    """The id of the nearest ``*.bundle`` above *executable* when no application encloses it.
 
     ``""`` for a program inside an application, and when that nearest bundle's
     ``Info.plist`` gives no id: a bundle further out is not read in its place. Never
     part of the application identity (:func:`resolve_identity`): :func:`list_apps` puts
     it in ``AppRef.program_bundle_id``, which only a deny reads.
     """
-    if not executable or _enclosing_bundle(executable):
+    if not executable or _app_bundle(executable):
         return ""
     bundle = _enclosing_bundle(executable, PROGRAM_BUNDLE_SUFFIX)
     return bundle_identity_at(bundle)[0] if bundle else ""
 
 
 def bundle_of(pid: int) -> str:
-    """The ``.app`` directory *pid* runs from, read now and never cached, or ``""``.
+    """The application directory *pid* runs from, read now and never cached, or ``""``.
 
     For a caller that needs the bundle's own files rather than the identity the gate
     reads: :mod:`menu_bar_macos` asks whether the app ships the Electron framework and
@@ -723,11 +756,24 @@ def bundle_of(pid: int) -> str:
     except Exception:
         logger.debug("proc_pidpath failed for pid %s", pid, exc_info=True)
         return ""
-    return _enclosing_bundle(executable) if executable else ""
+    return _app_bundle(executable) if executable else ""
 
 
-def _enclosing_bundle(executable: str, suffix: str = BUNDLE_SUFFIX) -> str:
-    """The nearest ancestor directory ending in *suffix* (``.app``), or ``""``.
+def _app_bundle(path: str) -> str:
+    """The application directory that *path* is in, or ``""``: the nearest ``.app`` above it.
+
+    With none above it, the nearest ``.bundle`` if that is an application's copy
+    (:data:`APP_COPY_SUFFIX`). A bundle inside the copy is nearer, so a deny still reads its id.
+    """
+    app = _enclosing_bundle(path, BUNDLE_SUFFIX)
+    if app:
+        return app
+    bundle = _enclosing_bundle(path, PROGRAM_BUNDLE_SUFFIX)
+    return bundle if bundle.endswith(APP_COPY_SUFFIX) else ""
+
+
+def _enclosing_bundle(executable: str, suffix: str) -> str:
+    """The nearest ancestor directory ending in *suffix*, or ``""``.
 
     Bounded by the path's own depth: the loop terminates when ``dirname`` stops
     changing, so a malformed or relative path cannot spin. ``proc_pidpath`` reports an
@@ -958,9 +1004,11 @@ __all__ = [
     "is_launched",
     "is_modal_dialog",
     "is_modal_panel",
+    "launched_is_front",
     "list_apps",
     "listing",
     "may_be_asked",
+    "no_other_app_at",
     "on_screen_windows",
     "point_verdict",
     "read_bundle_plist",

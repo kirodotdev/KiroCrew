@@ -90,6 +90,12 @@ from kiro_crew.safety_override import (
 )
 from kiro_crew.security import redact
 from kiro_crew.sel import sel
+from kiro_crew.session_compaction_kept_session import (
+    COMPACT_CANCEL_ACK_SECS,
+    CompactTurnStillRunning,
+    keeps_session_on_unhelpful_compaction,
+    run_then_end_own_turn,
+)
 from kiro_crew.session_lifecycle import (
     STOP_DECLINED_COMPACTING_TEXT,
     compaction_in_flight,
@@ -152,7 +158,7 @@ async def note_user_stop(sessions: Any, session_key: str, owner: str) -> None:
     from kiro_crew.cron_service import run_mode
 
     # A chat this conversation resumed: a Stop ends what a routine lent it, as any Stop does.
-    run_mode.take_back(session_key)
+    run_mode.take_back(session_key, words=False)
     note = getattr(sessions, "note_stop", None)
     if callable(note):
         note(session_key)
@@ -170,6 +176,7 @@ async def stop_running_turn(
     surface: ReceiptSurface,
     owner: str,
     deliver: Callable[[str], Awaitable[Any]],
+    on_accept: Callable[[], None] = lambda: None,
 ) -> str:
     """Abort the in-flight turn, drop the caller's queued messages, finalize the receipt.
 
@@ -181,6 +188,9 @@ async def stop_running_turn(
     For that reason it must hand back WHAT LANDED -- a message id, a ts, a bool --
     since a falsy result is how a transport that swallows its own send error says
     the caller was never told, and the escalation then stays unarmed.
+
+    *on_accept* is called once no compaction can decline the Stop, before anything is
+    awaited: a channel drops there what it holds outside the queue.
 
     **The queue clear is the CALLER's, not the session's.** ``owner`` is the token
     :func:`kiro_crew.messaging.queue_drain.owner_token` builds for the person who typed
@@ -239,6 +249,7 @@ async def stop_running_turn(
             await decline_stop(session_key, owner, _say_declined)
             return STOP_REPLY_COMPACTING
         force = True
+    on_accept()
     await note_user_stop(sessions, session_key, owner)
     cancelled_turn = False
     if force:
@@ -376,7 +387,7 @@ async def run_yolo_command(
     caller: str,
     caller_is_owner: bool,
     phrasing: YoloPhrasing,
-    settings_refusal: Callable[[str, str], str],
+    settings_refusal: Callable[..., str],
 ) -> str:
     """Report or change the process-wide auto-approve grant; return the reply.
 
@@ -402,12 +413,15 @@ async def run_yolo_command(
     *settings_refusal* (the dashboard's ``chat_yolo.chat_app_refusal``, passed in because
     this package imports nothing from there) refuses the owner's ``on`` while YOLO is off in
     Settings > Security: called off-loop with *caller* and *source*, it records the refusal
-    and returns the reply, or "" when nothing refuses.
+    and returns the reply, or "" when nothing refuses. A ``renew`` that finds no grant asks it
+    too, with the resource ``yolo_renew``, so its reply never points at a refused ``on``.
 
     The SEL row is written HERE so its shape cannot drift per channel. A caller
     that wants the outcome should read the reply rather than re-audit.
     """
     so = safety_override()
+    # Before any wait: an ``on`` sent before an off-switch never outlives it.
+    off_fence = so.off_epoch
     action = parse_yolo_action(arg)
 
     if action not in YOLO_ACTIONS:
@@ -431,7 +445,7 @@ async def run_yolo_command(
             reply = f"🟢 YOLO is already ON ({describe_grant_lifetime()})."
         elif refusal := await asyncio.to_thread(settings_refusal, caller, source):
             return refusal
-        elif (await asyncio.to_thread(so.activate, source)).active:
+        elif (await asyncio.to_thread(so.activate, source, off_fence=off_fence)).active:
             reply = (
                 f"🟢 YOLO ON ({describe_grant_lifetime()}) — every tool auto-approves. "
                 f"{YOLO_SCOPE_NOTE} Denied-by-policy tools are still blocked."
@@ -451,12 +465,17 @@ async def run_yolo_command(
         if not await kept_grants.settle():  # the answer waits for the disk
             reply = f"{reply}\n⚠️ {kept_grants.NOT_SAVED}"
     else:
-        renewed = (await asyncio.to_thread(so.renew, source)).renewed
-        reply = (
-            f"🟢 YOLO renewed ({describe_grant_lifetime()})."
-            if renewed
-            else f"🔴 YOLO is not active — use {phrasing.on_command} first."
-        )
+        if (await asyncio.to_thread(so.renew, source)).renewed:
+            reply = f"🟢 YOLO renewed ({describe_grant_lifetime()})."
+        # Read on the loop first: a lapsed grant expires in this read, and its notices
+        # are sent from the loop.
+        elif so.is_active() and (lifetime := describe_grant_lifetime()) != "off":
+            reply = f"⚠ YOLO was not renewed. It is still ON ({lifetime})."
+            outcome = "denied"
+        elif refusal := await asyncio.to_thread(settings_refusal, caller, source, "yolo_renew"):
+            return refusal
+        else:
+            reply = f"🔴 YOLO is not active — use {phrasing.on_command} first."
     sel().log_api_access(
         caller=caller,
         operation=f"{source}.yolo_mode",
@@ -546,13 +565,48 @@ COMPACT_FOCUS_LIMIT = 500
 COMPACT_PROMPT_TIMEOUT_SECS = 120.0
 
 
-async def start_compaction(provider: Any) -> None:
+async def start_compaction(
+    provider: Any, context: str = "", *, timeout: float | None = None
+) -> None:
     """Send ``/compact`` and wait for its prompt turn to end, bounded.
 
     Without the bound a backend that streams without ending the turn holds the
     conversation's semaphore for the provider's own multi-hour prompt deadline.
+    *context* is the focus text a person typed after the command; *timeout*
+    defaults to :data:`COMPACT_PROMPT_TIMEOUT_SECS`, read when the call is made.
+
+    A backend that keeps its session (:func:`keeps_session_on_unhelpful_compaction`)
+    has the turn ended before the bound's ``TimeoutError`` is raised, so the
+    process the caller keeps is free for the next prompt. When the cancel does not
+    end the turn, that process is stopped: it would answer nothing, and the
+    session's owner starts a new one for the next turn.
     """
-    await asyncio.wait_for(provider.compact(), timeout=COMPACT_PROMPT_TIMEOUT_SECS)
+    wait = COMPACT_PROMPT_TIMEOUT_SECS if timeout is None else timeout
+
+    def run() -> Awaitable[None]:
+        return provider.compact(context) if context else provider.compact()
+
+    if not keeps_session_on_unhelpful_compaction(provider):
+        await asyncio.wait_for(run(), timeout=wait)
+        return
+    try:
+        cancelled = await run_then_end_own_turn(run, provider, wait)
+    except CompactTurnStillRunning:
+        logger.warning(
+            "/compact did not end within %.0fs of its cancel — stopping the harness "
+            "process instead of keeping it",
+            COMPACT_CANCEL_ACK_SECS,
+        )
+        try:
+            await provider.shutdown()
+        except Exception:
+            logger.debug("Stopping the process after an unended /compact failed", exc_info=True)
+        raise asyncio.TimeoutError from None
+    if cancelled == "acked":
+        # shortcut: a turn that ended ``end_turn`` in the instant the cancel was
+        # written is reported as timed out though it compacted; ``provider.compact``
+        # hides the stop reason. Upgrade when it returns one.
+        raise asyncio.TimeoutError
 
 
 def clean_compact_focus(text: str, limit: int = COMPACT_FOCUS_LIMIT) -> str:

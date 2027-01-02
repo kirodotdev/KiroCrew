@@ -1035,6 +1035,7 @@ class CCWorker(Worker):
             if self._sandbox_mode is not None
             else await asyncio.to_thread(_get_sandbox_mode)
         )
+        child_env = await asyncio.to_thread(scrub_agent_subprocess_env)
         # ``strip_python_env`` for the same reason every other agent spawn
         # passes it: this is a FOREIGN runtime, and any Python it reaches for
         # must not inherit Kiro Crew's interpreter paths.
@@ -1071,7 +1072,7 @@ class CCWorker(Worker):
             # readable inside it. The tier does not cover this: no tier below
             # ``strict`` scrubs the agent-denied keys, so the parent side is
             # where they are removed.
-            env=scrub_agent_subprocess_env(),
+            env=child_env,
             # A stream-json line carries a whole event, a fetched page echoed
             # back in a tool_result included; asyncio's 64 KiB default would
             # refuse it. Same ceiling as the ACP transports. stdout is the only
@@ -1316,13 +1317,14 @@ class LLMPool:
         # Kept visible so a concurrent shutdown() that cancels the reaper can
         # still drain any workers it abandoned.
         self._reaping_workers: Optional[list[Worker]] = None
-        # `_idle_ttl` / `_pool_size` are read from config in start(), so a config
-        # write reaches them only through reconfigure(). Held on self because the
-        # watcher keeps a bound method weakly.
+        # `_idle_ttl` / `_pool_size` / `_effort` are read from config in start(), so a
+        # config write reaches them only through reconfigure(). Held on self because
+        # the watcher keeps a bound method weakly.
         self._config_sub = live.subscribe(
             "knowledge.pool_idle_ttl_secs",
             "knowledge.extraction_pool_size",
             "knowledge.extraction_backend",
+            "knowledge.extraction_effort",
             callback=self._on_config_change,
             name="LLMPool",
         )
@@ -1334,7 +1336,7 @@ class LLMPool:
         await self.reconfigure(getattr(change, "new").to_dict())
 
     async def reconfigure(self, config: Optional[dict] = None) -> None:
-        """Adopt a new idle TTL and, at the next idle boundary, a new pool size or pick.
+        """Adopt a new idle TTL and, at the next idle boundary, a new size, pick or effort.
 
         *config* is the already-loaded document to adopt; without one the config
         is read off the loop, which is what a caller outside the watcher wants.
@@ -1354,9 +1356,9 @@ class LLMPool:
         with. Only a pool that TRACKS the config key follows it -- a pool given a
         fixed width by its caller (the URL-fetch pool) keeps that width.
 
-        A pool with NO idle TTL never reaches that boundary on its own, so a size
-        change on such a pool is applied by recycling the workers the moment the
-        pool is next fully idle (immediately, if it already is): the same
+        A pool with NO idle TTL never reaches that boundary on its own, so a size,
+        pick or effort change on such a pool is applied by recycling the workers
+        the moment the pool is next fully idle (immediately, if it already is): the same
         teardown the reaper performs, minus the age check, so the very next
         ``acquire`` respawns at the new width.
 
@@ -1385,6 +1387,9 @@ class LLMPool:
             # change that arrived while the TTL was positive (left to the reaper)
             # must still be applied when a later write drops the TTL to zero.
             moved = _extraction_pick.stored_pick(config, self._backend_key) != self._running_pick
+            if self._effort_key is not None:
+                effort = _get_workload_effort(config, self._effort_key, self._fallback_effort)
+                moved = moved or _normalize_effort(effort) != self._effort
             if self._idle_ttl <= 0 and (self._running_width != self._pool_size or moved):
                 self._resize_when_idle = True
         if self._resize_when_idle and self._in_use == 0:

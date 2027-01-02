@@ -217,6 +217,24 @@ describe('selectContinuable', () => {
       msg('tool', '🔧 gh pr view', { tool_call_id: 'c' }),
     ] })
     expect(selectTurnInterrupted(laterWork)).toBe(true)
+    // The turn settled after that work: the gateway marks its newest tool row.
+    const settled = [
+      msg('user', 'patrol'),
+      msg('tool', '🔧 @kirocrew-core/nothing_to_do', quietMeta),
+      msg('tool', '🔧 gh run list', { tool_call_id: 'b' }),
+      msg('tool', '🔧 gh pr view', { tool_call_id: 'c', quiet_end_settled: true, turn_end: true }),
+    ]
+    expect(selectTurnInterrupted(state({ messages: settled }))).toBe(false)
+    // It hides no newer turn that was cut, and closing the chat mid-work (`turn_end`
+    // alone) is still a cut.
+    for (const newer of [
+      msg('tool', '🔧 edit', { tool_call_id: 'c' }),
+      msg('error', 'The model failed to generate a response'),
+      msg('subagent', 'sub-agent finished'),
+      msg('nudge', 'patrol'),
+    ]) expect(selectTurnInterrupted(state({ messages: [...settled, newer] }))).toBe(true)
+    const closed = [...settled.slice(0, 3), msg('tool', '🔧 gh pr view', { tool_call_id: 'c', turn_end: true })]
+    expect(selectTurnInterrupted(state({ messages: closed }))).toBe(true)
     const titleOnly = state({ messages: [
       msg('user', 'patrol'),
       msg('tool', '🔧 echo nothing_to_do', { tool_call_id: 'a' }),
@@ -360,6 +378,13 @@ describe('selectTurnInterrupted', () => {
     const s = state({ messages: [msg('user'), msg('assistant', 'all done')] })
     expect(selectContinuable(s)).toBe(true)
     expect(selectTurnInterrupted(s)).toBe(false)
+  })
+
+  it("reads past a decision card's news to how the turn itself ended", () => {
+    const news = msg('error', 'its card is not back yet', { notice: 'decision_card_save_failed' })
+    expect(selectTurnInterrupted(state({ messages: [msg('user'), msg('assistant', 'done'), news] }))).toBe(false)
+    expect(selectTurnInterrupted(state({ messages: [msg('user'), msg('error', 'boom'), news] }))).toBe(true)
+    expect(selectTurnInterrupted(state({ messages: [msg('user'), msg('assistant', 'x'), msg('error', 'boom'), news] }))).toBe(true)
   })
 
   it('is false after a force-quit that left no error row', () => {
@@ -688,6 +713,7 @@ describe('selectResumeInterrupted below wake-ups', () => {
   it.each([
     ['a reminder', reminder],
     ['reminders in one turn', [msg('user', 'wake', { inboxDeliveryId: ['sch_a_1', 'schq_b_1'] }), msg('assistant')]],
+    ['a kept pause', [msg('user', 'You waited for this', { inboxDeliveryId: 'schp_a_1' }), msg('assistant', 'read it')]],
     ['a webhook message', [msg('inject', 'build failed', { injectKind: 'webhook' }), msg('assistant')]],
     ['a cron report', [msg('inject', 'report', { injectKind: 'cron' }), msg('assistant')]],
     ['a Resume that failed and a reminder', [msg('inject', 'continue', { injectKind: 'recovery' }), msg('assistant', 'The fi'), msg('error', 'throttled'), ...reminder]],

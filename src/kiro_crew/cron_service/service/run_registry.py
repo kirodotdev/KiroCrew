@@ -9,8 +9,8 @@ patch of the member on the class or on an instance reaches every caller. A name
 tests patch on :mod:`kiro_crew.cron`, or one that module defines, is read through
 it on each call (``seams``).
 
-Instance fields written: ``_active_session_keys``, ``_app_starter``, ``_changed_script_alert``,
-``_finished_session_keys``, ``_interrupt_alert``, ``_push_refresh``, ``_run_ending_alert``,
+Instance fields written: ``_active_session_keys``, ``_app_hook_runner``, ``_app_starter``, ``_changed_script_alert``,
+``_finished_session_keys``, ``_interrupt_alert``, ``_push_refresh``, ``_routine_gate``, ``_run_ending_alert``,
 ``_timeout_alert``.
 
 Instance fields read: ``_active_session_lock``, ``_history``, ``_runs``.
@@ -190,7 +190,14 @@ def _claim_run(self: CronService, job_id: str, trigger: str, initiator: str = ""
     The dispatchers' one door: :meth:`run_job` and the due-scan call it in
     the loop step that found the job idle.
     """
-    return self._runs.claim(job_id, trigger, initiator)
+    claim = self._runs.claim(job_id, trigger, initiator)
+    # A pause meant for a run that waits is one that comes after this: a run by hand works on a
+    # job that was paused before.
+    job = self.get_job(job_id)
+    if job is not None:
+        claim.was_on = trigger != "manual" or job.enabled
+        claim.pauses = job.user_pause_generation
+    return claim
 
 
 def attach_run_task(self: CronService, job_id: str, task: asyncio.Task[Any]) -> None:
@@ -272,6 +279,23 @@ def set_app_starter(self: CronService, cb: Any) -> None:
     needed, and a job is one who needs it.
     """
     self._app_starter = cb
+
+
+def set_app_hook_runner(self: CronService, cb: Any) -> None:
+    """Set ``cb(job, event)``, what a hook job's run awaits to call its app's hook.
+
+    Only the gateway sets it: it is the one process that starts apps, so a hook job run
+    by any other cron service fails, saying it runs in the gateway (``run_execution``).
+    The runner records the run's failure itself, and returns normally on success.
+    """
+    self._app_hook_runner = cb
+
+
+def set_routine_gate(self: CronService, gate: Any) -> None:
+    """Set ``gate(job, claim)``, what a run of a routine that works in apps awaits before it
+    begins: it returns once the person's screen is there for it, or its time is over
+    (``dashboard.desktop_routine.wait_to_start``). The wait is no part of the run's time limit."""
+    self._routine_gate = gate
 
 
 def set_changed_script_alert(self: CronService, cb: Any) -> None:

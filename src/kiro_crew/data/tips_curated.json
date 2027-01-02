@@ -197,7 +197,7 @@
       "id": "remote-crew",
       "feature": "Remote Crew",
       "title": "Reach another machine's Kiro Crew",
-      "body": "Open **Settings > Remote Crew**; if disabled, click **Enable remote crew management** and restart Crew, then add the gateway.",
+      "body": "Open **Settings > Remote Crew**; if it is off, turn on **Use Remote Crew** and restart Crew, then add the gateway.",
       "why": "",
       "doc": "",
       "cta_prompt": "",

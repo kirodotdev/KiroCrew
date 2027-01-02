@@ -24,6 +24,8 @@ Three layers are covered, in the order the signal travels:
    the dashboard reads one flag and never re-parses. That bounds a
    misclassification to a redundant compaction indicator rather than deleted
    assistant output -- and keeps a notice from shadowing the continuation branch.
+   Only a notice whose frame proves the adapter wrote it (``notice_proven``,
+   ``test_claude_compaction_notice_once.py``) is left out, by the dashboard.
 """
 
 from __future__ import annotations
@@ -41,6 +43,7 @@ from kiro_crew.acp.types import (
     STOP_REASON_END_TURN,
     AcpEvent,
     AcpPromptStats,
+    JsonRpcMessage,
 )
 from kiro_crew.acp_backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KIRO
 from kiro_crew.dashboard.chat_utils import (
@@ -242,7 +245,8 @@ def test_other_backends_are_never_reinterpreted() -> None:
     transcript (the caller drops the chunk once an event comes back).
     """
     client = _bare_client(claude=False)
-    assert client._harness_compaction_event("Compacting...") is None
+    frame = JsonRpcMessage(method="session/update", params={})
+    assert client._harness_text_notice("Compacting...", frame) is None
     assert client._settle_harness_compaction(STOP_REASON_END_TURN) is None
 
 
@@ -419,14 +423,17 @@ def test_the_dispatch_path_flags_the_notice_chunk_it_forwards() -> None:
     acp_dir = pathlib.Path(__file__).resolve().parents[1] / "src" / "kiro_crew" / "acp"
     src = "".join(p.read_text(encoding="utf-8") for p in sorted(acp_dir.glob("client*.py")))
     assert re.search(
-        r"yield AcpEvent\(\s*kind=kind,\s*text=chunk,\s*control_notice=_notice_chunk\b", src
-    ), "the forwarded chunk must carry the notice flag"
-    assert re.search(
-        r"if _compaction_event is not None:\s*\n"
-        r"\s*yield _compaction_event\s*\n"
-        r"\s*_notice_chunk = True",
+        r"yield AcpEvent\(\s*kind=kind,\s*text=chunk,\s*"
+        r"control_notice=_text_notice is not None and _text_notice\.control,\s*"
+        r"notice_proven=_text_notice is not None and _text_notice\.proven,",
         src,
-    ), "the notice chunk must be marked where the compaction event is emitted"
+    ), "the forwarded chunk must carry the notice flags"
+    assert re.search(
+        r"_text_notice = self\._harness_text_notice\(chunk, msg\)\s*\n"
+        r"\s*if _text_notice is not None and _text_notice\.event is not None:\s*\n"
+        r"\s*yield _text_notice\.event\s*\n",
+        src,
+    ), "the compaction event must be emitted where the notice is read"
 
 
 def _runner_source() -> str:
@@ -450,14 +457,17 @@ def _runner_source() -> str:
 
 
 def test_a_notice_is_recorded_without_touching_the_text_path() -> None:
-    """The accumulator must stay UNCONDITIONAL; the notice is only recorded.
+    """For a notice it shows, the accumulator stays UNCONDITIONAL; the notice is only recorded.
 
     Two earlier shapes tried to keep the notice out of ``assistant_text`` and
     each was defeated by a later layer: the rolling redactor withholds a
     trailing run until the next feed, and the one terminal flush is itself
     guarded on ``if assistant_text:`` -- so a notice-only turn emitted nothing
     at all and the user never saw that the backend had compacted. The text path
-    is therefore left alone and the notice recorded alongside it.
+    is therefore left alone and the notice recorded alongside it. A PROVEN
+    notice (``AcpEvent.notice_proven``) reaches this path only where no card
+    stands for it (``_settle_held_notices``): elsewhere the compaction card is
+    what shows the user that the backend compacted.
     """
     src = _runner_source()
     assert re.search(
@@ -570,7 +580,7 @@ def test_no_chunk_path_drops_the_text_on_a_notice() -> None:
     acp = pathlib.Path(__file__).resolve().parents[1] / "src" / "kiro_crew" / "acp"
     src = "".join(p.read_text(encoding="utf-8") for p in sorted(acp.glob("client*.py")))
     lines = src.splitlines()
-    calls = [i for i, ln in enumerate(lines) if "_harness_compaction_event(chunk)" in ln]
+    calls = [i for i, ln in enumerate(lines) if "._harness_text_notice(chunk, " in ln]
     assert len(calls) == 3, f"expected the three chunk paths, found {len(calls)}"
     for i in calls:
         window = "\n".join(lines[i : i + 4])

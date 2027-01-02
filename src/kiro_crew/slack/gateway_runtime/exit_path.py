@@ -14,7 +14,8 @@ Orchestrator fields read: ``_adaptive_controller``, ``_app_update_task``, ``_aut
 ``_socket_client``, ``_test_mode``, ``_update_check_task``, ``cron_svc``, ``dashboard_state``,
 ``heartbeat_svc``, ``sessions``, ``subagent_mgr``, ``task_runner``.
 Orchestrator fields written: ``_force_exit_claimed`` (by the signal-handler install),
-``_ctrl_c_marking`` (by the first Ctrl-C), ``_shutdown_step`` (by the bounded cleanup),
+``_ctrl_c_marking`` (by the first Ctrl-C), ``_overnight_yeses`` (by the stop before the
+desktop app's overnight relaunch), ``_shutdown_step`` (by the bounded cleanup),
 ``_start_can_be_cut`` (by the exit).
 
 Composed by :mod:`kiro_crew.slack.gateway`, whose globals its functions run on;
@@ -150,6 +151,12 @@ async def _shutdown(self: GatewayOrchestrator) -> None:
         await interrupted_job_turns.record_stop(self.dashboard_state, restart=restarting)
     self._shutdown_step = "recording running chats"
     await restart_resume.record_running_slots(self.dashboard_state, stop=not restarting)
+    if restarting and getattr(self.dashboard_state, "_shutdown_is_overnight", False) is True:
+        # The desktop app's overnight relaunch keeps the session yeses, as the in-place
+        # overnight restart does: copied while the sessions are open, written at the end.
+        from kiro_crew.dashboard import kept_session_yeses  # loaded with the dashboard
+
+        self._overnight_yeses = kept_session_yeses.capture(self.dashboard_state, overnight=True)
     self._memory_repair_stop.set()
     if self._memory_repair_task is not None:
         self._shutdown_step = "stopping memory repair"
@@ -454,6 +461,9 @@ async def _stop_services_and_sessions(
     webhook_inbox = sys.modules.get("kiro_crew.dashboard.webhook_inbox")
     if webhook_inbox is not None:
         await webhook_inbox.stop_webhook_inbox()
+    wake_webhooks = sys.modules.get("kiro_crew.dashboard.webhook_wake_inbox")
+    if wake_webhooks is not None:
+        await wake_webhooks.stop_webhook_wake_inbox()
 
     # Stop the pooled MCP gateway broker + its backends. gatewayd is
     # spawned with start_new_session (and no PR_SET_PDEATHSIG), so it and its
@@ -1132,15 +1142,15 @@ async def _shutdown_and_exit(
     from kiro_crew.dashboard import crash_dump_store
 
     await crash_dump_store.mark_clean_exit()
-    # A Ctrl+C's user-stop mark is written on its own thread; bounded, so a stalled
-    # disk cannot hold the exit.
+    # A Ctrl+C's user-stop mark is written on its own thread; bounded against a stalled disk.
     marking = getattr(self, "_ctrl_c_marking", None)
     if marking is not None:
         await asyncio.to_thread(marking.join, _CTRL_C_MARK_WAIT_SECS)
     if self.dashboard_state:
-        from kiro_crew.dashboard import kept_wake_marks  # loaded with the dashboard
+        from kiro_crew.dashboard import kept_session_yeses  # loaded with the dashboard
 
-        await kept_wake_marks.save_at_exit(self.dashboard_state)
+        yeses = getattr(self, "_overnight_yeses", None)
+        await kept_session_yeses.save_with_wake_marks(self.dashboard_state, yeses)
     await self._park_if_force_exit_claimed()
     os._exit(exit_code)
 

@@ -424,6 +424,8 @@ async def _run_eval(args: argparse.Namespace) -> None:
         if gate is not None:
             found = baseline.compare(gate, rows)
             baseline.print_comparison(found, gate.max_drop)
+            if getattr(args, "paired", False):
+                baseline.print_paired(gate, rows)
             reasons = found.reasons
             # The gate only adds: a regression fails the run, and so does every failure.
             failed_run = failed_run or bool(found.regressions or found.not_evaluated)
@@ -461,6 +463,7 @@ _SCENARIO_ONLY = (
     "eval_file",
     "agent",
     "baseline",
+    "paired",
     "max_drop",
     "junit",
     # Each harness names the model its own way: --crew-model and --claude-model.

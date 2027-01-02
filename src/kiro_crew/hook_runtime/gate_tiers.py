@@ -1155,7 +1155,9 @@ def _tier_app_own_server(facts: GateFacts, tier: GateTier) -> ToolHookResult | N
     return None
 
 
-def _operator_confirms(facts: GateFacts, grant_targets: tuple[str, ...]) -> bool:
+def _operator_confirms(
+    facts: GateFacts, grant_targets: tuple[str, ...], *, unknown_asks: bool = True
+) -> bool:
     """Whether an operator ``confirm_tools`` pattern names this call.
 
     Matched against every spelling the grant could be keyed on -- the grant
@@ -1168,12 +1170,13 @@ def _operator_confirms(facts: GateFacts, grant_targets: tuple[str, ...]) -> bool
     watcher rides out builds no new config, so a call no kept pattern names
     also asks the watcher's current state
     (``governance.confirm_tools_unknown_now``): while the file it cannot read
-    may hold the list, the call asks.
+    may hold the list, the call asks. ``unknown_asks=False`` reads the kept
+    patterns only, for a tier that approves a read whatever the list holds.
     """
     from kiro_crew.platform.governance import confirm_tools_unknown_now
     from kiro_crew.shell_grant_match import confirm_targets
 
-    if getattr(facts.config, "confirm_tools_unknown", False):
+    if unknown_asks and getattr(facts.config, "confirm_tools_unknown", False):
         return True
     patterns = facts.config.confirm_tools
     if patterns:
@@ -1192,7 +1195,7 @@ def _operator_confirms(facts: GateFacts, grant_targets: tuple[str, ...]) -> bool
             target and _tool_matches(pattern, target) for pattern in patterns for target in targets
         ):
             return True
-    return confirm_tools_unknown_now()
+    return unknown_asks and confirm_tools_unknown_now()
 
 
 def _tier_operator_grants(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
@@ -1583,8 +1586,11 @@ def _tier_read_only(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
     # verbatim from the ACP ``kind`` field (``acp/_dispatch_parts/permission_requests.py``),
     # so it is an arbitrary agent-influenced string and a DENYLIST of mutating kinds can never
     # be complete -- ``kind="other"`` is a real ACP value. Only these two spellings
-    # mean "this cannot change anything".
-    if kind in _READ_ONLY_TOOL_KINDS:
+    # mean "this cannot change anything". An operator confirm pattern naming the
+    # call still asks; a list the load could not read does not gate a read here.
+    if kind in _READ_ONLY_TOOL_KINDS and not _operator_confirms(
+        facts, (call.title, facts.normalized, call.mcp_tool), unknown_asks=False
+    ):
         return ToolHookResult.auto_approve(read_only=True)
     # Computer-use observation tools ("reads don't nag" for this feature too), proven
     # by the host-stamped identity alone (``_cu_read_only_auto_approve``): a click whose
@@ -1608,7 +1614,9 @@ def _tier_read_only(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
     # computer use specifically because `_is_read_only_tool` matches on a
     # leading read-ish verb and rejects EVERY `mcp__kirocrew-computer__*` title
     # (verified) — so a forged computer-use title cannot reach an auto-approve
-    # through this path either.
-    if _is_read_only_tool(call.title):
+    # through this path either. A confirm pattern naming the call still asks.
+    if _is_read_only_tool(call.title) and not _operator_confirms(
+        facts, (call.title, facts.normalized, call.mcp_tool), unknown_asks=False
+    ):
         return ToolHookResult.auto_approve(read_only=True)
     return None

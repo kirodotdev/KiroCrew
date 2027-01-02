@@ -24,6 +24,7 @@ from ..subagent_wait_reasons import DEFERRED_QUEUED_REASONS
 from ..tool_permission import ParentPolicyAuto  # noqa: F401 -- a base public name of this module
 from ..tool_permission import (
     GATE_GRANT,
+    ApproveForMe,
     Ask,
     CallbackResponder,
     ChildRule,
@@ -43,6 +44,7 @@ from . import run_yields as _run_yields
 from ._component import ManagerComponent
 from .admission.taskq_bridge import _in_memory_queued_entries
 from .admission.types import WINDOW_ENTRY_RECOVERING
+from .calls_that_ask import asks_a_person
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -1065,7 +1067,8 @@ class RunEventCoordinator(ManagerComponent):
         In order: the agent spec's PreToolUse hooks; the hook gate (*consult*);
         ``parent_policy=auto`` (BEFORE the gate's grant for a low-fidelity child,
         AFTER it otherwise; withheld while *parent_revoked* answers true), or the mode of
-        the scheduled job behind the run (``turn_session.ParentMode``); then the
+        the scheduled job behind the run (``turn_session.ParentMode``); Kiro Agent's own
+        verdict where the chat's approve-for-me reaches the run; then the
         per-subagent approval factory, the gateway's approver (asked under *ask_key*),
         and with neither the headless refusal. A low-fidelity child request -- a backend
         child whose security context is absent, so any auto-approve would rest on the
@@ -1079,6 +1082,7 @@ class RunEventCoordinator(ManagerComponent):
         The facade's deny reasons are imported inside the body on purpose. This
         method does NOT end in ``_impl``, so it keeps this module's own globals.
         """
+        from kiro_crew.cron_service import run_mode
         from kiro_crew.dashboard import answering_mode
         from kiro_crew.dashboard.child_deny_override import (
             auto_rests_on_chat_yolo,
@@ -1124,7 +1128,7 @@ class RunEventCoordinator(ManagerComponent):
         )
 
         def _answer() -> answering_mode.Answer:
-            revoked = _inherited_revoked is not None and _inherited_revoked()
+            revoked = _job_over() or (_inherited_revoked is not None and _inherited_revoked())
             inherits = parent_policy == "auto" and bool(_inherited) and not revoked
             return answering_mode.of_run(_state, info, _followed, auto=inherits)
 
@@ -1178,15 +1182,50 @@ class RunEventCoordinator(ManagerComponent):
         # A job's own sub-agent reads the job's live mode, never the "auto" its session
         # stored when the run started: the owner may have changed the job since.
         _jobs = _root.startswith("cron:") and answering_mode.run_follows(info)
+        # An "auto" the job's own run holds, its session's or the one its ``spawn_run``
+        # forwards, ends with the job's Trust, whoever steers the run and whenever this is
+        # built again.
+        _of_job = info._jobs_own and _trust_gated
+        _of_job = _of_job and bool(info.approval_mode == "auto" or info._approval_lineage)
+
+        def _job_over() -> bool:
+            return _of_job and not run_mode.trusts(_root)
+
+        def _auto_revoked() -> bool:
+            return _job_over() or (parent_revoked is not None and parent_revoked())
+
         _parent_mode = ParentMode(
             "" if _jobs and info._approval_lineage else parent_policy,
             functools.partial(mode_answers_with_no_chat, _state, info),
-            revoked=parent_revoked,
+            revoked=_auto_revoked,
             trust_gated=_trust_gated,
             session=_parent_key,
             chat_yolo=_chat_yolo,
             chat_yolo_only=_chat_yolo_only,
         )
+
+        async def _approve_for_me(event: LLMEvent) -> bool:
+            if _state is None:
+                return False
+            from kiro_crew.dashboard.chat_runner import _approve_for_me_allows
+
+            # A call that deletes, uploads, sends or ends something keeps its card.
+            runs_in = info.cwd or str(getattr(manager._sessions, "_pool_cwd", "") or "")
+            if await asyncio.to_thread(asks_a_person, event, runs_in):
+                return False
+            # Last, so a mode the owner turned off meanwhile answers nothing.
+            key = info.conversation_key or f"subagent:{info.id}"
+            return await _approve_for_me_allows(_state, key, event)
+
+        async def _pre_tool(*args: Any, **kwargs: Any) -> str | None:
+            # Read per request, as the task runner's ladder reads its own. For a call the hooks
+            # let on, the scheduled job behind the run is read from the store before its mode
+            # answers the call.
+            reason = await permission_pre_tool_block(*args, **kwargs)
+            if reason is None:
+                await answering_mode.refresh_job(_root, _state)
+            return reason
+
         return Policy(
             gate=HookGate(consult),
             late=info._late_approvals,
@@ -1196,8 +1235,7 @@ class RunEventCoordinator(ManagerComponent):
                 SpecHooks(
                     spec,
                     store=lambda: manager.hook_store,
-                    # Read per request, as the task runner's ladder reads its own.
-                    pre_tool=lambda *a, **kw: permission_pre_tool_block(*a, **kw),
+                    pre_tool=_pre_tool,
                     subagent_id=info.id,
                     parent_session_key=info.parent_session_key or None,
                     agent_role=info.agent or None,
@@ -1205,7 +1243,7 @@ class RunEventCoordinator(ManagerComponent):
                     session_key=info.conversation_key or f"subagent:{info.id}",
                 ),
             ),
-            grants=(GATE_GRANT, _parent_mode),
+            grants=(GATE_GRANT, _parent_mode, ApproveForMe(_approve_for_me)),
             responders=(
                 CallbackResponder(
                     _factory_approver,

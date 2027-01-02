@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Clock, AppWindow, Webhook } from 'lucide-react'
 import type { MessageQuoteRole, MessageQuote } from '../../../chat-core/composer/messageQuote'
 import type { ChatMessage, ChatSlot } from '../../../types'
-import { isAuthRequired, type CapabilityFix, type FreshSessionState, type RepairImagesState } from '../ErrorCard'
+import { isAuthRequired, type CapabilityFix, type FreshSessionState, type RepairImagesState } from '../errorCardKinds'
 import { isKasSignedOut } from '../gatewayNotice'
 import { signedInNow } from '../../developer/kiroSignInState'
 import { KIRO_SIGN_IN_NOTICE_POLL_MS } from '../../../components/KiroSignInNotice'
@@ -53,7 +53,7 @@ import type { ChatConfig } from '../ChatSettings'
 import type { ParsedSubagentCompletion } from '../../../lib/subagentCompletion'
 import type { PrivateForkMemoryMode } from '../../../utils/forkMemoryModes'
 import TurnBlock from '../TurnBlock'
-import { RowLiveCards } from '../ComputerUseLiveCard'
+import { RowLiveCards } from '../lazyLiveCards'
 import type { TurnLive } from '../turnLiveCards'
 import { i18nT } from '../../../i18n/t'
 import { fmtMessageTime, fmtMessageTimeFull } from '../messageTime'
@@ -62,12 +62,13 @@ import { useTranscriptPainted } from './transcriptPainted'
 import type { RefusedPressAction } from './turnActions'
 import { usePersistedBool } from '../../../hooks/usePersistedBool'
 import { continuesAuthorRun } from '../../../api/sharedCrewUi'
-import { queuedLabelRow, type QueuedLabelAnchor } from '../shared-crew/queuedAdmissionRow'
+import { admissionFields, useQueuedLabel } from '../shared-crew/useQueuedLabel'
 import { mayEdit } from '../../../api/editRule'
+import { answersDecisionCard } from '../../../utils/decisionCardAnswer'
 import { useEditRuleViewer } from '../../../hooks/sharedCrew/useSharedCrew'
 import type { SteerRetractAction, SteerRetractRefusalNotice } from '../../../hooks/useSteerRetract'
 import { isToolCallRow } from '../../../lib/toolRowContract'
-import { isMarkedReply, type ReplyUnreadMark } from './replyUnreadMark'
+import { isMarkedReply, type ReplyUnreadMark } from '../replyUnreadMark'
 
 /** ChatPage's tool rows derive their auto-denied state inside ToolCallLine;
  *  the registry default that reads this set is never reached here. Frozen and
@@ -254,18 +255,9 @@ export function useTranscriptRendering({
   const activeSlotTitle = activeSlotRow?.title
   // Decides which more private forks the message menu offers (only stricter modes).
   const activeSlotMemoryMode = activeSlotRow?.memory_mode
-  const admissionQueued = !!activeSlotRow?.admission_queued
-  const admissionWorkId = activeSlotRow?.admission_work_id ?? ''
-  // Each slot-list push sends a new admission_queue_ids array, so the memo keys on its contents.
-  const admissionQueueKey = activeSlotRow?.admission_queue_ids?.join('\n')
-  const admissionRowMid = activeSlotRow?.admission_row_mid ?? ''
-  const queuedAnchorRef = useRef<QueuedLabelAnchor | null>(null)
-  const queuedLabel = useMemo(() => {
-    const queueIds = admissionQueueKey === undefined ? undefined : admissionQueueKey ? admissionQueueKey.split('\n') : []
-    const next = queuedLabelRow(messages, activeSlot || '', admissionQueued, admissionWorkId, queuedAnchorRef.current, queueIds, admissionRowMid)
-    queuedAnchorRef.current = next.anchor
-    return { row: next.row, workId: next.anchor?.workId || undefined }
-  }, [messages, activeSlot, admissionQueued, admissionWorkId, admissionQueueKey, admissionRowMid])
+  const admission = admissionFields(activeSlotRow)
+  const admissionQueued = admission.queued
+  const queuedLabel = useQueuedLabel(messages, activeSlot || '', admission)
 
   // Forks of this session, by the row each was cut after. Rebuilt every render but
   // kept by its content key, so an ordinary slot-list frame keeps the same index and
@@ -492,7 +484,7 @@ export function useTranscriptRendering({
               timestamp={chatConfig.showTimestamps ? msgTime : undefined}
               timestampTitle={msgTimeFull}
               renderContent={renderUserContentCb}
-              canEdit={!slotRunning && !regenerating && !!activeSlot && !activeSlotRemoteBound && mayEdit(editViewer, m.meta as Record<string, unknown> | undefined)}
+              canEdit={!slotRunning && !regenerating && !!activeSlot && !activeSlotRemoteBound && mayEdit(editViewer, m.meta as Record<string, unknown> | undefined) && !answersDecisionCard(m.meta)}
               slotRunning={slotRunning}
               showQueuedSend={queuedLabel.row === i}
               admissionQueued={admissionQueued}

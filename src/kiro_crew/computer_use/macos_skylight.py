@@ -51,9 +51,9 @@ click-group field. Treat every constant here as observed, not specified.
 
 **Fail-closed, always.** :func:`available` reports which symbols are missing and
 every entry point raises a typed, model-readable refusal when the SPI is not
-usable. A future macOS that removes ``SLEventPostToPid`` must degrade to "this
+usable. A future macOS that removes one of them must degrade to "this
 method is unavailable, use app_post" — never to a crash, and never to a silently
-mis-delivered click.
+mis-delivered click. Only ``SLEventPostToPid`` has a public substitute (:func:`_post_recipe`).
 """
 
 from __future__ import annotations
@@ -222,18 +222,18 @@ _REFUSAL_OUTSIDE_WINDOW = (
 )
 _REFUSAL_WINDOW_MOVED = (
     "the sky_click target window moved or changed size while the click waited to be "
-    "sent, so the point may now be over a different control. No mouse event was sent; "
+    "sent, so the point may now be over a different control. Nothing was pressed there; "
     "call computer_get_state again and aim from the new state"
 )
 _REFUSAL_WINDOW_RETITLED = (
     "the sky_click target window shows something else now, with a title that computer use may "
-    "not drive. No mouse event was sent; ask the user to show another tab or document in it"
+    "not drive. Nothing was pressed in it; ask the user to show another tab or document there"
 )
 _REFUSALS_WINDOW_CHANGED = {
     apps_macos.WINDOW_MOVED: _REFUSAL_WINDOW_MOVED,
     apps_macos.WINDOW_REFUSED: _REFUSAL_WINDOW_RETITLED,
     apps_macos.WINDOW_UNCONFIRMED: "the title of the sky_click target window could not be read, "
-    "so it is not known whether computer use may drive it now. No mouse event was sent; try "
+    "so it is not known whether computer use may drive it now. Nothing was pressed in it; try "
     "again once the app is idle",
 }
 _REFUSAL_PSN = (
@@ -325,7 +325,7 @@ class _SkyLightSPI:
             return
 
         missing: list[str] = []
-        self.post_to_pid = _bind(sky, _SYM_POST_TO_PID, None, [c_int32, c_void_p], missing)
+        self.post_to_pid = _bind(sky, _SYM_POST_TO_PID, None, [c_int32, c_void_p], [])
         self.set_int_field = _bind(
             sky, _SYM_SET_INT_FIELD, None, [c_void_p, c_uint32, c_int64], missing
         )
@@ -608,6 +608,8 @@ def sky_click(
     point came from refuses, with no mouse event sent and the focus released: a window
     that moved or resized meanwhile would take the click at another place in it. So does a
     title that may not be driven: a window keeps its id and its rect when its tab changes.
+    The recipe takes a moment before it comes to the point, so both are read once more right
+    before the first press there, and then nothing is pressed in the window.
 
     Contracted to raise :class:`ComputerUseError` — never a ctypes error and never
     an ``OSError`` — so ``macos_driver``'s ``_guarded`` seam turns every failure
@@ -650,13 +652,18 @@ def sky_click(
         ) as built:
             served_call.check()
             focused, earlier = False, apps_macos.borrowed_fronts.get(int(pid))
-            try:
-                focused = _begin_synthetic_focus(spi, pid=pid, window_id=window_id)
+
+            def confirm() -> None:
+                """Raise when the window may not be pressed now. Stop is looked at last."""
                 changed = apps_macos.window_changed(window_id, pid, rect)
                 if changed:
                     raise ComputerUseError(_REFUSALS_WINDOW_CHANGED[changed])
                 served_call.check()
-                _post_recipe(spi, built, pid=pid)
+
+            try:
+                focused = _begin_synthetic_focus(spi, pid=pid, window_id=window_id)
+                confirm()
+                _post_recipe(spi, built, pid=pid, confirm=confirm)
             finally:
                 try:
                     if focused:
@@ -909,24 +916,28 @@ def _post_recipe(
     built: "Sequence[tuple[SkyClickStep, c_void_p]]",
     *,
     pid: int,
+    confirm: "Callable[[], None]",
 ) -> None:
-    """Post every event :func:`_built_recipe` built, in order, on both channels.
+    """Post every event :func:`_built_recipe` built, in order, and each of them once.
 
     Through the same poster as every other macOS gesture (``macos_ffi._post_built``),
     so the last up is posted whenever a press is out, and each step settles for its
     own ``delay_after``.
-    """
-    libs = macos_ffi._frameworks()
 
-    def deliver(_step: SkyClickStep, event: c_void_p) -> None:
-        # BOTH channels, deliberately, and not as a retry: the SkyLight
-        # post is what reaches a hit-testing renderer, while the public
-        # per-pid post preserves plain-AppKit compatibility. Dropping
-        # either makes one class of app stop responding. The second post cannot
-        # raise once the first has posted, since both take only a pid and an event
-        # already built, so this deliver too raises only before its event is posted.
-        spi.post_to_pid(int(pid), event)
-        libs.cg.CGEventPostToPid(c_int32(int(pid)), event)
+    *confirm* raises when the window may not be pressed any more. It is asked right before the
+    first press at the point: by then the click's own move can have made a control show there, and
+    a browser another tab. Before the second one only whether the call may still act is asked,
+    since the app can be busy with the first and give no title.
+
+    The public per-pid post is only for a macOS without the private one, never a second one:
+    both reach the app, so it would hear every press twice.
+    """
+    post = spi.post_to_pid or macos_ffi._frameworks().cg.CGEventPostToPid
+
+    def deliver(step: SkyClickStep, event: c_void_p) -> None:
+        if step.at_target and macos_ffi._mouse_presses(step.event_type):
+            (confirm if step.click_state == 1 else served_call.check)()
+        post(int(pid), event)
 
     macos_ffi._post_built(
         built,
@@ -999,13 +1010,40 @@ def _begin_synthetic_focus(spi: _SkyLightSPI, *, pid: int, window_id: int) -> bo
     when that cannot be read, for the same reason: the click may then go unnoticed by
     a background renderer, which the refreshed tree shows, while a release of the
     operator's own frontmost app takes their focus away and nothing reports it.
+
+    In front, but with the keyboard in a panel of another app (:func:`_keys_elsewhere`),
+    a renderer drops the click, and the record that it is active is no news to it. So it
+    hears first that it is not. It ends active, as it was, so there is nothing to undo,
+    and the panel keeps the keyboard.
     """
-    if apps_macos.is_frontmost(pid) is not False:
+    front = apps_macos.is_frontmost(pid)
+    if front and _keys_elsewhere(pid):
+        psn = _process_serial_number(spi, pid)
+        _post_activation(spi, psn, activation_record(window_id, focused=False))
+        time.sleep(_DELAY_FOCUS_SETTLE)
+        try:
+            _activate(spi, pid=pid, window_id=window_id)
+        except ComputerUseError:
+            # Not left with the word that it is inactive.
+            _activate(spi, pid=pid, window_id=window_id)
+    if front is not False:
         return False
     if spi.get_front_process is not None:
         _answer_for(spi, pid)
     _activate(spi, pid=pid, window_id=window_id)
     return True
+
+
+def _keys_elsewhere(pid: int) -> bool:
+    """Does another app than *pid* have the keyboard? ``False`` when that cannot be read.
+
+    A panel can take it without its app coming to the front, as Kiro Crew's own does.
+    """
+    with (
+        macos_ffi.ax_system_wide() as everything,
+        macos_ffi.ax_owned_attr(everything, "AXFocusedApplication") as (app, _err),
+    ):
+        return macos_ffi.ax_pid(app) not in (0, int(pid))
 
 
 def _activate(spi: _SkyLightSPI, *, pid: int, window_id: int) -> None:

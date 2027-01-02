@@ -299,13 +299,13 @@ class TestUnswappedRemovalStillHappens:
         real_remove = pinned_fs.remove_dir_verified
 
         def _refuse_the_batch(
-            parent_fd: int, name: str, *, expect: tuple[int, int]
+            parent_fd: int, name: str, *, expect: tuple[int, int], held_fd: int | None = None
         ) -> pinned_fs.StagedRemoval:
             if name == _BATCH:
                 return pinned_fs.StagedRemoval(
                     removed=False, reason=pinned_fs.REMOVAL_FAILED, error=OSError("held open")
                 )
-            return real_remove(parent_fd, name, expect=expect)
+            return real_remove(parent_fd, name, expect=expect, held_fd=held_fd)
 
         def _no_writes_here(*args: object, **kwargs: object) -> None:
             raise AssertionError(f"the cleanup wrote by path: {args!r}")
@@ -440,7 +440,7 @@ class TestTheManifestGoesLast:
         real_remove = pinned_fs.remove_dir_verified
 
         def _refuse_the_batch(
-            parent_fd: int, name: str, *, expect: tuple[int, int]
+            parent_fd: int, name: str, *, expect: tuple[int, int], held_fd: int | None = None
         ) -> pinned_fs.StagedRemoval:
             if name == _BATCH:
                 return pinned_fs.StagedRemoval(
@@ -448,7 +448,7 @@ class TestTheManifestGoesLast:
                     reason=pinned_fs.REMOVAL_FAILED,
                     error=OSError("held open"),
                 )
-            return real_remove(parent_fd, name, expect=expect)
+            return real_remove(parent_fd, name, expect=expect, held_fd=held_fd)
 
         monkeypatch.setattr(pinned_fs, "remove_dir_verified", _refuse_the_batch)
         session_storage._remove_emptied_batch(batch, "the empty batch", expect=_identity(batch))
@@ -596,13 +596,13 @@ class TestPutBackNoClobber:
         real_remove = pinned_fs.remove_dir_verified
 
         def _refuse_the_batch(
-            parent_fd: int, name: str, *, expect: tuple[int, int]
+            parent_fd: int, name: str, *, expect: tuple[int, int], held_fd: int | None = None
         ) -> pinned_fs.StagedRemoval:
             if name == _BATCH:
                 return pinned_fs.StagedRemoval(
                     removed=False, reason=pinned_fs.REMOVAL_FAILED, error=OSError("held open")
                 )
-            return real_remove(parent_fd, name, expect=expect)
+            return real_remove(parent_fd, name, expect=expect, held_fd=held_fd)
 
         monkeypatch.setattr(os, "link", _no_links)
         monkeypatch.setattr(pinned_fs, "remove_dir_verified", _refuse_the_batch)
@@ -1272,6 +1272,40 @@ class TestRemoveDirVerified:
         # Put back, which is exactly what "no staging name to report" means.
         assert outcome.staged_name is None
         assert (tmp_path / "full" / "child").read_text() == "x"
+
+    @pytest.mark.parametrize("found", ["y", "..y.removing-0123abcd.removing-4567cdef"])
+    def test_a_retry_on_a_leftover_does_not_grow_its_name(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, found: str
+    ) -> None:
+        """A WSL ``/mnt/c`` mount cannot stat a renamed directory that is still open.
+
+        Every removal there leaves its staging name behind, so a retry finds that name.
+        A name an older version already nested goes back to the short form.
+        """
+        (tmp_path / "p" / "x" / found).mkdir(parents=True)
+        real_stat = os.stat
+
+        def stat(path, *args, **kwargs):
+            if kwargs.get("dir_fd") is not None and ".removing-" in str(path):
+                raise FileNotFoundError(errno.ENOENT, "stale handle", str(path))
+            return real_stat(path, *args, **kwargs)
+
+        names = []
+        draws = [bytes([n]) * 4 for n in (1, 2, 3)]
+        with monkeypatch.context() as patch:
+            patch.setattr(pinned_fs.os, "urandom", lambda size: draws.pop(0))
+            patch.setattr(pinned_fs.os, "stat", stat)
+            # The probe looks ``os.stat`` up by identity, so the stand-in hides the support.
+            patch.setattr(pinned_fs, "supports_pinned_tree_walk", lambda: True)
+            for _ in range(3):
+                outcome = pinned_fs.remove_tree_pinned(
+                    str(tmp_path / "p" / "x"), what="x", approve=_approve_anything
+                )
+                assert outcome.removed is False
+                names += [entry.name for entry in (tmp_path / "p" / "x").iterdir()]
+
+        # Each attempt takes a fresh suffix on the directory's own name.
+        assert names == [f".y.removing-{digit * 4}" for digit in ("01", "02", "03")]
 
 
 @_needs_pinned_walk

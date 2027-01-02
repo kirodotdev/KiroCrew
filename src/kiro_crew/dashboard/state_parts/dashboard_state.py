@@ -22,7 +22,7 @@ from aiohttp import web
 from kiro_crew import pinned_memory
 from kiro_crew._facade_bindings import own_methods
 from kiro_crew.config.loader import DASHBOARD_PORT, config_dir
-from kiro_crew.dashboard import pinned_memory_notices, pinned_session_order
+from kiro_crew.dashboard import browser_continue, pinned_memory_notices, pinned_session_order
 from kiro_crew.dashboard.folder_repository import FOLDERS_FILE
 from kiro_crew.dashboard.interaction_coordinator import ApprovalCoordinator, QuestionCoordinator
 from kiro_crew.dashboard.repeated_failures_notice import RepeatedFailuresNotifier
@@ -78,6 +78,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.file_index import FileIndexRegistry
     from kiro_crew.dashboard.listener_guard import ListenerGuard
     from kiro_crew.dashboard.loop_watchdog import LoopStallWatchdog
+    from kiro_crew.dashboard.members_roster_last import LastRoster
     from kiro_crew.dashboard.state_parts.chat_slot import _ChatSlot
     from kiro_crew.dashboard.state_parts.refresh_coalesce import RefreshCoalescer
     from kiro_crew.dashboard.state_parts.slot_turns import _ConsumedMergeCard
@@ -239,6 +240,8 @@ class DashboardState:
     _published_slot_keys: "frozenset[str]" = frozenset()
     # Whether a slot-set shrink still owes the Older Sessions listing a ``history`` refresh.
     _listing_refresh_owed: bool = False
+    # The last crew roster built for this state (``members_roster_last``).
+    _last_roster: "LastRoster | None" = None
     # Each agents folder's signature as last seen by a turn end or by the route write that
     # announced it (dashboard/agent_folders.py). Replaced, never mutated, so the class
     # default is never shared state.
@@ -346,6 +349,10 @@ class DashboardState:
     # without mistaking a transient preparation fence for a failed turn.
     memory_startup_task: "asyncio.Task[None] | None" = None
 
+    # Gateway-owned built-in skill sync. Whole exports and Replace imports wait
+    # for it because both read or remove the skills tree after the page is ready.
+    builtin_skills_sync_task: "asyncio.Future[list[tuple[str, Path]]] | None" = None
+
     resume_channel_agents: "Callable[[], None] | None" = None
 
     def __init__(
@@ -371,6 +378,7 @@ class DashboardState:
         # defer restored channel agents until its memory task completes.
         self.ready: bool = False
         self.memory_startup_task: "asyncio.Task[None] | None" = None
+        self.builtin_skills_sync_task: "asyncio.Future[list[tuple[str, Path]]] | None" = None
         # Wired by server.py after the gateway-owned prerequisite service is
         # constructed. The central chat runner reads this latch so every turn
         # entry path is protected, including task/workflow continuations.
@@ -424,6 +432,9 @@ class DashboardState:
         # relaunch): the graceful stop then records the chats it cuts as a planned
         # restart, which the next start resumes on any build.
         self._shutdown_is_restart = False
+        # With ``"overnight": true`` beside it, the relaunch is the overnight update's:
+        # that stop also keeps the session yeses (``kept_session_yeses``).
+        self._shutdown_is_overnight = False
         # Read by POST /api/restart/when-idle and the restart confirm: the shared quiescence
         # census, ``(*, quiet_window_secs) -> Quiescence``. None until wired.
         self._quiescence_probe: Any = None
@@ -639,9 +650,11 @@ class DashboardState:
             subjects=lambda note, publisher: _dashboard_services.bridge_subjects(
                 self, note, publisher
             ),
-            # A keyed note's replacement is written and committed asynchronously,
-            # and the write can fail: the bridge waits for that commit.
-            committed=lambda note: self.last_notification_persist if note.get("key") else None,
+            # A keyed note's replacement and a note said again are written and committed
+            # asynchronously, and the write can fail: the bridge waits for that commit.
+            committed=lambda note: (
+                self.last_notification_persist if note.get("key") or note.get("repeats") else None
+            ),
         )
         # Lazy: the sink pulls in the Slack formatter, which a state import skips.
         from kiro_crew.notifications.bridge_slack import SlackBridgeSink
@@ -701,6 +714,9 @@ class DashboardState:
                 waits_on_person=True,
             )
         )
+        # Registered here for the same reason: a person's message in any channel calls off
+        # the turn that their chat would start by itself.
+        turn_ceiling.set_person_message_sink(browser_continue.channel_message)
         # A pinned-memory send runs on a prompt-build thread; its notices go through
         # the chat's live window, so they render at once and are saved with it.
         pinned_memory.set_notice_sink(pinned_memory_notices.sink_for(self))
@@ -922,7 +938,10 @@ class DashboardState:
         self._bg_turns_running: int = 0
         self._bg_turns_waiting: int = 0
         self.no_crons: bool = False  # --no-crons flag: cron execution disabled
-        self.gateway_approval_mode: str = ""  # --approval, else agent.approval_mode
+        self.gateway_approval_mode: str = ""  # --approval; empty follows agent.approval_mode live
+        # The config this server booted with: what a live read keeps while a section of
+        # the document is degraded, as the gateway's readers keep its boot copy.
+        self.boot_config: Any = None
         self._hook_store: Any = None  # Lazy-init ScriptHookStore
         # Task refine state (background LLM spec generation)
         self._refine_status: str = "idle"  # idle, running, done, error, cancelled

@@ -303,6 +303,21 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "What the person said, and each sentence a voice provider is given to read, are redacted.",
     ),
     (
+        "Live voice conversation",
+        "dashboard/live_voice.py",
+        "What the person and the voice model say is redacted before it is shown or kept.",
+    ),
+    (
+        "Live voice tasks",
+        "dashboard/live_voice_tasks.py",
+        "Names, results and messages a voice model gets or sends are redacted.",
+    ),
+    (
+        "Live voice answer asked for again",
+        "duplex_nova_conversation.py",
+        "An answer of the voice model is redacted before it is sent back to be said in Chinese.",
+    ),
+    (
         "Voice provider's own description",
         "dashboard/handlers/desktop_agent_voice.py",
         "The sentence a duplex voice provider says about itself is redacted for Settings.",
@@ -980,5 +995,25 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "The instruction of a `subscribe` call passes the URL and credential redactors before "
         "it is stored and sent with each wake, since the inbox may be a service on another "
         "machine.",
+    ),
+    (
+        "Gated pull-request watch notices",
+        "dashboard/mcp_watch_turns.py",
+        'A judge notice of a `monitor_start(deliver: "events")` watch passes the URL and '
+        "credential redactors before it is written to the chat as a notice row.",
+    ),
+    (
+        "Gated pull-request watch wakes",
+        "events/pr_watch_gated.py",
+        "The body of a gated watch's wake, the session-ledger snapshot included, passes the "
+        "URL and credential redactors before it is stored in the outbox and sent to the "
+        "chat's inbox.",
+    ),
+    (
+        "Pull-request watch edits",
+        "events/watch_controls.py",
+        "A message or wake instructions edited on a watch on MCP events (the popover, "
+        "monitor_update) pass the URL and credential redactors before they are stored on the "
+        "row and sent with its wakes, as the arm redacts them.",
     ),
 )
