@@ -35,7 +35,7 @@ from kiro_crew import agent
 from kiro_crew.config.integration_sections import McpGatewayConfig
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.env import pinned_gateway_spec_path
-from kiro_crew.mcp_gateway import http_front, http_listener, http_rule, http_session
+from kiro_crew.mcp_gateway import gatewayd, http_front, http_listener, http_rule, http_session
 from kiro_crew.mcp_gateway import launch_approval as la
 from kiro_crew.mcp_gateway import live_manager
 from kiro_crew.mcp_gateway import manager as manager_mod
@@ -65,6 +65,12 @@ def _named(targets: dict[str, str]) -> set[str]:
     """``SERVER args`` of each target that is not one of Kiro Crew's own servers."""
     named = {f"{la.target_env_stem(k)} {' '.join(shlex.split(v)[1:])}" for k, v in targets.items()}
     return {name.strip() for name in named if not name.startswith("KIROCREW_")}
+
+
+def _without_the_shells_targets(monkeypatch: pytest.MonkeyPatch) -> None:
+    """This run's shell may have targets, and a gateway that inherits one starts none early."""
+    for name in [name for name in os.environ if la.target_env_stem(name)]:
+        monkeypatch.delenv(name)
 
 
 class _Process:
@@ -234,9 +240,9 @@ def _play(boot: _Boot) -> type[GatewayManager]:
             if frame["type"] == "owner-port":
                 return {"type": "owner-port-set", "port": frame["port"]}
             assert frame["type"] == "replace-targets"
-            # gatewayd takes only a launch the store on disk approves.
-            assert gw.filter_target_env(dict(frame["targets"]), la.load_approvals())[1] == []
             boot.lists.append(frame)
+            if refusal := gatewayd._checked_target_swap(frame)[0]:  # gatewayd's own check
+                return {"type": "replace-targets-rejected", "reason": refusal}
             if not self.is_running:
                 return None
             process, answer = self._process, boot.answers(self)
@@ -251,6 +257,7 @@ def _play(boot: _Boot) -> type[GatewayManager]:
 @pytest.fixture
 def boot(tmp_path, toggle_home, monkeypatch):
     """A home whose agent file declares two servers to share; no gatewayd is real."""
+    _without_the_shells_targets(monkeypatch)
     boot = _Boot(tmp_path, toggle_home)
     boot.configure()
     boot.declare(srv=[], two=["-V"])
@@ -318,13 +325,14 @@ async def test_every_setting_of_the_broker_is_the_early_daemons_too(boot, early)
         if type(getattr(default, field.name, None)) is int
     }
     assert len(numbers) >= 10
-    boot.configure(**numbers, keep_alive_servers=["srv"], socket_path=str(boot.tmp / "s" / "gw"))
+    kept = ["srv", "x" * 256]  # as long a name as a frame can carry
+    boot.configure(**numbers, keep_alive_servers=kept, socket_path=str(boot.tmp / "s" / "gw"))
     async with boot.start() as orch:
         await boot.done()
-        assert len(boot.processes) == 1 and boot.lists[0]["keep_alive"] == ["srv"]
+        assert len(boot.processes) == 1 and boot.lists[0]["keep_alive"] == kept
         spec = orch._mcp_gateway_manager._spec
         assert {name: getattr(spec, name) for name in numbers} == numbers
-        assert spec.keep_alive_servers == ("srv",)
+        assert spec.keep_alive_servers == tuple(kept)
 
 
 @pytest.mark.asyncio
@@ -477,14 +485,32 @@ async def test_approvals_that_cannot_be_saved_reach_no_daemon(boot, early, monke
 
 
 @pytest.mark.asyncio
-async def test_servers_that_share_an_entry_get_the_daemon_they_always_had(boot, early):
-    """A frame names each server by an entry of its own, so these two cannot be in one."""
-    boot.declare(**{"srv": [], "my-two": ["-V"], "my_two": ["-V"]})
+@pytest.mark.parametrize(
+    ("servers", "kept"),
+    [
+        pytest.param({"my-two": ["-V"], "my_two": ["-V"]}, [], id="two names for one entry"),
+        pytest.param({"two": ["two\nlines"]}, [], id="a line break in a launch"),
+        pytest.param({"wide\u3000space": []}, [], id="a name that does not print"),
+        pytest.param({}, ["wide\u3000space"], id="such a name to keep alive"),
+        pytest.param({}, ["x" * 257], id="a long name to keep alive"),
+    ],
+)
+async def test_servers_no_frame_can_carry_get_the_daemon_they_always_had(
+    boot, early, servers, kept
+):
+    """A spawn takes them, where gatewayd refuses a frame with a warning and a denied audit
+    row. So none is sent."""
+    servers = {"srv": [], **servers}
+    boot.configure(keep_alive_servers=kept)
+    boot.declare(**servers)
     async with boot.start() as orch:
         await boot.done()
         assert boot.lists == [] and len(boot.processes) == 2
-        assert boot.serving() == {"SRV", "MY_TWO -V"} and boot.left_to_the_watch is False
+        named = {f"{la.target_stem(name)} {' '.join(args)}" for name, args in servers.items()}
+        assert boot.serving() == {name.strip() for name in named}
         assert orch._mcp_gateway_manager is boot.brokers_manager
+        assert orch._mcp_gateway_manager._spec.keep_alive_servers == tuple(kept)
+        assert boot.left_to_the_watch is False
 
 
 @pytest.mark.asyncio
@@ -651,10 +677,18 @@ def test_no_daemon_is_started_early_where_the_broker_starts_none(boot, early, mo
 
 
 @pytest.mark.asyncio
-async def test_a_staggered_start_has_its_broker_after_the_rewrite(boot, early, monkeypatch):
+@pytest.mark.parametrize("why", ["staggered", "a target in the environment"])
+async def test_a_start_with_no_early_daemon_has_its_broker_after_the_rewrite(
+    boot, early, monkeypatch, why
+):
+    """A gateway started from a shared server's shell inherits that daemon's targets, and a
+    daemon takes no target for a server it has one for."""
     from kiro_crew.dashboard import cautious_boot
 
-    monkeypatch.setattr(cautious_boot, "start_is_staggered", lambda: True)
+    if why == "staggered":
+        monkeypatch.setattr(cautious_boot, "start_is_staggered", lambda: True)
+    else:
+        monkeypatch.setenv("KIROCREW_MCP_TARGET_SRV", "another-launch")
     async with boot.start() as orch:
         await boot.done()
         assert boot.steps == ["rewriting", "coming up"]
@@ -685,6 +719,7 @@ async def test_off_the_boot_is_mains_and_loads_nothing_of_this(
 @pytest.fixture
 def real(tmp_path, toggle_home, short_sock_dir, runtime_fabric_on, monkeypatch):
     """A home whose gatewayd is a real process: Kiro Crew's own core server, and another."""
+    _without_the_shells_targets(monkeypatch)
     boot = _Boot(tmp_path, toggle_home)
     boot.sock = short_sock_dir / "gw.sock"
     boot.overlay = tmp_path / "overlay"

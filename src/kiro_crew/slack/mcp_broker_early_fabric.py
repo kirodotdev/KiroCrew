@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
+import os
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -103,9 +104,12 @@ def begin(orchestrator: Any) -> None:
     """Start gatewayd while the servers it is going to serve are still worked out.
 
     Not where the broker's start spawns none (no server has a stub, no support on this
-    platform, a broker is up already), nor while a start after a crash is spread out."""
+    platform, a broker is up already), nor while a start after a crash is spread out. Nor
+    with a target in this process's own environment: a daemon has that one from its first
+    moment, and takes no other for the same server."""
     from kiro_crew.dashboard.cautious_boot import start_is_staggered
     from kiro_crew.mcp_gateway import is_gateway_supported
+    from kiro_crew.mcp_gateway.launch_approval import target_env_stem
 
     cfg = orchestrator._cfg
     if (
@@ -114,6 +118,7 @@ def begin(orchestrator: Any) -> None:
         or orchestrator._mcp_gateway_manager is not None
         or orchestrator._mcp_gateway_pending is not None
         or start_is_staggered()
+        or any(target_env_stem(name) for name in os.environ)
     ):
         return
     owner_port = getattr(orchestrator.dashboard_state, "_listener_bound_port", 0)
@@ -167,6 +172,11 @@ async def _hand_over(
     swap = plan_swap({}, targets, {n for s in stubs for n in (s, mcp_server_alias(s))})
     if swap is None or not swap.servers:
         return "its servers cannot be added to a running daemon" if targets else "it has no target"
+    # A spawn takes any text. A frame with a name over 256 characters, or with text that does
+    # not print, is refused, and a refusal is a warning and a denied audit row.
+    names = (*swap.servers, *final.keep_alive_servers)
+    if max(map(len, names)) > 256 or not all(map(str.isprintable, (*names, *targets.values()))):
+        return "a name or a launch is one it takes only at its spawn"
     # Before the daemon is told: it takes only a launch the store on disk approves.
     if not await orchestrator._save_launch_approvals(approvals):
         return "the launch approvals could not be saved"
