@@ -2,7 +2,7 @@ import { Fragment, useCallback, useContext, useEffect, useId, useLayoutEffect, u
 import { animate, motion, PresenceContext, usePresence } from 'framer-motion'
 import { useReducedMotion } from '../../hooks/useReducedMotion'
 import { useScrollEdgesY } from '../../hooks/useScrollEdges'
-import { COMMAND_WRAP, CommandText, CuedScrollBox, edgeAttrs, edgeMask } from './CuedScrollBox'
+import { COMMAND_WRAP, CommandText, CuedScrollBox, TOKEN_BOX_LIMIT, edgeAttrs, edgeMask } from './CuedScrollBox'
 import { COMMAND_SURFACE, CommandBox, CommandToggle } from './ExactCommand'
 import { useRequestRegionCap } from './requestRegionCap'
 import { Plug, Target, Terminal } from 'lucide-react'
@@ -403,8 +403,10 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode, memoryWri
                 <pre className={`m-0 px-2 py-2 rounded-md border border-border bg-bg-elevated text-[12px] leading-5 font-mono whitespace-pre-wrap ${COMMAND_WRAP}`}>
                   {/* A file edit arrives as a unified diff: its added and
                       removed lines get the colours the other approval cards
-                      give them. Any other input keeps its word boxes. */}
-                  {isDiffText(payload) ? <ApprovalInputText text={payload} /> : <CommandText text={payload} />}
+                      give them. Any other input keeps its word boxes, and a
+                      diff past TOKEN_BOX_LIMIT stays one text node, as any
+                      input that long does. */}
+                  {payload.length <= TOKEN_BOX_LIMIT && isDiffText(payload) ? <ApprovalInputText text={payload} /> : <CommandText text={payload} />}
                 </pre>
               </FormattedPayloadCard>
             </CuedScrollBox>

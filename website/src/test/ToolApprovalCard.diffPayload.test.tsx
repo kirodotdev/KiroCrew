@@ -26,6 +26,13 @@ describe('the approval card input', () => {
     expect(pre.textContent).toBe(diff)
   })
 
+  it('keeps a diff longer than the word-box limit as plain text', () => {
+    const diff = '--- /dev/null\n+++ b/big.txt\n@@ -0,0 +1,8000 @@\n' + Array(8000).fill('+x').join('\n')
+    const pre = renderWithInput(diff)
+    expect(pre.querySelector('[data-diff-line]')).toBeNull()
+    expect(pre.textContent).toBe(diff)
+  })
+
   it('keeps the word boxes for an input that is not a diff', () => {
     const pre = renderWithInput('path=notes.txt mode=append')
     expect(pre.querySelector('[data-diff-line]')).toBeNull()
