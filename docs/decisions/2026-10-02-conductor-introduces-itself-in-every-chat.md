@@ -1,5 +1,6 @@
 # The Conductor introduces itself and reports with a task board in every chat
 
+Summary: Every Conductor chat introduces itself in plain words and reports with a task board, "Needs you" first, wherever it is opened, not only in Crew Mode.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-10-02
 

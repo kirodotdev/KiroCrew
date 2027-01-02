@@ -97,10 +97,12 @@ consequence to know: the recheck is eventual in BOTH directions. A change is
 noticed at the window boundary and lands a thread hop later, which is immaterial
 against the window it already sits behind. `_check_in_flight` keeps a busy window
 from spawning one worker per request. It is set only after the worker's
-`Thread.start()` returned and cleared in the worker's `finally`, so neither a crash
+thread was made and cleared in the worker's `finally`, so neither a crash
 nor a thread that cannot start (thread exhaustion, interpreter shutdown, a test
-patching `Thread.start`) strands the check: a set flag with no worker would skip
-every later recheck for the life of the process. The data home is resolved on the
+refusing `start_new_thread`) strands the check: a set flag with no worker would skip
+every later recheck for the life of the process. `_thread.start_new_thread` returns at
+once; `Thread.start()` would wait, under `_lock`, until the new thread runs. The data
+home is resolved on the
 scheduling thread (`data_home()`) and the worker thread runs through
 `config.paths.run_with_data_home`, so every read it makes (the config load, a rebuild)
 uses that home and none reads `KIROCREW_HOME`: a variable cleared before the worker
@@ -158,10 +160,10 @@ polling. `shutdown()` bumps the generation but does not stop an already-running
 consent worker, so `reset_for_testing()` also waits (bounded, `_RESET_WAIT_BOUND_SECS`)
 for `_check_in_flight` to clear before returning — raising if the bound expires —
 so a worker left running by an earlier test can never mutate module state
-underneath the next one. That error carries the stack of each live
-`kirocrew-telemetry-consent` thread (the step it is held in: config read, provider
-flush or build), or states that no such thread is alive, i.e. a flag left set with
-no worker behind it (`metrics/consent_worker_stacks.py`).
+underneath the next one. That error carries the stack of each thread inside
+`_consent_worker` (the step it is held in: config read, provider
+flush or build), or states that none is at work, i.e. a flag left set with no worker
+behind it, or a thread that does not run yet (`metrics/consent_worker_stacks.py`).
 
 One consequence of the detached flush: while it is still in its join, a re-enable
 can put a second exporter on the same per-PID shard, which the local exporter's

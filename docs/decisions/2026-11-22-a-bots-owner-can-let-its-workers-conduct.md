@@ -1,5 +1,6 @@
 # A Bot's owner can let its workers hand parts of a task to further workers of the same Bot, with a switch that is off by default
 
+Summary: With its owner's switch `agents.<name>.worker_conducts` on (off by default), each worker a Bot's own thread opens may split its item into tracked sub-items and hand them to further workers of the same Bot, one level deep and always under `Workers at once` (4 when none is set); a Bot that leaves the switch off is not changed (supersedes, in part, the 2026-11-09 own-thread entry and the 2026-11-04 conductors entry).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-22
 Supersedes: 2026-11-09-only-a-bots-own-thread-hands-work-to-its-worker.md (in part: "Only a bot's own thread ... hands work to its worker", only for a Bot whose `worker_conducts` switch is on, where the workers its thread opens hand work to its worker too)

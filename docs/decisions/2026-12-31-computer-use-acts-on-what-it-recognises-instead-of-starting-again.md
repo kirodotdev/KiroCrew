@@ -1,5 +1,6 @@
 # Computer Use acts on what it recognises instead of starting again
 
+Summary: Computer Use acts at once on a target it recognises, also when the window or the target moved: no 90 second limit on what was read, a wait of at most 3 seconds while the person uses the mouse, a screenshot only when it is needed and also of a window with a great many items after a look for a password field, and opening an app that is already open is a result and not an error.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-31
 

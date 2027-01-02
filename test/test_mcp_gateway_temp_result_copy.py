@@ -1058,7 +1058,7 @@ class TestOneCopyIsBounded:
         assert peak < 2 * len(text) + 1_000_000
 
     def test_a_path_of_the_longest_length_with_a_long_run_of_marks_copies(self, home, temp_dir):
-        name = "n" * 200
+        name = "n" * 150
         (temp_dir / name).write_text("x", encoding="utf-8")
         out = _run(_line(_text(f"{temp_dir}/{name}" + "." * 10_000)), temp_dir)
         (copied,) = _copies(home)

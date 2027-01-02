@@ -52,7 +52,8 @@ import { clearPaneReady, removeWarm, setActiveId, setPaneReady, setUnread, setWa
 import InstanceTabBar, { visibleInstanceTabs, chainRows, useCrewPins, toggleCrewPin, useCrewSwitcherStableOrder, setStableOrder } from './InstanceTabBar'
 import { crewIconOf, useCrewIcons } from './crewIcons'
 import { PanePorts, isPanePortHello } from '../lib/panePort'
-import { isEmbeddableLoopbackOrigin, resolvePaneBySource, resolveTunnelOrigin } from '../lib/tunnelOrigin'
+import { canLoadPaneDirectly, resolvePaneBySource, resolveTunnelOrigin } from '../lib/tunnelOrigin'
+import { isPodLinkHost } from '../lib/loopbackHost'
 import { paneTimeoutMessage, usePaneRelayCapability, useSignInFront } from './usePaneRelayCapability'
 import { usePaneLease } from './usePaneLease'
 // Lazy: these cards show only for a pane the relay serves or refuses, which most
@@ -246,10 +247,12 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   // the pane loads from `/instance-pane/<cap>/` instead. Computed here (early) so
   // the mint/renewal hook and its handles are available to every pane-relay use
   // below, including the downward postMessage targets.
-  const nonLoopbackOrigin = !isEmbeddableLoopbackOrigin(
-    window.location.protocol,
-    window.location.hostname,
-  )
+  // A pod's own link host counts as non-loopback here (see `canLoadPaneDirectly`).
+  const nonLoopbackOrigin = !canLoadPaneDirectly(window.location)
+  // On a pod's link nothing can load or be offered before the crew list answers.
+  const onPodLink = isPodLinkHost(window.location.hostname, window.location.port)
+  const podListMissing = onPodLink && !instancesQuery.data
+  const refetchInstances = instancesQuery.refetch
   const paneRelayEnabled = instancesQuery.data?.pane_relay === true
   const paneRelayAvailable = nonLoopbackOrigin && paneRelayEnabled
   // Mint/renew capabilities and get the relay handles (identity + downward
@@ -1121,8 +1124,9 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
     // frame-src), so with no relay frame mounted there is nothing to time out.
     // A relayed pane IS a mounted frame: its countdown starts when its
     // capability lands, so a relay error page that never announces readiness
-    // still reaches the error panel and its Retry.
-    if (nonLoopbackOrigin && !activeRelayMounted) return
+    // still reaches the error panel and its Retry. So does a pod's crew list that
+    // never answers: the setup card waits for it.
+    if (nonLoopbackOrigin && !activeRelayMounted && !podListMissing) return
     const id = activeId
     const port = activeWarmPort
     // The countdown STARTING is journaled too, not only its expiry. A pane that
@@ -1145,7 +1149,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
       })
     }, PANE_LOAD_TIMEOUT_MS)
     return () => window.clearTimeout(t)
-  }, [activeId, activeWarmPort, activeSeq, activeReady, nonLoopbackOrigin, activeRelayMounted, activeForwardPending])
+  }, [activeId, activeWarmPort, activeSeq, activeReady, nonLoopbackOrigin, activeRelayMounted, podListMissing, activeForwardPending])
 
   // After a load timeout, ask whether THIS browser can reach the pane's port at
   // all (utils/panePortProbe.ts). The tunnel's `connected` is measured on the
@@ -1175,16 +1179,6 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   const portProbePending = activeTimedOutNow && portProbeable && portProbeResult === undefined
   // Only a refused/reset connection counts; a timed-out probe proves nothing.
   const panePortUnreachable = activeTimedOutNow && portProbeResult === 'unreachable'
-  // Every crew's pane port, for one forward line that runs beside the user's
-  // existing dashboard forward. The dashboard port is left out: the browser
-  // sees only its LOCAL end (`ssh -L 8777:localhost:5476` reads as 8777), so a
-  // same-number forward for it would aim at the wrong gateway port. A Fargate
-  // crew has no pane, so it has no port here.
-  const forwardPorts = useMemo(() => (instancesQuery.data?.instances ?? [])
-    .filter(i => i.connection_method !== 'fargate')
-    .map(i => i.status?.local_port ?? i.local_port)
-    .filter((p): p is number => typeof p === 'number' && p > 0)
-    .sort((a, b) => a - b), [instancesQuery.data])
 
   // See iframeRefCallbacks: the callback is created once per id and reused
   // across renders, so React invokes it only on a real attach/detach. It reads
@@ -1249,6 +1243,13 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         frame,
         rebuild: rebuild || undefined,
       })
+      if (podListMissing) {
+        // The crew list failed, not this crew: read it again, with a new deadline.
+        setTimedOut(prev => ({ ...prev, [id]: false }))
+        setReloadSeq(prev => ({ ...prev, [id]: (prev[id] || 0) + 1 }))
+        void refetchInstances()
+        return
+      }
       const proceed = () => {
         setTimedOut(prev => ({ ...prev, [id]: false }))
         setReloadSeq(prev => ({ ...prev, [id]: (prev[id] || 0) + 1 }))
@@ -1277,7 +1278,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
       if (cleared) void cleared.then(proceed, proceed)
       else proceed()
     },
-    [connectMutation, reconnectRelayPane, paneLease],
+    [connectMutation, reconnectRelayPane, paneLease, podListMissing, refetchInstances],
   )
 
   // K-cap eviction drops only the least-recently-used non-active *warm iframe*
@@ -1602,7 +1603,10 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   const activeHasRelayPane =
     paneRelayAvailable && activeId !== null && !!warm[activeId]?.relayCapability
   const activeRelayMintError = paneRelayAvailable && activeId !== null ? warm[activeId]?.relayMintError : undefined
-  const showNonLoopbackCard = nonLoopbackOrigin && activeId !== null && !activeHasRelayPane && !activeRelayMintError
+  // On a pod's link the card waits for the list to say the relay is off and name the pod;
+  // until then, and with the relay on, the loading and error panels (Retry) stand.
+  const relaySetupKnown = !onPodLink || instancesQuery.data?.pane_relay === false
+  const showNonLoopbackCard = nonLoopbackOrigin && relaySetupKnown && activeId !== null && !activeHasRelayPane && !activeRelayMintError
   // `showPanel`/`showLoading` keep the plain derivation the gates below read —
   // the empty-warm early return and the `showLoading` overlay both depend on
   // `showPanel`, so the card must not zero it. The card instead wins at render
@@ -1659,14 +1663,14 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
       // panel's message when the status carries none, so it journals too.
       fallbackMessage: showPanel && activeTimedOut
         ? (panePortUnreachable && port !== undefined
-            ? panePortUnreachableMessage(port, forwardPorts)
+            ? panePortUnreachableMessage(port, probeHost)
             : i18nT('components.instancesViewport.pane_failed_to_load'))
         : (showPanel || keepOfflinePane ? activeConnectError : ''),
       unreachablePanePort: showPanel && panePortUnreachable && port !== undefined
         ? { host: probeHost, port }
         : undefined,
     }))
-  }, [showPanel, keepOfflinePane, activeId, activeTimedOut, instancesQuery.data, portProbePending, panePortUnreachable, warm, probeHost, forwardPorts, activeConnectError])
+  }, [showPanel, keepOfflinePane, activeId, activeTimedOut, instancesQuery.data, portProbePending, panePortUnreachable, warm, probeHost, activeConnectError])
   useKeptPaneRecovery(kept, { iframes: iframeRefs, srcCache: srcCacheRef, instances: instancesQuery.data?.instances, warm, dispatch })
   if (embedded || (warmIds.length === 0 && !showPanel && !showNonLoopbackCard)) return null
 
@@ -1684,7 +1688,8 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   const connectFailure = connectMutation.isError && connectMutation.variables?.id === activeId
     ? (errMessage(connectMutation.error) || i18nT('components.instancesViewport.connection_error'))
     : ''
-  const panelError = connectFailure || activeInst?.status?.error || activeConnectError || activeInst?.status?.diagnosis?.reason || ''
+  const panelError = connectFailure || activeInst?.status?.error || activeConnectError || activeInst?.status?.diagnosis?.reason
+    || (podListMissing && instancesQuery.isError ? errMessage(instancesQuery.error) : '')
 
   // Draggable title-bar strip for the loading/error overlays. On frameless
   // macOS the window is dragged SOLELY by `-webkit-app-region: drag`
@@ -1839,7 +1844,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         <Suspense fallback={null}><RelayMintErrorCard name={nameFor(activeId)} error={activeRelayMintError} onRetry={() => retryRelayMint(activeId)} onHandoff={() => dispatch(setActiveId(null))} dragStrip={overlayDragStrip} stripInsetStyle={stripInsetStyle} /></Suspense>
       )}
       {showNonLoopbackCard && activeId && (
-        <Suspense fallback={null}><NonLoopbackCard name={nameFor(activeId)} front={signInFront} dragStrip={overlayDragStrip} stripInsetStyle={stripInsetStyle} /></Suspense>
+        <Suspense fallback={null}><NonLoopbackCard name={nameFor(activeId)} front={signInFront} pod={instancesQuery.data?.pod} podPaths={instancesQuery.data?.pod_paths} dragStrip={overlayDragStrip} stripInsetStyle={stripInsetStyle} /></Suspense>
       )}
       {activeHasRelayPane && activeId && warm[activeId]?.relayReconnectNeeded && (
         <Suspense fallback={null}><RelayReconnectBar key={activeId} onReconnect={() => reconnectRelayPane(activeId)} /></Suspense>
@@ -1905,7 +1910,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
                 <ErrorNotice
                   className="w-full text-left text-xs"
                   message={panePortUnreachable && activeWarmPort !== undefined
-                    ? panePortUnreachableMessage(activeWarmPort, forwardPorts)
+                    ? panePortUnreachableMessage(activeWarmPort, probeHost)
                     : paneTimeoutMessage(activeHasRelayPane, signInFront)}
                   report={panelReport ?? undefined}
                   askAgent={!!panelReport}

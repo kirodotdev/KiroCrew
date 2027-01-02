@@ -1,5 +1,6 @@
 # The crash notice says the file log is off as a muted line, not as an error
 
+Summary: On a launch whose Chromium file log is off, the crash notice says `chromium.log` is from an earlier session and why in one muted info line (a closed-set cause code, one translated sentence each), not an `ErrorNotice` and with no second "Ask the agent".
 Decided by: Bolin Chen (@bolichen97), maintainer
 Date: 2026-11-07
 

@@ -513,6 +513,17 @@ async def api_cards_agent_propose(request: web.Request) -> web.Response:
         return await propose_for_caller(
             request, slot_key, sk, kind=kind, params=params, reason=body.get("reason")
         )
+    if kind == catalog.KIND_PLUGIN_IMPORT:
+        from kiro_crew.dashboard.plugin_import_caller import plugin_import_params
+
+        try:
+            params = plugin_import_params(request, sk, params)
+        except CardError as exc:
+            _audit(sk, "cards.propose", "denied", exc.code)
+            return _refusal(exc)
+        return await propose_for_caller(
+            request, slot_key, sk, kind=kind, params=params, reason=body.get("reason")
+        )
     if kind in catalog.WORKFLOW_KINDS and await asyncio.to_thread(
         _crewmate_caller, request.app["state"], slot_key, sk
     ):

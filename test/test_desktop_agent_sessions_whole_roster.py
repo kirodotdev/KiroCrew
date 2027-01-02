@@ -97,19 +97,28 @@ def test_the_roster_lets_the_loop_run_between_slices(full_state, monkeypatch) ->
 
     monkeypatch.setattr(full_state, "serialize_slots_yielding", _rows)
     turns = 0
+    ticking: list[asyncio.Future[None]] = []
+
+    async def _tick() -> None:
+        nonlocal turns
+        while True:
+            turns += 1
+            await asyncio.sleep(0)
+
+    listed = das._listed
+
+    async def _listed(*args: Any) -> Any:
+        # Counted from here on: while a worker thread reads the 500 files, the turns say
+        # nothing of the slices, and a loop that never rests takes the interpreter from it.
+        answer = await listed(*args)
+        ticking.append(asyncio.ensure_future(_tick()))
+        return answer
+
+    monkeypatch.setattr(das, "_listed", _listed)
 
     async def _count() -> int:
-        nonlocal turns
-
-        async def _tick() -> None:
-            nonlocal turns
-            while True:
-                turns += 1
-                await asyncio.sleep(0)
-
-        ticking = asyncio.ensure_future(_tick())
         roster = await das.read_roster(full_state)
-        ticking.cancel()
+        ticking[0].cancel()
         return len(roster.entries)
 
     assert asyncio.run(_count()) == MAX_LIVE_SLOTS

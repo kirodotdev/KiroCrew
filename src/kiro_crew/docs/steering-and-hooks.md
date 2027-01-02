@@ -690,8 +690,8 @@ person), and tick boxes for where it runs: the bot
 and its tasks when the chat is a bot's, the folder of the chat's project when it has
 one, or all chats. **Create hook** stores what the card shows at that moment; the
 answer the agent gets names the scope that was created, the Hooks tab shows it in
-the row's Runs in column. The card has no Undo: the Hooks tab edits, switches off
-and deletes the hook.
+the row's Runs in column. The card's Undo deletes that hook, unless it was edited
+on the Hooks tab since; the Hooks tab edits, switches off and deletes the hook.
 
 A hook made from a card is a hook like any other: it is listed on the Hooks tab with
 your own hooks, and you edit, switch off or delete it there.

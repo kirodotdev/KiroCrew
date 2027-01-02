@@ -14,13 +14,14 @@ import io
 import json
 import threading
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any
 
 import pytest
 from aiohttp import FormData, web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 
+from kiro_crew.portability_export import _unverified
 from kiro_crew.testing.wait import async_wait_until, await_until, default_timeout
 
 
@@ -563,6 +564,30 @@ async def test_export_failure_is_coded_and_stays_opaque(monkeypatch) -> None:
     assert body["code"] == "export_failed"
     assert body["error"] == "Export failed"
     assert private_detail not in str(body)
+
+
+@pytest.mark.asyncio
+async def test_an_export_stopped_for_a_database_says_which_and_why(monkeypatch) -> None:
+    """The person can move the folder back only when the page names it."""
+    module = _handler_module()
+    audit = _AuditLog()
+    why = _unverified(PurePath("memory.db"), "is a link or not a regular file")
+
+    def refuse(**_kwargs):
+        raise why
+
+    monkeypatch.setattr(module, "plan_export", refuse)
+    monkeypatch.setattr(module, "_sel", lambda: audit)
+
+    async with TestClient(TestServer(_make_app(module))) as client:
+        response = await client.get("/api/portability/export", headers={"X-Test-User": "owner"})
+        body = await response.json()
+
+    assert response.status == 409
+    assert body == {
+        "error": "The export stopped: the database memory.db is a link or not a regular file",
+        "code": "export_database_unverified",
+    }
 
 
 @pytest.mark.asyncio

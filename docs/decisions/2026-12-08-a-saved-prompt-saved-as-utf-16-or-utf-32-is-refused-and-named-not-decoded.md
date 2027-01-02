@@ -1,5 +1,6 @@
 # A saved prompt saved as UTF-16 or UTF-32 is refused and named, not decoded
 
+Summary: A saved prompt saved as UTF-16 (with or without a byte-order mark) or as UTF-32 with a mark is not decoded: an `@<name>` mention or `/prompts get <name>` of it is refused with the shared "re-save it as UTF-8" reason and sends nothing from the file, and its Prompts tab row shows that reason where the description goes; UTF-8, with or without a mark, reads as before.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-08
 

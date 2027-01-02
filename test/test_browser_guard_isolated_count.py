@@ -40,7 +40,8 @@ def _ctx(
 ) -> tuple[ops.OpContext, list[str]]:
     """A page whose main-world walker answers *main* to the guard counts, whose
     isolated world answers *isolated* to them (an int, ``None``, or an exception to
-    raise) and *unreadable* to ``unreadableFrames``; *frames* is the inspector."""
+    raise) and *unreadable* to ``unreadableFrames``; *frames* is the inspector. No
+    frame of the page can be hidden, so ``frame_cover`` leaves none of them blank."""
     calls: list[str] = []
 
     async def helper(name: str, **kw: Any) -> Any:
@@ -130,7 +131,7 @@ async def test_the_decision_capture_check_reads_the_isolated_count(
         (RuntimeError("gone"), "secret_check_failed"),
     ],
 )
-async def test_an_unreadable_frame_with_no_inspector_refuses_the_screenshot(
+async def test_an_unreadable_frame_with_no_inspector_that_cannot_be_left_blank_refuses(
     tmp_path: Path, unreadable: Any, code: str
 ) -> None:
     # No live stream holds the tab, so nothing can count inside a cross-origin
@@ -153,7 +154,7 @@ async def test_a_page_with_only_readable_frames_and_no_inspector_still_gets_its_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("children", [0, 1])
-async def test_an_inspector_that_cannot_prove_coverage_does_not_lift_the_frame_rule(
+async def test_an_inspector_that_cannot_prove_coverage_lifts_no_rule_for_a_frame_not_left_blank(
     tmp_path: Path, children: int
 ) -> None:
     # This inspector answers counts but has no coverage proof, so an unreadable
@@ -618,6 +619,17 @@ def _root(kind: str, *kids: dict[str, Any], **more: Any) -> dict[str, Any]:
         ([_node("INPUT", name=" ", id="", autocomplete="off")], 1),
         *(([_node("INPUT", **{key: "town"})], 0) for key in ("name", "id", "autocomplete")),
         *(([_node("INPUT", **{key: "on"})], 0) for key in ("name", "id")),
+        # A word that says nothing is no name; beside one that does, the field has a name.
+        *(
+            ([_node("INPUT", **{key: word})], 1)
+            for key in ("name", "id")
+            for word in ("value", "input", "field", " Value ")
+        ),
+        ([_node("INPUT", name="value", id="field")], 1),
+        ([_node("INPUT", name="username")], 0),
+        ([_node("INPUT", name="value", id="username")], 0),
+        ([_node("INPUT", name="value", autocomplete="username")], 0),
+        ([_node("INPUT", name="valueDate"), _node("INPUT", id="input-1")], 0),
         *(
             ([_node("INPUT", name="a", maxlength=size)], 1)
             for size in ("1", "01", " 1", "+1", "1 ", "1px")
@@ -741,6 +753,9 @@ def test_the_census_names_camel_case_and_autocomplete_secrets(
         ({"focused": True, "secret": True}, ["meta"], True),
         ({"focused": True, "secret": True}, ["shift"], True),
         ({"focused": True, "secret": False}, ["ctrl"], False),
+        # The body of a frame that a secret field holds: no field has focus.
+        ({"focused": False, "secret": True}, ["ctrl"], True),
+        ({"focused": False, "secret": False}, ["ctrl"], False),
     ],
 )
 async def test_select_and_copy_chords_are_refused_on_a_filled_secret_field(
@@ -821,6 +836,11 @@ def test_the_replay_mask_names_secret_fields_by_the_walkers_rule() -> None:
         f"NO_VALUE_TYPES = {json.dumps(list(kinds), separators=(',', ':'))};" in ops.WALKER_SOURCE
     )
     assert json.dumps(list(kinds)) in helpers.read_text(encoding="utf-8")
+    # And the same words as a name that says nothing.
+    assert helper_worker._EMPTY_NAMES == dom_census.EMPTY_NAMES
+    empty = f"var EMPTY_NAMES = {json.dumps(list(dom_census.EMPTY_NAMES))};"
+    assert empty in helpers.read_text(encoding="utf-8")
+    assert f"/^({'|'.join(dom_census.EMPTY_NAMES[1:])}|)$/" in _WALKER_FILE
     assert (
         f"const NOVAL={list(kinds)};".replace(" '", "'").replace(" [", "[") in screencast._MASK_JS
     )

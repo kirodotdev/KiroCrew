@@ -1,5 +1,6 @@
 # First run offers the Kiro sign-in with a Skip when KAS runs Kiro Crew's own engine with no usable sign-in
 
+Summary: On a first run whose KAS sessions run Kiro Crew's own engine with no usable Kiro sign-in, the dashboard offers the full-screen sign-in with a Skip that saves nothing, and after a Skip the tour's last card names the Settings sign-in; returning users are never held.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-13
 

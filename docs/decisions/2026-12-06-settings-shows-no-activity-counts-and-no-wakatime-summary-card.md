@@ -1,5 +1,6 @@
 # Settings shows no activity counts and no WakaTime summary card
 
+Summary: Settings shows no Sessions, Messages, Subagents or Lessons counts, on Overview today and on About after the regroup, and no page shows a WakaTime summary card; the WakaTime report stays at its address and is reached from the WakaTime key in Settings > Secrets (supersedes, for the counts and the WakaTime summary only, the 2026-12-05 entry on how Settings is grouped).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-06
 Supersedes: 2026-12-05-settings-is-grouped-by-what-each-page-is-for.md (the counts and the WakaTime summary only)

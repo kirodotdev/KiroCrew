@@ -831,7 +831,7 @@ def test_the_tool_sends_one_copy_of_its_arguments(monkeypatch: pytest.MonkeyPatc
     )
     args = {"text": "check", "in_seconds": 60}
     assert tools._call("schedule", args) == "ok"
-    assert sent == [{"op": "schedule", "tool": "schedule", "args": args}]
+    assert sent == [{"op": "schedule", "tool": "schedule", "args": args, "tool_call_id": ""}]
 
 
 def test_the_tools_arguments_are_checked_and_stay_as_sent() -> None:
@@ -867,7 +867,7 @@ async def test_the_route_acts_on_the_copy_it_checked(key: None) -> None:
             self.made: list[str] = []
 
         async def schedule(
-            self, chat: Any, text: str, when: Any, *, follows: bool, lends: Any
+            self, chat: Any, text: str, when: Any, *, follows: bool, lends: Any, agents_of: Any
         ) -> dict:
             self.made.append(text)
             return {"id": "j", "next": time.time() + 60}

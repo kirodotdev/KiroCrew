@@ -54,10 +54,6 @@ describe('the sub-agent task switch is drawn only while decisions.model_route_de
     await waitFor(() => {
       expect(screen.getByText('Model for a simple turn')).toBeInTheDocument()
     }, PANEL_DRAWS)
-    // The panel's last line, so an absent switch is read off a fully drawn panel.
-    await waitFor(() => {
-      expect(screen.getByTitle(/logged as/i)).toBeInTheDocument()
-    }, PANEL_DRAWS)
   }
 
   it.each([

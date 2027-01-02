@@ -1,5 +1,6 @@
 ---
 title: Closing a conductor with open workers asks first
+summary: "Nothing. Acceptance requested from a maintainer; the status flips to `accepted` when one records it on the document's Status line. It amends `rfc-conductor-close-closes-workers` \"Not decided here\" in its own document, deciding the confirm dialog of option B and leaving the \"keep workers\" choice out. Verified at `0a53e02b65`: `closeConfirmPrompt` in `website/src/lib/closeConfirmPrompt.ts` asks only when `confirmCloseSession` (default off) is on or the closed session has live work, so an idle conductor's close takes its workers unasked. Implementation: [#32788](https://github.com/kirodotdev/KiroCrew/pull/32788)"
 status: draft
 author: tim-finnigan, with kirocrew
 created: 2026-11-08

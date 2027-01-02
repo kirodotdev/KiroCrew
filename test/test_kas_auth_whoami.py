@@ -255,7 +255,7 @@ async def test_an_oidc_sign_in_records_its_start_url_on_the_stored_token(
             client_secret=client.client_secret,
         )
 
-    async def _fake_profiles(access_token, *, region, session, viewer_cps_url=""):
+    async def _fake_profiles(access_token, *, region, session, viewer_cps_url="", token_type=""):
         profile = control_plane.KiroProfile(
             arn="arn:aws:kiro:eu-west-1:1:profile/p1", profile_name="P1"
         )

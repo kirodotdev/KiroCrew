@@ -304,6 +304,8 @@ def init_turns_fields(self: _ChatSlot) -> None:
     # The ``_turn_generation`` of the turn a person's Stop ended (-1: none), so Resume
     # all does not continue it (``crew_pause.note_stop``).
     self._stopped_generation = -1
+    # A pause cut this slot's work and no turn has carried it on yet (``pause_cut_note``).
+    self._pause_cut_owed = False
     # False while the turn that Stop named still runs on the linked session, whose next
     # turn does not move ``_turn_generation`` (``crew_pause.stopping``).
     self._stopped_turn_ended = True

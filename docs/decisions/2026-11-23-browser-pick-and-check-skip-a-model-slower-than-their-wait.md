@@ -1,5 +1,6 @@
 # A browser step's pick and check are not asked of a decision model that typically answers after their wait
 
+Summary: A browser step's pick and check are not asked when the decision model's declared typical answer time is above their 500 ms wait; a local model declares its own measured median where that is slower, which also lengthens Fast mode's wait; the switch and its default are unchanged.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-23
 

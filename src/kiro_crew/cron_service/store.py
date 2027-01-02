@@ -441,6 +441,7 @@ def _job_from_record(j: dict[str, Any], *, warn_on_coercion: bool = True) -> Cro
         released_app_origin=_guard_str("released_app_origin"),
         owner_member_id=_guard_str("owner_member_id"),
         owner_approval_mode=_guard_str("owner_approval_mode"),
+        creator_agents=_str_list("creator_agents"),
         last_posted_hash=_guard_str("last_posted_hash"),
         consecutive_dupes=_guard_num("consecutive_dupes", 0),
         last_posted_at=_guard_num("last_posted_at", 0.0),
@@ -469,6 +470,7 @@ def _job_from_record(j: dict[str, Any], *, warn_on_coercion: bool = True) -> Cro
         run_generation=_guard_num("run_generation", 0),
         user_pause_generation=_guard_num("user_pause_generation", 0),
         user_pause_requested=j.get("user_pause_requested") is True,
+        enabled_at=_guard_num("enabled_at", 0.0),
         agent_sequence=_str_list("agent_sequence"),
         env=j.get("env", {}),
         timeout_secs=_guard_num("timeout_secs", seams._JOB_TIMEOUT_SECS),
@@ -699,6 +701,8 @@ def job_record(j: CronJob) -> dict[str, Any]:
         record["usage_hold_account"] = j.usage_hold_account
     if j.user_pause_requested:
         record["user_pause_requested"] = True
+    if j.enabled_at:
+        record["enabled_at"] = j.enabled_at
     # The optional ownership keys follow the same compatibility rule. An older
     # build reads a newer store's extra key and writes it back.
     if j.managed_by:
@@ -728,6 +732,8 @@ def job_record(j: CronJob) -> dict[str, Any]:
     if j.owner_member_id or j.owner_approval_mode:
         record["owner_member_id"] = j.owner_member_id
         record["owner_approval_mode"] = j.owner_approval_mode
+    if j.creator_agents:
+        record["creator_agents"] = j.creator_agents
     # The per-entry ack ids follow the same rule: a job whose acks carry no id
     # (every ack before this key, and every Slack ack) writes nothing new.
     if any(j.acked_item_ids):
@@ -774,7 +780,7 @@ def job_record(j: CronJob) -> dict[str, Any]:
 
 #: Every key :func:`job_record` can write, read off the encoder itself so the two
 #: cannot drift: a job that sets each conditionally written key
-#: (``user_pause_generation``, ``user_pause_requested``, ``managed_by``, ``app_manifest_digest``,
+#: (``user_pause_generation``, ``user_pause_requested``, ``enabled_at``, ``managed_by``, ``app_manifest_digest``,
 #: ``crew_api_conversation``, ``crew_api_response``, ``crew_api_run_at``, ``crew_api_status``, ``person_owner_key``, ``works_in_apps``, ``routine_ended``, ``released_app_origin``, ``owner_member_id`` with ``owner_approval_mode``,
 #: ``acked_item_ids`` with ``acked_item_ids_digest``, ``ack_receipts``,
 #: ``project_path``, ``new_chat_per_run``, ``notify_only``, ``secret_env_resurfaced_pin``,
@@ -795,6 +801,7 @@ _KNOWN_JOB_KEYS = frozenset(
             schedule=CronSchedule(kind="cron"),
             user_pause_generation=1,
             user_pause_requested=True,
+            enabled_at=1.0,
             limit_hold_until=1.0,
             usage_hold_until=1.0,
             usage_hold_account="-",
@@ -809,6 +816,7 @@ _KNOWN_JOB_KEYS = frozenset(
             routine_ended=True,
             released_app_origin="-",
             owner_member_id="-",
+            creator_agents=["-"],
             project_path="-",
             new_chat_per_run=True,
             notify_only=True,

@@ -83,7 +83,7 @@ _SHOWS = frozenset(
 #: Beside a field: what one holds is quoted neither, nor its name, which on Linux can be that
 #: too. What is inside is the page or the text with its controls, and read as any other row.
 _TEXTS = frozenset({"document", "cell", "tablecell", "dataitem"})
-_DIALOG_SUBROLES = frozenset(
+DIALOG_SUBROLES = frozenset(
     {
         "AXDialog",
         "AXSystemDialog",
@@ -635,7 +635,7 @@ def _menus(before: Snapshot, after: Snapshot) -> "list[str]":
 
 def _dialog(rows: "list[ElementRec]", word: str) -> "list[str]":
     for rec in rows:
-        if rec.role in ("AXSheet", "dialog") or rec.subrole in _DIALOG_SUBROLES:
+        if rec.role in ("AXSheet", "dialog") or rec.subrole in DIALOG_SUBROLES:
             return [f"a dialog {word}" + (f': "{_cut(rec.title)}"' if rec.title else "")]
     return []
 

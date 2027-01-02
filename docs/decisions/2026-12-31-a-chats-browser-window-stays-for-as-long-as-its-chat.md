@@ -1,5 +1,6 @@
 # A chat's browser window stays open for as long as its chat, and gives up its place only when another needs it
 
+Summary: By default a chat's browser window stays open for as long as its chat instead of closing after 15 idle minutes, and gives up its place only when another chat needs one past the cap or memory is short, never while it is in use or, as far as its page shows it, holds something not sent yet (supersedes, in part, the 2026-12-13 entry on one window for each chat: the idle close).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-31
 Supersedes: 2026-12-13-each-chat-browses-in-its-own-window-at-the-same-time.md (in part: the idle close; one window for each chat, many at once, one sign-in profile and the cap on open windows stand)

@@ -1076,7 +1076,11 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
     # pending pin, and the backfill below additionally refuses to WRITE
     # slot.model — which would overwrite the pending pick, replacing an Auto
     # pick's "" with the served id and silently undoing it.
-    _deferred_model_pick = bool(slot._deferred_model_switch_key)
+    # A turn the agent started runs on its old session while the reset that moves the
+    # chat to the pick waits for it (``_jobs_keep_session``): the same case.
+    _deferred_model_pick = bool(
+        slot._deferred_model_switch_key or (turn._agent_started and slot._pending_reset_history_key)
+    )
     # The model Crew put this turn on: the pin, the served id under a deferred
     # pick, or while either fallback mechanism is active, the provider's, never
     # written into slot.model. A move the engine made inside the prompt then

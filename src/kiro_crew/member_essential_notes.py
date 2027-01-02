@@ -8,6 +8,7 @@ labels to tell these notes from the documents themselves.
 
 from __future__ import annotations
 
+import ntpath
 from pathlib import Path
 
 from kiro_crew.member_essential_limits import _MAX_DOCUMENTS, _MAX_SOURCE_BYTES
@@ -41,7 +42,28 @@ ESSENTIAL_OVERSIZED_SKIP_SOURCE = "essential-context#oversized-skipped"
 #: out because the snapshot already holds ``_MAX_DOCUMENTS`` documents, instead
 #: of refusing the whole turn; the full label appends ``:<template>``.
 ESSENTIAL_OVER_CAP_SKIP_SOURCE = "essential-context#over-cap-skipped"
+#: Source label of the in-band notice that says the project itself was not read,
+#: because it is a WSL distro folder with no drive letter linked to it.
+ESSENTIAL_WSL_PROJECT_SKIP_SOURCE = "essential-context#wsl-project-skipped"
 _MAX_SKIPPED_LISTED = 10
+
+
+def _unread_wsl_project_note(project: str) -> tuple[str, str]:
+    """The in-band note for a project the file gate refuses as a WSL distro's share."""
+    share = ntpath.splitdrive(ntpath.normpath(project))[0]
+    return (
+        ESSENTIAL_WSL_PROJECT_SKIP_SOURCE,
+        f"PROJECT FILES NOT IN THIS SNAPSHOT. {project} is a WSL folder with no Windows drive "
+        "letter linked to it, and this snapshot does not read files over that network path. "
+        "It carries none of the project's AGENTS.md, SOUL.md, .kiro/steering, .kiro/agents or "
+        "files the agent template declares relative to the project, and any persona in it "
+        "comes from outside the project. The host may still load some of them itself, so their "
+        "text can appear elsewhere in your context. With a custom agent, stored memory and "
+        "lessons are withheld too, because an agent file in the project could turn them off "
+        "and was not read. To have all of this, "
+        f'ask the user to link a drive letter (for example net use W: "{share}") or to run '
+        "Kiro Crew inside WSL.",
+    )
 
 
 def _omitted_guide(path: Path, root: Path) -> tuple[str, str]:

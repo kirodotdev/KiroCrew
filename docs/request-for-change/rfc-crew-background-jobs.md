@@ -1,5 +1,6 @@
 ---
 title: Crew background jobs — run a long step off the chat and wake the same chat when it ends
+summary: "A long command runs as a background job, and the same chat wakes when it ends. On main for KAS sessions through KAS's own jobs; the job runner of Kiro Crew's own, for every backend, is not built."
 status: partial
 author: iamwhatever
 created: 2026-11-22

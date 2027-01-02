@@ -1,5 +1,6 @@
 # A sub-agent asks by its open chat's own mode after a restart
 
+Summary: A tool call of a sub-agent whose parent is an open dashboard chat with no live session (right after a restart, or before the chat's first turn) follows that chat's own mode: under Normal, Trust reads and Approve for me it shows the card it shows while the session is live, once per call as there, and Trust and YOLO show no card they did not show before; a sub-agent of a scheduled job, a channel conversation, another sub-agent, or a closed or deleted chat is unchanged.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-28
 

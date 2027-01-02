@@ -851,6 +851,7 @@ def build_v2_essentials(
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew.member_essential_context import (
         MemberEssentialContextError,
+        _readable_project,
         documents_for_member,
         member_context_identity,
         render_essentials,
@@ -913,12 +914,14 @@ def build_v2_essentials(
         and include_project
         and harness_loads_global_steering(provider_type)
     )
+    # ``None`` for a WSL folder whose files the essentials leave out, so none is opened here.
+    readable_project = _readable_project(project)
     # A validation pass keeps the file, as it keeps inheritance.
     reads_agents_md = (
         profile_overrides is None
         and include_project
         and _agent_spec.harness_reads_agents_md(
-            provider_type, project, loads_project_memory=loads_project_memory
+            provider_type, readable_project, loads_project_memory=loads_project_memory
         )
     )
     # The member's CORE (persona prompt, SOUL.md, context settings, the
@@ -986,7 +989,7 @@ def build_v2_essentials(
         from kiro_crew.platform_compat_links import strip_extended_length_prefix
 
         harness_loaded = _agent_spec.claude_loaded_user_files(
-            provider_type, project, user_memory_loaded=user_memory_loaded
+            provider_type, readable_project, user_memory_loaded=user_memory_loaded
         )
         documents = [
             (source, body)

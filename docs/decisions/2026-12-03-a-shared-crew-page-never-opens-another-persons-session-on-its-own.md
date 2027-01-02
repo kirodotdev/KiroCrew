@@ -1,5 +1,6 @@
 # A Shared Crew chat page never opens another person's session on its own
 
+Summary: On a Shared Crew, the chat page's own fallback to the first chat never opens a session another person started: it opens the first other session, or a new chat when there is none; a chat the person picked, a link, a stored or hinted chat, the landing after a close and a personal Crew are unchanged.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-03
 

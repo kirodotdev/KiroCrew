@@ -129,6 +129,29 @@ describe('McpTab sign-in on the KAS harness (#24693)', () => {
     expect((await openSignIn('github', 'Sign in again')).queryByTestId(NOTE_ID)).toBeNull()
   })
 
+  it('with the Connections cards off, a sign-in Crew holds can still be renewed from its row (#56537)', async () => {
+    mockApi.kirocrewConfig.mockResolvedValue({ agent: { acp_backend: 'kas' }, connections_ui: false })
+    mockApi.mcpServers.mockResolvedValue([
+      userAdded('github', { status: 'ok', authChallenge: undefined, tools: ['search'], authCrewHeld: true, authGrantRefused: true }),
+      userAdded('wiki-internal', { status: 'error', error: 'HTTP 429', authChallenge: undefined, authCrewHeld: true, authGrantRefused: true }),
+      // A card's own row, which has no card now.
+      userAdded('linear', { url: 'https://mcp.linear.app/mcp/readonly', ownerSignIn: false, authGrantPresent: true, authCrewHeld: true, authGrantRefused: true }),
+      // A harmless header does not stop Crew from signing in for Slack.
+      userAdded('slack', { url: 'https://mcp.slack.com/mcp', ownerSignIn: false, headers: { 'Accept-Language': 'en' }, authGrantPresent: true, authCrewHeld: true, authGrantRefused: true }),
+      userAdded('docs-internal', { authGrantPresent: false }),
+      // A first sign-in waits for the cards, also where Crew would run it.
+      userAdded('tickets-internal', { authGrantPresent: false, authCrewHeld: true }),
+    ])
+    renderMcpTab()
+
+    for (const name of ['github', 'wiki-internal', 'linear', 'slack']) await openSignIn(name, 'Sign in again')
+    for (const name of ['docs-internal', 'tickets-internal']) {
+      const other = within(await openDetails(name))
+      expect(other.queryByRole('button', { name: /Sign in/ })).toBeNull()
+      expect(other.getByRole('link', { name: /chat/i })).toBeInTheDocument()
+    }
+  })
+
   it('a connected Crew-held row whose grant the provider refused offers Sign in again (#56245)', async () => {
     // The server admits an anonymous handshake and asks for OAuth only on tool calls.
     mockApi.mcpServers.mockResolvedValue([

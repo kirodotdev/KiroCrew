@@ -507,6 +507,7 @@ stale window.
 | `autoSend` is honoured only for the JSON boolean `true` | `"autoSend": "false"` coerces truthy and enables the send |
 | an argument carrying `pattern` or an unknown `kind` is refused | a stale-contract app would silently fall back to accepting anything |
 | a command that needs an argument never leads an empty query | the alphabet makes a bulk write the default Cmd+K offer |
+| in a file's own window a page or a chat picked in the bar goes to the main window: `App.tsx` keeps the file's frame mounted at every address, and `FilePopoutFrame` hands the jump over (`App.navLeaveGuard.test.tsx`) | the frame is mounted anew, and an unsaved edit is gone without a question |
 
 ## Contributed commands
 

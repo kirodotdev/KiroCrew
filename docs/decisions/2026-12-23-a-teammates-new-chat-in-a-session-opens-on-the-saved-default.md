@@ -1,5 +1,6 @@
 # In a session, a new chat a Shared Crew teammate starts opens on the saved new-chat default, as the owner's does
 
+Summary: In a session, a new plain chat an admitted Shared Crew teammate starts opens on the saved new-chat default as the owner's does (Trust or Approve for me included), with their access checked at creation and the start audited under their name; Bots', apps', scheduled and Slack chats keep how they start (supersedes, in part, the 2026-12-22 teammate entry and the 2026-12-12 Trust-start entry).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-23
 Supersedes: 2026-12-22-shared-crew-teammates-get-the-owners-permission-settings.md (in part: the sentence "That default still starts only a plain chat the machine owner starts"); 2026-12-12-the-owner-may-start-every-new-chat-in-trust.md (in part: "reaches only a plain chat the machine owner starts" and "Shared Crew teammates ... keep how they start", for a teammate's new plain chat in a session)

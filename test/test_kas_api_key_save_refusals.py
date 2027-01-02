@@ -36,7 +36,7 @@ def writes(monkeypatch: pytest.MonkeyPatch) -> list:
 
     monkeypatch.setattr(rules, "_write_agent_settings", write)
     monkeypatch.setattr(
-        rules, "_restore_agent_settings", lambda before: done.append(("restore", before))
+        rules, "_restore_agent_settings", lambda before, _written: done.append(("restore", before))
     )
     monkeypatch.setattr(messaging, "_write_env_updates", lambda updates: done.append(("env",)))
     return done

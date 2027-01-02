@@ -78,7 +78,11 @@ def _signed_out_monitor_loop(reason: str = "provider_authentication") -> NudgeLo
     [
         ("provider_setup", "sign in with `gh auth login`, then restart the monitor."),
         ("provider_authentication", "Restore its credentials before restarting."),
-        ("provider_authorization", ""),
+        (
+            "provider_authorization",
+            "If you use self-managed GitLab, also check the allowed hosts setting.",
+        ),
+        ("provider_not_found", "Check the address and your access before restarting."),
         ("pull_request_closed", ""),
     ],
 )

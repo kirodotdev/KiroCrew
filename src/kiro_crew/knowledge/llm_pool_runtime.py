@@ -20,10 +20,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 from typing import Any
 
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+from kiro_crew.agent_sdk.engine_sign_in import launch_sign_in_off_loop, launch_signs_in_otherwise
 from kiro_crew.agent_spec_injections import WRITE_BACK_CAUSE
 from kiro_crew.knowledge import llm_pool as _pool
 from kiro_crew.knowledge.llm_pool_session import SessionWorker, _sessions_closing
@@ -72,33 +72,6 @@ def _spawn_tier() -> str:
     return harness_sandbox_mode(
         ACP_BACKEND_KAS, _pool._get_sandbox_mode(), _pool._get_harness_sandbox()
     )
-
-
-def _launch_signs_in_otherwise(runtime: Any) -> bool:
-    """Whether a launch now would sign the engine in otherwise than *runtime*'s did. Blocking.
-
-    The spawn's own rule, asked again outside KAS machine mode: Crew's engine signs in
-    with ``KIRO_API_KEY`` when ``api_key_sign_in_applies``, else with the stored sign-in,
-    and its launch recorded which as ``_kas_host_auth``. A process handed the key also
-    signs in otherwise when a launch now hands another key, read as the launch reads
-    it, than the one its harness recorded (``spawn_api_key_identity``).
-    """
-    from kiro_crew.agent_sdk.engine_sign_in import api_key_identity
-    from kiro_crew.auth.bridge import api_key_sign_in_applies
-    from kiro_crew.config.loader import CRED_KIRO_API_KEY, inject_kiro_cli_api_key
-
-    if getattr(runtime, "_kas_machine_auth", None) is not None:
-        return False
-    if getattr(runtime, "_kas_engine_bundle", None) is not True:
-        return False
-    if runtime._kas_host_auth is api_key_sign_in_applies(dict(os.environ), warn=False):
-        return True
-    # Empty unless its launch recorded the key it handed; empty proves nothing.
-    handed = getattr(getattr(runtime, "_harness_resolved", None), "spawn_api_key_identity", "")
-    if not handed:
-        return False
-    key = inject_kiro_cli_api_key(dict(os.environ)).get(CRED_KIRO_API_KEY) or ""
-    return handed != api_key_identity(key)
 
 
 class PoolKasRuntime:
@@ -188,12 +161,8 @@ class PoolKasRuntime:
         stamp = getattr(runtime, "spawn_identity", "")
         if identity_stamp_mismatch(stamp, await self._live_identity()):
             return "it was started under another Kiro account"
-        try:
-            moved = await asyncio.to_thread(_launch_signs_in_otherwise, runtime)
-        except Exception:
-            logger.debug("PoolKasRuntime: sign-in plan unreadable", exc_info=True)
-            moved = False
-        if moved:
+        now = await launch_sign_in_off_loop()
+        if now is not None and launch_signs_in_otherwise(runtime, now):
             return "a launch now would sign it in otherwise"
         # The background runtime's age, handle and RSS bound: a pool kept busy by a
         # long sync, or never scaled to zero, has no idle window to end it.

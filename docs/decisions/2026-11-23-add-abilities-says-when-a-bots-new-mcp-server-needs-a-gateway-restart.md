@@ -1,5 +1,6 @@
 # Add abilities says when a Bot's new MCP server needs a gateway restart
 
+Summary: When Add abilities copies a gateway-shared MCP server into a Bot's own file, the outcome matches the change card's: the worker gets it through the gateway at once when the running gateway serves that launch, otherwise the page says a gateway restart is needed.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-23
 

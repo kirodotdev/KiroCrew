@@ -1,5 +1,6 @@
 # A cloud crew cloned at a release tag updates to the hub's own release tag, never to main
 
+Summary: A release-build hub's Update on a crew detached at a release tag runs `kirocrew update --release <hub version>`, which moves it to that release's tag (that tag only, never an older release) instead of origin's main branch; other installs and the bare `kirocrew update` are unchanged.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-22
 

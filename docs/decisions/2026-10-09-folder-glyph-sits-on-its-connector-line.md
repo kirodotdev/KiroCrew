@@ -1,5 +1,6 @@
 # A sidebar folder's glyph sits on its own connector line, and folder rows share the session rows' left pad
 
+Summary: A sidebar folder's glyph sits on its own connector line and folder rows share the session rows' 14px left pad; title width is never bought by moving either.
 Decided by: Zezhen Xu (maintainer, @CrysisDeu)
 Date: 2026-10-09
 

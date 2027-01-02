@@ -46,6 +46,10 @@ class SegmentedPrompt(str):
     """A prompt string that also carries its segments' provenance."""
 
     segments: tuple[PromptSegment, ...]
+    #: What the person typed for this turn and nothing else, or ``""`` when that is in
+    #: any doubt. Narrower than the user segments, which also hold what the composer put
+    #: in (a quote, a paste, a file's marker). Set by ``dashboard.turn_own_words`` alone.
+    own_words: str
 
     def __new__(cls, segments: Iterable[PromptSegment | tuple[str, str]]) -> SegmentedPrompt:
         merged: list[PromptSegment] = []
@@ -60,6 +64,7 @@ class SegmentedPrompt(str):
                 merged.append(PromptSegment(source, text))
         self = super().__new__(cls, "".join(text for _, text in merged))
         self.segments = tuple(merged)
+        self.own_words = ""
         return self
 
     def __reduce__(self):  # type: ignore[override]
@@ -179,4 +184,8 @@ def replace_in_injected(message: str, old: str, new: str) -> str:
             text = text.replace(old, new, 1)
             done = True
         out.append(PromptSegment(source, text))
-    return SegmentedPrompt(out) if done else message
+    if not done:
+        return message
+    replaced = SegmentedPrompt(out)
+    replaced.own_words = message.own_words
+    return replaced

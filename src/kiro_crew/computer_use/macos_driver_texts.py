@@ -27,6 +27,11 @@ _REASON_NO_WINDOW_OPEN = (
     "'{app}' is running and has no window open, so there is nothing to read or to act on. "
     "computer_launch_app opens one in most apps; else ask the user to open the window"
 )
+#: Ends the answer to a launch of an app that is open and not in front.
+LAUNCH_STAYED = (
+    " It was not brought to the front. If the user asked to open it, to see it or to go back to "
+    "it, run AXRaise on its window with computer_perform_action."
+)
 # Keyboard input whose addressed element could not be focused. ACTIONABLE on purpose
 # (it names the fix) because the alternative — typing into whatever the app happened
 # to have focused — is how a keystroke reaches a password field that
@@ -124,7 +129,12 @@ _POSTED_NO_CONTROL = (
     '"sky_click"'
 )
 
-#: The same where a control is that changed since: no way to press it before it is read.
+#: After an ``auto`` click that went on to its second step.
+_SECOND_STEP = (
+    ". Nothing at that point can be pressed as a control, so the click was made with sky_click"
+)
+
+#: Where a control is that changed since: no way to press it before it is read.
 _POSTED_ANOTHER = (
     ". The control at that point is not as the last computer_get_state showed it: it appeared, "
     "moved or changed since. So the click was sent to the app as an event, and many apps ignore "

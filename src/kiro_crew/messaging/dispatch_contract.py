@@ -413,6 +413,14 @@ def PROCESS_GRANT(_session_key: str, _decider: Any) -> bool:
     return safety_override().is_active()
 
 
+def _channel_yolo() -> bool:
+    """Whether YOLO answers a channel turn's approvals: the process-wide grant, as
+    ``PROCESS_GRANT`` reads it."""
+    from kiro_crew.safety_override import safety_override as _override
+
+    return _override().is_active()
+
+
 @dataclass(frozen=True)
 class Approvals:
     """A dispatcher's trust sources beyond its decider.
@@ -523,6 +531,9 @@ class TurnOutcome:
     is_new: bool = False
     stop_reason: str | None = None
     monitor: MonitorDispatchResult | None = None
+    #: For a SHUTTING_DOWN refusal, whether its durable spool entry was written;
+    #: None when no spool write was attempted (a wake, a restricted session).
+    spooled: bool | None = None
 
 
 #: A renderer, or ``async (muted) -> Renderer`` called once the mute is decided.

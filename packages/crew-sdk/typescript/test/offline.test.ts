@@ -633,6 +633,40 @@ test('every page of the waiting questions is read and one is answered', async ()
   assert.deepEqual(await seen[2]!.json(), body);
 });
 
+test('the decision card operations send their method, path, query and body', async () => {
+  const { seen, fetch } = fake(() => json(200, {}));
+  const { client } = createCrew({ baseUrl: 'http://crew.test', token: 'tok-1', fetch });
+  const path = { card_id: 'c'.repeat(32) };
+  const open = { chat: 'chat_1', open_id: 'open_1' };
+  const answers: sdk.OwnerDecisionCardAnswer[] = [
+    { ...open, action: 'choose', answer_id: 'a', confirm_final: true },
+    { ...open, action: 'reply', text: 'Wait a day.', when_busy: 'queue' },
+    { ...open, action: 'decline' },
+  ];
+  unwrap(await sdk.listOwnerDecisionCards({ client, query: { after: path.card_id, limit: 5 } }));
+  unwrap(await sdk.getOwnerDecisionCard({ client, path }));
+  for (const body of answers) unwrap(await sdk.answerOwnerDecisionCard({ client, path, body }));
+
+  const root = 'http://crew.test/v1/crew/owner/decision-cards';
+  assert.deepEqual(
+    seen.map((request) => [request.method, request.url]),
+    [
+      ['GET', `${root}?after=${path.card_id}&limit=5`],
+      ['GET', `${root}/${path.card_id}`],
+      ...answers.map(() => ['POST', `${root}/${path.card_id}/answer`]),
+    ],
+  );
+  for (const [at, body] of answers.entries()) assert.deepEqual(await seen[at + 2]!.json(), body);
+});
+
+test('the picture of a decision card is read as bytes', async () => {
+  const { fetch } = fake(() => new Response(new Uint8Array([1, 2, 3]), { headers: { 'content-type': 'image/webp' } }));
+  const { client } = createCrew({ baseUrl: 'http://crew.test', token: 'tok-1', fetch });
+  const path = { card_id: 'c'.repeat(32), name: 'a.webp' };
+  const picture = unwrap(await sdk.getOwnerDecisionCardPicture({ client, path }));
+  assert.deepEqual([...new Uint8Array(await picture.arrayBuffer())], [1, 2, 3]);
+});
+
 test('an owner question keeps every field of its kind, and an unknown kind and state', async () => {
   const unknown = {
     ...question, kind: 'some_future_kind', state: 'some_future_state', ended_reason: 'some_future_reason', ended_at: 2,

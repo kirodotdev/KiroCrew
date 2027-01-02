@@ -1,5 +1,6 @@
 ---
 title: Amend TENETS.md — add "Everything is an app" as tenet 8
+summary: "Shipped in [#4444](https://github.com/kirodotdev/KiroCrew/pull/4444). `TENETS.md` carries **Everything is an app** as tenet 8. Verified at `80bd0a81f`."
 status: implemented
 author: zezhexu
 created: 2026-08-18

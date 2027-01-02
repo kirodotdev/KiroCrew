@@ -57,7 +57,10 @@ dev-base = [
     # rework event-loop scoping, which the conftest floor has not migrated to.
     "pytest-asyncio==0.21.2",
     "hypothesis==6.98.10",
-    "coverage==7.10.6",
+    # 7.16.0 or later: before it the sysmon core, which pull requests measure with,
+    # kept a table of byte offsets for every function it saw, also when it records
+    # lines only and never reads it. The combine job in ci.yml pins the same version.
+    "coverage==7.18.0",
     "pytest-cov>=5",
     # Duration-balanced test sharding across parallel CI jobs (--splits/--group).
     "pytest-split==0.11.0",

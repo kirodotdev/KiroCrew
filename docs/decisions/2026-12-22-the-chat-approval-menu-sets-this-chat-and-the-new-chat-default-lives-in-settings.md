@@ -1,5 +1,6 @@
 # The chat's approval menu sets this chat only, and the new-chat default and moving open chats live in Settings
 
+Summary: The composer's approval menu sets this chat only, with one short line per mode and links to View mode details and to Settings > Chat > Sessions > Default Approval Mode; that row sets the new-chat default (new chats only, no policy-disabled mode), and its "Apply to open chats" switch, off by default and reset on a new pick or reload, moves every open chat the owner drives when turned on, own picks included, as the All chats pill did (supersedes the 2026-12-20 All chats pill entry).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-22
 Supersedes: 2026-12-20-the-all-chats-pill-reaches-every-chat-and-turns-off.md

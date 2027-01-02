@@ -548,7 +548,8 @@ Server to client, JSON. `stt.session.SttEvent.kind` supplies the local provider'
   on any other stream the semantic endpointer judged it a finished request, so the
   composer may submit without a keypress, and only when `stt.endpointing` is on.
   `"next_began":true` is added when the next utterance had already begun as the
-  frame went (below); every other frame carries no such key.
+  frame went, and `"began_at_ms"` where the recogniser told where in the stream the
+  sound of the words begins (both below); every other frame carries no such key.
 
 ### The model-free endpoint
 
@@ -577,7 +578,15 @@ adapted streams), and never the semantic `_Endpointer`. It calls no model:
   chunk it receives, and until `can_submit` says the decoder has caught up with
   every confirmed speech frame (the acknowledgement the semantic path uses below,
   where submitting while later speech is undecoded would cut a request short). A
-  final silence ended waits on neither.
+  final silence ended waits on neither. The frame also says at which millisecond of the
+  stream the sound of its words begins (`began_at_ms`), from the first final it ends
+  that kept any (`SttEvent.audio_start_sample`): at the detected speech when all ahead of it is quiet,
+  also where that quiet is short and decoded with it. It can be a minute back: speech the detector
+  does not hear (under 12 dB over the room) is kept, and all of its words come once a
+  louder voice is heard. With too little ahead of the speech to tell the two apart, the place is not
+  known and the frame has no such key. It is a place and not a time, since the client knows when each part
+  of the stream came from its microphone: no slow decode and no late frame moves it. No other
+  recogniser tells such a place, so its frame has no such key.
 - On every other path a recogniser's final can land at a short pause, so the frame
   waits `stt.silence_ms` after it, and a partial in that time cancels it. That
   timing alone can end an utterance mid-request: a final can land in a hesitation
@@ -1697,21 +1706,40 @@ Five properties, each with a test:
   on -- the capture generation and not just the epoch, because a new `start()` clears
   the notice and bumps the capture generation but does not bump the epoch.
 
-- **Not applied to a manually-stopped stream, which is a known gap.** After a manual
-  stop the partial route (not the delivery route) is what turns the last hypothesis
-  into the real transcript, and it keeps firing while the socket drains -- so there is
-  no "this one is final" signal to polish against, and polishing a mid-drain
-  hypothesis would be overwritten by the next partial. The falling edge of
-  `useVoiceInput`'s `streamDraining` is the signal a fix would use; wiring it is a
-  change to the streaming path rather than to this feature, so it is recorded here
-  rather than guessed at. A manually-stopped stream therefore delivers an unpolished
-  transcript even with the setting on.
+- **Applied after a stop too.** Here a Stop is the person's or one the capture
+  makes by itself, for example at the readiness-buffer ceiling of 60 seconds of
+  buffered PCM. A stopped stream keeps sending hypotheses while
+  its socket drains, and none of them is polished, because the next one would replace
+  the result. The drain ends when the socket closes: the close delivers one final
+  with the whole transcript, and `useStreamingStt` reads no frame from that socket
+  after it. `useComposerVoice` polishes that final as it polishes a stream that ended
+  without a stop, as long as the person has not edited the dictated words. An edit
+  before or after the stop makes the words the person's, even one the composer has
+  not rendered when the final arrives, and those words land as the recogniser wrote
+  them. The reply can arrive after the next dictation was stopped and before its
+  words came; that stop fixed where they will land, and the rewrite moves that place
+  with the text, so they still go after the tidied words. A place inside the text the
+  reply would rewrite (a word selected to be dictated again, pinned by that Stop or
+  still the live selection while the next recording opens or runs) has no
+  counterpart in the tidied text, so that reply is dropped; a dictation's own reply
+  is never dropped for its own selection. A send that stop asked for moves with the
+  text too, and still goes out once those words land, and the rewrite is no part of
+  that dictation's record of what it wrote, which starts from the tidied text. While
+  the next dictation holds a span, even for a guess it took back, a reply for words a
+  Stop left is dropped: that dictation places its words against the text as it
+  stands, and the earlier words stay as heard. A
+  reply for a stream that ended without a Stop still lands then. If that dictation
+  took its guess back, its final finds the text before it changed and places none of
+  its words. Such a final counts as an edit: nothing is polished, the send is
+  dropped, and those words are lost, which is a known gap.
 
 - **Never overwrites the user.** `useComposerVoice.polishDictation` rewrites only the
   span it wrote itself, and only while the composer value is still byte-identical to
   what the delivery left. If the user typed, sent, or another utterance landed, the
   replacement is dropped rather than merged -- guessing at a merge there deletes text
   the user authored after they stopped talking, which is worse than not polishing.
+  A composer that unmounts ends its deliveries too: its refs still match its last
+  draft, and a reopened window reads that draft back, so a later reply is dropped.
   It never auto-submits.
 
 ## Model download

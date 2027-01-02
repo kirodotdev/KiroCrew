@@ -1,5 +1,6 @@
 ---
 title: Pluggable agent model providers
+summary: "Nothing, by design. `agent.provider` is still fixed to `acp` and [oss-fork-boundaries](../system-specs/oss-fork-boundaries.md) lists \"Other providers\" under *Never re-add*. This document **recommends** supporting provider choice and asks the maintainers to amend that rule; it proposes no design, and an exploratory implementation is shelved pending the answer ([#1693](https://github.com/kirodotdev/KiroCrew/issues/1693))"
 status: draft
 author: ptias
 created: 2026-08-07

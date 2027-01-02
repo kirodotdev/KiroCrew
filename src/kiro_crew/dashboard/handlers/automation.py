@@ -14,6 +14,7 @@ outside turn that calls it still sets only an untrusted wake-up.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import sqlite3
 import time
@@ -134,6 +135,7 @@ async def _answer(
     args: dict[str, Any],
     *,
     lends: Callable[[], bool],
+    agents_of: Callable[[str], tuple[str, ...]] | None = None,
 ) -> str:
     """What *op* answers, acting on *args*: the one copy of the call's arguments whose open
     call was checked. *lends* says whether the turn that calls still has the right *follows*."""
@@ -154,7 +156,9 @@ async def _answer(
         if chat is None:
             return _NOT_SAVED
         try:
-            made = await wakes.schedule(chat, text, when, follows=follows, lends=lends)
+            made = await wakes.schedule(
+                chat, text, when, follows=follows, lends=lends, agents_of=agents_of
+            )
         except ValueError as exc:
             return f"Not set: {exc}"
         nxt = utc(made["next"]) if made["next"] else "never (check the time rule)"
@@ -225,17 +229,25 @@ async def _is_its_call(
     tool: str,
     args: dict[str, Any],
     alive: Callable[[], bool] = lambda: True,
+    request_id: object = "",
 ) -> bool:
     """Whether the running turn itself made this call: a late one of the turn before it
     comes with the same session. The harness's frame of the call may be read a moment
     after the call is here. *alive* is asked before each look: once it says no, the frame
-    a later look would find is not this turn's."""
+    a later look would find is not this turn's. *request_id* is the harness id the call
+    came under, which a claude call's frame must have (``take_open_call``)."""
     from kiro_crew.agent_sdk.open_calls import take_open_call
 
     for _ in range(_OPEN_CALL_LOOKS):
         if not alive():
             return False
-        if take_open_call(state.sessions.get_provider(session_key), tool, args, exact=True):
+        if take_open_call(
+            state.sessions.get_provider(session_key),
+            tool,
+            args,
+            exact=True,
+            request_id=request_id if isinstance(request_id, str) else "",
+        ):
             return True
         await asyncio.sleep(_OPEN_CALL_LOOK_SECS)
     logger.info("automation: no open call of the running turn matches, so the wake-up will ask")
@@ -278,7 +290,9 @@ async def api_automation(request: web.Request) -> web.Response:
         if follows and not (
             wakes is not None
             and body.get("tool") == "schedule"
-            and await _is_its_call(state, session_key, "schedule", args)
+            and await _is_its_call(
+                state, session_key, "schedule", args, request_id=body.get("tool_call_id")
+            )
         ):
             follows = False
     chat = None
@@ -317,7 +331,12 @@ async def api_automation(request: web.Request) -> web.Response:
                     # Text of someone else may enter the turn while the schedule is made.
                     return caller.task is turn and wake_rights.setter_follows(caller) == follows
 
-                text = await _answer(wakes, chat, follows, op, args, lends=lends)
+                from kiro_crew.dashboard.cron_creator_agents import creating_agents
+
+                agents_of = functools.partial(creating_agents, state)
+                text = await _answer(
+                    wakes, chat, follows, op, args, lends=lends, agents_of=agents_of
+                )
         except (Fault, OSError, sqlite3.Error) as exc:
             code = exc.code if isinstance(exc, Fault) else type(exc).__name__
             logger.warning("automation: a call of %s failed: %s", slot.key, code)

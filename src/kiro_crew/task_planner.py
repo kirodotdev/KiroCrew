@@ -12,6 +12,7 @@ from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.constants import DENY_CAUSE_POLICY, DENY_CAUSE_SURFACE_POLICY
 from kiro_crew.context_assembly.budget import window_for_provider_client
 from kiro_crew.credential_cut import MARK, cut_head, without_credentials
+from kiro_crew.deny_notice import host_reject_kwargs
 from kiro_crew.executors import run_in_embed_pool, run_in_tool_gate_pool
 from kiro_crew.hooks import TOOL_DENY, hook_gate_kwargs
 from kiro_crew.llm_helpers import _extract_json_of_type, _steer_host_deny, read_llm_flag
@@ -481,8 +482,12 @@ async def decompose(
                         request_id=event.request_id,
                         metadata={"phase": "decomposition", "reason": "spec_hook_deny"},
                     )
-                    await _steer_host_deny(client, event, _spec_refusal[0], cause=DENY_CAUSE_POLICY)
-                    await client.reject_tool(event.request_id)
+                    _why = _spec_refusal[0]
+                    _sent = host_reject_kwargs(event, _why)
+                    await _steer_host_deny(
+                        client, event, _why, cause=DENY_CAUSE_POLICY, reason_sent=bool(_sent)
+                    )
+                    await client.reject_tool(event.request_id, **_sent)
                     continue
                 # Gate decomposition-phase tool calls through the
                 # same deny-list/hook check used during execution, instead of
@@ -504,6 +509,8 @@ async def decompose(
                         # as kiro-cli's "User denied tool execution"), then
                         # answer the wire. The hook judged the call itself: a
                         # policy verdict, with the hook's own reason.
+                        _why = hook_result.reason or ""
+                        _sent = host_reject_kwargs(event, _why)
                         sel().log_tool_invocation(
                             session_key=session_key,
                             agent=agent or "kirocrew",
@@ -519,12 +526,9 @@ async def decompose(
                             },
                         )
                         await _steer_host_deny(
-                            client,
-                            event,
-                            hook_result.reason or "",
-                            cause=DENY_CAUSE_POLICY,
+                            client, event, _why, cause=DENY_CAUSE_POLICY, reason_sent=bool(_sent)
                         )
-                        await client.reject_tool(event.request_id)
+                        await client.reject_tool(event.request_id, **_sent)
                         continue
                 else:
                     # Deny-by-default: with no hook store there is nothing to
@@ -533,6 +537,9 @@ async def decompose(
                     # calls), so this blocks only the anomalous/injection case.
                     # The SURFACE refuses the call (nothing about it was
                     # judged), so the notice says what this phase permits.
+                    _sent = host_reject_kwargs(
+                        event, _DECOMPOSITION_DENY_REASON, cause=DENY_CAUSE_SURFACE_POLICY
+                    )
                     sel().log_tool_invocation(
                         session_key=session_key,
                         agent=agent or "kirocrew",
@@ -549,8 +556,9 @@ async def decompose(
                         event,
                         _DECOMPOSITION_DENY_REASON,
                         cause=DENY_CAUSE_SURFACE_POLICY,
+                        reason_sent=bool(_sent),
                     )
-                    await client.reject_tool(event.request_id)
+                    await client.reject_tool(event.request_id, **_sent)
                     continue
                 # An organisation's ``ask`` on a KAS web call (``web_ask_rule``):
                 # this phase has nobody to ask, so it is refused, never approved.
@@ -558,6 +566,11 @@ async def decompose(
 
                 _web_held = held_phrases(event)
                 if _web_held:
+                    _why = (
+                        "; ".join(_web_held)
+                        + ", so a person must approve it, and this phase has no approver"
+                    )
+                    _sent = host_reject_kwargs(event, _why, cause=DENY_CAUSE_SURFACE_POLICY)
                     sel().log_tool_invocation(
                         session_key=session_key,
                         agent=agent or "kirocrew",
@@ -572,11 +585,11 @@ async def decompose(
                     await _steer_host_deny(
                         client,
                         event,
-                        "; ".join(_web_held)
-                        + ", so a person must approve it, and this phase has no approver",
+                        _why,
                         cause=DENY_CAUSE_SURFACE_POLICY,
+                        reason_sent=bool(_sent),
                     )
-                    await client.reject_tool(event.request_id)
+                    await client.reject_tool(event.request_id, **_sent)
                     continue
                 approval_sent = await client.approve_tool(event.request_id)
                 sel().log_tool_invocation(

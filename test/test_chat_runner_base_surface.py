@@ -719,7 +719,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_slot_binding",
             "function",
-            "(slot: \"'_ChatSlot'\") -> 'tuple[str, str, str, str, str, str, int]'",
+            "(slot: \"'_ChatSlot'\") -> 'tuple[str, str, str, str, str, str, str, int]'",
         ),
         (
             "_eager_spawn",
@@ -857,7 +857,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "_consume_pending_reset",
             "async function",
             "(state: 'DashboardState', slot: '_ChatSlot', *, allow_discard: 'bool' = False,"
-            " own_turn: 'bool' = False) -> 'bool'",
+            " own_turn: 'bool' = False, holds_for_jobs: 'bool' = False) -> 'bool'",
         ),
     ),
     "slash_commands": (

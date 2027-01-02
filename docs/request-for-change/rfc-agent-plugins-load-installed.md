@@ -1,5 +1,6 @@
 ---
 title: First-class loading of installed Agent Plugins / Kiro Powers
+summary: "Superseded before acceptance by [rfc-agent-plugins-standard.md](rfc-agent-plugins-standard.md) on 2026-11-02: Kiro Powers now follow the Agent Plugins standard, so the design targets the standard instead of Powers internals. Nothing was built. Tracks [#9212](https://github.com/kirodotdev/KiroCrew/issues/9212)."
 status: superseded
 author: ShreyPurohit
 created: 2026-10-08

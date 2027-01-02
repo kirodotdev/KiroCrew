@@ -80,6 +80,11 @@ async def _resume(state):
     assert outcome.refusal is None
 
 
+async def _resume_newest_window(state):
+    cp._window_tail.TAIL_WINDOW_THRESHOLD_BYTES = 0
+    await _resume(state)
+
+
 async def _sidebar_row(state):
     cp.EAGER_WINDOW_RESTORES = 0
     await cp.restore_open_slots_async(state)
@@ -97,6 +102,7 @@ LOADS = [
     _open_tab_on_the_loop,
     _by_name,
     _resume,
+    _resume_newest_window,
     _sidebar_row,
     _sidebar_row_read_in_full,
 ]
@@ -110,6 +116,9 @@ def home(tmp_path, _floor_monkeypatch):
     _floor_monkeypatch.setattr(cp, "EAGER_WINDOW_RESTORES", cp.EAGER_WINDOW_RESTORES)
     _floor_monkeypatch.setattr(
         cp._window_tail, "read_window_tail", cp._window_tail.read_window_tail
+    )
+    _floor_monkeypatch.setattr(
+        cp._window_tail, "TAIL_WINDOW_THRESHOLD_BYTES", cp._window_tail.TAIL_WINDOW_THRESHOLD_BYTES
     )
     (tmp_path / "open_slots.json").write_text(json.dumps({"keys": ["s1"], "ts": 0.0}))
     return tmp_path

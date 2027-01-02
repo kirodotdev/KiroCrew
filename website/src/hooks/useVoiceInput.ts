@@ -134,8 +134,9 @@ interface Opts {
   streaming?: boolean
   onPartial?: (text: string, sessionId: string | null, parts: TranscriptParts) => void
   /** Fired when streaming endpointing judges the utterance complete, with
-   *  whether the next utterance had already begun. */
-  onEndpoint?: (nextBegan: boolean) => void
+   *  whether the next utterance had already begun and when this one's sound began,
+   *  where the recognizer told that. */
+  onEndpoint?: (nextBegan: boolean, beganAt?: number) => void
   /** Streaming capture stopped; final corrections may still arrive while typing. */
   onCaptureStop?: () => void
   /** Id of the session/slot that currently owns the mic. Snapshotted the
@@ -351,7 +352,7 @@ export function useVoiceInput(
   )
   const optsEndpoint = opts.onEndpoint
   const streamOnEndpoint = useCallback(
-    (nextBegan: boolean) => { optsEndpoint?.(nextBegan) },
+    (nextBegan: boolean, beganAt?: number) => { optsEndpoint?.(nextBegan, beganAt) },
     [optsEndpoint],
   )
   const streamOnDevice = useCallback(

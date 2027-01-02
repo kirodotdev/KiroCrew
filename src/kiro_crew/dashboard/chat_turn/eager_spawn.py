@@ -623,7 +623,7 @@ def schedule_eager_spawn(
     return task
 
 
-def _slot_binding(slot: "_ChatSlot") -> tuple[str, str, str, str, str, str, int]:
+def _slot_binding(slot: "_ChatSlot") -> tuple[str, str, str, str, str, str, str, int]:
     """The slot bindings an eager handshake bakes into the session it registers.
 
     ONE definition, because two exist to be compared: ``_eager_spawn`` snapshots
@@ -655,6 +655,7 @@ def _slot_binding(slot: "_ChatSlot") -> tuple[str, str, str, str, str, str, int]
         named_store_or_empty(slot.memory_store),
         # The namespace the name is read in: a kind change is a binding change.
         slot.agent_kind,
+        slot.workflow_launch,  # read once, by the start (``launch_setting.apply_pick``)
         slot._approve_for_me_missed_restarts,
     )
 
@@ -690,7 +691,7 @@ class _SlotSessionStart(NamedTuple):
     the session runs on.
     """
 
-    bound: tuple[str, str, str, str, str, str, int]
+    bound: tuple[str, str, str, str, str, str, str, int]
     kiro_agent: str | None
     crew_alias: str
     agent_model: str
@@ -721,7 +722,7 @@ class _SlotBindings(NamedTuple):
     and ``agent_model`` its agent, canonical crew identity and default model.
     """
 
-    bound: tuple[str, str, str, str, str, str, int]
+    bound: tuple[str, str, str, str, str, str, str, int]
     cfg: Any
     bindings: ResolvedBindings
     kiro_agent: str | None
@@ -1098,7 +1099,7 @@ async def _eager_spawn(
                 or app_agent_binding_applies(slot)
             ):
                 return
-            await _consume_pending_reset(state, slot)
+            await _consume_pending_reset(state, slot, holds_for_jobs=True)
             if slot._pending_reset_history_key:
                 # The deferred reset could not land (busy channel turn,
                 # attached children, cold-starting session): pre-warming now
@@ -1293,7 +1294,7 @@ async def _remove_if_bindings_changed(
     slot: "_ChatSlot",
     sessions: Any,
     session_key: str,
-    bound: tuple[str, str, str, str, str, str, int],
+    bound: tuple[str, str, str, str, str, str, str, int],
 ) -> bool:
     """Whether *slot*'s bindings changed while a claim made outside a turn registered its session.
 
@@ -1321,7 +1322,7 @@ async def _keep_claimed_session(
     session_key: str,
     claim: _SlotClaim,
     claimed: tuple[Any, bool, bool],
-    bound: tuple[str, str, str, str, str, str, int],
+    bound: tuple[str, str, str, str, str, str, str, int],
 ) -> bool:
     """Give back a claim of *slot*'s session made outside a turn; whether the session stays.
 

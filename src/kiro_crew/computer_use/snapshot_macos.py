@@ -73,6 +73,7 @@ from kiro_crew.computer_use.types import (
     AX_SELECTED_TEXT,
     AX_SELECTED_TEXT_RANGE,
     AX_SUBROLE,
+    AX_TEXT_ROLES,
     AX_TITLE,
     AX_VALUE,
     AX_VISIBLE_CHILDREN,
@@ -92,6 +93,7 @@ from kiro_crew.computer_use.types import (
     ListRows,
     Snapshot,
     SnapshotRequest,
+    is_sign,
 )
 
 logger = logging.getLogger(__name__)
@@ -232,10 +234,7 @@ MAX_WALK_SECS = 10.0
 # own or gives one to a descendant (an elided container always has a child), so a tree
 # that fits ``max_nodes`` reads exactly as it would with no hold.
 SIBLING_ROWS_HELD = 16
-
-# The attributes a node's value text comes from, first non-empty wins. ``AXTitle`` is
-# not one: the walk reads it once per node, into the record's title.
-_VALUE_ATTRIBUTES: tuple[str, ...] = (AX_VALUE, AX_DESCRIPTION)
+_NO_TEXT = ("", False, False)
 # The attribute naming a control's label element: the static text a form lays out
 # beside a field that has no title of its own (``Name:`` before a text field).
 AX_TITLE_UI_ELEMENT = "AXTitleUIElement"
@@ -1497,7 +1496,7 @@ def _walk(
                 # read-then-redacted: the bytes never enter the process, so no
                 # later bug — a debug log, an exception message, a serialization —
                 # can leak what was never fetched.
-                value, described = ("", False) if secure else _first_text(element)
+                value, described, beside = _NO_TEXT if secure else _first_text(element, role, title)
                 actions = (
                     () if secure else macos_ffi.ax_actions(element, limit=MAX_ACTIONS_PER_NODE)
                 )
@@ -1525,6 +1524,7 @@ def _walk(
                         title=title,
                         value=value,
                         described=described,
+                        beside_sign=beside,
                         actions=actions,
                         depth=depth,
                         secure=secure,
@@ -1878,10 +1878,13 @@ def _traits(element: object, *, secure: bool) -> tuple[str, ...]:
 
 
 def _title(element: object, role: str, *, secure: bool) -> str:
-    """*element*'s title, or the text of the label beside it."""
+    """*element*'s title, or the text of the label beside it, or a field's description."""
     title = macos_ffi.ax_str(element, AX_TITLE)
     if not title and not secure and role in LABELLED_ROLES:
         title = macos_ffi.ax_label_text(element, AX_TITLE_UI_ELEMENT)
+        title = title or (
+            macos_ffi.ax_str(element, AX_DESCRIPTION) if role in AX_TEXT_ROLES else ""
+        )
     return title
 
 
@@ -1889,15 +1892,17 @@ def read_again(element: object, rec: ElementRec) -> ElementRec:
     """*rec* with what names *element* read once more, as :func:`_walk` reads it."""
     role, subrole = macos_ffi.ax_str(element, AX_ROLE), macos_ffi.ax_str(element, AX_SUBROLE)
     secure = _is_secure(role, subrole)
-    value, described = ("", False) if secure else _first_text(element)
+    title = _title(element, role, secure=secure)
+    value, described, beside = _NO_TEXT if secure else _first_text(element, role, title)
     now = replace(
         rec,
         role=role,
         subrole=subrole,
         secure=secure,
-        title=_title(element, role, secure=secure),
+        title=title,
         value=value,
         described=described,
+        beside_sign=beside,
         on=None,
         mixed=False,
     )
@@ -1931,21 +1936,16 @@ def holds_focus(app: AppRef, element: object) -> bool:
                 macos_ffi.release_all([parent] if parent else [])
 
 
-def _first_text(element: object) -> tuple[str, bool]:
-    """First non-empty text attribute of *element* (value, then description), and whether it
-    is the description.
-
-    ``AXTitle`` is never read here: the walk already read it for the title, so a
-    node neither reports the same string twice nor pays a second round trip for a
-    title it found empty. ``AXDescription`` is the last resort: icon-only buttons
-    carry their meaning ONLY there, and without it the model sees an unlabelled
-    button it cannot reason about.
-    """
-    for name in _VALUE_ATTRIBUTES:
-        text = macos_ffi.ax_str(element, name)
-        if text:
-            return text, name == AX_DESCRIPTION
-    return "", False
+def _first_text(element: object, role: str, title: str) -> tuple[str, bool, bool]:
+    """Its value, else its description, whether it is that, and whether a sign stands beside it.
+    A field's *title* (:func:`_title`) is not told twice."""
+    value, sign = macos_ffi.ax_str(element, AX_VALUE), is_sign(role, title)
+    if not value or (sign and is_sign(role, value)):
+        text = macos_ffi.ax_str(element, AX_DESCRIPTION)
+        twice = text == title and role in AX_TEXT_ROLES
+        if text and not twice and not (value and is_sign(role, text.strip())):
+            return text, True, sign and bool(title + value)
+    return value, False, sign and bool(title)
 
 
 def _is_elidable(

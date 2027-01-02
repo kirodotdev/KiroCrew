@@ -242,7 +242,7 @@ def _crew_list_sessions(crew: str, limit: int, session_key: str) -> str:
         if size:
             meta_bits.append(size)
         if r.get("created"):
-            meta_bits.append(f"created {str(r['created'])[:16]}")
+            meta_bits.append(f"created {_utc_minute(r['created'])}")
         lines.append("\n---")
         lines.append(f"**{title}**  ·  `{key}`")
         if meta_bits:

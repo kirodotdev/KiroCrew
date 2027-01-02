@@ -1,5 +1,6 @@
 ---
 title: Connection cards and OAuth apps on one page, MCP Servers on the rail, sharing up top
+summary: "Built by [#34353](https://github.com/kirodotdev/KiroCrew/pull/34353) (Settings > Connections on one page, MCP Servers with sharing on top) and [#36241](https://github.com/kirodotdev/KiroCrew/pull/36241) (MCP Servers is a Customize tab; `/mcp` redirects to `/capabilities?tab=mcp-servers` through `McpRedirect` in `website/src/shell/routes.tsx`). Re-audited 2026-11-14 against `1d08e941b3`. The 2026-12-26 amendment (§7: one Settings tab, one Add button, setup steps in a dialog on Connections) is decided and not built yet."
 status: partial
 author: iamwhatever
 created: 2026-11-10

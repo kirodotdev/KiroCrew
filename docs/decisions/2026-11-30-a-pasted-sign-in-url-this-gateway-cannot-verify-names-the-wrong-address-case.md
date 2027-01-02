@@ -1,5 +1,6 @@
 # A pasted sign-in URL this gateway cannot verify gets an instruction that names the wrong-address case
 
+Summary: A sign-in URL pasted into the banner that does not verify on the Kiro Crew serving the page is still refused, and the banner says the address may reach a different Kiro Crew (for example a forwarded port) or the URL may be cut short, and to make sure the address reaches the one meant and run `kirocrew token` there; other refusals keep their wording; an install id is not decided.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-30
 

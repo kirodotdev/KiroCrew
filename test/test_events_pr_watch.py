@@ -217,6 +217,22 @@ async def test_a_wake_whose_turn_never_reports_stops_the_watch(
     assert stopped.stopped_reason == MONITOR_STOP_COMPLETION_UNAVAILABLE
 
 
+@pytest.mark.asyncio
+async def test_provider_errors_do_not_extend_an_in_flight_wakes_deadline(tmp_path: Path) -> None:
+    world = _World(tmp_path)
+    row_id = await world.arm(_monitor())
+    await world.page(row_id, _event(1, facts(failed=("test",))))
+    [wake] = world.wakes()
+    await world.source.watch_turn(*_wake(wake))
+    world.wall[0] += MONITOR_COMPLETION_EVIDENCE_TIMEOUT_SECS - 1
+    assert not await world.source.on_error(row_id, "transient", TEMPORARY, provider="transient")
+    world.wall[0] += 1
+    assert await world.source.on_error(row_id, "transient", TEMPORARY, provider="transient")
+    [(_, stopped)] = world.stopped
+    assert stopped.stopped_reason == MONITOR_STOP_COMPLETION_UNAVAILABLE
+    assert pr_watch.flight_of(world.row(row_id)["state"]) is None
+
+
 def test_an_incomplete_condition_list_masks_nothing_and_clears_nothing() -> None:
     monitor = _monitor()
     state = pr_watch.new_state(monitor)
@@ -247,13 +263,15 @@ def test_an_incomplete_condition_list_masks_nothing_and_clears_nothing() -> None
 
 
 @pytest.mark.asyncio
-async def test_a_failed_read_counts_against_the_provider_error_budget(tmp_path: Path) -> None:
+async def test_a_failed_read_that_can_heal_never_ends_the_watch(tmp_path: Path) -> None:
     world = _World(tmp_path)
     row_id = await world.arm(_monitor(max_provider_errors=2))
     await world.page(row_id, _event(1, facts(pending=("build",), passed=())))
     assert not await world.source.on_error(row_id, "transient", TEMPORARY, provider="transient")
     assert world.watch(row_id).consecutive_provider_errors == 1
-    assert await world.source.on_error(row_id, "transient", TEMPORARY, provider="transient")
+    assert not await world.source.on_error(row_id, "transient", TEMPORARY, provider="transient")
+    assert world.watch(row_id).consecutive_provider_errors == 2
+    assert await world.source.on_error(row_id, "not_found", TEMPORARY, provider="not_found")
     [(_, stopped)] = world.stopped
     assert stopped.outcome is MonitorOutcome.BLOCKED
 
@@ -886,7 +904,7 @@ async def test_a_first_page_that_finishes_the_watch_is_a_finished_watch(
 async def test_a_first_poll_error_counts_against_the_watch(tmp_path: Path) -> None:
     world = _World(tmp_path)
     row_id = await world.arm(_monitor(max_provider_errors=1))
-    assert await world.source.on_error(row_id, "transient", TEMPORARY, provider="transient")
+    assert await world.source.on_error(row_id, "not_found", TEMPORARY, provider="not_found")
     [(_, stopped)] = world.stopped
     assert stopped.outcome is MonitorOutcome.BLOCKED
 

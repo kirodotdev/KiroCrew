@@ -1,5 +1,6 @@
 # A frame that cannot be checked is left blank in a browser screenshot, and the screenshot is taken
 
+Summary: A frame of a page that cannot be checked for a password or another secret is left blank in the agent's browser screenshot, instead of the whole screenshot being refused; the checks of the secret fields that are seen are unchanged.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-31
 

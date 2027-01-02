@@ -995,12 +995,15 @@ async def _resume_slot_from_history_noted(
                 )
             )
 
-    from kiro_crew.dashboard import restored_rows
+    from kiro_crew.dashboard import restored_rows, slot_window_tail
     from kiro_crew.dashboard.slot_persistence import restore_inputs as inputs
 
     # Read the transcript BEFORE publishing the slot: this await would otherwise
     # expose an empty slot by name, and a concurrent append would land ahead of it.
-    all_messages = await asyncio.to_thread(restored_rows.read, state.conversation_log, history_key)
+    # A large chat reads only its newest window; the older rows page in on scroll.
+    all_messages = await asyncio.to_thread(
+        slot_window_tail.read_resumed, state.conversation_log, history_key, meta
+    )
 
     # Before the folder step below, so a link that cannot be judged refuses with nothing
     # changed. None for an app's own resume, which restores no link.
@@ -1412,17 +1415,23 @@ async def _resume_slot_from_history_noted(
             )
         )
 
+    # The window was chosen on the earlier line. A marker or held note written
+    # since needs every row, so the caller tries again and reads in full.
+    if all_messages.skipped and slot_window_tail.settles_every_row(meta):
+        if request_app:
+            return ResumeOutcome(refusal=_RESUME_APP_NOT_FOUND)
+        return ResumeOutcome(
+            refusal=ResumeRefusal(
+                "this session changed while resuming; open it again", "resume_conflict", 409
+            )
+        )
+
     # Redact only the newest 500 rows -- the live window the next save
     # re-serializes -- before construction. The older frozen prefix is already
     # redacted on disk and only counted, never rewritten, so redacting it would
     # put transcript-sized GIL regex on the loop for bytes that never change.
     # Bounded by the window, so a long transcript costs the same as a short one.
-    all_messages = restored_rows.RestoredRows(
-        _redact_history_rows(all_messages, window_limit=500),
-        all_messages.archived,
-        all_messages.contiguous,
-        all_messages.files,
-    )
+    all_messages = all_messages.with_rows(_redact_history_rows(all_messages, window_limit=500))
     if name in getattr(state, "_slots_under_construction", ()):
         # Another resume of this key is between hydration and publish with the
         # slot retracted (the containment hook's window; the import path's tail

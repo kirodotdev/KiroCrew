@@ -1,5 +1,6 @@
 ---
 title: A Settings choice of the Chrome profile agent tabs open in
+summary: "Nothing built; it changes no code. Settles the trust boundary for a Settings > Browser \"Profile for agent tabs\" choice decided on [#24085](https://github.com/kirodotdev/KiroCrew/issues/24085). Verified at `17406643fe`: the supervisor never runs the person's Chrome binary today (`_user_browser_ws_url` only reads `DevToolsActivePort`), and discovery's Chrome path can come from `PATH` or a home folder, so the launch can't reuse it. Offered on Linux only: a maintainer accepted the residual risk in its open question 5 on 2026-12-30 ([decision](https://github.com/kirodotdev/KiroCrew/pull/35116#issuecomment-8236487949)). macOS and Windows stay unavailable, and Edge is out of scope."
 status: accepted
 author: neilieva
 created: 2026-11-11

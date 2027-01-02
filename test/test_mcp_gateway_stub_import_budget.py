@@ -23,6 +23,7 @@ from pathlib import Path
 
 import pytest
 
+from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 #: Every probe here cold-starts a fresh interpreter, so the module runs on one xdist
@@ -63,6 +64,23 @@ FORBIDDEN_WHEN_BRIDGING = (
     # function that reads it, so that NAME import does not pull
     # ``kiro_crew.agent_sdk`` and its subtree into a bridging stub.
     "kiro_crew.agent_sdk",
+    # The Security Event Log and the owner modules its import loads. A stub only
+    # VERIFIES signed identity mappings, and ``session_pid_sig`` names the key
+    # file from ``trust_root_path`` in a process that never imported the log.
+    "kiro_crew.sel",
+    "kiro_crew.sel_append",
+    "kiro_crew.sel_chain_lock",
+    "kiro_crew.sel_clean_text",
+    "kiro_crew.sel_reader",
+    "kiro_crew.sel_request_provenance",
+    "kiro_crew.sel_rotation",
+    "kiro_crew.sel_trust_root",
+    # Only the gateway writes a mapping, a pipe salt or a cleaned ``mcp.json``,
+    # so each of those writers imports it inside the function that writes. The
+    # probes set ``KIROCREW_HOME``: on the default home a stub still imports it
+    # when ``config_dir()`` rewrites ``~/.kirocrew.breadcrumb``, on Linux and
+    # macOS only when it is missing or stale and on Windows on every start.
+    "kiro_crew.atomic_write",
 )
 
 #: Additionally absent after a bare ``import``: building the Register payload
@@ -97,13 +115,15 @@ STUB_ARGV = [
 
 
 def _run_probe(
-    tmp_path: Path, code: str, *, session_key: bool = True
+    tmp_path: Path, code: str, *, session_key: bool = True, session_token: str = ""
 ) -> subprocess.CompletedProcess:
     """Run ``code`` in a fresh interpreter against this checkout's ``src``.
 
     With ``session_key``, ``CallerContext.from_env`` answers from the environment
     (rung 1, a claimed session). Without it, resolution falls to the warm-pool pid
     mapping (rung 4), which a pre-claim stub takes and which reads ``config_dir``.
+    A ``session_token`` is the per-session token a broker stub carries, whose signed
+    mapping the ladder verifies before it reads either of those.
     """
     env = dict(os.environ)
     env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
@@ -112,6 +132,8 @@ def _run_probe(
         env["KIROCREW_SESSION_KEY"] = "chat-probe"
     else:
         env.pop("KIROCREW_SESSION_KEY", None)
+    if session_token:
+        env[STUB_SESSION_TOKEN_ENV] = session_token
     return subprocess.run(
         [sys.executable, "-B", "-c", code],
         cwd=tmp_path,
@@ -154,6 +176,40 @@ def test_bridging_stub_holds_none_of_the_heavy_modules(tmp_path, session_key):
         "mcp_gateway.read_limits, hashing.format_pool_label), or have the "
         "rewriter hand it over on argv the way the read ceiling arrives."
     )
+
+
+def test_a_stub_that_verifies_its_session_token_holds_none_of_the_heavy_modules(tmp_path):
+    """Verifying the token's signed mapping reads the SEL key without loading the SEL.
+
+    A broker stub carries its session's token, so its Register payload resolves the
+    caller by checking the token's mapping against the SEL trust-root key. The key
+    sits where the gateway creates it, so the verified key also shows the stub reads
+    the file the gateway signs with.
+    """
+    from kiro_crew.session_token_sig import _compute_sig, _sig_path
+
+    home = tmp_path / "crew"
+    root_key = b"k" * 32
+    (home / "trust").mkdir(parents=True)
+    (home / "trust" / "sel_hmac.key").write_bytes(root_key)
+    mapping = _sig_path("probe-token", home)
+    mapping.parent.mkdir()
+    mac = _compute_sig(root_key, "probe-token", "chat-from-token")
+    mapping.write_bytes(f"{mac}\nchat-from-token".encode())
+    code = (
+        "import json, sys\n"
+        "import kiro_crew.mcp_gateway.stub as stub\n"
+        f"args = stub._parse_args({STUB_ARGV!r})\n"
+        "stub._adopt_read_ceiling(args)\n"
+        "payload = stub.build_register_payload(args)\n"
+        "assert payload['session_key'] == 'chat-from-token', payload['session_key']\n"
+        f"forbidden = {list(FORBIDDEN_WHEN_BRIDGING)!r}\n"
+        "print(json.dumps(sorted(m for m in forbidden if m in sys.modules)))\n"
+    )
+    result = _run_probe(tmp_path, code, session_key=False, session_token="probe-token")
+    assert result.returncode == 0, result.stderr
+    resident = json.loads(result.stdout.strip().splitlines()[-1])
+    assert resident == [], f"a stub that verified its session token loaded: {resident}"
 
 
 def test_stub_for_a_crew_server_holds_none_of_the_heavy_modules(tmp_path):

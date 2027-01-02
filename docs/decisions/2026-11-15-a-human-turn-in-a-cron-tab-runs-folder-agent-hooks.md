@@ -1,5 +1,6 @@
 # A message a person types into a cron result tab runs the folder agent's own hooks
 
+Summary: A message a person types into a cron result tab runs the folder agent's own hooks like any chat turn, while a scheduled run still runs none of them and keeps its auto-approvals.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-15
 

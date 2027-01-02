@@ -94,6 +94,7 @@ from kiro_crew.dashboard.transcript_binding import (
     seed_turn_timeout_from_disk,
 )
 from kiro_crew.history import HUMAN_TURN_META_KEY, carry_provenance, is_incognito_transcript
+from kiro_crew.history_listing_async import list_sessions_indexed
 from kiro_crew.history_projection import METADATA_LINE_CORRUPT
 from kiro_crew.history_schema import TURN_ANCHOR_KEY
 from kiro_crew.loop_lock import LoopBoundLock
@@ -1683,7 +1684,7 @@ async def backfill_channel_folder(state: "DashboardState", namespace: str) -> di
 
     loop = asyncio.get_running_loop()
     try:
-        sessions = await loop.run_in_executor(None, log.list_sessions_indexed)
+        sessions = await list_sessions_indexed(log)
     except Exception:
         logger.warning("channel backfill: session listing failed for %s", namespace, exc_info=True)
         report["reason"] = "unavailable"
