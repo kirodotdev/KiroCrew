@@ -408,6 +408,35 @@ async def _run_uninstall(
                 status=409,
             )
 
+        # The kept data must be able to stay, asked here for the same reason. Function-local,
+        # so the routes facade serves no new name.
+        from kiro_crew.apps.manager import kept_data_refusal
+
+        refusal = (
+            await asyncio.get_running_loop().run_in_executor(
+                subprocess_executor(), kept_data_refusal, name
+            )
+            if keep_data
+            else ""
+        )
+        if refusal:
+            sel().log_api_access(
+                caller=caller,
+                operation=operation,
+                outcome="denied",
+                resources=f"app={name}",
+                error=f"kept data cannot stay in place, uninstall aborted: {refusal}",
+            )
+            return web.json_response(
+                {
+                    "error": f"{name} was not uninstalled: {refusal}",
+                    "code": "kept_data_blocked",
+                    "retryable": True,
+                    "app": name,
+                },
+                status=409,
+            )
+
         # Step 1: Cron cleanup is the FIRST uninstall precondition, run BEFORE
         # the (possibly destructive, non-idempotent) onUninstall script and
         # BEFORE the backend is stopped. Uninstall is irreversible: below this
@@ -735,8 +764,8 @@ async def _run_uninstall(
                     uninstall_log.append(f"Cleaned {len(cleaned_deps)} dependency(ies)")
 
         # Step 5: Remove files. Off-loop: rmtree of a large installed tree is
-        # blocking filesystem I/O. (uninstall_app shares the
-        # ``.{name}-data-tmp`` move-aside path with install — covered
+        # blocking filesystem I/O. (uninstall_app works in the
+        # app folder beside the kept ``data/``, as install does — covered
         # by the lifecycle lock held above.)
         #
         # Held under the SHARED config lock because `uninstall_app` also runs
@@ -933,13 +962,14 @@ async def _run_uninstall(
     # The App is gone even if its grant's revoke could not be written. Stop the
     # captured grant directly, without asking the stale record whether it ended.
     from kiro_crew.dashboard.crew_api_response_cancel import (
+        end_grant_turns,
         stop_turns_of_ended_grants,
-        stop_turns_of_grant,
     )
 
     if crew_grant_id is not None:
         try:
-            await stop_turns_of_grant(request, crew_grant_id)
+            # Wrapped up as a revoke is: the owner's queued messages stay, held.
+            await end_grant_turns(request, crew_grant_id)
         except Exception as exc:  # noqa: BLE001 - the App is gone; its token is refused
             logger.warning("could not stop %s's Crew API turns (%s)", name, type(exc).__name__)
     # The captured id is only the latest live grant; an earlier install's grant

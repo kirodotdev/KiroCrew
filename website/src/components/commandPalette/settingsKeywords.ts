@@ -321,6 +321,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.jev-api-key': ['jev key', 'decision model key', 'jev token'],
   'developer.kiro-agent-sub-agents': ['kas sub-agents', 'kas subagents', 'engine sub-agents', 'in-engine subagents'],
   'developer.kiro-managed-environments': ['sso', 'company login', 'single sign-on', 'idc portal', 'remote machine', 'cloud machine'],
+  'developer.channels-tab-on-a-bot-s-card': ['bot channels tab', 'bot connections', 'connect slack to a bot', 'bot wecom connection', 'channels tab'],
   'developer.link-peeks': ['link peeks', 'file link hover', 'hover a file link', 'preview lines on hover', 'peek at a file'],
   'developer.let-agents-control-your-other-sessions': ['agents message other sessions', 'cross session control', 'agents close my chats', 'session control tools', 'drive other sessions'],
   'developer.mcp-sign-in-by-kiro-crew': ['mcp oauth', 'connect github mcp', 'mcp server login', 'sign in to mcp servers', 'mcp login for claude and codex'],
@@ -343,9 +344,11 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.tell-a-chat-when-a-file-or-page-it-follows-changes': ['mcp resource subscriptions', 'watch a file for changes', 'resource updates wake a chat', 'follow a page'],
   'developer.file-and-page-updates-wait-safely-for-a-busy-chat': ['durable resource wakes', 'event service inbox', 'keep updates after restart'],
   'developer.messages-from-other-programs-wait-safely-for-a-busy-chat': ['webhook inbox', 'durable webhook messages', 'keep webhook messages after restart', 'queued webhook messages'],
-  'developer.keep-a-chat-s-loop-check-ins-running-through-a-restart': ['loops on schedule', 'nudge loop survives restart', 'monitor loop quiet time', 'autonudge schedule'],
+  'developer.keep-a-chat-s-loops-running-through-a-restart': ['loops on schedule', 'nudge loop survives restart', 'monitor loop quiet time', 'autonudge schedule'],
   'developer.recheck-scheduled-messages-that-wait': ['wake-up permissions', 'scheduled message check', 'wake policy at claim', 'schedule policy check', 'governance check wake', 'cron capability at claim'],
   'developer.keep-waiting-messages-with-the-chat-s-scheduled-wake-ups': ['webhook wake inbox', 'webhook messages through the chat inbox', 'webhook messages with schedules'],
+  'developer.send-a-recurring-message-missed-while-kiro-crew-was-stopped': ['missed minute at start', 'missed wake-up after restart', 'catch up missed schedule', 'late cron wake'],
+  'developer.resend-work-reports-cut-off-by-a-kiro-crew-restart': ['patrol wake outbox', 'conductor patrol restart', 'work ledger wake on disk', 'patrol wake sent again', 'missed check-in'],
 
   // General: the agent import and the Back up & restore configuration card.
   'general.back-up-restore-configuration': ['import', 'import configuration', 'import settings', 'import config', 'restore', 'restore settings', 'backup', 'export', 'export settings', 'snapshot', 'config snapshot', 'settings snapshot'],
@@ -554,6 +557,7 @@ export const FORMER_NAME_KEYS: Record<string, string> = {
   'computer-use.controls-read-per-window': 'settings.formerNames.max_tree_nodes',
   // A button the switch replaced, not a rename.
   'computer-use.enable-computer-use': 'settings.formerNames.computer_use_step',
+  'developer.keep-a-chat-s-loops-running-through-a-restart': 'settings.formerNames.loop_check_ins',
   // The Remote Crew off card's button, now the Use Remote Crew switch.
   'instances.enable-remote-crew-management': 'pages.settings.instancesPanel.enable_remote_crew_management',
   'voice.animation-while-recording': 'settings.formerNames.dictation_panel',

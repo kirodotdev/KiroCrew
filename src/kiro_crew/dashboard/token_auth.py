@@ -1937,6 +1937,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         fsync_dir,
         retry_read_sharing_window,
     )
+    from kiro_crew.dashboard import app_backend_pass  # noqa: F401
     from kiro_crew.dashboard.app_scope_refusal import (  # noqa: F401
         GrantFacts,
         ScopeRefusal,

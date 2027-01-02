@@ -434,6 +434,7 @@ from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
 from kiro_crew.dashboard.chat_turn.turn_marker import (  # noqa: F401
     _clear_local_turn_marker,
     _gateway_shutdown_requested,
+    _save_local_turn_marker,
     register_turn_observer,
     unanswered_turn_opener,
 )
@@ -477,6 +478,7 @@ from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     variant_from_row,
 )
 from kiro_crew.dashboard.crew_api_app_turn import grant_of as _grant_of
+from kiro_crew.dashboard.crew_api_app_turn import runs_listed_bot  # noqa: F401
 from kiro_crew.dashboard.handlers import (
     MAX_PROMPT_BYTES,
     _find_prompt,

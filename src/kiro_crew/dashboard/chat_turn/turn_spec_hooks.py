@@ -1378,7 +1378,10 @@ async def _fire(
                     # class. The hook store already calls every nonzero
                     # non-2 exit an error (``last_status = "error"``); this
                     # branch gives the gate the matching direction.
-                    injected.append(f"BLOCKED:{r.hook_name}:{detail}")
+                    from kiro_crew.deny_notice import DENY_CAUSE_CHECK_FAILED, HostSaid
+
+                    marker = f"BLOCKED:{r.hook_name}:{detail}"
+                    injected.append(HostSaid(marker, DENY_CAUSE_CHECK_FAILED))
                     logger.error(
                         "Hook %s could not deliver a verdict (%s) - blocking tool",
                         r.hook_name,

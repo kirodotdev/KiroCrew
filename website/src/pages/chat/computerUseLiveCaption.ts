@@ -8,7 +8,7 @@
  *
  * | live view            | its last live frame      | a relayed screenshot | no picture  |
  * |----------------------|--------------------------|----------------------|-------------|
- * | live                 | Read-only (badge: Live)  | -                    | -           |
+ * | live                 | Live view, read-only     | -                    | -           |
  * | paused, waits, ended | the reason, Last live    | the reason, Agent's  | the reason  |
  * |                      | picture <time>           | screenshot <time>    |             |
  * | turned away as off   | Live view stopped:       | Live view is off,    | Live view   |
@@ -18,13 +18,17 @@
  * | Computer Use off or  | Computer Use off (or not | screenshot <time>    |             |
  * | not allowed          | allowed here), Last live |                      |             |
  * |                      | picture <time>           |                      |             |
+ * | on again, no stream  | Live view is on, from    | Live view is on,     | Live view   |
+ * |                      | earlier, Last live       | from earlier,        | is on       |
+ * |                      | picture <time>           | Agent's screenshot   |             |
+ * |                      |                          | <time>               |             |
  * | nothing to say       | Last live picture <time> | Agent's screenshot   | Read-only   |
  * |                      |                          | <time>               |             |
  *
  * A reason names the live view, never the work, and its verb says what comes next:
  * "paused", "waits" and "starts" end by themselves, "stopped" and "off" need the
- * person (what ends each is tabled in the computer use spec). A line whose cure is a
- * switch carries that switch, for the link beside it. A relayed screenshot is the
+ * person (what ends each is tabled in the computer use spec), and say the step or stand
+ * beside it. A line whose cure is a switch carries that switch, for the link beside it. A relayed screenshot is the
  * agent's newest look, not a live frame that stopped.
  */
 import { DESKTOP_AGENT_SCREENSHOTS_HIGHLIGHT_ANCHOR } from '../../hooks/settingHighlightIds'
@@ -51,6 +55,7 @@ const LIVE_REASON_KEY: Record<Exclude<NonNullable<ComputerUseLiveStatus['reason'
   observation_withheld: 'components.computerUseLive.reason_observation_withheld',
   no_desktop_session: 'components.computerUseLive.reason_no_desktop_session',
   screen_locked: 'components.computerUseLive.reason_screen_locked',
+  lock_unreadable: 'components.computerUseLive.reason_lock_unreadable',
   not_responding: 'components.computerUseLive.reason_not_responding',
   not_driving: 'components.computerUseLive.reason_not_driving',
   consent_pending: 'components.computerUseLive.reason_consent_pending',
@@ -102,6 +107,10 @@ const REASON_LINK: Partial<Record<NonNullable<ComputerUseLiveStatus['reason']>, 
   observation_withheld: SCREENSHOTS_SETTING_ID,
 }
 
+/** Reasons an empty card says "No picture." without a password tip: a fact about
+ *  what is shown, not a promise that no picture can come. */
+export const NO_PICTURE_REASONS: readonly ComputerUseLiveStatus['reason'][] = ['observation_withheld', 'no_desktop_session', 'unsupported']
+
 /** Why the stream paused or ended, as catalog text; null while live, with no reason, or
  *  for `not_watched`, which the card itself caused. */
 function reasonLine(reason: ComputerUseLiveStatus['reason']): string | null {
@@ -117,7 +126,10 @@ const clock = (ts: number) => fmtTimeNumeric(ts).replaceAll(' ', '\u00a0')
  * time are then that frame's, else the relayed screenshot's. A stream that says nothing
  * (the card stopped watching, the socket closed, or a new stream has painted nothing
  * yet) leaves the picture to say what it is, and with no picture the line reads
- * "Read-only". A frame that painted is a stream that ran, so once the gateway turns the
+ * "Read-only". A view that is on again after it was off says so and that it waits, since the
+ * agent may be idle and the gateway then sends nothing. It does not say what it waits for: a
+ * step may be using a window already, before the gateway says so. It calls a picture that
+ * shows an earlier one. A frame that painted is a stream that ran, so once the gateway turns the
  * watch away as off that stream stopped; with none it never started, and is off.
  */
 export function cardCaption(live: ComputerUseLiveView, relay: RelayedPicture): CardCaption {
@@ -125,15 +137,16 @@ export function cardCaption(live: ComputerUseLiveView, relay: RelayedPicture): C
   const refused = live.status === null && live.refusal !== null ? REFUSED_AS[live.refusal] ?? null : null
   const reason = live.status === null ? refused : live.status.state === 'live' ? null : live.status.reason
   const link = reason === null ? null : REASON_LINK[reason] ?? null
+  const on = live.turnedOn && live.status === null && refused === null
   if (live.paintedAt !== null && (live.live || !relayNewer)) {
     if (live.live) {
-      return { canvas: true, app: live.app, taken: null, line: i18nT('components.computerUseLiveView.read_only'), link: null }
+      return { canvas: true, app: live.app, taken: null, line: i18nT('components.computerUseLiveView.live_read_only'), link: null }
     }
     return {
       canvas: true,
       app: live.app,
       taken: i18nT('components.computerUseLive.last_live_picture', { time: clock(live.paintedAt) }),
-      line: reasonLine(reason),
+      line: reasonLine(reason) ?? (on ? i18nT('components.computerUseLive.live_view_on_earlier_picture') : null),
       link,
     }
   }
@@ -145,6 +158,7 @@ export function cardCaption(live: ComputerUseLiveView, relay: RelayedPicture): C
     app: relay.appName,
     taken,
     line: (refused === 'live_off' ? i18nT('components.computerUseLive.live_view_off') : reasonLine(reason))
+      ?? (on ? taken === null ? i18nT('components.computerUseLive.live_view_on') : i18nT('components.computerUseLive.live_view_on_earlier_picture') : null)
       ?? (taken === null ? i18nT('components.computerUseLiveView.read_only') : null),
     link,
   }

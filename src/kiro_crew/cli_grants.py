@@ -77,7 +77,15 @@ _BOTS_CHAT: Final = "bots:chat"
 MEMORY_SETTINGS: Final = ("read", "read_write", "none")
 #: The scopes ``create-remote`` may name, as the route accepts them
 #: (``crew_api_owner_remote.SCOPES``), and the days it accepts.
-REMOTE_SCOPES: Final = ("responses:write", "approvals:answer", "bots:manage", "owner:read")
+REMOTE_SCOPES: Final = (
+    "responses:write",
+    "approvals:answer",
+    "bots:manage",
+    "owner:read",
+    "bots:restart",
+)
+#: Those the route gives only together with ``bots:manage`` (its ``NEEDS_MANAGE``).
+REMOTE_NEEDS_MANAGE: Final = frozenset({"bots:restart"})
 REMOTE_DAYS: Final = 30
 REMOTE_DAYS_MAX: Final = 90
 #: Line and paragraph separators that safe_terminal_line leaves as written.

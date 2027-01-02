@@ -1064,6 +1064,7 @@ async def _audit_tool_call(turn: Any, event: Any) -> None:
 
 async def _refuse(turn: Any, provider: Any, event: Any, why: str) -> None:
     """Refuse an ask of a wake turn nothing may post, audited first with reason *why*."""
+    from kiro_crew.deny_notice import DENY_CAUSE_TURN_ENDED, host_reject_kwargs
     from kiro_crew.slack import handler as h
 
     h.sel().log_tool_invocation(
@@ -1075,7 +1076,10 @@ async def _refuse(turn: Any, provider: Any, event: Any, why: str) -> None:
         request_id=event.request_id,
         error=why,
     )
-    await provider.reject_tool(event.request_id)
+    reject_kwargs = host_reject_kwargs(
+        event, f"the turn was ending: {why.replace('_', ' ')}", cause=DENY_CAUSE_TURN_ENDED
+    )
+    await provider.reject_tool(event.request_id, **reject_kwargs)
 
 
 async def _stream(turn: Any, provider: Any, stop_gen: int) -> tuple[bool, bool]:

@@ -1628,6 +1628,8 @@
       "member_pinned_hint": "Bound to this member. The job runs as that member.",
       "approval": "Approval",
       "approval_normal_desc": "Read-only commands run on their own. Tools that make changes ask on an approval card. A job a Bot made while its Profile was on Trust runs without asking while that Profile stays on Trust.",
+      "approval_normal_asks_desc": "Read-only commands run on their own. Tools that make changes ask on an approval card.",
+      "approval_normal_bot_trust_desc": "Tools run without asking while {{bot}}'s Profile is on Trust. Safety rules still apply. Pick Reads to make changes ask.",
       "approval_reads_desc": "Runs read-only commands and searches memory, past chats, skills and knowledge without asking. Changes ask.",
       "approval_trust_desc": "Every tool runs without asking. Safety rules still apply.",
       "approval_afm_unavailable": "Not for scheduled runs",
@@ -1835,7 +1837,12 @@
       "refused_link_destination": "Link not active: its destination can't be opened here.",
       "closed_session_open_failed": "Couldn't open {{name}}.",
       "closed_session_try_again": "Try again",
-      "unclosed_diff_warning": "The formatting broke here. The rest of the reply may appear inside this diff."
+      "unclosed_diff_warning": "The formatting broke here. The rest of the reply may appear inside this diff.",
+      "callout_note": "Note",
+      "callout_tip": "Tip",
+      "callout_important": "Important",
+      "callout_warning": "Warning",
+      "callout_caution": "Caution"
     },
     "markdownToc": {
       "contents": "Contents",
@@ -3457,10 +3464,10 @@
       "reason_blank": "Live view paused: window looks blank",
       "reason_denied_app": "Live view paused: app not allowed",
       "reason_observation_withheld": "Live view stopped: screenshots denied",
-      "reason_no_desktop_session": "Live view stopped: can't reach a desktop",
+      "reason_no_desktop_session": "Live view stopped: can't reach a desktop. Run {{productName}} in a signed-in desktop, or start a private desktop on Linux.",
       "reason_screen_locked": "Live view paused: screen locked",
       "reason_not_responding": "Live view paused: window not responding",
-      "reason_not_driving": "Live view paused: agent idle",
+      "reason_not_driving": "Live view paused: window not in use",
       "reason_consent_pending": "Live view waits for the agent's first screenshot",
       "reason_stalled": "Live view paused: capture too slow",
       "reason_busy": "Live view starts when another one ends.",
@@ -4421,6 +4428,8 @@
         "safety_policy_told_in_turn": "safety policy blocked the call · the agent was told why, in this turn",
         "invalid_name_told_in_turn": "tool name validation blocked the call · the agent was told why, in this turn",
         "hook_fault_told_in_turn": "a hook faulted before the call · the agent was told why, in this turn",
+        "gateway_refused_continuing": "gateway refused the call, not a safety policy · continuation sent automatically",
+        "gateway_refused_told_in_turn": "gateway refused the call, not a safety policy · the agent was told why, in this turn",
         "session_busy_continuing": "session busy · continuation sent automatically",
         "subagents_finished": "Sub-agents finished",
         "summarized_mid_turn_continuing": "summarized mid-turn · continuation sent automatically",
@@ -9929,7 +9938,8 @@
       "dictation_panel": "Dictation panel",
       "max_tree_nodes": "Max tree nodes",
       "slide_to_send": "Slide up and right to send",
-      "streaming": "Streaming"
+      "streaming": "Streaming",
+      "loop_check_ins": "Keep a chat's Loop check-ins running through a restart"
     }
   },
   "uiLocations": {
@@ -10393,7 +10403,7 @@
       "needs_computer_use": "Needs Computer Use",
       "step_shortcut": "Shortcut",
       "shortcut_off": "Off",
-      "screenshots": "Screenshots in Ask {{productName}}",
+      "screenshots": "Screenshots and live view in Ask {{productName}}",
       "speak_replies": "Speak replies",
       "start_mode": "Approval mode for new chats",
       "start_mode_capped": "Off while {{setting}} is stricter.",
@@ -10432,6 +10442,21 @@
     }
   },
   "decisionCards": {
+    "command_allow_title": "Allow this command?",
+    "command_allowed": "Allowed",
+    "command_hidden": "Command, secrets hidden",
+    "command_lines": "{{n}} lines",
+    "command_locked": "Exact command",
+    "command_more": "{{n}} more waiting",
+    "command_more_below": "More below",
+    "command_open_chat": "Open chat",
+    "command_reading": "Reading this request",
+    "command_rejected": "Rejected",
+    "command_said": "{{name}} says: <words/>",
+    "command_trusted": "Trusted",
+    "tool_allow_title": "Allow this tool call?",
+    "tool_locked": "Exact request",
+    "tool_request": "Request",
     "all_answered": "All answered",
     "change_after": "After",
     "change_before": "Now",
@@ -10479,6 +10504,9 @@
     "type_reply": "Type a reply",
     "typed_placeholder": "Your reply…",
     "viewing": "Viewing",
-    "your_reply": "Your reply"
+    "your_reply": "Your reply",
+    "command_asks": "{{name}} wants to run",
+    "tool_asks": "{{name}} wants to do",
+    "tool_hidden": "Request, secrets hidden"
   }
 }

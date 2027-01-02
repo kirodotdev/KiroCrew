@@ -22,12 +22,12 @@
  * `stopped-off` and `stopped-disabled` are a live frame whose stream ended because the live
  * view or Computer Use was turned off. `back-on` goes on from `stopped-off`: the person
  * leaves the chat, turns the live view on and comes back, and the agent has not acted
- * since. `unsupported` is a desktop that cannot stream, over
+ * since, so the line says the view is on. `unsupported` is a desktop that cannot stream, over
  * the agent's screenshot, `reason-<reason>` a live frame over that wire reason (`screen_locked`,
  * `not_driving` and so on; `&expand=1` opens it full screen,
  * `&app=1` shows it in the Mac app that offers the desktop agent's setup), and `first-shot` waits for that screenshot before the first frame.
  * `first-denied` and `first-no-desktop` are the first seconds of a run whose frames cannot leave: no
- * picture and no stream, only the reason.
+ * picture can come and no stream runs, so the empty picture drops its "yet" and its tip.
  *
  * `compare` puts a browser turn with its live card above the desktop turn, both
  * running, only so the two cards can be read side by side. `sticky` puts the chat in
@@ -65,6 +65,7 @@ import { computerUseLiveStore } from '../src/hooks/useComputerUseLive'
 import { encodeLiveFrame } from '../src/live/liveFrame'
 import { browserLiveStore } from '../src/hooks/useBrowserLive'
 import type { DecodedBrowserFrame } from '../src/hooks/useBrowserLive.frame'
+import { PREVIEW_ASK_KIRO_CREW, setPreviewFlag } from '../src/utils/previewFlags'
 import '../src/index.css'
 
 const params = new URLSearchParams(location.search)
@@ -100,6 +101,7 @@ browserLiveStore.__setWritesForTests({
 
 // The desktop agent's Mac app: the one window whose Settings show that agent's setup.
 if (params.get('app') === '1') {
+  setPreviewFlag(PREVIEW_ASK_KIRO_CREW, true)
   window.desktopAgentAPI = { getConfig: async () => ({ enabled: false, hotkey: '', suggested: 'Alt+Space', offered: true }) } as unknown as DesktopAgentAPI
 }
 
@@ -109,7 +111,7 @@ const user = (text: string): ChatMessage => ({ role: 'user', content: text, cls:
 const call = (id: string, tool: string, label: string): ChatMessage =>
   ({ role: 'tool', content: `🔧 ${label}`, cls: '', ts: ts(), meta: { tool_call_id: id, tool_name: tool } })
 const entry = (id: string, text: string, purpose: string, output: string | null) =>
-  ({ type: 'tool', tool_call_id: id, text, purpose, input: '{}', output, ts: 1_797_000_000_000 })
+  ({ type: 'tool', tool_call_id: id, text, purpose, input: '{}', output, ts: Date.now() - 4_000 })
 
 const DESKTOP_ASK = user('Open TextEdit and write up the notes from this morning')
 const EARLIER = [
@@ -144,8 +146,9 @@ const store = configureStore({
         entry('br-2', 'browser', 'Pick the rectangle tool', null),
         entry('cu-1', 'computer_get_state', 'Read the TextEdit window', 'ok'),
         entry('cu-2', 'computer_click', 'Click into the document', 'ok'),
-        // The ended turn's last call returned; a running one's is still out.
-        entry('cu-3', 'computer_type_text', 'Type the notes', scene === 'ended' ? 'ok' : null),
+        // The last call returned in an ended turn, and in one that left the window: the gateway
+        // says `not_driving` seconds after it. Any other running turn's is still out.
+        entry('cu-3', 'computer_type_text', 'Type the notes', scene === 'ended' || scene === 'reason-not_driving' ? 'ok' : null),
       ],
     },
   },

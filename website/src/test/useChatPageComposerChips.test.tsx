@@ -275,6 +275,24 @@ describe('the inherited model a slot shows', () => {
     await waitFor(() => expect(provider.resolveModel).toHaveBeenCalledWith('builder', undefined, undefined))
   })
 
+  it('pins an old advertised [ultra] pair as itself and tells it apart from the bare model', () => {
+    const astra = 'us.openai.gpt-6.3-astra'
+    const member = { name: 'builder', kiro_agent: 'kirocrew', workspace: 'default', memory_store: 'default', selection_kind: 'member' as const }
+    const pair = {
+      availableModels: [{ name: `${astra}[high]` }, { name: `${astra}[ultra]` }] as never,
+      codexPairModels: true,
+    }
+    const pinned = harness({ ...pair, currentSlot: { key: 'slot-u', agent: 'builder', model: `${astra}[ultra]` } as ChatSlot })
+    expect(pinned.hook.result.current._modelPinActive).toBe(`${astra}[ultra]`)
+    const bare = harness({
+      ...pair,
+      currentSlot: { key: 'slot-v', agent: 'builder', model: astra } as ChatSlot,
+      installedAgents: [{ ...member, model: `${astra}[ultra]` }] as never,
+    })
+    expect(bare.hook.result.current._modelPinActive).toBe(astra)
+    expect(bare.hook.result.current._modelPinPinned).toBe(false)
+  })
+
   it('asks in the namespace the slot was stamped in, as its turn resolves the name', async () => {
     const { opts, hook } = harness()
     const provider = opts.provider as unknown as { resolveModel: ReturnType<typeof vi.fn> }

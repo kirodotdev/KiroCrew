@@ -44,7 +44,7 @@ import { CARD_FINISHED_STATUSES, cardSlots, type CardStatus } from '../api/cards
 import { useQuery } from '@tanstack/react-query'
 import { membersRosterQuery } from '../api/membersQuery'
 import { useChangeCards } from './useChangeCards'
-import ChangeCard from './ChangeCard'
+import ChangeCard from './lazyChangeCard'
 import { CardAuthorContext, cardProposer, useCardAuthor } from './cardAuthor'
 import { useCardCorners } from './cardCorners'
 import GuideOfferCard from '../guide/GuideOfferCard'

@@ -647,6 +647,8 @@ in a pop-out window or in a chat inside an app, some of it does not apply.
   one connection all Bots share. With this on, you can enter a separate Bot ID for each Bot.
 - **Bot messaging**: Channels and DMs where your bots and people talk. Restart Kiro Crew after
   turning it on or off.
+- **Channels tab on a Bot's card**: A Bot's chat app connections move from its Profile tab to a
+  Channels tab, with a page for each one. Nobody can reach a new connection until you add a person.
 - **Explore**: Adds Explore to the top bar: features to try and your progress. A new chat can also
   show a Try today card. Both also need the Explore switch under Settings → General.
 - **Ask Kiro Crew**: Lets the Mac desktop app open a small panel over the app you are using, where
@@ -741,10 +743,11 @@ in a pop-out window or in a chat inside an app, some of it does not apply.
     either way. It needs a chat inbox on this computer, and the row says when one is missing.
     With either switch off, nothing new waits there, and what already does still runs. A change
     takes effect after a restart.
-- **Keep a chat's Loop check-ins running through a restart**: A Loop check-in is a chat waking
-  itself when quiet. A change takes effect after a restart. Running ones can move then. Only plain
-  check-ins move, not PR, gated, judged, work-ledger, patrol or channel loops. Turning it off
-  changes new ones. Moved ones keep running.
+- **Keep a chat's loops running through a restart**: A loop is the check-in Start loop in the
+  Loop popover sets: the chat waking itself when quiet. A change takes effect after a restart.
+  Running loops can switch then. Only plain loops switch, not PR, gated, judged, work-ledger,
+  patrol or channel loops. Off, a restart can pause a new loop until you press Resume loop in the
+  Loop popover; loops that already switched keep running.
 - **Recheck scheduled messages that wait**: These are messages a chat scheduled for itself. On,
   each is checked again when it reaches the chat, also while the chat is closed, and one that is
   no longer allowed does not run. Off, they are checked only when they are sent. A change takes

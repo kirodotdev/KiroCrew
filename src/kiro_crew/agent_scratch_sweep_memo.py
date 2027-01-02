@@ -8,7 +8,10 @@ memory only, so that a wake does not repeat work whose answer can only be "keep"
   younger than the hold the tree's owner marker gives this wake (:meth:`Wake.hold`: the
   grace, or the week for a tree a chat binding names), not ahead of this wake's clock,
   and the tree's top folder is unchanged, the tree is kept with no walk. A clock set
-  back behind that write walks the tree again. A write only moves a tree's newest time
+  back behind that write walks the tree again. So is a tree an earlier wake kept for a
+  process that could not be inspected, while that process still cannot be and the write
+  is younger than ``agent_scratch._HIDDEN_USER_IDLE_SECONDS``
+  (:meth:`Wake._kept_for_hidden`). A write only moves a tree's newest time
   forward, so a walk could find it only younger. A change that moves it back (a file
   overwritten with an old mtime by ``cp -p``, ``tar -x`` or ``rsync -t``, coarse mtimes)
   can delay a reclaim by at most one hold, never bring one forward.
@@ -40,7 +43,7 @@ import time
 from collections.abc import Iterable
 from pathlib import Path
 
-from kiro_crew import agent_scratch, platform_compat
+from kiro_crew import agent_scratch, agent_scratch_hidden, platform_compat
 from kiro_crew.agent_scratch_errors import ScratchBoundaryError
 
 logger = logging.getLogger(__name__)
@@ -50,10 +53,10 @@ logger = logging.getLogger(__name__)
 #: delete of a tree the sweep logs the next ones at DEBUG: about once a day, not on
 #: every hourly wake.
 _REFUSED_RETRY_SECONDS = 24 * 3600.0
-#: How far a filesystem may stamp a write the refusal made past the clock read after it,
-#: added to the retry's key: FAT rounds a write time up to 2 s, CPython 3.12 on Windows
-#: reads a 15.6 ms tick, and ``st_mtime`` and ``time.time()`` build one instant into
-#: floats that differ in the last bit.
+#: How far a filesystem may stamp a write past the clock read after it, added to the key
+#: of a refused delete's retry and allowed by a one-tree sweep, which has no idle wait:
+#: FAT rounds a write time up to 2 s, CPython 3.12 on Windows reads a 15.6 ms tick, and
+#: ``st_mtime`` and ``time.time()`` build one instant into floats that differ in the last bit.
 _STAMP_SLACK_SECONDS = 2.0
 #: Each tree a full-sweep walk read, by path: its top folder's (device, inode, mtime_ns,
 #: ctime_ns), read before the walk, and the newest write the walk found. Only trees the
@@ -128,9 +131,10 @@ class Wake:
 
         The sweep's clock, so the caller keeps the tree, in two cases: with no walk, while
         the newest write an earlier walk found is not ahead of this wake's clock, is younger
-        than the hold the tree's owner marker gives (:meth:`_hold_before_walk`), and the top
-        folder is unchanged; and after a walk, while a refused delete of the tree waits for
-        its retry. Otherwise what the walk found.
+        than the hold the tree's owner marker gives (:meth:`_hold_before_walk`) or the
+        longer one of :meth:`_kept_for_hidden`, and the top folder is unchanged; and after a
+        walk, while a refused delete of the tree waits for its retry. Otherwise what the walk
+        found.
         """
         if self.only is not None:
             return agent_scratch._tree_newest_mtime(child, fallback=self.reference)
@@ -140,7 +144,8 @@ class Wake:
         if (
             held is not None
             and mark == held[0]
-            and 0 <= self.reference - held[1] < self._hold_before_walk(child)
+            and (idle := self.reference - held[1]) >= 0
+            and (idle < self._hold_before_walk(child) or self._kept_for_hidden(child, idle))
         ):
             return self.reference
         newest = agent_scratch._tree_newest_mtime(child, fallback=self.reference)
@@ -149,6 +154,24 @@ class Wake:
         else:
             _WALKED.pop(key, None)
         return self.reference if _refusal_waits(key, newest, self.reference) else newest
+
+    def _kept_for_hidden(self, child: Path, idle: float) -> bool:
+        """Whether the process the last wake kept *child* for still cannot be inspected, with
+        *child* unwritten for only *idle* seconds; it is logged as kept then.
+
+        It asks about that one process and lists none, so the sweep's process-table read
+        still comes after its first walk. Once that process ends, the tree is walked and
+        judged afresh."""
+        held = agent_scratch._KEPT_WARNED.get(child.name)
+        if (
+            held is None
+            or held[3]  # kept for a use that was seen: the sweep looks again
+            or idle >= agent_scratch._HIDDEN_USER_IDLE_SECONDS
+            or not agent_scratch_hidden.still_hidden(held[0], held[1])
+        ):
+            return False
+        agent_scratch._log_kept(child.name, held[0], True, self.reference, seen=False)
+        return True
 
     def _hold_before_walk(self, child: Path) -> float:
         """:meth:`hold` for *child* from its owner marker; the grace when the marker names no

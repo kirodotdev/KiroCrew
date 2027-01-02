@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import itertools
 import json
 import logging
 import math
@@ -45,6 +46,7 @@ from kiro_crew.dashboard.handlers._shared import (
     strip_control_characters,
     vector_memory_for_store,
 )
+from kiro_crew.decisions.scan_text import UnreadDepthError, escape_layers
 from kiro_crew.executors import run_in_embed_pool, run_with_recall_deadline
 from kiro_crew.sel import sel
 
@@ -68,6 +70,8 @@ BODY_MAX: Final = 25 * 1024
 #: The recall's character budget, the one the dashboard's recall route passes.
 RECALL_CAP: Final = 3000
 _FIELDS: Final = frozenset({"query", "limit"})
+#: What stands in a row for a body that is not certified.
+_WITHHELD: Final = "[REDACTED: withheld memory]"
 
 
 class _Invalid(Exception):
@@ -113,20 +117,19 @@ def _score(row: dict[str, Any]) -> float:
 
 def _certified_memory_text(text: str) -> str:
     """Return *text* unchanged only when it and every decoded layer are certified."""
-    decoded = text
-    for layer in range(64):
-        # Certify exactly what leaves: stripping an original control character can
-        # create an escape that was absent from the chain checked here.
-        # Later layers may drop decoded `\b` or `\f` in benign paths and regexes.
-        expected = text if layer == 0 else strip_control_characters(decoded)
-        if _redact_memory_field(decoded) != expected:
-            break
-        following = memory_v2.decode_json_escapes(decoded)
-        if following == decoded:
-            return text
-        decoded = following
     # Bound work on untrusted escape nesting; keep the row but not an unchecked body.
-    return "[REDACTED: withheld memory]"
+    layers = itertools.chain((text,), escape_layers(text, memory_v2.decode_json_escapes, 64))
+    try:
+        for layer, decoded in enumerate(layers):
+            # Certify exactly what leaves: stripping an original control character can
+            # create an escape that was absent from the chain checked here.
+            # Later layers may drop decoded `\b` or `\f` in benign paths and regexes.
+            expected = text if layer == 0 else strip_control_characters(decoded)
+            if _redact_memory_field(decoded) != expected:
+                return _WITHHELD
+    except UnreadDepthError:
+        return _WITHHELD
+    return text
 
 
 def rows(result: dict[str, Any], limit: int) -> list[dict[str, Any]]:

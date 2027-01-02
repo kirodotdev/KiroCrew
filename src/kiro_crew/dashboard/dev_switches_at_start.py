@@ -5,8 +5,9 @@ switch whose saved value differs from the one the running gateway started with.
 :func:`record` runs on the orchestrator's boot config, and ``GET /api/status``
 reports :func:`at_start`. Only a switch that waits for a gateway restart
 (``config.schema.requires_restart``: ``channel_servers.webhook_inbox``,
-``channel_servers.loops_on_schedule``, ``channel_servers.wake_policy_at_claim`` and
-``channel_servers.webhook_wake_inbox``) is
+``channel_servers.loops_on_schedule``, ``channel_servers.wake_policy_at_claim``,
+``channel_servers.webhook_wake_inbox``, ``channel_servers.missed_minute_at_start`` and
+``channel_servers.patrol_wake_outbox``) is
 reported;
 the three ``mcp_gateway`` switches apply on the running gateway, so the page has
 nothing to compare them with and tags none of them. A restart re-runs the process,
@@ -31,6 +32,8 @@ DEV_SWITCH_KEYS: tuple[str, ...] = (
     "channel_servers.loops_on_schedule",
     "channel_servers.wake_policy_at_claim",
     "channel_servers.webhook_wake_inbox",
+    "channel_servers.missed_minute_at_start",
+    "channel_servers.patrol_wake_outbox",
 )
 
 
@@ -40,6 +43,8 @@ class _Snapshot:
     wake_inbox: bool | None
     #: Whether a chat inbox on this computer starts: what webhook messages through it need.
     local_wake_inbox: bool | None = None
+    #: When the gateway's boot recorded this (``time.time``): where its start is measured from.
+    at: float = 0.0
 
 
 _at_start: _Snapshot | None = None
@@ -55,11 +60,14 @@ def _read(cfg: Any, path: str) -> bool:
 def record(cfg: Any, *, no_crons: bool = False) -> None:
     """Keep the switches and chat wake inbox availability from the gateway's boot config
     (*no_crons*: started with ``--no-crons``, which holds back the local default inbox)."""
+    import time
+
     global _at_start
     _at_start = _Snapshot(
         {path: _read(cfg, path) for path in DEV_SWITCH_KEYS},
         _wake_inbox(cfg),
         _local_wake_inbox(cfg, no_crons),
+        time.time(),
     )
 
 
@@ -109,6 +117,11 @@ def at_start() -> dict[str, bool] | None:
     from kiro_crew.config.schema import requires_restart
 
     return {path: on for path, on in _at_start.switches.items() if requires_restart(path)}
+
+
+def started_at() -> float | None:
+    """When this gateway's boot recorded its switches, or None before :func:`record`."""
+    return None if _at_start is None else _at_start.at
 
 
 def started_on(path: str) -> bool:

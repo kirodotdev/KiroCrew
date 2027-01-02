@@ -14,7 +14,7 @@ import pytest
 from redaction_structured_cases import github_classic
 
 from kiro_crew import platform_compat
-from kiro_crew.browser_harness import frames, install, live_hub, ops
+from kiro_crew.browser_harness import build_deps, frames, install, live_hub, ops
 from kiro_crew.dashboard.handlers.browser_harness_status import stop_browser_harness_install
 from kiro_crew.testing.wait import async_wait_until, wait_until
 
@@ -184,7 +184,10 @@ async def test_live_redactor_failure_drops_event(monkeypatch) -> None:
     assert sent == []
 
 
-def test_stop_between_steps_prevents_pip_and_marker(tmp_path: Path) -> None:
+def test_stop_between_steps_prevents_pip_and_marker(tmp_path: Path, monkeypatch) -> None:
+    # As on a host the locked wheels cover: a host that would have to build pillow
+    # and cannot is refused before the venv step, so the stop would never be checked.
+    monkeypatch.setattr(build_deps, "refusal_for_this_host", lambda: None)
     stop = threading.Event()
     calls: list[Any] = []
 

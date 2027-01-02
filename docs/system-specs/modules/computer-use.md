@@ -1384,13 +1384,18 @@ and `policy.check_app` honours an entry that matched by name only when the drive
 - **macOS and Linux** keep the plain name match for now: the macOS driver will anchor a
   ref on its code signature, and Linux will anchor with the native Linux driver. The
   macOS bundle id is read from the `Info.plist` of the nearest `.app` above the program.
-  A program with no `.app` above it, such as the administrator sign-in prompt's in
+  At each start Chrome makes a copy of itself, `<Name>.app.bundle`, with its program file
+  linked into it, and macOS then names the running program by either. So with no `.app`
+  above the program, a nearest `.bundle` with that ending counts as the app.
+  A program in any other `.bundle`, such as the administrator sign-in prompt's in
   `SecurityAgent.bundle`, keeps an empty `bundle_id`; the id of the nearest `.bundle`
   goes into `AppRef.program_bundle_id`, which only the deny paths read
   (`policy.denied_rule_for`, and the `extra_denied_apps` step of `check_app`). Name
   resolution, the launch lookup and the allow-list do not read it, and the app list
   shows such a program by its name; a program a deny refuses by that id is left out of
-  the list, as any refused app is. So that id can only add a refusal. The
+  the list, as any refused app is. So that id can only add a refusal. A `bundle_id` is
+  kept for 60 seconds, a missing one only for a program in no app, so that one failed
+  read does not hold a deny by id off that long. The
   `verify_anchor` default names those two platforms and refuses every other platform
   and every anchor kind it does not know. A backend with no driver
   (`UnsupportedBackend`, which is also what a built-in driver that fails to load leaves)
@@ -4276,7 +4281,9 @@ again once the app is idle and that a larger budget does not help, because a lar
 budget only makes the next walk longer. For the cuts a budget does not lift,
 `walk_stop.window_note` replaces `TRUNCATED_WINDOW_NOTE`, which asks for a higher
 budget, with `CUT_WINDOW_NOTE`, which points at the tree's own note. A walk that
-records no code (the Linux driver, a backend-built snapshot) keeps the plain
+records no code (a backend-built snapshot, and the Linux driver but for `unseen`, parts
+left out that may be in view, and `unchecked`, parts that could not be checked for a
+password field) keeps the plain
 `[tree truncated at N nodes]`. The element lookup's early stop records none, since
 its walk is never shown. Pinned by `test_computer_use_walk_stop.py`, which also runs
 each walk's reason through its snapshot builder.
@@ -5306,7 +5313,7 @@ import, and no public method raises.
   `disabled`, until a card's post passes with Computer Use on again. A frame held by the floor or
   the desktop PAUSES the stream instead (`secure_field`, `walk_incomplete`,
   `window_unavailable`, `minimized`, `blank`, `denied_app`, `observation_withheld`,
-  `no_desktop_session`, `screen_locked`, `not_responding`): no frame leaves, ticks drop
+  `no_desktop_session`, `screen_locked`, `lock_unreadable`, `not_responding`): no frame leaves, ticks drop
   to the idle rate,
   and the first passing frame resumes it. Only the Windows source names
   `not_responding`, and only the Windows and Linux sources name `minimized`; on macOS a
@@ -5421,7 +5428,9 @@ window that moved, resized, closed or changed owner in between drops the frame
 (`window_unavailable`), and a NULL image is `window_unavailable` too. A frame the capture
 attached leaves on the walk after it (`floors.capture_between_walks`), so a password
 field that appeared before the capture pauses the stream `secure_field` with that frame
-unsent, and that walk is kept as the walk before the next frame's capture. The JPEG stays in memory: no file, no index entry, no relay. Nothing on the path sends input or moves the
+unsent, and that walk is kept as the walk before the next frame's capture. Before the frame
+leaves, the lock is read again the same way, and a screen that locked during the tick drops
+it (`screen_locked`). The JPEG stays in memory: no file, no index entry, no relay. Nothing on the path sends input or moves the
 pointer, and a fault in the walk or the read is a held frame, not an exception.
 Without the Accessibility grant the walk sends no request (its application element is
 `macos_ffi.AX_NOT_GRANTED`) and fails as a refused read did, so the frame is held
@@ -5453,7 +5462,8 @@ model's `capture_snapshot_image` before the spool: `PrintWindow` into a DIB, nev
 (`window_is_live`, `window_bounds`, `window_pid`, through
 `capture_identity.capture_unchanged`), so a window that moved, resized, closed or
 changed owner in between drops the frame (`window_unavailable`), and a frame the capture
-attached leaves on the walk after it (`floors.capture_between_walks`), as on macOS. The
+attached leaves on the walk after it (`floors.capture_between_walks`), as on macOS, once
+`input_desktop_reachable` was asked again: a definite no drops it (`screen_locked`). The
 JPEG stays in memory, nothing sends input, and a fault is a held frame. The walk runs on the hub's
 thread, which enters the MTA and builds its own UI Automation client as dispatch
 threads do; `live_capture_needs_consent` stays false, since Windows asks no capture
@@ -5490,8 +5500,8 @@ gateway's environment names no display server, reading it runs the search for th
 desktop's display (`x11_discovery.session_env`), bounded here by one tick's deadline
 (`LIVE_TICK_DEADLINE_SECS`) instead of `CLASSIFY_DEADLINE_SECS`. Each tick opens its own X session and, before any read of
 the window, asks whether the screen is locked (`computer_use/linux_screen_lock.py`,
-`screen_locked`). The probe asks everyone who may know, and one of them saying locked is
-enough:
+`lock_reason`). The probe asks everyone who may know, and one of them saying locked is
+enough (`screen_locked`):
 
 - **xscreensaver**, through its `_SCREENSAVER_STATUS` property on the root window of the
   display the tick opened, always that of screen 0. Its first word is the atom `LOCK` or `BLANK`, or 0 while the
@@ -5509,7 +5519,7 @@ enough:
   A session bus that is another user's is passed over, such as one from a
   `DBUS_SESSION_BUS_ADDRESS` taken from their environment: it says nothing about this
   user's screen. One session bus of this user's own (`DBusConnection.owner`)
-  must still have answered, else the screen reads as locked: the system bus, which lets
+  must still have answered, else the lock is unreadable: the system bus, which lets
   everybody in, does not count where a session address names it, by that path or a link. An owner whose `GetActive` is not
   there (`SAVER_HAS_NO_QUESTION`, as GNOME's and xscreensaver's idle-inhibit owners of the
   freedesktop name answer) says nothing, as long as another owner on that bus does, or
@@ -5529,7 +5539,8 @@ enough:
   nothing: the login manager on it speaks for every user.
 
 A source is passed over only where it is proven to say nothing about this screen. This is
-the whole list, and every other outcome is `screen_locked`:
+the whole list. Every other outcome holds the frame as a lock does, as `lock_unreadable`,
+since nobody said that the screen is locked:
 
 | Source | Passed over when |
 |---|---|
@@ -5544,11 +5555,11 @@ the whole list, and every other outcome is `screen_locked`:
 absence, so its other callers see what they saw; any other errno, such as `EACCES` or
 `EMFILE`, stays a plain `DBusConnectError`, also in a list whose other entries are absent.
 An address this client cannot use (`tcp:`, `unixexec:`, `autolaunch:`, a malformed entry)
-names a bus nobody asked, so it is a lock too. The system bus counts as root's
+names a bus nobody asked, so it holds the frame too. The system bus counts as root's
 whatever account its daemon runs as: the kernel names the uid that began to listen.
 
-A confined gateway therefore stays paused, and the card says "screen locked" whatever the
-screen does: one that AppArmor, SELinux or a file mode keeps from the system bus socket
+A confined gateway therefore stays paused, and the card says "can't check the screen lock"
+whatever the screen does: one that AppArmor, SELinux or a file mode keeps from the system bus socket
 (`EACCES`), and one in a user namespace that does not map root, such as a rootless
 container with the host's socket mounted, where the socket's owner reads as the overflow
 uid and the client refuses it before it sends anything. The login manager there may hold a
@@ -5558,10 +5569,10 @@ system bus, and a filtering bus proxy that hides a name reads as a name nobody o
 
 On the private desktop only the bus its environment names is asked (`own_bus_only`), and
 its own display: never the per-user `/run/user/<uid>/bus` nor the login manager, which
-speak for the real desktop, so a private bus that does not connect reads as locked. The
+speak for the real desktop, so a private bus that does not connect holds the frame. The
 probe fails closed: no session bus of this user's at all, one that is busy or refuses us,
 any other error, a reply of another shape, a call past the probe's bound, and a bus with
-an owner and no answer are all `screen_locked`. A desktop where nobody has anything to
+an owner and no answer are all `lock_unreadable`. A desktop where nobody has anything to
 say streams, as the private desktop does. So does one whose locker tells no one, such as
 i3lock or slock started without xss-lock: only the capture's obscured check below holds
 the frame while its lock window covers the app's. A user with two desktops on one
@@ -5570,8 +5581,11 @@ so, which each display has of its own. Every call carries `NO_AUTO_START`, the c
 closed before the probe returns, and the probe is bounded by `LIVE_LOCK_PROBE_SECS`
 (0.5 s) inside the tick's deadline, so a screen saver that does not answer pauses the
 stream instead of stalling it. `LiveLockReads` keeps one answer for
-`LIVE_LOCK_REUSE_SECS`, one tick at the highest rate (0.2 s), so the bus is asked at most
-once a tick across every stream. The tick then lists the window, and walks it with
+`LIVE_LOCK_REUSE_SECS`, one tick at the highest rate (0.2 s), so a tick
+starts on a kept answer when one is that new. A frame about to leave is never judged on a
+kept one: `LiveLockReads.reason(fresh=True)` asks again once a JPEG is there to send,
+inside the same deadline, drops it unless the screen is known to be open, and keeps that
+answer for the next tick. The tick then lists the window, and walks it with
 AT-SPI at the session's budget through `LinuxBackend._walk_window`, the
 one walk `LinuxBackend.snapshot` also takes (or uses the walk kept from the last frame,
 as on macOS). The live walk writes no index and keeps no refs: `_remember` is never
@@ -5718,8 +5732,8 @@ closes, that frame stays with the time it was painted, also while the tab is hid
 While the canvas shows it, the card names its `app`, so a stream that follows another
 app the agent read without a screenshot never sits under the app of the last
 screenshot. The live badge says "Live" and shows only while the stream is live, so a
-relayed screenshot is never called live, and the line beside it then says "Read-only"
-alone. A live frame that no longer updates reads "Last live picture
+relayed screenshot is never called live, and the line under a live frame says "Live view,
+read-only" (`components.computerUseLiveView.live_read_only`). A live frame that no longer updates reads "Last live picture
 <time>" (`components.computerUseLive.last_live_picture`), after the reason from the catalog
 (`components.computerUseLive.*`, text nodes only) when there is one, or after "Live view
 stopped: turned off in Settings" once the gateway turned the watch away as `live_off` (a
@@ -5729,7 +5743,7 @@ frame that stopped: it reads "Agent's screenshot <time>"
 (`components.computerUseLive.agent_screenshot`) in the same place, and the app is its
 own. A reason names the live view, not the work, and its verb says what comes next:
 "paused", "waits" and "starts" end by themselves, "stopped" and "off" need the
-person. What ends each reason, read from the code that raises it:
+person, and say the step or have it beside them where the person has one. What ends each reason, read from the code that raises it:
 
 | Reason | Words | Said by | Stream needed | In the first seconds | What ends it |
 |---|---|---|---|---|---|
@@ -5739,15 +5753,16 @@ person. What ends each reason, read from the code that raises it:
 | `minimized` | Live view paused: window minimized | a tick | yes | from the first tick | the window is shown again, by the agent or the person |
 | `blank` | Live view paused: window looks blank | a tick | yes | from the first tick | the window draws something |
 | `denied_app` | Live view paused: app not allowed | a tick | yes | from the first tick | the agent drives an app the policy allows |
-| `screen_locked` | Live view paused: screen locked | a tick | yes | from the first tick | the screen is unlocked, and on Linux every lock source can be asked |
+| `screen_locked` | Live view paused: screen locked | a tick | yes | from the first tick | the screen is unlocked |
+| `lock_unreadable` | Live view paused: can't check the screen lock | a tick (Linux) | yes | from the first tick | every lock source can be asked |
 | `not_responding` | Live view paused: window not responding | a tick | yes | from the first tick | the window answers its check again |
-| `not_driving` | Live view paused: agent idle | the source, 10 s after the last call | it ended one, or a block that is over | no | the agent's next Computer Use call |
+| `not_driving` | Live view paused: window not in use | the source, 10 s after the last call | it ended one, or a block that is over | no | the agent's next Computer Use call |
 | `stalled` | Live view paused: capture too slow | the source, from a slow tick | it ended one | no | the agent's next screenshot of that window |
 | `consent_pending` | Live view waits for the agent's first screenshot | the source | no | yes, once a call reached a window | that screenshot (macOS) |
 | `busy` | Live view starts when another one ends. | the source | no | yes, once a call reached a window | one of the three other streams ends |
 | `another_window` | Live view paused: another window is busy. Resumes by itself. | the source | yes | from the first wait | this stream's own next tick |
-| `observation_withheld` | Live view stopped: screenshots denied | the source, between calls (`LiveSource._read_blocks`); a tick at most once | no | yes | the owner lets the desktop agent see screenshots (`desktop_agent_screenshots`) |
-| `no_desktop_session` | Live view stopped: can't reach a desktop | the same | no | yes, also when every call is refused | the person runs Kiro Crew inside a signed-in desktop, or starts the private desktop (one that stopped three times or left a program behind, or that this computer cannot run). The words do not say that nobody is signed in: a gateway started over SSH or as a service gives this code while somebody is |
+| `observation_withheld` | Live view stopped: screenshots denied, and the link or "Allow screenshots in the Mac app's Settings" beside it | the source, between calls (`LiveSource._read_blocks`); a tick at most once | no | yes | the owner lets the desktop agent see screenshots (`desktop_agent_screenshots`) |
+| `no_desktop_session` | Live view stopped: can't reach a desktop. Run Kiro Crew in a signed-in desktop, or start a private desktop on Linux. | the same | no | yes, also when every call is refused | the person runs Kiro Crew inside a signed-in desktop, or starts the private desktop (one that stopped three times or left a program behind, or that this computer cannot run). The words do not say that nobody is signed in: a gateway started over SSH or as a service gives this code while somebody is |
 | `disabled` | Live view stopped: Computer Use off | the source or a tick, then each refused post (`computer_use_disabled`) | no | yes | the owner turns Computer Use on |
 | `not_allowed` | Live view stopped: Computer Use not allowed here | the same, as `computer_use_not_allowed` | no | yes | the policy or the edition allows it; no link, since the switch is locked |
 | `live_off` | Live view stopped: turned off in Settings | the source, then each refused post (`live_off`) | no | yes, as "Live view is off" | the owner turns the live view on |
@@ -5764,7 +5779,7 @@ With the private desktop on, only the states no call ends count (`latched`, `stu
 `unavailable`), and a program it needs that is missing (`Snapshot.missing`); one that is
 idle, starting or failed for another cause starts with a call, so nothing is said
 and a tick meanwhile is held `window_unavailable` by the driver. With it off, a look for a
-desktop session (reused for 30 s, or until the driver reads a window, `window_seen`) answers, also where no private desktop can be offered, and
+desktop session (`_last_look`, the one copy, which `Owner.offer` reads too: reused for 30 s, or until the driver reads a window, `window_seen`) answers, also where no private desktop can be offered, and
 a display forwarded over the network counts as none, since the driver keeps to it and cannot
 use it. Under every other driver it is `backend.session_refusal`. While Computer Use or the
 live view is off, neither question is asked: the switch is the reason. A call whose
@@ -5787,9 +5802,10 @@ off", where it reads "Turn on Computer Use in Settings"
 than a live view) and opens the Computer Use switch (`highlight=computer-use.enable-computer-use`):
 `cardCaption` names the switch (`link`). "Live view stopped: screenshots denied" links, as
 "Allow screenshots in Settings" (`components.computerUseLive.allow_screenshots_in_settings`),
-to the row "Screenshots in Ask Kiro Crew" of the desktop agent's setup, not to the
+to the row "Screenshots and live view in Ask Kiro Crew" of the desktop agent's setup, not to the
 page's "Automatic screenshots in chats", and only in the Mac app that shows that setup
-(`useDesktopAgentOffered`). Settings search does not index that card, so the link names the
+(`useDesktopAgentOffered`). Anywhere else the words "Allow screenshots in the Mac app's
+Settings" (`components.computerUseLive.allow_screenshots_in_mac_app`) stand in its place. Settings search does not index that card, so the link names the
 row by its `data-setting-key` (`highlight=key:desktop-agent-screenshots`), which
 `useSettingHighlight` waits for (`LATE_MOUNT_ANCHORS`).
 The chat never turns a setting on itself.
@@ -5804,8 +5820,13 @@ What undoes such a line is an answered visible post, which the gateway gives onl
 switches are on. It is all the page hears while the agent is idle: the source has news
 only for a session that drives. So on that answer the hook drops the refusal and a stored end
 whose reason is `live_off`, `disabled` or `not_allowed` (`ComputerUseLiveStore.switchesOn`), unless that end
-came after the post was sent, and the picture
-speaks alone, "Last live picture <time>" or "Agent's screenshot <time>", until the agent acts.
+came after the post was sent, and the card
+says "Live view is on, waiting to start. This picture is from earlier."
+(`components.computerUseLive.live_view_on_earlier_picture`) beside the picture's time, or with no
+picture its first sentence alone (`live_view_on`), until the gateway says
+anything of that session. The line does not name what starts the stream: a step may be using a
+window already, before the gateway says so. The store keeps which chat and watched run pairs were refused as off
+(`ComputerUseLiveStore.refused`), not the card, which unmounts while the person is in Settings.
 The source does the same with what it would tell a card that joins, and with a tick's own
 `disabled` (`LiveSource._forget_switch_off`). A card that does not watch reports no refusal: a
 turn that ended asks no more, so its full-screen view never asks for a switch. The gateway
@@ -5825,7 +5846,10 @@ held by `computerUseLive.test.tsx`. That face says "No picture yet."
 (`components.computerUseLiveView.no_picture_yet`) in the picture's place, with the
 shared `InfoTip` beside it that says "Windows with a password field are never shown."
 (`components.computerUseLiveView.password_windows_never_shown`), so the line reads as
-waiting, not as a block; the `busy` line in that place has no tip. A
+waiting, not as a block; the `busy` line in that place has no tip. Under
+`observation_withheld`, `no_desktop_session` and `unsupported`, an empty card says "No
+picture." (`components.computerUseLiveView.no_picture`) with no tip. This describes what
+is shown, not whether a later relayed screenshot can arrive. A
 reason outside the closed set reads as a plain "Live view paused", and a raw code never renders.
 A live frame's `app` counts only as a string, whose charset and length the gateway
 bounds (`screencast.app_label`); any other names no app, and the frame still paints and
@@ -7914,6 +7938,70 @@ uses is Pillow, for the JPEG).
   at most 255 by the D-Bus grammar, so the remembered walks and the window-id
   table hold bounded refs; a longer path is left out as a malformed one is: a
   walk that met one is truncated, and a listing leaves out the app or frame.
+- **Parts that say they are out of view** (`atspi_unseen`). The walk leaves out
+  a part that does not say SHOWING, with all below it, and two kinds of app also
+  say it of parts that are on the screen. GTK 3 compares a part's place with how
+  far its page is scrolled, and counts that place from the nearest window around
+  the part. In an event box, a list row, a stack, a split pane or an info bar
+  that is not the page's own window, so the answer can be wrong once the page is
+  scrolled; a viewport says it of itself as well. A part in Chromium or Gecko
+  answers for its own box alone, so a dialog that stays in its place can lie
+  inside a part that was scrolled away. So the walk goes into every viewport
+  that is VISIBLE, and when it is done the app looks for itself, in one question
+  (`Collection.GetMatches`) for each page that the walk left a part of out (its
+  password fields that are VISIBLE) and, in a browser, one for the window (every
+  part that says SHOWING). Such a page is asked wherever it is scrolled to,
+  because it can move while the walk runs. A page with all of it in the walk is
+  not asked, nor is a walk that was cut or any other window (LibreOffice builds
+  the cells of a sheet to answer). Last, the role of each part that the app
+  named is read, and in every window, after a walk that was cut as well, the
+  role and the states of each field that the walk lists (a text field, a combo
+  box or a spin button): one can start to hide its text while the walk runs.
+  Such a field is then a password field in the snapshot, without text, value or
+  selection. One that gives no role or no states, or that is DEFUNCT, keeps no
+  name, text or selection: another field can be in its place, as Gecko puts one
+  there whenever a field starts to hide its text. Where the toolkit is not
+  proven, a field passes because it offers Copy or Cut, as a text view of GTK 4
+  does. All its actions are read again then, and when neither is among them it is
+  `unproven text` by the same rule.
+  A browser also names a label, a heading, a table cell or a button after the
+  text of a field, and names them anew in the same update, so in a browser with
+  a secure field, or with one that is silent or gone, every part is asked for
+  its name once more, and one with another name keeps no text that was read
+  before. One password field is enough for `has_secure`, and so for no picture,
+  whatever else gives no answer. A listed field that is silent or gone, an
+  answer that cannot be read or names no part the walk lists, a part that the
+  app named or the walk left out and that does not give its role, and a toolkit
+  that gives no name or whose password fields are not proven to say what they
+  are, make the snapshot `truncated` with `walk_stop.UNCHECKED`. There is no
+  picture then either, but that alone is no password field for the person to
+  fill in, and the note says that a larger budget does not help. A snapshot that
+  may miss parts that are on the screen is `truncated` with `walk_stop.UNSEEN`,
+  so its tree ends with a note and a guarded call refuses, and this is the one
+  code with which the picture can be taken. A browser names those parts; one
+  without a size, or inside a part that is not VISIBLE (the choice of a closed
+  selection box), is none of them. GTK does not name them, so a scrolled page
+  may miss some when it left a part out or holds a list of which the walk read
+  the first 64 rows alone, but not where plain boxes alone lie between the page
+  and each of those parts. On a page at its start such a list is asked which of
+  its rows say SHOWING, as far as one more than the walk lists, and the page may
+  miss some when it names one that is not listed or does not answer. The rows
+  that were read do not tell: one that is out of view can lie past the edge of a
+  grid, or be hidden by a search. A tree view says SHOWING of nearly every cell,
+  so a long one gets the note wherever its rows are. For this note a page is at
+  its start, where GTK's answer is right, when the scroll bars beside it all
+  said zero in the walk and say it again after it: GTK lists both, drawn or not.
+  A bar that does not answer and a page without one count as scrolled, and so
+  does the page around a part that was scrolled by itself, such as a layout.
+  Residuals: a page with a password field out of view, in a folded part or
+  behind another tab gives no picture, also at its start; the missing parts are
+  not listed; a field past the first 64 rows of a list is found on a page alone;
+  a viewport that its app gave another role is not taken for one; a password
+  field that is new since the walk is found only where the app is asked; a part
+  that comes into view, or a page that goes back to its start, while the walk
+  runs can be missing from one snapshot without the note; and what changes in
+  the few milliseconds between the last answer and the picture is not seen.
+  Pinned by `test_computer_use_linux_scrolled_page.py`.
 - **An app that switched its bridge off** (`atspi_bus.bridge_switched_off`). When
   no application on the bus has the window's pid (`atspi_tree.AtspiNoApplication`,
   an `AtspiNoFrame` that `find_frame` raises before any frame is read), the
@@ -8025,7 +8113,8 @@ uses is Pillow, for the JPEG).
   the table does not know) that nothing proves is not a password field. GTK 3 or
   older, Chromium and Gecko prove it, because their password widgets report
   `PASSWORD_TEXT`, and so does a copy or cut action on the node. A secure node
-  shows only its kind, is never written, and withholds the window's screenshot.
+  shows only its kind, is never written, and withholds the window's screenshot, as
+  does a password field among the parts the walk left out.
   A click on a secure node, with either button, is refused before anything is
   sent, so it is never focused and its context menu (which offers Paste) never
   opens.
@@ -8553,7 +8642,8 @@ thread posts a request or waits for an answer, and a read never raises.
   unsupported with kind `none`. That read is the native driver's: a display forwarded
   over the network (`localhost:10.0`) names no desktop it can use on this computer, so
   discovery then runs as if none were named; a local desktop with a problem is not
-  offered. One read serves 30 s (`OFFER_CACHE_SECS`), on the owner's clock.
+  offered. One look serves 30 s (`OFFER_CACHE_SECS`), or until the driver reads a window:
+  it is the copy the live view reads (`_last_look`).
   `service.session_refusal(state)` returns the offer's text before the backend's own
   refusal while the key in that same keystone read is off
   (`private_desktop.offer_refusal`): "No screen is attached to this
@@ -11779,7 +11869,7 @@ step shows a check once the shortcut is on, `Off` and **Turn on shortcut** other
 (the shortcut row in Settings > Shortcuts uses the same label), the Permissions card
 holds the two grants ([The permissions card and the guide](#the-permissions-card-and-the-guide)),
 and the screenshot switch reads
-"Screenshots in Ask Kiro Crew", beside the page's "Automatic screenshots in chats": the two
+"Screenshots and live view in Ask Kiro Crew", since the one switch holds back both, beside the page's "Automatic screenshots in chats": the two
 names say which is which, so neither has a tip. A State read
 that failed through its retries leaves the screenshot and spoken-reply switches off
 and greyed out, so the card says so beside them ("Could not load the switches
@@ -14085,6 +14175,8 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/x11_input.py` | XTEST pointer and keyboard input, posted pointer events, the keymap, held-modifier checks and verified focus |
 | `computer_use/atspi_bus.py` | Finding the AT-SPI bus: the environment, the runtime path, this user's processes' environments and the X root window's `AT_SPI_BUS`, in order, the client opened on it (`open_client`) and the bus state setup reports (`bus_state`); and whether an app's own process was started with `NO_AT_BRIDGE` set (`bridge_switched_off`), through the same bounded environment reader |
 | `computer_use/atspi_tree.py` | The AT-SPI client: finding the frame, the bounded walk, live node reads and the secure rule |
+| `computer_use/atspi_unseen.py` | The password fields among the parts an AT-SPI walk left out as out of view, asked of the app itself, whether other parts that are on the screen may be missing, and what each listed field is by the end of the walk |
+| `computer_use/atspi_rects.py` | How much two rectangles cover of each other, which matches an AT-SPI frame to its window |
 | `computer_use/atspi_actions.py` | Element actions over AT-SPI: the live re-check, action ladders, focus, text insertion, values and scrolling |
 | `computer_use/snapshot_linux.py` | Shapes one AT-SPI walk and its window (an X window, or a route `wa` frame) into a `Snapshot` and the `WalkRefs` an action re-checks |
 | `dbus_wire.py` | D-Bus message marshalling and unmarshalling. The encoder checks every signature, object path, name (grammar and 255 characters), integer range, string, required header field and size limit it writes; the decoder enforces the size, depth and alignment limits, header-field types and required fields, signatures, object paths and UTF-8, and returns interface, member, error and bus names unvalidated |
@@ -14103,7 +14195,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/macos_ffi_ax.py` | The one send gate (the two root-element creators read `accessibility_trusted` and, without the grant, hand out `AX_NOT_GRANTED`, which every function here answers `kAXErrorAPIDisabled` with no call; `ax_setup_click`, the Run check's exception), accessibility reads, actions and settable writes, with the messaging timeout and the Create Rule, the settable read that tells a failed read from an answer (`ax_settable_opt`), the one AX timeout classifier (`ax_timed_out`), the action or write sent under its element's own timeout (`ax_perform_bounded`, `ax_set_true_bounded`), and the system-wide hit test (`ax_element_at`, under the process default timeout) the point guard asks |
 | `computer_use/macos_ffi_window.py` | The CoreGraphics window list (layer, bounds and alpha per entry), one window's identity by id (`window_identity`), whether this process has a GUI session (`session_dictionary_present`) and whether its screen is locked (`session_screen_locked`), `executable_path`, the bounds of the display under a point, the process facts the responsible-app reading needs (`all_pids`, `process_parent_and_flags`, `responsible_pid`), in-process window capture, the captured image's pixel layout and blank check, and the JPEG size check |
 | `computer_use/session_macos.py` | The macOS desktop-session facts (the console owner, the window server's session dictionary, the screen lock), their closed cause codes and sentences, the setup and dispatch readings of them, and the locked-screen sentence an empty window read gives |
-| `computer_use/apps_macos.py` | Window-list app enumeration + pid resolution (never `pgrep`), an app-modal dialog listed first for its app (`is_modal_panel`) and told apart by window id (`is_modal_dialog`), the one frontmost probe (`is_frontmost`, the app's `AXFrontmost`), and `bundle_of`, the `.app` a pid runs from, read fresh. Bundle `Info.plist` reads honour `security.is_sensitive_path`, so a bundle planted under a protected directory resolves to "identity unknown" rather than being opened. Re-exports the point guard below, and stays its import path |
+| `computer_use/apps_macos.py` | Window-list app enumeration + pid resolution (never `pgrep`), an app-modal dialog listed first for its app (`is_modal_panel`) and told apart by window id (`is_modal_dialog`), the one frontmost probe (`is_frontmost`, the app's `AXFrontmost`), and `bundle_of`, the app folder a pid runs from, read fresh. Bundle `Info.plist` reads honour `security.is_sensitive_path`, so a bundle planted under a protected directory resolves to "identity unknown" rather than being opened. Re-exports the point guard below, and stays its import path |
 | `computer_use/macos_keyboard_layout.py` | The current macOS keyboard layout as a `LayoutTable` (`current_table()`, read through Carbon's Text Input Sources and `UCKeyTranslate` under one lock, cached per input source id), and the key a character goes on: `parse_key()` for `press_key`, `shortcut_key()` for a menu item's character; `secure_entry()`, whether secure keyboard entry is on, for the drawing rule; fails closed with `ComputerUseError` |
 | `computer_use/menu_bar_macos.py` | The one reader of a macOS app's `AXMenuBar`: which menu item a Cmd chord reaches (`find_menu_item`, `item_chord`, skipping the Apple menu and bounded in items, depth and time), whether a browser or an Electron app keeps the key route (`keeps_key_route`), which item a background native app's chord is the shortcut of (`background_item`), which ones are never sent there (`leaves`), and the refusal (`refusal`) `macos_driver.press_key` asks before a Cmd chord is sent |
 | `computer_use/point_guard_macos.py` | The real-pointer confinement verdict for `global` (`point_verdict`): one window-list snapshot per gesture without the agent cursor's own window (`on_screen_windows`), read again with the button state once accessibility has answered, the walk with its look past the identified Dock and Notification Center backing windows and its award to the target window, never to the window-sharing indicator (`sharing_indicator_ids`, which `apps_macos.list_apps` also reads), the accessibility hit test that must agree, and the held-button and display-corner refusals; for `app_post`, whether another window of the app covers a point above the target (`window_above_target`); the other apps' windows over a point (`windows_over`); and, before a later press of a `global` click, whether the window on top there is another app's (`no_other_app_at`) |

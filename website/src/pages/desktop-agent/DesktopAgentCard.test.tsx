@@ -231,11 +231,11 @@ describe('DesktopAgentCard: each step', () => {
     expect(screen.queryByTestId('permissions-card')).toBeNull()
   })
 
-  it('Screenshots in Ask Kiro Crew is off by default and writes the keystone leaf, its own switch beside the Screen Recording row', async () => {
+  it('Screenshots and live view in Ask Kiro Crew is off by default and writes the keystone leaf, its own switch beside the Screen Recording row', async () => {
     installBridge()
     installGrantBridge()
     const { props } = renderCard()
-    const toggle = await screen.findByRole('switch', { name: 'Screenshots in Ask Kiro Crew' })
+    const toggle = await screen.findByRole('switch', { name: 'Screenshots and live view in Ask Kiro Crew' })
     await waitFor(() => expect(toggle).not.toBeDisabled())
     expect(toggle).toHaveAttribute('aria-checked', 'false')
     // The row the chat's live card links to, and that row alone.
@@ -294,7 +294,7 @@ describe('DesktopAgentCard: a State read that fails', () => {
     read.mockResolvedValue({ ...STATE, screenshots: true, speak_replies: true })
     fireEvent.click(screen.getByTestId('desktop-agent-state-retry'))
     await waitFor(() => expect(screen.getByRole('switch', { name: 'Speak replies' })).toHaveAttribute('aria-checked', 'true'))
-    expect(screen.getByRole('switch', { name: 'Screenshots in Ask Kiro Crew' })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByRole('switch', { name: 'Screenshots and live view in Ask Kiro Crew' })).toHaveAttribute('aria-checked', 'true')
     expect(screen.queryByTestId('desktop-agent-state-error')).toBeNull()
     expect(screen.queryByTestId('desktop-agent-state-retry')).toBeNull()
   })

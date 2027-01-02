@@ -328,6 +328,8 @@ class EventHolder:
             push=push,
             opened=opened,
         )
+        if old is not None and not old.first.is_set():
+            poll.first = old.first  # Who waits for the row's first page hears this poll's.
         self._polls[row_id] = poll
         conn = self._conn
         if conn is not None and self._live.is_set():

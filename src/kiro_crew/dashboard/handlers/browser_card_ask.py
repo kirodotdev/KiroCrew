@@ -938,6 +938,23 @@ def _unattended_answer(state: Any, session_key: str) -> Answer:
     return answering_mode.of_run(state, run, root, auto=auto)
 
 
+async def refresh_job_mode(state: Any, session_key: str, op: str, approval: str) -> None:
+    """Read the scheduled job behind *session_key*, or behind its sub-agent run or workflow
+    step, from the store (``answering_mode.refresh_job``). Awaited once per call, before
+    :func:`site_grant_host` and :func:`gate`, so both read the same mode. An *op* that
+    asks no card, and one a card's answer (*approval*) came for, read no mode."""
+    if op not in OPS or approval:
+        return
+    from kiro_crew.dashboard import answering_mode
+    from kiro_crew.dashboard.deny_override import live_run_on
+
+    behind: str | None = session_key
+    if session_key.startswith("subagent:"):
+        run = live_run_on(state, session_key)
+        behind = None if run is None else answering_mode.followed_session(run, state)
+    await answering_mode.refresh_job(behind or "", state)
+
+
 def site_grant_host(
     state: Any,
     session_key: str,
@@ -1018,6 +1035,7 @@ __all__ = [
     "card_questions",
     "gate",
     "open_card",
+    "refresh_job_mode",
     "site_grant_host",
     "take_approval",
     "trust_label",

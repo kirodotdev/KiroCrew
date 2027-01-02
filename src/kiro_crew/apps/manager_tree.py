@@ -20,6 +20,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -239,16 +240,14 @@ def gateway_data_dir_obstruction(root: Path) -> str:
     """Why :func:`app_data_dir` could not stand in *root*, or ``""`` when it can.
 
     The gateway's per-app data directory is ``<app dir>/data``, created with
-    ``mkdir(exist_ok=True)`` once the install is otherwise complete, kept in place
-    while an update replaces the app's other root entries, and MOVED -- aside to
-    ``.<name>-data-tmp`` beside the app directory and back -- by an install over
-    kept data and a keep-data uninstall, so the runtime's question is two
-    questions: can ``mkdir`` stand there, and can the gateway keep or relocate
+    ``mkdir(exist_ok=True)`` once the install is otherwise complete, and kept in place
+    while an update, an install over kept data or a keep-data uninstall replaces or
+    removes the app's other root entries, so the runtime's question is two
+    questions: can ``mkdir`` stand there, and can the gateway keep
     what stands there whole. A real directory answers both. A link answers
     neither safely: ``mkdir`` may follow one that resolves to a directory, but an
     in-tree directory it names is retired with the old entries an update
-    replaces, and a relative link moved out of its tree dangles -- the directory
-    it named is deleted, silently, on the update's own success path. So a link at ``data`` is
+    replaces and deleted, silently, on the update's own success path. So a link at ``data`` is
     refused whatever it resolves to, and so is anything else that is not a
     directory: a regular file, a dangling link, a link to a file. Asked of the
     copied tree AFTER the gateway's own part (a preserved ``data/`` put back over
@@ -312,42 +311,37 @@ def git_checkout_obstruction(root: Path) -> str:
 
 
 def _owned_data_dir(path: Path) -> bool:
-    """A directory the gateway can keep or move aside and put back: a real one, not a link.
+    """A directory the gateway can keep in place, or put back: a real one, not a link.
 
     The shape :func:`install_app` and :func:`update_app` preserve across the copy
     and :func:`preserved_data_awaits` predicts. ``is_dir`` alone follows a link
-    and would call a relative link a directory, then the move would relocate the
-    link out of its tree and lose what it named (see
+    and would call a relative link a directory, then the
+    tree it names would be removed with the old app files (see
     :func:`gateway_data_dir_obstruction`). ``is_symlink`` alone misses a Windows
-    directory junction, which the move would relocate the same way while the
-    tree it names is retired with the old app files, so the link test is
+    directory junction, so the link test is
     :func:`~kiro_crew.platform_compat.is_link_or_junction`, the one the rest of
     this module uses for that distinction.
     """
-    return path.is_dir() and not is_link_or_junction(path)
+    return not is_link_or_junction(path) and path.is_dir()
 
 
 def _temp_data_name_obstruction(tmp_data: Path) -> str:
     """Why the shared ``.<name>-data-tmp`` name cannot hold the preserved ``data/``,
     or ``""`` when it can.
 
-    :func:`install_app` moves the app's ``data/`` to that name beside the app
-    directory while it replaces the app files, and puts it back afterwards
-    (:func:`update_app` only puts back what it finds there); the name is shared
-    with the uninstall so a copy a crashed
-    sibling stranded there is reclaimable by whichever lifecycle runs next. It is
+    An older version moved the app's ``data/`` to that name while it replaced the app
+    files. Nothing does now; an install, an update or an uninstall only puts back a
+    copy a killed one stranded there. It is
     reclaimable only when what stands there is a real directory the gateway made.
-    Anything else at the name was planted by something else and is not a place
-    to set ``data/`` aside: the set-aside is a rename, which never follows a link
-    and fails on a link or a file with an opaque OS error. So a link or a file at
+    Anything else at the name was planted by something else. So a link or a file at
     the name is refused before anything moves, and the sentence names it.
     """
     if not os.path.lexists(tmp_data) or _owned_data_dir(tmp_data):
         return ""
     shape = "link" if is_link_or_junction(tmp_data) else "file"
     return (
-        f"{tmp_data} is a {shape}; Kiro Crew keeps the app's data directory at that "
-        f"name while it replaces the app files and cannot use it -- remove it first"
+        f"{tmp_data} is a {shape}; Kiro Crew looks there for app data an interrupted "
+        f"install left and cannot use it -- remove it first"
     )
 
 
@@ -424,7 +418,9 @@ def _copy_app_tree(source: Path, dest: Path) -> None:
             raw = os.readlink(p)
             if not os.path.isabs(raw):
                 continue
-            rel_to_src = os.path.relpath(os.path.realpath(p), src_root)
+            # A *dest* in Windows' extended spelling hands it on to what it resolves.
+            plain = platform_compat.strip_extended_length_prefix
+            rel_to_src = os.path.relpath(plain(os.path.realpath(p)), plain(src_root))
             os.remove(p)
             os.symlink(os.path.relpath(os.path.join(dest, rel_to_src), os.path.dirname(p)), p)
 
@@ -432,9 +428,8 @@ def _copy_app_tree(source: Path, dest: Path) -> None:
 def preserved_data_awaits(name: str) -> bool:
     """Whether an install of *name* will restore a preserved ``data/`` over the copy.
 
-    :func:`install_app` moves an existing ``data/`` aside before the copy and puts
-    it back afterwards, and :func:`update_app` leaves the installed app's own in
-    place, so either replaces whatever the source shipped under that name: the
+    :func:`install_app` and :func:`update_app` leave an existing ``data/`` in
+    place, so either drops whatever the source shipped under that name: the
     installed app's own directory on an update, one a default uninstall left
     behind, or the ``.{name}-data-tmp`` copy a crashed sibling operation stranded
     (restored the same way). With none of those on
@@ -574,10 +569,33 @@ def _lstat_pinned(pin: _PinnedDir, entry: str) -> os.stat_result | None:
         return None
 
 
-def _move_entry(src: _PinnedDir, entry: str, dst: _PinnedDir) -> None:
-    """Rename *entry* of one pinned directory to the same name in another."""
+def _move_entry(
+    src: _PinnedDir, entry: str, dst: _PinnedDir, *, read_only_dirs: bool = False
+) -> None:
+    """Rename *entry* of one pinned directory to the same name in another.
+
+    POSIX refuses a read-only folder a new parent. With *read_only_dirs* one is writable
+    for the rename, changed through its own descriptor, which never follows a link. Only
+    for entries a retry copies again: a kill in between leaves the folder writable.
+    """
     if src.fd is not None and dst.fd is not None:
-        os.replace(entry, entry, src_dir_fd=src.fd, dst_dir_fd=dst.fd)
+        try:
+            os.replace(entry, entry, src_dir_fd=src.fd, dst_dir_fd=dst.fd)
+        except PermissionError:
+            st = _lstat_pinned(src, entry)
+            if not read_only_dirs or st is None or not stat.S_ISDIR(st.st_mode):
+                raise
+            if st.st_mode & stat.S_IWUSR:
+                raise
+            fd = os.open(entry, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=src.fd)
+            try:
+                os.fchmod(fd, stat.S_IMODE(st.st_mode) | stat.S_IWUSR)
+                try:
+                    os.replace(entry, entry, src_dir_fd=src.fd, dst_dir_fd=dst.fd)
+                finally:
+                    os.fchmod(fd, stat.S_IMODE(st.st_mode))
+            finally:
+                os.close(fd)
         return
     src.verify()
     dst.verify()
@@ -695,11 +713,22 @@ def _move_out_old_entries(dest: _PinnedDir, out: _PinnedDir) -> None:
             _move_entry(dest, entry, out)
 
 
-def _move_in_new_entries(new: _PinnedDir, dest: _PinnedDir, moved_in: list[str]) -> None:
+def _put_back_data(name: str, tmp_data: Path) -> None:
+    """Move the data an older version set aside back into *name*'s own app folder.
+
+    Through a pin, so a link at the app folder refuses before the only copy moves.
+    """
+    with contextlib.closing(_pin(_pinned_app_dir(name))) as dest:
+        _move_into(tmp_data, dest, "data")
+
+
+def _move_in_new_entries(
+    new: _PinnedDir, dest: _PinnedDir, moved_in: list[str], *, read_only_dirs: bool = False
+) -> None:
     """Move every root entry of *new* into *dest*, naming each in *moved_in*; *new* stays,
     empty, for a rollback to move them back into."""
     for entry in _list_pinned(new):
-        _move_entry(new, entry, dest)
+        _move_entry(new, entry, dest, read_only_dirs=read_only_dirs)
         moved_in.append(entry)
     new.verify()
 

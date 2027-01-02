@@ -72,6 +72,24 @@ def _forget_unsaveable_scratch_trees():
 
 
 @per_test_guard
+def _no_unreadable_host_processes(_floor_monkeypatch):
+    """Let no process of the host hold a test's scratch tree unasked.
+
+    The sweep keeps a tree for a live process of this user that it cannot read
+    (``agent_scratch_hidden.possible_user``). One that starts on the host during a
+    test, or any outside the sandbox a run is in, would keep that test's tree.
+    """
+    if "kiro_crew.agent_scratch" in sys.modules:
+        try:
+            from kiro_crew import agent_scratch_hidden
+        except ImportError:
+            return  # prove.py runs these guards against the tree with the fix reverted
+        _floor_monkeypatch.setattr(agent_scratch_hidden, "possible_user", lambda hidden, tree: None)
+        # The earliest boot time a test read would date the next test's trees.
+        _floor_monkeypatch.setattr(agent_scratch_hidden, "_booted", None)
+
+
+@per_test_guard
 def _fresh_update_ownership(_floor_monkeypatch):
     """Give every test its own update-ownership registry, and fail one that leaks a step.
 

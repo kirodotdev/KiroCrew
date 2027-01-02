@@ -716,6 +716,7 @@ _NUMERIC_FIELD_DEFAULTS = {
     "crew_api_run_at": 0.0,
     "run_generation": 0,
     "user_pause_generation": 0,
+    "enabled_at": 0.0,
     "consecutive_dupes": 0,
     "consecutive_failures": 0,
     "limit_hold_until": 0.0,

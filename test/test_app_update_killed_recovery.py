@@ -301,8 +301,8 @@ async def test_an_uninstall_killed_after_the_files_are_gone_stays_an_uninstall(
     def _die(*_args: object, **_kwargs: object) -> None:
         raise _HardKill
 
-    def _remove_and_die(folder: Path) -> None:
-        remove(folder)
+    def _remove_and_die(folder: Path, **kwargs: bool) -> None:
+        remove(folder, **kwargs)
         raise _HardKill
 
     with monkeypatch.context() as killing:
@@ -370,7 +370,6 @@ def test_an_update_record_that_stays_stops_the_removal_before_any_file(
 REFUSALS = {
     "data name taken": set(),
     "note": set(),
-    "data in use": set(),
     "consent": set(),
     "bots": {"consent"},
     "sites": {"consent", "bots"},
@@ -400,21 +399,12 @@ async def test_a_refused_install_leaves_the_old_app_to_the_next_start(
     def _fail(*_args: object, **_kwargs: object) -> None:
         raise OSError("in use")
 
-    real_rename = manager.rename_with_retry
     aside = manager.app_dir(NAME).parent / f".{NAME}-data-tmp"
     with monkeypatch.context() as failing:
         if refusal == "data name taken":
             aside.write_text("", encoding="utf-8")
         elif refusal == "note":
             failing.setattr(protected_app_state, "fsync_dir", _fail)
-        elif refusal == "data in use":
-            failing.setattr(
-                manager,
-                "rename_with_retry",
-                lambda src, dst, *a, **k: (_fail if dst == aside else real_rename)(
-                    src, dst, *a, **k
-                ),
-            )
         elif refusal == "consent":
             failing.setattr(consent, "revoke_app", _fail)
         elif refusal == "bots":
