@@ -1460,15 +1460,16 @@ def test_the_node_floor_is_measured_as_the_cli_child_will_see_it(monkeypatch) ->
 
     seen: dict = {}
 
-    def choose(bin_, floor, search_path, *, cwd="", wrap=None, label=""):
+    def choose(bin_, floor, search_path, *, cwd="", wrap=None, label="", pathext=""):
         seen.update(bin=bin_, floor=floor, path=search_path, cwd=cwd, wrap=wrap, label=label)
+        seen["pathext"] = pathext
         return pi_node.PiNodeChoice()
 
     monkeypatch.setattr(strands_mod.pi_node, "choose_pi_node", choose)
     monkeypatch.setenv("PATH", "/gateway/bin")
     session = SimpleNamespace(
         _agent_env_for_spawn=lambda: {"PATH": os.pathsep.join(["/session/shims", "/usr/bin"])},
-        _extra_env={},
+        _extra_env={"PATHEXT": ".EXE"},
         _spawn_work_dir="/work/project",
     )
     wrap = object()
@@ -1482,6 +1483,7 @@ def test_the_node_floor_is_measured_as_the_cli_child_will_see_it(monkeypatch) ->
     assert seen["wrap"] is wrap
     assert seen["floor"] == strands_mod.STRANDS_NODE_FLOOR
     assert seen["label"] == "The Strands CLI"
+    assert seen["pathext"] == ".EXE"
 
 
 def test_the_node_probe_is_wrapped_in_the_sandbox_the_preflight_decided() -> None:
