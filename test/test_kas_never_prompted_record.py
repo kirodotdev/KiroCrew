@@ -260,6 +260,54 @@ class TestEveryTeardownVerbTakesThePath:
         assert set(_entries()) == (set() if holds else {SID})
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("holds", [False, True], ids=["never ran", "ran a turn"])
+    async def test_a_flagged_session_is_evicted_deleting_only_a_never_run_record(
+        self, monkeypatch, tmp_path, holds
+    ):
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
+        mgr, provider = await self._manager_with(KEY)
+        mgr.release(KEY)
+        provider.is_kas_backend = True
+        provider._client = SimpleNamespace(
+            _owns_runtime=True, _handle=SimpleNamespace(session_id=SID, holds_engine_state=holds)
+        )
+        provider._kas_shutdown_unconfirmed = False
+        # What ``flag_identity_stamp_mismatches`` leaves: the flag set, the session id dropped.
+        mgr._sessions[KEY].retire_on_identity_change = True
+        mgr._session_map.clear_sid(KEY)
+
+        _provider, is_new, _resumed = await mgr.get_or_create(KEY)
+
+        assert is_new
+        assert set(_entries()) == (set() if holds else {SID})
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("cause", ["dead", "tightened"])
+    async def test_an_eviction_that_is_not_a_flag_ends_with_a_plain_shutdown(
+        self, monkeypatch, tmp_path, cause
+    ):
+        """The session id of these causes is kept, so a successor could load the record."""
+        from kiro_crew.session_allocation_parts import eviction
+
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
+        mgr, provider = await self._manager_with(KEY)
+        mgr.release(KEY)
+        provider.is_kas_backend = True
+        provider._client = SimpleNamespace(
+            _owns_runtime=True, _handle=SimpleNamespace(session_id=SID, holds_engine_state=False)
+        )
+        provider._kas_shutdown_unconfirmed = False
+        if cause == "tightened":
+            monkeypatch.setattr(eviction, "sandbox_tier_tightened", lambda _mode, _cfg: True)
+        else:
+            provider.is_process_alive.return_value = False
+
+        await mgr._evict_stale_session(KEY, mgr._sessions[KEY])
+
+        provider.shutdown.assert_awaited_once()
+        assert _entries() == {}
+
+    @pytest.mark.asyncio
     async def test_close_all_marks_before_the_flush_and_retires_after_the_shutdown(
         self, monkeypatch, tmp_path
     ):
