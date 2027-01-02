@@ -10,6 +10,7 @@ and renders the payload from the evidence it selected.
 
 from __future__ import annotations
 
+import functools
 import logging
 from typing import TYPE_CHECKING, Callable
 
@@ -131,6 +132,7 @@ def recall(
     session_affinity: float = 0.0,
     recency_boost: float = 0.0,
     filters: RecallFilters | None = None,
+    words_only: bool = False,
 ) -> dict:
     """Compute once; discard mixed-space results and retry keyword-only once.
 
@@ -141,30 +143,44 @@ def recall(
     list so this method still owns the search: a hook that raises, returns a
     non-list, or names rows this search did not produce leaves the recall result
     exactly as it is.
+
+    *words_only* ranks by keyword alone and never asks the model for a vector: the
+    answer of a recall whose full search ran out of time. It carries the same
+    words-only notice as a recall whose embed failed.
     """
+    wanted = bool(query_text.strip() and cap > 0 and store.embed_fn)
+    if words_only:
+        enter_work_phase("words_only")
+        result = attempt_once(
+            store,
+            query_text,
+            _RecallQuery(None, None, None, filters),
+            cap=cap,
+            project_dir=project_dir,
+            keep=keep,
+            conversation_id=conversation_id,
+            session_affinity=session_affinity,
+            recency_boost=recency_boost,
+        )
+        return _words_only_noted(result) if wanted else result
     enter_work_phase("search")
     with store._db_lock:
         generation = store._space_generation
         signature = store.recorded_embedding_space()
     enter_work_phase("embed")
-    wanted = bool(query_text.strip() and cap > 0 and store.embed_fn)
     vector = store._try_embed(query_text, PRIORITY_INTERACTIVE, query=True) if wanted else None
     enter_work_phase("search")
-
-    def attempt(query: _RecallQuery) -> dict:
-        # Each attempt reads eligibility afresh and shares those reads only within itself.
-        with recall_filters.eligibility_share(store):
-            return store._recall_once(
-                query_text,
-                cap=cap,
-                project_dir=project_dir,
-                query=query,
-                keep=keep,
-                conversation_id=conversation_id,
-                session_affinity=session_affinity,
-                recency_boost=recency_boost,
-            )
-
+    attempt = functools.partial(
+        attempt_once,
+        store,
+        query_text,
+        cap=cap,
+        project_dir=project_dir,
+        keep=keep,
+        conversation_id=conversation_id,
+        session_affinity=session_affinity,
+        recency_boost=recency_boost,
+    )
     used = vector  # the vector of the attempt whose result is returned
     try:
         result = attempt(_RecallQuery(vector, generation, signature, filters))
@@ -173,10 +189,21 @@ def recall(
         # Keyword ranking cannot mix vector spaces during another switch.
         used = None
         result = attempt(_RecallQuery(None, None, None, filters))
-    if wanted and used is None:
-        # The agent's note, worded as local_knowledge_search's; never shown to the person.
-        current = result.get("recall_notice")
-        result["recall_notice"] = f"{current} {WORDS_ONLY_NOTICE}" if current else WORDS_ONLY_NOTICE
+    return _words_only_noted(result) if wanted and used is None else result
+
+
+def attempt_once(store: VectorMemoryStore, query_text: str, query: _RecallQuery, **kwargs) -> dict:
+    """One ``recall_once`` of *query*; each attempt reads eligibility afresh and
+    shares those reads only within itself."""
+    with recall_filters.eligibility_share(store):
+        return store._recall_once(query_text, query=query, **kwargs)
+
+
+def _words_only_noted(result: dict) -> dict:
+    """*result* with the words-only notice: the agent's note, worded as
+    local_knowledge_search's; never shown to the person."""
+    current = result.get("recall_notice")
+    result["recall_notice"] = f"{current} {WORDS_ONLY_NOTICE}" if current else WORDS_ONLY_NOTICE
     return result
 
 

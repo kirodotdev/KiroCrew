@@ -1899,6 +1899,7 @@ class VectorMemoryStore:
         keep: Callable[[list[dict]], list[dict] | None] | None = None,
         conversation_id: str = "",
         filters: RecallFilters | None = None,
+        words_only: bool = False,
     ) -> dict:
         """Compute once; discard mixed-space results and retry keyword-only once."""
         return _recall.recall(
@@ -1911,6 +1912,7 @@ class VectorMemoryStore:
             filters=filters,
             session_affinity=self._session_affinity,
             recency_boost=self._recency_boost,
+            words_only=words_only,
         )
 
     def _recall_once(

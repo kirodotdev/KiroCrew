@@ -7,7 +7,7 @@ import contextlib
 import functools
 import json
 import logging
-from typing import Any, Callable, Iterator
+from typing import Any, Awaitable, Callable, Iterator
 
 from aiohttp import web
 
@@ -559,7 +559,7 @@ async def api_memory_recall(request: web.Request) -> web.Response:
         # open, so a recall with neither pays nothing for it.
         from kiro_crew import injection_receipts, memory_graph_activity
         from kiro_crew import memory_shadow_trace as trace
-        from kiro_crew import memory_usage, recall_pool_v2
+        from kiro_crew import memory_recall_fallback, memory_usage, recall_pool_v2
 
         tracing = bool(session) and tier is not None and trace.observing()
         watched = tier is not None and memory_graph_activity.owner_watching(state)
@@ -577,27 +577,44 @@ async def api_memory_recall(request: web.Request) -> web.Response:
                     "conversation_id": session,
                 }
                 filter_kwargs: dict[str, Any] = {} if filters is None else {"filters": filters}
-                # A child attempt holds its decision apart: it may finish after the
-                # gateway answered instead, and only the answer returned is committed.
-                attempt_pending: list = []
-                # A V2 member store's recall runs in a recall-pool child when one is
-                # warm (`recall_pool_v2`); every other recall runs here.
-                result = await recall_pool_v2.answer(
-                    tier,
-                    name,
-                    query,
-                    filters=filters,
-                    keep=_memory_recall_keep(state, session, query, attempt_pending, name),
-                    run_here=functools.partial(
-                        run_in_embed_pool,
+
+                def full_recall(pending: list) -> Awaitable[dict]:
+                    # A child attempt holds its decision apart: it may finish after the
+                    # gateway answered instead, and only the answer returned is committed.
+                    attempt_pending: list = []
+                    # A V2 member store's recall runs in a recall-pool child when one is
+                    # warm (`recall_pool_v2`); every other recall runs here.
+                    return recall_pool_v2.answer(
+                        tier,
+                        name,
+                        query,
+                        filters=filters,
+                        keep=_memory_recall_keep(state, session, query, attempt_pending, name),
+                        run_here=functools.partial(
+                            run_in_embed_pool,
+                            tier.recall,
+                            query,
+                            keep=_memory_recall_keep(state, session, query, pending, name),
+                            **recall_kwargs,
+                            **filter_kwargs,
+                        ),
+                        on_accept=functools.partial(pending.extend, attempt_pending),
+                        **recall_kwargs,
+                    )
+
+                def words_recall(pending: list) -> Callable[[], dict]:
+                    # The same recall ranked by keyword alone, for a full one out of time.
+                    return functools.partial(
                         tier.recall,
                         query,
-                        keep=_memory_recall_keep(state, session, query, decision_pending, name),
+                        keep=_memory_recall_keep(state, session, query, pending, name),
+                        words_only=True,
                         **recall_kwargs,
                         **filter_kwargs,
-                    ),
-                    on_accept=functools.partial(decision_pending.extend, attempt_pending),
-                    **recall_kwargs,
+                    )
+
+                result = await memory_recall_fallback.answer(
+                    full_recall, words_recall, decision_pending, receipts=tracing or watched
                 )
         recalled_lessons = list(
             (sink.get(injection_receipts.RECALLED_LESSONS) or {}).get("ids") or ()
