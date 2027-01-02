@@ -543,6 +543,16 @@ def _copy_database_consistently(
             src_conn.backup(dst_conn)
             if immutable_from is not None:
                 _refuse_if_changed_since(src, immutable_from, dst)
+            # The copy is complete and checked, so the lock is released before the
+            # checkpoint below: a source write during it is not the copy's, and must
+            # neither wait on this lock nor refuse the copy.
+            reader_lock.close()
+            # A destination the tree walk placed carries the store's WAL mode, so the
+            # backup landed in its -wal, and the close below would write that log back
+            # into the file: seconds for a large store, inside a close that pysqlite3
+            # runs holding the GIL, so every gateway thread stops. Done here instead, in
+            # a statement SQLite steps with the GIL released; a no-op without a WAL.
+            dst_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
     except _facade().sqlite3.Error as e:
         raise DatabaseCopyFailed(src, e) from e
     if require_database:

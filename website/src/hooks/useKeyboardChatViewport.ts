@@ -256,6 +256,8 @@ export function useKeyboardChatViewport(slot: RefObject<HTMLElement | null>, pan
     const dock = () => inner.querySelector<HTMLElement>('[data-keyboard-dock]')
     /** The box both are in. Moved as two, they were seen to reach the screen a frame apart. */
     const whole = () => inner.querySelector<HTMLElement>('[data-keyboard-slide]')
+    /** The message box of an opening chat, drawn over the one box. It goes where the composer goes. */
+    const cover = () => inner.querySelector<HTMLElement>('[data-keyboard-cover]')
     const isTyping = () => isTypingElement(deepActiveElement())
     const isFocused = () => outer.contains(document.activeElement) && isTyping()
     /** The pane's height with no keyboard over it. */
@@ -459,7 +461,7 @@ export function useKeyboardChatViewport(slot: RefObject<HTMLElement | null>, pan
       if (!motion) return
       stop(motion)
       motion = undefined
-      for (const el of [messages(), dock(), whole()]) if (el) el.style.translate = el.style.willChange = ''
+      for (const el of [messages(), dock(), whole(), cover()]) if (el) el.style.translate = el.style.willChange = ''
       for (const el of [messages(), whole()]) if (el?.parentElement) el.parentElement.style.overflow = ''
     }
     /** The rows are where they will stay: what reads their places, such as the pinned message, can go on. */
@@ -519,7 +521,7 @@ export function useKeyboardChatViewport(slot: RefObject<HTMLElement | null>, pan
       const away = waits ? descent.last : descent.at(now)
       if (away < 0.25 && descent.velocity(now) <= 0) { settle(); return }
       const list = messages(), one = motion.asOne && whole(), box = one || dock()
-      if (box) box.style.translate = `0px ${(-away).toFixed(2)}px`
+      for (const el of [box, cover()]) if (el) el.style.translate = `0px ${(-away).toFixed(2)}px`
       if (list && !one) list.style.translate = `0px ${(scrollTop - scrollAt(tall - away)).toFixed(2)}px`
       drawing = requestAnimationFrame(at => draw(at))
     }
@@ -553,7 +555,7 @@ export function useKeyboardChatViewport(slot: RefObject<HTMLElement | null>, pan
         return animation
       }
       const list = messages(), one = m.asOne && whole(), box = one || dock()
-      m.animations = box ? [move(box, h => h - tall)] : []
+      m.animations = [box, cover()].flatMap(el => el ? [move(el, h => h - tall)] : [])
       if (list && !one) m.animations.push(move(list, h => scrollTop - scrollAt(h)))
       if (m.animations[0]) m.animations[0].onfinish = settle
     }

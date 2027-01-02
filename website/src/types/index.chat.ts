@@ -1174,6 +1174,17 @@ export interface PendingApproval {
   soft_confirm_why?: string
   /** "1" when Kiro's own safety check flagged the call (`SafetyFlagLine`). */
   safety_flagged?: string
+  /** With the decision cards preview on: when the request was made, by the gateway's clock,
+   *  "1" when one of the chat's own is a shell call, and the tool's trusted name and MCP
+   *  server, which its title is not. */
+  asked_at?: string
+  is_shell?: string
+  tool_name?: string
+  mcp_server?: string
+  /** "1" when `tool_input` is known to be all the call was made with: nothing hidden, nothing left out. */
+  input_whole?: string
+  /** The picture the Bot drew for this very command, by its id (`commandFaceQuery`). */
+  picture?: string
   /** Set when a yes covers more than this call: the CLI and service it covers for the
    *  session (`aws ec2`), or "1" for a kind with no short name. */
   session_allow?: string

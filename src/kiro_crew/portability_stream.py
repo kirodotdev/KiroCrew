@@ -566,9 +566,10 @@ def plan_export(
     """Decide a streaming export's shape with a stat-only pass; no bytes are built.
 
     Fixes the archive timestamp/prefix, enumerates the agent templates that would be
-    bundled, and -- when chats are asked for -- estimates the chat selection
-    (:func:`_plan_sessions`) against a stat-only measurement of the non-session
-    members (:func:`_measure_nonsession_footprint`).
+    bundled, measures the non-session members stat-only
+    (:func:`_measure_nonsession_footprint`), which raises ``DatabaseUnverified`` for a
+    database the archive would lack, and -- when chats are asked for -- estimates the chat
+    selection (:func:`_plan_sessions`) against that measurement.
 
     The returned plan lets the handler send the ``Content-Disposition`` filename and
     BOTH advisory headers on ``prepare()`` -- before the first body byte -- and hand
@@ -595,10 +596,12 @@ def plan_export(
 
     session_order: _SessionOrder | None = None
     sessions_skipped = 0
+    # Without chats too: a database the walk cannot verify stops the export here, while the
+    # handler can still answer why, and not in the middle of a download.
+    base_members, base_bytes = _measure_nonsession_footprint(
+        mc_real, memory_only=memory_only, include_agent_templates=include_agent_templates
+    )
     if include_sessions:
-        base_members, base_bytes = _measure_nonsession_footprint(
-            mc_real, memory_only=memory_only, include_agent_templates=include_agent_templates
-        )
         # Build the same manifest skeleton the writer will, so the chat budget
         # reserves against the document the importer actually reads.
         contents_summary: dict = {}

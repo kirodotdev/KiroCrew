@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, datetime
 from itertools import chain
 from typing import Any
 
@@ -909,6 +910,29 @@ class SlotProjection:
         }
 
 
+def _tray_marks(
+    asked: Any, marks: Mapping[str, Any], redact: Callable[[str], str]
+) -> dict[str, str]:
+    """What the decision tray's card needs beyond the chat's own: when the request was made,
+    whether it is a shell call, and the tool's trusted identity, which is not its title
+    (that one can be the model's). A coordinator record does not say if it is a shell call,
+    nor if its input is whole.
+
+    Nothing while the decision cards preview is off, so the card is unchanged then.
+    """
+    from kiro_crew.dashboard.decision_cards_gate import enabled  # circular
+
+    if not enabled():
+        return {}
+    if isinstance(asked, (int, float)):
+        asked = datetime.fromtimestamp(asked, UTC).isoformat()
+    out = {"asked_at": str(asked or "")}
+    for field in ("is_shell", "tool_name", "mcp_server", "picture", "input_whole"):
+        if marks.get(field):
+            out[field] = redact(str(marks[field]))
+    return out
+
+
 def _open_native_cards(
     slot: Any,
     rows: Sequence[dict],
@@ -957,6 +981,7 @@ def _open_native_cards(
         if str(meta.get("trust_grantable") or "") == "1":
             card["trust_grantable"] = "1"
         card.update(_card_marks(meta, redact))
+        card.update(_tray_marks(message.get("ts"), meta, redact))
         if meta.get("outlives_turn") == "1":
             # Its row can be older than the page a client loads: the composer then
             # draws the card from here, so it needs every field the row has.
@@ -986,6 +1011,7 @@ def _coordinator_card(record: Mapping[str, Any], redact: Callable[[str], str]) -
         "request_instance": str(record.get("instance") or ""),
     }
     card.update(_card_marks(record, redact))
+    card.update(_tray_marks(record.get("ts"), record, redact))
     if record.get("tool_purpose"):
         # Import after state initialization: chat_utils itself imports state.
         from kiro_crew.dashboard.chat_utils import _MAX_TOOL_PURPOSE, _redact_tool_field

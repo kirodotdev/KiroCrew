@@ -523,6 +523,8 @@ class AutoNudgeService:
         #: Other stores of loops this service answers for (``schedule_bridge.Bridge``): read
         #: after its own loops, and their writes routed to them.
         self._bridges: list[_schedule_bridge.Bridge] = []
+        #: The keeper of conductor patrol wakes on disk, or None (``patrol_keep.attach``).
+        self._patrol_keep: Any = None
         self._timers: dict[str, asyncio.Task] = {}
         # Loop ids whose re-arm was requested while their fire window was open.
         # Applied when the window closes (see _timer): a dashboard turn can

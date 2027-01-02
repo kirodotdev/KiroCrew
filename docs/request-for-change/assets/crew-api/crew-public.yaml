@@ -1668,8 +1668,6 @@ paths:
         - X-Crew-Quota-Remaining
         - X-Crew-Quota-Reset
         events:
-        - decision_card.requested
-        - decision_card.resolved
         - channel.message.created
         - channel.reaction.added
         - channel.reaction.removed
@@ -1921,7 +1919,7 @@ paths:
         read that list. An open stream or wait does not itself let a question card open: only one GET whose
         answer holds the whole pending list does. A client skips an event type it does not know. A gateway that
         stops while a question waits leaves the streams that announced it to resync (410).
-        Decision cards amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change, planned: decision_card.requested is sent to the machine owner''s
+        Decision cards amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change: decision_card.requested is sent to the machine owner''s
         instance stream when a Bot''s card joins the list at /v1/crew/owner/decision-cards, and
         decision_card.resolved when it leaves it. They carry ids and a state word only. A card whose answer could
         not be sent, or was dropped before the Bot read it, is requested again, perhaps with another open_id, so a client reads requested as create or

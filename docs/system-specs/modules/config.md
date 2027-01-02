@@ -2264,7 +2264,9 @@ each carry a machine-readable `code`: `file_field_required` (400),
 detail; a manifest that is not a JSON object, or not decodable text, is one), `invalid_components` (400, a `?components=` value other than `memory`),
 `memory_only_merge_only` (400, a Replace asked for memory only or given a memory
 bundle), `import_archive_too_large` (413), `auth_required` (401), a 409 with the
-refusal's own code, and `export_failed` / `import_failed` / `preview_failed`
+refusal's own code (`export_database_unverified` names the database an export would lack
+and what is in the way, by names inside the data home; `plan_export` finds it before the
+first byte, with and without chats), and `export_failed` / `import_failed` / `preview_failed`
 (500, opaque prose). A 4xx carries an actionable detail; a coded 5xx does not, so
 the dashboard's `PortabilityTab` `refusalText` shows its own localized fallback for
 a coded 5xx and the server's text otherwise.
@@ -4731,7 +4733,7 @@ The schema is the source of truth: a key needs a restart exactly when
 directions. Regenerated from that call, every marked path:
 
 - `agent.jail`, `agent.task_store_journal_mode`
-- `channel_servers.wakes`, `channel_servers.webhook_inbox`, `channel_servers.loops_on_schedule`, `channel_servers.wake_policy_at_claim`, `channel_servers.webhook_wake_inbox`, `channel_servers.missed_minute_at_start`
+- `channel_servers.wakes`, `channel_servers.webhook_inbox`, `channel_servers.loops_on_schedule`, `channel_servers.wake_policy_at_claim`, `channel_servers.webhook_wake_inbox`, `channel_servers.missed_minute_at_start`, `channel_servers.patrol_wake_outbox`
 - `dashboard.auto_open_browser`, `dashboard.cautious_boot`, `dashboard.entry_port`, `dashboard.loop_stall_exit_after_secs`, `dashboard.restore_sessions`, `dashboard.shared_crew.ssm`, `dashboard.shared_crew.ssm_port`, `dashboard.shared_crew.tailnet_direct`, `dashboard.shared_crew.tailnet_direct_https_port`, `dashboard.url`
 - `instances.enabled`, `instances.tunnel_base_port`
 - `memory.embed_model_id`, `memory.embed_model_path`, `memory.embedding_dim`, `memory.embedding_provider`, `memory.ollama_allow_remote`, `memory.ollama_auth`, `memory.ollama_aws_profile`, `memory.ollama_aws_region`, `memory.ollama_aws_service`, `memory.ollama_model`, `memory.ollama_url`

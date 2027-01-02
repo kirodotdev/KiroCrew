@@ -4338,7 +4338,12 @@
       "couldnt_copy_the_path_label": "无法复制路径 {{label}}。",
       "closed_session_open_failed": "无法打开 {{name}}。",
       "closed_session_try_again": "重试",
-      "unclosed_diff_warning": "格式在这里出错了。回复的其余部分可能会显示在这个 diff 中。"
+      "unclosed_diff_warning": "格式在这里出错了。回复的其余部分可能会显示在这个 diff 中。",
+      "callout_note": "注意",
+      "callout_tip": "提示",
+      "callout_important": "重要",
+      "callout_warning": "警告",
+      "callout_caution": "小心"
     },
     "markdownToc": {
       "contents": "目录",
@@ -13331,7 +13336,6 @@
         "crew_api_data": "通过 Crew API 读取产物",
         "crew_api_data_desc": "如果工件加载失败，请关闭此项。",
         "kas_subagents_permissions": "未经批准时，它们只能运行该聊天可以运行的内容。",
-        "kas_background_jobs_cost": "每个结束的任务都会开启一轮对话，会消耗额度。",
         "kas_auto_background": "自动把长命令移到后台",
         "kas_auto_background_load_failed": "无法加载这个开关。",
         "kas_auto_background_save_failed": "无法保存这个开关，请重试。",
@@ -17067,6 +17071,7 @@
         "session_favorites_remove": "移除收藏",
         "session_favorites_more": "{{favorite}} 的更多操作",
         "background_compaction": "在后台压缩较长的对话",
+        "auto_background_cost": "移到后台的命令结束或运行很久时，代理可能会再回复一次。每次约花费一次回复的费用。",
         "background_compaction_cost": "每次摘要都会消耗额度。",
         "failed_to_save_background_compaction": "保存后台压缩失败",
         "optimize_before_sending_note": "每条经过优化的消息会多一次模型调用。",
@@ -17263,12 +17268,15 @@
         "needs_webhook_inbox": "需要开启“其他程序的消息会安全地等待忙碌的聊天”：此项从属于该开关。",
         "needs_webhook_inbox_saved_on": "已保存为开启，但要等“其他程序的消息会安全地等待忙碌的聊天”开启后才生效。",
         "webhook_wake_inbox_not_local": "不适用于这个聊天收件箱：它只适用于本机上的收件箱。",
-        "loops_on_schedule": "重启后仍让对话的 Loop 签到继续运行",
-        "loops_on_schedule_effect": "关闭只影响新的。",
+        "loops_on_schedule": "重启后仍让对话的循环继续运行",
+        "loops_on_schedule_effect": "关闭时，重启可能让新循环暂停，直到你按下恢复循环。",
+        "loops_on_schedule_owner_only": "只有此 Crew 的所有者可以更改下面的循环开关。",
         "wake_policy_at_claim": "重新检查等待中的定时消息",
         "wake_policy_at_claim_effect": "开启后，不再允许的那条永远不会运行。",
         "missed_minute_at_start": "发送 {{productName}} 停止期间错过的重复消息",
         "missed_minute_at_start_effect": "开启后，{{productName}} 启动前 10 分钟内到时的消息会晚一点发送一次。关闭时跳过。",
+        "patrol_wake_outbox": "重发被 {{productName}} 重启中断的工作报告",
+        "patrol_wake_outbox_effect": "开启后，分派工作的仪表板聊天在重启后仍保留报告。Slack 和 Discord 聊天不会。",
         "failed_to_confirm": "无法确认“{{name}}”是否已保存。",
         "lts_unavailable": "此版本不提供：此版本不运行此功能。",
         "lts_saved_on": "此版本不提供：此版本不运行此功能。它仍保存为开启；点击关闭会清除该已保存的值。",
@@ -21904,7 +21912,8 @@
       "dictation_panel": "听写面板",
       "max_tree_nodes": "树节点上限",
       "slide_to_send": "右上滑发送",
-      "streaming": "流式"
+      "streaming": "流式",
+      "loop_check_ins": "重启后仍让对话的 Loop 签到继续运行"
     }
   },
   "store": {
@@ -23603,6 +23612,21 @@
     }
   },
   "decisionCards": {
+    "command_allow_title": "允许运行这条命令吗？",
+    "command_allowed": "已允许",
+    "command_hidden": "命令，密钥已遮住",
+    "command_lines": "{{n}} 行",
+    "command_locked": "命令原文",
+    "command_more": "还有 {{n}} 条在等",
+    "command_more_below": "下面还有",
+    "command_open_chat": "看聊天",
+    "command_reading": "正在读这条请求",
+    "command_rejected": "已拒绝",
+    "command_said": "{{name}} 说：<words/>",
+    "command_trusted": "已信任",
+    "tool_allow_title": "允许用这个工具吗？",
+    "tool_locked": "请求原文",
+    "tool_request": "请求",
     "all_answered": "都答完了",
     "change_after": "改成",
     "change_before": "现在",
@@ -23650,6 +23674,9 @@
     "type_reply": "输入回复",
     "typed_placeholder": "写下你的回复…",
     "viewing": "正在看",
-    "your_reply": "你的回复"
+    "your_reply": "你的回复",
+    "command_asks": "{{name}} 想运行",
+    "tool_asks": "{{name}} 想这样做",
+    "tool_hidden": "请求，密钥已遮住"
   }
 }

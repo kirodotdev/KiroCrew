@@ -1318,10 +1318,10 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
     # test_session_control_set_model.py orders the model pick before these two anchors,
     # the consume in the turn's live-session settle and the model read in _turn_admit;
     # each lives only in its homes, so the turn's own copy stays there.
-    r"await _consume_pending_reset\(state, slot\)": (
+    r"await _consume_pending_reset\(state, slot, holds_for_jobs=True\)": (
         "dashboard/chat_turn/eager_spawn.py",
-        "dashboard/chat_turn/live_session_settle.py",
     ),
+    r"await _consume_pending_reset\(state, slot\)": ("dashboard/chat_turn/live_session_settle.py",),
     r"_requested_model = slot\.model": (
         "dashboard/chat_turn/eager_spawn.py",
         "dashboard/chat_turn/turn_admission.py",

@@ -523,6 +523,8 @@ class _ChatSlot:
         "_row_redacted_memo",
         "_row_links_memo",
         "_slot_links_memo",
+        # The pictures its Bot drew for commands (``dashboard/command_pictures.py``).
+        "_command_pictures",
         # A per-slot record kept outside the slot (the code-channel sender record)
         # holds it weakly, so a closed slot is freed with everything it carries.
         "__weakref__",
@@ -543,6 +545,7 @@ class _ChatSlot:
     _row_redacted_memo: tuple[Any, ...] | None
     _row_links_memo: tuple[list[dict], list[dict]] | None
     _slot_links_memo: tuple[Any, ...] | None
+    _command_pictures: dict[str, Any]
 
     # Initialised by state_parts/slot_sidebar.py.
     _artifact: str

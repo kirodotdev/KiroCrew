@@ -1371,8 +1371,14 @@ def test_a_retired_client_does_not_skip_ending_the_session(servers):
     s = servers()
     bridge, _out, _err = _runtime(s.share_url)
     _start(bridge)
-    s.share._client = None  # retired after a connect failure; the url has recovered
-    asyncio.run_coroutine_threadsafe(s.share.close(), s.loop).result(default_timeout())
+
+    async def retire_then_close() -> None:
+        # Retired after a connect failure, on the loop its connections belong to; the url
+        # has recovered.
+        await s.share._drop_client(s.share._client)
+        await s.share.close()
+
+    asyncio.run_coroutine_threadsafe(retire_then_close(), s.loop).result(default_timeout())
     assert s.upstream.deleted == ["s1"]
 
 

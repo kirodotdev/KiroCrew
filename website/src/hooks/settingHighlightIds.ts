@@ -72,6 +72,8 @@ export const DESKTOP_AGENT_SCREENSHOTS_HIGHLIGHT_ANCHOR = 'desktop-agent-screens
 export const LEGACY_ID_EXACT: Record<string, string> = {
   // The preview switch became the one switch for every webhook on Settings > Webhooks.
   'developer.webhooks': 'webhooks.accept-webhooks',
+  // The loops switch is named as the Loop popover names loops.
+  'developer.keep-a-chat-s-loop-check-ins-running-through-a-restart': 'developer.keep-a-chat-s-loops-running-through-a-restart',
   'voice.aws-profile': 'voice.aws-profile-transcribe',
   'voice.aws-region': 'voice.aws-region-transcribe',
   'voice.aws-profile-2': 'voice.aws-profile-amazon-polly',

@@ -10,8 +10,10 @@ file's own value stays the same.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import os
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -65,13 +67,29 @@ async def _pick(state, slot, mode: str, owner_set: bool = True) -> None:
     assert response.status == 200
 
 
+#: The lock of the hook this test task armed. ``asyncio.to_thread`` copies the task's
+#: context, so the reader's load sees it; a plain new thread, a timer armed before the hook
+#: and work an earlier test left running see another value or none.
+_ARMED = contextvars.ContextVar("armed", default=None)
+
+
 def _during_the_next_load(monkeypatch, coroutine) -> None:
-    """Run *coroutine* on the loop while the next settings load is in its thread."""
-    hop, load = LoopHop(asyncio.get_running_loop()), KiroCrewConfig.load
+    """Run *coroutine* on the loop while the reader's next settings load is in its thread.
+
+    Only the first load made off the loop's thread, in the context of the task that armed
+    this hook, runs it. Every other load reads the file as usual: the slot list's trailing
+    broadcast reads the settings on the loop's own thread, and a hop made there would wait
+    for the loop it is blocking.
+    """
+    hop, load, taken = LoopHop(asyncio.get_running_loop()), KiroCrewConfig.load, threading.Lock()
+    loop_thread = threading.get_ident()
+    _ARMED.set(taken)
 
     def _load() -> KiroCrewConfig:
+        mine = _ARMED.get() is taken and threading.get_ident() != loop_thread
+        if not (mine and taken.acquire(blocking=False)):
+            return load()
         read = load()
-        monkeypatch.setattr(KiroCrewConfig, "load", load)
         hop.run(coroutine, "the change made during the load")
         return read
 

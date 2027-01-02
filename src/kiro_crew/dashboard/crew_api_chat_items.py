@@ -75,6 +75,10 @@ gave. The other ``crew_tool_data.FIELDS`` are always ``null`` here: no row keeps
 only the live stream gives them. A teammate is given none of ``crew_tool_data.FIELDS``
 and no ``arguments`` or ``output`` (``crew_api_teammate.for_teammate``).
 
+The ``user`` message that answered a Bot's decision card has ``crew.decision_card`` for the
+machine owner (:func:`_decision_card`), whether or not that preview is on: it is the chat's
+history. A teammate's item and an app's do not have it.
+
 A file attached to a ``user`` message is given by its name, ``File: a.pdf`` or
 ``Image: shot.png``, and never by its path on this host
 (``crew_api_chat_files.without_paths``).
@@ -343,6 +347,49 @@ def _message(row: dict[str, Any], owner: bool) -> dict[str, Any] | None:
     }
 
 
+def _decision_card(row: dict[str, Any], owner: bool) -> dict[str, Any] | None:
+    """Which decision card the user's *row* answers, what was picked and who sent it, or
+    ``None``. The person is the author the gateway stamped on the row, never a client."""
+    from kiro_crew.dashboard.chat_utils_injected_rows import (
+        DECISION_CARD_FACE_META_KEY,
+        DECISION_CARD_OPEN_META_KEY,
+        queue_card_meta,
+    )
+    from kiro_crew.dashboard.decision_card_face import chosen_label
+    from kiro_crew.dashboard.decision_cards_gate import DECLINED_ANSWER_ID, TYPED_ANSWER_ID
+    from kiro_crew.shared_crew.attribution import message_author
+    from kiro_crew.shared_crew.contracts import PrincipalKind
+
+    meta = row.get("meta")
+    card_id = next(iter(queue_card_meta(meta).values()), None)
+    face = meta.get(DECISION_CARD_FACE_META_KEY) if isinstance(meta, dict) else None
+    chosen = face.get("chosen") if isinstance(face, dict) else None
+    if (
+        row.get("role") != "user"
+        or card_id is None
+        or not isinstance(meta, dict)
+        or not isinstance(face, dict)
+        or not isinstance(chosen, str)
+    ):
+        return None
+    action = {TYPED_ANSWER_ID: "reply", DECLINED_ANSWER_ID: "decline"}.get(chosen, "choose")
+    author = message_author(meta)
+    known = author.kind is not PrincipalKind.UNKNOWN
+    return {
+        "card_id": _redacted(card_id, owner=owner),
+        "open_id": _redacted(meta.get(DECISION_CARD_OPEN_META_KEY), owner=owner),
+        "title": _redacted(face.get("title"), owner=owner),
+        "action": action,
+        "answer_id": _redacted(chosen, owner=owner) if action == "choose" else None,
+        "label": _redacted(chosen_label(meta), owner=owner) if action == "choose" else None,
+        "answered_by": (
+            {"id": author.id, "name": _redacted(author.display.name, owner=owner)}
+            if known
+            else None
+        ),
+    }
+
+
 def _tool_text(value: object, owner: bool) -> str | None:
     return _redacted(value, owner=owner) if isinstance(value, str) else None
 
@@ -454,6 +501,8 @@ def _items(
             continue
         message = _message(row, owner)
         if message is not None:
+            if not (teammate or grant) and (card := _decision_card(row, owner)) is not None:
+                message["crew"]["decision_card"] = card
             items.append({"id": _id("msg_", row), **message})
     return items
 
