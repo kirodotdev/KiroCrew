@@ -626,7 +626,7 @@ async def _cron_run_single(
         # The browser tool's own card and what this run starts ask the job's mode.
         run_mode.begin(session_key, _run_mode_now)
         _noted_mode = _run_mode_now
-        result_text, _carried_credits = await _cron_stream_with_posttoken_resume(
+        result_text, _carried_usage = await _cron_stream_with_posttoken_resume(
             client,
             full_message,
             live_tab=(self.dashboard_state, _live_run[0]) if _live_run is not None else None,
@@ -661,13 +661,22 @@ async def _cron_run_single(
 
             async def _wake_turn(prompt: str = "") -> None:
                 """Read the pending turn a job's end started, or send *prompt* and read its."""
-                nonlocal _carried_credits, _jobs_usage, _jobs_stats
+                nonlocal _carried_usage, _jobs_usage, _jobs_stats
                 from kiro_crew.llm_helpers_parts.turn_usage import _billing_stats, _sum_usage
 
                 # Billed with the run's row: the wake's own start zeroes the counters.
                 _before = provider_last_turn_usage(client)
                 _jobs_stats = _billing_stats(client)
                 _jobs_usage = _before if _jobs_usage is None else _sum_usage(_jobs_usage, _before)
+                # Fold the landed prompt into the carried total now, in the order
+                # the prompts ran: the initial turn's interrupted prompts are
+                # already there, this wake's interrupted prompts are added below,
+                # and the last prompt is added at the end. Summing the separate
+                # buckets at the end would put a wake's interrupted prompt ahead
+                # of the landed prompt before it in the request-id list.
+                _carried_usage = (
+                    _before if _carried_usage is None else _sum_usage(_carried_usage, _before)
+                )
                 # Until it ends well, a turn that fails, raises or is cut at the
                 # deadline is the run's verdict: a failure, never a success.
                 _turn_stop["reason"] = _jobs_settle.WAKE_UNFINISHED
@@ -679,12 +688,18 @@ async def _cron_run_single(
                     # What a timed-out or cut turn streamed first stays in the result,
                     # and a cut continuation's earlier prompts stay billed.
                     _wake_said.append(str(getattr(_wake_exc, "partial_output", "") or ""))
-                    _cut_credits = getattr(_wake_exc, "carried_credits", None)
-                    if isinstance(_cut_credits, (int, float)) and _cut_credits:
-                        _carried_credits = (_carried_credits or 0.0) + _cut_credits
+                    _cut_usage = getattr(_wake_exc, "carried_usage", None)
+                    if _cut_usage is not None:
+                        _carried_usage = (
+                            _cut_usage
+                            if _carried_usage is None
+                            else _sum_usage(_carried_usage, _cut_usage)
+                        )
                     raise
-                if more:
-                    _carried_credits = (_carried_credits or 0.0) + more
+                if more is not None:
+                    _carried_usage = (
+                        more if _carried_usage is None else _sum_usage(_carried_usage, more)
+                    )
                 _wake_said.append(text)
                 if stop_reason_landed(_turn_stop["reason"]):
                     # A landed wake keeps what it received inline; the next is its own.
@@ -780,7 +795,27 @@ async def _cron_run_single(
             # deadline, a stop or a reap ends first never gets here.
             note_turn_landed(self.sessions, session_key)
             # Per-interaction telemetry, as every landed-turn engine reports it.
-            record_interaction_event(client, session_key, "cron")
+            # The event counts every prompt of the run, as the usage row below
+            # does: the turns before the last wake, the last prompt, and the
+            # prompts a continue followed, whose stats the continuation's
+            # carry_over() zeroed. Read without consuming, so the row's own
+            # read still finds the last prompt's total.
+            _event_usage: Any = None
+            if _carried_usage is not None or _jobs_usage is not None:
+                from kiro_crew.llm_helpers_parts.turn_usage import _sum_usage
+
+                if _jobs_usage is not None:
+                    _event_usage = provider_last_turn_usage(
+                        client, consume=False, since=_jobs_stats
+                    )
+                else:
+                    _event_usage = provider_last_turn_usage(client, consume=False)
+                # _carried_usage already holds every earlier prompt in run
+                # order, the turns before the last wake included (folded in
+                # as each wake began), so it goes ahead of the last prompt.
+                if _carried_usage is not None:
+                    _event_usage = _sum_usage(_carried_usage, _event_usage)
+            record_interaction_event(client, session_key, "cron", usage=_event_usage)
             if not _stop_hook_fired:
                 await _hook_turn.stop(result_text)
 
@@ -843,21 +878,23 @@ async def _cron_run_single(
         try:
 
             _used, _window = read_context_tokens(client)
+            from kiro_crew.llm_helpers_parts.turn_usage import _sum_usage
+
             if _jobs_usage is None:
                 _turn_usage = provider_last_turn_usage(client)
             else:
                 # The turns before the last wake turn (their calls, context and credits),
                 # then the last one's own figures only if it began billing: else they are
                 # still the turn already summed.
-                from kiro_crew.llm_helpers_parts.turn_usage import _sum_usage
-
                 _last = provider_last_turn_usage(client, since=_jobs_stats)
-                _turn_usage = _sum_usage(_jobs_usage, _last)
-            if _carried_credits:
+                _turn_usage = _last
+            if _carried_usage is not None:
                 # See the sequence's site in ``cron_turn_sequence.py``: bill the interrupted
-                # prompt's snapshotted credits alongside the
-                # continuation's on a resumed turn.
-                _turn_usage.credits += _carried_credits
+                # prompts' snapshotted usage alongside the
+                # continuation's on a resumed turn. The carried total also
+                # holds the turns before the last wake, folded in as each wake
+                # began, in run order.
+                _turn_usage = _sum_usage(_carried_usage, _turn_usage)
             _turn_stats = turn_stats_meta(
                 int(_turn_usage.duration_ms or (time.monotonic() - _turn_t0 - _late.waited) * 1000),
                 float(_turn_usage.credits or 0.0),

@@ -162,7 +162,8 @@ and each error surface must receive the same safe text.
   in a row may end a continue before its first output; with the gate off it raises
   after the one continue. The call sites in `cron_turn.py` already prefix
   the result through `annotate_model_fallback` and bill the usage row to the
-  model the marker names; `carried_credits` sums every interrupted prompt.
+  model the marker names; `carried_usage` sums every interrupted prompt's
+  usage, so the usage row and the `interaction` event both count them.
 - `dashboard/chat_runner.py` swaps through `_fallback_swap_for_turn`
   (`dashboard/chat_turn/model_fallback.py`, which owns the dashboard's four swap and restore
   helpers named below) after its pre-activity transient branch; `_on_acp_transient_exhausted`

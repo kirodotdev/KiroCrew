@@ -29,6 +29,7 @@ from kiro_crew.llm_helpers import annotate_model_fallback
 from kiro_crew.subagent import _TRANSIENT_CONTINUE_MSG
 
 if TYPE_CHECKING:
+    from kiro_crew.llm_helpers_parts.turn_usage import TurnUsage
     from kiro_crew.slack.gateway import (
         _SUBPROC_CLEANUP_ALLOWANCE_SECS,
         FALLBACK_CANDIDATE_ATTEMPTS,
@@ -669,7 +670,7 @@ async def _cron_stream_with_posttoken_resume(
     on_resume: Callable[[], None] | None = None,
     live_tab: tuple[Any, str] | None = None,
     **stream_kwargs: Any,
-) -> tuple[str, float | None]:
+) -> tuple[str, TurnUsage | None]:
     """Run a cron agent turn, resuming once per model after a post-token transient error.
 
     stream_and_collect's in-stream retry stops once text has streamed or a tool
@@ -700,10 +701,11 @@ async def _cron_stream_with_posttoken_resume(
     qualify, and only after text streamed or a tool call fired (the dashboard's
     ``_turn_emitted`` counts a tool call as output too).
 
-    Returns ``(text, carried_credits)``. ``carried_credits`` is ``None``
+    Returns ``(text, carried_usage)``. ``carried_usage`` is ``None``
     without a resume; otherwise it is the sum of every interrupted prompt's
-    credits, each snapshotted before ``AcpPromptStats.carry_over()`` zeroes the
-    counter, so the usage row bills every prompt of the turn.
+    usage, each snapshotted before ``AcpPromptStats.carry_over()`` zeroes the
+    counter, so the usage row and the interaction event both count every
+    prompt of the turn, backend request ids included.
 
     Accepted tradeoffs:
 
@@ -750,6 +752,10 @@ async def _cron_stream_with_posttoken_resume(
     from kiro_crew.dashboard import crew_api_chat_stream as _live_stream
     from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
     from kiro_crew.llm_helpers import TRANSIENT_RETRIES, _discard_failed_prompt
+
+    # Local: this function runs on the gateway facade's globals, which do not
+    # bind _sum_usage, so a module-level import here would not resolve there.
+    from kiro_crew.llm_helpers_parts.turn_usage import _sum_usage
     from kiro_crew.security import StreamRedactor
     from kiro_crew.session_directive import strip_quoted_markers
 
@@ -814,10 +820,12 @@ async def _cron_stream_with_posttoken_resume(
 
     preserved = ""
     unanswered = ""
-    carried_credits: float | None = None
-    # The last snapshot's credits while its prompt's stats are still the provider's
-    # (no continuation sent yet): a caller's own usage read counts those already.
-    pending_snapshot = 0.0
+    carried_usage: TurnUsage | None = None
+    # What carried_usage held before its last snapshot, while that snapshot's
+    # prompt stats are still the provider's (no continuation sent yet): a
+    # caller's own usage read counts the snapshot already, so an error raised
+    # in that window carries only what came before it.
+    carried_before_pending: TurnUsage | None = None
     _resume_used = False  # one-shot, same style as slot._posttoken_retry_used
     _refused_in_a_row = 0  # continues Kiro's per-user limit ended before any output
     # Throttle-exhaustion fallback chain (agent.fallback_model) for the
@@ -829,7 +837,7 @@ async def _cron_stream_with_posttoken_resume(
     _fb_state: FallbackState | None = None
     # A turn a background job's end started is read, not sent; its continue is a prompt.
     agent_started = bool(stream_kwargs.pop("agent_started", False))
-    # A turn of the run's wait for its jobs, read or sent: a cut one's text and credits
+    # A turn of the run's wait for its jobs, read or sent: a cut one's text and usage
     # are the caller's to keep.
     in_wait = bool(stream_kwargs.pop("in_wait", False)) or agent_started
     msg = message
@@ -839,7 +847,7 @@ async def _cron_stream_with_posttoken_resume(
                 # A spawn from this turn is judged as the agent its tool gate judges
                 # it as, so one task profile decides both (``cron_turn_agents``).
                 with cron_turn_agent(stream_kwargs.get("session_key"), stream_kwargs.get("agent")):
-                    pending_snapshot = 0.0
+                    carried_before_pending = carried_usage
                     text = await stream_and_collect(
                         client,
                         msg,
@@ -862,7 +870,7 @@ async def _cron_stream_with_posttoken_resume(
                     )
                 _live(wsred.flush())
                 # A directive tool result the reply quotes is protocol, not the run's result.
-                return strip_quoted_markers(preserved + text), carried_credits
+                return strip_quoted_markers(preserved + text), carried_usage
             except Exception as exc:
                 partial = "".join(parts)
                 # A fired tool call counts as output, as streamed text does.
@@ -907,11 +915,12 @@ async def _cron_stream_with_posttoken_resume(
                     # The failed continuation's own spend, before the next
                     # continuation's carry_over() zeroes it (see below).
                     # A wake's snapshot leaves the published total for the caller's read,
-                    # which a cut before the next attempt still counts (``pending_snapshot``).
-                    pending_snapshot = (
-                        provider_last_turn_usage(client, consume=not in_wait).credits or 0.0
+                    # which a cut before the next attempt still counts.
+                    carried_before_pending = carried_usage
+                    _snapshot = provider_last_turn_usage(client, consume=not in_wait)
+                    carried_usage = (
+                        _snapshot if carried_usage is None else _sum_usage(carried_usage, _snapshot)
                     )
-                    carried_credits = (carried_credits or 0.0) + pending_snapshot
                     _delay = transient_retry_delay(1)
                     logger.warning(
                         "Cron '%s': capacity/throttle error after the continue — %s, "
@@ -955,8 +964,11 @@ async def _cron_stream_with_posttoken_resume(
                 # continuation runs AcpPromptStats.carry_over(), which zeroes the
                 # per-turn credit counter, and the caller's single post-turn read
                 # would otherwise bill only the continuation.
-                carried_credits = provider_last_turn_usage(client, consume=not in_wait).credits
-                pending_snapshot = carried_credits or 0.0
+                carried_before_pending = carried_usage
+                _snapshot = provider_last_turn_usage(client, consume=not in_wait)
+                carried_usage = (
+                    _snapshot if carried_usage is None else _sum_usage(carried_usage, _snapshot)
+                )
                 _delay = transient_retry_delay(1)
                 logger.warning(
                     "Cron '%s': transient backend error after %d chars streamed — "
@@ -977,15 +989,13 @@ async def _cron_stream_with_posttoken_resume(
     except BaseException as exc:
         # A wake read that ends any way but a reply (an engine exit, a cut at its
         # cutoff, even during a backoff) keeps what it delivered, folded as a reply
-        # is, and the credits its earlier prompts carried, for the caller to keep.
+        # is, and the usage its earlier prompts carried, for the caller to keep.
         if in_wait:
             try:
                 exc.partial_output = strip_quoted_markers(  # type: ignore[attr-defined]
                     preserved + delivered
                 )
-                exc.carried_credits = (  # type: ignore[attr-defined]
-                    None if carried_credits is None else carried_credits - pending_snapshot
-                )
+                exc.carried_usage = carried_before_pending  # type: ignore[attr-defined]
             except Exception:  # noqa: BLE001 -- an exception that refuses attributes keeps none
                 pass
         raise

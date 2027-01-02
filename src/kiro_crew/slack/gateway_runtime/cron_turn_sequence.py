@@ -533,7 +533,7 @@ async def _cron_run_sequence(
                     # The browser tool's own card and what this step starts ask the mode.
                     _run_mode.begin(agent_session_key, _run_mode_now)
                     _late = held_fires.late_approvals_of(job)
-                    result_text, _carried_credits = await _cron_stream_with_posttoken_resume(
+                    result_text, _carried_usage = await _cron_stream_with_posttoken_resume(
                         client,
                         full_message,
                         late=_late,
@@ -609,8 +609,21 @@ async def _cron_run_sequence(
                         # This step's release confirms what it received inline.
                         note_turn_landed(self.sessions, agent_session_key)
                         # Per-interaction telemetry, as every landed-turn engine
-                        # reports it: one event per step that landed.
-                        record_interaction_event(client, agent_session_key, "cron")
+                        # reports it: one event per step that landed. A resumed
+                        # step's event counts the prompts its continue followed
+                        # too, as the usage row below does; read without
+                        # consuming, so the row still finds the last prompt.
+                        _event_usage: Any = None
+                        if _carried_usage is not None:
+                            from kiro_crew.llm_helpers_parts.turn_usage import _sum_usage
+
+                            _event_usage = _sum_usage(
+                                _carried_usage,
+                                provider_last_turn_usage(client, consume=False),
+                            )
+                        record_interaction_event(
+                            client, agent_session_key, "cron", usage=_event_usage
+                        )
                         await _seq_hooks.stop(result_text)
                     _seq_empty_reply = not result_text
                     if _seq_empty_reply:
@@ -633,11 +646,13 @@ async def _cron_run_sequence(
 
                         _used, _window = read_context_tokens(client)
                         _turn_usage = provider_last_turn_usage(client)
-                        if _carried_credits:
+                        if _carried_usage is not None:
                             # A resumed turn's post-turn read sees only the
                             # continuation prompt; bill the interrupted
-                            # prompt's snapshotted credits too.
-                            _turn_usage.credits += _carried_credits
+                            # prompts' snapshotted usage too.
+                            from kiro_crew.llm_helpers_parts.turn_usage import _sum_usage
+
+                            _turn_usage = _sum_usage(_carried_usage, _turn_usage)
                         await persist_token_record_async(
                             agent_session_key,
                             # Blank on a downgrade: the configured model was
