@@ -50,7 +50,7 @@ from urllib.parse import urlsplit
 from kiro_crew import __version__, beacon, edition
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.paths import config_dir, data_home, run_with_data_home
-from kiro_crew.metrics import consent_pins, destination_filter
+from kiro_crew.metrics import app_consent, consent_pins, destination_filter
 from kiro_crew.metrics import harness as _harness
 from kiro_crew.metrics import kiro_export, otlp_endpoints, otlp_governance, otlp_session
 from kiro_crew.metrics import provider_flush as _provider_flush
@@ -71,7 +71,7 @@ from kiro_crew.metrics.consent_pins import (  # noqa: F401
 from kiro_crew.metrics.consent_worker_stacks import describe_consent_workers
 from kiro_crew.metrics.otlp_session import _destination_headers, _OwnHeadersOnly  # noqa: F401
 from kiro_crew.metrics.recorder import MetricsRecorder
-from kiro_crew.metrics.recorder_build import _agent_key, _Build  # noqa: F401
+from kiro_crew.metrics.recorder_build import _agent_key, _Build, export_key  # noqa: F401
 from kiro_crew.platform.context import (
     PlatformCompositionError,
     current_context,
@@ -902,6 +902,7 @@ def _build_recorder() -> _Build:
             "to recording (telemetry.enabled: true in config.json, or KIROCREW_TELEMETRY=1)"
         )
     destinations = kiro_export.exported(destinations, outbound)
+    exports = export_key(destinations)  # where a good build's points go (the epoch)
     from kiro_crew.metrics import feature_usage, personal_app_ids
 
     personal_ids = personal_app_ids.wanted_by(cfg, destinations)
@@ -924,19 +925,20 @@ def _build_recorder() -> _Build:
                 export_interval_millis=float(cfg.export_interval_seconds) * 1000.0,
             )
         )
-        # Opt-in OTLP egress: one reader per destination the active telemetry
-        # provider supplied, appended AFTER the local sink so the local reader is
-        # always present and can never be replaced. No destinations => local-only,
-        # no network egress (the default). Each reader joins started_readers as it
-        # is constructed, so a later failure reaps every earlier one.
-        otlp_names: list = []
+        # Opt-in OTLP egress: one reader per supplied destination, AFTER the local sink so
+        # that one is always present. No destinations => local-only (the default). Each
+        # reader joins started_readers as built, so a later failure reaps every earlier
+        # one; only a destination that got a reader is in the export key.
+        attached: list = []
         for dest in destinations:
             reader = _build_otlp_reader(
                 dest, cfg, personal_ids=personal_ids or feature_usage.personal_ids_ever_wanted()
             )
             if reader is not None:
                 started_readers.append(reader)
-                otlp_names.append(dest.name)
+                attached.append(dest)
+        otlp_names, exports = [d.name for d in attached], export_key(attached)
+        app_consent.note_attached(attached)
         otlp_active = bool(otlp_names)
         # Read from the SAME load as the telemetry section, so a rebuild after a
         # config change labels the new resource with the new harness. Also
@@ -1052,6 +1054,7 @@ def _build_recorder() -> _Build:
             endpoints_key,
             outbound,
             personal_ids,
+            exports,
         )
     except Exception as exc:
         logger.warning("telemetry init failed; metrics disabled: %s", exc)
@@ -1062,7 +1065,8 @@ def _build_recorder() -> _Build:
         # Off this thread, because a reader shutdown performs a final export and
         # joins its ticker with the SDK's 30s default.
         _reap_readers_detached(started_readers)
-        return _Build(MetricsRecorder(None), None, consent, agent_key, endpoints_key, outbound)
+        failed = (MetricsRecorder(None), None, consent, agent_key, endpoints_key, outbound)
+        return _Build(*failed, exports=None)  # no known attached destination snapshot
 
 
 def _egress_degraded() -> tuple:
@@ -1573,6 +1577,7 @@ def _install_locked(built: _Build) -> None:
     _built_outbound = built.outbound
     _built_agent_key = built.agent_key
     _built_endpoints_key = built.endpoints_key
+    app_consent.note_built(built.consent, built.outbound, exports=built.exports)
     from kiro_crew.metrics.feature_usage import set_personal_ids_wanted
 
     set_personal_ids_wanted(built.personal_ids)
@@ -1609,8 +1614,7 @@ def _consent_worker(generation: int) -> None:
             consent: Optional[bool] = _held_consent(full_cfg, _consent_enabled(full_cfg.telemetry))
             agent_key = _agent_key(full_cfg)
             endpoints_key = _endpoints_key(full_cfg.telemetry)
-            # Re-ask about export only when the live build had a destination to
-            # gate; a local-only host reads nothing extra here.
+            # Re-ask about export only when the live build had a destination to gate.
             if consent and _built_outbound is not None:
                 outbound = outbound_consented(full_cfg)
         except Exception as exc:
@@ -1637,8 +1641,9 @@ def _consent_worker(generation: int) -> None:
             # The harness only labels a live recorder; a disabled one has no
             # resource to relabel.
             harness_moved = bool(consent) and agent_key != _built_agent_key
-            # Same for the endpoint settings: a disabled one has no reader.
-            endpoints_moved = bool(consent) and endpoints_key != _built_endpoints_key
+            # Same for the endpoint settings: a disabled one has no reader, and a detach's
+            # cleared key is no move (the rebuild's own export key says where points go).
+            endpoints_moved = bool(consent) and _built_endpoints_key not in (None, endpoints_key)
             # Export permission moves on its own (see ``_built_outbound``).
             outbound_moved = (
                 outbound is not None and _built_outbound is not None and outbound != _built_outbound
@@ -1659,11 +1664,11 @@ def _consent_worker(generation: int) -> None:
             else:
                 logger.info("telemetry consent changed on disk; rebuilding recorder")
             doomed = _take_provider_locked()
-            # Serve a no-op from here on: withdrawal is complete at this point, and
-            # an opt-in has nothing to serve until the build lands.
+            # A no-op from here: withdrawal is done, and an opt-in has nothing to serve yet.
             _recorder = MetricsRecorder(None)
             _initialized = True
             _built_consent = consent
+            app_consent.note_built(consent, export_moved=outbound_moved or endpoints_moved)
             rebuild_generation = _build_generation
 
         # Outside the lock: a provider shutdown joins its reader threads.
@@ -1812,6 +1817,7 @@ def _take_provider_locked() -> Optional["_MeterProviderT"]:
     """
     global _recorder, _initialized, _provider, _built_consent, _build_generation
     global _built_agent_key, _built_endpoints_key, _built_outbound
+    app_consent.note_detached()  # waits for an app-event drain still recording into it
     doomed = _provider
     _provider = None
     _recorder = None
@@ -1954,32 +1960,26 @@ _RESOURCE_CONFIG_PATHS: tuple[str, ...] = ("agent.acp_backend", "agent.provider"
 async def _on_config_change(change: object) -> None:
     """Rebuild the recorder whenever anything under ``telemetry`` moves.
 
-    Also on a change to :data:`_RESOURCE_CONFIG_PATHS`: the default harness is a
-    resource attribute, and a resource cannot change under a live provider.
-    Downstream that reads as a new series set from the change on, which is the
-    honest reading of an install that switched harness.
+    Also on a change to :data:`_RESOURCE_CONFIG_PATHS`: the default harness is a resource
+    attribute, which cannot change under a live provider (downstream: a new series set).
 
-    The consent worker re-resolves only ``enabled`` (and, when an export
-    destination exists, whether export is still permitted), on a 30-second window, so
-    every other field in the section (``local_dir``, ``retention_days``,
-    ``max_total_mb``, ``export_interval_seconds``, ``otlp_endpoint``) was frozen
-    into the recorder at first use and stayed there for the process lifetime.
+    The consent worker re-resolves only ``enabled`` (and whether export is still
+    permitted) every 30 seconds, so every other field (``local_dir``, ``retention_days``,
+    ``max_total_mb``, ``export_interval_seconds``, ``otlp_endpoint``) would stay frozen.
     :func:`_detach` drops the recorder and its provider, so the next metric call
-    rebuilds from the new values -- which is also the fast path for ``enabled``,
-    replacing the 30-second wait with an immediate apply.
+    rebuilds from the new values, ``enabled`` included, at once.
 
-    Deliberately blunt: the section is small, a rebuild is bounded, and a config
-    write is rare, so comparing which field moved would buy nothing over
-    rebuilding once. The old provider normally flushes on a detached daemon
-    thread. If it cannot start, await an executor flush to keep the event loop
-    free, though the settings write must then wait for completion.
+    Blunt on purpose (a rebuild is bounded, a write rare); the old provider is flushed after.
     """
-    del change  # any telemetry.* change rebuilds; nothing to inspect
-    doomed = _detach()
-    if doomed is not None and not _provider_flush.flush_in_background(
-        doomed, _flush_detached_provider
-    ):
-        await asyncio.to_thread(_flush_detached_provider, doomed)
+    app_consent.note_config_write(change)  # the app-event epoch is stale from here on
+    doomed = None
+    try:
+        doomed = _detach()
+    finally:
+        if doomed is not None and not _provider_flush.flush_in_background(
+            doomed, _flush_detached_provider
+        ):
+            await asyncio.to_thread(_flush_detached_provider, doomed)
 
 
 def watch_config() -> None:

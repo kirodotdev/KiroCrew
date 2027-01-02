@@ -125,6 +125,9 @@ def _start_behind_saved_chats(self: GatewayOrchestrator) -> None:
     self._schedule_session_start_sizing()
     if not self._test_mode:
         _start_coder_retention(live.snapshot() or self._cfg)
+        from kiro_crew.metrics import start_app_event_drain
+
+        start_app_event_drain()  # app usage events, past KIROCREW_READY; never raises
     # Background approval-state writes may start now.
     approval_ready = getattr(self, "_mcp_launch_approval_ready", None)
     if approval_ready is not None:

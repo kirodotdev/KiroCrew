@@ -14,6 +14,10 @@ Blocking: it reads the app's manifest, the policy files and the governance profi
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from kiro_crew.apps.manifest import AppManifest
 
 
 @dataclass(frozen=True)
@@ -39,6 +43,7 @@ def app_refusal(
     strict: bool = False,
     execution_action: str = "",
     admitted: dict[str, int] | None = None,
+    manifest: AppManifest | None = None,
 ) -> AppRefusal | None:
     """Why *name* may not run, or ``None`` when nothing refuses it.
 
@@ -50,7 +55,8 @@ def app_refusal(
     what it cannot evaluate, where it otherwise has no opinion. *execution_action* names
     what the caller is about to do, for the execution decision and its audit row; without
     it that question is left to a caller that asks it itself. *admitted* counts the
-    admissions of a pass over every app (``execution.app_execution_denied``).
+    admissions of a pass over every app (``execution.app_execution_denied``). A supplied
+    *manifest* is reused for admission, so a caller's declaration and verdict share a read.
     """
     # Read when asked: the app manager imports the execution decision while it loads.
     from kiro_crew.apps.admission import app_admission_denied
@@ -72,7 +78,8 @@ def app_refusal(
             record = _read_installed(name)
             origin = record.origin if record is not None else ""
         if not exempt_from_admission(name, origin):
-            manifest = get_app_manifest(name)
+            if manifest is None:
+                manifest = get_app_manifest(name)
             denied = app_admission_denied(name, manifest=manifest, action=action)
             if denied:
                 unread = manifest is None or isinstance(denied, UnreadDenial)

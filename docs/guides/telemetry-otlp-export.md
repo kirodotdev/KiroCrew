@@ -193,7 +193,8 @@ Privacy and in `kirocrew telemetry status`.
 Unlike your own collectors, it exports whenever recording is on, by default or
 by choice: no `"enabled": true` has to be written, and nothing waits for a notice
 to be acknowledged. The data points carry a hash of the install id and nothing
-that names you (see below). Settings -> Privacy shows that it is on, and a start
+that names you (see below); the app usage events in the preset carry the event
+names and values a store app declared. Settings -> Privacy shows that it is on, and a start
 prints one line saying so, once per notice version.
 
 It does not stop the Settings switch or `kirocrew telemetry enable` from turning
@@ -496,7 +497,11 @@ Three things to take from this if you operate a collector:
 
 `"allow": "PRODUCT_METRICS"` sends only the reviewed names below, from
 `src/kiro_crew/metrics/product_metrics.py`. Each is a counter or a gauge, and
-every attribute value on it comes from a closed set. Histograms,
+every attribute value on it comes from a closed set. For `app.event` and
+`app.amount` that set is the one each store app declares in its own manifest:
+the event names and values are the app's identifiers, not a list Kiro Crew
+reviewed, bounded in shape (short lowercase identifiers, nothing credential-shaped)
+and sent only for an app with a public store id. Histograms,
 `kirocrew.process.*` and `kirocrew.turn.tokens` are not in it.
 
 | Group | Metrics (`kirocrew.` prefix omitted) |
@@ -504,7 +509,7 @@ every attribute value on it comes from a closed set. Histograms,
 | Sessions and turns | `session.started`, `session.idle_expired`, `subagent.spawned`, `subagent.completed`, `context.compactions`, `turn.completed`, `turn.timeout.cause` |
 | Crew sessions | `crew.session.started`, `crew.turn.started`, `crew.session.tree.depth`, `crew.session.tree.child`, `crew.session_control.calls` |
 | Work ledger and conductor mode | `work.created`, `work.item_closed`, `work.dispatches`, `work.reports`, `crew_mode.turned_on`, `crew_mode.new_chats`, `crew_mode.runs_finished`, `crew_mode.steers_per_run`, `crew_mode.worker_waits` |
-| Features | `cron.fires`, `artifact.created`, `workflow.runs`, `approval.decisions`, `autonudge.loops.started`, `autonudge.loops.stopped`, `autonudge.ticks`, `monitor.decisions`, `webhook.requests`, `memory.recalled`, `lesson.injected`, `skill.lazy_load.count`, `app.installed`, `app.updated`, `app.uninstalled`, `app.session_started`, `app.run_time`, `app.credits`, `app.present`, `app.opened`, `app.foreground_time`, `app.active`, `app.viewer_active`, `app.active_week`, `app.turns`, `channel.message.received`, `approval_mode.turns`, `ui.control.clicked`, `onboarding.step`, `feature.used` |
+| Features | `cron.fires`, `artifact.created`, `workflow.runs`, `approval.decisions`, `autonudge.loops.started`, `autonudge.loops.stopped`, `autonudge.ticks`, `monitor.decisions`, `webhook.requests`, `memory.recalled`, `lesson.injected`, `skill.lazy_load.count`, `app.installed`, `app.updated`, `app.uninstalled`, `app.session_started`, `app.run_time`, `app.credits`, `app.present`, `app.opened`, `app.foreground_time`, `app.active`, `app.viewer_active`, `app.active_week`, `app.turns`, `channel.message.received`, `approval_mode.turns`, `ui.control.clicked`, `onboarding.step`, `feature.used`, `app.event`, `app.amount` |
 | Inventory (gauges) | `inventory.crons.active`, `inventory.monitor_loops.active`, `inventory.skills.installed`, `inventory.memory.migrated`, `inventory.knowledge.documents`, `inventory.lessons`, `inventory.mcp.servers`, `inventory.config.toggle`, `inventory.probe.failures`, `inventory.members`, `inventory.voice.provider` |
 | Voice | `voice.stt.started`, `voice.stt.ended`, `voice.stt.errors`, `voice.unavailable`, `voice.tts.replies` |
 | Recommendations | `tips.feedback`, `tips.context_pick`, `tips.arm`, `feature_video.status`, `milestone.panel_opened`, `milestone.starter_clicked`, `milestone.reached`, `milestone.skipped`, `milestone.mark_all_done`, `milestone.notice_shown`, `milestone.features_completed` |
@@ -567,6 +572,27 @@ collector can admit user behavior by scope without taking the inventory gauges.
 Every other metric uses the scope `kiro_crew`. `Feature` and `Activity` are
 constants or values the emit site already closed; `Entity` carries the closed
 target id that earlier releases sent as `feature` or `milestone`.
+
+`kirocrew.app.event` and `kirocrew.app.amount`, from the features group, are
+behavioral metrics too: an app's own usage events, which it declares in the
+`telemetry` block of its `app.json` ([manifest reference](../app-kit/manifest-reference.md#telemetry)).
+`Feature` = `app`, `Entity` and `entity_version` as on the other app metrics, and
+`Activity` = the event name the app declared. `event` counts one per event the app
+reported; `amount` adds the number the app reported (credits, minutes, a count),
+with `unit` (`credit` / `minute` / `second` / `count`) from the manifest. Every
+other attribute is one the app declared, with the values it declared, and anything
+else it sends is recorded as `other`; an attribute it declared but did not send is
+`other` too, and one it did not declare is dropped. So these two rows have keys
+that differ from app to app: `schema_manifest.json` pins only the keys Kiro Crew
+sets (`Feature`, `Activity`, `Entity`, `entity_version`, `unit`), and each app's
+declared lists are that app's own schema, which it only ever adds to. An app with no
+public id (`private`: a dev or personal local install) records neither metric, nor
+does a self-managed app or any app on Windows in this version, and a destination
+that may not see an app's name (a `<namespace>.<name>` it does not list) receives
+no point of either for it, rather than one labelled `private`. Nothing is recorded while recording is off: the gateway then
+deletes what an app published to its inbox without reading it. Each line carries the
+consent epoch the app was told, and a line written under an earlier consent (before
+recording or export changed, or before the gateway last started) is read, parsed and discarded without counting or exporting it.
 
 `kirocrew.onboarding.step`, from the features group, is a behavioral metric too.
 It counts each first-run step a person finished: `Feature` = `onboarding`,

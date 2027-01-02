@@ -398,6 +398,10 @@ _personal_ids_ever_wanted = False
 #: Serializes the personal-install scan, record update, and in-memory publication.
 _personal_app_ids_refresh_lock = threading.Lock()
 
+#: Serializes the public-id scan and its publication, so an older scan never lands after a
+#: newer one (each app's app-event lines are bound to its published name).
+_public_app_ids_refresh_lock = threading.Lock()
+
 
 def set_personal_ids_wanted(wanted: bool) -> threading.Thread | None:
     """Record whether personal apps are labelled ``personal.<id>`` (the recorder build).
@@ -430,6 +434,31 @@ def personal_ids_wanted() -> bool:
     return _personal_ids_wanted
 
 
+def app_record_read(app: str) -> bool:
+    """Whether the last scan read *app*'s install record, and its registry's index if any."""
+    return _record_read_in(app, _public_app_ids)
+
+
+def _scan_unread(ids: "dict[str, str]") -> "frozenset[str]":
+    """The apps the scan that published *ids* could not read the install record of
+    (``PublicAppIds.unread``; none for a plain map): whether they have a public id is
+    unknown until a scan reads them. Read from that map, so one answer never pairs one
+    scan's map with another's set."""
+    return frozenset(getattr(ids, "unread", ()))
+
+
+def _record_read_in(app: str, ids: "dict[str, str]") -> bool:
+    """:func:`app_record_read` against *ids*, one published map: the store-catalog gate
+    sets travel with its scan."""
+    return app not in _scan_unread(ids) and app not in getattr(ids, "event_unknown", ())
+
+
+def app_identity_known(app: str) -> bool:
+    """Whether the app-event name of *app* is known: the last scan read its install record
+    (and its registry's index). An app with no public id is private for app events."""
+    return _record_read_in(app, _public_app_ids)
+
+
 def personal_ids_ever_wanted() -> bool:
     """Whether this process has ever labelled personal apps with ``personal.<id>``."""
     return _personal_ids_ever_wanted
@@ -457,24 +486,49 @@ def refresh_public_app_ids() -> dict[str, str] | None:
 
     The gateway runs it at boot and after every app lifecycle change
     (``slots_push.refresh_app_state``), and a registry install runs it before it
-    counts the install. Returns the map this call read, so a caller can label from
-    its own scan even when a concurrent refresh swaps in an older one. Never raises;
-    a failed read keeps the last set and returns ``None``.
+    counts the install. Refreshes read and publish one at a time, so an older scan never
+    lands after a newer one. Returns the map this call read, so a caller can label from
+    its own scan even when a later refresh swaps in another. Never raises; a failed read
+    keeps the last set and returns ``None``.
 
     shortcut: only a gateway process fills the set, so a CLI process labels every
     app ``private``; fill it there too once a CLI path records an app metric.
     """
     global _public_app_ids
-    try:
-        from kiro_crew.apps.store_origin import public_app_ids
+    from kiro_crew.metrics import app_consent
 
-        ids = public_app_ids()
-    except Exception:
-        logger.debug("public app ids refresh failed", exc_info=True)
-        return None
-    _public_app_ids = ids
+    # The scan is read under the lock it is published under: a refresh that read before an
+    # app moved cannot publish after one that saw the move, and count a move back.
+    with _public_app_ids_refresh_lock:
+        try:
+            from kiro_crew.apps.store_origin import public_app_ids
+
+            ids = public_app_ids()
+        except Exception:
+            logger.debug("public app ids refresh failed", exc_info=True)
+            return None
+        # Published under the app-event epoch lock, so a drain's hold sees one name per app
+        # (each app's lines are bound to its name: app_events._app_epoch). Each app's known
+        # name, so a move (to or from private too) voids only that app's queued lines; an
+        # app whose identity is unknown just now has not moved.
+        with app_consent.publishing() as named:
+            _public_app_ids = ids
+            named(set(ids), _moved_name)
     _refresh_personal_app_ids(ids)
     return ids
+
+
+def _moved_name(app: str) -> str | None:
+    """*app*'s app-event name as its move count reads it, ``None`` while unknown. A store
+    app named ``private`` is kept apart from the private sentinel (no label holds ``:``),
+    so its move to private or back counts, as every other app's does."""
+    if not app_identity_known(app):
+        return None
+    ids = _public_app_ids
+    if app not in ids or app in getattr(ids, "event_private", ()):
+        return APP_PRIVATE
+    label = app_public_id(app, ids)
+    return "store:" + label if label == APP_PRIVATE else label
 
 
 def app_public_id(app: object, ids: dict[str, str] | None = None) -> str:

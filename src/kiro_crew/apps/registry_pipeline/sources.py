@@ -233,8 +233,11 @@ def _is_supported_registry_transport(repo: str) -> bool:
     return False
 
 
-def _pinned_registries() -> list[Any]:
+def _pinned_registries(edition_rows: Any = None) -> list[Any]:
     """The edition's default registries, materialised and validated.
+
+    *edition_rows* are rows the caller already read from ``default_registries()``, so
+    one read serves both (``None`` reads them here).
 
     Rows the edition supplies are dicts (see ``AppsLoader.default_registries``);
     they are materialised into ``ExternalRegistryConfig`` here so every call site
@@ -248,13 +251,14 @@ def _pinned_registries() -> list[Any]:
     registry from install and the security gates — see
     :data:`_REGISTRY_REVIEW_TIERS`.
     """
-    try:
-        edition_rows = current_context().apps_loader.default_registries()
-    except PlatformCompositionError:
-        raise
-    except Exception:
-        logger.debug("edition default_registries() unavailable", exc_info=True)
-        return []
+    if edition_rows is None:
+        try:
+            edition_rows = current_context().apps_loader.default_registries()
+        except PlatformCompositionError:
+            raise
+        except Exception:
+            logger.debug("edition default_registries() unavailable", exc_info=True)
+            return []
 
     if not edition_rows:
         return []
@@ -362,8 +366,15 @@ def _configured_rows(config: Any) -> tuple[Any, ...]:
     return tuple(config.registries or ())
 
 
-def _effective_registries() -> list[Any]:
+def _effective_registries(
+    pinned: list[Any] | None = None, *, strict_config: bool = False
+) -> list[Any]:
     """The external registries in force: edition defaults + operator config.
+
+    *pinned* is :func:`_pinned_registries` as the caller already built it (``None``
+    builds it here), so a caller that read the edition rows once judges them once.
+    *strict_config* raises on an unread operator config for public-name attribution;
+    other callers retain the best-effort fallback.
 
     Every consumer of the registry list goes through here, so an edition-pinned
     registry is visible to index fetch/refresh, the trusted-host allowlist, row
@@ -391,11 +402,11 @@ def _effective_registries() -> list[Any]:
     pinned rows alone rather than raising — the security gates must keep
     answering.
     """
-    pinned = _pinned_registries()
+    pinned = _pinned_registries() if pinned is None else pinned
     # Resolved at call time from the loader module (not the module-level import)
     # so this stays the single seam callers and tests already patch for the
     # config boundary — see test_catalog_inventory's registry-candidate tests.
-    from kiro_crew.config import load_memo
+    from kiro_crew.config import load_memo, unparsed
     from kiro_crew.config.loader import (
         KiroCrewConfig,  # circular import: loader.py imports from apps/ at module level; deferring avoids ImportError
     )
@@ -403,9 +414,17 @@ def _effective_registries() -> list[Any]:
     try:
         # Asked once per clone-host check, so the config's rows are reused while its
         # files are unchanged (``config.load_memo``); each caller gets its own copies.
-        rows = load_memo.memoized("registries", KiroCrewConfig.load, _configured_rows)
+        if strict_config:
+            config = KiroCrewConfig.load()
+            if unparsed.read_as_defaults(config):
+                raise OSError("operator registry config unreadable")
+            rows = _configured_rows(config)
+        else:
+            rows = load_memo.memoized("registries", KiroCrewConfig.load, _configured_rows)
         configured = [copy.copy(reg) for reg in rows]
     except Exception as exc:  # config load is best-effort for the security gates
+        if strict_config:
+            raise
         logger.debug("Could not load config for the registry list: %s", exc)
         configured = []
 

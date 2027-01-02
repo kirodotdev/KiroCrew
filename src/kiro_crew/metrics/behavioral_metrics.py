@@ -61,6 +61,8 @@ _SHAPES: "Dict[str, Tuple[str, Optional[str], Optional[str]]]" = {
     "kirocrew.app.present": ("app", None, "app"),
     "kirocrew.app.opened": ("app", None, "app"),
     "kirocrew.app.foreground_time": ("app", None, "app"),
+    "kirocrew.app.event": ("app", "event", "app"),
+    "kirocrew.app.amount": ("app", "event", "app"),
     "kirocrew.app.active": ("app", None, "app"),
     "kirocrew.app.viewer_active": ("app", None, "app"),
     "kirocrew.app.active_week": ("app", None, "app"),
