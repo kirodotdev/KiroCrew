@@ -778,11 +778,14 @@ class TestControlPostedAfterTheWindowIsSpent:
         """The keys must be read BEFORE link_slack moves the index."""
         import inspect
 
-        from kiro_crew.dashboard import chat_slack
+        from kiro_crew.dashboard import slack_link_commit
 
-        src = inspect.getsource(chat_slack.link_slot_to_slack)
-        snap = src.find("_prior_owner_keys = slack_options_owner_keys_snapshot(")
-        link = src.find("state.link_slack(slot.key, thread_ts, target_channel)")
+        # link_slot_to_slack's locked write step lives in slack_link_commit.
+        src = inspect.getsource(slack_link_commit.commit_slack_link)
+        snap = src.find("_prior_owner_keys = cs.slack_options_owner_keys_snapshot(")
+        # The link call may wrap across lines (it carries the owner-DM mark and
+        # the atomic second-audience check), so match the call, not its layout.
+        link = src.find("state.link_slack(")
         assert snap != -1 and link != -1, "both the snapshot and the link must be present"
         assert snap < link, (
             "resolving after link_slack names the NEW owner, so the previous "

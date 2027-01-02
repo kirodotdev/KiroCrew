@@ -427,6 +427,29 @@ class DiscordTransport(MessagingTransport):
                 return value, None
         return None
 
+    async def resolve_configured_target_without_side_effects(
+        self, target_id: str
+    ) -> tuple[str, str | None] | None:
+        """Place a configured target from the client's records alone.
+
+        ``resolve_configured_target`` POSTs ``/users/@me/channels`` for a
+        ``user:`` target, which CREATES the DM. A caller deciding whether a
+        Conductor may mirror there has to answer before that side effect: a
+        refused link must not leave a new conversation behind. A user this
+        process has not paired reads ``None``; the caller refuses rather than
+        opening the DM to find out. The real resolution still runs after the
+        audience check and still verifies a thread's channel type.
+        """
+        kind, separator, value = target_id.partition(":")
+        if not separator or not value:
+            return None
+        if kind == "user" and value in self._allowed:
+            channel_id = self._client.cached_dm_channel_for_user(value)
+            return (channel_id, None) if channel_id else None
+        if kind == "thread" and value in self._allowed_threads:
+            return value, None
+        return None
+
     # -- Outbound authorization --------------------------------------------
     def may_send_to(
         self, conversation_id: str, thread_id: str | None = None, *, principal: str = ""

@@ -645,3 +645,5 @@ async def test_a_mirror_link_refused_on_a_late_rebind_is_audited(tmp_path, monke
     resp = await chat_mirror.api_chat_slot_mirror_link(req)
     assert (resp.status, _code(resp)) == (409, "session_changed")
     assert (own, "denied", "the session changed while linking") in rows
+    # The claim never ran: a refused rebind must not leave a binding behind.
+    assert state.sessions.get_mirror_link(own) is None
