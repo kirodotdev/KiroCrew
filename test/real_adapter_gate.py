@@ -49,9 +49,13 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
+
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 #: The repository's one switch for "this job declared its preconditions must hold",
 #: shared with the E2E suites rather than duplicated. Parsed exactly as they parse
@@ -85,6 +89,30 @@ STRANDS_CLI_PACKAGE = "@strands-agents/cli"
 #: goose is a release binary, not an npm package, so its pin is its own file: the
 #: version, the asset URL and the asset's sha256, which the lane checks before use.
 GOOSE_PIN = json.loads((MANIFEST_DIR / "goose.json").read_text(encoding="utf-8"))
+
+#: opencode 2.x ships as release archives, not on npm, so its pin is its own file the
+#: way goose's is: the version and, per platform, the asset URL and its sha256.
+OPENCODE_V2_PIN = json.loads((MANIFEST_DIR / "opencode-v2.json").read_text(encoding="utf-8"))
+MEASURED_OPENCODE_V2_VERSION = str(OPENCODE_V2_PIN["version"])
+#: Where the lane puts the pinned 2.x binary, and where a local run points it.
+OPENCODE_V2_BIN_ENV = "OPENCODE_V2_BIN"
+#: What a real binary takes from the caller's environment. Everything else is left out:
+#: opencode adds a provider for each credential it finds (AWS, OpenAI and the rest), and
+#: one of those pushes the loopback model out of the lists these tests read.
+OPENCODE_V2_INHERITED_ENV = (
+    "PATH",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TERM",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "SYSTEMROOT",
+    "COMSPEC",
+    "PATHEXT",
+    "WINDIR",
+)
 
 
 def pinned_version(package: str) -> str:
@@ -151,3 +179,42 @@ def require_real_adapter(resolved: object, *, what: str, install: str) -> None:
             f"Install it with: {install}"
         )
     pytest.skip(f"{absent} ({install})")
+
+
+def require_opencode_v2() -> str:
+    """The pinned opencode 2.x binary ``OPENCODE_V2_BIN`` names, or skip or fail.
+
+    The binary must report the pinned version: a 2.x build other than the one the
+    contract tests were measured against is treated as absent, so it cannot be
+    measured as the pin.
+    """
+    install = (
+        f"download opencode {MEASURED_OPENCODE_V2_VERSION} per test/real_adapters/"
+        f"opencode-v2.json and set {OPENCODE_V2_BIN_ENV}"
+    )
+    configured = os.environ.get(OPENCODE_V2_BIN_ENV, "")
+    binary = os.path.abspath(configured) if configured else ""
+    pinned = False
+    if binary and os.path.isfile(binary) and os.access(binary, os.X_OK):
+        try:
+            pinned = opencode_v2_version(binary) == MEASURED_OPENCODE_V2_VERSION
+        except (OSError, subprocess.SubprocessError):
+            pinned = False
+    require_real_adapter(
+        binary if pinned else "", what=f"opencode {MEASURED_OPENCODE_V2_VERSION}", install=install
+    )
+    return binary
+
+
+def opencode_v2_version(binary: str) -> str:
+    inherited = {name: os.environ[name] for name in OPENCODE_V2_INHERITED_ENV if name in os.environ}
+    with tempfile.TemporaryDirectory() as scratch:
+        found = subprocess.run(
+            [binary, "--version"],
+            check=True,
+            capture_output=True,
+            encoding="utf-8",
+            timeout=FALLBACK_TIMEOUT_SECS,
+            env={**inherited, "TMPDIR": scratch, "HOME": scratch},
+        ).stdout.strip()
+    return found.removeprefix("opencode").strip().removeprefix("v")

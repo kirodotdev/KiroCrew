@@ -369,3 +369,21 @@ async def test_a_persistent_goose_chat_sends_no_delete() -> None:
     await acp_lifecycle.shutdown(_provider("goose", "persistent", client, session_id=_PI_SID))
     client._send_request.assert_not_called()
     client.shutdown.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_an_incognito_opencode_2x_chat_deletes_its_rows_from_the_2x_store(
+    store: Path,
+) -> None:
+    v2 = store.with_name("opencode-v2.db")
+    store.rename(v2)
+    client = SimpleNamespace(shutdown=AsyncMock(), _extra_env=_env(v2))
+    await acp_lifecycle.shutdown(_provider("opencode", "incognito", client))
+    assert _rows(v2, _GONE) == 0
+    assert _rows(v2, _KEPT) == 6
+
+
+def test_an_in_memory_selection_stays_in_memory_on_opencode_2x() -> None:
+    from kiro_crew.acp.harness.opencode_v2_readback import _opencode_v2_db
+
+    assert _opencode_v2_db({"OPENCODE_DB": ":memory:", "HOME": "/h"}) == ":memory:"

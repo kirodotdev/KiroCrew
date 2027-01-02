@@ -32,7 +32,10 @@ from kiro_crew.agent_sdk.backends import (
 )
 from kiro_crew.agent_sdk.claude_transcripts import delete_claude_session_files
 from kiro_crew.agent_sdk.codex_transcripts import delete_codex_session_files, spawn_env_overrides
-from kiro_crew.agent_sdk.opencode_transcripts import delete_opencode_session_rows
+from kiro_crew.agent_sdk.opencode_transcripts import (
+    delete_opencode_session_rows,
+    opencode_db_path,
+)
 from kiro_crew.apps.starting_servers import wait_for_starting_app_servers
 from kiro_crew.config.paths import kiro_sessions_dir
 from kiro_crew.dashboard.chat_utils_awaits import drained_to_thread
@@ -535,7 +538,11 @@ async def cleanup_session(self: AcpProvider, session_id: str) -> None:
         await drained_to_thread(delete_codex_session_files, session_id, spawn_env_overrides(self))
         return
     if self.is_opencode_backend:
-        await drained_to_thread(delete_opencode_session_rows, session_id, spawn_env_overrides(self))
+        overrides = spawn_env_overrides(self) or {}
+        await drained_to_thread(delete_opencode_session_rows, session_id, overrides)
+        v2 = {**overrides, "OPENCODE_DB": "opencode-v2.db"}
+        if opencode_db_path(overrides) != ":memory:":
+            await drained_to_thread(delete_opencode_session_rows, session_id, v2)
         return
     await drained_to_thread(_delete_kiro_session_files, session_id)
 

@@ -19,6 +19,7 @@ from __future__ import annotations
 import ast
 import json
 import re
+import stat
 from pathlib import Path
 
 import pytest
@@ -34,19 +35,25 @@ from real_adapter_gate import (
     MEASURED_CLAUDE_AGENT_ACP_VERSION,
     MEASURED_CODEX_ACP_VERSION,
     MEASURED_DSH_VERSION,
+    MEASURED_OPENCODE_V2_VERSION,
     MEASURED_OPENCODE_VERSION,
     MEASURED_PI_ACP_VERSION,
     MEASURED_PI_VERSION,
     MEASURED_STRANDS_CLI_VERSION,
     OPENCODE_PACKAGE,
+    OPENCODE_V2_BIN_ENV,
     PI_ACP_PACKAGE,
     PI_PACKAGE,
     REQUIRE_ENV,
     STRANDS_CLI_PACKAGE,
     pinned_version,
     real_adapters_required,
+    require_opencode_v2,
     require_real_adapter,
 )
+
+from kiro_crew import platform_compat
+from kiro_crew.testing.synthetic_credentials import synth
 
 ROOT = Path(__file__).resolve().parents[1]
 TEST_DIR = ROOT / "test"
@@ -345,3 +352,37 @@ def test_the_marker_is_registered_so_a_typo_is_not_a_silent_deselect():
     """An unregistered marker is a filter that quietly matches nothing."""
     cfg = (ROOT / "setup.cfg").read_text(encoding="utf-8")
     assert f"\n    {MARKER}: " in cfg
+
+
+def _fake_opencode_v2(directory: Path, seen: Path) -> Path:
+    binary = directory / "opencode"
+    binary.write_text(
+        f"#!/bin/sh\nenv > '{seen}'\necho 'opencode {MEASURED_OPENCODE_V2_VERSION}'\n",
+        encoding="utf-8",
+    )
+    binary.chmod(binary.stat().st_mode | stat.S_IXUSR)
+    return binary
+
+
+@pytest.mark.skipif(platform_compat.IS_WINDOWS, reason="the fake binary is a POSIX shell script")
+def test_a_relative_opencode_v2_path_is_returned_absolute(monkeypatch, tmp_path):
+    _fake_opencode_v2(tmp_path, tmp_path / "seen.txt")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(REQUIRE_ENV, "1")
+    monkeypatch.setenv(OPENCODE_V2_BIN_ENV, "./opencode")
+    assert require_opencode_v2() == str(tmp_path / "opencode")
+
+
+@pytest.mark.skipif(platform_compat.IS_WINDOWS, reason="the fake binary is a POSIX shell script")
+def test_the_opencode_v2_version_probe_leaves_out_ambient_credentials(monkeypatch, tmp_path):
+    seen = tmp_path / "seen.txt"
+    binary = _fake_opencode_v2(tmp_path, seen)
+    planted = synth(40, seed=9)
+    monkeypatch.setenv("OPENAI_API_KEY", planted)
+    monkeypatch.setenv(REQUIRE_ENV, "1")
+    monkeypatch.setenv(OPENCODE_V2_BIN_ENV, str(binary))
+    assert require_opencode_v2() == str(binary)
+    names = {line.split("=", 1)[0] for line in seen.read_text(encoding="utf-8").splitlines()}
+    assert "OPENAI_API_KEY" not in names
+    assert planted not in seen.read_text(encoding="utf-8")
+    assert "PATH" in names

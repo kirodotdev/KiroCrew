@@ -19,7 +19,8 @@ Instance fields written: ``_background_launches``, ``_between_turn_credits``,
 ``_mcp_report_frame_floor``,
 ``_mcp_spec_dropped``, ``_mcp_stub_lost``, ``_mcp_withheld``, ``_member_stub_allowlist``,
 ``_mimocode_governed_stop``, ``_mimocode_repeats``,
-``_oauth_emitted_servers``, ``_pending_oauth_requests``, ``_pi_mcp_handoff``,
+``_oauth_emitted_servers``, ``_opencode_launch_stamps``, ``_pending_oauth_requests``,
+``_pi_mcp_handoff``,
 ``_pi_mcp_refused``, ``_pi_mcp_server_names``, ``_pi_switched_off_tools``,
 ``_pi_worker_stub_names``, ``_pid``,
 ``_process``, ``_process_adapter``, ``_process_instance``, ``_process_tree_confirmed_dead``,
@@ -80,6 +81,7 @@ from kiro_crew.executors import subprocess_executor
 from kiro_crew.mcp_gateway.claim import RekeyHandoff, forget_agent_binding, schedule_claim
 from kiro_crew.mcp_gateway.runtime_confinement import confinement_mode
 from kiro_crew.mcp_server_policy import bind_session_servers
+from kiro_crew.opencode_mcp_launch import claim_marker, failure_marker, stamp_present
 from kiro_crew.sandbox import (
     BoundWorkspaceMismatch,
     release_bound_agent_workspace,
@@ -752,6 +754,19 @@ def _reset_state(self: AcpClient) -> None:
             os.remove(copilot_config)
         except OSError:
             pass
+    # The opencode 2.x launch stamps no server claimed, their claim files, and the
+    # failure markers of those that could not run: a stamp carries a server's
+    # environment, so all three go with the process.
+    stamps = getattr(self, "_opencode_launch_stamps", None) or {}
+    for stamp in stamps.values():
+        for path in (stamp, claim_marker(stamp), failure_marker(stamp)):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+    self._opencode_launch_stamps = {
+        name: stamp for name, stamp in stamps.items() if stamp_present(stamp)
+    }
     # A backend that seeds a per-session settings file drops its in-memory claim
     # here; the disk half went with ``_discard_settings_seed`` before this ran.
     self._reset_settings_seed_state()

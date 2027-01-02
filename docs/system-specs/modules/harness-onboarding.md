@@ -516,10 +516,11 @@ host without it the probe sets `install_tool_missing`, and the card gives the `a
 `dnf` commands that install the tool before the harness's own command.
 OpenCode's command names its package in `--allow-scripts`: npm 12 blocks a package's
 install script otherwise, and OpenCode's puts the program in place.
-OpenCode starts on major 1 only, and the probe reads its release from the npm manifest,
-never by running it. An npm install of another major is `missing` with `found_version`.
-An install with no readable manifest (the opencode.ai/install script's) stays
-`installed` with `required_version` `1.x`: the card says that the version can't be read
+OpenCode starts on major 1, or on 2.x from 2.6.5 to before 2.7.0 with no pre-release, and
+the probe reads its release from the npm manifest, never by running it. An npm install of
+any other release is `missing` with `found_version`. An install with no readable manifest
+(the opencode.ai/install script's) stays `installed` with `required_version`
+`1.x or 2.6.5 to before 2.7.0`: the card says that the version can't be read
 and which one works, in place of "ready to use", its badge is not green, and the agent
 can still be chosen.
 
