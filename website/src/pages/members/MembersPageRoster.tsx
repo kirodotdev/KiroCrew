@@ -1,8 +1,10 @@
 /**
  * The roster column and the roster state it renders. `MembersPageRosterColumn`
- * is the list card: its header and add menu, the count, the search and filter
- * menu, the filter chip, the notices, the team groups with their rows
- * (`MemberRow`, in MembersPageRosterRows.tsx) and the resize grip.
+ * is the list card in its two densities. Compact: the search, every row
+ * (`MemberRow`, in MembersPageRosterRows.tsx) and the add rows. Full: the header
+ * with the count, the "+" and dots menus, the search with its filter menu and
+ * chip, the team groups with their rows. Both have the sidebar button, the
+ * notices and the resize grip; what one alone draws is a `RosterPart`.
  * `useMembersPageRosterView` is the state behind it: live presence from the
  * slot frames, the open crewmate's projected record and DM identity, the
  * persisted filters and sort with the question they ask (`rosterFilterQuery`)
@@ -18,11 +20,10 @@
  * a component's effects in registration order, so moving one is a behaviour
  * change even when every test of the moved code still passes.
  */
-import { Fragment, useCallback, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { SortableContext } from '@dnd-kit/sortable'
-import { Check, Circle, FileUp, MessageCircleQuestionMark, Plus, Radar, Star, X, Zap } from 'lucide-react'
+import { Check, Circle, FileUp, MessageCircleQuestionMark, Plus, Radar, Star, Zap } from 'lucide-react'
 import { Btn } from '../../components/ui'
-import { CrewMemberMark } from '../../components/CrewMemberMark'
 import { useTranslation } from 'react-i18next'
 import { api, type MemberRosterRow } from '../../api/client'
 import { RosterChannelRows } from './botMessaging/BotMessagingRosterChannels'
@@ -42,9 +43,11 @@ import { hasNoCrewmates, listedByDefault, parseSort, parseSourceFilter, parseSta
 import { StarredReorder, StarredRowsLabel, starredFirst, useRosterStarOrder } from './rosterStarOrder'
 import { useStableCallbackProps } from '../chat/useStableCallbackProps'
 import ResizeHandle from '../../components/ResizeHandle'
-import { LIST_SHELL_CLS, LIST_HEADER_CLS, LIST_TITLE_CLS, LIST_BODY_CLS, ROW_STATUS_CLS } from '../../components/listShell'
+import { LIST_SHELL_CLS, LIST_HEADER_CLS, LIST_TITLE_CLS, LIST_BODY_CLS } from '../../components/listShell'
+import { PanelLeftLight, PanelLeftSolid } from '../../components/icons/panels'
 import { ListDock } from '../../components/ListDock'
 import { busySlotKeys, liveMateThreads, mateNeedsYouByKey } from '../../lib/crewMode'
+import { RosterPart } from './RosterPart'
 import TeamGroupHeader from './TeamGroupHeader'
 import CrewmateImportDialog from './CrewmateImportDialog'
 import { useMemberProjection } from '../../state/useMemberProjection'
@@ -122,7 +125,11 @@ const SORT_LABEL_KEY: Record<MemberSort, string> = {
   name: 'pages.chatSidebar.sort_name_asc',
 }
 
+const NO_FOLDS = new Set<string>()
+
 interface MembersPageRosterViewOptions {
+  /** The compact list: saved filters are kept and not used, as it has no button that says so. */
+  showAll: boolean
   rosterRead: MembersPageRosterRead
   teamsRead: MembersPageTeamsRead
   t: TFn
@@ -135,7 +142,7 @@ interface MembersPageRosterViewOptions {
 
 /** Live presence, the open crewmate's projected view, filters, starring and the held order. */
 export function useMembersPageRosterView({
-  rosterRead, teamsRead, t, queryClient, activeName, slotKeyOf, liveSlots, active,
+  rosterRead, teamsRead, t, queryClient, activeName, slotKeyOf, liveSlots, active, showAll,
 }: MembersPageRosterViewOptions) {
   const { projectionSlug, members } = rosterRead
   const { teamsQ } = teamsRead
@@ -212,10 +219,11 @@ export function useMembersPageRosterView({
   // change (same localStorage idiom as ChatSidebar's session filters); the
   // star itself is server-side (`starred` on the crew), so it survives a
   // reinstall and follows the config to another dashboard.
-  const [starredOnly, setStarredOnly] = usePersistedBool(STARRED_ONLY_KEY, false)
+  const [savedStarredOnly, setStarredOnly] = usePersistedBool(STARRED_ONLY_KEY, false)
   const [rawSourceFilter, setRawSourceFilter] = usePersistedString(SOURCE_FILTER_KEY, 'all')
   // Storage is hand-editable: an unknown stored value reads as "all".
-  const sourceFilter = parseSourceFilter(rawSourceFilter)
+  const starredOnly = !showAll && savedStarredOnly
+  const sourceFilter = showAll ? 'all' : parseSourceFilter(rawSourceFilter)
   const toggleStarredOnly = useCallback(() => setStarredOnly((prev) => !prev), [setStarredOnly])
   const pickSource = useCallback(
     (next: MemberSourceFilter) => {
@@ -229,7 +237,7 @@ export function useMembersPageRosterView({
   // sort, persisted like the sidebar's session filters. Stored as strings so
   // the parse is the single place junk from storage is rejected.
   const [rawStatusFilter, setRawStatusFilter] = usePersistedString(STATUS_FILTER_KEY, '[]')
-  const statusFilter = useMemo(() => parseStatusFilters(rawStatusFilter), [rawStatusFilter])
+  const statusFilter = useMemo(() => parseStatusFilters(showAll ? '[]' : rawStatusFilter), [showAll, rawStatusFilter])
   const toggleStatus = useCallback(
     (key: MemberStatusFilter) =>
       setRawStatusFilter((prev) => {
@@ -470,6 +478,7 @@ interface MembersPageRosterColumnProps {
   threadFailed: boolean
   openAdvanced: () => void
   openQuick: () => void
+  openQuickFromMenu: (opener: HTMLElement | null) => void
   postCreateError: PostCreateFailure | null
   createHeld: string | null
   /** Import from file is the owner's (a relay teammate's view): its doors are hidden. */
@@ -482,18 +491,36 @@ interface MembersPageRosterColumnProps {
   faceOnStageFor: string
 }
 
+/** One clock and curve for chip, card and chat: slow start, soft end. Pinning
+ *  moves the whole chat, so it takes longer than a hover. */
+export const rosterClock = (pinMoves: boolean) => `ease-in-out ${pinMoves ? 'duration-300' : 'duration-200'}`
+
+/** One card, three places: out of the chip (floating), pinned, back in the chip.
+ *  Everything that moves shares one clock (`rosterClock`; the chat reads it off
+ *  this card, `useChatSlide`), so chip, card and chat never stagger. The
+ *  negative margin takes the card out of the row's width while the equal
+ *  translate keeps it where the chip is; the pair flips at once, unseen. */
+const ROSTER_MOTION = 'motion-reduce:transition-none transition-[height,clip-path,opacity,box-shadow]'
+/** Only the way back delays `visibility`: coming out, the search takes focus on the first frame. */
+const ROSTER_MOTION_BACK = 'motion-reduce:transition-none transition-[height,clip-path,opacity,box-shadow,visibility]'
+
+const ADD_ROW_CLS = 'flex w-full gap-2.5 px-2.5 py-1.5 rounded-xl border-0 text-left font-semibold active:scale-100 focus-visible:-outline-offset-2'
+
 /** The roster card. On a phone the facade portals it into the roster drawer (`placeRoster`). */
 export function MembersPageRosterColumn({
   rosterRead, teamsRead, layout, drawers, rosterView, rosterSignals, profileFlight, navigation, teamView,
-  activeName, scrollActiveRowIntoView, gone, createOpen, openAdvanced, openQuick, postCreateError, createHeld,
+  activeName, scrollActiveRowIntoView, gone, createOpen, openAdvanced, openQuick, openQuickFromMenu, postCreateError, createHeld,
   importHeld, ownerCheckFailed, slotKeyOf, faceOnStageFor, threadFailed,
 }: MembersPageRosterColumnProps) {
   const { t } = useTranslation()
   const [importing, setImporting] = useState(false)
-  const importLayer = useMenuOpensDialog()
   const { rosterQuery, loaded, loadError, rowsUnconfirmed, collidingSlugs, members } = rosterRead
-  const { teamsNoticeShown, dismissTeamsNotice, activeTeam, collapsedTeams, toggleTeamCollapsed } = teamsRead
-  const { roster, rosterPinned, rosterFolded, rosterShown, rosterAsideRef, setRosterPin, isMobile } = layout
+  const { teamsNoticeShown, dismissTeamsNotice, activeTeam, toggleTeamCollapsed } = teamsRead
+  const { roster, rosterCompact: compact, rosterPinned, rosterFolded, rosterShown, rosterAsideRef, setRosterPin, rosterFloat, pinMoves, isMobile } = layout
+  const importLayer = useMenuOpensDialog()
+  const clock = rosterClock(pinMoves)
+  // Compact draws no team headers, so nothing there could open a folded team.
+  const collapsedTeams = compact ? NO_FOLDS : teamsRead.collapsedTeams
   const rosterFailure = loadError ? t('pages.membersPage.roster_load_failed') : t('pages.membersPage.roster_refresh_failed')
   // The starred rows' moves: a drag needs a pointer and room, so a phone
   // keeps the order without the drag, as the dock's phone tiles do.
@@ -513,8 +540,25 @@ export function MembersPageRosterColumn({
   // an open channel; while one is open, the channel row is the lit one.
   const openChannel = useOpenChannel()
   const botMessagingOn = useBotMessagingOn()
-  const pickRow = rosterDrawerAvailable ? pickFromRosterDrawer : openMember
-  const pickBot = botMessagingOn ? (m: MemberRosterRow) => { closeOpenChannel(); pickRow(m) } : pickRow
+  const { floating } = rosterFloat
+  const floatable = rosterFolded && !activeTeam
+  const togglePin = () => { closeFloat(); setRosterPin(!rosterPinned) }
+  // A search ends when the list is put away; the filters and the sort stay.
+  const putAway = !isMobile && floatable && !floating
+  useEffect(() => { if (putAway) setFilter('') }, [putAway, setFilter])
+  // One identity across renders: every memoized `MemberRow` holds it.
+  const { close: closeFloat, chipRef } = rosterFloat
+  const { pickAndClose } = useStableCallbackProps({
+    pickAndClose: (m: MemberRosterRow, keyboard: boolean) => {
+      if (botMessagingOn) closeOpenChannel()
+      if (rosterDrawerAvailable) return pickFromRosterDrawer(m)
+      if (openChannel || m.name !== activeName) {
+        if (keyboard && floating) chipRef.current?.focus()
+        closeFloat()
+      }
+      return openMember(m)
+    },
+  })
   const { openTeam, rosterGroups, grouped } = teamView
   const countUnknown = !!loadError || postCreateError?.kind === 'roster' || !rowsReady
   // The pause menu's Bots: the listed ones (`shownMembers`) in the order the list
@@ -536,7 +580,7 @@ export function MembersPageRosterColumn({
     for (const g of rosterGroups) {
       if (grouped) next += 1
       const open = !(grouped && collapsedTeams.has(g.id))
-      if (open && !starredOnly && g.members.some((m) => m.starred)) next += 1
+      if (open && !grouped && !starredOnly && g.members.some((m) => m.starred)) next += 1
       starts.set(g.id, next)
       if (open) next += g.members.length
     }
@@ -571,6 +615,51 @@ export function MembersPageRosterColumn({
     if (sourceFilter !== 'all') out.push(`${t(SOURCE_LABEL_KEY[sourceFilter])} (${filterCounts.source[sourceFilter]})`)
     return out
   }, [t, starredOnly, statusFilter, sourceFilter, filterCounts])
+  const noSearchMatch = !loadError && filter.trim() && sortedMembers.length === 0
+    ? <li className="px-4 py-6 text-xs text-muted">{t('pages.developer.agentBackendTab.bots_no_match')}</li>
+    : null
+  // The two ways to add a Bot, in words, under the compact list's rows; the full
+  // list has them in its "+" menu. Not drawn while the empty roster's hero is the create door, nor before the first
+  // read has answered: the dialog checks a new name against the names it brings.
+  const addRows = loaded && (!!loadError || !hasNoCrewmates(members)) && (
+    <div className="px-2 pb-2">
+    <div className="pt-1 border-t border-border">
+      {/* Held while an earlier create's follow-up is open or failed: a second one
+          would drop its retry. The reason is written under the label. */}
+      <Btn
+        type="button"
+        onClick={(e) => openQuickFromMenu(e.currentTarget)}
+        disabled={createHeld !== null}
+        className={`${ADD_ROW_CLS} text-accent`}
+        data-testid="member-compact-new"
+      >
+        <span className="w-8 h-8 rounded-full bg-accent-subtle grid place-items-center shrink-0" aria-hidden="true"><Plus size={15} /></span>
+        <span className="min-w-0 flex flex-col">
+          <span>{t('pages.membersPage.add_member')}</span>
+          {createHeld !== null && <span className="text-[11.5px] font-normal text-muted">{createHeld}</span>}
+        </span>
+      </Btn>
+      {createHeld === null && !importHeld && (
+        <Btn type="button" onClick={(e) => { importLayer.rememberOpener(e); setImporting(true) }} className={`${ADD_ROW_CLS} text-text`} data-testid="member-compact-import">
+          <span className="w-8 h-8 rounded-full bg-bg-hover grid place-items-center shrink-0 text-muted" aria-hidden="true"><FileUp size={15} /></span>
+          <span>{t('pages.membersPage.import_from_file')}</span>
+        </Btn>
+      )}
+    </div>
+    </div>
+  )
+  const sidebarButton = (rosterPinned || floatable) && !!activeName
+  // The filters' "N of M", and a dash while the count is unknown (a failed read,
+  // or rows still waiting on teams).
+  const countText = countUnknown
+    ? '\u2014'
+    : narrowed
+      ? t('pages.membersPage.member_count_filtered', {
+          shown: fmtNumber(sortedMembers.length),
+          count: shownMembers.length,
+          n: fmtNumber(shownMembers.length),
+        })
+      : t('pages.membersPage.member_count', { count: shownMembers.length })
   return (
     <aside
             // Below md the roster is the whole width, so it yields whenever the
@@ -590,48 +679,51 @@ export function MembersPageRosterColumn({
             className={`${
               rosterDrawerAvailable
                 ? 'flex h-full'
-                : rosterFolded && !activeTeam
-                  ? 'hidden'
+                : floatable
+                  ? `hidden md:flex ${floating ? ROSTER_MOTION : ROSTER_MOTION_BACK} md:z-40 md:-ml-[calc(var(--roster-w)+0.5rem)] md:translate-x-[calc(var(--roster-w)+0.5rem)] md:h-[min(var(--roster-need-h,24rem),85%)] ${floating ? 'md:opacity-100 md:[clip-path:inset(-3rem_round_12px)] md:shadow-lg' + (rosterFloat.chipTabbed ? ' md:outline-2 md:-outline-offset-2 md:outline-accent' : '') : 'md:invisible md:opacity-0 md:[clip-path:inset(var(--chip-top,0px)_var(--chip-right,100%)_calc(100%-var(--chip-foot,0px))_var(--chip-left,0px)_round_21px)]'}`
                   : activeName || activeTeam || openChannel || createOpen || postCreateError
-                    ? 'hidden md:flex'
+                    ? `hidden md:flex ${ROSTER_MOTION} md:z-40 md:h-full md:[clip-path:inset(-3rem_round_12px)]`
                     : 'flex'
-            } ${LIST_SHELL_CLS} relative w-full md:w-[var(--roster-w)] shrink-0 flex-col min-h-0`}
+            } ${LIST_SHELL_CLS} ${clock} relative w-full md:w-[var(--roster-w)] shrink-0 flex-col min-h-0`}
             // CSS owns the breakpoint: the var is set unconditionally and only the
             // md: class consumes it, so resizing the window across 768px reacts
             // without any JS media-query snapshot going stale.
             style={{ '--roster-w': `${roster.width}px` } as React.CSSProperties}
             ref={rosterAsideRef}
+            data-mode={floatable ? (floating ? 'floating' : 'hidden') : 'pinned'}
+            {...(floatable && !isMobile ? rosterFloat.cardProps : {})}
+            onClickCapture={floating ? (e) => { if (rosterFloat.meantForChip(e)) { e.stopPropagation(); togglePin() } } : undefined}
+            // Going back into the chip it takes no click or focus: only the chip does.
+            {...(floatable && !isMobile && !floating ? { inert: '' } : {})}
             data-testid="member-roster"
           >
+            {/* The Sessions toggle's own place and size (chat/page/SessionsSidebarChrome.tsx),
+                the same in both densities: it does not move when the list is pinned. */}
+            {sidebarButton && (
+              <button
+                type="button"
+                onClick={(e) => { if (rosterPinned && e.detail > 0) rosterFloat.waitForLeave(); togglePin() }}
+                className="pi-morph hidden md:flex absolute top-2 left-[7px] z-40 w-7 h-7 rounded-md items-center justify-center cursor-pointer text-muted hover:text-text hover:bg-bg-hover transition-colors bg-transparent border-none"
+                aria-label={rosterPinned ? t('pages.membersPage.roster_hide') : t('pages.membersPage.roster_show')}
+                title={rosterPinned ? t('pages.membersPage.roster_hide') : t('pages.membersPage.roster_show')}
+                data-testid="member-roster-hide"
+              >
+                {rosterPinned ? <PanelLeftLight size={16} /> : <PanelLeftSolid size={16} />}
+              </button>
+            )}
+            {/* The heading in both densities; the full list's drawn title repeats it. */}
+            <h1 className="sr-only">{t('pages.membersPage.title')}</h1>
+            <RosterPart of="full" compact={compact} clock={clock}>
             <div className={LIST_HEADER_CLS}>
-              {/* pl-1.5 is the sidebar's title inset when no rail toggle sits
-                  before it; the page icon leads the title where the sidebar's
-                  reads bare, because this header names a page, not a pane.
-                  The icon is the same two-ghost brand mark the nav rail draws
-                  for this page (`components/CrewMemberMark.tsx`), so the rail
-                  row and the page it opens name the thing with one glyph. */}
-              <div className="flex items-center gap-1.5 min-w-0 flex-1 pl-1.5">
-                <CrewMemberMark size={15} className="inline-block text-muted shrink-0" />
-                <h1 className={LIST_TITLE_CLS}>{t('pages.membersPage.title')}</h1>
+              <div className={`flex items-baseline gap-1.5 min-w-0 flex-1 ${sidebarButton ? 'pl-1.5 md:pl-9' : 'pl-1.5'}`}>
+                <span className={LIST_TITLE_CLS} aria-hidden="true">{t('pages.membersPage.title')}</span>
+                {/* Read whole by a screen reader and the tooltip. */}
+                <span className="shrink-0 text-[12px] text-muted tabular-nums" title={countText} data-testid="member-count">
+                  <span aria-hidden="true">{countUnknown ? '\u2014' : narrowed ? `${fmtNumber(sortedMembers.length)}/${fmtNumber(shownMembers.length)}` : fmtNumber(shownMembers.length)}</span>
+                  <span className="sr-only">{countText}</span>
+                </span>
               </div>
-              {/* Two things can be added here, so the "+" opens a menu: a crewmate
-                  or a team (the dialogs, in MembersPage.tsx). The trigger keeps the bare Plus
-                  and its label. */}
-              {/* The crewmate item opens the in-page New crewmate dialog
-                  (`NewCrewmateDialog`): creating a crewmate IS creating a crew,
-                  and the dialog posts to the same endpoint the crew manager's
-                  form does, so the page needs no hand-off to that manager (#9513
-                  named the hand-off landing; the dialog replaced it). A bare
-                  `Plus`, not `UserPlus`: the page icon beside it already says
-                  "crewmates", and a person-figure here would be the one Lucide
-                  person on a page whose crewmates are drawn as ghosts. */}
-              {/* The crewmate item is held while a create's follow-up step
-                  (roster re-read, chat open) is still in flight or failed:
-                  `openCreated` starts by clearing that record, so a second
-                  create here would silently drop the first one's retry. The
-                  notice above the chat column names the step; its retry or
-                  dismissal is what re-enables the item. The hold is the ITEM's,
-                  not the menu's, so a second door added here is unaffected. */}
+              <div className="flex items-center gap-1.5 shrink-0">
               {/* NEW TEAM IS HIDDEN FOR THE CURRENT PHASE. Teams are not ready to
                   be offered as something to create, so the only door that made one
                   is not drawn. Everything a team already has keeps working: the
@@ -650,7 +742,7 @@ export function MembersPageRosterColumn({
               <DropdownMenu guideScope="menu:members.add-menu">
                 <DropdownMenuTrigger asChild>
                   <button
-                    className="flex items-center justify-center w-7 h-7 rounded-md transition-colors bg-transparent border-none shrink-0 text-muted hover:text-text hover:bg-bg-hover cursor-pointer data-[state=open]:bg-bg-hover data-[state=open]:text-text"
+                    className="mc-touch-hit w-7 h-7 rounded-md border border-border bg-transparent text-muted cursor-pointer flex items-center justify-center hover:border-border-strong hover:text-text transition-all"
                     aria-label={t('pages.membersPage.add_menu')}
                     title={t('pages.membersPage.add_menu')}
                     data-testid="member-add"
@@ -659,12 +751,14 @@ export function MembersPageRosterColumn({
                     onClick={importLayer.rememberOpener}
                     {...uiLocation('members.add-menu')}
                   >
-                    <Plus size={15} />
+                    <Plus size={14} />
                   </button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" onCloseAutoFocus={importLayer.onCloseAutoFocus} data-testid="member-add-menu">
                   <DropdownMenuItem
-                    onSelect={openQuick}
+                    // After the menu has closed, as Import below: an open menu pulls
+                    // the focus back out of the dialog.
+                    onSelect={() => importLayer.openLayer(() => openQuickFromMenu(importLayer.openerRef.current))}
                     disabled={createHeld !== null}
                     // A disabled Radix item takes no pointer events, so a `title`
                     // would never show; the hold reason is written under the label
@@ -696,115 +790,27 @@ export function MembersPageRosterColumn({
                 </DropdownMenuContent>
               </DropdownMenu>
               )}
-              {importing && <CrewmateImportDialog open onOpenChange={setImporting} onCloseAutoFocus={importLayer.onDialogCloseAutoFocus} />}
-              {/* The pinned roster's own way out, beside a thread on desktop — a
-                  second close for the pin the switcher's footer action also lifts.
-                  Not in a team view: the column stands there on its own, so
-                  lifting the pin would change nothing on screen. md+ only, like
-                  the pin itself. */}
-              {rosterPinned && activeName && (
-                <button
-                  type="button"
-                  onClick={() => setRosterPin(false)}
-                  className="hidden md:flex items-center justify-center w-7 h-7 rounded-md transition-colors bg-transparent border-none shrink-0 text-muted hover:text-text hover:bg-bg-hover cursor-pointer"
-                  aria-label={t('pages.membersPage.roster_hide')}
-                  title={t('pages.membersPage.roster_hide')}
-                  data-testid="member-roster-hide"
-                >
-                  <X size={15} aria-hidden="true" />
-                </button>
-              )}
-            </div>
-            {/* The count reads the cached roster; after a create whose re-read
-                failed that cache is a list without the new crewmate, and "0
-                crewmates" under "Radar was created" contradicts the notice. The
-                count reads as a dash until the retry refreshes the list — the SAME
-                dash a failed arrival read shows: one treatment of "count unknown",
-                not a dash in one case and a vanished line in the other. */}
-            <div className={`${rosterDrawerAvailable ? 'px-4' : 'pl-rail-offset-4 pr-rail-offset-4'} pb-2 ${ROW_STATUS_CLS} text-muted flex items-center justify-between gap-2`} data-testid="member-count">
-              {/* "N of M" while any filter (not the search) narrows the list, so
-                  the header never contradicts a 1-row or empty view below it.
-                  With no roster to count (the read failed, or the post-create
-                  re-read did) the line is a dash: "0 members" above "Could not
-                  load the member roster" would state as fact what is only
-                  unknown. The rows waiting on the team read (`rowsReady`) read
-                  the same way: "8 crewmates" above an empty list contradicts it. */}
-              <span className="shrink-0 whitespace-nowrap">
-                {countUnknown
-                  ? '\u2014'
-                  : narrowed
-                    ? t('pages.membersPage.member_count_filtered', {
-                        shown: fmtNumber(sortedMembers.length),
-                        count: shownMembers.length,
-                        n: fmtNumber(shownMembers.length),
-                      })
-                    : t('pages.membersPage.member_count', { count: shownMembers.length })}
-              </span>
               {/* Pause or resume several listed Bots at once (the owner's; no trigger while the count is unknown). */}
               <CrewBotsPauseMenu members={pauseMenuBots} hidden={countUnknown} />
+              </div>
             </div>
-            {/* A failed registry read blanks EVERY roster badge at once. That is
-                not "no member has a patrol" — it is a page-level unknown, so it
-                is said here, on the roster the badges live on, not only inside
-                whichever drawer happens to be open. Same shared notice as the
-                drawer block; a read failure on a page holding no draft is safe
-                to hand to the agent. */}
-            {patrol.failed && (
-              <div className="px-4 pb-2 empty:hidden">
-                <ErrorNotice
-                  message={t('pages.membersPage.patrol_error_roster')}
-                  read
-                  variant="inline"
-                  askAgent
-                  testId="member-roster-patrol-error"
-                />
-              </div>
-            )}
-            {/* A failed team read renders the roster FLAT, which is not "no teams"
-                -- it is unknown, and said here on the roster the grouping lives
-                on. No draft on this page, so the hand-off is safe. */}
-            {/* The owner check behind Import from file failed, so the door is held:
-                said here, where it would have been, not dropped. No draft on this
-                page, so the hand-off is safe. */}
-            {ownerCheckFailed && (
-              <div className="px-4 pb-2 empty:hidden">
-                <ErrorNotice
-                  message={t('pages.membersPage.owner_check_failed')}
-                  read
-                  variant="inline"
-                  askAgent
-                  testId="member-roster-owner-check-error"
-                />
-              </div>
-            )}
-            {teamsNoticeShown && (
-              <div className="px-4 pb-2 empty:hidden">
-                <ErrorNotice
-                  message={t('pages.membersPage.teams_load_failed')}
-                  read
-                  variant="inline"
-                  askAgent
-                  onDismiss={dismissTeamsNotice}
-                  testId="member-roster-teams-error"
-                />
-              </div>
-            )}
+            </RosterPart>
+            {importing && <CrewmateImportDialog open onOpenChange={setImporting} onCloseAutoFocus={importLayer.onDialogCloseAutoFocus} />}
             {/* The floating dock (components/ListDock): the glass search capsule and
                 the filter chip hover over the roster, which scrolls under them. */}
             <ListDock field={(
-              // The Sessions sidebar's search row (components/SearchFilterBar): the
-              // same field, clear button and inline sort/filter menu. The menu holds
-              // what the sidebar's holds for sessions, in the roster's terms — a
-              // star toggle, the member's live state, its origin, and the sort.
-              // Menu rows keep the menu open (preventDefault) so several can be
-              // toggled in one visit, as the sidebar's do.
+            // Compact, the field stands beside the sidebar button, on the card's own
+            // surface so that no row shows behind the button. Pinned, it is the
+            // Sessions sidebar's: full width under the header.
+            <div className={compact ? 'roster-search-row pointer-events-auto' : undefined}>
             <SearchFilterBar
+              className={`transition-[padding-left] motion-reduce:transition-none ${clock} ${compact ? 'pl-11' : ''}`}
               placeholder={t('pages.membersPage.search_members')}
               clearLabel={t('pages.chatSidebar.clear_search')}
               value={filter}
               onChange={setFilter}
               inputTestId="member-search"
-              trailing={(
+              trailing={!compact && (
                 <DropdownMenu open={filterMenuOpen} onOpenChange={setFilterMenuOpen}>
                   <DropdownMenuTrigger asChild>
                     {/* Badge = unread count, the same meaning the sidebar's
@@ -889,8 +895,55 @@ export function MembersPageRosterColumn({
                 </DropdownMenu>
               )}
             />
+            </div>
             )} shelf={(
               <>
+            {/* A failed registry read blanks EVERY roster badge at once. That is
+                not "no member has a patrol" — it is a page-level unknown, so it
+                is said here, on the roster the badges live on, not only inside
+                whichever drawer happens to be open. Same shared notice as the
+                drawer block; a read failure on a page holding no draft is safe
+                to hand to the agent. */}
+            {patrol.failed && (
+              <div className="px-2 pb-1 empty:hidden">
+                <ErrorNotice
+                  message={t('pages.membersPage.patrol_error_roster')}
+                  read
+                  variant="inline"
+                  askAgent
+                  testId="member-roster-patrol-error"
+                />
+              </div>
+            )}
+            {/* A failed team read renders the roster FLAT, which is not "no teams"
+                -- it is unknown, and said here on the roster the grouping lives
+                on. No draft on this page, so the hand-off is safe. */}
+            {/* The owner check behind Import from file failed, so the door is held:
+                said here, where it would have been, not dropped. No draft on this
+                page, so the hand-off is safe. */}
+            {ownerCheckFailed && (
+              <div className="px-2 pb-1 empty:hidden">
+                <ErrorNotice
+                  message={t('pages.membersPage.owner_check_failed')}
+                  read
+                  variant="inline"
+                  askAgent
+                  testId="member-roster-owner-check-error"
+                />
+              </div>
+            )}
+            {teamsNoticeShown && (
+              <div className="px-2 pb-1 empty:hidden">
+                <ErrorNotice
+                  message={t('pages.membersPage.teams_load_failed')}
+                  read
+                  variant="inline"
+                  askAgent
+                  onDismiss={dismissTeamsNotice}
+                  testId="member-roster-teams-error"
+                />
+              </div>
+            )}
             {/* The at-rest marker that the list is narrowed: ONE aggregate chip in
                 the sidebar's chip recipe (components/SearchFilterBar), naming every
                 active filter, so a returning user sees WHY the roster is short and
@@ -1045,9 +1098,10 @@ export function MembersPageRosterColumn({
                   muted "No team" group. With no teams the list is flat, as it was
                   before teams -- one anonymous group and no header. A collapsed
                   group hides its rows; the fold persists per team. A group's
-                  starred rows lead it under a Starred label (none under the
-                  Starred filter) and move among themselves only. */}
-              {rowsReady && <RosterChannelRows onOpened={rosterDrawerAvailable ? closeRosterDrawer : undefined} />}
+                  starred rows lead it and move among themselves only. A flat list
+                  puts a Starred label over them (none under the Starred filter);
+                  under a team's own header the star on each row says it. */}
+              {rowsReady && <RosterChannelRows onOpened={rosterDrawerAvailable ? closeRosterDrawer : closeFloat} compact={compact} clock={clock} />}
               {rowsReady && rosterGroups.map((group) => {
                 const collapsed = grouped && collapsedTeams.has(group.id)
                 const starredNames = starredByGroup.get(group.id) ?? []
@@ -1062,12 +1116,14 @@ export function MembersPageRosterColumn({
                           if (!group.team) return
                           const id = group.team.id
                           if (rosterDrawerAvailable) closeRosterDrawer(() => openTeam(id))
-                          else openTeam(id)
+                          else { closeFloat(); openTeam(id) }
                         }}
                         onToggle={() => toggleTeamCollapsed(group.id)}
+                        compact={compact}
+                        clock={clock}
                       />
                     )}
-                    {!collapsed && !starredOnly && starredNames.length > 0 && <StarredRowsLabel indented={grouped} />}
+                    {!collapsed && !grouped && !starredOnly && starredNames.length > 0 && <StarredRowsLabel compact={compact} clock={clock} />}
                     {!collapsed && (
                       <SortableContext id={group.id} items={starredNames}>
                       {group.members.map((m, i) => (
@@ -1077,7 +1133,7 @@ export function MembersPageRosterColumn({
                           activeName={openChannel ? '' : activeName}
                           // In the drawer a pick closes it first, so the switch
                           // lands on the entry below the drawer's duplicate.
-                          openMember={pickBot}
+                          openMember={pickAndClose}
                           toggleStar={toggleStar}
                           starPending={starPending}
                           slotKeyOf={slotKeyOf}
@@ -1088,7 +1144,6 @@ export function MembersPageRosterColumn({
                           reduceMotion={rosterDrawerAvailable ? true : reduceMotion}
                           scrollActiveRowIntoView={scrollActiveRowIntoView}
                           slugCollides={collidingSlugs.has(m.slug)}
-                          indented={grouped}
                           faceOnStage={faceOnStageFor === m.name}
                           place={(groupStarts.get(group.id) ?? 0) + i}
                           reorderable={!isMobile && !!m.starred}
@@ -1104,11 +1159,13 @@ export function MembersPageRosterColumn({
               {/* The bots on the user's other crews, in a section of their own
                   below the local list; nothing when there is no other crew. It
                   waits for the local rows, and a star, origin or status filter
-                  leaves it out: its rows carry none of those. */}
-              {rowsReady && loaded && !narrowed && <OtherCrewsBots search={filter} />}
+                  leaves it out: its rows carry none of those. The compact list
+                  has it only for a search, which looks through every Bot. */}
+              {rowsReady && loaded && (narrowed || (compact && !filter.trim()) ? noSearchMatch : <OtherCrewsBots search={filter} empty={noSearchMatch} />)}
             </ul>
             </StarredReorder>
             </ListDock>
+            <RosterPart of="compact" compact={compact} clock={clock}>{addRows}</RosterPart>
             {/* Window-splitter between roster and thread: the same component as the
                 Sessions sidebar's grip, sitting on the card's right border the same
                 way (absolute, 12px rounded-xl corner inset), so the two pages' edges

@@ -73,8 +73,8 @@ export const LOCATIONS = {
   },
   // The header "+" (an icon button): its name is the aria-label "Add…".
   // The roster's header "+" (an icon button): its name is the aria-label
-  // "Add…". An open crewmate chat folds the roster away on a wide screen, so
-  // there the switcher's "Show the full roster" brings this header back.
+  // "Add…". An open crewmate chat puts the roster away on a wide screen, so
+  // there a press on the header chip (`members.switcher`) pins it back.
   'members.add-menu': {
     kind: 'button',
     label: { from: 'attr', attr: 'aria-label' },
@@ -84,7 +84,7 @@ export const LOCATIONS = {
       ...ON_PAGE, entry: 'toolbar',
       requires: [
         { kind: 'condition', id: 'has_crewmates' },
-        { kind: 'shown_by', location: 'members.switcher.show-roster', when: 'crewmate_roster_folded' },
+        { kind: 'shown_by', location: 'members.switcher', when: 'crewmate_roster_folded' },
         { kind: 'shown_by', location: 'members.back', when: 'crewmate_chat_open_phone' },
       ],
     }],
@@ -105,32 +105,24 @@ export const LOCATIONS = {
     }],
   },
   // The open crewmate's header chip (CrewmateSwitcher): the other crewmates'
-  // faces, opening a searchable list. Drawn beside the chat on a wide screen.
+  // faces. Hover floats the roster; a press, which is what a guide asks for,
+  // pins it. Drawn beside the chat on a wide screen.
   'members.switcher': {
     kind: 'button',
     label: { from: 'attr', attr: 'title', key: 'pages.membersPage.switch_crewmate' },
+    aliasKeys: ['pages.membersPage.roster_show', 'pages.membersPage.roster_hide'],
     terms: {
-      en: ['other crewmates', 'show all crewmates', 'crewmate list', 'find a crewmate by name', 'search crewmates', 'other Bots', 'show all Bots', 'Bot list', 'find a mate by name', 'find a Bot by name', 'search Bots'],
-      'zh-CN': ['其他队友', '队友列表', '按名字找队友', '搜索队友'],
+      en: ['show the roster', 'show the crewmate list', 'roster column', 'show the Bot list', 'show the full roster', 'other crewmates', 'show all crewmates', 'crewmate list', 'find a crewmate by name', 'search crewmates', 'other Bots', 'show all Bots', 'Bot list', 'find a mate by name', 'find a Bot by name', 'search Bots'],
+      'zh-CN': ['显示完整列表', '显示队友列表', '其他队友', '队友列表', '按名字找队友', '搜索队友'],
     },
     placements: [{
       ...ON_PAGE, entry: 'header',
       requires: [{ kind: 'viewport', value: 'desktop' }, { kind: 'condition', id: 'crewmate_selected' }],
     }],
   },
-  'members.switcher.show-roster': {
-    kind: 'menu-item',
-    label: { from: 'text', key: 'pages.membersPage.roster_show' },
-    aliasKeys: ['pages.membersPage.roster_hide'],
-    terms: {
-      en: ['show the roster', 'show the crewmate list', 'roster column', 'show the Bot list'],
-      'zh-CN': ['显示完整列表', '显示队友列表'],
-    },
-    placements: [{ surface: 'members', parent: 'members.switcher', entry: 'menu' }],
-  },
   // Under the switcher chip: one pill per crewmate with an unread message (not
   // the open one), named by the crewmate; the tooltip says why it is there.
-  // Opens that crewmate's chat. Past four, a "+N" pill opens the list instead.
+  // Opens that crewmate's chat. Past four, a "+N" pill floats the list instead.
   'members.switcher.unread': {
     kind: 'button',
     label: { from: 'attr', attr: 'title', key: 'pages.membersPage.unread_message' },
@@ -163,13 +155,7 @@ export const LOCATIONS = {
     terms: CREATE_TERMS,
     placements: [{ surface: 'members', parent: 'members.add-menu', entry: 'menu' }],
   },
-  // The open crewmate's switcher list ends with the same create action.
-  'members.switcher.new': {
-    kind: 'menu-item',
-    terms: CREATE_TERMS,
-    placements: [{ surface: 'members', parent: 'members.switcher', entry: 'menu' }],
-  },
-  // The header "+" menu's Import from file: the phone roster's door to the import dialog.
+  // The header "+" menu's Import from file: a crewmate someone shared as a file.
   'members.add-menu.import': {
     kind: 'menu-item',
     label: { from: 'text', key: 'pages.membersPage.import_from_file' },
@@ -178,15 +164,6 @@ export const LOCATIONS = {
       'zh-CN': ['导入队友', '打开队友文件'],
     },
     placements: [{ surface: 'members', parent: 'members.add-menu', entry: 'menu' }],
-  },
-  // Under it, Import from file: a crewmate someone shared as a .crewmate file.
-  'members.switcher.import': {
-    kind: 'menu-item',
-    terms: {
-      en: ['import a crewmate', 'open a crewmate file', 'add a shared crewmate', 'import a Bot', 'open a Bot file', 'add a shared Bot'],
-      'zh-CN': ['导入队友', '打开队友文件'],
-    },
-    placements: [{ surface: 'members', parent: 'members.switcher', entry: 'menu' }],
   },
   // The identity pill in the open crewmate's header. Its text (and accessible
   // name) is the crewmate's name; what the click does is the tooltip.

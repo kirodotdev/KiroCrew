@@ -36,23 +36,23 @@ function mount(confirmedSlot: string, { linked = true, headerInBar = false, onOp
   } as ChatSlot]))
   const active = { name: 'mate', display_name: 'Mate', slot_key: SLOT, avatar: '' }
   const props = {
-    layout: { rosterPinned: false, switcherSlotRef: createRef(), setRosterPin: noop, panelVisible: false, showOpener: true },
+    layout: { rosterPinned: false, pinMoves: false, roster: { width: 264 }, rosterFloat: { floating: false, chipRef: createRef(), chipProps: {}, close: noop, openHeld: noop }, setRosterPin: noop, panelVisible: false, showOpener: true },
     profileCard: {
       pillFaceRef: createRef(), openProfile: noop, requestCloseProfile: noop, togglePanel: noop,
       schedGuardRef: { current: () => Promise.resolve(true) }, schedAtStakeRef: { current: () => false },
     },
     drawers: { rosterDrawerOpen: false, openRosterDrawer: noop, rosterDrawerAvailable: false },
-    rosterView: { isRunning: () => false, orderedMembers: [active], toggleStar: noop, starPending: new Set() },
+    rosterView: { isRunning: () => false, orderedMembers: [active], },
     thread: { activeSlot: SLOT, confirmedSlot, entranceFaceHidden: false },
     threadView: {
-      threadHeaderRef: createRef(), setSwitcherOpenRequest: noop, switcherOpenRequest: 0, topbarSlot: null,
+      threadHeaderRef: createRef(), topbarSlot: null,
       headerInBar, pillActivity: { kind: 'idle', label: '' },
     },
     rosterSignals: { automationOf: () => null, isLoopOn: () => false, signalsOf: () => ({}) },
     profileFlight: { faceFlight: null },
     navigation: { openMember: noop },
     navigate: noop, location: { state: null }, setSearchParams: noop,
-    profile: null, openQuick: noop, createHeld: null, active, onOpenSearch,
+    profile: null, active, onOpenSearch,
   }
   return renderWithProviders(<><MembersPageThreadHeader {...(props as never)} /><TargetsAnswered /></>, { store })
 }

@@ -764,11 +764,10 @@ def test_crewmate_model_walks_through_the_editor() -> None:
     assert "requires" not in model[-1]
 
 
-def test_new_crewmate_reopens_a_folded_roster_through_the_switcher_first() -> None:
+def test_new_crewmate_pins_the_put_away_roster_from_the_chip_first() -> None:
     desktop = [s["location"] for s in _pointing("members.add-menu.new", "desktop")]
     assert desktop == [
         "members.switcher",
-        "members.switcher.show-roster",
         "members.add-menu",
         "members.add-menu.new",
     ]
@@ -782,5 +781,5 @@ def test_new_crewmate_reopens_a_folded_roster_through_the_switcher_first() -> No
 
 def test_add_menu_itself_honours_its_reveals() -> None:
     desktop = [s["location"] for s in _pointing("members.add-menu", "desktop")]
-    assert desktop[:2] == ["members.switcher", "members.switcher.show-roster"]
+    assert desktop[0] == "members.switcher"
     assert desktop[-1] == "members.add-menu"

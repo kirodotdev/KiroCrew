@@ -261,9 +261,10 @@ export const closeAddMenu = async () => {
   await waitFor(() => expect(screen.queryByTestId('member-add-menu')).toBeNull())
 }
 /* Selects New crewmate from the "+" menu: what one click on the old button
- * did. Radix closes the menu on select. */
+ * did. Radix closes the menu on select, and the card opens once it has. */
 export const clickAddCrewmate = async () => {
   fireEvent.click(await openAddMenu())
+  await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 0) }) })
 }
 /* The "+" menu's New crewmate, then the card's own Advanced settings toggle:
  * the "+" menu holds no Advanced row of its own. */

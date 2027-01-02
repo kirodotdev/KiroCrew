@@ -71,10 +71,8 @@ describe('CrewBotsPauseMenu', () => {
     expect(screen.queryByTestId('bots-pause-menu')).toBeNull()
     show([bot('Ada')])
     const trigger = await screen.findByRole('button', { name: 'Pause or resume bots' })
-    expect(trigger).toHaveTextContent('Pause or resume bots')
-    // The name is the visible text: no aria-label over it, and the text is not screen-reader-only.
-    expect(trigger).not.toHaveAttribute('aria-label')
-    expect(within(trigger).getByText('Pause or resume bots')).not.toHaveClass('sr-only')
+    // A dots button: its name is the tooltip a mouse reads too.
+    expect(trigger).toHaveAttribute('title', 'Pause or resume bots')
     expect(trigger).toBe(screen.getByTestId('bots-pause-menu'))
   })
 
