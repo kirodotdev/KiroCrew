@@ -84,8 +84,9 @@ def test_missing_eocd_is_refused():
 def test_zip64_saturated_fields_are_refused_without_parsing_zip64(tmp_path):
     """Saturated classic fields are refused outright.
 
-    Both saturation points are orders of magnitude past every caller's cap, so
-    no ZIP64 parse could change the verdict -- and refusing here means the vet
+    A saturated directory size is past every caller's cap, and a saturated count
+    is refused for a cap below 65,535, so no ZIP64 parse could change the
+    verdict -- and refusing here means the vet
     never hunts a locator signature through a tail that legitimately contains
     compressed bytes.
     """
@@ -346,3 +347,21 @@ def test_a_record_before_the_locator_is_capped_for_older_3_12_releases(tmp_path,
     with pytest.raises(ZipInventoryRejected) as exc:
         vet_zip_inventory_bytes(spliced, max_members=3)
     assert exc.value.reason == "too_many_members"
+
+
+@pytest.mark.parametrize(
+    "members, reason_one_under",
+    [(65_535, "zip64_saturated"), (65_536, "too_many_members")],
+)
+def test_a_cap_above_the_saturation_point_accepts_a_real_archive(
+    tmp_path, members, reason_one_under
+):
+    path = tmp_path / "many.zip"
+    with zipfile.ZipFile(path, "w") as zf:
+        for index in range(members):
+            zf.writestr(f"f{index}", b"")
+    vet_zip_inventory(path, max_members=100_000)
+    vet_zip_inventory(path, max_members=members)
+    with pytest.raises(ZipInventoryRejected) as exc:
+        vet_zip_inventory(path, max_members=members - 1)
+    assert exc.value.reason == reason_one_under

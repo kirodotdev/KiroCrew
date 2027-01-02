@@ -35,9 +35,9 @@ consistency check on top; it is never the guard.
 ZIP64: the numbers zipfile will use
 -----------------------------------
 When the classic fields saturate (``0xFFFF`` entries / ``0xFFFFFFFF`` bytes)
-the real numbers live in a ZIP64 record. Both saturation points are orders of
-magnitude past every caller's cap, so a saturated classic record is refused
-outright.
+the real numbers live in a ZIP64 record. A saturated directory size is past every
+caller's cap and is refused outright. A saturated entry count is refused only for
+a caller whose member cap is below it: a listing cap can exceed 65,535.
 
 An unsaturated classic record is not the end of it: CPython's
 ``zipfile._EndRecData64`` replaces the classic count and size with the ZIP64
@@ -129,8 +129,7 @@ class ZipInventoryRejected(Exception):
     ``unreadable``
         The tail could not be read at all (missing path, I/O error).
     ``zip64_saturated``
-        Classic fields saturate, so the archive declares an inventory orders of
-        magnitude past any caller's cap.
+        A classic field saturates past what the caller's cap can accept.
     ``cdir_too_large``
         Declared central-directory byte size exceeds the cap -- the binding
         limit, since this is the field that drives allocation.
@@ -215,7 +214,11 @@ def _vet(
     count = int.from_bytes(tail[idx + _OFF_ENTRIES_TOTAL : idx + _OFF_ENTRIES_TOTAL + 2], "little")
     cdir_size = int.from_bytes(tail[idx + _OFF_CDIR_SIZE : idx + _OFF_CDIR_SIZE + 4], "little")
 
-    if count == _ENTRIES_SATURATED or cdir_size == _CDIR_SIZE_SATURATED:
+    # zipfile writes 0xFFFF as the true count of a 65,535-entry archive, and a
+    # larger one keeps its real count in the ZIP64 record read below, so a caller
+    # whose cap reaches that far lets the caps judge it.
+    count_past_cap = count == _ENTRIES_SATURATED and max_members < _ENTRIES_SATURATED
+    if count_past_cap or cdir_size == _CDIR_SIZE_SATURATED:
         raise ZipInventoryRejected("zip64_saturated", "archive declares a ZIP64-scale inventory")
 
     def read_known(offset: int, size: int) -> bytes:
