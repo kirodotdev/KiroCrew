@@ -416,7 +416,7 @@ def test_a_core_refusal_names_the_core_and_identity_not_droppable_guides():
     documents = [
         ("/repo/guides/state-note.md", "g" * 79_677),
         ("/repo/guides/steering.md", "g" * 69_289),
-        ("template://bot#prompt", "p" * 49_957),
+        ("template://bot#prompt", "p" * 51_957),
     ]
     with pytest.raises(MemberEssentialContextError) as raised:
         render_essentials(
@@ -425,11 +425,74 @@ def test_a_core_refusal_names_the_core_and_identity_not_droppable_guides():
             core_sources=frozenset({"template://bot#prompt"}),
         )
     message = str(raised.value)
-    assert "template://bot#prompt (49957 characters)" in message
-    assert "member identity (13500 characters" in message
+    assert "template://bot#prompt (51957 characters)" in message
+    assert "member identity (13500 characters)" in message
     assert "cannot be left out" in message
     assert "state-note.md" not in message
     assert "steering.md" not in message
+    # The stated excess is the core's alone, never the guides' ~149k.
+    excess = int(message.split("characters by ", 1)[1].split(";", 1)[0])
+    assert 0 < excess < 10_000
+
+
+def test_a_refusal_where_the_core_fits_names_the_guides():
+    """Only the guides overflow: the refusal says so and names them."""
+    from kiro_crew.member_essential_context import render_essentials
+
+    documents = [
+        ("/repo/guides/steering.md", "g" * 70_000),
+        ("template://bot#prompt", "p" * 1_000),
+    ]
+    with pytest.raises(MemberEssentialContextError) as raised:
+        render_essentials(
+            documents,
+            identity="i" * 1_000,
+            core_sources=frozenset({"template://bot#prompt"}),
+        )
+    message = str(raised.value)
+    assert "the core and the member identity (1000 characters) fit" in message
+    assert "/repo/guides/steering.md (70000 characters)" in message
+    assert "Shorten or leave out these guides" in message
+
+
+def test_an_identity_alone_over_the_cap_is_named_without_a_dashboard_claim():
+    """No core document at all: the identity is the whole refusal."""
+    from kiro_crew.member_essential_context import render_essentials
+
+    with pytest.raises(MemberEssentialContextError) as raised:
+        render_essentials(
+            [("/repo/guides/steering.md", "g" * 1_000)],
+            identity="i" * 70_000,
+            core_sources=frozenset(),
+        )
+    message = str(raised.value)
+    assert "cannot be left out are member identity (70000 characters)" in message
+    assert "Dashboard" not in message
+    assert "steering.md" not in message
+
+
+def test_an_exempt_generated_prompt_is_counted_but_never_named_to_shorten():
+    """A Crew-written prompt rides on top of the cap through the allowance:
+    trimming it cannot fix the refusal, so it is not named."""
+    from kiro_crew.member_essential_context import render_essentials
+
+    generated = "crew://conductor#prompt"
+    documents = [
+        (generated, "c" * 60_000),
+        ("template://bot#prompt", "p" * 64_000),
+    ]
+    allowance = 60_000 + len(f"[Essential source: {generated}]\n") + 1
+    with pytest.raises(MemberEssentialContextError) as raised:
+        render_essentials(
+            documents,
+            identity="i" * 2_000,
+            allowance=allowance,
+            core_sources=frozenset({generated, "template://bot#prompt"}),
+            exempt_sources=frozenset({generated}),
+        )
+    message = str(raised.value)
+    assert "template://bot#prompt (64000 characters)" in message
+    assert generated not in message
 
 
 @pytest.mark.parametrize("written_by", ["crew", "user"])

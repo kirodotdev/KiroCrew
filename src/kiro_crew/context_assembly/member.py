@@ -1081,8 +1081,11 @@ def build_v2_essentials(
     allowance += sum(len(ctx._neutralize_structural_markers(text)) + 1 for text in crew_text)
     # The refusal diagnostic names only what cannot be left out: every
     # document that is not a droppable guide (the core, the memory anchors
-    # and the recall note), never a guide the fit would drop whole.
+    # and the recall note), never a guide the fit would drop whole. A prompt
+    # Crew wrote for its own agent rides on top of the cap through
+    # *allowance* above, so it is exempt: counted, never named to shorten.
     diagnostic_core = frozenset(source for source, _ in documents if source not in guide_sources)
+    diagnostic_exempt = frozenset(generated_sources)
 
     def _fit(
         documents: list[tuple[str, str]], allowance: int, *, held: frozenset[str], quiet: bool
@@ -1136,9 +1139,14 @@ def build_v2_essentials(
             identity=identity,
             allowance=native_allowance,
             core_sources=diagnostic_core,
+            exempt_sources=diagnostic_exempt,
         )
     envelope = render_essentials(
-        complete, identity=identity, allowance=allowance, core_sources=diagnostic_core
+        complete,
+        identity=identity,
+        allowance=allowance,
+        core_sources=diagnostic_core,
+        exempt_sources=diagnostic_exempt,
     )
     if briefing_out is not None and briefing:
         # Neutralized as render_essentials neutralizes the identity around it.
@@ -1151,6 +1159,7 @@ def build_v2_essentials(
                 identity=identity,
                 allowance=allowance,
                 core_sources=diagnostic_core,
+                exempt_sources=diagnostic_exempt,
             )
         )
     return envelope
