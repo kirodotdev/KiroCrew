@@ -70,6 +70,10 @@ from kiro_crew.validation_parts.wire_envelopes import (
 
 logger = logging.getLogger(__name__)
 
+#: A signal cleanup may touch locks held by the interrupted thread. Run it elsewhere
+#: and wait only this long before preserving the hard-exit guarantee.
+_HARD_EXIT_CLEANUP_WAIT_SECS = 3.0
+
 # The component name this PROCESS presents on loopback gateway requests as
 # ``X-Internal-Caller``. Set exactly once by ``run_mcp_stdio_loop`` from the
 # server name it is handed, BEFORE any request is served — so every MCP stdio
@@ -120,12 +124,49 @@ def _hard_exit_on_signal(_signum: int, _frame: Any) -> None:
     os._exit(0)
 
 
-def _install_hard_exit_handlers() -> dict[int, Any]:
+def _run_signal_cleanup(cleanup: Callable[[], None]) -> None:
+    """Run a best-effort cleanup without weakening the hard exit."""
+    try:
+        cleanup()
+    except BaseException:
+        pass
+
+
+def _hard_exit_after_cleanup(
+    cleanup: Callable[[], None], started: threading.Event, signum: int, frame: Any
+) -> None:
+    """Run *cleanup* off the signal thread, then preserve the bounded hard exit.
+
+    A second SIGTERM or SIGINT while that cleanup runs returns at once: the first
+    signal's bounded wait still ends in the hard exit, and the cleanup runs once.
+    """
+    if started.is_set():
+        return
+    started.set()
+    worker = threading.Thread(
+        target=_run_signal_cleanup,
+        args=(cleanup,),
+        name="mcp-signal-cleanup",
+        daemon=True,
+    )
+    worker.start()
+    worker.join(_HARD_EXIT_CLEANUP_WAIT_SECS)
+    _hard_exit_on_signal(signum, frame)
+
+
+def _install_hard_exit_handlers(
+    cleanup: Callable[[], None] | None = None,
+) -> dict[int, Any]:
     """Install the handler for SIGTERM/SIGINT; return the ones it replaced."""
     if threading.current_thread() is not threading.main_thread():
         return {}  # signal.signal only works on the main thread
+    handler = (
+        _hard_exit_on_signal
+        if cleanup is None
+        else functools.partial(_hard_exit_after_cleanup, cleanup, threading.Event())
+    )
     sigs = (signal.SIGTERM, signal.SIGINT)
-    return {sig: signal.signal(sig, _hard_exit_on_signal) for sig in sigs}
+    return {sig: signal.signal(sig, handler) for sig in sigs}
 
 
 def run_mcp_stdio_loop(
@@ -139,6 +180,7 @@ def run_mcp_stdio_loop(
     reports_inflight: bool = False,
     instructions: str = "",
     tools_owner: Callable[..., Any] | None = None,
+    signal_cleanup: Callable[[], None] | None = None,
 ) -> None:
     """Generic MCP stdio server loop — reads JSON-RPC from stdin, writes to stdout.
 
@@ -151,6 +193,11 @@ def run_mcp_stdio_loop(
     *call_tool_fn* when omitted. A wrapper that checks and audits calls for another
     module's handler names that handler, so the answer is the one the handler gets
     when it is passed to this loop itself (``backend_sdk.serve_mcp_tools``).
+
+    *signal_cleanup* runs on a daemon thread before SIGTERM/SIGINT takes the existing
+    hard-exit path. The signal thread waits only :data:`_HARD_EXIT_CLEANUP_WAIT_SECS`,
+    so cleanup cannot restore the interpreter-finalization crash this path prevents,
+    and a second signal in that wait neither runs the cleanup again nor exits early.
 
     Tool calls run in a worker thread so the main read loop stays responsive to
     ``notifications/cancelled`` messages from the gateway. A cancel for a call
@@ -207,7 +254,7 @@ def run_mcp_stdio_loop(
     _prior_caller = internal_caller()
     set_internal_caller(server_name)
     snapshot_stdout_fd()
-    prior_handlers = _install_hard_exit_handlers()
+    prior_handlers = _install_hard_exit_handlers(signal_cleanup)
     pruned = False
     try:
         pruned = _run_stdio_dispatch_loop(
