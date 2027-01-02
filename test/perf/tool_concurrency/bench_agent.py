@@ -342,6 +342,26 @@ def recall_words_only(answer: dict[str, Any] | None) -> dict[str, bool]:
     }
 
 
+def recall_first_try_timeout(answer: dict[str, Any] | None) -> bool:
+    """Whether a memory_recall's first ask ran out of time.
+
+    The tool asks once more after a timeout, so a slow recall can still answer:
+    its reply then carries ``asked_twice``. A reply that timed out on both asks, or
+    from a tool that does not ask again, is an error naming the timeout."""
+    result = (answer or {}).get("result")
+    content = result.get("content") if isinstance(result, dict) else None
+    if not isinstance(content, list) or not content or not isinstance(content[0], dict):
+        return False
+    text = str(content[0].get("text", ""))
+    try:
+        decoded, _ = json.JSONDecoder().raw_decode(text)
+    except ValueError:
+        return text.startswith("Error") and "timed out" in text.split("\n", 1)[0]
+    if not isinstance(decoded, dict):
+        return False
+    return decoded.get("asked_twice") is True or "timed out" in str(decoded.get("error") or "")
+
+
 def questions(spec: dict[str, Any]) -> list[str]:
     """The question each of a caller's calls asks, or none for a tool that takes no
     question. A tool's calls ask ``queries[first]`` onward, one each, so no call asks
@@ -431,6 +451,7 @@ def run(spec_path: str, session_id: str, servers: list[dict[str, Any]], cwd: str
                 "reason": reason,
                 "late_ms": late,
                 "keyword_only": keyword_only(answer),
+                "first_try_timeout": recall_first_try_timeout(answer),
                 **recall_words_only(answer),
             }
         )

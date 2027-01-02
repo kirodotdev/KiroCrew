@@ -556,6 +556,7 @@ def _measure(client, slots, tool, args, levels, work, report, gateway) -> None:
         "p50_ms": round(statistics.median(first_ms)),
         "max_ms": round(max(first_ms)),
         "failures": sum(not row["ok"] for row in first),
+        "first_try_timeouts": sum(bool(row.get("first_try_timeout")) for row in first),
     }
     asked = max(levels)  # questions this tool's calls have asked so far
     if tool == "memory_recall" and args.index_mode == "on":
@@ -597,6 +598,8 @@ def _measure(client, slots, tool, args, levels, work, report, gateway) -> None:
                 # Only this tool says when it answered from keywords alone.
                 line["keyword_only"] = sum(bool(row.get("keyword_only")) for row in rows)
             if tool == "memory_recall":
+                # A recall the tool had to ask twice still ran out of time once.
+                line["first_try_timeouts"] = sum(bool(row.get("first_try_timeout")) for row in rows)
                 for key in ("words_only", "words_only_est", "recall_empty"):
                     line[key] = sum(bool(row.get(key)) for row in rows)
             if tool == "learn_add":
