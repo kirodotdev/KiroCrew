@@ -4354,8 +4354,9 @@ budget only makes the next walk longer. For the cuts a budget does not lift,
 `walk_stop.window_note` replaces `TRUNCATED_WINDOW_NOTE`, which asks for a higher
 budget, with `CUT_WINDOW_NOTE`, which points at the tree's own note. A walk that
 records no code (a backend-built snapshot, and the Linux driver but for `unseen`, parts
-left out that may be in view, and `unchecked`, parts that could not be checked for a
-password field) keeps the plain
+left out that may be in view, `unchecked`, parts that could not be checked for a
+password field, `no_page`, a web page that its browser does not list, and `minimized`, parts
+that the app of a minimized window counts as out of view) keeps the plain
 `[tree truncated at N nodes]`. The element lookup's early stop records none, since
 its walk is never shown. Pinned by `test_computer_use_walk_stop.py`, which also runs
 each walk's reason through its snapshot builder.
@@ -5476,14 +5477,14 @@ the target window at the rung's size and quality between two walks of it at the
 session's budget (`floors.capture_between_walks`). The capture is refused before
 encoding when the walk before it holds a secure element, was truncated or names an
 unknown window. Whenever it attached a JPEG, a fresh walk follows and the frame leaves
-on that walk: a secure element, a truncated walk or another window in it holds the
-frame with that walk's reason, so a password field that appeared before the capture
-never leaves in a frame. The walk after one frame's capture is kept
-(`floors.LiveWalks`, one per backend, which keeps one walk per window for at most
-`MAX_LIVE_STREAMS` windows, drops the oldest first, and gives each walk out once) and
-serves as the walk before the next frame's of that window when it read the same window
-at the same budget (the picture rung aside) less than `floors.LIVE_WALK_REUSE_SECS` ago
-and permits a screenshot. That bound is `LIVE_SLOW_CALL_SECS / LIVE_TARGET_DUTY`, 6 s,
+on that walk: a secure element, a truncated walk, a window that has no pixels by then
+or another window in it holds the frame with that walk's reason, so a password field
+that appeared before the capture never leaves in a frame. The walk after one frame's
+capture is kept (`floors.LiveWalks`, one per backend, which keeps one walk per window
+for at most `MAX_LIVE_STREAMS` windows, drops the oldest first, and gives each walk
+out once) and serves as the walk before the next frame's of that window when it read the
+same window at the same budget (the picture rung aside) less than
+`floors.LIVE_WALK_REUSE_SECS` ago and permits a screenshot. That bound is `LIVE_SLOW_CALL_SECS / LIVE_TARGET_DUTY`, 6 s,
 the longest gap the duty cap leaves after a tick that has not stalled, so a stream that
 runs alone walks once per frame; when the other streams' turns put more than the bound
 between two of its ticks, it walks its window again. A fresh walk comes before the capture when the kept walk withheld the window or
@@ -8135,6 +8136,70 @@ uses is Pillow, for the JPEG).
   runs can be missing from one snapshot without the note; and what changes in
   the few milliseconds between the last answer and the picture is not seen.
   Pinned by `test_computer_use_linux_scrolled_page.py`.
+- **A web page that was not read** (`atspi_unseen._no_page`). A browser draws a
+  page before it lists the parts of it. Until then a window of Chromium lists no
+  document, or one without children and text, and in Firefox the place for the
+  page, an `internal frame`, is empty. A frame inside a page starts the same way.
+  And while a dialog of Chromium, its search bar or its print dialog has the
+  focus, its window lists nothing else, with the page in view behind it. A
+  password field can be on the screen in all of these. So a window of one of the two
+  (an app that names its toolkit Chromium or Gecko) that would get its picture
+  otherwise gets it only when its page was read. The pages that an app of GTK or Qt
+  shows, with WebKitGTK or Qt WebEngine, are not held to this. One kind of window is
+  let through unread: a Chromium browser or an Electron app that was started without
+  accessibility for its pages lists its window alone, which does not tell whether
+  there is a page. For every other one:
+  - A window of Chromium (a `frame` that lists more than itself) has a page that
+    is not inside a dialog, an alert or a second `frame` of its own. The search
+    bar is such a second one.
+  - The walk read something in each page and each `internal frame` on the screen:
+    a page shows in the frame, and the page has parts. A page that counts parts
+    and lists none was not read.
+  - The window is asked last, in one question, for its pages, frames and password
+    fields that say SHOWING. It names every page and frame that the walk read, and
+    each that had parts still has some. It names no other one but those that the
+    question above named before, in a part that the walk did not go into and that says,
+    asked after that answer, that it is still out of view. Any other one came into view
+    once the walk had passed, or may have (`_came_later`).
+  - Each page that it names has parts, and each frame in a part that was left out holds
+    a page that it names too. A page without parts passes only when it says after that
+    question that it still has none, and has words of its own. Neither its address nor
+    its size nor its place counts: a script can write a form into a blank page, which
+    stays at `about:blank`, and a frame can be larger or in view on the screen, with its
+    page in it, before the tree says so. Firefox says of the page in a frame that it is
+    on the screen also when the frame was scrolled away, so an empty one counts there
+    too.
+  An app that gave no toolkit name to the walk is asked for it once more, and one
+  that does not answer then is held to the rule for a window of Chromium.
+  What that last question names beside the pages that were read is asked for its
+  role once more, as above. So a field that hides its text by then is a password
+  field in the snapshot, with no text, value or selection.
+  Anything else, and an answer that cannot be read, makes the snapshot
+  `truncated` with `walk_stop.NO_PAGE`. There is no picture then, and the note
+  says to wait a moment or to close what is in front of the page, and to go on
+  without a screenshot when it stays so. No call waits for a page itself. A
+  window of Firefox that is for no page, such as its library, has no place for
+  one, and one of Chromium's own, such as its task manager, is a `dialog`, so
+  both keep their picture. A browser says of no part of a minimized window that it
+  is in view. Its walk stays `truncated`, with `walk_stop.MINIMIZED`
+  (`LinuxBackend._walk_window`), and the note says to restore the window. A window
+  that was minimized when the call began, or during a walk for the live view, has no
+  pixels, whatever its tree holds. So the reply and the live view name `minimized` as
+  the reason before a walk that was cut, and no live frame leaves on such a walk.
+  The price is that there is no picture of a page with nothing in its tree, such as
+  a blank one or one that is only drawn (in Firefox an SVG file is), and of a page
+  with a frame that holds nothing and that the browser counts as on the screen: the
+  place of an advertisement that was not filled, and in Chromium a frame whose
+  address is a script or gets no answer. Nor is there one of Chromium's window for a
+  video alone (picture in picture), which lists no page. Each reads as one that is
+  still to come.
+  Residuals: a window that lists itself alone, as above, gets its picture with
+  whatever is in it; what a page puts on the screen in the few milliseconds between
+  the last answer and the picture is not seen; a part that a script adds to a
+  page that was read can be drawn before the browser lists it; and where a script
+  makes a frame with a page larger or moves one into view, a field in it can be on the
+  screen 0.1 to 0.25 s before the browser says so.
+  Pinned by `test_computer_use_linux_unread_page.py`.
 - **An app that switched its bridge off** (`atspi_bus.bridge_switched_off`). When
   no application on the bus has the window's pid (`atspi_tree.AtspiNoApplication`,
   an `AtspiNoFrame` that `find_frame` raises before any frame is read), the
@@ -14371,8 +14436,8 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/x11_input.py` | XTEST pointer and keyboard input, posted pointer events, the keymap, held-modifier checks and verified focus |
 | `computer_use/atspi_bus.py` | Finding the AT-SPI bus: the environment, the runtime path, this user's processes' environments and the X root window's `AT_SPI_BUS`, in order, the client opened on it (`open_client`) and the bus state setup reports (`bus_state`); and whether an app's own process was started with `NO_AT_BRIDGE` set (`bridge_switched_off`), through the same bounded environment reader |
 | `computer_use/atspi_tree.py` | The AT-SPI client: finding the frame, the bounded walk, live node reads and the secure rule |
-| `computer_use/atspi_unseen.py` | The password fields among the parts an AT-SPI walk left out as out of view, asked of the app itself, whether other parts that are on the screen may be missing, and what each listed field is by the end of the walk |
-| `computer_use/atspi_rects.py` | How much two rectangles cover of each other, which matches an AT-SPI frame to its window |
+| `computer_use/atspi_unseen.py` | The password fields among the parts an AT-SPI walk left out as out of view, asked of the app itself, whether other parts that are on the screen may be missing, what each listed field is by the end of the walk, and whether a browser's window can show a page that was not read |
+| `computer_use/atspi_rects.py` | How much two rectangles cover of each other, which matches an AT-SPI frame to its window and tells whether an empty web page is in view |
 | `computer_use/atspi_actions.py` | Element actions over AT-SPI: the live re-check, action ladders, focus, text insertion, values and scrolling |
 | `computer_use/atspi_select.py` | Opening a page tab over AT-SPI: by the press a browser's tab names, or through the tab list of GTK 3, read back from that list |
 | `computer_use/snapshot_linux.py` | Shapes one AT-SPI walk and its window (an X window, or a route `wa` frame) into a `Snapshot` and the `WalkRefs` an action re-checks |

@@ -299,6 +299,31 @@ class TestHolds:
         assert desk.requests(xw.OP_GET_IMAGE) == 0
         assert _held(result) == ls.REASON_MINIMIZED
 
+    @pytest.mark.parametrize("walking", [False, True], ids=["before the walk", "while it runs"])
+    def test_a_window_minimized_after_the_capture_holds_the_frame(
+        self, desk: Desk, seen: Recorder, walking: bool
+    ) -> None:
+        # Its app shows no part of it by then, so a password field that came before the
+        # capture would not be found.
+        hidden = desk.display.atom("_NET_WM_STATE_HIDDEN")
+        state = ("_NET_WM_STATE", "ATOM", 32, [hidden])
+
+        def minimize(*_asked: Any) -> None:
+            desk.display.set_property(CALC, *state)
+
+        def captured() -> None:
+            if walking:
+                desk.bus.on_call = minimize  # as the app answers the first question
+            else:
+                minimize()
+
+        seen.after_capture.append(captured)
+        result = _frame(desk)
+        assert seen.events == ["walk", "capture", "walk"]
+        assert _snap(result).image_jpeg == b""
+        assert _held(result) == ls.REASON_MINIMIZED
+        assert _tick(desk).reason == ls.REASON_MINIMIZED
+
     def test_a_blank_frame_holds_as_blank(self, desk: Desk) -> None:
         desk.display.windows[CALC].pixels = None
         result = _frame(desk)

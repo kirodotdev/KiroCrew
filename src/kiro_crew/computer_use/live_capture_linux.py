@@ -43,8 +43,9 @@ private desktop's Xvfb, which is one. Each tick:
    another one covers or that moved during the read, and a blank frame (``blank``);
 5. walks the window again when the capture attached a JPEG, and the frame leaves on
    that walk (:func:`floors.capture_between_walks`): a password box that appeared before
-   the capture, a walk the budget cut short, or another window holds the frame rather
-   than sending what the capture saw. That walk is kept for the next frame;
+   the capture, a walk the budget cut short, a window that is minimized by then, or
+   another one holds the frame rather than sending what the capture saw. That walk is
+   kept for the next frame;
 6. asks about the lock again, never from the kept answer, when there is a JPEG to send,
    and drops it unless the screen is known to be open: it may have locked during the
    tick.
@@ -76,6 +77,7 @@ here sends input or moves the pointer.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from kiro_crew import dbus_client, platform_compat
@@ -87,7 +89,13 @@ from kiro_crew.computer_use import (
     x11_capture,
 )
 from kiro_crew.computer_use.live_source import LIVE_SLOW_CALL_SECS, REASON_UNSUPPORTED
-from kiro_crew.computer_use.types import AppRef, DriverResult, Snapshot, SnapshotRequest
+from kiro_crew.computer_use.types import (
+    OMITTED_MINIMIZED,
+    AppRef,
+    DriverResult,
+    Snapshot,
+    SnapshotRequest,
+)
 
 if TYPE_CHECKING:
     from kiro_crew.computer_use.linux_driver import LinuxBackend
@@ -206,7 +214,10 @@ def _walk(
     snap, _refs = backend._walk_window(
         sess, win, app, req, deadline=deadline, lock_wait=LIVE_ATSPI_LOCK_WAIT_SECS
     )
-    return snap
+    win = backend._window(sess, app)  # minimized since, it may have listed none of its parts
+    if win.viewable and not win.hidden:
+        return snap
+    return replace(snap, image_omitted=OMITTED_MINIMIZED)
 
 
 def _capture(
