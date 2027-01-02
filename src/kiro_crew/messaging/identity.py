@@ -24,6 +24,7 @@ from collections.abc import Callable
 from functools import partial
 from typing import Any
 
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.executors import governance_executor, identity_executor
 from kiro_crew.platform.context import PlatformCompositionError
 from kiro_crew.platform.governance_profiles import (
@@ -159,6 +160,14 @@ async def publish_pid_tenants(sessions: Any, session_key: str) -> bool:
                 if len(co_tenants) > 1
                 else partial(publish_session_pid, pid, session_key)
             )
+            if runtime_fabric_on():
+                from kiro_crew.turn_facts_fabric import identity_write  # noqa: PLC0415 -- on only
+
+                named = co_tenants if len(co_tenants) > 1 else [session_key]
+                noted = identity_write(pid, named, write)
+                if noted is None:
+                    return True  # the turn read that the mapping names them
+                write = noted
             await asyncio.get_running_loop().run_in_executor(
                 identity_executor(), _write_if_newest, pid, seq, write
             )
@@ -255,6 +264,14 @@ async def _publish_session_token(provider: Any, session_key: str) -> None:
         return
     token = getattr(inner, "session_identity_token", "")
     if not isinstance(token, str) or not token:
+        return
+    if runtime_fabric_on():
+        from kiro_crew.turn_facts_fabric import identity_write  # noqa: PLC0415 -- on only
+
+        write = partial(publish_session_token, token, session_key)
+        noted = identity_write(token, [session_key], write)
+        if noted is not None:  # None: the turn read that the mapping names it
+            await asyncio.get_running_loop().run_in_executor(identity_executor(), noted)
         return
     await asyncio.get_running_loop().run_in_executor(
         identity_executor(), publish_session_token, token, session_key

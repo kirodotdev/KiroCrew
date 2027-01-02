@@ -547,9 +547,9 @@ async def prepare_store_vectors(
 
     execution = None
     if session_key:
-        from kiro_crew.execution_context import read_session_execution
+        from kiro_crew.execution_context import read_session_execution_off_loop
 
-        execution = await asyncio.to_thread(read_session_execution, session_key)
+        execution = await read_session_execution_off_loop(session_key, admitted=True)
         if execution is not None and execution.memory_mode == "temporary":
             return
         if execution is not None and execution.store.store_id != (memory_store or "default"):

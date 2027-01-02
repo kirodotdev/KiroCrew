@@ -12,6 +12,7 @@ import asyncio
 import logging
 
 from kiro_crew import constants
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.recovery.ladder import L3_ACP_RUNTIME as _L3_ACP_RUNTIME
 from kiro_crew.recovery.ladder import LADDER as _LADDER
 from kiro_crew.turn_limit import current_turn_limit_secs
@@ -140,8 +141,13 @@ def resolve_prompt_timeout() -> float:
         # Read at every prompt dispatch, on the event loop too: the config rebuild
         # is skipped while the config files are unchanged (``config.load_memo``).
         # The turn's own limit above is live, never part of the memo.
-        turn_ceiling, subagent_setting = load_memo.memoized(
-            "acp.prompt_timeout_inputs", KiroCrewConfig.load, _read
+        if runtime_fabric_on():
+            from kiro_crew.config.live import snapshot  # noqa: PLC0415 -- on only
+
+        turn_ceiling, subagent_setting = (
+            _read(known)
+            if runtime_fabric_on() and (known := snapshot()) is not None
+            else load_memo.memoized("acp.prompt_timeout_inputs", KiroCrewConfig.load, _read)
         )
         subagent = subagent_setting or float(SUBAGENT_TIMEOUT_SECS)
         configured = max(turn_ceiling, subagent, turn_limit)
@@ -183,6 +189,11 @@ async def _effective_prompt_timeout_async(timeout: float | None) -> float:
     """
     if timeout is not None:
         return float(timeout)
+    if runtime_fabric_on():
+        from kiro_crew.config.live import snapshot  # noqa: PLC0415 -- on only
+
+        if snapshot() is not None:  # the config in force is known: no file is read for it
+            return resolve_prompt_timeout()
     return await asyncio.to_thread(resolve_prompt_timeout)
 
 

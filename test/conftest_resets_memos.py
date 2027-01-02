@@ -96,6 +96,7 @@ _CONTAINERS = (
     ("kiro_crew.session_scratch_fabric", "_EARLIER"),
     ("kiro_crew.session_scratch_fabric", "_FOLDERS"),
     ("kiro_crew.session_scratch_fabric", "_PARENTS"),
+    ("kiro_crew.turn_facts_fabric", "_WRITTEN"),
     ("kiro_crew.turn_timing_probe", "_samples"),
     ("kiro_crew.work_ledger_store", "_RESOLVED_MEMO"),
 )

@@ -504,9 +504,9 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     try:
         if runtime_fabric_on():
             from kiro_crew.config import live as _live  # noqa: PLC0415 -- on only
+            from kiro_crew.turn_facts_fabric import ask, prepare, record  # noqa: PLC0415 -- on only
 
-            cfg = _live.snapshot()
-            if not cfg:
+            if not (cfg := _live.snapshot()):
                 cfg = await asyncio.to_thread(KiroCrewConfig.load)
         else:
             cfg = await asyncio.to_thread(KiroCrewConfig.load)
@@ -519,8 +519,13 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         # source="unknown", not "dashboard": Slack-triggered turns reach
         # _run_chat too (slack/gateway.py and slack/handler.py call it
         # directly), so this hop serves multiple channels.
-        await warm_project_agent_names(selected_binding[1], operation="chat_turn", source="unknown")
-        bindings = await asyncio.to_thread(
+        if runtime_fabric_on():
+            await prepare(state, slot, session_key, selected_binding, cfg)
+        else:
+            await warm_project_agent_names(
+                selected_binding[1], operation="chat_turn", source="unknown"
+            )
+        bindings = await (ask if runtime_fabric_on() else asyncio.to_thread)(
             functools.partial(resolve_session_agent_bindings, agent_kind=selected_binding[6]),
             resolve_agent_bindings,
             cfg,
@@ -749,7 +754,9 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             resolve_member_execution,
         )
 
-        previous_execution = await asyncio.to_thread(read_session_execution, session_key)
+        previous_execution = await (ask if runtime_fabric_on() else asyncio.to_thread)(
+            read_session_execution, session_key
+        )
         _require_current_binding(turn)
         if previous_execution is not None:
             execution_context = previous_execution.with_mode(slot.memory_mode)
@@ -833,7 +840,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         selected_binding = _current_binding(turn)
         turn.selected_binding = selected_binding
         if selected_binding[0] or bindings.resolved_alias:
-            await asyncio.to_thread(
+            await (record if runtime_fabric_on() else asyncio.to_thread)(
                 record_agent_selection,
                 session_key,
                 selected_binding[0],
@@ -841,7 +848,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
                 memory_mode=slot.memory_mode,
             )
         else:
-            await asyncio.to_thread(
+            await (record if runtime_fabric_on() else asyncio.to_thread)(
                 bind_session_execution,
                 session_key,
                 execution_context,
@@ -850,7 +857,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
                 replace_existing=previous_execution is not None,
             )
         _require_current_binding(turn)
-        tightened_execution = await asyncio.to_thread(
+        tightened_execution = await (ask if runtime_fabric_on() else asyncio.to_thread)(
             _read_and_tighten_turn_execution,
             state.conversation_log,
             session_key,
@@ -1304,10 +1311,8 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
                 "this chat's session did not start from the app's own agent spec. "
                 "Run the command again from the command palette.",
             )
-            turn_timing.lap("prompt", "to_thread_app_agent_launch_refusal")
         else:
             refusal = await asyncio.to_thread(app_manager.app_agent_backend_refusal, owner_app)
-            turn_timing.lap("prompt", "to_thread_app_agent_backend_refusal")
         logger.warning(
             "refusing an app-owned agent turn for slot %s: claimed session off the app spec",
             redact_log_via_context(slot.key),
@@ -1491,22 +1496,16 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     if is_new:
         _notice_steer_upgrade(state, slot, client)
         await deliver_kas_telemetry_note(state, client)
-        turn_timing.lap("prompt", "deliver_kas_telemetry_note")
         await _notice_seed_declined(state, slot, client)
-        turn_timing.lap("prompt", "_notice_seed_declined")
         await surface_claude_project_settings(state, slot, client)
-        turn_timing.lap("prompt", "surface_claude_project_settings")
         await _notice_unresolved_control_plane(state, slot, client)
-        turn_timing.lap("prompt", "_notice_unresolved_control_plane")
         await surface_harness_project_config(state, slot, client)
-        turn_timing.lap("prompt", "surface_harness_project_config")
         _notice_crew_left_out_mcp(state, slot, client)
         await _notice_unread_prompt_file(state, slot, client, turn)
-        turn_timing.lap("prompt", "_notice_unread_prompt_file")
         await offer_project_mcp_cards(
             state, slot, client, session_key, kiro_agent or slot.agent or ""
         )
-        turn_timing.lap("prompt", "offer_project_mcp_cards")
+        turn_timing.lap("prompt", "new_session_notices")
     # A member DM's first turn carries the four-layer member section as
     # session-start context. Record that it is at stake HERE — the moment
     # the session client exists — not at the context build: every early

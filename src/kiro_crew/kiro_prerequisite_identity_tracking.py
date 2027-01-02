@@ -183,8 +183,15 @@ async def _read_identity_fingerprint(
         )
         return fingerprint, absence_is_definitive
 
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+    if runtime_fabric_on():
+        from kiro_crew.turn_facts_fabric import ask  # noqa: PLC0415 -- on only
+
     try:
-        fingerprint, absence_is_definitive = await asyncio.to_thread(_read)
+        fingerprint, absence_is_definitive = await (
+            ask if runtime_fabric_on() else asyncio.to_thread
+        )(_read)
     except Exception:
         # An unreadable store reports "no identity", matching
         # identity_fingerprint's own contract, rather than "unchanged" --

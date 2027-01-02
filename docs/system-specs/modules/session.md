@@ -8592,6 +8592,16 @@ a trust root on its own; publication therefore also writes a
   publisher runs. Removal is not prompt at teardown; a
   mapping outliving its session names a session that does not exist, so the
   bound is on accumulation, not on latency.
+- **A dashboard turn writes only the mapping that no longer stands** (Runtime Fabric
+  on, `turn_facts_fabric.identity_write`). The turn's one trip reads both mappings back
+  as a tool reads them. The write is left out when the file names the sessions to name
+  under the key of now, is less than a day old, the last write has ended and the turn
+  waited for nothing since it read; in every other case the turn writes before its
+  prompt leaves, as with the fabric off. File modes and times decide nothing, because
+  every process that loads the signing key sets its mode again. The daily write keeps
+  the token mapping of a live session far from the seven days of the pass above. A
+  caller without such a trip (a channel, a cron run, a sub-agent) writes each time.
+  Pinned by `test_turn_facts_identity_fabric.py`.
 - **Legacy per-pid member-memory bindings**
   (`SessionCleanup._sweep_member_pid_bindings` →
   `member_memory_auth.prune_legacy_member_pid_bindings`):
@@ -9830,6 +9840,45 @@ the gateway can open four more files before it reads anything for the turn
 engine that dies of a descriptor shortage sends all its chats back at once, and each of them
 could fail on its first file with "send again" (7 to 20 turns in a one-minute shortage with 64
 chats, 0 to 10 with the wait: a turn past the check can still meet it).
+
+**A turn's start reads in one trip.** With the Runtime Fabric on, `_turn_admit` asks what the start
+of a turn has to know from disk in one hand-over to a worker thread (`turn_facts_fabric.prepare`):
+the agent's bindings, the chat's execution record and saved sandbox floor, the default model, who is
+signed in, and the hooks of the open session. Each later step takes its own answer through
+`turn_facts_fabric.ask`. It takes one only for the same question with the same arguments, in the
+turn's own task, while the session and the chat's memory mode stand as they were read, and until the
+turn waits for anything; in every other case it reads for itself, as with the fabric off. So what a
+person changes while a turn waits counts for that turn, and no answer is kept from one message to
+the next. A turn that waited for its session, or claims another one, reads what it still asks in one
+trip more (`look_again`); one that has to write the chat's record does so in the trip that reads what
+comes after it (`record`). Only the store the turn's text is written from is the one it was admitted
+on, however long it waited (`as_admitted`), for a switch of agents is refused while a turn runs.
+After a quiet minute the claim waits for a reading of the host (`AGENT_BUDGET.fresh_reading`), so the
+turn waits for that one before its trip.
+
+The trips run on threads of their own (`mc-turn-facts`), because a project's disk can hang: twelve of
+people's turns and four of background ones at once; the others wait in line and hold no thread. A
+person's trip never stands behind a background one (`executors_fabric.run_admitted_on`). What several
+questions of one trip need is read once for them (`turn_facts_fabric.once`): the decision about the
+folder's hooks with its scan, the person's own hook files, and one walk of the agents folder. That
+walk is made before the agent's file is read, so a file saved after it counts as changed and a hook
+from it widens nothing (`hook_event_governance.hook_origin`).
+
+**The steps of a turn's start that read no file stay on the loop.** With the Runtime Fabric on, a step
+that reads no file and takes no lock is not handed to a worker thread, which would hold the
+interpreter for as long and answer later: the judgement of the chat's name (up to 64 characters), the
+reply language, the message as a linked channel is shown it (up to 4,000 characters), the prompt's
+time limit, and the blocks of a prompt that names no picture and no stored upload
+(`turn_facts_fabric.names_no_file`). The reply language and the time limit follow the config the
+gateway runs on (`config.live.snapshot`). Pinned by `test_turn_facts_in_place_fabric.py`.
+
+**What a message to an open chat still waits for.** Four hand-overs to a worker thread: the save of
+the person's row with the mark that its turn runs (`turn_marker`), the trip, the text
+(`_turn_build_prompt`), and what of the machine's memory the engines may take
+(`batch_guard.refresh_feeding`). A private chat has five (its record is in memory alone and each turn
+writes it) and a Bot's eight (its harness notice, and a memory of its own that is opened in two). A
+turn after a quiet minute, or one that waited for its session, has one more. Pinned by
+`test_turn_facts_trips_fabric.py`.
 
 **The start projection.** A KAS session start's projection lives in `acp/harness/kas_projection.project`, a function of a `ProjectionRequest` and the data home. `KasHarness.session_extras` runs it in a worker thread through the start lane (`cpu_lane.to_thread`, above), inside one `build_reuse.in_one_build`.
 Whose work it is travels in `cpu_lane.PRIORITY`, set by the turn from its

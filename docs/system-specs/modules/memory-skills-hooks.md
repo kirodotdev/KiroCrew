@@ -12272,6 +12272,17 @@ the result. Pinned by `test_a_spec_post_tool_use_hook_gets_the_whole_redacted_ou
 `test_a_spec_hook_gets_a_result_the_acp_hold_cut_whole`
 (`test_dashboard_post_tool_truncation.py`).
 
+**When a dashboard turn reads them.** The turn's `extra_hooks`, the state of its folder's hooks row
+and whether the session's projection still fits them are read anew for every message, so a Turn off,
+an edited hook file or agent file and a folder that became a link count at the next one. With the
+Runtime Fabric on they are read in the one trip that starts the turn ([session](session.md), *A
+turn's start reads in one trip*), and once more when the turn then waited for its session or got
+another one, so a change made during that wait counts too. A read that fails there is made again by
+the step that needs it, which then blocks the folder's tool calls or runs no hook as with the fabric
+off. Within that trip the folder's decision with its scan, and the person's own hook files, are read
+once for every question about them, so the hooks that run and the hooks row come from one read.
+Pinned by `test_turn_facts_changes_fabric.py` and `test_turn_facts_shared_reads_fabric.py`.
+
 **Attribution keys in the stdin JSON.** Beyond `hook_event_name`, `cwd` and the
 event's own fields (`prompt`, `tool_name`, `tool_input`, `tool_response`,
 `assistant_text`), `ScriptHookStore.fire()` stamps these only when the caller

@@ -37,6 +37,7 @@ from kiro_crew.dashboard.chat_utils import (
     user_text_span,
 )
 from kiro_crew.dashboard.responsive_chat import RESPONSE_GUIDANCE, _held_row
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.executors import (
     EmbedAdmissionTimeout,
     acquire_embed_admission,
@@ -550,17 +551,26 @@ async def _turn_reply_language(turn: _ChatTurn, is_synthetic: bool) -> str:
         if real_request and not turn._text_injected and not stored
         else None
     )
+    if runtime_fabric_on():
+        from kiro_crew.config.live import snapshot  # noqa: PLC0415 -- on only
+        from kiro_crew.turn_facts_fabric import here  # noqa: PLC0415 -- on only
+
     try:
-        cfg = await asyncio.to_thread(
+        cfg = (runtime_fabric_on() and snapshot()) or await asyncio.to_thread(
             load_memo.memoized, "context.config", KiroCrewConfig.load, lambda c: c
         )
     except Exception:
         logger.debug("config unreadable for the reply language", exc_info=True)
         return ""
-    stored, injected = await asyncio.to_thread(reply_language.turn_language, stored, sample, cfg)
+    stored, injected = await (here if runtime_fabric_on() else asyncio.to_thread)(
+        reply_language.turn_language, stored, sample, cfg
+    )
     slot.reply_language = stored
     if injected == reply_language.FOLLOW_USER and real_request and (own := own_words(turn)):
-        if await asyncio.to_thread(reply_language.detect, own) == reply_language.FOLLOW_USER:
+        if (
+            await (here if runtime_fabric_on() else asyncio.to_thread)(reply_language.detect, own)
+            == reply_language.FOLLOW_USER
+        ):
             return reply_language.OWN_REQUEST
     return injected
 
@@ -1720,7 +1730,6 @@ async def _prefetch_session_memory_off_loop(
     builder: Any, text: str, *, workspace: str | None, memory_store: str | None
 ) -> None:
     """Run ``prefetch_session_memory`` on the recall pool. A failure only costs the head start."""
-    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
     from kiro_crew.embeddings import PRIORITY_INTERACTIVE, EmbeddingWork, embedding_work
 
     if runtime_fabric_on():
@@ -1749,7 +1758,6 @@ async def _embed_startup_query_off_loop(
     builder: Any, text: str, *, workspace: str | None, memory_store: str | None
 ) -> None:
     """Run ``embed_startup_query`` on the recall pool. A failure only costs the head start."""
-    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
     from kiro_crew.embeddings import PRIORITY_INTERACTIVE, EmbeddingWork, embedding_work
 
     if runtime_fabric_on():

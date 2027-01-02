@@ -19,6 +19,7 @@ from kiro_crew.dashboard.chat_utils import (
 )
 from kiro_crew.dashboard.recovery_replays import replays_of
 from kiro_crew.dashboard.steer_wire_origin import person_pending_steers
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.llm_helpers import (
     TURN_FALLBACK_ATTR,
     FallbackState,
@@ -230,8 +231,11 @@ async def _inherited_default_model(
     cfg = getattr(sessions, "_cfg", None)
     if not isinstance(cfg, KiroCrewConfig):
         return ""
+    if runtime_fabric_on():
+        from kiro_crew.turn_facts_fabric import ask  # noqa: PLC0415 -- on only
+
     app_name = getattr(slot, "_app", "")
-    resolved = await asyncio.to_thread(
+    resolved = await (ask if runtime_fabric_on() else asyncio.to_thread)(
         _session_model,
         cfg,
         agent,

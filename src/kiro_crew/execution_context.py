@@ -1165,6 +1165,20 @@ def read_session_execution(
     return _execution_of(session_key, record, required=required, repair_project=repair_project)
 
 
+async def read_session_execution_off_loop(
+    session_key: str, *, admitted: bool = False
+) -> ExecutionContext | None:
+    """:func:`read_session_execution` on a worker thread.
+
+    *admitted*: what the turn that asks was admitted on will do.
+    """
+    if runtime_fabric_on():
+        from kiro_crew.turn_facts_fabric import as_admitted, ask  # noqa: PLC0415 -- on only
+
+        return await (as_admitted if admitted else ask)(read_session_execution, session_key)
+    return await asyncio.to_thread(read_session_execution, session_key)
+
+
 def read_session_execution_from(
     session_key: str, record: dict[str, Any]
 ) -> ExecutionContext | None:

@@ -324,14 +324,20 @@ async def prompt(
         # MAX_IMAGE_BYTES each) and base64-encodes them. Inline, that
         # blocking I/O runs on the gateway loop and pauses every other
         # session's streaming for the duration.
-        prompt_blocks = await asyncio.to_thread(
-            build_prompt_blocks,
-            message,
-            allow_image=allow_image,
-            agent_accepts_image=self._runtime.supports_image_prompt,
-            model=self._resolved_model_id or self._model,
-            sent_images=staged,
-        )
+        if runtime_fabric_on():
+            from kiro_crew.turn_facts_fabric import names_no_file  # noqa: PLC0415 -- on only
+        if runtime_fabric_on() and names_no_file(message):
+            # Text alone: nothing to read, to attach or to note as sent.
+            prompt_blocks = build_prompt_blocks(message, allow_image=False)
+        else:
+            prompt_blocks = await asyncio.to_thread(
+                build_prompt_blocks,
+                message,
+                allow_image=allow_image,
+                agent_accepts_image=self._runtime.supports_image_prompt,
+                model=self._resolved_model_id or self._model,
+                sent_images=staged,
+            )
         # Content-free outbound STRUCTURE diagnostics: one
         # line per turn build recording block counts, per-type counts, and
         # the serialized byte size — NEVER any block text or bytes — so an

@@ -80,6 +80,7 @@ from kiro_crew.dashboard.state import (
     should_queue_hook_continuation,
     should_queue_refusal_recovery,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.hook_event_governance import PolicyRefusal
 from kiro_crew.hooks import (
     HOOK_EVENT_AGENT_SPAWN,
@@ -314,6 +315,8 @@ async def _prepare_spec_hooks(
     on_kas = capabilities_of(client).backend == ACP_BACKEND_KAS  # harness-ok: kas_engine flags
     from kiro_crew.project_hooks_consent import HookFilesUnreadable
 
+    if runtime_fabric_on():
+        from kiro_crew.turn_facts_fabric import ask  # noqa: PLC0415 -- on only
     try:
         # A crewmate's worker fires its session's merged spec: the
         # session this turn holds, set at admission.
@@ -322,7 +325,7 @@ async def _prepare_spec_hooks(
         # The app the provider runs under, as its KAS projection was handed it; a
         # provider that carries none leaves the app unknown.
         app = getattr(client, "owning_app", None)
-        hooks, lost, unconfirmable = await asyncio.to_thread(
+        hooks, lost, unconfirmable = await (ask if runtime_fabric_on() else asyncio.to_thread)(
             functools.partial(
                 crew_fired_spec_hooks,
                 agent,
@@ -376,7 +379,7 @@ async def _prepare_spec_hooks(
     unread_token = unread_hook_file_matchers.set(unread)
     try:
         # The checkout's own .kiro/hooks files too, once the folder's hooks are on.
-        hooks = await asyncio.to_thread(
+        hooks = await (ask if runtime_fabric_on() else asyncio.to_thread)(
             merge_user_hook_files, client, hooks, kas_hook_checkout(client)
         )
     except HookFilesUnreadable as exc:
@@ -538,8 +541,10 @@ async def _surface_kas_project_hooks(
     cron_tab = provider_session_key(client).startswith(CRON_SESSION_KEY_PREFIX)
     if not checkout or not agent or cron_tab:
         return
+    if runtime_fabric_on():
+        from kiro_crew.turn_facts_fabric import ask  # noqa: PLC0415 -- on only
     try:
-        found = await asyncio.to_thread(
+        found = await (ask if runtime_fabric_on() else asyncio.to_thread)(
             functools.partial(
                 kas_project_hooks_state,
                 agent,

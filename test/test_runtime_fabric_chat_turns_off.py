@@ -552,6 +552,12 @@ class _FoldOff(ast.NodeTransformer):
             return ast.Constant(not node.operand.value)
         return node
 
+    def visit_IfExp(self, node: ast.IfExp) -> ast.AST:
+        self.generic_visit(node)
+        if isinstance(node.test, ast.Constant):
+            return node.body if node.test.value else node.orelse
+        return node
+
 
 def _canon(node: ast.AST) -> str:
     """``rf_switch_guards._canon`` of *node*: its tree spelled the same on every Python,

@@ -592,10 +592,10 @@ async def _get_or_create_impl(
     fallback_hidden_cwd = bool(extra_factory_kwargs.pop("fallback_hidden_cwd", False))
     # The session the gateway spawned this subagent for, from the spawn call.
     scratch_parent = str(extra_factory_kwargs.pop("scratch_parent", "") or "")
-    from kiro_crew.execution_context import read_session_execution
+    from kiro_crew.execution_context import read_session_execution_off_loop
 
     await restore_saved_floor(key)
-    execution = await asyncio.to_thread(read_session_execution, key)
+    execution = await read_session_execution_off_loop(key)
     member_context = execution is not None and execution.member_id is not None
     memory_mode = execution.memory_mode if execution is not None else "persistent"
     stale_provider: LLMProvider | None = None
