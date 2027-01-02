@@ -5251,7 +5251,8 @@ More shapes this class hides, all Windows-only and all green on every Linux run:
   `settle()` runs in teardown BEFORE the `KIROCREW_HOME` pin lifts, because a writer
   job resolves the data home when it runs, so a batch still in flight lands in the
   next test's home (read there as a duplicate append). A test whose subject is the
-  records rather than their durability takes the fsync out with `unsync_appends`.
+  records rather than their durability takes the fsync out with `unsync_appends`, which
+  matters on Windows; elsewhere the floor below has already done it.
 - **A wait that spans a real chat turn is a wait on the disk.** A turn fsyncs several
   times before its prompt reaches the provider (transcript saves, event log appends),
   each off the loop, so `async_wait_until` polls normally while nothing is hung.
@@ -5264,14 +5265,18 @@ More shapes this class hides, all Windows-only and all green on every Linux run:
   floor (`_disk_sync_is_checked_not_done`, `test/conftest_floor_seams.py`) outside
   Windows, where the real call also refuses a read-only handle that `fstat` cannot tell
   apart. A closed, negative or wrong-typed descriptor, a pipe and a socket still fail as
-  they do on the disk. The floor does not reach SQLite commits or a child process, which
-  sync as before.
+  they do on the disk, and so does a Linux path-only (`O_PATH`) one. The floor does not
+  reach SQLite commits or a child process, which sync as before: a fresh interpreter never
+  sees the patch, and a forked child is handed the call the floor stands in for.
   Measured on Linux with a 27 s stall on the real call: 788 of 888 tests failed
   without the floor and all 888 passed with it. The wall time of six full-suite shards
   on 16 cores went from 5575 s to 4519 s. A sync that took long can hide a test's own
   race: `test_a_person_can_cancel_the_wait` read the marker count as soon as the claim
   was free, while the run's task was still clearing it. Wait on the state you assert.
-  Do not add a stub of your own. A test whose subject is the real call says so:
+  Outside Windows, do not add a stub of your own. Windows gets no stand-in, so a test
+  that runs there and holds a deadline across a sync still asks for one:
+  `usefixtures("no_disk_sync")` (`test/conftest_opt_in.py`), or `unsync_appends` when
+  only session-log appends sync. A test whose subject is the real call says so:
 
   ```python
   # BAD: asserts what this platform's disk does, and gets the stand-in.
