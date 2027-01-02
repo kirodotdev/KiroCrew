@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { renderWithProviders } from '../../test/helpers'
@@ -140,6 +141,43 @@ describe('GlobalChatSearchDialog', () => {
     await openAndType('')
 
     expect(await screen.findByText('Type at least 2 characters to search')).toBeInTheDocument()
+  })
+
+  it.each(['Enter', 'click', 'copy'])('ignores the previous query’s hit on %s after replacing the input', async action => {
+    const input = await openAndType('retry budget')
+    const [hit] = await screen.findAllByRole('option')
+    const [copy] = screen.getAllByRole('button', { name: 'Copy link to message' })
+    mocks.sessionsSearchMessages.mockResolvedValue({ results: [] })
+
+    input.focus()
+    fireEvent.change(input, { target: { value: 'different' } })
+    expect(hit).toBeDisabled()
+    expect(copy).toBeDisabled()
+    if (action === 'Enter') fireEvent.keyDown(input, { key: 'Enter' })
+    else await userEvent.click(action === 'copy' ? copy! : hit!, { delay: null })
+
+    expect(input).toHaveFocus()
+    expect(mocks.resumeChatSlot).not.toHaveBeenCalled()
+    expect(mocks.copyToClipboard).not.toHaveBeenCalled()
+    expect(await screen.findByText('No messages match')).toBeVisible()
+  })
+
+  it('lets Enter open the new result after a click on a stale hit', async () => {
+    const input = await openAndType('retry budget')
+    const [oldHit] = await screen.findAllByRole('option')
+    mocks.sessionsSearchMessages.mockResolvedValue({ results: [{
+      key: 'chat-2', title: 'Deployment', hit_count: 1,
+      hits: [{ index: 0, role: 'user', ts: '2026-11-02T10:00:00Z', snippet: 'release checklist' }],
+    }] })
+    mocks.resumeChatSlot.mockResolvedValue({ ok: true, key: 'chat-2', messages: [], next_before: 0, total: 0 })
+
+    input.focus()
+    fireEvent.change(input, { target: { value: 'release' } })
+    await userEvent.click(oldHit!, { delay: null })
+    expect(await screen.findByRole('option', { name: /release checklist/ })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Copy link to message' })).toBeEnabled()
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(mocks.resumeChatSlot).toHaveBeenCalledWith('chat-2', 'Deployment'))
   })
 
   it('opens the chosen chat and asks the chat page to jump to that message', async () => {
