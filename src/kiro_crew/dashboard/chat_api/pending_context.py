@@ -22,6 +22,7 @@ if TYPE_CHECKING:
         _reauthorize_after_await,
         context_entry_expired,
         deny_app_slot_session_access,
+        effective_session_key,
         read_bounded_json,
         redact_credentials,
         sel,
@@ -365,6 +366,11 @@ async def api_chat_slot_context(request: web.Request) -> web.Response:
     # Same window as /note: authorized before the body read, so re-decide against
     # the slot as it is now, ahead of the only write.
     stale = _reauthorize_after_await(state, slot, name, request_app, "context_inject")
+    if stale is None:
+        # A sandboxed internal caller admitted on its own session is held to it here.
+        from kiro_crew.dashboard.sandboxed_internal_caller import rebound_refusal
+
+        stale = rebound_refusal(request, effective_session_key(slot), slot)
     if stale is not None:
         return stale
 

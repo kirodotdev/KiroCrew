@@ -10,8 +10,9 @@ taken for the person, so on the routes below it is held to what an agent may do:
   ``session_required``, the answer ``dashboard.sessionless_internal_calls:
   "enforce"`` gives.
 * The per-slot routes in :data:`OWN_SLOT_ROUTES` (project, workspace, agent, fork,
-  stop, interrupt, side stop, close) admit it only on its OWN slot: the attested
-  key must equal ``effective_session_key(slot)``.
+  stop, interrupt, side stop, context, note, slack-link, mirror-link, close) admit
+  it only on its OWN slot: the attested key must equal
+  ``effective_session_key(slot)``.
 * The routes in :data:`PERSON_ONLY_ROUTES` (regenerate, edit-resend, rewind,
   continue, repair-images, side turn, thread reply, and the main and side queue
   edit and cancel) refuse it on every slot but one a ``cron:`` script opened itself.
@@ -50,6 +51,8 @@ OWN_SLOT_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/chat/slots/{slot}/interrupt"),
         # Cancels the chat's in-flight side turn, as stop does its main turn.
         ("POST", "/api/chat/slots/{slot}/side/stop"),
+        ("POST", "/api/chat/slots/{slot}/context"),
+        ("POST", "/api/chat/slots/{slot}/note"),
         ("DELETE", "/api/chat/slots/{slot}"),
         # Linking a chat to a Slack thread or a channel mirror publishes its turns
         # there; both templates are registered (``routes/sessions.py``,

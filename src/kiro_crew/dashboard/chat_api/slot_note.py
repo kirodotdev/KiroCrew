@@ -580,6 +580,11 @@ async def api_chat_slot_note(request: web.Request) -> web.Response:
     # Ownership was decided before the body read. Re-decide it here, against the
     # slot as it is NOW, because the awaits above are long enough for a rebind.
     stale = _reauthorize_after_await(state, slot, name, request_app, "note_post")
+    if stale is None:
+        # A sandboxed internal caller admitted on its own session is held to it here.
+        from kiro_crew.dashboard.sandboxed_internal_caller import rebound_refusal
+
+        stale = rebound_refusal(request, effective_session_key(slot), slot)
     if stale is not None:
         return stale
     from kiro_crew.dashboard.slot_row_memo import note_offer_is_current
