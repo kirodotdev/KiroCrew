@@ -27,6 +27,7 @@ from kiro_crew import change_card_owner_kinds as _owner_kinds
 from kiro_crew import change_card_project_mcp as _project_mcp_kind
 from kiro_crew import change_card_restart as _restart_kind
 from kiro_crew import change_card_skill_kinds as _skill_kinds
+from kiro_crew import change_card_theme_install as _theme_install_kind
 from kiro_crew import member_goals as _goals
 from kiro_crew.acp_backends import CHAT_RUNTIME_SHARING_HARNESSES
 from kiro_crew.config.sections import (
@@ -93,6 +94,8 @@ KIND_FOLDER_STEERING = "folder.steering"
 KIND_WORKFLOW_SAVE = "workflow.save"
 KIND_WORKFLOW_UPDATE = "workflow.update"
 WORKFLOW_KINDS = frozenset({KIND_WORKFLOW_SAVE, KIND_WORKFLOW_UPDATE})
+#: Install a theme pack from a local folder (:mod:`kiro_crew.change_card_theme_install`).
+KIND_THEME_INSTALL = _theme_install_kind.KIND_THEME_INSTALL
 #: One crewmate from a ``.crewmate`` file
 #: (``docs/request-for-change/rfc-crewmate-share.md``). The owner raises it from
 #: the crewmate dropdown (``POST /api/members/import``); an agent never can, so
@@ -901,6 +904,7 @@ KINDS: dict[str, KindDef] = {
             ),
             (),
         ),
+        KindDef(*_theme_install_kind.row()),
         KindDef(
             KIND_CONNECTION_CONNECT,
             "Connect an account (OAuth) from the Connections registry by slug. Propose it "

@@ -18,6 +18,7 @@ import subprocess
 import tempfile
 import urllib.parse
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -64,6 +65,8 @@ _THEME_REFRESH_SLUG_CHANGED = (
     "the source now holds a differently named theme; install it as a new theme instead"
 )
 _THEME_REFRESH_CONFLICT = "the theme was changed or removed while it was refreshing"
+# A card press whose staged pack or destination differs from its preview.
+_THEME_CHANGED_SINCE_PREVIEW = "theme changed since preview"
 
 
 _THEME_SOURCE_RECORD_STUCK = (
@@ -77,6 +80,7 @@ _THEME_INSTALL_ERROR_CODES = {
     _THEME_REFRESH_SLUG_CHANGED: "theme_refresh_slug_changed",
     _THEME_REFRESH_CONFLICT: "theme_refresh_conflict",
     _THEME_SOURCE_RECORD_STUCK: "theme_source_record_stuck",
+    _THEME_CHANGED_SINCE_PREVIEW: "changed_since_preview",
 }
 # Full SHA-1 or SHA-256 object name, lower-case hex, as `git rev-parse` prints it;
 # the same shape a source record's `commit` must have to read.
@@ -132,7 +136,11 @@ def _resolve_local_source(path_str: str) -> tuple[Path | None, str | None]:
     # through -- the same predicate gap the copy walk closes for subdirectories.
     if is_link_or_junction(p):
         return None, "local path must not be a symlink"
-    if not p.is_dir():
+    try:
+        is_dir = p.is_dir()
+    except OSError:  # Python 3.12's is_dir() re-raises EACCES, e.g. `/root/pack`
+        is_dir = False
+    if not is_dir:
         return None, f"not a directory: {path_str}"
     resolved = p.resolve()
     # The source folder is user/agent-influenced (CodeQL "uncontrolled data in
@@ -324,8 +332,32 @@ def _path_is_at_or_under(path: Path, ancestor: Path) -> bool:
     return False
 
 
-def _installed_theme_identity(slug: str) -> str | None:
+def _installed_theme_revision(slug: str) -> str | None:
+    """Which install sits at ``themes/<slug>/``, or ``None`` for an empty slot.
+
+    Every install moves a freshly made stage into place (``_swap_onto``), so each
+    one gives the slot a new directory inode and mtime. A card records this at
+    preview and its press compares a fresh read under the slot's lock. The read
+    follows no link. ``FileNotFoundError`` means empty; any other ``OSError``
+    propagates to the caller.
+    """
+    try:
+        st = os.lstat(_installed_theme_dir(slug))
+    except FileNotFoundError:
+        return None
+    # shortcut: a filesystem without stable inodes or nanosecond mtimes (FAT, some SMB
+    # mounts) could miss a reinstall; bind a whole-pack digest if themes live on one.
+    return f"{st.st_dev}:{st.st_ino}:{st.st_mtime_ns}"
+
+
+def _installed_theme_identity(
+    slug: str, read_allowed: Callable[[str], bool] | None = None
+) -> str | None:
     """Identity of the pack installed at ``themes/<slug>/``, or ``None``.
+
+    *read_allowed* is a theme card proposer's read check (the preview passes it;
+    the install does not): asked of the manifest path before the open and of the
+    opened file, and a refusal reads as no identity.
 
     TOTAL by construction — every way the read can fail means "no identity",
     never an exception and never a wrong match. A missing directory, a missing
@@ -350,11 +382,15 @@ def _installed_theme_identity(slug: str) -> str | None:
     whatever a swapped-in symlink points at.
     """
     base = _installed_theme_dir(slug)
+    manifest = str(base / _THEME_MANIFEST_NAME)
+    if read_allowed is not None and not read_allowed(manifest):
+        return None
     try:
         raw = safe_read_file_bytes_nolink(
-            str(base / _THEME_MANIFEST_NAME),
+            manifest,
             within_root=str(base),
             max_bytes=_THEME_FILE_CAPS["manifest"],
+            opened_path_allowed=read_allowed,
         )
     except (FileTooLargeError, OSError, ValueError):
         return None
@@ -382,10 +418,39 @@ def _tree_contains_directory(root: Path, expected_stat: os.stat_result) -> bool:
     return False
 
 
+def _continues_legacy_pack(
+    slug: str, identity: Any, src: Path, read_allowed: Callable[[str], bool] | None = None
+) -> bool:
+    """True when installing ``identity`` from ``src`` keeps addressing ``custom``.
+
+    An installed pack whose name filters to nothing sits at the constant slug
+    ``custom``; a reinstall of it would otherwise derive ``custom-<hash>``. The
+    install calls this under ``_theme_install_lock(_THEME_LEGACY_SLUG)``; the
+    card preview calls it too, so both name the same destination, and passes the
+    proposer's *read_allowed* for the installed manifest it compares.
+    """
+    return (
+        slug != _THEME_LEGACY_SLUG
+        and not _theme_slug_ascii_part(identity)
+        # No legacy slot, nothing to compare: ask no read of a manifest that is not there.
+        and os.path.lexists(_installed_theme_dir(_THEME_LEGACY_SLUG))
+        # The installed pack is this pack (total read; see helper).
+        and _installed_theme_identity(_THEME_LEGACY_SLUG, read_allowed) == identity
+        # An editor-created `custom.json` owns the slug — never clobber it, and
+        # never leave a record plus a dir.
+        and not (_themes_dir() / f"{_THEME_LEGACY_SLUG}.json").exists()
+        # Promotion displaces the legacy dir and then rmtree's the displaced
+        # tree, so a source AT or UNDER it would be deleted along with any
+        # sibling content. Fork instead.
+        and not _path_is_at_or_under(src, _installed_theme_dir(_THEME_LEGACY_SLUG))
+    )
+
+
 def _do_install(
     stype: Any,
     source: dict[str, Any],
     *,
+    expect: dict[str, Any] | None = None,
     record_type: str | None = None,
     expected_slug: str | None = None,
     expected_record: dict[str, Any] | None = None,
@@ -412,6 +477,14 @@ def _do_install(
     pack whose upstream now derives another slug is refused rather than forked
     into a twin, and a pack deleted or re-installed since the record was read is
     refused rather than resurrected.
+
+    ``expect`` is a ``theme.install`` card's preview. When given, the STAGED,
+    validated copy must still match its slug, level, name and emoji, and the
+    destination, checked under its lock right before the swap, must still be
+    the previewed slot in the previewed state (empty for install, occupied for
+    update); otherwise 409. The agent controls the source folder, so only the
+    staged copy and the locked slot can bind what the owner approved. Settings
+    and a refresh pass no ``expect`` and behave as before.
     """
     source_fd = -1
     source_stat: os.stat_result | None = None
@@ -496,9 +569,31 @@ def _do_install(
         if err or summary is None:
             shutil.rmtree(stage, ignore_errors=True)
             return None, err or "invalid theme", 400
+        if expect is not None and any(
+            summary.get(field) != expect.get(field) for field in ("slug", "level", "name", "emoji")
+        ):
+            shutil.rmtree(stage, ignore_errors=True)
+            return None, _THEME_CHANGED_SINCE_PREVIEW, 409
 
         slug = summary["slug"]
         identity = summary["identity"]
+
+        def _approved(target_slug: str) -> bool:
+            """Whether a card press may promote onto ``target_slug`` now.
+
+            The caller MUST hold ``_theme_install_lock(target_slug)``, so the
+            revision read here still holds when ``_swap_onto`` acts: the slot
+            must hold the install the card was shown (none for an Install card).
+            """
+            if expect is None:
+                return True
+            try:
+                current = _installed_theme_revision(target_slug)
+            except OSError:
+                return False
+            return target_slug == expect.get("destination_slug") and current == expect.get(
+                "installed"
+            )
 
         def _swap_onto(target_slug: str, landed: list[bool]) -> bool:
             """Move the staged snapshot onto ``themes/<target_slug>/``.
@@ -578,6 +673,11 @@ def _do_install(
             if _recover_stashed_record_locked(target_slug) == "inconclusive":
                 shutil.rmtree(stage, ignore_errors=True)
                 return _THEME_SOURCE_RECORD_STUCK, 503
+            # A card's approval is judged on the slot recovery just settled: a
+            # pack it put back is not the empty slot an Install card was shown.
+            if not _approved(target_slug):
+                shutil.rmtree(stage, ignore_errors=True)
+                return _THEME_CHANGED_SINCE_PREVIEW, 409
             dest_state, dest_id = _dir_identity(_installed_theme_dir(target_slug))
             if dest_state == "error":
                 shutil.rmtree(stage, ignore_errors=True)
@@ -686,7 +786,6 @@ def _do_install(
         promoted = False
         recorded = False
         if slug != _THEME_LEGACY_SLUG and not _theme_slug_ascii_part(identity):
-            legacy_dest = _installed_theme_dir(_THEME_LEGACY_SLUG)
             with _theme_install_lock(_THEME_LEGACY_SLUG):
                 # A promotion of `custom/` cut short between its renames leaves
                 # it empty with the pack in its backup: the identity read below
@@ -695,17 +794,7 @@ def _do_install(
                 if not _settle_leftovers_locked(_THEME_LEGACY_SLUG):
                     shutil.rmtree(stage, ignore_errors=True)
                     return None, _THEME_SOURCE_RECORD_STUCK, 503
-                if (
-                    # The installed pack is this pack (total read; see helper).
-                    _installed_theme_identity(_THEME_LEGACY_SLUG) == identity
-                    # An editor-created `custom.json` owns the slug — never
-                    # clobber it, and never leave a record plus a dir.
-                    and not (_themes_dir() / f"{_THEME_LEGACY_SLUG}.json").exists()
-                    # Promotion displaces `legacy_dest` and then rmtree's the
-                    # displaced tree, so a source AT or UNDER it would be
-                    # deleted along with any sibling content. Fork instead.
-                    and not _path_is_at_or_under(src, legacy_dest)
-                ):
+                if _continues_legacy_pack(slug, identity, src):
                     refusal = _refresh_refusal(_THEME_LEGACY_SLUG)
                     if refusal is not None:
                         shutil.rmtree(stage, ignore_errors=True)

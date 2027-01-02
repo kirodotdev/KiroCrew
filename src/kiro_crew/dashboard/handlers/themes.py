@@ -21,6 +21,7 @@ Endpoints
 from __future__ import annotations
 
 import asyncio
+import functools
 import importlib as _importlib
 import json
 import logging
@@ -38,6 +39,7 @@ from kiro_crew import _facade_mirror
 from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
 from kiro_crew.dashboard import theme_sources
 from kiro_crew.dashboard.conditional_get import conditional_response, weak_content_etag
+from kiro_crew.dashboard.handlers.themes_card import _card_press_record, theme_card_proposer
 from kiro_crew.dashboard.handlers.themes_gates import (
     _may_see_install_locator,
     _theme_install_admission,
@@ -373,7 +375,23 @@ async def api_themes_install(request: web.Request) -> web.Response:
     denied = await _theme_write_refusal(request, "themes.install")
     if denied is not None:
         return denied
-    refused = _theme_install_admission()
+    # A card press is admitted for the session that proposed the card, so the
+    # profile bound to it is asked again; a Settings install asks the policy only.
+    card = _card_press_record(request)
+    key: str | None = None
+    agents: tuple[str, ...] = ()
+    if card is not None:
+        # The agents the preview recorded and the ones the chat runs as now: a
+        # switch between preview and press cannot drop the proposer's profile.
+        key, recorded = theme_card_proposer(card)
+        if key:
+            from kiro_crew.dashboard.handlers.messaging import _caller_agents
+
+            live = _caller_agents(request.app["state"], key)
+            agents = tuple(dict.fromkeys((*recorded, *live)))
+    # The agents are read on the loop, where the slots change; admission reads the
+    # profile store (a directory scan) for each one, so it runs in a worker thread.
+    refused = await asyncio.to_thread(_theme_install_admission, session_key=key, agents=agents)
     if refused is not None:
         return refused
 
@@ -385,14 +403,25 @@ async def api_themes_install(request: web.Request) -> web.Response:
     if not isinstance(source, dict):
         return web.json_response({"error": "missing 'source' object"}, status=400)
     stype = source.get("type")
+    # A card press binds its preview inside the install: against the staged copy
+    # and the locked destination, not a separate read of the source folder.
+    previewed = None
+    if card is not None:
+        context = card.get("context")
+        previewed = context if isinstance(context, dict) else {}
 
     # Offload the blocking fetch/validate/copy to the discovery pool so the
     # coroutine never runs subprocess/os.walk/copytree on the event loop —
     # same off-loop discipline as api_agents_installed. Only request parsing
     # and response construction stay on the loop.
-    theme, err, status = await asyncio.get_running_loop().run_in_executor(
-        discovery_executor(), _do_install, stype, source
-    )
+    loop = asyncio.get_running_loop()
+    if previewed is None:  # a Settings install keeps main's exact two-argument call
+        work = loop.run_in_executor(discovery_executor(), _do_install, stype, source)
+    else:
+        work = loop.run_in_executor(
+            discovery_executor(), functools.partial(_do_install, stype, source, expect=previewed)
+        )
+    theme, err, status = await work
     return _install_response(theme, err, status)
 
 
@@ -776,17 +805,27 @@ async def api_theme_topbar(request: web.Request) -> web.Response:
 
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
+    from kiro_crew.dashboard.handlers.themes_card import (  # noqa: F401
+        _THEME_EDITOR_SLUG_TAKEN,
+        _THEME_OFFICIAL_SLUG_TAKEN,
+        _read_theme_card_manifest,
+        preview_theme_install,
+        theme_card_read_allowed,
+    )
     from kiro_crew.dashboard.handlers.themes_gates import (  # noqa: F401
         _audit_theme_install_governance,
     )
     from kiro_crew.dashboard.handlers.themes_install import (  # noqa: F401
         _GIT_OBJECT_NAME_RE,
+        _THEME_CHANGED_SINCE_PREVIEW,
         _THEME_GIT_SANDBOX_UNAVAILABLE,
         _THEME_REFRESH_CONFLICT,
         _THEME_REFRESH_SLUG_CHANGED,
         _clone_github,
+        _continues_legacy_pack,
         _copy_installed_theme,
         _installed_theme_identity,
+        _installed_theme_revision,
         _path_is_at_or_under,
         _resolve_clone_commit,
         _resolve_local_source,
@@ -813,9 +852,12 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.dashboard.theme_validate import (  # noqa: F401
         _THEME_CLONE_TIMEOUT_SEC,
+        _THEME_FORMAT_VERSION,
         _THEME_GITHUB_HOSTS,
         _THEME_LEGACY_SLUG,
+        _THEME_MAX_LEVEL,
         _THEME_META_IGNORE,
+        _THEME_NAME_MAX_LEN,
         _THEME_TOTAL_BYTES_BY_LEVEL,
         _theme_identity_source,
         _theme_slug_ascii_part,
@@ -860,12 +902,14 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
 #   ``themes_gates`` -- the owner write gate, the source-visibility rule, install admission
 #   ``themes_recovery`` -- the per-slug lock and recovery of a cut-short promotion
 #   ``themes_install`` -- installing a pack from a local folder or a GitHub URL
+#   ``themes_card`` -- what a ``theme.install`` change card previews, and its proposer
 #   ``themes_refresh`` -- the refresh route, and removing a pack with its record
 #: Owner modules, lowest layer first: the first holder of a name answers its reads.
 _OWNERS = (
     "kiro_crew.dashboard.handlers.themes_gates",
     "kiro_crew.dashboard.handlers.themes_recovery",
     "kiro_crew.dashboard.handlers.themes_install",
+    "kiro_crew.dashboard.handlers.themes_card",
     "kiro_crew.dashboard.handlers.themes_refresh",
 )
 for _owner in _OWNERS:

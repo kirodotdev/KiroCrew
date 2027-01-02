@@ -226,13 +226,28 @@ of `persona.md`. A `branding.botName` (Level 1) is truncated to 48 characters.
 
 ## Validate and install
 
-**Install IS the validator.** Install via Settings → Display → Appearance → Install Theme
-(local folder path or a `github.com` repo URL). A refusal message names exactly
-what to change; re-install overwrites, which is the update path. Iterate by
-editing the pack source and re-installing — do not hand-edit the installed copy
-under the data directory, which bypasses validation. Once a pack is installed
-from a folder or a GitHub repo, the **Refresh** button on its row in the
-Custom & Installed Themes list re-installs it from that same source (the same
+**Install IS the validator.** Two ways to run it:
+
+- **Agent:** propose the `theme.install` change card with
+  `source = {"type": "local", "path": "/path/to/pack"}`, the only parameter. The
+  path must be absolute or start with `~/`.
+  Preview reads only `theme.json`, labels the card **Install** or **Update**, and
+  marks a declared Level 2 pack as code execution risk. The person's press runs
+  Settings' own local-folder install as it exists at press time; the install
+  refuses with `changed_since_preview` if the staged pack or its destination no
+  longer matches the card, so do not edit `theme.json` after proposing. Settings performs the full validation and may refuse the
+  pack with details; the agent receives fixed status only. The card never changes
+  the selected theme.
+- **Person:** Settings → Display → Appearance → Install Theme supports a local
+  folder path, a `github.com` repo URL, or an uploaded `.zip` file. GitHub and ZIP
+  are Settings-only sources, not `theme.install` card parameters.
+
+A Settings refusal names exactly what to change. Re-install overwrites, and the
+same update path runs from a card press. Iterate by editing the pack source and
+pressing a refreshed card or re-installing from Settings; do not hand-edit the
+installed copy under the data directory, which bypasses validation. Once a pack
+is installed from a folder or a GitHub repo, the **Refresh** button on its row in
+the Custom & Installed Themes list re-installs it from that same source (the same
 validation, no re-typing); a pack uploaded as a `.zip` has no source to refresh
 from and is re-installed by uploading again.
 

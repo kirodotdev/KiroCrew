@@ -88,7 +88,12 @@ async def propose_in_slot(
             )
         reason = cards.clean_reason(reason)
         preview, before, context = await cards.build(
-            kind, params, state=state, app=app, heartbeat_untouched=heartbeat_untouched
+            kind,
+            params,
+            state=state,
+            app=app,
+            session_key=sk,
+            heartbeat_untouched=heartbeat_untouched,
         )
         await routes._settle_state(state)
     except catalog.CardCatalogError as exc:

@@ -32,6 +32,7 @@ from kiro_crew import change_card_owner_kinds as _owner_kinds
 from kiro_crew import change_card_project_mcp as _project_mcp_kind
 from kiro_crew import change_card_restart as _restart_kind
 from kiro_crew import change_card_skill_kinds as _skill_kinds
+from kiro_crew import change_card_theme_install as _theme_install_kind
 from kiro_crew import mate_capability_catalog as _mate_catalog
 from kiro_crew import member_goals as _goals
 from kiro_crew.change_card_catalog_kinds import (
@@ -89,6 +90,7 @@ from kiro_crew.change_card_catalog_kinds import (
     KIND_SETTING_CHANGE,
     KIND_TEMPLATE_MCP_SERVER,
     KIND_TEMPLATE_UPDATE,
+    KIND_THEME_INSTALL,
     KIND_TRUST_APP,
     KIND_WORKFLOW_SAVE,
     KIND_WORKFLOW_UPDATE,
@@ -847,6 +849,8 @@ def validate_params(kind: str, params: Any) -> dict[str, Any]:
                 "enabled": enabled,
             }
         return {"name": _clean_str(p, "name", pattern=_MCP_NAME_RE), "enabled": enabled}
+    if kind == KIND_THEME_INSTALL:
+        return _theme_install_kind.clean_params(p)
     if kind == KIND_CONNECTION_CONNECT:
         _only(p, {"slug"})
         return {"slug": _clean_str(p, "slug", max_len=64, pattern=_SLUG_RE)}

@@ -11,6 +11,8 @@ tests import and patch; this module never imports it.
 
 from __future__ import annotations
 
+from typing import Any
+
 from aiohttp import web
 
 
@@ -55,6 +57,8 @@ def _audit_theme_install_governance(
     decision: object,
     reason: str = "",
     tool_name: str = "api_themes_install",
+    session_key: str = "",
+    agent: str = "",
 ) -> None:
     """Best-effort SEL audit of the theme-install admission decision.
 
@@ -67,13 +71,20 @@ def _audit_theme_install_governance(
     extended to also record the permitted admission (an install is a rare,
     high-consequence mutation, unlike a routine per-call tool gate).
     ``tool_name`` tells a fresh install (``api_themes_install``) from a refresh
-    (``api_themes_refresh``); both are decided under the same scope.
+    (``api_themes_refresh``) and a ``theme.install`` card preview
+    (``theme_install_preview``); all are decided under the same scope.
+    *session_key* is a card's proposing session, *agent* the agent whose own
+    profile answered the row.
     """
     try:
         from kiro_crew.sel import sel
 
+        # ``agent`` only on a row an agent's own profile answered; the rest keep
+        # the logger's default.
+        named: dict[str, Any] = {"agent": agent} if agent else {}
         sel().log_governance_decision(
-            session_key="",
+            session_key=session_key,
+            **named,
             tool_name=tool_name,
             scope="capabilities.theme_install",
             outcome=outcome,
@@ -86,13 +97,39 @@ def _audit_theme_install_governance(
         pass
 
 
-def _theme_install_admission(tool_name: str = "api_themes_install") -> web.Response | None:
+def _theme_install_admission(
+    tool_name: str = "api_themes_install",
+    *,
+    session_key: str | None = None,
+    agents: tuple[str, ...] = (),
+) -> web.Response | None:
     """The governance refusal for a theme install, or ``None`` when permitted.
 
     A refresh fetches third-party content exactly as an install does, so it is
     admitted here too, under the same scope; only the audit row's ``tool_name``
-    differs.
+    differs. A ``theme.install`` card's preview passes ``theme_install_preview``.
+
+    *session_key* is a card's proposing session, at its preview and its press, so
+    the profile bound to that session is asked too, and *agents* are the agents
+    that session's chat runs as, each asked under its own ``task`` profile. ``None``
+    is a Settings install or a refresh, which the owner asks for directly: the
+    policy alone decides it. An empty key on a card would match no profile, so it
+    is refused unasked.
     """
+    if session_key is not None and not session_key:
+        reason = "card has no proposing session (fail-closed)"
+        _audit_theme_install_governance("denied", None, reason=reason, tool_name=tool_name)
+        return web.json_response(
+            {
+                "error": "theme installation blocked (card has no proposing session)",
+                "code": "theme_install_no_proposer",
+            },
+            status=403,
+        )
+    key = session_key or ""
+    # Only a card's rows name a session, so a Settings install or a refresh
+    # audits with the logger's default exactly as before.
+    keyed: dict[str, Any] = {"session_key": key} if key else {}
     # Governance admission gate: installing a pack ingests third-party content
     # (local move or server-side git clone) and serves sandboxed JS into the
     # dashboard, so an enterprise POLICY must be able to ban it wholesale
@@ -101,15 +138,46 @@ def _theme_install_admission(tool_name: str = "api_themes_install") -> web.Respo
     # a governance-evaluation error DENIES rather than silently ingesting; the
     # DENY is produced inside governance_permits (it swallows its own errors).
     try:
-        from kiro_crew.platform.governance_profiles import governance_permits
+        from kiro_crew.platform.governance_profiles import (
+            governance_permits,
+            resolve_task_bound_profile,
+        )
 
         _gd = governance_permits(
-            "capabilities.theme_install", "", log_warning=False, fail_closed=True
+            "capabilities.theme_install",
+            "",
+            session_key=key,
+            log_warning=False,
+            fail_closed=True,
         )
         _permitted = getattr(_gd, "permitted", False)
         _audit_theme_install_governance(
-            "allowed" if _permitted else "denied", _gd, tool_name=tool_name
+            "allowed" if _permitted else "denied", _gd, tool_name=tool_name, **keyed
         )
+        # Each agent the proposing chat runs as that a ``task`` profile names is
+        # asked under that profile too (``agents_deny_browse``'s rule): it can
+        # refuse, never permit what the session's answer refused.
+        for agent in agents if _permitted else ():
+            if resolve_task_bound_profile(agent) is None:
+                continue
+            _gd = governance_permits(
+                "capabilities.theme_install",
+                "",
+                session_key=key,
+                agent=agent,
+                log_warning=False,
+                fail_closed=True,
+            )
+            _permitted = getattr(_gd, "permitted", False)
+            _audit_theme_install_governance(
+                "allowed" if _permitted else "denied",
+                _gd,
+                tool_name=tool_name,
+                **keyed,
+                agent=agent,
+            )
+            if not _permitted:
+                break
         if not _permitted:
             return web.json_response(
                 {"error": getattr(_gd, "reason", "theme installation disabled by policy")},
@@ -117,7 +185,11 @@ def _theme_install_admission(tool_name: str = "api_themes_install") -> web.Respo
             )
     except Exception:
         _audit_theme_install_governance(
-            "denied", None, reason="governance unavailable (fail-closed)", tool_name=tool_name
+            "denied",
+            None,
+            reason="governance unavailable (fail-closed)",
+            tool_name=tool_name,
+            **keyed,
         )
         return web.json_response(
             {"error": "theme installation blocked (governance unavailable)"}, status=403

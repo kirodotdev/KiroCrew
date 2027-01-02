@@ -47,11 +47,14 @@ export function recordedProblem(error: Card['error']): CardProblem | null {
 }
 
 /** What *p* tells the person. A deleted bot, and a folder that moved, are named
- *  when the card knows them. */
-export function problemText(p: CardProblem, ctx?: { botName?: string; folder?: string }): string {
+ *  when the card knows them. A theme card's own failure (*themePath* set) names the
+ *  Settings step that shows what to fix, never the route's code. */
+export function problemText(p: CardProblem, ctx?: { botName?: string; folder?: string; themePath?: string }): string {
   if (p.code === 'bot_deleted' && ctx?.botName) return i18nT('components.changeCards.refusal_hook_bot_deleted_named', { name: ctx.botName })
   if (p.code === 'folder_moved' && ctx?.folder) return i18nT('components.changeCards.refusal_hook_folder_moved_named', { folder: ctx.folder })
-  return (p.code && REFUSALS[p.code]?.()) || p.message
+  const known = p.code ? REFUSALS[p.code]?.() : undefined
+  if (!known && p.code && ctx?.themePath) return i18nT('components.changeCards.refusal_theme_install_failed', { path: ctx.themePath })
+  return known || p.message
 }
 
 /** Refusals no retry of this card can clear: the card's bot or folder is gone. The
