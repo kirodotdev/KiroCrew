@@ -29,6 +29,7 @@ from test_work_ledger_tools import (  # noqa: F401 - the autouse fixtures ride a
 
 from kiro_crew import mcp_work, mcp_work_eval, mcp_work_once
 from kiro_crew import work_ledger as wl
+from kiro_crew.dashboard.handlers import work_ledger as routes
 from kiro_crew.mcp_shared_calls import drive_deferred
 from kiro_crew.testing.clock import ManualClock
 
@@ -78,14 +79,14 @@ async def test_a_done_withdrawn_during_the_check_gets_no_verdict_and_stays_open(
 async def test_a_done_withdrawn_between_the_verdict_and_the_close_stays_open(tmp_path, monkeypatch):
     (item_id,) = _done_items(CONDUCTOR_A, tmp_path, 1)
     settle = _through_the_routes(monkeypatch, asyncio.get_running_loop())
-    post = mcp_work._post
+    write = routes._write
 
-    def _post(path, body, **kw):
-        if body.get("action") == "close":
+    def _write(key, action, cleaned):
+        if action == "close":
             wl.apply_worker_report(CONDUCTOR_A, item_id, status="progress", summary="wait")
-        return post(path, body, **kw)
+        return write(key, action, cleaned)
 
-    monkeypatch.setattr(mcp_work, "_post", _post)
+    monkeypatch.setattr(routes, "_write", _write)
     doc = json.loads(await asyncio.to_thread(settle, CONDUCTOR_A))
     assert wl.read_work_item(CONDUCTOR_A, item_id).state == "open"
     assert [(f["id"], f["action"]) for f in doc["write_failed"]] == [(item_id, "close")]
@@ -129,6 +130,7 @@ def test_a_settle_write_whose_reply_is_lost_is_resent_under_its_own_id(monkeypat
             return {"error": "timed out", "transport_error": True}
         return {
             "ok": True,
+            "refused": [],
             "request_id": body["request_id"],
             "replay": "replayed",
             "replay_attempt": 0,
@@ -136,24 +138,24 @@ def test_a_settle_write_whose_reply_is_lost_is_resent_under_its_own_id(monkeypat
 
     doc = _ledger_call(monkeypatch, tmp_path, _post)
     assert doc["settled"] == {"accepted": 1}, doc
-    assert [(b["action"], b["request_attempt"]) for b in sent] == [
-        ("verdict", 0),
-        ("verdict", 1),
-        ("close", 0),
-        ("close", 1),
-    ]
-    assert len({b["request_id"] for b in sent}) == 2
+    assert [(b["action"], b["request_attempt"]) for b in sent] == [("settle", 0), ("settle", 1)]
+    assert len({b["request_id"] for b in sent}) == 1
 
 
-@pytest.mark.parametrize("lost", ["verdict", "close"])
-def test_a_write_that_cannot_be_confirmed_is_unknown_not_failed(monkeypatch, tmp_path, lost):
+@pytest.mark.parametrize("answered", ["never", "as a new write"])
+def test_a_write_that_cannot_be_confirmed_is_unknown_not_failed(monkeypatch, tmp_path, answered):
+    """A resend the gateway ran again finds the item as the first post left it, so its
+    refusal says as little as silence."""
+    again = {"item_id": "it_00000000", "action": "verdict", "code": "item_closed", "error": "no"}
+
     def _post(_path, body, **_kw):
-        if body["action"] == lost:
+        if answered == "never" or body["request_attempt"] == 0:
             return {"error": "timed out", "transport_error": True}
-        return {"ok": True}
+        return {"ok": True, "refused": [again]}
 
     doc = _ledger_call(monkeypatch, tmp_path, _post)
-    assert [(u["id"], u["action"]) for u in doc["write_unknown"]] == [("it_00000000", lost)]
+    asked = "settle" if answered == "never" else "verdict"
+    assert [(u["id"], u["action"]) for u in doc["write_unknown"]] == [("it_00000000", asked)]
     assert "may have landed" in doc["write_unknown_why"]
     # Nothing says the item is still open: it may be closed.
     assert "write_failed" not in doc and doc["not_settled"] == [] and doc["settled"] == {}
@@ -286,7 +288,7 @@ def _slow_call(monkeypatch, tmp_path, slow: set[str], secs: float = 1000.0):
     clock = ManualClock()
     clock.install(monkeypatch, mcp_work_eval)
     script = _SlowScript(clock, slow, secs)
-    wrote: list[tuple[str, str]] = []
+    wrote: list[dict[str, Any]] = []
     call = mcp_work_eval.LedgerEval(
         _settle_board(tmp_path, n=3),
         None,
@@ -294,19 +296,19 @@ def _slow_call(monkeypatch, tmp_path, slow: set[str], secs: float = 1000.0):
         evaluate_one=mcp_work_eval.evaluate_with(mcp_work_eval.bounded(script)),
         finish=lambda doc, whole: json.dumps(doc),
         settle=True,
-        record=lambda body: wrote.append((body["item_id"], body["action"])) or {"ok": True},
+        record=lambda body: wrote.extend(body["items"]) or {"ok": True},
         render=lambda doc: json.dumps(doc),
         clock=clock.monotonic,
     )
     start = clock.monotonic()
     answer = json.loads(drive_deferred(call))
     assert clock.monotonic() - start <= mcp_work_eval.CHECKS_END_SECS
-    return answer, wrote, script
+    return answer, [(row["item_id"], row["verdict"]) for row in wrote], script
 
 
 def test_a_check_the_call_has_no_time_for_is_left_with_no_verdict(monkeypatch, tmp_path):
     answer, wrote, script = _slow_call(monkeypatch, tmp_path, {"it_00000001"})
-    assert wrote == [("it_00000000", "verdict"), ("it_00000000", "close")]
+    assert wrote == [("it_00000000", "pass")]
     assert answer["not_evaluated"] == ["it_00000001", "it_00000002"]
     assert answer["evaluated"] == 1
     assert script.timeouts[-1] == mcp_work_eval.CHECKS_END_SECS - 1.0
@@ -315,7 +317,7 @@ def test_a_check_the_call_has_no_time_for_is_left_with_no_verdict(monkeypatch, t
 def test_a_check_that_outlasts_a_whole_call_is_recorded_as_an_error(monkeypatch, tmp_path):
     """Left with no verdict it would be first again, and hold every later call."""
     answer, wrote, _script = _slow_call(monkeypatch, tmp_path, {"it_00000000"})
-    assert wrote == [("it_00000000", "verdict")]
+    assert wrote == [("it_00000000", "error")]
     assert answer["settled"] == {"error": 1} and answer["left"] == 2
     assert "240s" in answer["not_settled"][0]["evidence"]
 
@@ -403,14 +405,16 @@ def test_a_fail_that_was_not_written_is_answered_with_the_count_before_it(tmp_pa
 # -- a cancel while a check runs --
 
 
+@pytest.mark.parametrize("secs", [0.0, 3.0], ids=["a file check", "a gh check"])
 @pytest.mark.parametrize("cancelled", [True, False])
-def test_what_a_slow_check_found_is_written_only_in_the_next_step(tmp_path, cancelled):
-    """The dispatcher acts on a cancel between steps, and steps a cancelled call no more."""
+def test_what_the_checks_found_is_written_only_in_the_next_step(tmp_path, cancelled, secs):
+    """The dispatcher acts on a cancel between steps, and steps a cancelled call no more:
+    a conductor stopped while its checks run settles nothing."""
     now = [0.0]
     wrote: list[str] = []
 
     def _evaluate(entry):
-        now[0] += 3.0  # a ``gh`` check
+        now[0] += secs
         return {"id": entry["id"], "verdict": "pass", "evidence": "ok"}
 
     call = mcp_work_eval.LedgerEval(
@@ -429,7 +433,7 @@ def test_what_a_slow_check_found_is_written_only_in_the_next_step(tmp_path, canc
     if cancelled:
         return
     answer = json.loads(drive_deferred(call))
-    assert wrote == ["verdict", "close"] and answer["settled"] == {"accepted": 1}
+    assert wrote == ["settle"] and answer["settled"] == {"accepted": 1}
 
 
 def test_the_last_check_a_call_had_time_for_is_still_settled(tmp_path):
@@ -447,37 +451,107 @@ def test_the_last_check_a_call_had_time_for_is_still_settled(tmp_path):
         evaluate_one=_evaluate,
         finish=lambda doc, whole: json.dumps(doc),
         settle=True,
-        record=lambda body: wrote.append(body["item_id"]) or {"ok": True},
+        record=lambda body: wrote.extend(r["item_id"] for r in body["items"]) or {"ok": True},
         render=lambda doc: json.dumps(doc),
         clock=lambda: now[0],
     )
     answer = json.loads(drive_deferred(call))
-    assert set(wrote) == {"it_00000000"} and answer["settled"] == {"accepted": 1}
+    assert wrote == ["it_00000000"] and answer["settled"] == {"accepted": 1}
     assert answer["not_evaluated"] == ["it_00000001"]
 
 
-def test_a_worker_chat_that_has_to_stay_open_is_not_named_for_closing(tmp_path):
+def test_more_verdicts_than_one_write_takes_go_in_several(monkeypatch, tmp_path):
+    """The board's lock is held for one write, so a write's rows are counted."""
+    monkeypatch.setattr(mcp_work_eval, "SETTLE_ROWS", 3)
+    wrote: list[list[str]] = []
+    call = mcp_work_eval.LedgerEval(
+        _settle_board(tmp_path, n=7),
+        None,
+        screen=lambda entry: (entry, None),
+        evaluate_one=lambda e: {"id": e["id"], "verdict": "pass", "evidence": ""},
+        finish=lambda doc, whole: json.dumps(doc),
+        settle=True,
+        record=lambda body: wrote.append([r["item_id"] for r in body["items"]]) or {"ok": True},
+        render=lambda doc: json.dumps(doc),
+    )
+    answer = json.loads(drive_deferred(call))
+    assert [len(rows) for rows in wrote] == [3, 3, 1]
+    assert len({item_id for rows in wrote for item_id in rows}) == 7
+    assert answer["settled"] == {"accepted": 7} and answer["left"] == 0
+
+
+def test_an_item_that_stays_pending_is_counted_and_not_written_again(tmp_path):
+    """Its check is still running: another verdict would only add an event to its log."""
     board = _settle_board(tmp_path, n=2)
-    codes = {"it_00000000": "worker_rebound", "it_00000001": "worker_rebound"}
+    board["items"][0]["verdict"] = "pending"
+    wrote: list[tuple[str, str]] = []
+    call = mcp_work_eval.LedgerEval(
+        board,
+        None,
+        screen=lambda entry: (entry, None),
+        evaluate_one=lambda e: {"id": e["id"], "verdict": "pending", "evidence": ""},
+        finish=lambda doc, whole: json.dumps(doc),
+        settle=True,
+        record=lambda body: wrote.extend((r["item_id"], r["verdict"]) for r in body["items"])
+        or {"ok": True},
+        render=lambda doc: json.dumps(doc),
+    )
+    answer = json.loads(drive_deferred(call))
+    assert wrote == [("it_00000001", "pending")] and answer["settled"] == {"pending": 2}
 
-    def _why() -> str:
-        call = mcp_work_eval.LedgerEval(
-            board,
-            None,
-            screen=lambda entry: (entry, None),
-            evaluate_one=lambda e: {"id": e["id"], "verdict": "pass", "evidence": ""},
-            finish=lambda doc, whole: json.dumps(doc),
-            settle=True,
-            close_workers=True,
-            record=lambda body: {"ok": True, "worker_closed": codes[body["item_id"]]},
-            render=lambda doc: json.dumps(doc),
-        )
-        return json.loads(drive_deferred(call))["worker_open_why"]
 
-    assert "except where code is worker_rebound" in _why()
-    codes["it_00000001"] = "person_message_open"
-    both = _why()
-    assert "except where code is worker_rebound" in both
-    assert "except where code is person_message_open" in both and "do not stop it" in both
-    codes.update(dict.fromkeys(codes, "close_failed"))
-    assert _why() == "closed accepted, chat left open; session_close it"
+@pytest.mark.asyncio
+async def test_an_item_that_waits_for_a_person_is_not_written_by_a_settle(tmp_path, monkeypatch):
+    ids = _done_items(CONDUCTOR_A, tmp_path, 2)
+    wl.apply_acceptance_update(CONDUCTOR_A, ids[0], acceptance={"kind": "human_approval"})
+    before = wl.read_work_item(CONDUCTOR_A, ids[0])
+    settle = _through_the_routes(monkeypatch, asyncio.get_running_loop())
+    doc = json.loads(await asyncio.to_thread(settle, CONDUCTOR_A))
+    assert doc["settled"] == {"accepted": 1}, doc
+    assert [row["id"] for row in doc["skipped"]] == [ids[0]]
+    assert wl.read_work_item(CONDUCTOR_A, ids[0]) == before and before.verdict is None
+    assert wl.read_work_item(CONDUCTOR_A, ids[1]).state == "accepted"
+
+
+@pytest.mark.parametrize("closing", [0, 2])
+def test_the_chats_that_close_by_themselves_are_counted_and_not_named(tmp_path, closing):
+    """Named, the conductor would close them, and cut their workers' last words."""
+    call = mcp_work_eval.LedgerEval(
+        _settle_board(tmp_path, n=2),
+        None,
+        screen=lambda entry: (entry, None),
+        evaluate_one=lambda e: {"id": e["id"], "verdict": "pass", "evidence": ""},
+        finish=lambda doc, whole: json.dumps(doc),
+        settle=True,
+        close_workers=True,
+        record=lambda body: {"ok": True, "refused": [], "worker_closing": closing},
+        render=lambda doc: json.dumps(doc),
+    )
+    answer = json.loads(drive_deferred(call))
+    assert answer["settled"] == {"accepted": 2} and "worker_open" not in answer
+    assert answer.get("worker_closing", 0) == closing
+    why = answer.get("worker_closing_why", "")
+    assert ("closes by itself" in why and "unless the user talks there" in why) is bool(closing)
+
+
+def test_a_worker_chat_that_has_to_stay_open_is_not_named_for_closing(tmp_path):
+    """The user is talking there, and ``session_close`` would be refused for that too."""
+    rows = [
+        {"id": f"it_0000000{n}", "worker_session_key": f"w{n}", "code": "person_message_open"}
+        for n in range(2)
+    ]
+    call = mcp_work_eval.LedgerEval(
+        _settle_board(tmp_path, n=2),
+        None,
+        screen=lambda entry: (entry, None),
+        evaluate_one=lambda e: {"id": e["id"], "verdict": "pass", "evidence": ""},
+        finish=lambda doc, whole: json.dumps(doc),
+        settle=True,
+        close_workers=True,
+        record=lambda body: {"ok": True, "worker_open": rows},
+        render=lambda doc: json.dumps(doc),
+    )
+    answer = json.loads(drive_deferred(call))
+    assert answer["worker_open"] == rows
+    why = answer["worker_open_why"]
+    assert "do not stop it" in why and "tell the user" in why and "session_close" not in why

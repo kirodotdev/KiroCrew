@@ -49,6 +49,8 @@ def _lifted(_floor_monkeypatch: pytest.MonkeyPatch, _clean_slots: None) -> None:
 
     # A gateway whose chats share: the open-item cap is lifted.
     _floor_monkeypatch.setattr(limits_off, "_shares", lambda: True)
+    # A settle's append is swallowed, as ``_open_route`` swallows one write's.
+    _floor_monkeypatch.setattr(batch_fabric, "on_work_recorded_together", lambda unit, rows: True)
     # The conductor's own tab is open, so no item reads orphaned.
     _dispatched(CONDUCTOR_A, "")
 
@@ -239,15 +241,14 @@ def test_settle_closes_a_pass_records_a_fail_and_leaves_an_unreported_fail_alone
     answer = json.loads(drive_deferred(call))
     bars = [{"acceptance": entry["accept"]} for entry in board["accept_batch"]["items"]]
     assert posted == [
-        {"action": "verdict", "item_id": "it_00000000", "verdict": "pass", **bars[0]},
         {
-            "action": "close",
-            "item_id": "it_00000000",
-            "state": "accepted",
-            "close_worker": True,
-            **bars[0],
+            "action": "settle",
+            "items": [
+                {"item_id": "it_00000000", "verdict": "pass", **bars[0]},
+                {"item_id": "it_00000001", "verdict": "fail", "fails": 1, **bars[1]},
+            ],
+            "close_workers": True,
         },
-        {"action": "verdict", "item_id": "it_00000001", "verdict": "fail", "fails": 1, **bars[1]},
     ]
     assert answer["settled"] == {"accepted": 1, "fail": 1}
     assert [row["id"] for row in answer["not_settled"]] == ["it_00000001"]
@@ -292,16 +293,15 @@ def test_a_settle_of_thousands_answers_inside_the_callers_wait_and_says_whats_le
     closed: list[str] = []
 
     def _evaluate(entry):
-        now[0] += 0.02  # the file check
+        now[0] += 0.05  # the file check
         return {"id": entry["id"], "verdict": "pass", "evidence": "ok"}
 
     def _record(body):
-        now[0] += 0.05  # one record-route round trip
-        if body["action"] == "verdict":
-            verdicts[body["item_id"]] = verdicts.get(body["item_id"], 0) + 1
-        elif body["action"] == "close":
-            assert verdicts.get(body["item_id"]) == 1, body
-            closed.append(body["item_id"])
+        assert body["action"] == "settle" and len(body["items"]) <= mcp_work_eval.SETTLE_ROWS
+        for row in body["items"]:
+            now[0] += 0.01  # the two writes of one item in the store
+            verdicts[row["item_id"]] = verdicts.get(row["item_id"], 0) + 1
+            closed.append(row["item_id"])
         return {"ok": True}
 
     calls = 0
@@ -335,7 +335,7 @@ def test_a_settle_of_thousands_answers_inside_the_callers_wait_and_says_whats_le
         assert answer["not_evaluated"]
     assert sorted(closed) == sorted(e["id"] for e in board["accept_batch"]["items"])
     assert set(verdicts.values()) == {1}
-    assert calls == (1 if done == 1000 else 4)  # 70 ms an item, 120 s a call
+    assert calls == (1 if done == 1000 else 2)  # 60 ms an item, 120 s a call
 
 
 @pytest.mark.asyncio
@@ -541,13 +541,11 @@ def _through_the_routes(monkeypatch, loop: asyncio.AbstractEventLoop):
     caller = threading.local()
 
     class _Gone(Exception):
-        """The gateway went away: no write after this one reaches the ledger."""
+        """The gateway went away, before or after a write reached the ledger."""
 
     def _route(method: str, path: str, body: Any = ...) -> dict[str, Any]:
-        if method == "POST":
-            caller.writes_left -= 1
-            if caller.writes_left < 0:
-                raise _Gone
+        if method == "POST" and caller.gone == "before":
+            raise _Gone
         handler = (
             routes.api_work_ledger_get
             if method == "GET"
@@ -555,6 +553,8 @@ def _through_the_routes(monkeypatch, loop: asyncio.AbstractEventLoop):
         )
         req = _req(method, path, body=body, sk=caller.key)
         resp = asyncio.run_coroutine_threadsafe(handler(req), loop).result(timeout=60)
+        if method == "POST" and caller.gone == "after":
+            raise _Gone
         doc = json.loads(resp.text)
         if resp.status != 200:
             doc.setdefault("error", f"HTTP {resp.status}")
@@ -564,11 +564,12 @@ def _through_the_routes(monkeypatch, loop: asyncio.AbstractEventLoop):
     monkeypatch.setattr(mcp_work, "_get", lambda path, **_: _route("GET", path))
     monkeypatch.setattr(mcp_work, "_post", lambda path, body, **_: _route("POST", path, body))
 
-    def _settle(key: str, *, writes: int = 1_000_000) -> str | None:
-        """The settle's answer, or None when the gateway went away after *writes*."""
+    def _settle(key: str, *, gone: str = "") -> str | None:
+        """The settle's answer, or None when the gateway went away ``before`` its write
+        reached the ledger or ``after`` it did."""
         from kiro_crew.mcp_shared_calls import drive_deferred
 
-        caller.key, caller.writes_left = key, writes
+        caller.key, caller.gone = key, gone
         try:
             return drive_deferred(mcp_work._call_tool_inner("accept_eval", {"settle": True}))
         except _Gone:
@@ -602,25 +603,25 @@ async def test_two_conductors_settling_at_once_each_close_only_their_own(tmp_pat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("gone", ["before", "after"])
 async def test_a_settle_cut_by_a_restart_finishes_on_the_next_call_without_doubling(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, gone
 ):
     ids = _done_items(CONDUCTOR_A, tmp_path, 30, failing=3)
     settle = _through_the_routes(monkeypatch, asyncio.get_running_loop())
-    # Cut mid-item: a pass's verdict is written, its close is not.
-    assert await asyncio.to_thread(settle, CONDUCTOR_A, writes=11) is None
-    cut = {i: wl.read_work_item(CONDUCTOR_A, i).state for i in ids}
-    assert 0 < sum(s == "accepted" for s in cut.values()) < 27, cut
+    assert await asyncio.to_thread(settle, CONDUCTOR_A, gone=gone) is None
+    cut = [wl.read_work_item(CONDUCTOR_A, i).state for i in ids]
+    assert cut.count("accepted") == (27 if gone == "after" else 0), cut
 
     doc = json.loads(await asyncio.to_thread(settle, CONDUCTOR_A))
     assert doc["left"] == 0, doc
     states = [wl.read_work_item(CONDUCTOR_A, i).state for i in ids]
     assert states == ["accepted"] * 27 + ["open"] * 3
-    # Each fail is recorded once, and no item is closed twice.
+    # Each verdict and each fail is recorded once, and no item is closed twice.
     assert [wl.read_work_item(CONDUCTOR_A, i).fails for i in ids[-3:]] == [1, 1, 1]
     for item_id in ids:
-        closes = _events(CONDUCTOR_A, item_id, "close")
-        assert len(closes) <= 1
+        assert len(_events(CONDUCTOR_A, item_id, "verdict")) == 1
+        assert len(_events(CONDUCTOR_A, item_id, "close")) <= 1
 
 
 @pytest.mark.parametrize(
@@ -800,11 +801,7 @@ def test_a_fail_reported_again_is_evaluated_with_the_new_item(tmp_path):
 def test_a_worker_chat_the_close_left_open_is_named_in_the_settle_reply(tmp_path):
     from kiro_crew.mcp_shared_calls import drive_deferred
 
-    def _record(body):
-        if body.get("close_worker"):
-            return {"ok": True, "worker_closed": "not_creator"}
-        return {"ok": True}
-
+    left_open = {"id": "it_00000000", "worker_session_key": "w0", "code": "not_creator"}
     call = mcp_work_eval.LedgerEval(
         _settle_board(tmp_path, n=1),
         None,
@@ -813,15 +810,13 @@ def test_a_worker_chat_the_close_left_open_is_named_in_the_settle_reply(tmp_path
         finish=lambda doc, whole: json.dumps(doc),
         settle=True,
         close_workers=True,
-        record=_record,
+        record=lambda body: {"ok": True, "worker_open": [left_open]},
         render=lambda doc: json.dumps(doc),
         reported_since_fail=lambda item_id: False,
     )
     answer = json.loads(drive_deferred(call))
     assert answer["settled"] == {"accepted": 1}
-    assert answer["worker_open"] == [
-        {"id": "it_00000000", "worker_session_key": "w0", "code": "not_creator"}
-    ]
+    assert answer["worker_open"] == [left_open]
 
 
 def _skips(n: int) -> list[dict[str, str]]:
@@ -1163,15 +1158,15 @@ async def test_a_bar_replaced_between_the_verdict_and_the_close_is_not_closed(
     against the old bar, so it is refused and the new bar's verdict stays."""
     (item_id,) = _done_items(CONDUCTOR_A, tmp_path, 1)
     settle = _through_the_routes(monkeypatch, asyncio.get_running_loop())
-    post = mcp_work._post
+    write = routes._write
 
-    def _post(path, body, **kw):
-        if body.get("action") == "close":
+    def _write(key, action, cleaned):
+        if action == "close":
             wl.apply_acceptance_update(CONDUCTOR_A, item_id, acceptance={"kind": "human_approval"})
             wl.apply_conductor_action(CONDUCTOR_A, "verdict", item_id=item_id, verdict="pass")
-        return post(path, body, **kw)
+        return write(key, action, cleaned)
 
-    monkeypatch.setattr(mcp_work, "_post", _post)
+    monkeypatch.setattr(routes, "_write", _write)
     doc = json.loads(await asyncio.to_thread(settle, CONDUCTOR_A))
     item = wl.read_work_item(CONDUCTOR_A, item_id)
     assert (item.state, item.verdict) == ("open", "pass")
@@ -1314,7 +1309,7 @@ async def test_a_bar_the_read_tool_would_elide_settles_against_itself(tmp_path, 
     )
     doc = json.loads(await asyncio.to_thread(settle, CONDUCTOR_A))
     assert doc["settled"] == {"accepted": 1}, doc
-    assert [body["acceptance"] for body in sent] == [big, big]
+    assert [row["acceptance"] for body in sent for row in body["items"]] == [big]
 
 
 @pytest.mark.asyncio
@@ -1327,8 +1322,7 @@ async def test_a_refused_result_is_fenced_by_the_bar_it_was_refused_on(tmp_path,
     post = mcp_work._post
 
     def _post(path, body, **kw):
-        if body.get("action") == "verdict":
-            wl.apply_acceptance_update(CONDUCTOR_A, item_id, acceptance={"kind": "human_approval"})
+        wl.apply_acceptance_update(CONDUCTOR_A, item_id, acceptance={"kind": "human_approval"})
         return post(path, body, **kw)
 
     monkeypatch.setattr(mcp_work, "_post", _post)
@@ -1505,18 +1499,25 @@ async def test_a_settle_never_lands_on_a_report_corrected_in_the_same_second(mon
     done = {"status": "done", "summary": "did it"}
     wl.apply_worker_report(CONDUCTOR_A, item_id, **done, artifacts={"commit": "a"})
     (row,) = (await _read("?events=0"))["items"]
-    body = {
+    judged = {
         "item_id": item_id,
+        "verdict": "pass",
         "acceptance": row["acceptance"],
         JUDGED_REPORT_FIELD: report_identity(row),
     }
-    ruled = {"action": "verdict", "verdict": "pass"}
-    if action == "close":
-        assert (await _record(CONDUCTOR_A, {**body, **ruled}))[0] == 200
-    wl.apply_worker_report(CONDUCTOR_A, item_id, **done, artifacts={"commit": "b"})
-    write = ruled if action == "verdict" else {"action": "close", "state": "accepted"}
-    status, answer = await _record(CONDUCTOR_A, {**body, **write})
-    assert status == 400 and "reported again" in answer["error"], answer
+    write = routes._write
+
+    def _write(key, asked, cleaned):
+        if asked == action:
+            wl.apply_worker_report(CONDUCTOR_A, item_id, **done, artifacts={"commit": "b"})
+        return write(key, asked, cleaned)
+
+    monkeypatch.setattr(routes, "_write", _write)
+    status, answer = await _record(CONDUCTOR_A, {"action": "settle", "items": [judged]})
+    assert status == 200, answer
+    (refused,) = answer["refused"]
+    assert (refused["item_id"], refused["action"]) == (item_id, action)
+    assert "reported again" in refused["error"]
     assert wl.read_work_item(CONDUCTOR_A, item_id).state == "open"
 
 

@@ -600,11 +600,10 @@ async def _work_ledger_record(request: web.Request) -> web.Response:
     # a refusal, so ANY presence of the key counts as one (rfc-work-dispatch.md,
     # record-route amendment).
     dispatch = DISPATCH_FIELD in body
-    close_worker = False
-    if runtime_fabric_on():
+    if runtime_fabric_on() and body.get("action") == "settle":
         from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as fabric
 
-        body, close_worker, judged_report_at = fabric.pop_settle_marks(body)
+        return await fabric.record_settle(request, key, body)
     # A dispatch's worker guidance and the agent it will open, which the create
     # judges (``worker_guidance``); like the mark, never seen by the schema.
     dispatch_extra = {k: body.get(k) for k in _DISPATCH_GUIDANCE_FIELDS if k in body}
@@ -621,10 +620,6 @@ async def _work_ledger_record(request: web.Request) -> web.Response:
         cleaned = crew_log_emit.safe_work_fields(cleaned)
     except crew_log_emit.WorkFieldError as exc:
         return _refuse_400(work_ledger.CODE_INVALID_VALUE, str(exc))
-    if runtime_fabric_on() and judged_report_at and cleaned.get("acceptance"):
-        from kiro_crew.ledger_writes_fabric import JudgedBar
-
-        cleaned["acceptance"] = JudgedBar(cleaned["acceptance"], judged_report_at)
     if dispatch and cleaned.get("action") == "create":
         scratch = await asyncio.to_thread(work_bar_path.scratch_refusal, cleaned.get("acceptance"))
         if scratch:
@@ -708,10 +703,6 @@ async def _work_ledger_record(request: web.Request) -> web.Response:
         resp = await _forward_remote_decide(state, key, cleaned, resp)
     elif resp.status == 200 and cleaned.get("item_id"):
         await _close_remote_item(state, key, str(cleaned["item_id"]), request)
-        if runtime_fabric_on() and close_worker and action == "close":
-            from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as fabric
-
-            resp = await fabric._close_worker_chat(state, key, str(cleaned["item_id"]), resp)
     if action == "goal" and resp.status == 200 and not _code_channel_caller(request):
         # A dispatch follows a goal: its worker's session starts now, in the background.
         await ready_worker.open_after_goal(request, state)

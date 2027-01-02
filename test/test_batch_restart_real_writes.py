@@ -3,7 +3,7 @@
 The shape a test host showed: a conductor dispatches a batch, the gateway stops while the batch is
 starting, and at the next start the pass runs before the conductor's session is loaded,
 so the session registry names no crew-log unit for it. Every write the pass makes as
-the conductor goes through ``_batch_record`` into a real crew log on a temp data home.
+the conductor goes into a real crew log on a temp data home.
 """
 
 from __future__ import annotations
@@ -27,8 +27,8 @@ from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.crew_log import projection as crew_log
 from kiro_crew.dashboard import work_dispatch_batch as batch
 from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as batch_fabric
+from kiro_crew.dashboard.handlers import work_batch_create_fabric as creates
 from kiro_crew.dashboard.handlers import work_ledger as routes
-from kiro_crew.ledger_writes_fabric import PRESET_ITEM_ID
 
 #: The agent budget and the start pass are the runtime fabric's (``conftest_limits_on``).
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -165,6 +165,7 @@ def _restart(gateway: _Gateway) -> int:
     gateway.live_unit = ""
 
     async def run() -> int:
+        await creates.resume(gateway.state)  # both as ``resume_after_start`` runs them
         queued = await batch.restart_unstarted(gateway.state)
         await asyncio.gather(*list(batch._TASKS))
         return queued
@@ -209,28 +210,22 @@ class _GatewayExit(BaseException):
 
 def _dispatch_until_exit(gateway: _Gateway, n: int, *, exit_after_creates: int) -> list[str]:
     """The batch call, cut by a gateway exit once *exit_after_creates* items are committed."""
-    real = batch_fabric._batch_record
+    real = wl._commit_item_locked
     made = {"creates": 0}
 
-    async def record(state, key, body, **kw):
-        if body.get("action") != "create":
-            return await real(state, key, body, **kw)
+    def commit(*args: Any, **kw: Any) -> Any:
         if made["creates"] == exit_after_creates:
-            raise _GatewayExit  # before this create
-        answer = await real(state, key, body, **kw)
+            raise _GatewayExit  # before this item
+        event = real(*args, **kw)
         made["creates"] += 1
         if made["creates"] == exit_after_creates == n:
-            raise _GatewayExit  # after the last create, before anything else
-        return answer
+            raise _GatewayExit  # after the last item, before anything else
+        return event
 
-    routes_mod = batch_fabric
-    original = routes_mod._batch_record
-    routes_mod._batch_record = record
-    try:
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(wl, "_commit_item_locked", commit)
         with pytest.raises(_GatewayExit):
             _dispatch(gateway, n)
-    finally:
-        routes_mod._batch_record = original
     return [item.item_id for item in wl.list_work_items(CONDUCTOR)]
 
 
@@ -245,39 +240,24 @@ def test_an_exit_after_the_items_are_committed_leaves_each_one_startable(monkeyp
     assert _restart(gateway) == 3
 
 
-def test_an_exit_before_any_item_is_created_dispatches_nothing(monkeypatch) -> None:
-    """The reverse order: specs stored, no item. Nothing is started for a spec no item
-    records, and the leftover is the batch's own one file."""
+def test_an_exit_before_any_item_is_created_is_made_up_for_at_the_next_start(monkeypatch) -> None:
+    """Specs stored, no item: the next start creates each item under the id its spec has,
+    and starts it once."""
     gateway = _Gateway(monkeypatch)
     ids = _dispatch_until_exit(gateway, 3, exit_after_creates=0)
     assert ids == []
-    assert len(batch.stored_specs(wl.conductor_dir(CONDUCTOR))) == 3
-    assert len(list((wl.conductor_dir(CONDUCTOR) / batch.BATCH_DIR).glob("*.json"))) == 1
-    assert _restart(gateway) == 0
-    assert gateway.sent == [] and wl.list_work_items(CONDUCTOR) == []
+    stored = batch.stored_specs(wl.conductor_dir(CONDUCTOR))
+    assert len(stored) == 3
+    assert _restart(gateway) == 3
+    items = wl.list_work_items(CONDUCTOR)
+    assert {item.item_id for item in items} == set(stored)
+    assert sorted(gateway.sent) == sorted(item.worker_session_key for item in items)
 
 
 def test_a_created_item_takes_the_id_its_spec_was_stored_under(monkeypatch) -> None:
     gateway = _Gateway(monkeypatch)
     ids = _dispatch(gateway, 2)
     assert set(batch.stored_specs(wl.conductor_dir(CONDUCTOR))) == set(ids)
-
-
-def test_a_preset_id_that_is_taken_or_malformed_is_refused() -> None:
-    wl.ensure_conductor(CONDUCTOR, depth=0, parent_item=None)
-    first = wl.apply_conductor_action(
-        CONDUCTOR, "create", title="t", acceptance={"kind": "human_approval"}
-    )["item"].item_id
-    for bad in (first, "it_NOTHEX!", "../x"):
-        previous = PRESET_ITEM_ID.get()
-        PRESET_ITEM_ID.set(bad)
-        try:
-            with pytest.raises(wl.WorkLedgerError):
-                wl.apply_conductor_action(
-                    CONDUCTOR, "create", title="t", acceptance={"kind": "human_approval"}
-                )
-        finally:
-            PRESET_ITEM_ID.set(previous)
 
 
 def test_a_caller_cannot_choose_a_created_items_id() -> None:
@@ -400,31 +380,6 @@ def test_the_stored_batch_holds_no_credential(monkeypatch) -> None:
     assert token not in text and "use " in text and "acceptance" not in text
 
 
-@pytest.mark.parametrize("rebound", [False, True], ids=["free", "on a new item"])
-def test_a_settle_closes_only_a_worker_still_its_own(monkeypatch, rebound) -> None:
-    """The close landed and the worker took a new item before its chat was closed."""
-    import json
-
-    gateway = _Gateway(monkeypatch)
-    wl.ensure_conductor(CONDUCTOR, goal="fleet")
-
-    def item() -> str:
-        made = wl.apply_conductor_action(
-            CONDUCTOR, "create", title="t", acceptance={"kind": "human_approval"}
-        )["item"].item_id
-        wl.apply_conductor_action(CONDUCTOR, "bind", item_id=made, worker_session_key="chat-101-w")
-        return made
-
-    old = item()
-    wl.apply_conductor_action(CONDUCTOR, "close", item_id=old, state="abandoned")
-    if rebound:
-        item()
-    reply = web.json_response({"item": wl.read_work_item(CONDUCTOR, old).to_dict()})
-    resp = asyncio.run(batch_fabric._close_worker_chat(gateway.state, CONDUCTOR, old, reply))
-    assert json.loads(resp.text)["worker_closed"] == ("worker_rebound" if rebound else True)
-    assert gateway.closed == ([] if rebound else ["chat-101-w"])
-
-
 def _worker_item(worker: str = "chat-101-w") -> str:
     made = wl.apply_conductor_action(
         CONDUCTOR, "create", title="t", acceptance={"kind": "human_approval"}
@@ -433,9 +388,9 @@ def _worker_item(worker: str = "chat-101-w") -> str:
     return made
 
 
-@pytest.mark.parametrize("act", ["close", "seed"])
-def test_a_bind_waits_for_an_act_on_the_same_worker(monkeypatch, act) -> None:
-    """The binding is read inside the lock a bind takes, so none lands before the act."""
+def test_a_bind_waits_for_a_seed_to_the_same_worker(monkeypatch) -> None:
+    """The binding is read inside the lock a bind takes, so none lands before the act
+    (a close of its chat: ``test_worker_closes_fabric.py``)."""
     from kiro_crew.testing.wait import async_wait_until, finished
 
     gateway = _Gateway(monkeypatch)
@@ -449,18 +404,10 @@ def test_a_bind_waits_for_an_act_on_the_same_worker(monkeypatch, act) -> None:
         async def verb(state, *, target: str, **_kw) -> None:
             acting.set()
             await go.wait()
-            order.append(act)
+            order.append("seed")
 
-        monkeypatch.setattr(routes.session_control, "close_target", verb)
         monkeypatch.setattr(routes.session_control, "send_to_target", verb)
-        if act == "close":
-            wl.apply_conductor_action(CONDUCTOR, "close", item_id=old, state="abandoned")
-            reply = web.json_response({"item": wl.read_work_item(CONDUCTOR, old).to_dict()})
-            step = batch_fabric._close_worker_chat(gateway.state, CONDUCTOR, old, reply)
-        else:
-            step = batch_fabric.send_seed(
-                gateway.state, CONDUCTOR, old, "chat-101-w", "do it", None
-            )
+        step = batch_fabric.send_seed(gateway.state, CONDUCTOR, old, "chat-101-w", "do it", None)
 
         async def bind() -> None:
             guard = batch_fabric.bind_guard("chat-101-w", asyncio.Lock())
@@ -476,7 +423,7 @@ def test_a_bind_waits_for_an_act_on_the_same_worker(monkeypatch, act) -> None:
         await finished(asyncio.gather(acted, bound), "both")
 
     asyncio.run(run())
-    assert order == [act, "bind"]
+    assert order == ["seed", "bind"]
 
 
 @pytest.mark.parametrize("then", ["closed", "rebound"])
@@ -503,29 +450,6 @@ def test_a_batch_binds_only_a_worker_its_conductor_may_still_bind(monkeypatch) -
     item = wl.read_work_item(CONDUCTOR, item_id)
     assert not item.worker_session_key and gateway.sent == []
     assert "right to bind" in item.decision
-
-
-def test_a_create_refused_for_a_taken_id_claims_no_other_batchs_item(monkeypatch) -> None:
-    """Another batch created the same id between this one's mint and its create."""
-    gateway = _Gateway(monkeypatch)
-    real = batch_fabric._mint_ids
-
-    def raced(key, board, count):
-        batch_id, ids = real(key, board, count)
-        previous = PRESET_ITEM_ID.get()
-        PRESET_ITEM_ID.set(ids[0])
-        try:
-            wl.apply_conductor_action(
-                key, "create", title="theirs", acceptance={"kind": "human_approval"}
-            )
-        finally:
-            PRESET_ITEM_ID.set(previous)
-        return batch_id, ids
-
-    monkeypatch.setattr(batch_fabric, "_mint_ids", raced)
-    (item_id,) = _dispatch(gateway, 1, stop=False)
-    item = wl.read_work_item(CONDUCTOR, item_id)
-    assert item.title == "theirs" and not item.worker_session_key and gateway.sent == []
 
 
 def test_an_unreadable_ledger_is_a_retry_not_a_missing_ledger(monkeypatch) -> None:
@@ -668,29 +592,31 @@ def test_a_retry_an_outside_turn_asks_for_sends_outside_text(monkeypatch) -> Non
     assert gateway.outside == [True]
 
 
-def test_the_seeds_are_on_disk_before_the_first_item_is(monkeypatch) -> None:
+def test_the_seeds_and_the_note_are_on_disk_before_the_first_item_is(monkeypatch) -> None:
     gateway = _Gateway(monkeypatch)
     steps: list[Any] = []
-    write, sync, record = batch.atomic_write, batch.fsync_dir, batch_fabric._batch_record
+    write, sync, commit = batch.atomic_write, batch.fsync_dir, wl._commit_item_locked
 
     def written(path, content, **kw) -> None:
         write(path, content, **kw)
-        steps.append(("plan", kw.get("fsync")))
+        steps.append((path.suffix, kw.get("fsync")))
 
     def synced(path, **kw) -> None:
         sync(path, **kw)
         steps.append(path.name)
 
-    async def recorded(state, key, body, **kw):
-        steps.append(body["action"])
-        return await record(state, key, body, **kw)
+    def committed(*args: Any, **kw: Any) -> Any:
+        steps.append("item")
+        return commit(*args, **kw)
 
-    monkeypatch.setattr(batch, "atomic_write", written)
-    monkeypatch.setattr(batch, "fsync_dir", synced)
-    monkeypatch.setattr(batch_fabric, "_batch_record", recorded)
+    for module in (batch, creates):
+        monkeypatch.setattr(module, "atomic_write", written)
+        monkeypatch.setattr(module, "fsync_dir", synced)
+    monkeypatch.setattr(wl, "_commit_item_locked", committed)
     _dispatch(gateway, 1)
     board = wl.conductor_dir(CONDUCTOR).name
-    assert steps[:4] == [("plan", True), batch.BATCH_DIR, board, "create"]
+    plan, note = (".json", True), (creates.NOTE_SUFFIX, True)
+    assert steps == [plan, batch.BATCH_DIR, board, note, batch.BATCH_DIR, "item", batch.BATCH_DIR]
 
 
 def test_a_session_whose_binding_cannot_be_read_is_named_not_forgotten(monkeypatch) -> None:

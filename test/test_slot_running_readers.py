@@ -430,6 +430,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 ("command_pictures.py", "hand"),
                 # A conductor's close asks whether the turn that runs answers the person.
                 ("person_message_open.py", "person_message_running"),
+                # An accepted worker's close waits for the turn that executes. A
+                # reservation alone has no task to wait for, so it is looked at again.
+                ("worker_closes_fabric.py", "_close"),
                 # Health tells whether a turn runs. A reservation alone has no turn to
                 # describe.
                 ("crew_api_owner_bot_health.py", "_turn"),
@@ -519,6 +522,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # A conductor's close preview asks the same snapshot whether the
                 # workers its close takes still own work.
                 ("chat_api/conductor_close.py", "_workers_busy"),
+                # An accepted worker's chat is not closed over a reserved turn or one
+                # that executes, and only the second has a start its time counts from.
+                ("worker_closes_fabric.py", "_turn_left"),
                 # The desktop agent's report reads the snapshot's workflow, sub-agent and
                 # loop kinds only: a running turn it takes from the row, as the sidebar.
                 ("desktop_agent_sessions_state.py", "session_states"),

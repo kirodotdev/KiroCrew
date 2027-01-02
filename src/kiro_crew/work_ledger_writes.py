@@ -531,14 +531,9 @@ def _create_item(
         _refuse_if_host_critical()
         if checked_round is None:
             checked_round = live.round
-        if runtime_fabric_on():
-            from kiro_crew.ledger_writes_fabric import PRESET_ITEM_ID  # noqa: PLC0415
-
-            item_id = _new_item_id_on(slot_key, PRESET_ITEM_ID.get())
-        else:
+        item_id = mint_item_id()
+        while (items_dir(slot_key) / f"{item_id}.json").exists():
             item_id = mint_item_id()
-            while (items_dir(slot_key) / f"{item_id}.json").exists():
-                item_id = mint_item_id()
         item = WorkItem(
             item_id=item_id,
             title=checked_title,
@@ -624,34 +619,20 @@ def _admit_create_locked(slot_key: str) -> ConductorRecord:
     return live
 
 
-# ── The runtime fabric's admission and id, called only from the seams above ──
-
-
-def _new_item_id_on(slot_key: str, preset: str) -> str:
-    """*preset* (``ledger_writes_fabric.PRESET_ITEM_ID``) when one is set, else a fresh id."""
-    item_id = preset
-    if item_id and (
-        not _ITEM_ID_RE.fullmatch(item_id) or (items_dir(slot_key) / f"{item_id}.json").exists()
-    ):
-        raise WorkLedgerError(
-            f"item id {item_id!r} is taken or malformed",
-            code=CODE_INVALID_VALUE,
-            field="item_id",
-        )
-    while not item_id or (items_dir(slot_key) / f"{item_id}.json").exists():
-        item_id = mint_item_id()
-    return item_id
+# ── The runtime fabric's admission: for the seam above and a batch's creates ──
 
 
 def _admit_create_on(
-    slot_key: str, live: ConductorRecord, lifted: bool, cap: int
+    slot_key: str, live: ConductorRecord, lifted: bool, cap: int, open_items: int | None = None
 ) -> ConductorRecord:
     """``_admit_create_locked``'s two caps with the fabric on.
 
     Lifted, a goal cap equal to a shipped default (today's or an earlier one) is not
     one the user set unless a goal write marked it given (``concurrency_cap_set``);
     any other value is, larger or smaller. *lifted*: whether the open-item caps are
-    lifted; *cap*: the open-item cap in force where they are not.
+    lifted; *cap*: the open-item cap in force where they are not. *open_items*: the
+    board's count, from a caller that makes many creates in one hold of the lock and
+    counts once; ``None`` lists the board.
     """
     # shortcut: a default-equal cap set with the fabric off, or on main, carries no mark
     # and still reads as unset once the fabric is on; main's writer drops the mark.
@@ -667,24 +648,23 @@ def _admit_create_on(
         # Neither cap can refuse, so the board is not listed: a listing per create
         # made a batch of 1000 creates on a 4000-item board take 100 s.
         return live
-    open_items = [
-        item for item in list_work_items(slot_key) if item.state not in TERMINAL_ITEM_STATES
-    ]
+    if open_items is None:
+        open_items = sum(not item.is_terminal for item in list_work_items(slot_key))
     wait_for_a_seat = (
         "Queue this work and wait for a seat: each item that closes frees one, then "
         "create it again. If two open lines of work have stopped being two, merge "
         "them: close one line's items and reseed the surviving worker with the rest."
     )
-    if len(open_items) >= cap and not lifted:
+    if open_items >= cap and not lifted:
         raise WorkLedgerError(
-            f"conductor holds {len(open_items)} open items; the cap is {cap}, so nothing "
+            f"conductor holds {open_items} open items; the cap is {cap}, so nothing "
             f"was created. {wait_for_a_seat} This cap is fixed",
             code=CODE_ITEM_CAP_EXCEEDED,
             field="items",
         )
-    if live.goal_version > 0 and len(open_items) >= live.concurrency_cap and not default_lifted:
+    if live.goal_version > 0 and open_items >= live.concurrency_cap and not default_lifted:
         raise WorkLedgerError(
-            f"this goal holds {len(open_items)} open items and its concurrency cap "
+            f"this goal holds {open_items} open items and its concurrency cap "
             f"is {live.concurrency_cap}, so nothing was created. {wait_for_a_seat} "
             "Do not ask to raise it. Only a bound the user sets changes "
             "it, with work_ledger_record action=goal concurrency_cap=<new cap> "

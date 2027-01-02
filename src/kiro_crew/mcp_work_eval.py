@@ -8,11 +8,13 @@ evaluation is a :class:`~kiro_crew.mcp_shared_calls.DeferredTool`: the worker th
 is freed at once and the items are evaluated a few at a time on the step pool.
 
 ``settle=true`` also writes what the evaluator answered, as the caller, through the
-same record route ``work_ledger_record`` uses: a ``pass`` is recorded and the item
-closed ``accepted``, any other verdict is recorded (a ``fail`` counts one more in
-``fails``). The verdict is the evaluator's alone: nothing the model or a worker wrote
-reaches it. The reply then counts the outcomes and lists only the items that did not
-close, so its size follows what needs the conductor, not the board.
+record route ``work_ledger_record`` uses: a ``pass`` is recorded and the item closed
+``accepted``, any other verdict is recorded (a ``fail`` counts one more in ``fails``).
+The checks run first and their verdicts go in one write (:data:`SETTLE_ROWS`), because
+each write waits for the board's lock behind every worker's report. The verdict is the
+evaluator's alone: nothing the model or a worker wrote reaches it. The reply then counts
+the outcomes and lists only the items that did not close, so its size follows what needs
+the conductor, not the board.
 """
 
 from __future__ import annotations
@@ -42,12 +44,12 @@ STEP_SLICE_SECS = 5.0
 #: while the server went on settling.
 CALL_BUDGET_SECS = 120.0
 
-#: How long a check runs before its result is settled in a step of its own
-#: (:meth:`LedgerEval.step`). A file check is far under it; a ``gh`` one is not.
-CANCEL_CHECK_SECS = 0.5
+#: Most verdicts one write settles. The gateway holds the board's lock for all of them,
+#: about two seconds for this many, and every worker's report on that board waits for it.
+SETTLE_ROWS = 200
 
-#: When, from the call's start, the checks of its last item are ended. With the writes that
-#: follow (:data:`ROUTE_TIMEOUT_SECS`) the call still answers inside that ~300 s wait, so
+#: When, from the call's start, the checks of its last item are ended. With the write that
+#: follows (:data:`ROUTE_TIMEOUT_SECS`) the call still answers inside that ~300 s wait, so
 #: no verdict is written for a caller that has stopped listening.
 CHECKS_END_SECS = 240.0
 
@@ -56,17 +58,6 @@ NOT_EVALUATED_NAMED = 50
 
 #: A ``not_settled`` row's evidence is cut to this many characters.
 EVIDENCE_CHARS = 400
-
-
-#: The refusals of a worker chat's close that the conductor's own close would repeat.
-_STAYS_OPEN: tuple[tuple[str, str], ...] = (
-    ("worker_rebound", "that chat works on another item now"),
-    (
-        "person_message_open",
-        "the user typed a message there that is not finished, so do not stop it and tell "
-        "the user it stayed open",
-    ),
-)
 
 
 class LedgerEval(DeferredTool):
@@ -135,49 +126,49 @@ class LedgerEval(DeferredTool):
         self._record = record
         self._render = render
         self._reported_since_fail = reported_since_fail
-        #: A check's result to settle at the start of the next step.
-        self._measured: tuple[dict[str, Any], Any] | None = None
+        #: What the checks found and no write has settled yet, each beside its stored entry.
+        self._found: list[tuple[dict[str, Any], Any]] = []
+        #: Whether this call checks no further item.
+        self._over = False
         self._outcomes: dict[str, int] = {}
         self._write_failures: list[dict[str, str]] = []
         self._writes_unknown: list[dict[str, str]] = []
         self._workers_open: list[dict[str, str]] = []
+        self._workers_closing = 0
 
     def due_at(self) -> float:
         return 0.0
 
     def step(self) -> str | None:
-        slice_end = self._clock() + STEP_SLICE_SECS
-        if self._measured is not None:
-            measured, self._measured = self._measured, None
-            self._settle_one(*measured)
-            if self._clock() - self._started >= CALL_BUDGET_SECS:
-                return self._answer()
-        while self._queue:
+        """One slice of checks, or the write of what they found. Never both: a cancel is
+        acted on between steps, so a call stopped during its checks writes nothing."""
+        if self._found and (self._over or len(self._found) >= SETTLE_ROWS):
+            self._settle_found()
+        else:
+            self._check_some()
+        if not self._queue or self._clock() - self._started >= CALL_BUDGET_SECS:
+            self._over = True
+        return self._answer() if self._over and not self._found else None
+
+    def _check_some(self) -> None:
+        """Check items until the step's slice, the call's budget or a full write ends it."""
+        ends = min(self._clock() + STEP_SLICE_SECS, self._started + CALL_BUDGET_SECS)
+        while self._queue and len(self._found) < SETTLE_ROWS:
             item, refused, stored = self._queue.pop(0)
             # A held item costs a read too, so it meets the same slice and budget.
             if not (self._settle and self._held(stored)):
-                began = self._clock()
                 result = refused if refused is not None else self._measure(item)
                 if result is None:
                     # Cut short by the time earlier items took: no verdict on it, and it is
                     # the first of its kind the next call takes.
                     self._queue.insert(0, (item, refused, stored))
-                    return self._answer()
+                    self._over = True
+                    return
                 self._results.append(result)
-                if self._settle and self._clock() - began >= CANCEL_CHECK_SECS:
-                    # A cancel that came during the check is acted on between steps, so
-                    # what it found is written in the next one, or never.
-                    self._measured = (result, stored)
-                    return None
                 if self._settle:
-                    self._settle_one(result, stored)
-            if self._clock() >= slice_end:
-                break
-            if self._clock() - self._started >= CALL_BUDGET_SECS:
-                break
-        if self._queue and self._clock() - self._started < CALL_BUDGET_SECS:
-            return None
-        return self._answer()
+                    self._found.append((result, stored))
+            if self._clock() >= ends:
+                return
 
     def _measure(self, item: Any) -> dict[str, Any] | None:
         """*item*'s answer, or ``None`` when :data:`CHECKS_END_SECS` ended its check and it
@@ -217,72 +208,66 @@ class LedgerEval(DeferredTool):
         )
         return True
 
-    def _write(self, item_id: str, body: dict[str, Any]) -> bool:
+    def _settle_found(self) -> None:
+        """Write every verdict found, in one post, and take in the answer each row got."""
+        found, self._found = self._found, []
+        rows = [row for result, stored in found if (row := self._row(result, stored))]
+        if not rows:
+            return
+        body: dict[str, Any] = {"action": "settle", "items": rows}
+        if self._close_workers:
+            body["close_workers"] = True
         assert self._record is not None
         resp = self._record(body)
-        if resp.get("error"):
-            # A lost reply says nothing about the write: the item may be closed by now.
-            lost = bool(resp.get("transport_error"))
-            (self._writes_unknown if lost else self._write_failures).append(
-                {
-                    "id": item_id,
-                    "action": str(body.get("action")),
-                    "error": str(resp["error"])[:300],
-                }
-            )
-            return False
-        closed = resp.get("worker_closed", True) if body.get("close_worker") else True
-        if closed is not True:
-            # The item closed; its worker chat did not, and only the reply can say so.
-            row = self._rows.get(item_id, {})
-            self._workers_open.append(
-                {
-                    "id": item_id,
-                    "worker_session_key": str(row.get("worker_session_key") or ""),
-                    "code": str(closed)[:300],
-                }
-            )
-        return True
+        if resp.get("error"):  # of the whole write: each row shares it
+            refused = {row["item_id"]: {"action": "settle", **resp} for row in rows}
+        else:
+            refused = {str(no.get("item_id")): no for no in resp.get("refused") or []}
+        # A lost reply says nothing about the write: the items may be closed by now. Nor
+        # does a refusal of a resend the gateway ran as a new write.
+        lost = bool(resp.get("transport_error") or resp.get("resent_unprotected"))
+        for row in rows:
+            item_id, verdict = row["item_id"], row["verdict"]
+            no = refused.get(item_id)
+            if no is not None:
+                (self._writes_unknown if lost else self._write_failures).append(
+                    {
+                        "id": item_id,
+                        "action": str(no.get("action")),
+                        "error": str(no.get("error"))[:300],
+                    }
+                )
+                continue
+            if verdict == "fail":  # the reply names the count now on the ledger
+                self._rows.get(item_id, {})["fails"] = row["fails"]
+            outcome = "accepted" if verdict == "pass" else verdict
+            self._outcomes[outcome] = self._outcomes.get(outcome, 0) + 1
+        self._workers_closing += int(resp.get("worker_closing") or 0)
+        self._workers_open += resp.get("worker_open") or []
 
-    def _settle_one(self, result: dict[str, Any], item: Any) -> None:
+    def _row(self, result: dict[str, Any], stored: Any) -> dict[str, Any] | None:
+        """The write's row for one *result*, or ``None`` when its item holds it already."""
         item_id = str(result.get("id") or "")
         verdict = str(result.get("verdict") or "error")
-        row = self._rows.get(item_id, {})
-        # Both writes name the bar that was evaluated, as stored, and the ``done`` report
-        # it was evaluated for: the ledger refuses them once the item holds another of
-        # either, so a result never lands on a bar it did not measure or closes an item
-        # whose worker has since said it is not done.
-        bar = item.get("accept") if isinstance(item, dict) else None
-        fence: dict[str, Any] = {"acceptance": bar} if isinstance(bar, dict) else {}
-        if row.get("last_report_at"):
-            fence[JUDGED_REPORT_FIELD] = report_identity(row)
-        body: dict[str, Any] = {"action": "verdict", "item_id": item_id, "verdict": verdict}
-        body.update(fence)
-        if verdict == "fail":
-            fails = row.get("fails")
-            body["fails"] = (fails if isinstance(fails, int) else 0) + 1
-        if verdict == "pending" and row.get("verdict") == "pending":
+        held = self._rows.get(item_id, {})
+        if verdict == "pending" and held.get("verdict") == "pending":
             # Already pending: writing it again would only append an event.
             self._outcomes["pending"] = self._outcomes.get("pending", 0) + 1
-            return
-        if not self._write(item_id, body):
-            return
+            return None
+        row: dict[str, Any] = {"item_id": item_id, "verdict": verdict}
+        # It names the bar that was evaluated, as stored, and the ``done`` report it was
+        # evaluated for: the ledger refuses it once the item holds another of either, so a
+        # result never lands on a bar it did not measure or closes an item whose worker
+        # has since said it is not done.
+        bar = stored.get("accept") if isinstance(stored, dict) else None
+        if isinstance(bar, dict):
+            row["acceptance"] = bar
+        if held.get("last_report_at"):
+            row[JUDGED_REPORT_FIELD] = report_identity(held)
         if verdict == "fail":
-            row["fails"] = body["fails"]  # the reply names the count now on the ledger
-        if verdict == "pass":
-            close: dict[str, Any] = {
-                "action": "close",
-                "item_id": item_id,
-                "state": "accepted",
-                **fence,
-            }
-            if self._close_workers:
-                close["close_worker"] = True
-            if not self._write(item_id, close):
-                return
-            self._outcomes["accepted"] = self._outcomes.get("accepted", 0) + 1
-            return
-        self._outcomes[verdict] = self._outcomes.get(verdict, 0) + 1
+            fails = held.get("fails")
+            row["fails"] = (fails if isinstance(fails, int) else 0) + 1
+        return row
 
     # -- the answer -----------------------------------------------------------
 
@@ -336,12 +321,15 @@ class LedgerEval(DeferredTool):
             )
         if self._workers_open:
             document["worker_open"] = self._workers_open
-            why = "closed accepted, chat left open; session_close it"
-            codes = {w["code"] for w in self._workers_open}
-            for code, reason in _STAYS_OPEN:
-                if code in codes:
-                    why += f", except where code is {code}: {reason}"
-            document["worker_open_why"] = why
+            document["worker_open_why"] = (
+                "closed accepted, chat left open: the user is talking there, so do not stop it "
+                "and tell the user it stayed open"
+            )
+        if self._workers_closing:
+            document["worker_closing"] = self._workers_closing
+            document["worker_closing_why"] = (
+                "each closes by itself once its last turn has ended, unless the user talks there"
+            )
         document["left"] = len(left)
         if left:
             document["not_evaluated"] = left[:NOT_EVALUATED_NAMED]
@@ -481,15 +469,13 @@ def evaluate_with(script: Any) -> Callable[[dict[str, Any]], dict[str, Any]]:
 # ── mcp_work's runtime-fabric half: what its seams call with the switch on ──
 
 #: How long one write may take with the runtime fabric on (:func:`write_deadline`; a
-#: settled pass's verdict and close share one). The call runs on the step pool (``offload_calls``), whose
+#: settle's is one). The call runs on the step pool (``offload_calls``), whose
 #: stuck-step bound (``DEFERRED_STEP_STUCK_SECS``, 60 s) answers a longer step retry
 #: while its write may still land. A read waits main's ``mcp_work._LEDGER_READ_TIMEOUT_S``.
 ROUTE_TIMEOUT_SECS = 55.0
 
-#: The record body's field naming the ``done`` report a settle write was evaluated for:
-#: the :func:`report_identity` of the row the ledger read gave. Off the
-#: ``work_ledger_record`` schema (the route takes it off the body first), so no model
-#: sets it.
+#: The field of a settle's row naming the ``done`` report it was evaluated for, by its
+#: ``report_identity``. Off the ``work_ledger_record`` schema, so no model sets it.
 JUDGED_REPORT_FIELD = "judged_report"
 
 #: ``work_ledger_read``'s filters the fabric adds to main's five.
@@ -643,21 +629,15 @@ def ledger_eval(
                 reported = True
         return reported
 
-    deadline = 0.0
-
     def _record(body: dict[str, Any]) -> dict[str, Any]:
-        # A close follows its own verdict, and the pair shares one deadline, as
-        # ``work_ledger_record``'s does.
-        nonlocal deadline
-        if body.get("action") != "close":
-            deadline = write_deadline()
-        return mcp_work_once.post_once(
+        sent = mcp_work_once.post_once(
             lambda sent, wait: mcp_work._post(
                 mcp_work._RECORD_PATH, sent, session_key=caller_key, timeout=wait
             ),
             body,
-            deadline,
-        ).resp
+            write_deadline(),
+        )
+        return {**sent.resp, "resent_unprotected": sent.resent_unprotected}
 
     return LedgerEval(
         board,

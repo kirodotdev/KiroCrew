@@ -22,6 +22,7 @@ from aiohttp.test_utils import make_mocked_request
 from kiro_crew import work_ledger as wl
 from kiro_crew import worker_guidance as wg
 from kiro_crew.dashboard import work_dispatch_batch as batch
+from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as fabric
 from kiro_crew.dashboard.handlers import work_ledger as routes
 from kiro_crew.dispatch_batch_tool_fabric import run_work_dispatch_batch
 
@@ -52,6 +53,7 @@ def _gateway(tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch) -> Path:
     mp.setattr(routes.crew_log_emit, "enabled", lambda: True)
     mp.setattr(routes, "unit_for_session_key", lambda sessions, key: f"unit:{key}")
     mp.setattr(routes.crew_log_emit, "on_work_recorded", lambda unit, data: True)
+    mp.setattr(fabric, "on_work_recorded_together", lambda unit, entries: True)
     mp.setattr(batch, "scope_fence", lambda *_a: (None, ""))
     # Only the creates are under test: the starts never run.
     mp.setattr(batch, "spawn", lambda coro, *_a, **_k: coro.close())

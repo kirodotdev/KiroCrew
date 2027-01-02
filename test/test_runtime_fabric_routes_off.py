@@ -21,15 +21,17 @@ from test_work_ledger_tools import (  # noqa: F401 - the autouse fixtures regist
     two_by_two,
 )
 
+from kiro_crew.dashboard import worker_closes_fabric
 from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as batch_fabric
 from kiro_crew.dashboard.handlers import work_ledger as routes
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
-#: Main's answer to a ``close`` carrying ``close_worker``.
-MAINS_CLOSE_WORKER = {
+#: Main's answer to the one write a settle makes, whose action and fields it does not know.
+MAINS_SETTLE = {
     "code": "invalid_value",
     "error": (
-        "close_worker: unknown field for tool 'work_ledger_record'; accepted fields: "
+        "items: unknown field for tool 'work_ledger_record'; also unknown: close_workers; "
+        "accepted fields: "
         "action, item_id, title, acceptance, worker_session_key, decision, verdict, state, "
         "goal, round, fails, concurrency_cap, new_goal, what, why, options, pick, pick_why, "
         "reason, pending_wake_at"
@@ -39,32 +41,25 @@ MAINS_CLOSE_WORKER = {
 
 
 @pytest.mark.asyncio
-async def test_a_close_with_close_worker_is_refused_off_and_closes_nothing(fabric, monkeypatch):
+async def test_a_settle_is_refused_off_as_main_refuses_it_and_closes_nothing(fabric, monkeypatch):
     ids = await two_by_two()
     item = ids["item_a"]
-    status, _ = await _record(
-        CONDUCTOR_A, {"action": "verdict", "item_id": item, "verdict": "pass"}
-    )
-    assert status == 200
-    closed = AsyncMock(side_effect=lambda state, key, item_id, resp: resp)
-    monkeypatch.setattr(batch_fabric, "_close_worker_chat", closed)
-    body = {
-        "action": "close",
-        "item_id": item,
-        "state": "accepted",
-        "verdict": "pass",
-        "close_worker": True,
-    }
+    monkeypatch.setattr(batch_fabric, "on_work_recorded_together", lambda unit, entries: True)
+    handed = AsyncMock(return_value=(1, []))
+    monkeypatch.setattr(worker_closes_fabric, "hand_over", handed)
+    rows = [{"item_id": item, "verdict": "pass"}]
+    body = {"action": "settle", "items": rows, "close_workers": True}
     status, reply = await _record(CONDUCTOR_A, body)
     _status, board = await _read(CONDUCTOR_A)
     row = next(i for i in board["items"] if i["item_id"] == item)
     if fabric:
         assert status == 200 and row["state"] == "accepted", reply
-        closed.assert_awaited_once()
+        assert reply["refused"] == [] and reply["worker_closing"] == 1
+        handed.assert_awaited_once()
     else:
-        assert (status, reply) == (400, MAINS_CLOSE_WORKER)
-        assert row["state"] not in ("accepted", "closed")
-        closed.assert_not_awaited()
+        assert (status, reply) == (400, MAINS_SETTLE)
+        assert (row["state"], row["verdict"]) == ("open", None)
+        handed.assert_not_awaited()
 
 
 #: Main's answer to a read carrying ``batch``, which its schema does not know.

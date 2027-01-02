@@ -971,8 +971,11 @@ resume, no bell, no second report while that summary stands. A report that does 
 land is a miss (below): it is tried again, and the bell rings from the
 `max_tries()`-th miss on. Its triggers:
 
-- Gateway start (any stop, crash or watchdog exit): once memory preparation has
-  settled, `resume_after_start` takes `collect_interrupted_idle(crew_mode=False,
+- Gateway start (any stop, crash or watchdog exit): first, and without waiting for the
+  memory, `resume_after_start` records what a cut settle left out of the crew log, takes
+  up the closes still owed to the chats of accepted items and creates what a cut batch
+  dispatch still lacks ([session-work-ledger](session-work-ledger.md)).
+  Once memory preparation has settled, it takes `collect_interrupted_idle(crew_mode=False,
   modes=None, below_wakes=False)` (any mode, the newest turn only), keeps the bound
   ones and schedules each after 20 s plus
   jitter. One whose item reads the sign-in wait goes back to that wait instead, so one
@@ -1089,7 +1092,7 @@ land is a miss (below): it is tried again, and the bell rings from the
   nothing on it; the route's `retry_unbound` reads past its damaged lines.
   A board the pass would neither start an item on nor owe a decide is skipped first
   (`retry_unbound_as(..., dry_run=True)`): no gate asked, no audit row, no log line.
-  Each batch write (a create, bind or decide) is tried once. A bind answered refused, or
+  Each batch write (its creates, which are one, a bind or a decide) is tried once. A bind answered refused, or
   that raised, is read back first: bound to its worker means it landed, so it is seeded; a
   read that fails leaves the session open and the decide says so. When the bind is refused the
   opened session is closed (a close that fails is named) and one checked decide says why;

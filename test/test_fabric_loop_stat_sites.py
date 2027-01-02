@@ -23,6 +23,7 @@ from kiro_crew import work_ledger
 from kiro_crew.acp.fabric_runtime_session_setup import ensure_joined_folder
 from kiro_crew.config import loader_locations
 from kiro_crew.dashboard import worker_recovery as wr
+from kiro_crew.dashboard.handlers import work_batch_create_fabric as creates
 from kiro_crew.testing.wait import await_until
 
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -131,13 +132,13 @@ def test_a_throttle_hold_stats_the_binding_off_the_loop(
 def test_the_batch_route_finds_its_board_off_the_loop(
     monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    """The board is the first ``conductor_dir`` after the batch's ids are minted: that
-    call is the one made to fail, so the failure is the route's own board read's."""
-    real, mint, threads, armed = work_ledger.conductor_dir, work_ledger.mint_item_id, [], [False]
+    """The board is the first ``conductor_dir`` once the route creates the batch's items:
+    that call is the one made to fail, so the failure is the route's own board read's."""
+    real, create, threads, armed = work_ledger.conductor_dir, creates.create_items, [], [False]
 
-    def _mint() -> str:
+    async def _create(*args: Any) -> Any:
         armed[0] = True
-        return mint()
+        return await create(*args)
 
     def _board(key: str) -> Path:
         threads.append(threading.get_ident())
@@ -151,7 +152,7 @@ def test_the_batch_route_finds_its_board_off_the_loop(
 
     assert _post("/api/work-ledger/record", {"action": "goal", "goal": "g"})[0] == 200
     monkeypatch.setattr(work_ledger, "conductor_dir", _board)
-    monkeypatch.setattr(work_ledger, "mint_item_id", _mint)
+    monkeypatch.setattr(creates, "create_items", _create)
     body = {"title": "w {{n}}", "acceptance": _ACCEPT, "agent": "kirocrew-worker"}
     body |= {"seed": "do {{n}}", "items": [{"n": "1"}]}
     if kind == "ok":

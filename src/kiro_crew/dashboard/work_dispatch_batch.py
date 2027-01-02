@@ -214,16 +214,17 @@ def unstarted_notice(count: int, why: str) -> str:
     )
 
 
-async def _tell_unstarted(state: Any, slot: Any, count: int, why: str) -> None:
+async def _tell_unstarted(state: Any, slot: Any, count: int, why: str, own: str = "") -> None:
     """One notice row in the conductor's chat for a refused restart pass. Best-effort.
 
     Shown once per text and reason (``session_notice_marks``, kept on the chat's
     metadata line), so a restart loop over the same refusal does not repeat it. It
     starts no turn: the conductor reads its items' decides at its next board read.
     The row carries its notice token with the count and the reason, which the
-    dashboard words in the reader's language.
+    dashboard words in the reader's language. *own* words carry none: the dashboard
+    then shows them as they are.
     """
-    text = unstarted_notice(count, why)
+    text = own or unstarted_notice(count, why)
     try:
         from kiro_crew.dashboard import gateway_notice as gn
         from kiro_crew.dashboard.session_notice_marks import _session_notice_is_new
@@ -232,10 +233,8 @@ async def _tell_unstarted(state: Any, slot: Any, count: int, why: str) -> None:
         await load_window_off_loop(slot)
         if _session_notice_is_new(slot, text, RESTART_NOTICE_KIND, why):
             token = gn.GATEWAY_NOTICE_BATCH_RESTART_UNSTARTED
-            meta = {
-                "kind": RESTART_NOTICE_KIND,
-                **gn.gateway_notice_meta(token, count=count, reason=notice_reason(why)),
-            }
+            named = gn.gateway_notice_meta(token, count=count, reason=notice_reason(why))
+            meta = {"kind": RESTART_NOTICE_KIND, **({} if own else named)}
             append_and_surface(state, slot, "notice", text, "msg msg-warn", meta=meta)
     except Exception:  # noqa: BLE001 - the decides on the items still say it
         logger.debug("batch dispatch: the restart notice was not written", exc_info=True)

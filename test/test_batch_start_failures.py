@@ -24,6 +24,7 @@ from kiro_crew import work_ledger as wl
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard import work_dispatch_batch as batch
 from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as fabric
+from kiro_crew.dashboard.handlers import work_batch_create_fabric as creates
 from kiro_crew.dashboard.handlers import work_ledger as routes
 
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -227,8 +228,8 @@ def test_a_restart_the_fence_refuses_says_so_on_the_item(monkeypatch) -> None:
     assert action == "decide" and "member_scope_denied" in fields["decision"]
 
 
-def _dispatch(monkeypatch, record: Any, store: Any = None) -> tuple[dict, list[Any]]:
-    """POST /api/work-ledger/dispatch of 3 items with *record* as the create's write."""
+def _dispatch(monkeypatch, commit: Any = None, store: Any = None) -> tuple[dict, list[Any]]:
+    """POST /api/work-ledger/dispatch of 3 items, *commit* writing each to the store."""
     from unittest.mock import AsyncMock, MagicMock
 
     from aiohttp import web
@@ -246,12 +247,14 @@ def _dispatch(monkeypatch, record: Any, store: Any = None) -> tuple[dict, list[A
     monkeypatch.setattr(routes.crew_log_emit, "enabled", lambda: True)
     monkeypatch.setattr(routes, "unit_for_session_key", lambda sessions, key: f"unit:{key}")
     monkeypatch.setattr(routes.crew_log_emit, "on_work_recorded", lambda unit, data: True)
+    monkeypatch.setattr(fabric, "on_work_recorded_together", lambda unit, entries: True)
     monkeypatch.setattr(batch, "scope_fence", lambda *_a: (None, ""))
     spawned: list[Any] = []
     monkeypatch.setattr(
         batch, "spawn", lambda coro, *_a, **_k: (spawned.append(coro), coro.close())
     )
-    monkeypatch.setattr(fabric, "_batch_record", record)
+    if commit is not None:
+        monkeypatch.setattr(wl, "_commit_item_locked", commit)
     if store is not None:
         monkeypatch.setattr(batch, "store_specs", store)
     wl.ensure_conductor(CONDUCTOR, goal="drive the fleet")
@@ -273,15 +276,14 @@ def _dispatch(monkeypatch, record: Any, store: Any = None) -> tuple[dict, list[A
     return {"status": reply.status, **json.loads(reply.text)}, spawned
 
 
-def _create_of_w2(handler: Any):
-    real = fabric._batch_record
+def _commit_of_w2(handler: Any):
+    """The store's item write, with *handler* in its place for the item "w 2"."""
+    real = wl._commit_item_locked
 
-    async def record(state, key, body, **kw):
-        if body["action"] == "create" and body["title"] == "w 2":
-            return await handler(state, key, body, **kw)
-        return await real(state, key, body, **kw)
+    def commit(key, item, *args, **kw):
+        return (handler if item.title == "w 2" else real)(key, item, *args, **kw)
 
-    return record
+    return commit
 
 
 def _stored_ids() -> set[str]:
@@ -289,27 +291,41 @@ def _stored_ids() -> set[str]:
 
 
 def test_a_create_that_landed_but_was_answered_refused_is_counted_and_kept(monkeypatch) -> None:
-    real = fabric._batch_record
+    """The log takes none of them, and "w 2" cannot be taken back: it is on the board."""
+    undo, asked = wl.restore_snapshot, []
 
-    async def handler(state, key, body, **kw):
-        await real(state, key, body, **kw)
-        return 503, dict(STUCK)
+    def restore(key, snapshot, **kw):
+        asked.append(kw["created_item"])
+        if wl.read_work_item(key, kw["created_item"]).title == "w 2":
+            raise OSError("eio")
+        undo(key, snapshot, **kw)
 
-    reply, _spawned = _dispatch(monkeypatch, _create_of_w2(handler))
-    items = wl.list_work_items(CONDUCTOR)
-    assert reply["created"] == 3 and reply["not_created_total"] == 0, (
-        [i.item_id for i in wl.list_work_items(CONDUCTOR)],
-        reply["first_item_id"],
-        reply["last_item_id"],
-    )
-    assert {i.item_id for i in items} <= _stored_ids()
-    assert set(batch.queued_item_ids(CONDUCTOR)) == {i.item_id for i in items}
+    monkeypatch.setattr(wl, "restore_snapshot", restore)
+    with monkeypatch.context() as patch:
+        real = fabric.record_rows
+
+        async def unrecorded(*args):
+            patch.setattr(fabric, "on_work_recorded_together", lambda unit, entries: False)
+            await real(*args)
+
+        patch.setattr(creates, "record_rows", unrecorded)
+        reply, _spawned = _dispatch(monkeypatch)
+    (item,) = wl.list_work_items(CONDUCTOR)
+    assert item.title == "w 2" and len(asked) == 3
+    assert (reply["created"], reply["not_created_total"]) == (1, 2), reply
+    assert reply["first_item_id"] == item.item_id
+    assert {row["code"] for row in reply["not_created"]} == {"crew_log_unrecorded"}
+    assert _stored_ids() == set(batch.queued_item_ids(CONDUCTOR)) == {item.item_id}
 
 
 def test_a_create_that_raises_is_named_not_a_500(monkeypatch) -> None:
-    reply, _spawned = _dispatch(monkeypatch, _create_of_w2(_raise(OSError("eio"))))
+    def full(*_a: Any, **_k: Any):
+        raise OSError("eio")
+
+    reply, _spawned = _dispatch(monkeypatch, _commit_of_w2(full))
     assert reply["status"] == 200 and reply["created"] == 2, reply
-    assert reply["not_created"][0]["index"] == 1 and "eio" in reply["not_created"][0]["error"]
+    (refused,) = reply["not_created"]
+    assert (refused["index"], refused["code"]) == (1, "ledger_write_failed")
 
 
 def test_a_failed_trim_of_the_stored_plan_still_queues_the_created_items(monkeypatch) -> None:
@@ -321,9 +337,10 @@ def test_a_failed_trim_of_the_stored_plan_still_queues_the_created_items(monkeyp
             raise OSError("the board volume is full")
         real_store(board, batch_id, template, specs)
 
-    reply, spawned = _dispatch(
-        monkeypatch, _create_of_w2(_raise(RuntimeError("refused"))), store=store
-    )
+    def refused(*_a: Any, **_k: Any):
+        raise RuntimeError("refused")
+
+    reply, spawned = _dispatch(monkeypatch, _commit_of_w2(refused), store=store)
     assert reply["status"] == 200 and reply["created"] == 2 and calls == [3, 2], reply
     assert len(spawned) == 1 and len(batch.queued_item_ids(CONDUCTOR)) == 2
 
@@ -362,10 +379,10 @@ def test_a_bound_item_left_without_its_seed_names_the_steps_that_work() -> None:
 
 def test_a_create_whose_outcome_cannot_be_read_keeps_its_spec(monkeypatch) -> None:
     """Landed, then raised, and the read-back fails too: not known, so not trimmed."""
-    real = fabric._batch_record
+    real = wl._commit_item_locked
 
-    async def landed_then_raised(state, key, body, **kw):
-        await real(state, key, body, **kw)
+    def landed_then_raised(*args: Any, **kw: Any):
+        real(*args, **kw)
         raise OSError("the answer was lost")
 
     def unreadable(key: str, item_id: str, *, strict: bool = False) -> bool:
@@ -374,7 +391,7 @@ def test_a_create_whose_outcome_cannot_be_read_keeps_its_spec(monkeypatch) -> No
         return False
 
     monkeypatch.setattr(fabric, "batch_item_unstarted", unreadable)
-    reply, _spawned = _dispatch(monkeypatch, _create_of_w2(landed_then_raised))
+    reply, _spawned = _dispatch(monkeypatch, _commit_of_w2(landed_then_raised))
     items = {i.item_id for i in wl.list_work_items(CONDUCTOR)}
     assert len(items) == 3 and items <= _stored_ids(), reply  # no item without its spec
     assert reply["not_created"] == [] and reply["not_created_total"] == 0

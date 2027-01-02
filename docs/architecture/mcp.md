@@ -2527,9 +2527,9 @@ gateway start). With it off each is main's:
   fabric-only gateway routes, `POST /api/work-ledger/dispatch`,
   `POST /api/work-ledger/grant-mcp` and `POST /api/agent-ask/watch`, are registered only
   with the switch on (`server_runtime/mcp_routes.py`), so off a caller gets what main
-  answers for a path it does not have; the record route reads `close_worker` only with
-  the switch on, and off the work-ledger read refuses a `batch` query key as an unknown
-  field, as main does.
+  answers for a path it does not have; the record route takes the `settle` action only with
+  the switch on, and off it refuses that body, and the work-ledger read a `batch` query
+  key, as an unknown field, as main does.
 - a tool server's loop is main's: off it does not offload (the loop reads the switch once
   when it starts, `mcp_shared_dispatch._run_stdio_dispatch_loop`, and builds the fabric's
   `mcp_shared_dispatch_fabric.LoopFabric` only on), so every call runs in turn
@@ -2559,19 +2559,25 @@ gateway start). With it off each is main's:
   `events=0` and is a parked call (`mcp_work_eval`) that evaluates for at most
   `CALL_BUDGET_SECS` (120 s) per call and always answers `left` (with `not_evaluated` when
   it stopped early).
-  With `settle` each verdict and close names the bar it was judged against and the `done`
-  report it was judged for (`judged_report`, the `ledger_writes_fabric.report_identity` of
-  that report's content and stamp, taken off the body by `pop_settle_marks`): the store
-  refuses both under the item lock once either was replaced, so an item whose worker
-  withdrew its `done` during the check stays open. A `done` sent again after a lost reply
-  replaces nothing (`docs/system-specs/modules/session-work-ledger.md`).
-  Each settle write is posted once per request id (`mcp_work_once.post_once`, a pass's
-  verdict and close under one deadline); one whose reply stays lost is listed under
-  `write_unknown`, never `write_failed`, since the item may be closed.
-  A check is ended `CHECKS_END_SECS` (240 s) after the call began, so the writes that
-  follow end inside the caller's wait. A check that took `CANCEL_CHECK_SECS` (0.5 s) or
-  more is settled in the next step, so a cancel that came while it ran writes nothing. An item cut short by earlier ones stays in
+  With `settle` the checks run first and their verdicts go to the record route in one
+  write (`action=settle`, at most `SETTLE_ROWS`, 200, in one), which the gateway makes
+  under one hold of the board's lock
+  ([session-work-ledger](../system-specs/modules/session-work-ledger.md)). Each row names
+  the bar it was judged against and the `done` report it was judged for (`judged_report`,
+  `ledger_writes_fabric.report_identity` of that report): the store refuses the row under
+  the item lock once either was replaced, so an item whose worker withdrew its `done`
+  during the check stays open, and the other rows settle. A `done` sent again after a
+  lost reply replaces nothing.
+  A settle write is posted once per request id (`mcp_work_once.post_once`); when its reply
+  stays lost its rows are listed under `write_unknown`, never `write_failed`, since the
+  items may be closed.
+  A check is ended `CHECKS_END_SECS` (240 s) after the call began, so the write that
+  follows ends inside the caller's wait. No step both checks and writes, so a cancel that
+  came while the checks ran writes nothing. An item cut short by earlier ones stays in
   `not_evaluated` with nothing written; one that had the whole call is an `error`.
+  With `close_workers` the reply counts the chats that close by themselves
+  (`worker_closing`) and names those that stay open because the user talks there
+  (`worker_open`).
   The items already judged are taken in a new order each call, after the ones with no
   verdict, so a repeated call that runs out of time reaches each of them.
   On, a `pr_checks` bar with no `repo` is `refused` like a relative `file` path: `gh` would

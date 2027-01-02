@@ -13,9 +13,11 @@ from kiro_crew.dashboard import (
     chat_resume_all,
     transient_resume,
     work_dispatch_batch,
+    worker_closes_fabric,
     worker_orphans,
 )
 from kiro_crew.dashboard import worker_recovery as wr
+from kiro_crew.dashboard.handlers import work_batch_create_fabric, work_unrecorded_fabric
 
 N = 6
 
@@ -42,6 +44,9 @@ def test_start_checks_bound_off_the_loop_and_hands_each_path_its_own(
     async def start_pass(state) -> int:
         return 0
 
+    async def nothing_owed(state) -> None:
+        return None
+
     async def resched(state, got) -> None:
         unbound_seen.append(list(got))
 
@@ -67,6 +72,8 @@ def test_start_checks_bound_off_the_loop_and_hands_each_path_its_own(
     monkeypatch.setattr(wr, "recovery", lambda state: _Rec())
     monkeypatch.setattr(worker_orphans, "report_orphans", no_orphans)
     monkeypatch.setattr(work_dispatch_batch, "restart_unstarted", start_pass)
+    for owed in (work_unrecorded_fabric, worker_closes_fabric, work_batch_create_fabric):
+        monkeypatch.setattr(owed, "resume", nothing_owed)
     monkeypatch.setattr(transient_resume, "reschedule_after_start", resched)
 
     real_to_thread = asyncio.to_thread
