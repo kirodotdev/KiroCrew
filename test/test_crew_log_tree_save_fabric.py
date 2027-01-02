@@ -215,7 +215,6 @@ def test_a_clean_stop_writes_what_is_unsaved_once(
     tree = _started()
     _tell("s-1")
     _tell("s-2")
-    tree._marks["s-1"] = (1, 1, 300, 3, 0, 0, 11, 400, 12, 13)
 
     assert emit.drain_for_shutdown(default_timeout())
     assert emit.drain_for_shutdown(default_timeout())

@@ -402,6 +402,8 @@ def process(tmp_path, _floor_monkeypatch, monkeypatch, request):
 
 def _live(process: _Process, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     steps = [*process.STEPS, *process.chance.choices(process.USUAL, k=20)]
+    # A start goes on from the positions in the tree's checkpoint only after an earlier start.
+    steps.append(process.a_restart.__func__)
     process.chance.shuffle(steps)
     steps += [process.a_tab_opens.__func__, *process.USUAL]
     for at, step in enumerate(steps, 1):
