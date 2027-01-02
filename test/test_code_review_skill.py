@@ -156,7 +156,7 @@ def test_each_brief_forbids_every_write(start: str, end: str) -> None:
     ("needle", "rule"),
     [
         ("posture `critical`: stop", "stops on critical"),
-        ("ends in `blocked`", "reads the spawn floor"),
+        ("contains `blocked:`", "reads the spawn floor"),
         ("say the review would wait in the queue", "says a blocked start waits"),
         ("ask whether to start it now or later", "asks before a blocked start"),
         ("posture `tight`: run the lenses as two `spawn_run` calls", "splits the wave on tight"),

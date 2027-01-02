@@ -38,8 +38,11 @@ goes. Every sub-agent brief below says the same.
    - a pull request: read its diff and description with the host's read-only
      command (on GitHub, `gh pr diff <number>` and `gh pr view <number>`).
 2. Note the base and head commit ids, the files touched and the changed line
-   count (`git diff --stat`). Read the diff and each touched file around its
-   hunks with your read tools.
+   count of the change you picked, never of the bare worktree: `git diff --stat HEAD`
+   for the working diff (add the untracked files' lines), `git diff --stat
+   <base>..<head>` for a range, and the pull request's own additions and
+   deletions (on GitHub, `gh pr view <number> --json additions,deletions,files`).
+   Read the diff and each touched file around its hunks with your read tools.
 3. Over about 2,000 changed lines, say so and propose reviewing it in parts by
    folder. Review one part per run.
 4. Pass the change to sub-agents by its commit ids and the command that prints
@@ -58,7 +61,7 @@ Show the person, before anything runs:
 Call `resource_status` before you show the count, and read it:
 
 - posture `critical`: stop, and say the review waits until memory frees;
-- the `Subagent spawn floor` line ends in `BLOCKED` (new top-level subagents
+- the `Subagent spawn floor` line contains `BLOCKED:` (new top-level subagents
   cannot start now; they wait in the queue): say the review would wait in the
   queue, and ask whether to start it now or later;
 - posture `tight`: run the lenses as two `spawn_run` calls of two lenses each,
@@ -71,7 +74,9 @@ before it spends.
 ## Step 2: one batch of lenses
 
 Make one `spawn_run` call (two on `tight`, see Step 1): `cwd` is the
-repository root, `tasks` has four `{task, label}` entries labelled
+repository root, `task_kind` is `"review"` (so the operator's review model and
+effort apply; a model the person named goes in each task's `model`), `tasks`
+has four `{task, label}` entries labelled
 `correctness`, `security`, `tests` and `project-rules`, and `include_memory`
 and `include_lessons` are both `false`, so no lens inherits this session's
 framing of the change or its lessons. Each task is the shared brief followed
@@ -114,16 +119,21 @@ Lens texts:
 
 ## Step 3: wait for every lens
 
-Wait for every `[Subagent completion event]`. Do not review the change yourself
+Follow the spawn receipt: a batch's results arrive as one
+`[Subagent batch completion event]` digest, not one event per lens, so wait for
+the digest (or the per-run events the receipt names) until every lens has
+reported. Do not review the change yourself
 while you wait. A lens that failed is reported as "not run" with its reason;
 carry on with the rest. Two findings with the same file, line and outcome
 become one finding that names both lenses.
 
 ## Step 4: the reproduce pass
 
-Take the findings, the most serious first, at most ten. Make one `spawn_run`
-call with one task per finding (two at a time on `tight`); `include_memory`
-and `include_lessons` are both `false`. A fresh
+Take the findings, the most serious first, at most ten. With no findings,
+skip this pass and go to Step 5. Otherwise make one `spawn_run` call with one
+task per finding (two at a time on `tight`), with the same `cwd` and
+`task_kind` as Step 2; `include_memory` and `include_lessons` are both
+`false`. A fresh
 sub-agent gets only the finding (file, line, trigger, outcome) and the code:
 the command that prints the change. It never gets the lens's reasoning or the
 name of the lens that found it.
