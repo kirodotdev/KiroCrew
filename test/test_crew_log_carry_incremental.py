@@ -1288,3 +1288,68 @@ def test_units_closed_destroyed_are_neither_closed_again_nor_retried(carrying):
     for entry in named:
         assert not set(gone) & set(entry["data"]["open_units"]), entry["data"]["open_units"]
     assert _closed_by(f"{slot}-s3", f"{slot}-next")
+
+
+#: Which ``previous`` link unit ``u<n>`` records, by the shape of the slot's openers. A
+#: persistent cron job's turn records none.
+_LINK_SHAPES = {
+    "linked": lambda n: True,
+    "unlinked": lambda n: False,
+    "older_unlinked": lambda n: n > 20,
+    "newer_unlinked": lambda n: n <= 20,
+    "every_other_unlinked": lambda n: n % 2 == 0,
+}
+
+
+def _closes_of(unit: str) -> int:
+    return sum(1 for e in _entries_of(unit) if e["type"] == "session/closed")
+
+
+@pytest.mark.parametrize("shape", sorted(_LINK_SHAPES))
+def test_every_older_unit_is_closed_once_with_or_without_previous_links(
+    carrying, monkeypatch, shape
+):
+    """Fail-before (unlinked shapes): the watermark was only found through ``previous``."""
+    queued: list[str] = []
+    real_close = emit._close_superseded
+
+    def counting_close(unit_id, *args, **kwargs):
+        queued.append(unit_id)
+        return real_close(unit_id, *args, **kwargs)
+
+    monkeypatch.setattr(emit, "_close_superseded", counting_close)
+    linked = _LINK_SHAPES[shape]
+    _first_unit()
+    for number in range(2, 41):
+        _prime()
+        _open(f"u{number}", f"u{number - 1}" if linked(number) else "")
+
+    older = [f"u{n}" for n in range(1, 40)]
+    assert {unit: _closes_of(unit) for unit in older} == dict.fromkeys(older, 1)
+    assert sorted(queued) == sorted(older)
+    assert _closes_of("u40") == 0
+
+
+@pytest.mark.parametrize("shape", sorted(_LINK_SHAPES))
+def test_a_backlog_past_one_batch_is_closed_with_or_without_previous_links(carrying, shape):
+    """Units no carry closed yet are taken a batch per carry until none is left."""
+    linked = _LINK_SHAPES[shape]
+    emit.set_session_key_probe(None)
+    _first_unit()
+    for number in range(2, 101):
+        emit.on_session_opened(
+            f"u{number}",
+            agent="kirocrew",
+            slot=SLOT,
+            previous_sid=f"u{number - 1}" if linked(number) else "",
+            session_key=SLOT_SESSION_KEY,
+        )
+    assert_drained()
+    emit.set_session_key_probe(lambda session_id: None)
+
+    for number in range(101, 106):
+        _prime()
+        _open(f"u{number}", f"u{number - 1}" if linked(number) else "")
+
+    older = [f"u{n}" for n in range(1, 105)]
+    assert {unit: _closes_of(unit) for unit in older} == dict.fromkeys(older, 1)

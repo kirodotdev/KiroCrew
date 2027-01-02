@@ -317,11 +317,10 @@ def _fold_held(session_id: str, slot: str) -> "tuple[Any, ...] | None":
     if not _still_slots_newest(session_id, slot):
         return None
     from kiro_crew.crew_log import projection
-    from kiro_crew.crew_log.store import session_units_for_slot
     from kiro_crew.session_ledger import _FOLD_NAME as ledger_fold
 
     tail_before = _unit_tail(session_id)  # before the fold reads the unit
-    older = tuple(unit for unit in session_units_for_slot(slot) if unit != session_id)
+    older = tuple(unit for unit in projection.units_in_succession(slot) if unit != session_id)
     if _older_turn_runs(session_id, slot, older):
         return None
     if older:
@@ -376,7 +375,7 @@ def _fold_held(session_id: str, slot: str) -> "tuple[Any, ...] | None":
         "primed": primed,
         # A unit that could not be read is kept open AND asked again: the watermark does not pass it.
         "retry": [*retry, *unread],
-        "watermark": _durable_previous(session_id),
+        "watermark": _unit_before(session_id, session_id, older),
         "watermark_cap": cap,
         # A deferred unit is not closed, but one the fold read is still tail-checked: an entry it
         # gains before the write would be replaced by this carry.
@@ -555,14 +554,31 @@ def _uncarried_holders(older: "tuple[str, ...]") -> "tuple[frozenset[str], tuple
     return frozenset(kept), tuple(unread)
 
 
+def _unit_before(unit: str, session_id: str, older: "tuple[str, ...]") -> str:
+    """The unit *unit* succeeded: its opening's ``previous``, else the one before it in order.
+
+    Not every opener records the link (a persistent cron job's turn records none), and a carry
+    that found its predecessor only through it would never see its last watermark again. *older*
+    is *session_id*'s older units in succession.
+    """
+    previous = _durable_previous(unit)
+    if previous:
+        return previous
+    if unit == session_id:
+        at = len(older)
+    else:
+        at = older.index(unit) if unit in older else 0
+    return older[at - 1] if at else ""
+
+
 def _settled_units(
     session_id: str, slot: str, older: "tuple[str, ...]"
 ) -> "tuple[frozenset[str], list[str], str, frozenset[str], frozenset[str]]":
     """``(settled, retry, cap, deferred, terminal)``: what a carry does with each unit of *older*.
 
     Only the units after the previous carry's watermark are looked at, at most
-    :data:`_EXAMINED_MAX` of them, oldest first, beside the ones its ``previous`` links reach back
-    to that carry (at most 32) and the few it could not close or read (``open_units``). Behind the
+    :data:`_EXAMINED_MAX` of them, oldest first, beside the ones between the new unit and that
+    carry (:func:`_unit_before`, at most 32) and the few it could not close or read (``open_units``). Behind the
     watermark every unit was dealt with once, closed or left open for an entry no carry holds, and
     is not read again. With no watermark in reach (a carry written before it, or a watermark unit
     retention removed) every older unit counts as after it, so a slot that retains thousands is
@@ -585,12 +601,12 @@ def _settled_units(
 
     chain: list[str] = []
     group = None
-    cursor = _durable_previous(session_id)
+    cursor = _unit_before(session_id, session_id, older)
     for _ in range(projection.CARRY_BASE_PROBES):
         if not cursor:
             break
         chain.append(cursor)
-        before = _durable_previous(cursor)
+        before = _unit_before(cursor, session_id, older)
         at = projection._carried_at((before, cursor), 1) if before else 0
         group = projection._carry_group(cursor, slot, at)
         if group is not None:

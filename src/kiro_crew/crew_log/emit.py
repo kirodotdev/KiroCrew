@@ -125,6 +125,7 @@ from kiro_crew.crew_log.emit_carry import (  # noqa: F401
     _tail_moved,
     _tree_generation,
     _uncarried_holders,
+    _unit_before,
     _unit_tail,
     _write_carries,
     set_session_key_probe,
