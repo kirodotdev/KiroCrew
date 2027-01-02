@@ -527,6 +527,69 @@ def test_a_running_reads_job_switched_to_trust_gains_nothing(agent_sequence):
     assert answers == [True, False]
 
 
+@pytest.mark.parametrize(
+    "started, edited, after",
+    [
+        (job_modes.TRUST, job_modes.NORMAL, False),
+        (job_modes.NORMAL, job_modes.TRUST, False),
+        (job_modes.TRUST, job_modes.TRUST, True),
+        (job_modes.NORMAL, job_modes.NORMAL, True),
+    ],
+    ids=["own-to-normal", "bot-to-own", "own-unchanged", "bot-unchanged"],
+)
+def test_a_running_fire_keeps_to_the_trust_it_started_on(started, edited, after):
+    """The Bot's grant never takes over from the job's own Trust, nor the reverse."""
+    from unittest.mock import patch
+
+    # The Bot's grant holds while the job is on Normal, and is gone once it is on Trust.
+    with patch(
+        "kiro_crew.cron_service.owner_grant.owner_grant_holds",
+        lambda job, execution, config: job.approval_mode == job_modes.NORMAL,
+    ):
+        assert _answers_across_an_edit([], started, edited) == [True, after]
+
+
+def test_a_retry_keeps_to_the_trust_its_fire_started_on():
+    """Set to Normal during the backoff, the fire does not go on under the Bot's grant."""
+    from unittest.mock import patch
+
+    from test_cron_sequence_delivery import _Gateway, _job
+
+    from kiro_crew.acp.client import AcpError
+    from kiro_crew.llm_helpers import ToolApprovalPolicy
+
+    job = _job([], approval_mode=job_modes.TRUST)
+    policies: list = []
+
+    async def _turn(_client, _message, **kwargs):
+        policies.append(kwargs["approval_policy"])
+        return "reply"
+
+    gateway = _Gateway(_turn)  # type: ignore[arg-type]
+    acquire = gateway.gw.sessions.get_or_create.side_effect
+    refused = AcpError("backend throttled the request")
+    refused.transient = True
+    outcomes = [refused]
+
+    async def _acquire(key, **kwargs):
+        if outcomes:
+            raise outcomes.pop()
+        return await acquire(key, **kwargs)
+
+    def _edited_in_the_backoff(_attempt):
+        job.approval_mode = job_modes.NORMAL
+        return 0.0
+
+    gateway.gw.sessions.get_or_create.side_effect = _acquire
+    with (
+        patch("kiro_crew.cron_service.owner_grant.owner_grant_holds", lambda *_a: True),
+        patch("kiro_crew.slack.gateway.transient_retry_delay", _edited_in_the_backoff),
+    ):
+        gateway.fire(job)
+    assert policies == [ToolApprovalPolicy.HOOK_BASED]
+    assert job._cron_retry_started_own is None
+
+
 # ── a grant that ends mid-turn leaves the job's own mode ─────────────
 
 

@@ -108,6 +108,11 @@ async def _cron_run_single(
     session_key, msg = cap.session_key, cap.msg
     cron_execution, cron_memory_store = cap.cron_execution, cap.cron_memory_store
     cron_agent, _default_substituted = cap.cron_agent, cap.default_substituted
+    # Whose Trust this fire started on: the job's own (True) or its Bot's (False). An edit
+    # mid-run never moves it from one to the other, nor does a retry, which keeps what its
+    # first attempt started on. None when it did not start on Trust.
+    _kept_source = getattr(job, "_cron_retry_started_own", None)
+    _started_own: bool | None = _kept_source if isinstance(_kept_source, bool) else None
     # True once ANY prompt has been handed to the provider this
     # invocation. The whole-callback transient retry below is only
     # safe BEFORE dispatch: after it, tools may have run, so a
@@ -355,16 +360,26 @@ async def _cron_run_single(
         # The session's stored policy and a spawn's ``KIROCREW_APPROVAL_MODE`` keep the
         # job's own mode, so no child stores a grant the Bot's Profile could not take
         # back: a child reads the Bot's grant through ``run_mode``, on every request.
+        from kiro_crew.cron_service.fields import effective_job_approval_mode
         from kiro_crew.cron_service.owner_grant import fire_approval_mode
 
         _fire_execution = cron_execution
 
         def _fire_mode(of: Any = job) -> str:
             return fire_approval_mode(
-                of, _fire_execution, live.snapshot() or getattr(self, "_cfg", None)
+                of,
+                _fire_execution,
+                live.snapshot() or getattr(self, "_cfg", None),
+                started_own=_started_own,
             )
 
+        _first_attempt = _started_own is None
+        if _first_attempt:
+            # Before the mode is read, so an edit between the two cannot name the other one.
+            _started_own = effective_job_approval_mode(job.approval_mode) == "auto"
         _single_mode = _fire_mode()
+        if _first_attempt and not _started_own and _single_mode != "auto":
+            _started_own = None
         # Before the session starts, so its start states background jobs on.
         _jobs_settle.admit(session_key)
         _jobs_admitted = True
@@ -1003,6 +1018,7 @@ async def _cron_run_single(
                 # On this run's own key: ``_cron_capture`` would mint a stateless
                 # job a fresh one, and leave this key registered.
                 job._cron_retry_session_key = session_key  # type: ignore[attr-defined]
+                job._cron_retry_started_own = _started_own  # type: ignore[attr-defined]
                 job._cron_rerun_returned = None  # type: ignore[attr-defined]
                 if _live_run is not None:
                     # The dead attempt's record ends here; the retry opens its own, or none.
@@ -1028,6 +1044,7 @@ async def _cron_run_single(
             finally:
                 job._acp_retried = False  # type: ignore[attr-defined]
                 job._cron_retry_session_key = None  # type: ignore[attr-defined]
+                job._cron_retry_started_own = None  # type: ignore[attr-defined]
                 job._cron_rerun_returned = None  # type: ignore[attr-defined]
                 _close_gap = getattr(self.sessions, "close_replay_gap", None)
                 if callable(_close_gap):
@@ -1112,10 +1129,12 @@ async def _cron_run_single(
             await asyncio.sleep(_delay)
             # On this run's own key, as the ACP arm above.
             job._cron_retry_session_key = session_key  # type: ignore[attr-defined]
+            job._cron_retry_started_own = _started_own  # type: ignore[attr-defined]
             try:
                 return await retry(job)
             finally:
                 job._cron_retry_session_key = None  # type: ignore[attr-defined]
+                job._cron_retry_started_own = None  # type: ignore[attr-defined]
         # Not transient, or the run's retries are spent: fall through to
         # dedup + alert + record_failure, as a persistent outage should count.
         logger.exception("Cron job '%s' failed", job.name)
