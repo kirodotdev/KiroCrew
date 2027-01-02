@@ -25,7 +25,7 @@ from test_kas_user_hook_files import _point_hooks_dir, _write_user_hook
 
 from kiro_crew import agent_discovery
 from kiro_crew import hooks as hooks_mod
-from kiro_crew import mcp_discovery_probe_state, mcp_discovery_sse, mcp_tool_names_store
+from kiro_crew import mcp_discovery, mcp_discovery_sse, mcp_tool_names_store
 from kiro_crew.acp import kas_hook_mcp, kas_permissions, kas_secret_storage, runtime_spawn_launch
 from kiro_crew.acp.batch_guard import _auto_approved
 from kiro_crew.acp.fabric_kas_hook_coverage import a_rule_reads_tool_lists
@@ -196,7 +196,7 @@ def test_some_harnesses_mount_a_server_by_its_last_check_and_kiro_agent_does_not
     ]
     before = relay_elements(servers, backend=backend)
     failed = SimpleNamespace(status="error")
-    monkeypatch.setattr(mcp_discovery_probe_state, "probe_metadata", lambda _name: failed)
+    monkeypatch.setattr(mcp_discovery, "probe_metadata", lambda _name: failed)
     monkeypatch.setattr(mcp_discovery_sse, "speaks_only_sse", lambda _url: True)
     assert (relay_elements(servers, backend=backend) != before) is by_check
 

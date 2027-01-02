@@ -1161,6 +1161,7 @@ OFF_PINNED: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.metrics.chat_runtime_share", "record_turn_ended"),
         ("kiro_crew.metrics.chat_runtime_share", "record_turn_started"),
         ("kiro_crew.work_ledger_records", "_stored_concurrency_cap"),
+        ("kiro_crew.work_ledger_writes", "_admit_create_on"),
         ("kiro_crew.workflows.agent_pool", "_run_step"),
     }
 )

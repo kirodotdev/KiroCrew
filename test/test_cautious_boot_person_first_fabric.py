@@ -324,7 +324,7 @@ async def test_a_hook_folder_that_does_not_answer_keeps_no_start_waiting_for_it(
     monkeypatch.setattr(
         fabric, "chats_need_the_answers", lambda: not answers.wait(default_timeout())
     )
-    monkeypatch.setattr(fabric, "CHECK_MAX_SECS", 0.01)
+    monkeypatch.setattr(fabric, "CHECK_MAX_SECS", 0.01)  # flake-ok: the limit the test runs into
     try:
         assert not await fabric.chats_can_do_without()
         with _person_waits():
