@@ -792,6 +792,35 @@ class TestEveryReplyIsAConstant:
             bodies.add(body)
         assert bodies == {b'{"ok": true}'}, bodies
 
+    @pytest.mark.parametrize("error", [RuntimeError, OSError])
+    def test_a_failed_bootstrap_still_gets_the_constant_reply(self, port, monkeypatch, error):
+        """A registration failure is a ``/run`` outcome, not a dropped socket.
+
+        ``handle_run`` re-raises after clearing the marker so the guest stays
+        retryable. An escaping exception closes the connection with no status
+        line, while success, repeat and refusal all answer the constant 200,
+        so the failure is the one outcome a caller can tell apart. The
+        failure belongs in the log -- the exception type only, never a
+        payload value -- and the wire answer does not change.
+        """
+
+        def _fail(body: bytes) -> dict:
+            raise error("amazon-ssm-agent -register exited 1")
+
+        monkeypatch.setattr(hooks, "handle_run", _fail)
+        lines: list[dict] = []
+        monkeypatch.setattr(
+            hooks, "log", lambda event, **fields: lines.append({**fields, "e": event})
+        )
+        request = (
+            b"POST /aws/lambda-microvms/runtime/v1/run HTTP/1.1\r\n"
+            b"Host: g\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"
+        )
+        status, _, body = _ask(port, request)
+        assert status.startswith(b"HTTP/1.1 200"), status
+        assert body == b'{"ok": true}', body
+        assert lines == [{"e": "run.failed", "error": error.__name__}], lines
+
     def test_no_reply_names_the_interpreter(self, port):
         """The stdlib default reads ``BaseHTTP/0.6 Python/3.12.x``."""
         for raw in (
