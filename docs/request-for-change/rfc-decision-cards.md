@@ -25,8 +25,8 @@ superseded-by: []
   maintainer buluoray ([sign-off](https://github.com/kirodotdev/KiroCrew/pull/63047#issuecomment-8239790740)).
 - Amended 2026-12-31: command cards (section 7), and the lines elsewhere that name them. Accepted 2026-12-31 by
   maintainer buluoray ([sign-off](https://github.com/kirodotdev/KiroCrew/pull/63483#issuecomment-8273537776)).
-  The card for a command that waits for approval is built ([#63645](https://github.com/kirodotdev/KiroCrew/pull/63645)); the one for a command to run
-  oneself is not built yet.
+  The card for a command that waits for approval is built ([#63645](https://github.com/kirodotdev/KiroCrew/pull/63645)), and so is the one for a command to run
+  oneself.
 - Code facts are measured with both PRs applied, on top of `8e6e0e5300` (main, 2026-12-28).
 
 ## Summary
@@ -388,8 +388,8 @@ capability_unavailable`. Its body has a field, `confirm_final`, for an answer wi
 ### 7. Command cards
 
 Accepted 2026-12-31 by maintainer buluoray ([sign-off](https://github.com/kirodotdev/KiroCrew/pull/63483#issuecomment-8273537776)). The card for a command
-that waits for approval, with the Bot's picture and colours, is built ([#63645](https://github.com/kirodotdev/KiroCrew/pull/63645)). **The card for a command to run
-oneself is not built yet:** what is said of it below is how it works once it is.
+that waits for approval, with the Bot's picture and colours, is built ([#63645](https://github.com/kirodotdev/KiroCrew/pull/63645)). So is the card for a command to run
+oneself.
 
 The tray also shows two kinds of card that are not decision cards. No app or tool can open or withdraw one. The words
 of a reply open only the second kind, and the next message in that chat ends it. No Bot, app or tool can change the

@@ -1504,9 +1504,10 @@ whenever one exists, so a later message by someone else never changes the creato
 
 The slot holds it on `_attribution` (`attribution.slot_attribution`).
 `attribution.stamp_creator` records the creating actor where a session is
-created; `stamp_creator_if_fresh` records the sender of the first accepted user
+created, a person's fork included; `stamp_creator_if_fresh` records the sender of the first accepted user
 message of a slot no creation path stamped, and only when the slot holds no user
-turn yet. The metadata codec's `attribution` row writes it on both save forms and
+turn yet. A stored session that names no creator stays so, and it
+puts no command to run oneself in the decision tray. The metadata codec's `attribution` row writes it on both save forms and
 reads it back on every hydration purpose. No writer lists the key as owned, so a
 save that does not write it carries the stored value through
 `history.carry_unowned_metadata`, and the whole line is replaced atomically by the

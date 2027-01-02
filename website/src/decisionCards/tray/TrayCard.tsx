@@ -57,7 +57,7 @@ export interface TrayCardProps {
   openW: number
   room: number
   titleId: string
-  done: { label: string; declined?: boolean; refused?: boolean; over?: boolean; receipt?: ReactNode } | null
+  done: { label: string; declined?: boolean; refused?: boolean; over?: boolean; own?: boolean; receipt?: ReactNode } | null
   /** The answer last pressed on it, which the gateway would not take. */
   pressed?: string
   /** The answers picked and not sent, by question, for as long as each card waits. */
@@ -273,7 +273,7 @@ export function TrayCard(props: TrayCardProps) {
           {lookOf(card) && !command && <div aria-hidden data-testid="decision-card-shade" className="absolute inset-0 z-[2] pointer-events-none [[data-mode=dark]_&]:bg-black/10" />}
           {/* Beside the open card it is part of the dimmed page, its buttons with it: none of them has a look of its own there. How much goes by where the row stands, never on a time of its own. */}
           <div aria-hidden data-testid="decision-card-dim" className={`absolute inset-0 z-[2] pointer-events-none ${DIM}`} style={{ opacity: `var(${BESIDE_VAR}, 0)` }} />
-          {stage === 'done' && done && <DoneFace answer={done.label} botName={bot.name} reduced={reduced} declined={done.declined} refused={done.refused} over={done.over} receipt={done.receipt} />}
+          {stage === 'done' && done && <DoneFace answer={done.label} botName={bot.name} reduced={reduced} declined={done.declined} refused={done.refused} over={done.over} own={done.own} receipt={done.receipt} />}
         </div>
         <div ref={line} aria-hidden data-testid="decision-card-asked" className={`${ASKED_CARD} ${lined ? 'border-danger' : 'border-transparent'}`} style={{ transition: askTurn(reduced, /* phantom-class-ok: a CSS property, not a class */ 'border-color') }} onTransitionEnd={() => { if (!lined) unlight() }} />
       </article>

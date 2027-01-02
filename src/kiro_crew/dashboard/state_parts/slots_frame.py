@@ -1333,6 +1333,10 @@ def _finish_rows(
         from kiro_crew.slack.code_channels.dashboard_view import with_code_channels
 
         out = with_code_channels(out)
+    if include_check_status:
+        from kiro_crew.dashboard.run_yourself_fence import with_handed_commands
+
+        out = with_handed_commands(out, self._slots)
     return out
 
 
@@ -1415,7 +1419,8 @@ def serialize_slot_views(
     ``owner`` is False (no owner socket to build it for), and ``dashboard_user``
     is empty when ``user`` is False (nobody reads that view this pass).
 
-    The three views the broadcast ships differ ONLY in each slot's
+    The owner's view alone also has ``run_yourself`` (``run_yourself_fence.py``), added
+    after the pass. Else the three views the broadcast ships differ ONLY in each slot's
     ``source_links`` field -- the audience gates are read nowhere else in the
     summary (see ``_ChatSlot.source_links_view``). Serializing the list three
     times therefore ran the per-slot projection body (last-message markdown
@@ -1435,6 +1440,7 @@ def serialize_slot_views(
     tests, or a slot closed between the two loops) is carried over unchanged.
     """
     bare = self.serialize_slots()
+    from kiro_crew.dashboard.run_yourself_fence import with_handed_commands
     from kiro_crew.slack.code_channels.dashboard_view import (
         code_channel_views,
         with_code_channels,
@@ -1449,7 +1455,10 @@ def serialize_slot_views(
             else []
         ),
         (
-            with_code_channels(self._reproject_slots(bare, include_check_status=True), views)
+            with_handed_commands(
+                with_code_channels(self._reproject_slots(bare, include_check_status=True), views),
+                self._slots,
+            )
             if owner
             else None
         ),
