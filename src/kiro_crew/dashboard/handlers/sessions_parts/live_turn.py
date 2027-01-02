@@ -34,6 +34,7 @@ from kiro_crew.dashboard.handlers.sessions_parts.app_scope import (
 )
 from kiro_crew.dashboard.interaction_coordinator import _slot_decision, is_override_record
 from kiro_crew.dashboard.state import DashboardState, _displaying_slot
+from kiro_crew.platform_compat import awake_now
 from kiro_crew.validation_parts.core_agent_schemas import SPAWN_BATCH_MEMBERS_MAX
 
 # The family logs under the facade's name, which log filters and caplog assertions key on.
@@ -691,7 +692,10 @@ def _subagent_activity_at(
     manager = getattr(state, "subagents", None)
     if manager is None:
         return None
-    now = time.monotonic()
+    # A run's ``_last_activity_mono`` is on ``awake_now``; the heartbeat takes a
+    # ``time.monotonic()`` stamp, so the age is carried across, as on Windows the
+    # two clocks part by every sleep.
+    now = awake_now()
     latest: float | None = None
     for agent_id in ids:
         if not isinstance(agent_id, str) or not agent_id:
@@ -717,7 +721,7 @@ def _subagent_activity_at(
             if now - float(moved) < model_window:
                 return None
             latest = float(moved) if latest is None else max(latest, float(moved))
-    return latest
+    return None if latest is None else time.monotonic() - max(0.0, now - latest)
 
 
 def _wait_end_reason(state, slot, wait_id: str, provider: Any) -> str | None:

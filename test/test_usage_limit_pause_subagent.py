@@ -382,11 +382,7 @@ async def test_the_wait_is_outside_both_execution_budgets(monkeypatch):
     from types import SimpleNamespace
 
     now = [1_000.0]
-    monkeypatch.setattr(
-        usage_limit_park,
-        "time",
-        SimpleNamespace(monotonic=lambda: now[0], time=lambda: time.time()),
-    )
+    monkeypatch.setattr(usage_limit_park, "awake_now", lambda: now[0])
     monkeypatch.setattr(
         usage_limit_park.asyncio,
         "get_running_loop",

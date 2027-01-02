@@ -20,6 +20,7 @@ from subagent_helpers import _mock_ctx_builder, _mock_sessions
 from kiro_crew.acp.types import AcpPromptStats
 from kiro_crew.execution_context import execution_for_store
 from kiro_crew.hooks import TOOL_ALLOW, ToolHookResult
+from kiro_crew.platform_compat import awake_now
 from kiro_crew.providers.base import (
     EVENT_COMPLETE,
     EVENT_PERMISSION_REQUEST,
@@ -497,7 +498,7 @@ def _executing(run_id: str, elapsed_secs: float) -> SubagentInfo:
     info = SubagentInfo(id=run_id, task="build the thing", agent="worker")
     info.turns = 1
     info.last_activity = time.time()
-    info._exec_started_mono = time.monotonic() - elapsed_secs
+    info._exec_started_mono = awake_now() - elapsed_secs
     return info
 
 
@@ -537,7 +538,7 @@ async def test_a_run_that_captured_no_deadline_keeps_none_after_a_reload() -> No
     between_attempts.turns = 1
     between_attempts.last_activity = time.time()
     between_attempts._deadline_captured = True
-    between_attempts._started_mono = time.monotonic() - 7200
+    between_attempts._started_mono = awake_now() - 7200
     for info in (started, between_attempts):
         manager._agents[info.id] = info
 

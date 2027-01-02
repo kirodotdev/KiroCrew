@@ -744,6 +744,7 @@ async def test_cancel_recovery_slot_wait_survives_a_forward_wall_clock_step():
         patch("kiro_crew.subagent.Stats"),
         patch("kiro_crew.subagent.sel"),
         patch("kiro_crew.subagent.time", clock),
+        patch("kiro_crew.subagent.awake_now", clock.monotonic),
     ):
         info = mgr.spawn("recovery under a wall-clock step")
         assert info is not None
@@ -798,6 +799,7 @@ async def test_cancel_recovery_slot_wait_without_a_clock_step_gives_up_at_its_de
         patch("kiro_crew.subagent.Stats"),
         patch("kiro_crew.subagent.sel"),
         patch("kiro_crew.subagent.time", clock),
+        patch("kiro_crew.subagent.awake_now", clock.monotonic),
         patch("kiro_crew.subagent._RECOVERY_SLOT_WAIT_SECS", give_up),
     ):
         info = mgr.spawn("recovery that never finds a slot")

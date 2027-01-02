@@ -1,7 +1,7 @@
 """A host sleep must not read as idle time on a running subagent.
 
 The reaper's other ages (startup, first prompt, run deadline) are measured on the
-monotonic clock. The idle-stall flag read ``time.time() - last_activity``, so a
+monotonic clock (``awake_now``, which is ``time.monotonic()`` off Windows). The idle-stall flag read ``time.time() - last_activity``, so a
 sleep that moved the wall clock but not the monotonic clock marked every running
 subagent stalled two sweeps after wake.
 """
@@ -41,6 +41,7 @@ async def _two_sweeps(mgr: SubagentManager, info: SubagentInfo, wall: float, mon
     clock = SimpleNamespace(time=lambda: wall, monotonic=lambda: mono)
     with (
         patch("kiro_crew.subagent.time", clock),
+        patch("kiro_crew.subagent.awake_now", lambda: clock.monotonic()),
         patch("kiro_crew.subagent.record_slow_command"),
     ):
         await mgr._maybe_flag_stall(info.id, info, wall)
@@ -82,6 +83,9 @@ def test_a_reconnect_snapshot_reports_the_same_span_as_the_live_stall() -> None:
     info = _running_info()
     info.stalled = True
     clock = SimpleNamespace(time=lambda: _WALL0 + 360 + 3_600, monotonic=lambda: _MONO0 + 360)
-    with patch("kiro_crew.dashboard.ws.time", clock):
+    with (
+        patch("kiro_crew.dashboard.ws.time", clock),
+        patch("kiro_crew.platform_compat.awake_now", clock.monotonic),
+    ):
         data = build_subagent_snapshot(info, now=_WALL0 + 360 + 3_600)
     assert data["idle_secs"] == 360

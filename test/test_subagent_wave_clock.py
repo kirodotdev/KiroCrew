@@ -37,7 +37,9 @@ _PARENT = "dashboard:chat-7"
 
 
 class _SteppedClock:
-    """The ``time`` module with its wall clock and its monotonic clock offset."""
+    """The ``time`` module with its wall clock and its monotonic clock offset.
+
+    The stamps and sweeps read ``awake_now``, which is the monotonic clock here."""
 
     def __init__(self) -> None:
         self.wall = 0.0
@@ -76,7 +78,10 @@ async def _hold_one_member(clock: _SteppedClock) -> tuple[SubagentManager, Subag
     finished = _member("m1", done=True)
     for info in (finished, _member("m2", done=False), _member("m3", done=False)):
         mgr._agents[info.id] = info
-    with patch("kiro_crew.slack.gateway.time", clock):
+    with (
+        patch("kiro_crew.slack.gateway.time", clock),
+        patch("kiro_crew.slack.gateway.platform_compat.awake_now", clock.monotonic),
+    ):
         await done_cb(finished)
     assert finished._digest_held, "the closure did not hold the finished member for the digest"
     return mgr, finished
@@ -104,6 +109,7 @@ async def _reaper_tick(
             patch.object(sa, "compact_cost_log"),
             patch.object(sa, "prune_stale_tombstones", MagicMock(return_value=0)),
             patch.object(sa, "time", clock),
+            patch.object(sa, "awake_now", clock.monotonic),
             patch.object(mgr, "_sample_live_costs"),
             patch.object(mgr, "_sweep_conversations_async", new=AsyncMock()),
             patch.object(mgr, "retry_owed_teardown_sweeps", new=AsyncMock()),
@@ -198,7 +204,11 @@ _PROGRESS_WRITERS = ["lost-submission", "refused-spawn", "unreadable-execution-r
 
 async def _count_one_submission(mgr: SubagentManager, clock: _SteppedClock, writer: str) -> None:
     """Count one submission of a three-member wave through *writer*, stamping *clock*."""
-    with patch.object(sa, "time", clock), patch.object(sa, "sel"):
+    with (
+        patch.object(sa, "time", clock),
+        patch.object(sa, "awake_now", clock.monotonic),
+        patch.object(sa, "sel"),
+    ):
         if writer == "lost-submission":
             mgr.record_lost_submission(_WAVE, 3, "never arrived")
         elif writer == "refused-spawn":

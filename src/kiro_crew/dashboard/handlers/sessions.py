@@ -427,6 +427,7 @@ if TYPE_CHECKING:
     from kiro_crew.kiro_prerequisite import identity_stamp_mismatch  # noqa: F401
     from kiro_crew.kiro_prerequisite import spawn_supervised_oneshot  # noqa: F401
     from kiro_crew.platform_compat import _SUBPROCESS_NO_WINDOW  # noqa: F401
+    from kiro_crew.platform_compat import awake_now  # noqa: F401
     from kiro_crew.platform_compat import kill_and_reap  # noqa: F401
     from kiro_crew.sandbox import cgroup_scope_argv  # noqa: F401
     from kiro_crew.sandbox_wrap import held_wrap  # noqa: F401

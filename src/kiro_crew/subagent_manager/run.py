@@ -15,6 +15,7 @@ from ..constants import DENY_CAUSE_SURFACE_POLICY
 from ..hooks import permission_pre_tool_block
 from ..late_approvals import LateApprovals
 from ..metrics import events as metric_events
+from ..platform_compat import awake_now
 from ..subagent_persistence import (
     publish_live_cleanup_identity,
     remember_live_cleanup_identity,
@@ -183,7 +184,7 @@ class _ApprovalPrompt:
             # Not for a card the run went on from: it can be held at another one now.
             self._info._awaiting_approval = False
             self._info.last_activity = _time.time()
-            self._info._last_activity_mono = _time.monotonic()
+            self._info._last_activity_mono = awake_now()
         self._run._record_crew_log_approval_decided(
             origin, approval_id=approval_id, decision=decision, by=by, cause=cause
         )
@@ -204,7 +205,7 @@ def _late_approvals_of(info: SubagentInfo) -> LateApprovals:
     def _waiting(waits: bool) -> None:
         info._awaiting_approval = waits
         info.last_activity = _time.time()
-        info._last_activity_mono = _time.monotonic()
+        info._last_activity_mono = awake_now()
 
     # A message another person steers into the run changes one of these two.
     return LateApprovals(

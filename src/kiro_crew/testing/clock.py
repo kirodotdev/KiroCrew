@@ -466,8 +466,9 @@ class ManualClock:
         """Replace ``module``'s own clock names with this clock, through ``monkeypatch``.
 
         ``time=True`` replaces a binding of the ``time`` module under any name
-        (``import time``, ``import time as t``) and a binding of one of its
-        clock readers (``from time import monotonic``). ``datetime=True``
+        (``import time``, ``import time as t``), a binding of one of its
+        clock readers (``from time import monotonic``) and of
+        ``platform_compat.awake_now``, read as the monotonic clock. ``datetime=True``
         replaces a binding of the ``datetime`` module, of ``datetime.datetime``
         and of ``datetime.date``. Returns the names it patched, sorted.
 
@@ -530,6 +531,10 @@ class ManualClock:
                     patches.append((attr, replacement))
                     found.add(kind)
                     break
+            else:
+                if time and _is_awake_now(value):
+                    patches.append((attr, stand_in.monotonic))
+                    found.add("time")
         missing = [k for k, on in (("time", time), ("datetime", datetime)) if on and k not in found]
         if missing:
             raise ValueError(
@@ -539,6 +544,19 @@ class ManualClock:
         for attr, replacement in patches:
             monkeypatch.setattr(module, attr, replacement)
         return tuple(sorted(attr for attr, _ in patches))
+
+
+def _is_awake_now(value: object) -> bool:
+    """Whether *value* is ``platform_compat.awake_now``, told by name.
+
+    It is ``time.monotonic()`` on a host that never sleeps, which is the host this
+    clock models. Matched by name so these helpers import only the standard library.
+    """
+    return (
+        callable(value)
+        and getattr(value, "__module__", None) == "kiro_crew.platform_compat_runtime"
+        and getattr(value, "__qualname__", None) == "awake_now"
+    )
 
 
 def _kind_of(stand_in: object) -> str:

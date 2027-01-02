@@ -17,8 +17,6 @@ from kiro_crew.subagent_cost import learned_settled_for
 from kiro_crew.subagent_mcp_roster import session_mcp_roster_gb
 
 if TYPE_CHECKING:
-    import time
-
     from kiro_crew.subagent import (
         _HOST_READ_OFF_LOOP_SECS,
         _RSS_SAMPLES_TO_SETTLE,
@@ -29,6 +27,7 @@ if TYPE_CHECKING:
         Mapping,
         SubagentInfo,
         asyncio,
+        awake_now,
         check_memory_available,
         platform_compat,
         pop_memory_check_cause,
@@ -224,8 +223,8 @@ def _row_settled(info: SubagentInfo, now: float) -> bool:
     the exception :func:`_owes_price_once_settled` handles).
 
     Two sweeps measured it, or (where nothing can measure it) its current
-    process's own session answered ``_SETTLE_AFTER_SECS`` ago, on the monotonic
-    clock so a laptop's sleep does not settle every row at once.
+    process's own session answered ``_SETTLE_AFTER_SECS`` ago, on ``awake_now``
+    so a laptop's sleep does not settle every row at once.
     """
     if info._rss_samples >= _RSS_SAMPLES_TO_SETTLE:
         return True
@@ -283,7 +282,7 @@ def _settled_runtime_hold_gb(
     reserve charges the same rows (:func:`_startup_memory_reserve_gb`); host
     memory sizing subtracts it through ``SubagentManager.settled_runtime_hold_gb``.
     """
-    clock = time.monotonic() if now is None else now
+    clock = awake_now() if now is None else now
     cost = max(0.0, cost_gb)
     return sum(
         _row_start_price_gb(info, cost, settled_gb)
@@ -379,7 +378,7 @@ def _startup_memory_reserve_gb(
     servers it launched included -- so pricing a start at it held ordinary
     spawns at 10 GB+ on a laptop while the runtime itself needs a fraction.
     """
-    clock = time.monotonic() if now is None else now
+    clock = awake_now() if now is None else now
     live = [info for info in agents if not info.done and not info.queued]
     cost = max(0.0, cost_gb)
     unregistered = max(0, running_count - sum(not info._slot_released for info in live))

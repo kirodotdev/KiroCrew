@@ -53,6 +53,7 @@ if TYPE_CHECKING:
         _timeout_context,
         acp_error_is_session_not_found,
         append_fallback_story,
+        awake_now,
         clear_leaked_process,
         failure_name,
         has_dashboard_surface,
@@ -1004,7 +1005,7 @@ async def _touch_activity_impl(self: RunEventCoordinator, info: SubagentInfo) ->
     running-card drops the "stalled" warning the moment work resumes.
     """
     info.last_activity = time.time()
-    info._last_activity_mono = time.monotonic()
+    info._last_activity_mono = awake_now()
     info._stall_suspect_at = 0.0  # activity resets the 2-sweep confirmation
     # Retire the oracle so the next suspicion samples a fresh baseline rather
     # than differencing against counters from before this activity, and bump

@@ -13,11 +13,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import math
-import time
 from collections.abc import Iterator
 from typing import Any
 
 from kiro_crew.limit_reset import MAX_RESET_AHEAD_SECS
+from kiro_crew.platform_compat import awake_now
 
 #: How far the reaper's deadline moves out while a run waits: past any reset a limit
 #: can name (``MAX_RESET_AHEAD_SECS``) plus a day for the staged wake and the lane.
@@ -35,7 +35,7 @@ def _execution_budget_paused(info: Any) -> Iterator[None]:
     then set to its old value plus the time the wait took.
     """
     loop = asyncio.get_running_loop()
-    started = time.monotonic()
+    started = awake_now()
     deadline: Any = getattr(info, "_exec_timeout", None)
     when = deadline.when() if deadline is not None else None
     remaining = None if when is None else max(0.0, when - loop.time())
@@ -49,7 +49,7 @@ def _execution_budget_paused(info: Any) -> Iterator[None]:
     try:
         yield
     finally:
-        waited = time.monotonic() - started
+        waited = awake_now() - started
         info._exec_paused_secs += waited
         info._exec_pause_started_mono = None
         if owns_budget:

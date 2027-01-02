@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from aiohttp import web
 
+from kiro_crew.dashboard.handlers import sessions
 from kiro_crew.dashboard.handlers.sessions import api_session_keepalive
 from kiro_crew.dashboard.handlers.sessions_parts import live_turn
 
@@ -39,10 +40,33 @@ class _Sessions:
         return self._provider if key == "known" else None
 
 
+#: Now on both clocks the reader reads, pinned for every test (:func:`_pinned_clocks`).
+_NOW = 100_000.0
+
+
+class _PinnedTime:
+    """``time`` whose ``monotonic()`` reads *mono*; the rest is the real module."""
+
+    def __init__(self, mono: float) -> None:
+        self._mono = mono
+
+    def monotonic(self) -> float:
+        return self._mono
+
+    def __getattr__(self, name: str):
+        return getattr(time, name)
+
+
+@pytest.fixture(autouse=True)
+def _pinned_clocks(_floor_monkeypatch):
+    """Both clocks at ``_NOW``, so a stamp crosses from ``awake_now`` unchanged."""
+    _floor_monkeypatch.setattr(live_turn, "awake_now", lambda: _NOW)
+    _floor_monkeypatch.setattr(sessions, "time", _PinnedTime(_NOW))
+
+
 def _ago(secs: float) -> float:
-    """A monotonic stamp *secs* back on the clock the reader itself reads; every
-    margin in this file is minutes wide, so the call's own elapsed time is noise."""
-    return time.monotonic() - secs  # flake-ok: stamp relative to the reader's own clock
+    """A stamp *secs* back on the run's activity clock (``awake_now``)."""
+    return _NOW - secs
 
 
 #: A stamp far enough back to be past the model-wait window (1800 s by default).
@@ -254,3 +278,17 @@ def test_the_model_window_is_the_session_handles_watchdog_snapshot():
     )
     assert provider.beats == [("tc", moved)]
     assert live_turn._model_think_window(_Provider()) == WatchdogSettings().model_silent_probe_secs
+
+
+def test_a_stamp_on_the_awake_clock_reaches_the_call_as_its_age(monkeypatch):
+    """A run's activity stamp is on ``awake_now``, which a Windows sleep does not move;
+    the call's timer takes a ``time.monotonic()`` stamp, which it does. The age the
+    child was quiet while awake is what crosses, so a sleep is not read as silence."""
+    monkeypatch.setattr(live_turn, "awake_now", lambda: 1_000.0 + 2_000.0)
+    monkeypatch.setattr(sessions, "time", _PinnedTime(1_000.0 + 2_000.0 + 8 * 3600.0))
+    children = {"a1": _child(_last_activity_mono=1_000.0)}
+    provider = _Provider()
+    live_turn._note_tool_heartbeat(
+        _state(children), "known", provider, {"tool_call_id": "tc", "subagent_ids": ["a1"]}
+    )
+    assert provider.beats == [("tc", 1_000.0 + 8 * 3600.0)]

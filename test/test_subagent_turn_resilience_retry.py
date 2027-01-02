@@ -28,6 +28,7 @@ from subagent_turn_resilience_helpers import (  # noqa: F401 -- the autouse fixt
 
 from kiro_crew.acp.transport_errors import AcpError
 from kiro_crew.llm_helpers import TRANSIENT_RETRIES
+from kiro_crew.platform_compat import awake_now
 from kiro_crew.providers.base import EVENT_COMPLETE
 from kiro_crew.subagent import (
     _TRANSIENT_CONTINUE_MSG,
@@ -464,7 +465,7 @@ async def test_reaper_enforces_the_captured_deadline_from_execution_start(monkey
     (``_exec_started_mono`` cleared) uses registration age against its captured deadline."""
     mgr = SubagentManager(sessions=MagicMock(), ctx_builder=MagicMock(), default_timeout=60)
     now = time.time()
-    mono_now = time.monotonic()
+    mono_now = awake_now()
 
     def _register(
         agent_id: str,
@@ -473,7 +474,7 @@ async def test_reaper_enforces_the_captured_deadline_from_execution_start(monkey
         *,
         registered_ago: float = 4000.0,
     ) -> SubagentInfo:
-        # The reaper reads the monotonic clock (``_started_mono``,
+        # The reaper reads ``awake_now`` (``_started_mono``,
         # ``_exec_started_mono``); the wall-clock twins are set the same way for
         # the readers that still report them.
         info = SubagentInfo(

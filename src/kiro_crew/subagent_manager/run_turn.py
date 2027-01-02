@@ -76,6 +76,7 @@ if TYPE_CHECKING:
         annotate_model_fallback,
         apply_completion_keep,
         attach_fallback_story,
+        awake_now,
         classify_stop_reason,
         configured_fallback_chain,
         evict_completed_agents,
@@ -112,11 +113,10 @@ async def _run_inner_impl(
     setattr(info, "_session_provider", "")
     setattr(info, "_session_cwd", "")
     setattr(info, "_session_codex_home", "")
-    # Mark the real start of execution BEFORE any await so the startup
-    # watchdog measures from here, not from registration (which may include
-    # an arbitrary spawn-approval wait). Must be the first statement.
+    # Mark the real start BEFORE any await (it must stay the first statement), so the
+    # startup watchdog measures from here, not from registration and its approval wait.
     info._exec_started = time.time()
-    info._exec_started_mono = time.monotonic()
+    info._exec_started_mono = awake_now()
     info._exec_paused_secs = 0.0
     info._exec_pause_started_mono = None
     info._first_stream_started = None
@@ -335,7 +335,7 @@ async def _run_inner_impl(
         await asyncio.to_thread(inherit_snapshot, session_key, info.parent_session_key)
     if info.keep:
         self._manager._sessions.mark_continuable(session_key)
-        self._manager._conversations[session_key] = time.monotonic()
+        self._manager._conversations[session_key] = awake_now()
     # The parent's shared runtime carries its workspace server, so a remote
     # child gets its own; a start priced shared takes the top-up below. A KAS
     # parent's process holds a bounded number of children; the check reserves the

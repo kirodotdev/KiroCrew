@@ -18,6 +18,7 @@ import pytest
 from subagent_coverage_helpers import _info, _manager
 
 from kiro_crew import subagent as sa
+from kiro_crew.platform_compat import awake_now
 from kiro_crew.subagent import SubagentInfo, SubagentManager
 from kiro_crew.testing.wait import async_wait_until
 
@@ -330,7 +331,8 @@ class _SteppedClock:
         return time.time() + self.wall
 
     def monotonic(self) -> float:
-        return time.monotonic() + self.mono
+        # ``awake_now`` underneath: the reaper's stamps and readings are on it.
+        return awake_now() + self.mono
 
     def __getattr__(self, name: str) -> object:
         return getattr(time, name)
@@ -346,6 +348,7 @@ async def _reaper_ticks(mgr: SubagentManager, clock: _SteppedClock) -> tuple[Asy
         patch.object(sa, "compact_cost_log"),
         patch.object(sa, "prune_stale_tombstones", MagicMock(return_value=0)),
         patch.object(sa, "time", clock),
+        patch.object(sa, "awake_now", clock.monotonic),
         patch.object(mgr, "_sample_live_costs"),
         patch.object(mgr, "_sweep_stuck_waves_async", new=AsyncMock()),
         patch.object(mgr, "_sweep_digest_holds_async", new=AsyncMock()),
@@ -380,7 +383,7 @@ def _registered_run(mgr: SubagentManager, age_secs: float) -> SubagentInfo:
     timeout applies to it."""
     born = time.time() - age_secs
     info = _info("run01", started=born)
-    info._started_mono = time.monotonic() - age_secs
+    info._started_mono = awake_now() - age_secs
     info.turns = 3
     info._exec_started = born
     info._first_stream_started = born

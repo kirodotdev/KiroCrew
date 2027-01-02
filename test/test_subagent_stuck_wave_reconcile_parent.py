@@ -18,7 +18,6 @@ is the digest injections the parent chat receives.
 from __future__ import annotations
 
 import asyncio
-import time
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -34,6 +33,7 @@ from subagent_scale_helpers import (  # noqa: F401 -- the autouse fixture regist
     _mock_sessions,
 )
 
+from kiro_crew.platform_compat import awake_now
 from kiro_crew.subagent import (
     _WAVE_STUCK_SECS,
     DIGEST_HOLD_SECS,
@@ -96,7 +96,7 @@ async def _settle(mgr: SubagentManager) -> None:
 
 async def _stuck_sweep(mgr: SubagentManager) -> None:
     """The reaper's stuck-wave sweep, run once the wave made no progress for the window."""
-    await mgr._sweep_stuck_waves_async(time.monotonic() + _WAVE_STUCK_SECS + 5)
+    await mgr._sweep_stuck_waves_async(awake_now() + _WAVE_STUCK_SECS + 5)
     await _settle(mgr)
 
 
@@ -158,14 +158,14 @@ async def test_a_wave_whose_finished_cards_were_cleared_reports_its_close_to_its
     # (``admission/gate.py``): the third never arrived.
     mgr._batch_submitted[WAVE] = [2, 3]
     mgr._batch_owner[WAVE] = ("", PARENT)
-    mgr._batch_progress_ts[WAVE] = time.monotonic()
+    mgr._batch_progress_ts[WAVE] = awake_now()
     injected: list[str] = []
     p1, p2, p3, p4 = _patches(injected)
     try:
         with p1, p2, p3, p4:
             for info in finished:
                 await mgr._on_done(info)
-            await mgr._sweep_digest_holds_async(time.monotonic() + DIGEST_HOLD_SECS + 5)
+            await mgr._sweep_digest_holds_async(awake_now() + DIGEST_HOLD_SECS + 5)
             await _settle(mgr)
             assert len(injected) == 1 and "2 of 3 delivered" in injected[0]
             for info in finished:

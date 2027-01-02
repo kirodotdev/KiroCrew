@@ -1323,7 +1323,7 @@ async def fire_prompt_hooks(
     # and stall checks skip the run while they run, the startup clock does not
     # count them, and the activity clock restarts when they end, on every exit.
     info._prompt_hooks_running = True
-    _hooks_t0 = _sa.time.monotonic()
+    _hooks_t0 = _sa.awake_now()
     try:
         _hook_prefix = await prompt_hook_prefix(
             self._manager.hook_store,
@@ -1336,9 +1336,9 @@ async def fire_prompt_hooks(
             acp_session_id=_acp_sid if isinstance(_acp_sid, str) and _acp_sid else None,
         )
     finally:
-        info._prompt_hooks_secs += _sa.time.monotonic() - _hooks_t0
+        info._prompt_hooks_secs += _sa.awake_now() - _hooks_t0
         info.last_activity = _sa.time.time()
-        info._last_activity_mono = _sa.time.monotonic()
+        info._last_activity_mono = _sa.awake_now()
         info._prompt_hooks_running = False
     return _hook_prefix
 

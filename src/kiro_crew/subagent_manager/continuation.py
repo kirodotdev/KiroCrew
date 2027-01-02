@@ -106,6 +106,7 @@ if TYPE_CHECKING:
         _subagents_dir,
         agent_dir_for_display,
         asyncio,
+        awake_now,
         logger,
         read_state,
         sel,
@@ -460,15 +461,13 @@ class ContinuationCoordinator(ManagerComponent):
             # report retryable failure so continue_conversation rolls it back.
             self._manager._sessions.mark_continuable(conv_key)
             self._manager._conversations[conv_key] = (
-                last_used if last_used is not None else time.monotonic()
+                last_used if last_used is not None else awake_now()
             )
             return self._persistence.RetentionPromotionResult.RETRYABLE
         if result is not self._persistence.RetentionPromotionResult.PROMOTED:
             return result
         self._manager._sessions.mark_continuable(conv_key)
-        self._manager._conversations[conv_key] = (
-            last_used if last_used is not None else time.monotonic()
-        )
+        self._manager._conversations[conv_key] = last_used if last_used is not None else awake_now()
         return result
 
     def _scan_keep_states_impl(self) -> list[tuple[str, str, str, str, str, float]]:
@@ -587,12 +586,12 @@ class ContinuationCoordinator(ManagerComponent):
             if not self._manager._sessions.resumable_sid(conv_key):
                 continue
             self._manager._sessions.mark_continuable(conv_key)
-            # The stored stamp is wall-clock and the registry is monotonic, so
+            # The stored stamp is wall-clock and the registry is on ``awake_now``, so
             # the conversation's AGE is carried across. A stamp in the future
             # (the clock stepped back after it was written) reads as age 0: it
             # can neither release the conversation early nor keep it past its TTL.
             age = max(0.0, time.time() - last_used) if last_used else 0.0
-            self._manager._conversations[conv_key] = time.monotonic() - age
+            self._manager._conversations[conv_key] = awake_now() - age
             seeded += 1
             # Cooperative yield: keep restart cold-start turns responsive
             # while a large keep batch seeds (one small file write each).
@@ -1499,14 +1498,15 @@ class ContinuationCoordinator(ManagerComponent):
         # while the default is 0, ahead of a run that captures a deadline set meanwhile.
         while not (info._deadline_captured or info.timeout_secs) and not info.done:
             await asyncio.sleep(self._manager._FOLLOWUP_POLL_SECS)
-        # Re-read each poll: a wait for a usage limit's reset moves ``timeout_secs`` out.
-        started = time.monotonic()
+        # Re-read each poll: a wait for a usage limit's reset moves ``timeout_secs`` out,
+        # by awake time, so this window is on ``awake_now`` too.
+        started = awake_now()
         finished_at: float | None = None
         expired = False
         while True:
             if info.done and info.id not in self._manager._tasks:
                 break
-            now = time.monotonic()
+            now = awake_now()
             grace = self._manager._FOLLOWUP_TEARDOWN_GRACE_SECS
             if info.done and finished_at is None:
                 finished_at = now
@@ -1967,8 +1967,9 @@ class ContinuationCoordinator(ManagerComponent):
         Every release awaits, and a conversation can be continued or released
         while it does, so each entry's timestamp is re-read from the live
         registry right before its expiry check rather than taken from a snapshot.
-        The reaper passes a ``time.monotonic()`` reading, the clock the registry
-        holds, so a wall-clock step cannot expire every conversation at once.
+        The reaper passes an ``awake_now()`` reading, the clock the registry
+        holds, so neither a wall-clock step nor a Windows sleep can expire every
+        conversation at once.
         """
         for conv_key in list(self._manager._conversations):
             last_used = self._manager._conversations.get(conv_key)

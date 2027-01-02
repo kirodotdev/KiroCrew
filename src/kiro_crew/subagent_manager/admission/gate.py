@@ -42,6 +42,7 @@ if TYPE_CHECKING:
         _vet_parent_available_agents,
         _vet_spawn_governance,
         asyncio,
+        awake_now,
         check_memory_available,
         logger,
         on_event_loop,
@@ -303,7 +304,7 @@ class _GateMixin(ManagerComponent):
                 )
             _bs = self._manager._batch_submitted.setdefault(batch_id, [0, max(0, int(batch_total))])
             _bs[0] += 1
-            self._manager._batch_progress_ts[batch_id] = time.monotonic()
+            self._manager._batch_progress_ts[batch_id] = awake_now()
             if self._manager._batch_owner.setdefault(batch_id, _owner) != _owner:
                 self._manager._batch_owner[batch_id] = None
         # --- Task guard: refuse empty/whitespace-only tasks (defense in depth).

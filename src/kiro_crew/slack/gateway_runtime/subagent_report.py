@@ -18,8 +18,6 @@ import os
 from typing import TYPE_CHECKING, NamedTuple
 
 if TYPE_CHECKING:
-    import time
-
     from kiro_crew.slack.gateway import (
         DIGEST_HOLD_SECS,
         LEAKED_TOOL_CALL_NOTE,
@@ -40,6 +38,7 @@ if TYPE_CHECKING:
         format_subagent_usage,
         kept_answer,
         logger,
+        platform_compat,
         redact_credentials,
         redact_exfiltration_urls,
         redact_for_display,
@@ -633,10 +632,10 @@ def _subagent_wave_digest(
                 # separate from _digest_held (the restart-safety flag the
                 # run loop reads) so the sweep never mutates that
                 # contract; cleared when this member's chunk fires.
-                # Monotonic, as the sweep's ``now`` is: a wall-clock step
-                # must not force a partial digest out, or hold one past
+                # On ``awake_now``, as the sweep's ``now`` is: a wall-clock
+                # step must not force a partial digest out, or hold one past
                 # its deadline.
-                info._digest_held_at = time.monotonic()
+                info._digest_held_at = platform_compat.awake_now()
                 bp.setdefault("held_infos", []).append(info)
                 if self.subagent_mgr:
                     self.subagent_mgr.arm_digest_hold_deadline(info)
