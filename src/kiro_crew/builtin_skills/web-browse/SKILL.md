@@ -87,8 +87,8 @@ has **no** fallback: say that browsing is disabled by policy.
   action-shaped URLs (`/logout`, anything carrying a token) that you found
   rather than the user asked for.
 - `localhost` carries no third-party session, so the untrusted-page rules above
-  do not apply to it. It is still not a `browser` target unless the user listed
-  that exact origin.
+  do not apply to it. It is still not a `browser` target unless the owner wrote
+  that exact `host:port` in this chat or listed it.
 
 ## Passwords, CAPTCHAs, 2FA: the user takes over
 
@@ -107,7 +107,9 @@ waiting and end your turn: you are started again once they hand it back. The
 Each chat browses in a browser window of its own, at the same time as other
 chats; the steps of one chat still run in order. A subagent gets its own window
 too: its parent's `tabs list` shows that window's tabs under `reporting`,
-read-only, and never switches to or drives them.
+read-only, and never switches to or drives them. A window stays open for as long as
+its chat; only one that nobody needs closes earlier, to make room. When there is no
+room, the answer says what frees a place: pass that on to the user.
 
 ## Steps
 

@@ -12,7 +12,7 @@ import { fmtNumber } from '../../i18n/format'
 import { reportForError } from '../../utils/errorReport'
 import type { ConnectionServerRow } from './connectionsPageApi'
 import { McpToolOffInFile } from '../overview/McpDisabledWhere'
-import { ToolAskLocked, revokeToolGrant, toolGrantErrorText, toolGrantRef, toolGrantState, toolGrantsKey, toolGrantsNote, useToolGrants } from '../overview/McpToolAlwaysAllow'
+import { McpLaterTools, ToolAskLocked, revokeToolGrant, toolGrantErrorText, toolGrantRef, toolGrantState, toolGrantsKey, toolGrantsNote, useToolGrants } from '../overview/McpToolAlwaysAllow'
 
 type ToolChoice = 'always' | 'ask' | 'off'
 
@@ -36,6 +36,8 @@ export function ConnectionTools({ server }: { server: ConnectionServerRow }) {
       {refusal && <p className="mb-1.5 mt-0 text-[12px] text-muted">{refusal}</p>}
       {/* No hand-off: an unsaved setup draft on this page would be lost. */}
       {grantsError && <ErrorNotice variant="inline" className="mb-1.5" message={grantsError.message} report={reportForError(grantsError)} />}
+      {/* No hand-off: an unsaved setup draft on this page would be lost. */}
+      <McpLaterTools server={server.name} locked={server.enabled === false} handOff={false} />
       <div className="overflow-hidden rounded-lg border border-border">
         {shown.map(tool => <ToolRow key={tool} server={server} tool={tool} />)}
         {!all && tools.length > shown.length && (

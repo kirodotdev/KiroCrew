@@ -208,6 +208,7 @@ async def test_a_lost_sign_in_backs_off_then_pauses_with_its_reason(world) -> No
     assert (row["enabled"], row["paused_reason"]) == (False, "auth")
     assert world.store.load_state(row["id"]).error == "sign in again"
     assert [note.title for note in world.rung] == ["Watch paused: mine"]
+    assert world.rung[0].waits_on_person
     assert world.sent == []
 
 

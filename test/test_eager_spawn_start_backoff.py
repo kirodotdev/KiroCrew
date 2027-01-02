@@ -120,7 +120,10 @@ async def test_a_line_too_slow_for_a_start_does_not_stop_background_starts(monke
         task = schedule_eager_spawn(state, slot)
         assert task is not None
         await task
-        assert 0 < slot._eager_spawn_retry_at - time.monotonic() <= window
+        now = time.monotonic()
+        # Compared as sums, the way the backoff is set: when the clock has not moved,
+        # as within one Windows tick, (now + window) - now can be a float error above window.
+        assert now < slot._eager_spawn_retry_at <= now + window
         assert schedule_eager_spawn(state, slot) is None
         slot._eager_spawn_retry_at = 0.0
     assert state.sessions.get_or_create.await_count == tries

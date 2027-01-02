@@ -348,7 +348,7 @@ export function FormattedPayloadCard({ text, children }: { text: string; childre
   const isObject = useMemo(() => tryParseJsonObject(text) !== null, [text])
   if (!isObject) return <>{children}</>
   return (
-    <div className="my-2 flex flex-col gap-1">
+    <div className="mc-md-chrome my-2 flex flex-col gap-1">
       {/* A feed row is one control that opens the note; switching the view
           here does not open it. */}
       <div role="presentation" className="flex justify-end" onClick={e => e.stopPropagation()}>

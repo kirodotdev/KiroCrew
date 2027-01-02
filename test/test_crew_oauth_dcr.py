@@ -127,6 +127,69 @@ def test_a_path_issuer_is_discovered_and_offline_access_is_asked_when_listed(ven
     assert "offline_access" in plan.scope.split()
 
 
+def test_the_entrys_own_scopes_win_and_keep_the_offline_access_discovery_added(vendor):
+    vendor.card(
+        STRIPE_MCP,
+        STRIPE_ISS,
+        "https://access.stripe.com/mcp/oauth2",
+        "https://access.stripe.com/.well-known/oauth-authorization-server/mcp",
+        scopes_supported=["read", "offline_access"],
+    )
+    plan = asyncio.run(crew_oauth_dcr.prepare("stripe", scopes=["write"]))
+    assert plan.scope == "write offline_access"
+    (call,) = _registered(vendor)
+    assert call[3]["scope"] == "write offline_access"
+
+
+def test_a_changed_scope_list_registers_again_and_keeps_the_working_client(vendor):
+    first = asyncio.run(crew_oauth_dcr.prepare("stripe")).client
+    vendor.posts["https://access.stripe.com/mcp/oauth2/register"] = [
+        (201, {"client_id": "cid-2"}, "")
+    ]
+    plan = asyncio.run(crew_oauth_dcr.prepare("stripe", scopes=["write", "read"]))
+    # The server may hold cid-1 to the scopes it registered, so a new client asks.
+    assert plan.client.client_id == "cid-2" and plan.staged
+    assert crew_oauth_dcr.ClientStore().read("stripe")[0] == first
+    crew_oauth_dcr.keep_client("stripe", plan.client, crew_oauth.Tokens("at", "rt", None, ""))
+    # Covered from here on, a shorter list included; a longer one is not.
+    assert asyncio.run(crew_oauth_dcr.prepare("stripe", scopes=["read"])).client == plan.client
+    assert len(_registered(vendor)) == 2
+    asyncio.run(crew_oauth_dcr.prepare("stripe", scopes=["read", "admin"]))
+    assert len(_registered(vendor)) == 3
+    # A refused registration is said, never hidden behind a client that cannot ask.
+    vendor.posts["https://access.stripe.com/mcp/oauth2/register"] = [(403, {}, "")]
+    with pytest.raises(CrewOAuthError):
+        asyncio.run(crew_oauth_dcr.prepare("stripe", scopes=["read", "admin"]))
+    assert crew_oauth_dcr.ClientStore().read("stripe")[0] == plan.client
+
+
+def test_an_own_list_never_trusts_a_client_with_no_record_of_its_scopes(vendor):
+    """The provider may list more today than when the client was registered."""
+    vendor.card(
+        ATL_MCP,
+        ATL_ISS,
+        "https://auth.atlassian.com",
+        "https://auth.atlassian.com/.well-known/oauth-authorization-server/VCeDsk8ZHncYF1g234fKtc4lNipbBhu3",
+    )
+    first = asyncio.run(crew_oauth_dcr.prepare("atlassian")).client
+    own = ["read:jira:agent-interface"]
+    plan = asyncio.run(crew_oauth_dcr.prepare("atlassian", scopes=own))
+    # The card's list asks for a refresh token, so the entry's request keeps that.
+    assert plan.staged and plan.client.scope == plan.scope == f"{own[0]} offline_access"
+    # No new registration to be had: the stored client may still cover the list.
+    for url in vendor.posts:
+        if url.endswith("/register"):
+            vendor.posts[url] = [(403, {}, "")]
+    plan = asyncio.run(crew_oauth_dcr.prepare("atlassian", scopes=own))
+    assert plan.client == first and not plan.staged
+
+
+def test_a_client_without_own_scopes_is_stored_as_an_older_build_reads_it(vendor):
+    client = asyncio.run(crew_oauth_dcr.prepare("stripe")).client
+    assert "scope" not in client.to_json()
+    assert crew_oauth_dcr.Client.from_json(client.to_json()) == client
+
+
 def test_a_confidential_only_card_sends_basic_and_keeps_the_secret_out_of_the_form(vendor):
     vendor.docs["https://access.stripe.com/.well-known/oauth-authorization-server/mcp"][
         "token_endpoint_auth_methods_supported"

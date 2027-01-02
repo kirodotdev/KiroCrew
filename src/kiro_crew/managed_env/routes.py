@@ -12,8 +12,9 @@ Eight routes, each behind the core's owner check (a Shared Crew teammate is refu
   environment another client made, once one List read now shows that id for this sign-in,
   then write the crew row a launch writes. Nothing runs on the environment;
 * ``POST /api/managed-environments/{id}/stop`` / ``resume``: own or added ids; ``delete``:
-  own ids only. Delete sends DeleteSandbox and answers ``deleting``; the lane removes no
-  Remote Crew row;
+  own ids only. Delete sends DeleteSandbox and answers ``deleting``; a 404 under a
+  sign-in the id was not created under answers 409 ``not_found_unconfirmed`` and marks
+  nothing. The lane removes no Remote Crew row;
 * ``POST /api/managed-environments/{id}/ssh-session``: one fresh session for an own or
   added environment, with the Region the Session Manager plugin starts in. Its answer is a
   secret: it is never logged. An environment the last List read as not RUNNING is read

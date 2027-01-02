@@ -44,10 +44,17 @@ const read = (): VisualViewport => {
   return { height: vv.height, offsetTop: vv.offsetTop }
 }
 
-export function useVisualViewport(): VisualViewport {
+export function useVisualViewport(watch = true): VisualViewport {
   const [box, setBox] = useState<VisualViewport>(read)
+  // Off, nothing is drawn again for a keyboard. Turned on, it starts from what is seen now.
+  const [watched, setWatched] = useState(watch)
+  if (watched !== watch) {
+    setWatched(watch)
+    if (watch) setBox(read())
+  }
 
   useEffect(() => {
+    if (!watch) return
     const vv = window.visualViewport
     // `scroll` matters as much as `resize`: iOS keeps the height and moves the
     // origin when it scrolls the focused input into view.
@@ -73,7 +80,7 @@ export function useVisualViewport(): VisualViewport {
       }
       window.removeEventListener('resize', onChange)
     }
-  }, [])
+  }, [watch])
 
   return box
 }

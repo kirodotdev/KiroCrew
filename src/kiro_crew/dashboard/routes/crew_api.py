@@ -14,6 +14,8 @@ no twin: they are the owner's side of local authorization (``crew_api_grant_requ
 have the approval routes: they name a tool approval by an ``apr_`` id the dashboard's
 own routes do not have (``crew_api_approvals``). Nor have the question routes: they name
 a question card or an MCP server's form or link by a ``que_`` id (``crew_api_questions``).
+Nor have the decision card routes: they answer through the chat send
+(``crew_api_decision_cards``).
 Nor has a change card's decision: it runs
 the card's plan through the routes the plan names (``crew_api_owner_cards``).
 Nor have the gateway-wide settings: a closed list, checked and saved as the dashboard's
@@ -103,6 +105,7 @@ from kiro_crew.dashboard import (
     crew_api_approvals,
     crew_api_bot_messaging_routes,
     crew_api_conversations,
+    crew_api_decision_cards,
     crew_api_embed,
     crew_api_entry_grants,
     crew_api_files,
@@ -293,6 +296,20 @@ def register(app: web.Application) -> None:
     )
     app.router.add_post(
         "/v1/crew/owner/questions/{question_id}/answer", crew_api_questions.api_answer_question
+    )
+    app.router.add_get(
+        "/v1/crew/owner/decision-cards", crew_api_decision_cards.api_list_decision_cards
+    )
+    app.router.add_get(
+        "/v1/crew/owner/decision-cards/{card_id}", crew_api_decision_cards.api_read_decision_card
+    )
+    app.router.add_get(
+        "/v1/crew/owner/decision-cards/{card_id}/pictures/{name}",
+        crew_api_decision_cards.api_read_decision_card_picture,
+    )
+    app.router.add_post(
+        "/v1/crew/owner/decision-cards/{card_id}/answer",
+        crew_api_decision_cards.api_answer_decision_card,
     )
     # Twins of GET /api/artifacts, GET /api/artifacts/{slug}/versions and
     # GET /api/artifacts/{slug}/comments, for the machine owner alone

@@ -9,7 +9,10 @@ count the memories the plan offers and the notes that land in a fresh store.
 
 from __future__ import annotations
 
+import codecs
+import hashlib
 import importlib
+import json
 from pathlib import Path
 from types import ModuleType
 
@@ -152,6 +155,69 @@ def test_a_linked_codex_memories_folder_is_refused(tmp_path, store) -> None:
         [],
         ["symlink_rejected"],
     )
+
+
+@pytest.mark.parametrize("lead", ["", "\r\n\r\n"])
+def test_a_memory_file_saved_with_a_byte_order_mark_lands_without_it(tmp_path, store, lead) -> None:
+    home, codex = _codex(tmp_path)
+    text = f"{DEPLOYS}\n\n\ufeff{REVIEWS}"
+    data = codecs.BOM_UTF8 + (lead + text).encode("utf-8")
+    (codex / "memories" / "MEMORY.md").write_bytes(data)
+
+    _run(tmp_path, home, store)
+
+    # Only the file's own mark goes; a later U+FEFF is its text.
+    assert _live_texts(store) == [text]
+
+
+@pytest.mark.parametrize("lead", ["\n\n", "x" * 2001 + "\n\n"])
+def test_a_mark_that_is_not_the_files_own_is_kept(tmp_path, store, lead) -> None:
+    home, codex = _codex(tmp_path)
+    (codex / "memories" / "MEMORY.md").write_text(f"{lead}\ufeff{DEPLOYS}", encoding="utf-8")
+
+    _run(tmp_path, home, store)
+
+    assert _live_texts(store) == [f"\ufeff{DEPLOYS}"]
+
+
+def test_a_note_too_short_without_its_mark_is_not_offered(tmp_path, store) -> None:
+    home, codex = _codex(tmp_path)
+    (codex / "memories" / "MEMORY.md").write_bytes(codecs.BOM_UTF8 + b"Use pnpm.")
+
+    categories, _result, _skipped = _run(tmp_path, home, store)
+
+    assert (categories.get("memories", 0), _live_texts(store)) == (0, [])
+
+
+@pytest.mark.parametrize("lead", ["", "  ", "\n\n"])
+@pytest.mark.parametrize("recorded", [True, False])
+def test_a_memory_an_import_stored_with_the_mark_is_not_added_again(
+    tmp_path, store, lead, recorded
+) -> None:
+    home, codex = _codex(tmp_path)
+    old_text = f"\ufeff{lead}{DEPLOYS}"
+    (codex / "memories" / "MEMORY.md").write_text(old_text, encoding="utf-8", newline="")
+    # What an import that kept the mark left: the memory and, unless it was
+    # interrupted, the record of its key.
+    assert store.write_episodic(old_text, source="import")
+    if recorded:
+        digest = hashlib.sha256(old_text.encode()).hexdigest()
+        name = Path("memories") / "MEMORY.md"
+        material = "\0".join(["codex", "memories", str(name), "0", digest])
+        record = {"source_id": "codex", "category_id": "memories"}
+        records = {hashlib.sha256(material.encode()).hexdigest(): record}
+        ledger = tmp_path / "destination" / "imports" / "foreign-agent-imports.json"
+        ledger.parent.mkdir(parents=True)
+        ledger.write_text(json.dumps({"version": 1, "records": records}), encoding="utf-8")
+        with store._db_lock:
+            row = store.db.execute("SELECT id FROM episodic_memories").fetchone()
+        assert store.delete_episodic(row[0])
+
+    _categories, again, _skipped = _run(tmp_path, home, store)
+
+    # A recorded memory the user has deleted since stays deleted.
+    assert again["imported"]["memories"] == 0
+    assert _live_texts(store) == ([] if recorded else [old_text])
 
 
 def test_a_codex_home_on_a_sensitive_path_keeps_its_memories_out(

@@ -461,6 +461,7 @@ async def api_file_raw(request: web.Request) -> web.Response:
                 request.query.get("path", ""),
                 tool_name="file_raw",
                 max_bytes=_MAX_UPLOAD_BYTES,
+                space_variant=True,
             ),
             transfer=True,
             stall_path=request.query.get("path", ""),

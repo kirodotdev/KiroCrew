@@ -62,7 +62,7 @@ _REQUIRED_VENDORED_LIBS: dict[str, tuple[str, ...]] = {
         "libllama.so",
         "libggml-f8c1924a.so.0",
         "libggml-base-5cdc9aad.so.0",
-        "libggml-cpu-c29a841c.so.0",
+        "libggml-cpu-ee0ee194.so.0",
         "libgomp-a34b3233.so.1.0.0",
     ),
     "linux_aarch64": (

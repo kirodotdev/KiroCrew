@@ -1,5 +1,8 @@
-import type { QueryClient } from '@tanstack/react-query'
+import type { QueryClient, QueryFunctionContext } from '@tanstack/react-query'
 import { api, type MemberRosterRow } from './client'
+import { takeEarlyBots } from './earlyBots'
+import { ofBotsFirstScreen } from './readGate'
+import { afterFirstScreen } from '../lib/firstScreen'
 import { refetchWhileFailed, retryThroughRestart } from './queryClient'
 import { memberProjectionStore } from '../state/memberProjectionStore'
 import type { ProjectionsBlock } from '../state/memberProjectionTypes'
@@ -32,9 +35,35 @@ export const MEMBER_GOALS_QUERY_PREFIX = ['member-goals'] as const
  *  the other registry projections (`default-agent`). */
 const MEMBERS_ROSTER_STALE_MS = 30_000
 
+const holdsLastRoster = new WeakSet<QueryClient>()
+
+/** Whether the cached roster is the one the gateway had built before this page asked, with no
+ *  newer one read since. A failed read must then say so, as it does with no roster at all. */
+export const rosterIsLast = (client: QueryClient): boolean => holdsLastRoster.has(client)
+
 export const membersRosterQuery = {
   queryKey: MEMBERS_ROSTER_QUERY_KEY,
-  queryFn: async (): Promise<MemberRosterRow[]> => (await api.members()).members,
+  queryFn: async ({ client }: Pick<QueryFunctionContext, 'client'>): Promise<MemberRosterRow[]> => {
+    const early = await takeEarlyBots()
+    if (!early) {
+      // Only the first rows are the first screen's. A re-read under them waits it out.
+      const held = client.getQueryData(MEMBERS_ROSTER_QUERY_KEY) !== undefined
+      const { members } = await (held ? api.members() : ofBotsFirstScreen(() => api.members()))
+      holdsLastRoster.delete(client)
+      return members
+    }
+    if (early.last) {
+      // The list on screen is the gateway's last one. The new one costs it seconds, so it is
+      // asked for once the chat is up, and then replaces these rows in place.
+      holdsLastRoster.add(client)
+      afterFirstScreen(() => {
+        // A `refresh` frame may have asked already: that read waited for this same moment.
+        if (!rosterIsLast(client) || client.isFetching({ queryKey: MEMBERS_ROSTER_QUERY_KEY, exact: true })) return
+        void client.invalidateQueries({ queryKey: MEMBERS_ROSTER_QUERY_KEY })
+      })
+    }
+    return early.members
+  },
   staleTime: MEMBERS_ROSTER_STALE_MS,
   // A failed read is a standing notice (the dock's starred Bots, the Bots
   // page roster), so a gateway restart or a dropped link is ridden out

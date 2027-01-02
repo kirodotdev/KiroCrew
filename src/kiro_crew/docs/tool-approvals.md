@@ -21,6 +21,20 @@ deny), and the beam rests on the strictest. It leaves out preset allows and expl
 under Approve for me, the card for your own deny rules, Kiro's protected paths, shell commands
 in an untrusted workspace, and sub-agents.
 
+## Approve for me and a chat's first message
+
+Under Approve for me, Kiro Agent judges each call, and a safe one runs without a card. In a
+chat's first message, a command that deletes, uploads, sends or stops something shows a card
+all the same, because the agent may have read that step in a file or on a page. To run it
+without a card, write the command itself in your message: "Delete the folder old:
+`rm -rf old`". Words alone ("delete the folder old", "push it", "undo my change") show a
+card, and so does a command you add while the agent works on that message. Getting a page shows
+one only when the shell fills in a part of the address or a header that can hold a secret, such
+as `$TOKEN` or the content of a file, and not for the date or your kind of machine. Kiro Agent alone
+judges what a script does once it runs, what an unknown container image does, and a number that
+means a stop, such as a size of zero. In a later message it reads all that you wrote, so
+its answer counts for these commands too.
+
 ## Always allow one tool
 
 Either of these turns it on, and the next call no longer asks. No restart is
@@ -44,6 +58,18 @@ app's, a pattern in `hooks.auto_approve_tools`, or the file of another default a
 chose. The line above the tools names the file; change it there to be asked. A rule in
 your own `permissions.yaml` is not read here, so a tool it allows can say **Ask** and
 still run.
+
+An update can give a server new tools. They run without asking too, unless you turn on
+**Ask first for tools added later** above the server's tools. Then only the tools that say
+**Always allow** run without asking, and a new one asks until you choose **Always allow**
+for it. The choice stays after a restart and after you switch the server off and on. Turn
+the server on before you change it. A pattern of your own in `hooks.auto_approve_tools`
+still counts for new tools that match it. The page names those patterns under the switch.
+
+If Kiro Crew can't read the choices it saved for a server, they approve none of its tools.
+The server keeps working, its tools ask, and the page says so above the tools. Turn on
+**Ask first for tools added later** there to save new choices, then choose
+**Always allow** for the tools you want.
 
 Always allow covers one tool by its exact name. When it is greyed out, the
 reason is shown above the tool list (on the card, under the choice). For

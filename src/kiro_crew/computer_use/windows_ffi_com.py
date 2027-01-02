@@ -80,12 +80,15 @@ VT_ARRAY = 0x2000
 #: real window — NOT ``[left, top, right, bottom]``). A read that lacks this
 #: branch returns ``None`` for every element frame, so nothing spatial works.
 VT_ARRAY_R8 = VT_ARRAY | VT_R8
+#: What ``RuntimeId`` comes back as.
+VT_ARRAY_I4 = VT_ARRAY | VT_I4
 
 # ── UIA property ids ──
 # Numeric ids rather than names because that is what the ABI takes. Each one is
 # spelled once, here, and each one is READ somewhere: an id that nothing reads still
 # costs a cross-process fetch per node when it sits in CACHED_WALK_PROPERTIES, which
 # measured 399ms against 298ms on a real WPF window for five such ids.
+UIA_RuntimeIdPropertyId = 30000
 UIA_ControlTypePropertyId = 30003
 UIA_NamePropertyId = 30005
 UIA_HasKeyboardFocusPropertyId = 30008
@@ -102,16 +105,15 @@ UIA_SelectionItemIsSelectedPropertyId = 30079
 #: ``ExpandCollapse.ExpandCollapseState`` — what ``types.TRAIT_EXPANDED`` means, and
 #: the parity counterpart of the macOS walk's ``AXDisclosing`` read. Without it a
 #: model cannot tell an open tree node from a closed one and spends a turn expanding
-#: something already open. Read TRI-STATE: a provider without the pattern answers the
-#: reserved not-supported sentinel rather than ``Collapsed``, so only an explicit
-#: ``Expanded`` publishes the trait — verified on a real ``TreeView`` where two nodes
-#: read ``Collapsed`` and ``Expanded`` while every non-expandable element in the same
-#: window answered ``VT_UNKNOWN``.
+#: something already open. Read TRI-STATE: for an element without the pattern the cache
+#: has the default, ``LeafNode``, so only an explicit ``Expanded`` publishes the trait.
+#: Verified on a real ``TreeView``, where two nodes read ``Collapsed`` and ``Expanded``.
 UIA_ExpandCollapseExpandCollapseStatePropertyId = 30070
 #: ``Toggle.ToggleState``: whether a check box or toggle switch is on. Rendered as
 #: the row's value, ``1`` or ``0`` as the macOS walk shows ``AXValue`` on a check
 #: box, so a model reads the state before it toggles rather than after. Read
-#: TRI-STATE: ``Indeterminate`` and the not-supported sentinel render nothing.
+#: TRI-STATE, and only of an element that offers the toggle: for any other one the cache
+#: has the default, which is ``Indeterminate``.
 UIA_ToggleToggleStatePropertyId = 30086
 #: ``Is<Pattern>PatternAvailable`` — which control patterns an element implements,
 #: readable as ordinary CACHED properties. This is what makes ``ElementRec.actions``
@@ -448,6 +450,7 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
     # applied, which is the safe failure but silent if the return value is dropped.
     ("user32", "SendInput", ctypes.c_uint, [ctypes.c_uint, ctypes.c_void_p, ctypes.c_int]),
     ("user32", "GetSystemMetrics", ctypes.c_int, [ctypes.c_int]),
+    ("user32", "GetDoubleClickTime", wintypes.UINT, []),
     # The extended-style read that keeps a layered window away from PrintWindow. See
     # :func:`window_is_layered`.
     ("user32", "GetWindowLongW", ctypes.c_long, [ctypes.c_void_p, ctypes.c_int]),

@@ -9,6 +9,13 @@ import type { TurnItem } from '../pages/chat/types'
 import { browserLiveStore } from '../hooks/useBrowserLive'
 import type { ChatMessage } from '../types'
 
+// The app loads the live cards on first use (lazyLiveCards.tsx); these specs read the loaded card.
+vi.mock('../pages/chat/lazyLiveCards', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../pages/chat/lazyLiveCards')>()),
+  BrowserLiveCard: (await import('../pages/chat/BrowserLiveCard')).default,
+  ComputerUseLiveCard: (await import('../pages/chat/ComputerUseLiveCard')).default,
+}))
+
 /** The two ways a card was tied to the wrong browsing: a turn that was cut and goes on,
  *  and a new turn that took the record of the turn before it. */
 
@@ -73,6 +80,17 @@ describe.each([['an ordinary chat', chat], ['a Bot\'s chat', botChat]])('a turn 
     browserLiveStore.applyEvent(record)
     render(view([before, msg('inject', CUT_AT + 5_000, { injectKind: 'recovery' }), after], running))
     expect(newestCard()).toHaveAttribute('data-state', state)
+    expect(boundTo('b')).toBe('after-the-cut')
+  })
+
+  it('a turn that starts by itself, with no row above its first, has the record of its own browser', () => {
+    const last = { ...before, meta: { ...before.meta, turn_end: true } }
+    const { rerender } = render(view([last], true))
+    act(() => browserLiveStore.applyEvent({ ...RECORD_1, state: 'live', turn_over: false, ended_at_ms: 0 }))
+    act(() => browserLiveStore.applyEvent(RECORD_1))
+    rerender(view([last, after], true))
+    act(() => browserLiveStore.applyEvent(RECORD_2))
+    expect(newestCard()).toHaveAttribute('data-state', 'login_needed')
     expect(boundTo('b')).toBe('after-the-cut')
   })
 

@@ -138,7 +138,7 @@ import sys as _sys
 import time
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any, Callable, Mapping
+from typing import TYPE_CHECKING, Any, Callable, Collection, Mapping
 
 from kiro_crew import _facade_mirror
 from kiro_crew.computer_use import (
@@ -191,6 +191,7 @@ from kiro_crew.computer_use.tools_shape import (
 from kiro_crew.computer_use.types import (
     ANCHOR_LAUNCH_TARGET,
     AX_PRESS_ACTION,
+    AX_RAISE_ACTION,
     CLICK_METHOD_SKY_CLICK,
     DEFAULT_SCROLL_PAGES,
     ERR_UNKNOWN_KEY,
@@ -350,7 +351,7 @@ def dispatch_tool(
     app: str = "",
     approval_recorded: bool = False,
     attested: bool = False,
-    allowed: "frozenset[card_control.Reading] | card_control.Judged | None" = None,
+    allowed: "card_control.NamedControl | card_control.Judged | None" = None,
 ) -> str:
     """Run one computer-use tool and return its final, already-shaped text.
 
@@ -379,9 +380,8 @@ def dispatch_tool(
     removed with the rest of the governance model; the parameter is kept so the
     gateway handler and the tests keep one signature.
 
-    *allowed* are the readings that the yes to this call is for, or what a press that asked
-    nobody was judged by (:func:`~kiro_crew.computer_use.card_control.release`), ``None`` for
-    neither.
+    *allowed* is what the yes to this call is for, or what a press that asked nobody was judged
+    by (:func:`~kiro_crew.computer_use.card_control.release`), ``None`` for neither.
 
     Contracted NEVER TO RAISE except for ``PlatformCompositionError``, which
     PROPAGATES: a host that cannot compose its platform context must not have a
@@ -464,6 +464,42 @@ async def dispatch(
     )
 
 
+def control_at_point(
+    args: Mapping[str, Any], *, session_key: str
+) -> "card_control.NamedControl | None":
+    """BLOCKING. The control that a click with the validated *args* would press by its point now,
+    for the card that asks for it. One with no name, for the reading alone, when it would press
+    none, and ``None`` when this session has no reading of the window.
+
+    The click's own lookup (:func:`point_click.resolve`) in that reading, behind the same switch
+    and target policy. It asks the app what is there and sends it nothing. May raise.
+    """
+    request = _build_click_request(args)
+    state = enable_state.load_state()
+    if isinstance(request, str) or not enable_state.is_enabled(state):
+        return None
+    svc = service.get_shared_service()
+    if not svc.point_click_roles():
+        return None
+    target = svc.resolve_app(str(args.get(ARG_APP) or ""))
+    cfg = enable_state.load_policy_config(state)
+    if policy.check_app(target, cfg, verify_anchor=svc.anchor_verifier()):
+        return None
+    snap = svc.index.held(target.window_key, session_key=session_key)
+    if snap is None or not svc.index.live(snap):
+        return None
+    try:
+        picked = point_click.resolve(
+            svc, target, request, session_key=session_key, snap=snap, again=True
+        )
+    except ComputerUseError:
+        picked = None  # The click is refused with that, or sent another way.
+    if picked is None or picked[0] is None or picked[1].resolved_to is None:
+        # One that the system does not tell from others is not what a yes can be for.
+        return card_control.in_window(snap)
+    return card_control.name_at(snap, picked[0], picked[1])
+
+
 def refuse_while_stopping(tool_name: str, *, session_key: str, agent: str = "") -> str:
     """The audited refusal for a call the gateway's stop kept from starting.
 
@@ -475,18 +511,29 @@ def refuse_while_stopping(tool_name: str, *, session_key: str, agent: str = "") 
 
 
 def _is_for(
-    allowed: "frozenset[card_control.Reading] | card_control.Judged | None",
+    allowed: "card_control.NamedControl | card_control.Judged | None",
     window: str,
     read: "Snapshot | None",
     tool_name: str,
     clean: Mapping[str, Any],
 ) -> bool:
-    """Whether what let this call through lets it act on *read*, the last reading of its *window*."""
+    """Whether what let this call through lets it act on *read*, the last reading of its *window*.
+    The one judge of that. A reading that is gone counts as another one: it was dropped after a call
+    that may have changed the window. One that only expired is still itself."""
     if isinstance(allowed, card_control.Judged):
         from kiro_crew.computer_use import commit_rule
 
         return commit_rule.passes_in(allowed, window, read, tool_name, clean)
-    return allowed is None or read is None or card_control.reading_of(read) in allowed
+    if allowed is None:
+        return True
+    return card_control.same_reading(allowed.readings, read)
+
+
+def _another_reading(target: AppRef, now: "Snapshot | None") -> ReadAgain:
+    """The refusal of a call that was let through for another reading than *now*, the last one."""
+    why = card_control.READING_GONE if now is None else card_control.READ_AGAIN
+    budget = None if now is None else now.walk_budget
+    return ReadAgain(why.format(app=target.name), budget=budget)
 
 
 def _dispatch(
@@ -498,7 +545,7 @@ def _dispatch(
     app: str,
     approval_recorded: bool,
     attested: bool,
-    allowed: "frozenset[card_control.Reading] | card_control.Judged | None",
+    allowed: "card_control.NamedControl | card_control.Judged | None",
 ) -> str:
     """The ordered chokepoint. See the module docstring for why the order is fixed."""
     if tool_name not in MCP_COMPUTER_SCHEMAS:
@@ -582,11 +629,8 @@ def _dispatch(
     rec: "ElementRec | None" = None
     last: "Snapshot | None" = None
     deferred: "StaleIndex | None" = None
-    if (
-        target is not None
-        and not (allowed is None or isinstance(allowed, card_control.Judged))
-        and target.window_key not in dict(allowed)
-    ):
+    asked = allowed if isinstance(allowed, card_control.NamedControl) else None
+    if target is not None and asked and target.window_key not in dict(asked.readings):
         # The card named the app of another window that the same name can mean, or its turn is over.
         late = allowed is card_control.EARLIER
         why = card_control.EARLIER_TURN if late else card_control.OTHER_WINDOW
@@ -599,10 +643,7 @@ def _dispatch(
             try:
                 last = svc.cached(target, session_key=session_key)
                 if not _is_for(allowed, target.window_key, last, tool_name, clean):
-                    # The control of another reading was allowed.
-                    raise ReadAgain(
-                        card_control.READ_AGAIN.format(app=target.name), budget=last.walk_budget
-                    )
+                    raise _another_reading(target, last)  # a control of that one was allowed
                 rec = svc.element(last, raw_index)
             except StaleIndex as exc:
                 # DEFERRED, not raised: "no state for 'Finder'" would confirm the
@@ -619,13 +660,17 @@ def _dispatch(
             raise ValidationError(ARG_ELEMENT_INDEX, "required")
         elif isinstance(allowed, card_control.Judged):
             # What is at the point was judged too, and the press goes by that very reading.
+            stale: "StaleIndex | None" = None
             try:
                 last = svc.cached(target, session_key=session_key)
             except StaleIndex as exc:
-                # Such a backend sends no click at a point of a window that was not read.
-                deferred = exc if svc.backend.binds_points_to_snapshot else None
+                stale = exc
             if not _is_for(allowed, target.window_key, last, tool_name, clean):
-                deferred = ReadAgain(card_control.READ_AGAIN.format(app=target.name), budget=None)
+                # One that expired says how old it is, as for a number.
+                deferred = stale if isinstance(stale, ReadAgain) else _another_reading(target, last)
+            elif svc.backend.binds_points_to_snapshot:
+                # Such a backend sends no click at a point of a window that was not read.
+                deferred = stale
 
     # (3d) POINTER-REQUEST SHAPE — one-of(element_index | x+y), the method/target
     #      match, and the button enum, all resolved into a frozen request whose
@@ -794,13 +839,10 @@ def _dispatch(
         # the events posted inside it: the person's own clicks while the call checks
         # its target or refreshes the window stay theirs.
         moving = request is not None and request.moves_pointer
-        around: AbstractContextManager[None] = nullcontext()
-        if moving:
-            around = desktop_agent.own_input()
-        elif skyable and target is not None and request is not None:
-            if request.method == CLICK_METHOD_SKY_CLICK:
-                around = desktop_agent.sky_clicking(target.window_key, run)
-        with around:
+        skying: AbstractContextManager[None] = nullcontext()
+        if skyable and target is not None:
+            skying = desktop_agent.sky_clicking(target.window_key, run)
+        with desktop_agent.own_input() if moving else nullcontext():
             return _run(
                 tool_name,
                 clean,
@@ -816,9 +858,11 @@ def _dispatch(
                 keep_screen_awake=keep_screen_awake,
                 desktop=desktop,
                 judged_in=last if isinstance(allowed, card_control.Judged) else None,
+                asked=asked if rec is None else None,
                 held=lambda: (
                     desktop_agent.admitted_refusal(tool_name, caller, run) if desktop else None
                 ),
+                skying=skying,
             )
     except ReadAgain as exc:
         # A drift found before anything acted: refused, and the window read again.
@@ -834,6 +878,21 @@ def _dispatch(
             tool_name=tool_name,
             answer=closed,
         )
+
+
+def _require_reading(
+    svc: "service.ComputerUseService",
+    target: AppRef,
+    readings: "Collection[card_control.Reading]",
+    *,
+    session_key: str,
+) -> "SnapshotRequest | None":
+    """The budget of the session's reading of the window, which still has to be one of *readings*:
+    those that the yes to a click or a drag at a point, or its second step, is for."""
+    now = svc.index.held(target.window_key, session_key=session_key)
+    if now is None or not card_control.same_reading(readings, now):
+        raise _another_reading(target, now)
+    return now.walk_budget
 
 
 def _run(
@@ -852,13 +911,17 @@ def _run(
     keep_screen_awake: bool = False,
     desktop: bool = False,
     judged_in: "Snapshot | None" = None,
+    asked: "card_control.NamedControl | None" = None,
     held: "Callable[[], str | None]" = lambda: None,
+    skying: "AbstractContextManager[None]" = nullcontext(),
 ) -> str:
     """Execute an authorized tool. Never reached before the gate has said yes.
 
     *desktop*: step 1c held this call as a desktop agent session's and let it through.
     *judged_in* is the reading that a click or a drag which asked nobody was judged in.
+    *asked*: what the card of a click or a drag at a point was about, when a person was asked.
     *held* asks step 1c again, for a driver about to reach the app.
+    *skying* is held around a ``sky_click``, named or the second step of ``auto``.
     """
     if tool_name == TOOL_END_TURN:
         # Scoped to the calling session: a model ending ITS turn must not drop
@@ -1038,15 +1101,57 @@ def _run(
     # frame a policy might forbid — then discarding it — would be both slower and
     # a needless brush with the ceiling. A model that needs to see the result
     # calls ``computer_get_state``.
+
+    # The readings of the window that a click or a drag at a point is for, when not for any.
+    within: "Collection[card_control.Reading] | None" = None
+    if asked is not None and request is not None:
+        within = asked.readings
     if tool_name == TOOL_CLICK and isinstance(request, ClickRequest):
         # A coordinate ``auto`` click on a backend that names point-click roles presses
         # the control its hit test finds on top at the point, once the cached snapshot
         # confirms it, or refuses or posts it (``point_click``). Before the drift check, so it
-        # verifies the matched element, and before the budget read below, which drops an
-        # expired snapshot unreported.
-        picked = point_click.resolve(svc, target, request, session_key=session_key, snap=judged_in)
+        # verifies the matched element.
+        why = card_control.CONTROL_GONE
+        ours = functools.partial(policy.is_ours, bot_name=cfg.bot_name)
+        look = functools.partial(
+            point_click.resolve,
+            svc,
+            target,
+            request,
+            session_key=session_key,
+            snap=judged_in,
+            ours=ours,
+        )
+        # Taken first: one that another call reads during the look is another one.
+        read = judged_in or svc.index.held(target.window_key, session_key=session_key)
+        try:
+            picked = look()
+        except (point_click.NoControlThere, point_click.DisabledThere) as miss:
+            if asked is None or asked.at is None:
+                raise
+            if isinstance(miss, point_click.DisabledThere):
+                why = card_control.DISABLED_NOW
+            picked = None
         if picked is not None:
             rec, request = picked
+            if asked is None or asked.at is None:
+                # No yes is for that very one, so the press goes by what it is, as it always did.
+                request = replace(request, resolved_to=None)
+        if asked is not None:
+            # Only now: another call of the chat can have read the window while the app was asked.
+            budget = _require_reading(svc, target, asked.readings, session_key=session_key)
+            there = None if rec is None else (rec.index, request.resolved_to)
+            if asked.at is not None:
+                if there != (asked.at, asked.itself):
+                    if there is not None and there[0] == asked.at:
+                        why = card_control.MADE_ANEW
+                    raise ReadAgain(why.format(app=target.name), budget=budget)
+                request = replace(request, for_it_alone=True)
+        if picked is not None and request.method == CLICK_METHOD_SKY_CLICK:
+            held = point_click.held_to(look, picked, target, held)
+            if within is None:
+                # Nobody was asked, so it is for the reading that it was decided in.
+                within = () if read is None else (card_control.reading_of(read),)
     if request is not None:
         # A point names a control only while its window stays where this session read
         # it, so refuse before the budget read and the agent cursor; ``service`` checks
@@ -1093,8 +1198,19 @@ def _run(
     # The app's windows now, so the reply can say the action closed or opened one.
     before = window_change.read(svc, target)
     perform = functools.partial(_perform, budget=req, session_key=session_key, judged_in=judged_in)
+
+    window = target
+
+    def stopped() -> "str | None":
+        # Once the call has its turn with the pointer, and where a driver waits itself: another
+        # call of the chat can have read the window by then. After a Stop nothing is read again.
+        why = held()
+        if not why and within is not None:
+            _require_reading(svc, window, within, session_key=session_key)
+        return why
+
     served = served_call.ServedCall(
-        refusal=held,
+        refusal=stopped,
         borrowed=functools.partial(
             gate.audit_focus_borrow,
             tool_name,
@@ -1103,9 +1219,11 @@ def _run(
             app_label=target.label,
         ),
     )
+    sky = isinstance(request, ClickRequest) and request.method == CLICK_METHOD_SKY_CLICK
     with served_call.serving(served), svc.drift_refusal(target, rec, session_key=session_key):
         try:
-            detail = perform(tool_name, clean, svc, target, rec, text, request)
+            with skying if sky else nullcontext():
+                detail = perform(tool_name, clean, svc, target, rec, text, request)
         except ComputerUseError as exc:
             refused = svc.refused_take(target, front, exc)
             _audit_focus_take(tool_name, refused, target, session_key=session_key, agent=agent)
@@ -1131,6 +1249,9 @@ def _run(
     # keeps the cache authoritative and gives the model the post-action tree in the
     # same turn. A failed walk does not undo the action: ``_refreshed`` keeps
     # ``detail`` and says the tree is unavailable instead.
+    if clean.get(ARG_ACTION) == AX_RAISE_ACTION and target.off_screen:
+        # Read by itself: the window can be up while another one has the keys.
+        target = svc.backend.as_shown_now(target)
     watch = None
     if last is not None:
         # A fast run judges each step itself, and a new window is where to look.

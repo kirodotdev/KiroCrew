@@ -45,6 +45,7 @@ from typing import Any, ClassVar
 
 from kiro_crew import dbus_wire
 from kiro_crew.computer_use import atspi_text
+from kiro_crew.computer_use.atspi_rects import _match
 from kiro_crew.computer_use.atspi_text import clean_text
 from kiro_crew.computer_use.types import ComputerUseError
 from kiro_crew.dbus_client import (
@@ -278,6 +279,8 @@ TEXT_INPUT_ROLES: frozenset[int] = frozenset(
 )
 #: Roles that take typed text only with EditableText or the EDITABLE state.
 CONDITIONAL_TEXT_ROLES: frozenset[int] = frozenset({ROLE_COMBO_BOX, ROLE_SPIN_BUTTON})
+#: What a field for typed text can be. A combo box becomes a password field as well as an entry.
+FIELD_ROLES = TEXT_INPUT_ROLES | CONDITIONAL_TEXT_ROLES
 
 # ---------------------------------------------------------------------------
 # States (``AtspiStateType`` bit numbers)
@@ -466,7 +469,11 @@ class Node:
 
 @dataclass(frozen=True)
 class Walk:
-    """One walk of one frame. ``nodes`` is pre-order with the frame first."""
+    """One walk of one frame. ``nodes`` is pre-order with the frame first.
+
+    ``saw_secure`` says that a password field was found after the walk, listed here or not, and
+    ``stop`` that parts left out may be in view or not all were checked (``atspi_unseen.check``).
+    """
 
     frame: Ref
     nodes: tuple[Node, ...]
@@ -475,6 +482,8 @@ class Walk:
     toolkit: tuple[str, str]
     selected_text: str
     selected_from: str = ""
+    saw_secure: bool = False
+    stop: str = ""
 
 
 @dataclass(frozen=True)
@@ -764,8 +773,7 @@ def secure_verdict(
 
 def takes_typing(node: "Node | _Draft") -> bool:
     """Whether *node* is a field: what is typed into it is its text."""
-    typed = TEXT_INPUT_ROLES | CONDITIONAL_TEXT_ROLES
-    return node.role in typed or IFACE_EDITABLE_TEXT in node.interfaces
+    return node.role in FIELD_ROLES or IFACE_EDITABLE_TEXT in node.interfaces
 
 
 @dataclass
@@ -1190,12 +1198,14 @@ class AtspiClient:
         max_children: int,
         deadline: float,
         app_label: str,
+        left_out: list[_Draft] | None = None,
     ) -> _Scan:
         """Breadth-first basic reads of ``root`` and its showing descendants.
 
         A node below the root that reports itself not SHOWING is left out with its
-        subtree: it is not on screen, so the model cannot act on it and its pixels are
-        not drawn. A node whose states could not be read is kept, so the secure rule
+        subtree. That is no proof that it is out of view: given *left_out*, it is added
+        there, but for a VISIBLE viewport, which is kept (:mod:`~.atspi_unseen`). A node whose
+        states could not be read is kept, so the secure rule
         sees it. A DEFUNCT node is left out too. A child on another bus belongs to
         another process and is never followed, which marks the scan truncated.
         """
@@ -1227,7 +1237,11 @@ class AtspiClient:
                         raise AtspiNoFrame(app_label)
                     continue
                 if draft.depth > 0 and draft.states_known and STATE_SHOWING not in draft.states:
-                    continue
+                    if left_out is None:
+                        continue
+                    if draft.role != ROLE_VIEWPORT or STATE_VISIBLE not in draft.states:
+                        left_out.append(draft)
+                        continue
                 draft.at = len(scan.drafts)
                 if draft.depth > 0:
                     scan.drafts[draft.parent].kids.append(draft.at)
@@ -1470,11 +1484,14 @@ class AtspiClient:
         :class:`AtspiNoFrame` when the frame is defunct, and lets
         :class:`DBusConnectionLost` through.
         """
+        from kiro_crew.computer_use import atspi_unseen
+
         if self._clock() >= deadline:
             raise AtspiAppUnresponsive(app_label)
         toolkit, silent = self._read_toolkit(frame.bus, deadline)
         if silent:
             raise AtspiAppUnresponsive(app_label)
+        left_out: list[_Draft] = []
         scan = self._scan(
             frame,
             max_nodes=max(1, max_nodes),
@@ -1482,12 +1499,14 @@ class AtspiClient:
             max_children=MAX_CHILDREN_PER_NODE,
             deadline=deadline,
             app_label=app_label,
+            left_out=left_out,
         )
         drafts = scan.drafts
         self._read_actions_and_extents(drafts, deadline, app_label, coord=_coord_type(toolkit))
         self._verdicts(drafts, toolkit)
         self._read_text_and_values(drafts, text_limit, deadline, app_label)
         selected, around = self._selected_text(drafts, text_limit, deadline)
+        saw_secure, stop = atspi_unseen.check(self, scan, left_out, toolkit, deadline)
         return Walk(
             frame=frame,
             nodes=_pre_order(drafts),
@@ -1496,6 +1515,8 @@ class AtspiClient:
             toolkit=toolkit,
             selected_text=selected,
             selected_from=around,
+            saw_secure=saw_secure,
+            stop=stop,
         )
 
     def scan(
@@ -1575,25 +1596,3 @@ def _pre_order(drafts: Sequence[_Draft]) -> tuple[Node, ...]:
         drafts[old].freeze(where[drafts[old].parent] if drafts[old].parent >= 0 else -1)
         for old in order
     )
-
-
-def _overlap(rect: tuple[int, int, int, int], bounds: tuple[int, int, int, int]) -> int:
-    x, y, width, height = rect
-    bx, by, bw, bh = bounds
-    if width <= 0 or height <= 0 or bw <= 0 or bh <= 0:
-        return 0
-    dx = min(x + width, bx + bw) - max(x, bx)
-    dy = min(y + height, by + bh) - max(y, by)
-    return dx * dy if dx > 0 and dy > 0 else 0
-
-
-def _match(
-    rect: tuple[int, int, int, int], bounds: tuple[int, int, int, int], *, sizes_only: bool
-) -> float:
-    """How much of the union of the two rectangles both cover, from 0 to 1."""
-    if sizes_only:
-        rect, bounds = (0, 0, rect[2], rect[3]), (0, 0, bounds[2], bounds[3])
-    common = _overlap(rect, bounds)
-    if common <= 0:
-        return 0.0
-    return common / (rect[2] * rect[3] + bounds[2] * bounds[3] - common)

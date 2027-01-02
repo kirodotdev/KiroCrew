@@ -24,7 +24,7 @@ export interface Bot {
   waits?: boolean
 }
 /** A card's Bot as the card names it: its own name, and the thread that asked. */
-export interface BotRef { owner_name: string; slot?: string | null }
+export interface BotRef { owner_name: string; owner_kind?: string; slot?: string | null }
 
 const slugOf = (b: BotRef) => (b.slot && memberSlugOf(b.slot)) || b.owner_name
 
@@ -35,6 +35,8 @@ export function useBots(cards: readonly BotRef[]): (b: BotRef) => Bot {
   const rows: readonly MemberRosterRow[] | null = Array.isArray(roster.data) ? roster.data : null
   const failed = queryReadFailed(roster)
   return useCallback((b: BotRef): Bot => {
+    // An ordinary chat goes by its title, which can be some Bot's slug too.
+    if (b.owner_kind === 'chat') return { seed: b.owner_name, name: b.owner_name }
     const slug = slugOf(b), same = rows?.filter(r => r.slug === slug) ?? []
     // A slug can be two Bots' (`MembersPage`): then only the exact name tells, and a pushed change is no one's.
     const row = same.find(r => r.name === b.owner_name) ?? (same.length === 1 ? same[0] : undefined)

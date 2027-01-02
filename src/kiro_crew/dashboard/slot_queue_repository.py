@@ -107,6 +107,10 @@ RESTORED_QUEUE_KEY = "_restored_from_disk"
 #: :data:`DURABLE_SOURCE_CHANNELS_KEY`) and a restored entry is still judged by
 #: the channel its words came from. A hand edit that adds one only narrows.
 SOURCE_CHANNELS_KEY = "_directive_source_channels"
+#: Entry key: the drain took the entry off the queue because its chat changed (a new
+#: link, mirror or session), not because of a Stop or newer input. For the turn that
+#: queued it as its own recovery and still holds it (``_notify_turn_tail``).
+ADMISSION_DROPPED_KEY = "_admission_dropped"
 #: Entry key: the sender line a recovery's first attempt stamped (``_queue_recovery``).
 RECOVERY_SENDER_KEY = "_recovery_sender"
 #: Entry key: the agent a queued sub-agent completion, or a verbatim requeue of its
@@ -121,6 +125,10 @@ LIVE_SENDER_KEY = "_live_sender"
 #: retry of such a turn (``approval_opener``): the approval answers this entry's turn, and
 #: no other's. Gateway-written and never durable, as the sender above.
 APPROVAL_OPENER_KEY = "_approval_opener"
+#: Entry key: what the person typed in the turn that a retry or a Continue goes on with, where
+#: the check of Approve for me could not read that turn's prompt to its end
+#: (``typed_commands``). Gateway-written and never durable, as the sender above.
+TYPED_FOR_CHECK_KEY = "_typed_for_check"
 #: Entry key: the ``(server, bot, conversation)`` a channel message came from, so the
 #: turn a drain starts may reply there in text without asking
 #: (``channel_host.reply_grant``). A merge run ends where it differs. Gateway-written
@@ -172,6 +180,14 @@ def stamp_live_sender(owner: Any, queue_id: str, sender_key: str) -> None:
     for item in owner._queue:
         if item.get("id") == queue_id:
             item[LIVE_SENDER_KEY] = sender_key
+            return
+
+
+def stamp_typed_for_check(owner: Any, queue_id: str, typed: "str | None") -> None:
+    """Record *typed* on the queued entry *queue_id* (:data:`TYPED_FOR_CHECK_KEY`)."""
+    for item in owner._queue if typed is not None else ():
+        if item.get("id") == queue_id:
+            item[TYPED_FOR_CHECK_KEY] = typed
             return
 
 
@@ -1350,6 +1366,8 @@ class SlotQueueRepository:
                 TEXT_INJECTED_META_KEY,
                 TYPED_ONLY_META_KEY,
             )
+            from kiro_crew.dashboard.crew_api_app_chats import GRANT_META_KEY
+            from kiro_crew.dashboard.crew_api_chat_stream import without_message_ids
 
             kind = item.get("kind")
             if (
@@ -1407,11 +1425,18 @@ class SlotQueueRepository:
             item.pop(LIVE_SENDER_KEY, None)
             item.pop(APPROVAL_OPENER_KEY, None)
             item.pop(CHANNEL_REPLIES_KEY, None)
+            if TYPED_FOR_CHECK_KEY in item:
+                item[TYPED_FOR_CHECK_KEY] = ""  # it goes on with that turn in other words
             if item["content"] != previous and isinstance(item.get("meta"), dict):
                 # A code channel's Slack sender names whose words these are;
                 # replacement text is the editor's, so the name goes.
                 item["meta"].pop("slack_sender", None)
                 item["meta"].pop(SENDER_META_KEY, None)
+                # Nor the app's whose grant sent the old text: an app's queue and
+                # items leave out the owner's words, and no turn of the editor's
+                # answers to the message id the app was given.
+                if item["meta"].pop(GRANT_META_KEY, None) is not None:
+                    item["meta"] = without_message_ids(item["meta"])
                 # The composer said the old text was all typing; nothing says it of this one.
                 item["meta"].pop(TYPED_ONLY_META_KEY, None)
                 # Nor are they a thread reply that may go unanswered: the editor is owed a reply.

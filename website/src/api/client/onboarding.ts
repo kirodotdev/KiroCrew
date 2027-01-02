@@ -472,6 +472,8 @@ export interface KasLoginPollResult {
    *  can use, and the one to preselect. The sign-in waits until a poll names one. */
   profiles?: KasLoginProfile[]
   selected?: string
+  /** How many listed profiles were left out: this sign-in was made with a code they don't allow. */
+  hidden_profiles?: number
   /** On a failed or expired browser sign-in: the person picked an AWS account on the
    *  Kiro page, so a code for the button they first pressed would not finish it. */
   aws_choice?: boolean
@@ -484,6 +486,8 @@ export interface KasLoginProfileChoice {
   selected: string
   /** The profile in use; '' when it is not one of `profiles`. */
   current: string
+  /** How many listed profiles were left out: this sign-in was made with a code they don't allow. */
+  hidden_profiles?: number
 }
 
 /**
@@ -611,7 +615,13 @@ export function createOnboardingEndpoints({ get, post, put, j, jNullable, jKasLo
     // resolves by slot priority, not recency).
     kasLoginBeginDevice: (
       provider: string,
-      extra?: { start_url?: string; region?: string; replaces?: string },
+      extra?: {
+        start_url?: string
+        external_idp_domain?: string
+        external_idp_start_url?: string
+        region?: string
+        replaces?: string
+      },
     ) =>
       post('/api/kas-login/device', { provider, ...(extra ?? {}) }).then(
         j,
@@ -629,9 +639,9 @@ export function createOnboardingEndpoints({ get, post, put, j, jNullable, jKasLo
       post('/api/kas-login/profiles').then(j) as Promise<KasLoginProfileChoice>,
     // Loopback begin answers 409 `loopback_unavailable` when this install shape
     // cannot receive the callback (or every allowlisted port is busy); the gate
-    // treats that as "start the device flow instead", not as a failure -- except
-    // for `external_idp` (the organization sign-in), which has no device flow, so
-    // the same 409 is shown as the reason it cannot start. The `external_idp_*`
+    // treats that as "start the device flow instead", not as a failure. For
+    // `external_idp` (the organization sign-in) that flow needs one of the
+    // `external_idp_*` fields, so without it the form asks for it. The `external_idp_*`
     // fields and `region` are that sign-in's optional organization lookup hints.
     kasLoginBeginLoopback: (
       provider: string,

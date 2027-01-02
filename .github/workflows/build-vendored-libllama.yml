@@ -7,16 +7,23 @@ name: Build vendored libllama
 # before-rename sha256 can be compared with upstream's wheel
 # (9c1b95c4… in src/kiro_crew/_vendor/README.md).
 #
-# Build only: the bytes are committed by hand after their vectors are checked
-# against the real model (CI has none), and the vendor-manifest job pins them.
-# A pull request that changes the script, a patch or this file runs it, so the
-# recipe stays runnable.
+# The `ggml-cpu` job builds linux_x86_64/libggml-cpu-*.so.0 with
+# scripts/build-vendored-libggml-cpu.sh: the same sdist's ggml source with
+# conda-forge GCC 13 on a glibc 2.17 sysroot (scripts/llama-cpp/ggml-cpu-toolchain.lock).
+#
+# The bytes are committed by hand after their vectors are checked against the
+# real model (CI has none), and the vendor-manifest job pins them. The patched
+# libllama.so and the ggml-cpu job's files must equal the committed ones.
+# Pull requests that change the build scripts, patch directory, vendored Linux
+# x86_64 libraries or this workflow trigger the rebuild.
 
 on:
   pull_request:
     paths:
       - scripts/build-vendored-libllama.sh
+      - scripts/build-vendored-libggml-cpu.sh
       - scripts/llama-cpp/**
+      - src/kiro_crew/_vendor/llama_cpp_libs/linux_x86_64/**
       - .github/workflows/build-vendored-libllama.yml
   workflow_dispatch:
 
@@ -60,3 +67,34 @@ jobs:
           path: dist/${{ matrix.variant }}
           if-no-files-found: error
           retention-days: 30
+
+      # The patched build is the shipped file, so it must equal the committed bytes.
+      - name: Match the committed libllama.so
+        if: matrix.variant == 'patched'
+        run: cmp dist/patched/libllama.so src/kiro_crew/_vendor/llama_cpp_libs/linux_x86_64/libllama.so
+
+  ggml-cpu:
+    name: build (ggml-cpu)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build
+        run: |
+          bash scripts/build-vendored-libggml-cpu.sh dist/ggml-cpu
+          cat dist/ggml-cpu/before.sha256
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: libggml-cpu-linux_x86_64
+          path: dist/ggml-cpu
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Match the committed files
+        run: |
+          cd src/kiro_crew/_vendor/llama_cpp_libs/linux_x86_64
+          sha256sum -c ../../../../../dist/ggml-cpu/after.sha256

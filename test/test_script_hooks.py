@@ -695,7 +695,9 @@ class TestRunScriptHook:
         monkeypatch.setenv("HTTPS_PROXY", proxy_secret)
         monkeypatch.setenv("http_proxy", proxy_secret)
         monkeypatch.setenv("PATH", os.environ.get("PATH", ""))
-        monkeypatch.setenv("KIROCREW_HOME", "/custom/data/home")
+        # Absolute on this platform: Windows needs the drive for that.
+        data_home = os.path.abspath("/custom/data/home")
+        monkeypatch.setenv("KIROCREW_HOME", data_home)
         hook = ScriptHook(
             id="env-safe",
             name="env-safe",
@@ -712,7 +714,7 @@ class TestRunScriptHook:
         # The data-home override must survive so a hook invoking the kirocrew
         # CLI resolves the gateway's home, not the default (it is a path, not a
         # credential).
-        assert env["KIROCREW_HOME"] == "/custom/data/home"
+        assert env["KIROCREW_HOME"] == data_home
         assert env["KIROCREW_HOOK_EVENT"] == HOOK_EVENT_USER_PROMPT_SUBMIT
         assert env["KIROCREW_HOOK_CONTEXT"] == "prompt text"
 

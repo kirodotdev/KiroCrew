@@ -69,7 +69,7 @@ _UNIT_SLOTS_LIMIT: Final[int] = UNIT_SLOTS_LIMIT
 #: Each worker's binding as last read, keyed by the binding file's ``stat``. Every
 #: closer asks for its slot's binding on the writer thread, and a binding changes only
 #: when the file is rewritten, so an unchanged file costs a ``stat`` instead of a read.
-_BINDINGS: "OrderedDict[str, tuple[tuple[int, int, int] | None, str]]" = OrderedDict()
+_BINDINGS: "OrderedDict[str, tuple[tuple[int, int, int] | None, tuple[str, str]]]" = OrderedDict()
 _BINDINGS_LIMIT: Final[int] = 4096
 
 
@@ -117,10 +117,12 @@ def _capture(entry: Any, entry_type: str, session_id: str, data: Mapping[str, An
     own = _writer_slot(session_id)
     if not own:
         return
-    parent = _bound_board(own)
+    parent, wake_ref = _bound_board(own)
     if not parent or parent == own:
         return
-    work_relay_feed.note(work_relay_feed.Wake(session_id, entry_type, seq, data, own, parent))
+    work_relay_feed.note(
+        work_relay_feed.Wake(session_id, entry_type, seq, data, own, parent, wake_ref)
+    )
 
 
 def _writer_slot(unit_id: str) -> str:
@@ -152,9 +154,10 @@ def decide(wake: "Wake", out: "list[Copy]") -> None:
     own, parent = wake.own, wake.board
     if entry_type in CHARGE_SOURCES:
         charge = _charge_of(data)
-        if charge is None:
+        if charge is None and not wake.wake_ref:
             return
-        credits, duration_ms = charge
+        # A wake's reader is told of every closer, one that measured nothing included.
+        credits, duration_ms = charge or (None, 0)
         payload: dict[str, Any] = {
             "slot": parent,
             "by": own,
@@ -165,6 +168,8 @@ def decide(wake: "Wake", out: "list[Copy]") -> None:
             payload["credits"] = credits
         if duration_ms:
             payload["duration_ms"] = duration_ms
+        if wake.wake_ref:
+            payload["wake_ref"] = wake.wake_ref
         _send(out, parent, _CHARGE_TYPE, payload, origin=payload["closer"])
         return
     if entry_type == _CHARGE_TYPE:
@@ -365,8 +370,9 @@ def _unit_slot(unit_id: str) -> str:
     return slot
 
 
-def _bound_board(worker: str) -> str:
-    """The board *worker* is bound to, or ``""``; re-read only when the file changed."""
+def _bound_board(worker: str) -> tuple[str, str]:
+    """The board *worker* is bound to and its item's wake ref, each ``""`` when there is
+    none; re-read only when the file changed."""
     from kiro_crew import work_ledger
 
     try:
@@ -375,24 +381,25 @@ def _bound_board(worker: str) -> str:
     except FileNotFoundError:
         mark = None
     except (OSError, work_ledger.WorkLedgerError):
-        return ""
+        return "", ""
     with _recent_guard:
         held = _BINDINGS.get(worker)
     if held is not None and held[0] == mark:
         return held[1]
     try:
-        binding = work_ledger.read_binding(worker, strict=True) if mark is not None else None
+        # One read, so the board and the ref are of the same item.
+        binding = work_ledger.read_bound_wake(worker, strict=True) if mark is not None else None
     except OSError:
         # A read that failed is not an answer: nothing is cached, so the next closer
         # reads the file again.
-        return ""
-    board = str(binding[0]) if binding else ""
+        return "", ""
+    bound = (binding[0], binding[2]) if binding else ("", "")
     with _recent_guard:
         _BINDINGS.pop(worker, None)
-        _BINDINGS[worker] = (mark, board)
+        _BINDINGS[worker] = (mark, bound)
         while len(_BINDINGS) > _BINDINGS_LIMIT:
             _BINDINGS.popitem(last=False)
-    return board
+    return bound
 
 
 def _charge_of(data: Mapping[str, Any]) -> "tuple[float | None, int] | None":

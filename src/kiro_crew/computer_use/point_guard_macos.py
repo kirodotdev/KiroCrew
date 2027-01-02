@@ -316,6 +316,30 @@ def window_above_target(
         return PointVerdict(False, _LABEL_UNREADABLE, first)
 
 
+def windows_over(
+    pid: int, window_id: int, point: "tuple[float, float]"
+) -> "tuple[macos_ffi.WindowInfo, ...] | None":
+    """The windows of other apps drawn over *window_id* at *point*, front to back.
+
+    ``None`` when the list cannot be read. A window on another Space has none over it. One whose
+    bounds are not known counts. Never raises.
+    """
+    over: "list[macos_ffi.WindowInfo]" = []
+    try:
+        windows = on_screen_windows()
+        if not windows:
+            return None
+        for info in windows:
+            if info.window_id == window_id:
+                return tuple(over)
+            if info.pid != pid and (info.bounds is None or _contains(info.bounds, *point)):
+                over.append(info)
+        return ()
+    except Exception:
+        logger.debug("the windows over a point could not be read", exc_info=True)
+        return None
+
+
 def sharing_indicator_ids(
     windows: "Sequence[macos_ffi.WindowInfo]",
     executable: "Callable[[int], str] | None" = None,

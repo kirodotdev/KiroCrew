@@ -68,6 +68,9 @@ function getSnapshot(): number {
   return generation
 }
 
+/** The current generation, for a cache outside React that holds translated text. */
+export const languageGeneration = getSnapshot
+
 /**
  * Subscribe this component to language switches. Returns the current
  * generation (rarely useful in itself — the subscription is the point).

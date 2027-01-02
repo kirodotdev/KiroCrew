@@ -164,7 +164,8 @@ the WeCom console — re-add it and restart.
 ## Each Bot its own AI bot (WeCom v2, preview)
 
 The channel above is one AI bot all your Bots share. With the **WeCom v2** Feature
-Preview, each Bot can have its own AI bot instead, for one-to-one chats. It is off
+Preview, each Bot can have its own AI bot instead, for one-to-one chats and the
+groups you list. It is off
 by default, and the built-in channel above does not change.
 
 1. Turn on **Settings → Developer → Feature previews → MCP events**, then **Give
@@ -182,15 +183,32 @@ by default, and the built-in channel above does not change.
 
 How it behaves:
 
-- **One-to-one chats** go to the Bot's own chat. Group chats are not taken yet: a
-  group's message is dropped before anything in it is read.
+- **One-to-one chats** go to the Bot's own chat.
+- **Groups** are taken only when you list them. A listed group's message goes to the
+  Bot's own chat too, naming who wrote it and which group, and the Bot decides
+  whether and where to answer. Any other group's message is dropped before anything
+  in it is read. In a group, WeCom hands the Bot only messages that @mention it, and
+  only text or text with pictures. Messages from WeCom's AI assistant and from
+  WeCom channels (频道) are dropped.
+- **Listing a group.** The Bots page has no field for it yet: add the group's chat ID
+  to the Bot's WeCom entry in `config.json`, under
+  `channel_servers.servers.<entry>.bots.<bot>.allow_conversations`, then restart. To
+  find the ID, add the AI bot to the group and @mention it once: the connection's
+  `server.log` (under `channel-host/servers/<entry>/` in the Kiro Crew data folder)
+  gets one line `"event": "dropped_unlisted_group", "group": "<ID>"`. It names the
+  group only, never the message.
+- **Who is heard in a group.** People on the list. A `*` in the list, written in
+  `config.json`, lets anyone in a listed group talk to the Bot, never in a
+  one-to-one chat.
+- **What a group can reach.** A group's messages go into the Bot's main chat, so people in the group may learn what the Bot knows from its other chats.
 - **User IDs.** The row under the connection names the last five people whose
   messages were dropped because they are not on the list, by ID only (never their
   text). **Add** puts one on the list.
 - **Strangers** (anyone not on the list by their own ID) are dropped.
 - **Tools follow the Bot chat's approval setting.** On **Trust**, a message from
-  anyone on the list runs ordinary tools without asking you, so list only people you
-  would let use the Bot as you do. On **Normal** it asks on the dashboard, except for
+  anyone on the list runs ordinary tools without asking you, in a one-to-one chat or a
+  listed group, and under a `*` from anyone in a listed group, so list only people
+  you would let use the Bot as you do. On **Normal** it asks on the dashboard, except for
   what you already set to always allow. On Trust, a question only you may answer still
   asks, and a command one of your deny rules blocks is refused. A short reconnect
   keeps a waiting message live, so it still follows Trust. If the server or Kiro Crew
@@ -202,8 +220,10 @@ How it behaves:
   mode. On harnesses such as pi, which do not report their connected tools to the
   approval check, text replies follow the approval setting too. A file, or a message to
   someone else, follows the approval setting.
-- **On macOS and Windows** every WeCom message still asks for each tool, the text
-  reply included, whatever the setting.
+- **On macOS and Windows** the approval setting works the same. The check that a message
+  really came from WeCom is weaker there than on Linux: a program on that computer that
+  tampers with the connection's memory could fake a message from someone on the list. On
+  Windows chats run without a sandbox, so that includes a program a chat runs.
 - **Files.** A file someone on the list sends is kept in memory as the message
   arrives, so the Bot can open it later even though WeCom's link dies after about 5
   minutes. It is gone 24 hours later, after a restart, or when newer files need the

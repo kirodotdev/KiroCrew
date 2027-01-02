@@ -11,12 +11,14 @@ must be the same, character for character, after this alone:
   beside another number, "and", "no" or an ordinal its words could be heard as others.
 
 A sentence with more in it than words, whole numbers and sentence punctuation goes to
-text-to-speech without asking (:func:`readable`). Pure, with no regex and no state.
+text-to-speech without asking (:func:`readable`). :func:`in_words` says how text-to-speech
+reads a sentence. Pure, with no regex and no state.
 """
 
 from __future__ import annotations
 
 import unicodedata
+from collections.abc import Iterator
 from itertools import groupby
 
 _ONES = (
@@ -66,6 +68,17 @@ def readable(sentence: str) -> bool:
         return False
 
 
+def in_words(text: str) -> str:
+    """*text* as an English voice reads it: each whole number that stands alone in its words, so
+    "1, Pull weeds." is "one, Pull weeds.". Chinese and Japanese, which say them otherwise, stay
+    as they are."""
+    if any(map(_spaceless, text)):
+        return text
+    return "".join(
+        min(forms, key=lambda form: (len(form), form), default=part) for part, forms in _parts(text)
+    )
+
+
 def _bare(text: str) -> str:
     return " ".join(text.translate(_STRAIGHT).split())
 
@@ -82,15 +95,21 @@ def _pair(sentence: str, spoken: str) -> tuple[str, str]:
 
 
 def _same(sentence: str, spoken: str) -> bool:
-    parts = ["".join(run) for _, run in groupby(sentence, _DIGITS.__contains__)]
-    at, start = {0}, 0
-    for part in parts:
-        forms, end = {part}, start + len(part)
-        if part[0] in _DIGITS and _alone(sentence[max(0, start - 40) : start], sentence[end:][:40]):
-            forms |= _in_words(part)
-        start = end
-        at = {n + len(form) for n in at for form in forms if spoken.startswith(form, n)}
+    at = {0}
+    for part, forms in _parts(sentence):
+        at = {n + len(f) for n in at for f in (part, *forms) if spoken.startswith(f, n)}
     return len(spoken) in at
+
+
+def _parts(text: str) -> Iterator[tuple[str, set[str]]]:
+    """The numbers of *text* and what is between them, each with the words it can be said in."""
+    start = 0
+    for _, run in groupby(text, _DIGITS.__contains__):
+        part = "".join(run)
+        end = start + len(part)
+        number = part[0] in _DIGITS and _alone(text[max(0, start - 40) : start], text[end:][:40])
+        yield part, _in_words(part) if number else set()
+        start = end
 
 
 def _alone(left: str, right: str) -> bool:

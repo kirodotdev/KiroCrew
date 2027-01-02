@@ -111,13 +111,21 @@ async def runs_listed_bot(slot: Any, bindings: Any, config: Any) -> bool:
     if not name:
         return False
     from kiro_crew import session_mounts
-    from kiro_crew.dashboard import crew_api_bot_wake, crew_api_grant_turn
+    from kiro_crew.dashboard import crew_api_app_chats, crew_api_bot_wake, crew_api_grant_turn
     from kiro_crew.dashboard import local_authorization as la
     from kiro_crew.dashboard.chat_utils import session_key_for
 
     workspace = session_mounts.workspace_of(session_key_for(slot.key, ""))
 
+    door = slot.key.startswith(crew_api_app_chats.KEY_PREFIX)
+    if door:
+        # Which refusal the owner sees in an app's own chat (``crew_api_app_chats.refusal``),
+        # set fresh for every turn from the saved record.
+        slot._grant_stop = ""
+
     def may_run(now_is: Any) -> list[str]:
+        if door:
+            slot._grant_stop = crew_api_app_chats.grant_stop(grant_id)
         if workspace is not None and not crew_api_grant_turn.gives_folder(grant_id, workspace):
             return []
         if crew_api_bot_wake.is_grant_wake_slot(slot.key):

@@ -6,6 +6,7 @@ import type { QueryClient } from '@tanstack/react-query'
 import { store, type AppDispatch } from '../../store'
 import { sseSlots, sseSlotsPartial, sseSlotsRestoring, sseSlotListHolds, sseYolo, setChannelTrusted, sseSlotPatch, fetchSlots, readUnlistedMembers, omitsUnlistedMember, type SlotPatchFrame } from '../../store/dashboardSlice'
 import { reconcileSubagentQueuedFromSlots, refreshSlot, warmSlotCache, wireTurnIdentity } from '../../store/chatSlice'
+import { slotRowByKey } from '../../store/slotIndex'
 import type { ChatSlot, ChatFolder } from '../../types'
 import type { FrameData } from './frames'
 import type { StreamBuffers } from './streamBuffers'
@@ -560,7 +561,7 @@ export function useSlotListSync(
         typeof row?.key === 'string'
         && !removed.has(row.key)
         && !Object.prototype.hasOwnProperty.call(dashboard.closingSlots ?? {}, row.key)
-        && !dashboard.slots.some(slot => slot.key === row.key))
+        && !slotRowByKey(dashboard.slots, row.key))
       // A stale list can remove a newly created row; its later patch cannot
       // restore that row, so the authoritative list repairs the omission. Not while the
       // list is still kept back for the short one, which has the row.

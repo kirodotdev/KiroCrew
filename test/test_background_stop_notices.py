@@ -640,6 +640,24 @@ def test_a_note_queued_while_the_chat_is_idle_is_no_wake(make_state, provider):
     assert bt.STORE.note_wake_start(SID, object()) is False
 
 
+@pytest.mark.asyncio
+async def test_the_memory_guards_stop_note_is_the_chats_notice_and_who_stopped_it(provider):
+    notice = (
+        "Host memory was falling fast (~28.7 GB free, falling ~2.3 GB/s), so Crew stopped "
+        "`cc1plus` (14.2 GB, 96 processes) that this chat started. The session keeps "
+        "running. Retry with fewer parallel workers, or wait until memory frees."
+    )
+    await stop_notices.tell_model_guard_stop(provider, SID, notice)
+    assert [m for m, _p in provider.calls] == [bt.METHOD_STEER]
+    note = provider.notes()[0]
+    # The notice, with its own ways on, then who stopped it: nothing the chat was not shown.
+    assert note == (
+        f"[notification/warning] {notice} No person asked for this stop: Kiro Crew's memory "
+        'guard made it, even where an end notice gives `stopReason="user"`.'
+    )
+    assert provider.calls[0][1]["messageId"].startswith(bt.NOTE_ID_PREFIX)
+
+
 # ── which rows the chat keeps on screen ──
 
 

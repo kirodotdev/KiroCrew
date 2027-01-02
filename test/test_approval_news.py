@@ -51,6 +51,9 @@ _OWNER = OpenerMarks(user=True, owner=True)
 _CHANNEL = OpenerMarks("made-up", channel=True, source_channels=("C1", "C2"), reply_only=True)
 _CARD = OpenerMarks("made-up", card=True, outside=True, actor="card")
 _NOT_ALLOWED = "Not done: you did not allow the step that was waiting."
+_YES_FAILED = (
+    "Not done: Kiro Crew could not carry out your approval. Ask me again if you still want it."
+)
 
 
 @pytest.fixture
@@ -215,7 +218,7 @@ async def test_a_turn_in_a_channels_own_thread_is_not_told_which_call(
     [(OpenerMarks(), False, True), (_CHANNEL, False, False), (OpenerMarks(), True, False)],
     ids=["the-chats-own", "channel", "webhook"],
 )
-@pytest.mark.parametrize("ends", ["rejected", "stopped", "restart"])
+@pytest.mark.parametrize("ends", ["rejected", "failed", "stopped", "restart"])
 @pytest.mark.asyncio
 async def test_a_note_names_a_call_only_when_the_chats_own_turn_asked(
     home: Path, marks: OpenerMarks, saves_nothing: bool, named: bool, ends: str
@@ -227,6 +230,11 @@ async def test_a_note_names_a_call_only_when_the_chats_own_turn_asked(
     state = _state(home, slot)
     if ends == "rejected":
         await approval_news.tell_rejected(state, slot, entry, "")
+    elif ends == "failed":
+        # The person pressed Trust and Crew could not carry it out.
+        text = deferred_approvals.answer_text(entry.named, False, host_cause="answer_failed")
+        await approval_news.tell_rejected(state, slot, entry, text)
+        assert "person rejected" not in slot._pending_subagent_failures[0]
     elif ends == "stopped":
         approval_news.tell_stopped(state, slot, entry)
     else:
@@ -240,20 +248,22 @@ async def test_a_note_names_a_call_only_when_the_chats_own_turn_asked(
     assert ("make deploy" in note) is named and "did not run" in note
 
 
+@pytest.mark.parametrize("failed", [False, True])
 @pytest.mark.parametrize("origin", ["desktop_agent", ""])
 @pytest.mark.asyncio
 async def test_a_plain_no_is_the_last_word_in_the_desktop_agents_panel(
-    home: Path, origin: str
+    home: Path, origin: str, failed: bool
 ) -> None:
     """The agent's own last words there say that the card waits, and no turn says more."""
     slot = _ChatSlot("chat-1")
     slot._origin = origin
     card = _open_card(slot)
     slot.append("assistant", "It waits for your OK.")
-    await approval_news.tell_rejected(_state(home, slot), slot, card, "")
+    text = deferred_approvals.answer_text("it", False, host_cause="answer_failed") if failed else ""
+    await approval_news.tell_rejected(_state(home, slot), slot, card, text)
     last = slot.messages[-1]
     said = (last["content"], (last.get("meta") or {}).get("ending"))
-    no = (_NOT_ALLOWED, "not-done")
+    no = (_YES_FAILED if failed else _NOT_ALLOWED, "not-done")
     assert said == (no if origin else ("It waits for your OK.", None))
     assert len(slot._pending_subagent_failures) == 1
 
@@ -438,6 +448,32 @@ async def test_a_restart_closes_the_card_and_the_next_prompt_says_so(
     again = _ChatSlot("chat-1")
     await _next_start(home, again)
     assert not again._pending_subagent_failures, "told once"
+
+
+def test_a_late_yes_that_failed_is_not_logged_as_the_persons_no() -> None:
+    entry = MagicMock(retired=False, request_id="req-1")
+    entry.card.slot._approval_stopped = set()
+    ends = {"by_session": False, "cancelled": False}
+    for failed in ("", "answer_failed"):
+        approval_defer._log_card_end(entry, "rejected", **ends, failed=failed)
+    told = [call.kwargs["metadata"] for call in entry.log.call_args_list]
+    assert told == [
+        {"reason": "late_answer"},
+        {"reason": "host_declined", "cause": "answer_failed", "by": "host"},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_kept_over_a_restart_does_not_name_its_call(home: Path) -> None:
+    """An older build may read it back, and would show its text to a linked channel."""
+    slot = _ChatSlot("chat-1")
+    text = deferred_approvals.answer_text("make deploy", False, host_cause="answer_failed")
+    slot._pending_subagent_failures.append(text)
+    await approval_news.record_stop(_state(home, slot), restart=True)
+    fresh = _ChatSlot("chat-1")
+    await _next_start(home, fresh)
+    [note] = fresh._pending_subagent_failures
+    assert "refused by Kiro Crew itself" in note and "make deploy" not in note
 
 
 @pytest.mark.asyncio

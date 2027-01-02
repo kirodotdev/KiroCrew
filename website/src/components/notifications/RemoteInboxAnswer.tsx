@@ -14,6 +14,7 @@ import StatusNotice from '../StatusNotice'
 import { Btn } from '../ui'
 import { ApprovalConsequences } from './InboxBrief'
 import { LEAVE_BTN_CLASS } from './leaveButton'
+import { MuteKindButton, type KindMuted } from './MuteKindButton'
 import type { RemoteAnswer, RemoteCrew, RemoteInboxItem } from './remoteInboxModel'
 import { inboxWire } from './remoteInboxWire'
 import { remoteDrafts as drafts, remoteInboxKey, settleRemote } from './useRemoteInbox'
@@ -66,11 +67,12 @@ async function sendAnswer(crew: RemoteCrew, answer: RemoteAnswer, given: Given, 
  * wait its crew says only the chat decides, or one named by an id the hub would refuse,
  * offers the chat alone.
  */
-export default function RemoteInboxAnswer({ item, onAnswer, onAnswerFailed, onOpenCrew }: {
+export default function RemoteInboxAnswer({ item, onAnswer, onAnswerFailed, onOpenCrew, onKindMuted }: {
   item: RemoteInboxItem
   onAnswer: () => void
   onAnswerFailed: () => void
   onOpenCrew: () => void
+  onKindMuted: (muted: KindMuted) => void
 }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
@@ -115,7 +117,9 @@ export default function RemoteInboxAnswer({ item, onAnswer, onAnswerFailed, onOp
     {/* No hand-off: a failed send keeps the unsent answer in this card. */}
     <ErrorNotice message={failure} />
   </>
-  if (note) return <div data-answer-actions>
+  if (note) return <>
+    {answer?.via === 'note' && <MuteKindButton n={note} crew={crew} onPress={onAnswer} onFailed={onAnswerFailed} onMuted={muted => { settleRemote([item.id]); onKindMuted(muted) }} />}
+    <div data-answer-actions>
     {notices}
     <div className="flex gap-2">
       {answer?.via === 'note' && answer.done && <Btn primary className="min-h-9" busy={isPending} onClick={() => submit({ settle: true })}>{t('components.notifications.notificationInbox.done')}</Btn>}
@@ -124,7 +128,8 @@ export default function RemoteInboxAnswer({ item, onAnswer, onAnswerFailed, onOp
         {t(answer.job ? 'pages.chat.cronAckBar.acknowledge' : 'components.notifications.notificationDetailPanel.mark_read')}
       </Btn>}
     </div>
-  </div>
+    </div>
+  </>
   const command = approval && <>
     <pre
       // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- keyboard users must be able to scroll the exact command.
@@ -137,6 +142,7 @@ export default function RemoteInboxAnswer({ item, onAnswer, onAnswerFailed, onOp
   </>
   if (!answer || (!approval && !questions.some(q => q.options.length) && remote.what === 'choice')) return <div className="space-y-3">
     {command}
+    <SafetyFlagLine flagged={remote.safetyFlagged} />
     <p className="text-[12.5px] text-muted">{t('components.notifications.notificationInbox.chat_only')}</p>
     <div className="flex" data-answer-actions>{open}</div>
   </div>

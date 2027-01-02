@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 import real_data_home
+from mate_wake_helpers import wakes_reach_the_model
 from test_mate_thread_wakes import _SIGN_IN, _WAITING, _sign_in_setup
 from wake_scenario import run
 
@@ -155,6 +156,7 @@ def dispatched(monkeypatch):
         return True
 
     monkeypatch.setattr(mate_welcome, "dispatch_hidden_turn", dispatch)
+    wakes_reach_the_model(monkeypatch)
     monkeypatch.setattr(mate_welcome, "hidden_turn_language", lambda *a: "")
     monkeypatch.setattr(wakes, "page_line", lambda slug: "")
     monkeypatch.setattr(wakes, "board_line", lambda *a: "")

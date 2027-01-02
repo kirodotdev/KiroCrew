@@ -269,6 +269,10 @@ class CronJob:
     # of a fired one-shot writes ``user_paused`` but never this, which is how the
     # health readers tell the two apart (:func:`parked_by_its_run`).
     user_pause_requested: bool = False
+    # When a person last turned the job from off to on (``time.time``; 0 when never, or
+    # on a record an older build wrote). Written in the same save as ``enabled``; a
+    # chat schedule owes no minute it was off for (``scheduling.missed_minutes``).
+    enabled_at: float = 0.0
     auto_paused: bool = (
         False  # True when paused by execution after repeated failures; cleared on re-enable/success
     )

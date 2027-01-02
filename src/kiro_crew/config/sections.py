@@ -286,6 +286,7 @@ from kiro_crew.config.sections_browser import (  # noqa: F401
     BrowserRecordingConfig,
     BrowserRunConfig,
     BrowserWindowsConfig,
+    _idle_minutes,
     _spelled_int,
     _validated_choice,
     _validated_isolation,

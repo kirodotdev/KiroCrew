@@ -209,10 +209,12 @@ async def _own_call(
     from kiro_crew.member_memory_auth import session_key_is_attested
 
     turn, call, seconds = slot.task, None, body.get("seconds")
+    request_id = body.get("tool_call_id")
+    request_id = request_id if isinstance(request_id, str) else ""
     for _ in range(_CALL_LOOKS):
         if slot.task is not turn:
             return None
-        call = take_only_open_call(provider, "wait", seconds=seconds)
+        call = take_only_open_call(provider, "wait", request_id=request_id, seconds=seconds)
         if call is not None:
             break
         await asyncio.sleep(_CALL_LOOK_SECS)

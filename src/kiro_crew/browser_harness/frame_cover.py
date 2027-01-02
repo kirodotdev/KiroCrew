@@ -2,9 +2,12 @@
 
 ``frame_check`` counts the frames whose fields no guard can check for a password. Such a
 frame does not refuse the picture: it is blank in it. The frame's own element gets an opacity
-of 0 with ``!important`` for the capture, so nothing of it is painted anywhere, wherever it stands and
-whatever the page draws of it (a reflection, a filter). The page runs on, and hears of nothing
-but that style: a frame that has the focus keeps it, and what is typed into it arrives.
+of 0 and a clip that leaves nothing of it, both with ``!important``, for the capture, so nothing of
+it is painted anywhere, wherever it stands and whatever the page draws of it (a reflection, a
+filter). The clip is for a frame of another site under an element with an SVG filter or a
+reflection: the browser draws it past that effect, and past its own opacity too. The page runs on,
+and hears of nothing but that style: a frame that has the focus keeps it, and what is typed into it
+arrives.
 
 A declaration on the element itself wins over every style sheet of the page. What could still
 show a frame is a change of that one attribute, a frame that comes meanwhile, or a component made
@@ -45,7 +48,7 @@ COVER = 'window[Symbol.for("kcCover")]'
 _COVER_JS = ("""(() => {
   if (location.href !== ADDRESS) return -1;
   COVER?.show();
-  const FRAMES = "iframe,frame,object,embed", NAME = "opacity";
+  const FRAMES = "iframe,frame,object,embed", NAMES = ["opacity", "clip-path"];
   const inner = el => { try { return el.contentDocument; } catch (e) { return null; } };
   // Read as every element's own class does: a form hides a member behind a control of that name.
   const E = Element.prototype;
@@ -72,32 +75,35 @@ _COVER_JS = ("""(() => {
   };
   const edited = el => Reflect.get(Document.prototype, "designMode", el.ownerDocument) === "on"
     || E.closest.call(el, ["", "true", "plaintext-only"].map(v => `[contenteditable="${v}" i]`));
-  const fades = el => el.getAnimations().filter(run => run.transitionProperty === NAME);
+  const fades = el => el.getAnimations().filter(run => NAMES.includes(run.transitionProperty));
   const { roots, unread, frames } = walk();
   if (roots.some(replayed) || unread.some(el => !el || el.localName === "frame"
     || fades(el).length || edited(el))) return -1;
   // At once: a transition of the page's own would keep the frame as it was for a while.
-  const set = (el, value, priority) => {
-    el.style.setProperty(NAME, value, priority);
+  const set = (el, rows) => {
+    for (const row of rows) el.style.setProperty(...row);
     for (const run of fades(el)) run.cancel();
   };
-  const was = new Map(unread.map(el => [el, [el.getAttribute("style"),
-    el.style.getPropertyValue(NAME), el.style.getPropertyPriority(NAME)]]));
-  // All below 0, which is 0 to the browser. Each its own: it tells whose copy a copy is.
-  const mine = new Map(unread.map((el, i) => [el, String(-1 - i)]));
-  for (const el of unread) set(el, mine.get(el), "important");
+  const was = new Map(unread.map(el => [el, [el.getAttribute("style"), NAMES.map(name =>
+    [name, el.style.getPropertyValue(name), el.style.getPropertyPriority(name)])]]));
+  // All below 0, which is 0 to the browser, and more than all of the box. Each its own, and none
+  // that a page would write: it tells whose copy a copy is.
+  const mine = new Map(unread.map((el, i) => [el, [["opacity", String(-7001 - i), "important"],
+    ["clip-path", `inset(${7001 + i}%)`, "important"]]]));
+  for (const el of unread) set(el, mine.get(el));
   const ours = new Map(unread.map(el => [el, el.getAttribute("style")]));
   // Without it the frame could be at 0 now and not in a moment: an animation of the page's own.
-  const holds = (el, one) => el.style.getPropertyValue(NAME) === mine.get(one)
-    && !!el.style.getPropertyPriority(NAME);
+  const kept = (el, [name, value]) => el.style.getPropertyValue(name) === value
+    && !!el.style.getPropertyPriority(name);
+  const gone = ({ opacity, clipPath }, el) => opacity === "0" && clipPath === mine.get(el)[1][1];
   // A frame that comes is empty at first, and one that loads gets a document of its own. One that
   // could be read and is gone may have shown another page before it went.
   const blank = () => {
     const now = walk();
     return [...now.frames].every(([el, doc]) => frames.has(el) && frames.get(el) === doc)
       && [...frames].every(([el, doc]) => !doc || now.frames.has(el))
-      && now.unread.every(el => el && holds(el, el)
-        && el.ownerDocument.defaultView.getComputedStyle(el).opacity === "0");
+      && now.unread.every(el => el && mine.get(el)?.every(row => kept(el, row))
+        && gone(el.ownerDocument.defaultView.getComputedStyle(el), el));
   };
   // Each frame that is hidden, and all that is around it. None of it may leave its place: a
   // component the page made there has shown the frame, and nothing of that is left to see.
@@ -117,11 +123,12 @@ _COVER_JS = ("""(() => {
     COVER = null;
     // A frame that came can be a copy of one, with our style in it.
     for (const el of [...unread, ...(sure ? [] : walk().frames.keys())]) {
-      const of = unread.find(one => holds(el, one));
-      if (!of) continue;  // the page gave it an opacity of its own meanwhile
-      const [style, value, priority] = was.get(of);
+      const ownerOf = one => mine.get(one).some(row => kept(el, row));
+      const of = unread.find(ownerOf);
+      if (!of) continue;  // the page gave it a style of its own meanwhile
+      const [style, rows] = was.get(of);
       const untouched = el.getAttribute("style") === ours.get(of);
-      set(el, value, priority);
+      set(el, rows.filter((_, i) => kept(el, mine.get(of)[i])));
       if (untouched && style === null) el.removeAttribute("style");
       else if (untouched && el.getAttribute("style") !== style) el.setAttribute("style", style);
     }

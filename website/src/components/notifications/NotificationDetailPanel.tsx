@@ -28,6 +28,8 @@ import { hiddenChatAppPage, memberThreadPage, noteResumeTarget } from './chatPla
 
 import { i18nT } from '../../i18n/t'
 import { crewApiAppOf } from './crewApiNote'
+import { KindMutedNotice, MuteKindButton, type KindMuted } from './MuteKindButton'
+import { repeatText } from './noteRepeat'
 import { approveLabel, isIrreversible } from '../chat-input/sessionAllow'
 import { SessionRiskLine } from '../HighRiskLine'
 import { uiLocation } from '../../uiLocations/uiLocation'
@@ -194,6 +196,7 @@ export default function NotificationDetailPanel({ n, onClose, onLeave }: { n: No
   // Direct slot link from notification meta
   const directSlot = n.slot ? slots.find(s => s.key === n.slot) : null
   const { title, body } = noteText(n)
+  const [kindMuted, setKindMuted] = useState<{ ts: string; muted: KindMuted } | null>(null)
   const memberPage = memberThreadPage(n.slot, directSlot, member, slots)
   const installedApps = useLoadedInstalledApps()
   const appPage = hiddenChatAppPage(directSlot, installedApps)
@@ -230,6 +233,7 @@ export default function NotificationDetailPanel({ n, onClose, onLeave }: { n: No
         {member && <CrewmateNoteName member={member} className="text-[13px] font-semibold text-text" />}
         {!member && crewApiAppOf(n) && <span className="text-[13px] font-semibold text-text">{i18nT('components.notifications.notificationCard.from_app', { name: crewApiAppOf(n) })}</span>}
         <span className="text-[13px] text-muted font-mono">{fmtFull(n.ts)}</span>
+        {repeatText(n) && <span className="text-[13px] text-muted" data-testid="notif-repeats">{repeatText(n)}</span>}
         {n.acked
           ? <Badge variant="ok">{i18nT('components.notifications.notificationDetailPanel.read')}</Badge>
           : <Badge variant="warn">{i18nT('components.notifications.notificationDetailPanel.unread')}</Badge>
@@ -333,6 +337,10 @@ export default function NotificationDetailPanel({ n, onClose, onLeave }: { n: No
             />
           </>
         )}
+
+        {kindMuted?.ts === n.ts
+          ? <KindMutedNotice muted={kindMuted.muted} className="mt-3" />
+          : <div className="mt-3"><MuteKindButton key={`mute:${n.ts}`} n={n} onMuted={muted => setKindMuted({ ts: n.ts, muted })} /></div>}
 
         {/* Alert me / Show quietly / Hide, keyed by the note for the same reuse
             reason as the tag above. */}

@@ -220,9 +220,9 @@ async def test_an_oldest_first_page_goes_straight_to_the_whole_read(
     windows: list[int] = []
     real = items_mod._newest_rows
 
-    async def counted(state: Any, slot: Any, want: int) -> Any:
+    async def counted(state: Any, slot: Any, want: int, **kw: Any) -> Any:
         windows.append(want)
-        return await real(state, slot, want)
+        return await real(state, slot, want, **kw)
 
     monkeypatch.setattr(items_mod, "_newest_rows", counted)
     await items_tests._read(long_chat, long_chat.chat, query)
@@ -235,9 +235,9 @@ async def test_a_page_that_needs_a_wider_cut_reads_the_rows_once(long_chat, monk
     windows: list[int] = []
     real = items_mod._newest_rows
 
-    async def counted(state: Any, slot: Any, want: int) -> Any:
+    async def counted(state: Any, slot: Any, want: int, **kw: Any) -> Any:
         windows.append(want)
-        return await real(state, slot, want)
+        return await real(state, slot, want, **kw)
 
     monkeypatch.setattr(items_mod, "_newest_rows", counted)
     # 100 items need more than the 400-row cut's turns only when the page is large:

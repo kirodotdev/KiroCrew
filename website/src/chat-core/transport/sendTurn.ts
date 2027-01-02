@@ -271,8 +271,8 @@ export interface SendTurnOptions {
   launchOrigin?: LaunchOrigin
   /** The person's own text of this message: a composer's draft while every part of it is theirs
    *  (`ownDraft`), or words they said. A local address in it is one the agent's browser may open
-   *  in this chat. Never an option, a card's answer or any other text of the page's. Not sent
-   *  with a steer: words into a running turn name nothing. */
+   *  in this chat. Never an option, a card's answer or any other text of the page's. Sent with a
+   *  steer too: the gateway keeps what it names only when the message gets a turn of its own. */
   typed?: string
   /** Which fetch seam carries the POST. Defaults to the dashboard client. */
   wire?: SendWire
@@ -401,7 +401,7 @@ export async function sendTurn(opts: SendTurnOptions): Promise<SendReceipt> {
         colorTheme: opts.colorTheme,
         ...(opts.race ? { race: opts.race } : {}),
         ...(opts.launchOrigin ? { launchOrigin: opts.launchOrigin } : {}),
-        ...(!opts.steer && mayNameAnAddress(opts.typed) ? { typed: opts.typed } : {}),
+        ...(mayNameAnAddress(opts.typed) ? { typed: opts.typed } : {}),
       },
       controller.signal,
     )

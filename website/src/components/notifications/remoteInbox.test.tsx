@@ -51,6 +51,11 @@ const LEDGER = {
 const note = (more: object, answer: unknown) => ({ ...base, id: 'note:9.1', kind: 'note', slot: '', open: '', note_ts: '9.1', title: 'Standup', summary: 'now', payload: { note: { kind: 'cron', title: 'Standup', body: 'now', ...more } }, answer })
 const CHAT_ONLY = { ...base, id: 'chat:s1', dismiss_id: 'chat:s1@5', kind: 'question', slot: 's1', open: 's1', title: 'Deploy chat', summary: '', payload: {}, answer: null }
 
+/** A conductor's one item, for workers that wait on requests *ids*. */
+const conductor = (ids: string[], more: object = {}) => ({
+  ...base, id: 'crew-approval:lead', dismiss_id: 'crew-approval:lead', dismiss_ids: ids, crew_count: ids.length, kind: 'approval', slot: 'lead', open: 'lead', title: 'Release', summary: '', payload: {}, answer: null, ...more,
+})
+
 configure({ asyncUtilTimeout: 5000 })
 
 let items: unknown[] = []
@@ -249,6 +254,50 @@ describe('an answer goes to the crew', () => {
     expect(post).toHaveBeenCalledTimes(1)
   })
 
+  it('mutes the kind of a note on its own crew, and says where it is turned back on', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: new Date('2026-12-30T12:00:00Z') })
+    items = [note({ channel: 'files.signin', repeats: 3, repeated_at: '2026-12-30T11:55:00.000Z' }, [{ action: 'ack' }])]
+    setup()
+    await screen.findByTestId('notification-inbox-card')
+    expect(card().getByText(/3 times · 5m ago/)).toBeInTheDocument()
+    fireEvent.click(card().getByRole('button', { name: "Don't remind me about this", description: 'Turns off every notification of this kind on Build box, like “Standup”. Its Settings list it as files.signin.' }))
+    await waitFor(() => expect(post).toHaveBeenCalledWith('c1', 'api/notifications/mute', { ts: '9.1' }))
+    expect(await screen.findByTestId('note-kind-muted')).toHaveTextContent("You won't get notifications like “Standup” from Build box again. Turn them back on in Build box's own Settings > Notifications, under files.signin.")
+    await waitFor(() => expect(listed()).toHaveLength(0))
+  })
+
+  it('counts a note another crew said again past its hour, which has no time of a repeat', async () => {
+    items = [note({ channel: 'files.signin', repeats: 4 }, [{ action: 'ack' }])]
+    setup()
+    await screen.findByTestId('notification-inbox-card')
+    expect(card().getByText(/4 times · /)).toBeInTheDocument()
+  })
+
+  it.each([
+    ['a crew from before this', new ApiError(502, 'x', '{"code":"proxy_content_type_refused"}'), /Build box needs an update/, true],
+    ['a write that failed', new ApiError(500, '{"code":"persist_failed"}', ''), /Couldn't turn off this kind of reminder/, false],
+  ])('keeps the note when its kind was not muted: %s', async (_what, error, says, off) => {
+    items = [note({ channel: 'files.signin' }, [{ action: 'ack' }])]
+    post.mockRejectedValue(error)
+    setup()
+    await screen.findByTestId('notification-inbox-card')
+    fireEvent.click(card().getByTestId('mute-note-kind'))
+    expect(await screen.findByText(says)).toBeInTheDocument()
+    expect((card().getByTestId('mute-note-kind') as HTMLButtonElement).disabled).toBe(off)
+    expect(listed()).toHaveLength(1)
+  })
+
+  it.each([
+    ['offers choices', { channel: 'system.agent', offers_choices: true }, [{ action: 'ack' }]],
+    ['names no kind', {}, [{ action: 'ack' }]],
+    ['is not the viewer\'s to answer', { channel: 'files.signin' }, null],
+  ])('offers no mute on a note that %s', async (_what, more, answer) => {
+    items = [note(more, answer)]
+    setup()
+    await screen.findByTestId('notification-inbox-card')
+    expect(screen.queryByTestId('mute-note-kind')).toBeNull()
+  })
+
   it('marks the note read when its job is gone', async () => {
     items = [note({ job_id: 'j1' }, [{ action: 'acknowledge' }])]
     post.mockResolvedValueOnce({ ok: false, code: 'job_not_found' } as never)
@@ -277,6 +326,60 @@ describe('an answer goes to the crew', () => {
     await screen.findByTestId('notification-inbox-card')
     fireEvent.click(card().getByRole('button', { name: 'Open chat' }))
     expect(openCrew).toHaveBeenCalledWith('c1', 's1')
+  })
+})
+
+describe("a conductor's waiting workers on a crew", () => {
+  it('are one item that counts them, says what was flagged and opens the conductor', async () => {
+    items = [conductor(['native:w1:r1:m1', 'native:w2:r2:m2'], { safety_flagged: '1' })]
+    setup()
+    await screen.findByTestId('notification-inbox-card')
+    expect(listed()).toHaveLength(1)
+    expect(listed()[0]).toHaveTextContent('Crew members waiting for a tool decision: 2')
+    expect(card().getByTestId('safety-flag')).toBeInTheDocument()
+    expect(card().queryByRole('button', { name: 'Approve once' })).toBeNull()
+    fireEvent.click(card().getByRole('button', { name: 'Open chat' }))
+    expect(openCrew).toHaveBeenCalledWith('c1', 'lead')
+  })
+
+  it('ring again for a new request and not when one of them is answered', async () => {
+    const rung = vi.fn()
+    window.addEventListener(MC_NOTIFICATION_EVENT, rung)
+    onTestFinished(() => window.removeEventListener(MC_NOTIFICATION_EVENT, rung))
+    items = [conductor(['native:w1:r1:m1'])]
+    const { reread } = setup()
+    await waitFor(() => expect(listed()).toHaveLength(1))
+    items = [conductor(['native:w1:r1:m1', 'native:w2:r2:m2'])]
+    await reread()
+    await waitFor(() => expect(listed()[0]).toHaveTextContent('decision: 2'))
+    expect(rung).toHaveBeenCalledTimes(1)
+    items = [conductor(['native:w2:r2:m2'])]
+    await reread()
+    await waitFor(() => expect(listed()[0]).toHaveTextContent('decision: 1'))
+    expect(rung).toHaveBeenCalledTimes(1)
+  })
+
+  it('leave by the requests shown, and the next one lists the conductor again', async () => {
+    items = [conductor(['native:w1:r1:m1', 'native:w2:r2:m2'])]
+    post.mockImplementation((async (_id: string, _path: string, body: { ids: string[] }) => ({ ok: true, dismissed: body.ids, refused: 0 })) as never)
+    const { reread } = setup()
+    await waitFor(() => expect(listed()).toHaveLength(1))
+    fireEvent.click(screen.getByTestId('notification-inbox-dismiss'))
+    await sendNow()
+    await waitFor(() => expect(post).toHaveBeenCalledWith('c1', 'api/notifications/inbox/dismiss', { ids: ['native:w1:r1:m1', 'native:w2:r2:m2'] }))
+    await waitFor(() => expect(listed()).toHaveLength(0))
+    // Never read without it in between.
+    items = [conductor(['native:w1:r1:m1', 'native:w2:r2:m2', 'native:w3:r3:m3'])]
+    await reread()
+    await waitFor(() => expect(listed()).toHaveLength(1))
+  })
+
+  it('of an older crew stay an item per request, and a count that is none is ignored', async () => {
+    const worker = (key: string) => ({ ...NATIVE, id: `native:${key}:r1:m1`, dismiss_id: `native:${key}:r1:m1`, slot: key, open: 'lead', answer: null })
+    items = [worker('w1'), worker('w2')]
+    setup()
+    await waitFor(() => expect(listed()).toHaveLength(2))
+    for (const crew_count of ['2', 0, -1, 1.5, null]) expect(remoteItem(CREW, conductor(['a'], { crew_count }))?.remote.crewCount).toBeUndefined()
   })
 })
 

@@ -491,7 +491,7 @@ and every other concern has one owner under `components/markdown/`.
 | Owner | Holds |
 |---|---|
 | `MarkdownRenderer.tsx` | the ordered remark and rehype chains, and the parser built from them that the source repairs read (`AUTOLINK_PARSER`); `MD_COMPONENTS`, the element-to-renderer map, with the fence `code` override and the link overrides `MdAnchor` / `MdParagraph`; the per-block source passes and their order (`MarkdownBlock`); fence dispatch (`BlockRenderer`); the root component and its providers |
-| `markdown/remarkBase.ts` | the parse-side remark plugins (`REMARK_BASE_PLUGINS`: depth bound, CJK-friendly emphasis, GFM, CJK-friendly strikethrough, in that order) that the renderer and the rich-text copy share |
+| `markdown/remarkBase.ts` | the parse-side remark plugins (`REMARK_BASE_PLUGINS`: depth bound, CJK-friendly emphasis, GFM, CJK-friendly strikethrough, GFM alert callouts, in that order) that the renderer and the rich-text copy share; `REMARK_SOURCE_PLUGINS` is the same list without the callout pass, for the processors that write Markdown back out and for `PeerMarkdown`, which keeps a `> [!NOTE]` quote a quote |
 | `markdown/contexts.ts` | every context the pipeline's modules share, each created once; the facade re-exports the six public ones (`MediaApprovedCtx` stays private to `markdown/remoteMedia.tsx`, which both provides and reads it) |
 | `markdown/linkTargets.ts`, `markdown/pathReferences.ts` | what a link or code span points at: artifact routes, unfurl eligibility, open sessions, sidebar folder paths (folder-chip resolution); path candidates, `file:line` suffixes, probe resolution and activation |
 | `markdown/linkAddressTip.tsx` | a link's address bubble: which links show their address (`linkAddress`), the hover pause, and stepping aside for an app's link-preview card |
@@ -1204,6 +1204,13 @@ What a merge has to hold:
   shared `jsonEqual` (`utils/structuralEqual.ts`) rather than writing a second
   comparator — it already holds both properties, and a private copy is a second
   set of guarantees to keep in sync.
+- **Pay for an unchanged row once.** A delta hands on the rows it did not change
+  as the same objects, so remember by that object the row it is shown as: a list
+  with one new row then copies and compares one (`store/dashboard/listRows.ts`).
+  When only one of two writers sends a field, its empty value stays off the row
+  (`owner_drafting: false`), or each writer's list changes every row back. Its
+  other values stay on, because a reader can compare every field of a row
+  (`useLaunchedDraftDiscard`).
 
 `applySlots` in `dashboardSlice.ts` is the reference implementation, driving both
 authoritative writers (`sseSlots` and the `fetchSlots` refetch);
@@ -1218,7 +1225,7 @@ than a counterexample: `sseStatus` replaces `state.status` as a whole object tha
 several panels subscribe to entirely. Converting it is worthwhile but is its own
 change: its consumers need narrowing first, or the merge buys nothing.
 
-Four habits belong to the same concern:
+Five habits belong to the same concern:
 
 - **Subscribe narrowly.** A selector returning a whole map re-renders its
   component on any write to any member; pass `shallowEqual` when the component
@@ -1247,6 +1254,10 @@ Four habits belong to the same concern:
 - **Pass a memoized row only what it reads.** A row behind `memo` re-renders
   whenever any prop changes, so a host value the row ignores is not passed at
   all.
+- **Find a row by its key in the index.** `slotRowByKey` (`src/store/slotIndex.ts`)
+  answers in a selector, and `slotDraftByKey` beside it in a reducer, where a
+  `find` makes a draft of every row it passes. A frame can name every row, and a
+  scan for each is the square of the list.
 
 ## Animations
 

@@ -492,6 +492,9 @@ class AcpClient:
         self._spawned = False
         # The PIDs the last reset could not show gone (``client_lifecycle._reset_state``).
         self._unreaped_pids: tuple[int, ...] = ()
+        # What the current process left in its session and a stop could not end, until
+        # the reset that judges that process reads it.
+        self._running_leftovers: tuple[int, ...] = ()
         # The Windows tree cleanup a reset left pending, retired once drained.
         self._windows_cleanup_receipt: object | None = None
         self._start_time: str | None = None  # start identity for PID-recycle detection
@@ -1082,7 +1085,7 @@ class AcpClient:
         ``None`` until :meth:`_append_member_dispatch_server` has composed an
         array for this client (no evidence yet); after that, the answer that
         composition gave -- False on every withhold, on a non-member session and
-        on a backend outside ``ACP_BACKENDS_MEMBER_DISPATCH``.
+        on a backend ``member_dispatch_backends()`` did not name when it composed.
         """
         return getattr(self, "_member_dispatch_mounted", None)
 

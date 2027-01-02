@@ -3,8 +3,9 @@
 One engine process runs a chat's jobs, so losing the engine loses all of them.
 
 * **Linux.** The kernel's out-of-memory killer takes the biggest process in the engine's
-  cgroup scope, and with many small jobs that is the engine. :func:`prefer_for_oom` marks
-  a job's processes to be killed first, as the ``tool`` spawns already are.
+  cgroup scope, and with many small jobs that is the engine. So when a job starts, the
+  commands the engine runs are marked to be killed first, as the ``tool`` spawns already
+  are (``acp.tool_commands.prefer_for_oom``).
 * **Windows.** Nothing is killed there: allocations fail, in whichever process asks. The
   host memory guard (``session_memory_guard``) cannot stop a tool tree there either, so at
   critical memory it asks :func:`job_relief`, which stops the job that holds the most
@@ -26,7 +27,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import time
 from collections import Counter
 from datetime import datetime
@@ -193,82 +193,6 @@ def job_groups(engine_pid: int) -> list[JobGroup]:
             held += pss_kb * 1024 if pss_kb >= 0 else size
         found.append((now - age, resident // (1024 * 1024), held // (1024 * 1024)))
     return found
-
-
-# ── Linux: the kernel takes a job before the engine ──
-
-#: The most passes over one engine's jobs: a process forked before its parent was marked
-#: is found by the next pass.
-_MARK_PASSES = 3
-
-
-def prefer_for_oom(engine_pid: int) -> None:
-    """Mark every job process under *engine_pid* to be the kernel's first kill. Blocking.
-
-    ``oom_score_adj`` 1000, which what they start later inherits. Raising it needs no
-    privilege. Never raises: a process that is gone, or refuses, is passed over.
-    """
-    if not platform_compat.IS_LINUX or engine_pid <= 1:
-        return
-    for _ in range(_MARK_PASSES):
-        marked = False
-        for groups in _linux_job_trees(engine_pid).values():
-            for pid in (pid for pids in groups.values() for pid in pids):
-                marked = _mark_for_oom(f"/proc/{pid}/oom_score_adj") or marked
-        if not marked:
-            return
-
-
-def _mark_for_oom(path: str) -> bool:
-    """Whether this call raised the score at *path* to 1000."""
-    try:
-        fd = os.open(path, os.O_RDWR)
-        try:
-            if os.read(fd, 16).strip() == b"1000":
-                return False
-            os.lseek(fd, 0, os.SEEK_SET)
-            os.write(fd, b"1000")
-            return True
-        finally:
-            os.close(fd)
-    except OSError:
-        return False
-
-
-def _on_job_start(state: Any) -> bt.Listener:
-    """The store listener that marks a job's processes when it first runs."""
-    # Each running job marked, by (session, job). Pruned against the store whenever one
-    # is added, so a job the store forgot or evicted without an end is let go too.
-    seen: set[tuple[str, str]] = set()
-
-    async def mark(pid: int) -> None:
-        try:
-            await asyncio.to_thread(prefer_for_oom, pid)
-        except Exception:  # noqa: BLE001 -- the job runs on, unmarked
-            logger.debug("background job: OOM preference not set", exc_info=True)
-
-    def heard(session_id: str, task: bt.BackgroundTask) -> None:
-        key = (session_id, task.id)
-        if task.backend != bt.BACKEND_KAS or task.status != bt.STATUS_RUNNING:
-            seen.discard(key)
-            return
-        if key in seen:
-            return
-        for gone in [k for k in seen if not _still_running(*k)]:
-            seen.discard(gone)
-        seen.add(key)
-        from kiro_crew.dashboard import background_tasks as jobs  # it imports this module
-
-        pid = _engines(state)(session_id)
-        if pid > 1:
-            jobs._spawn(state, mark(pid))
-
-    return heard
-
-
-def _still_running(session_id: str, task_id: str) -> bool:
-    task = bt.STORE.get(session_id, task_id)
-    return task is not None and task.status == bt.STATUS_RUNNING
 
 
 # ── which job holds how much ──
@@ -441,7 +365,7 @@ def _engines(state: Any) -> Callable[[str], int]:
     sessions = getattr(state, "sessions", None)
     try:
         engines = session_engines(sessions) if sessions is not None else []
-    except Exception:  # noqa: BLE001 -- no engine known: nothing is marked or measured
+    except Exception:  # noqa: BLE001 -- no engine known: nothing is measured
         logger.debug("background job: the engines could not be read", exc_info=True)
         engines = []
     by_session = {acp_id: pid for acp_id, _runtime, pid in engines if acp_id}
@@ -540,14 +464,12 @@ def job_relief(
 
 
 def install(state: Any) -> Callable[[], None]:
-    """Mark jobs as they start and give the memory guard :func:`job_relief`; the undo."""
-    undo_listener = bt.STORE.add_global_listener(_on_job_start(state))
+    """Give the memory guard :func:`job_relief`; the undo."""
     sessions = getattr(state, "sessions", None)
     if sessions is not None:
         sessions.memory_guard_job_relief = job_relief(state)
 
     def undo() -> None:
-        undo_listener()
         if sessions is not None:
             sessions.memory_guard_job_relief = None
 

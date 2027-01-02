@@ -175,4 +175,51 @@ describe('the store reading a chat asked for early', () => {
     void asFrontRead(() => open())
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
+  /** An answer that never comes, or whose body never ends, until its request is stopped. */
+  const stalled = (part: 'headers' | 'body') => (_url: string, init?: RequestInit) => {
+    const stopped = init?.signal
+    const gone = () => stopped?.reason ?? new DOMException('stopped', 'AbortError')
+    if (part === 'headers') return new Promise<Response>((_, reject) => stopped?.addEventListener('abort', () => reject(gone())))
+    const body = new ReadableStream({ start: c => stopped?.addEventListener('abort', () => c.error(gone())) })
+    return Promise.resolve(new Response(body, { headers: { 'content-type': 'application/json' } }))
+  }
+
+  it.each(['headers', 'body'] as const)('stops the early request when the read gives up on its %s, and asks nothing more', async (part) => {
+    localStorage.setItem('mc-active-slot-chat', 'chat-1')
+    fetchMock.mockImplementation(stalled(part))
+    run()
+    fetchMock.mockClear()
+    const gaveUp = new AbortController()
+    const opened = api.chatSlotDetail('chat-1', slotSwitchFetchLimit({ cached: 0 }), undefined, gaveUp.signal)
+    opened.catch(() => undefined)
+    await Promise.resolve()
+    gaveUp.abort()
+    await expect(opened).rejects.toThrow()
+    expect(fetchMock).not.toHaveBeenCalled()
+    // The next attempt makes its own request.
+    fetchMock.mockImplementation(async () => answer(firstPage('asked again')))
+    expect((await open()).messages[0].content).toBe('asked again')
+    expect(asked()).toEqual([`/api/chat/slots/chat-1${PAGE}`])
+  })
+
+  it('stops an early request at once for a read given up already', async () => {
+    const request = new AbortController()
+    const stop = vi.fn(() => request.abort())
+    const reply = stalled('headers')('', { signal: request.signal })
+    page.__mcFirstChat = { key: 'chat-1', query: PAGE.slice(1), answer: reply, stop }
+    const gaveUp = new AbortController()
+    gaveUp.abort()
+    await expect(api.chatSlotDetail('chat-1', slotSwitchFetchLimit({ cached: 0 }), undefined, gaveUp.signal)).rejects.toThrow()
+    expect(stop).toHaveBeenCalledTimes(1)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('lets go of the signal once the early page is read', async () => {
+    const stop = vi.fn()
+    page.__mcFirstChat = { key: 'chat-1', query: PAGE.slice(1), answer: Promise.resolve(answer(firstPage('early'))), stop }
+    const later = new AbortController()
+    expect((await api.chatSlotDetail('chat-1', slotSwitchFetchLimit({ cached: 0 }), undefined, later.signal)).messages[0].content).toBe('early')
+    later.abort()
+    expect(stop).not.toHaveBeenCalled()
+  })
 })

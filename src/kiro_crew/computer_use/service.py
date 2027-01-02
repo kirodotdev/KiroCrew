@@ -42,7 +42,6 @@ from __future__ import annotations
 
 import logging
 import os
-import stat
 import tempfile
 import threading
 import time
@@ -65,6 +64,7 @@ from kiro_crew.computer_use import (
     policy,
     render,
     served_call,
+    spool,
     walk_stop,
     what_changed,
 )
@@ -657,7 +657,7 @@ class ComputerUseService:
             # credential, and the tree under the refusal shows it.
             seen = None
             if now is not None:
-                seen = f"another {render.describe_record(replace(now, title='', described=False))}"
+                seen = f"another {render.describe_record(replace(now, title='', value=''))}"
             raise self._drifted(app, rec, seen, session_key=session_key) from None
 
     def _drifted(
@@ -955,8 +955,10 @@ class ComputerUseService:
         The one place a coordinate gesture is checked against the screen before the
         driver call, for every verb and route: the window *session_key*'s snapshot
         recorded (:meth:`check_point_frame`), and the window's live rect on a backend
-        that does not confine points natively (:meth:`_confine`). Both run after the
-        lane is acquired, so a gesture that waited for another session's is checked
+        that does not confine points natively (:meth:`_confine`). Then the call is asked
+        whether it may still act (``served_call.check``): whether the person pressed Stop,
+        and whether what they allowed is for the window as it was read last. All run after
+        the lane is acquired, so a gesture that waited for another session's is checked
         against the screen as it is when it is sent, and nothing waits between them and
         the driver call. A route that never enters the lane is checked at the same
         place. Raises :class:`ComputerUseError` with nothing sent.
@@ -965,6 +967,7 @@ class ComputerUseService:
             if session_key is not None:
                 self.check_point_frame(app, req, session_key=session_key, snap=snap)
             self._confine(app, _posted_points(req))
+            served_call.check()
             if snap is None:
                 yield
                 return
@@ -1197,7 +1200,7 @@ def _shot_dir() -> str:
         shot_dir,
     )
     runtime = os.environ.get("XDG_RUNTIME_DIR", "")
-    if runtime and _private_dir(runtime):
+    if runtime and spool.private_dir(runtime):
         fallback = os.path.join(runtime, SCREENSHOT_DIR_NAME)
         if _own_spool(fallback):
             return fallback
@@ -1211,27 +1214,13 @@ def _own_spool(shot_dir: str) -> bool:
     except FileExistsError:
         # A file or a dangling link holds the name.
         return False
-    st = os.lstat(shot_dir)
-    if not stat.S_ISDIR(st.st_mode) or not platform_compat.stat_owned_by_current_user(st):
+    if not spool.owned_real_dir(os.lstat(shot_dir)):
         return False
     # ``makedirs`` honors the umask, and ``exist_ok=True`` skips the mode
     # entirely for a directory that already exists (including one a previous
     # laxer build created), so re-assert the mode every time.
     platform_compat.chmod_safe(shot_dir, _SHOT_DIR_MODE)
     return True
-
-
-def _private_dir(path: str) -> bool:
-    """Whether *path* is a directory this user owns that no other account can write into."""
-    try:
-        st = os.stat(path)
-    except OSError:
-        return False
-    return (
-        stat.S_ISDIR(st.st_mode)
-        and platform_compat.stat_owned_by_current_user(st)
-        and not st.st_mode & 0o022
-    )
 
 
 def _trim_ring(shot_dir: str) -> None:

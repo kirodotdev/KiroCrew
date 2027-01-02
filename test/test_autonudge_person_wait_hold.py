@@ -18,7 +18,7 @@ from kiro_crew import autonudge as _an
 from kiro_crew import validation
 from kiro_crew import work_ledger as wl
 from kiro_crew.autonudge import AutoNudgeService, NudgeLoop
-from kiro_crew.autonudge_service import firing
+from kiro_crew.autonudge_service import firing, tick_bounds
 from kiro_crew.crew_log import projection
 from kiro_crew.dashboard.handlers import autonudge as autonudge_routes
 from kiro_crew.probes import work_ledger as probe
@@ -75,10 +75,10 @@ def ledger(monkeypatch):
         state["open_asked"] += 1
         return True
 
-    monkeypatch.setattr(firing, "_ledger_person_wait_fp", lambda _key, *_a: state["fp"])
+    monkeypatch.setattr(tick_bounds, "_ledger_person_wait_fp", lambda _key, *_a: state["fp"])
     state["asked"] = True
-    monkeypatch.setattr(firing, "_ledger_person_wait_asked", lambda _key: state["asked"])
-    monkeypatch.setattr(firing, "_ledger_has_open_items", _open)
+    monkeypatch.setattr(tick_bounds, "_ledger_person_wait_asked", lambda _key: state["asked"])
+    monkeypatch.setattr(tick_bounds, "_ledger_has_open_items", _open)
     monkeypatch.setattr(AutoNudgeService, "_observes_work_ledger", lambda self, loop: True)
     return state
 
@@ -379,14 +379,15 @@ async def test_a_malformed_hold_start_releases_without_crashing(svc, _nosleep, l
 
 
 def _pin_clock(monkeypatch, now: float) -> None:
-    """Pin both holds' own clock -- the module-local ``time`` bindings in ``firing``
-    and ``timers`` -- to *now*, leaving the shared ``time`` module alone."""
+    """Pin both holds' own clock -- the module-local ``time`` bindings in ``firing``,
+    ``tick_bounds`` and ``timers`` -- to *now*, leaving the shared ``time`` module alone."""
     from kiro_crew.autonudge_service import timers
 
     real = firing.time
     pinned = SimpleNamespace(**{n: getattr(real, n) for n in dir(real) if not n.startswith("__")})
     pinned.time = lambda: now
     monkeypatch.setattr(firing, "time", pinned)
+    monkeypatch.setattr(tick_bounds, "time", pinned)
     monkeypatch.setattr(timers, "time", pinned)
 
 

@@ -96,7 +96,7 @@ const CHIP_BASE = 'bg-bg-elevated px-1.5 py-0.5 rounded text-sm font-mono'
  *  underline that links wear, the pointer hand, and (at each call site) a
  *  leading glyph. A chip that only copies must NOT use this: looking like a
  *  link is a promise to go somewhere. */
-const CHIP_ACTIONABLE = `${CHIP_BASE} text-accent cursor-pointer hover:underline`
+const CHIP_ACTIONABLE = `${CHIP_BASE} mc-md-chrome text-accent cursor-pointer hover:underline`
 
 /** Geometry of a path chip's leading glyph, shared by the confirmed chip and by
  *  the reserve that stands in for it while the path is unconfirmed.
@@ -761,7 +761,7 @@ export function InlineCode({ children, ...props }: { children?: React.ReactNode 
     {/* askAgent on: a transcript chip holds no draft; the host composer's
         draft is persisted per slot. */}
     {reveal.error && (
-      <ErrorNotice variant="inline" className="ml-1.5 align-baseline" message={reveal.error} askAgent onDismiss={reveal.clear} testId="md-chip-reveal-error" />
+      <ErrorNotice variant="inline" className="mc-md-chrome ml-1.5 align-baseline" message={reveal.error} askAgent onDismiss={reveal.clear} testId="md-chip-reveal-error" />
     )}
     {pathCopy.failureBubble}
     {shiftCopy.failureBubble}

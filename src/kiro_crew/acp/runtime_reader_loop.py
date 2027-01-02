@@ -46,6 +46,7 @@ from kiro_crew.acp import (
 )
 from kiro_crew.acp._frame_record import record_frame
 from kiro_crew.acp.client import _loggable_request_id
+from kiro_crew.acp.compaction_errors import compaction_failure_detail
 from kiro_crew.acp.elicitation import is_elicitation_request
 from kiro_crew.acp.harness import NotificationAliases
 from kiro_crew.acp.kas_agent_config_error import METHOD_KAS_CUSTOM_AGENT_CONFIG_ERROR
@@ -73,6 +74,7 @@ from kiro_crew.acp.transport_framing import (
 )
 from kiro_crew.acp.types import (
     METHOD_AGENT_SWITCHED,
+    METHOD_COMPACTION_STATUS,
     METHOD_KAS_MCP_STATUS,
     METHOD_KAS_OPEN_EXTERNAL_URL,
     METHOD_REQUEST_PERMISSION,
@@ -561,6 +563,22 @@ async def _answer_unread_user_input(runtime: AcpRuntime, request_id: int | str) 
         pass
 
 
+def _log_ownerless_compaction_failure(runtime: AcpRuntime, msg: JsonRpcMessage) -> None:
+    """Record a failed compaction that names no session, once, before it is fanned out.
+
+    No session owns the copies, so no session's dispatch loop logs one."""
+    if msg.method != METHOD_COMPACTION_STATUS or not runtime.recording_allowed:
+        return
+    params = msg.params if isinstance(msg.params, dict) else {}
+    status = params.get("status")
+    status_type = status.get("type", "") if isinstance(status, dict) else str(status)
+    if status_type == "failed":
+        logger.warning(
+            "Compaction failed on an unnamed session: %s",
+            compaction_failure_detail(params, with_raw=True),
+        )
+
+
 async def _reader_loop(self: AcpRuntime) -> None:
     """Single reader task — owns stdout exclusively. Routes frames by type.
 
@@ -760,8 +778,7 @@ async def _reader_loop(self: AcpRuntime) -> None:
             msg = JsonRpcMessage.from_dict(data)
             # The result path reads a stand-in as output that was dropped.
             msg.output_dropped = stand_in is not None
-            if tool_commands.is_tool_call_frame(data):
-                tool_commands.note_tool_call(self)
+            tool_commands.note_frame(self, data)
 
             # Route responses: a frame with an id and a ``result`` member or an
             # error. A success may carry ``"result": null``, which parses to None
@@ -1304,6 +1321,7 @@ async def _reader_loop(self: AcpRuntime) -> None:
                 # unmarked and keeps reading the frame as its own.
                 if len(_queues) > 1:
                     msg.fanout_no_owner = True
+                    _log_ownerless_compaction_failure(self, msg)
                 for queue in _queues:
                     await queue.put(msg)
             elif is_unread_session_start_notice(msg):

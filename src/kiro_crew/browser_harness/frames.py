@@ -34,6 +34,7 @@ check (:meth:`FrameOps.coverage`) reach it.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import math
@@ -440,10 +441,25 @@ class FrameOps:
     async def _walker(
         self, where: tuple[str, int | None], method: str, *args: Any, long: bool = False
     ) -> Any:
+        from kiro_crew.browser_harness import closed_slots  # deferred, as in _frame_coverage
+
         rendered = ", ".join(json.dumps(a) for a in args)
-        return await walker_answer(
-            await self._eval(where, f"{self.walker}.{method}({rendered})"), long
-        )
+        expression = f"{self.walker}.{method}({rendered})"
+        sid, ctx = where
+        # What only counts frames asks nothing about a field.
+        if ctx is None or method in ("unreadableFrames", "framesSeen"):
+            return await walker_answer(await self._eval(where, expression), long)
+        send = functools.partial(self._send_on, sid)
+        await closed_slots.learn(send, ctx)
+        value = await self._eval(where, expression)
+        left = closed_slots.REREADS if closed_slots.READS.match(f"{method}(") else 0
+        while left and await closed_slots.learn(send, ctx):
+            left -= 1
+            value = await self._eval(where, expression) if left else None
+        return await walker_answer(value, long)
+
+    async def _send_on(self, sid: str, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        return await self._send(method, params, sid)
 
     async def _children(self) -> dict[str, str]:
         """``{frame id: url}`` of the frames directly under the tab's top frame."""
@@ -790,6 +806,20 @@ class FrameOps:
         if not isinstance(active, dict) or active.get("frame"):
             return None
         return {**active, "at": frame_id}
+
+    async def closed_secrets(self, frame_id: str) -> int:
+        """The secret fields in closed roots (``dom_census.closed_secret_count``) of the frame
+        *frame_id* where it has a session of its own; the tab's count has those of any other."""
+        from kiro_crew.browser_harness import dom_census  # deferred, as in _frame_coverage
+
+        # As in `focused`: one that no outline has met is found here too.
+        where = await self.where(frame_id) or await self._local_world(frame_id)
+        if where is None:
+            raise LookupError("the frame that holds focus cannot be read")
+        if where[0] == self.top:
+            return 0
+        doc = await self._pierced_document(where[0])
+        return dom_census.closed_secret_count(doc.get("root"))
 
     async def _isolated(self, sid: str) -> int | None:
         """An isolated world on the root frame of child session *sid*, or ``None``."""

@@ -462,6 +462,14 @@ TYPES: tuple[EntryType, ...] = (
                     "key order the fold depends on survives the line's own encoding."
                 ),
             ),
+            Field(
+                "state_added",
+                JSON_STRING,
+                note=(
+                    "The state's newer keys, as JSON text like state. Apart, so a build "
+                    "from before them still reads state; absent when each has its default."
+                ),
+            ),
         ),
         note=(
             "Written by the gateway into a slot's newest unit, right after the units "

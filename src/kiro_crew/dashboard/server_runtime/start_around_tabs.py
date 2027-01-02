@@ -74,6 +74,21 @@ async def _run_start_passes(
                 logger.warning("bot-owned-config migration failed", exc_info=True)
 
         await tab_restore.run_pass(state, "moving the Bots onto their own files", _move_the_bots())
+
+        # Each Bot made before ``bot_id`` gets one now, not at its first subscribe: one
+        # write for all, none when no Bot is missing one. A Bot whose lost ``bot_id`` still
+        # owns rows is left as it is (``channel_host/bot_id.py``). Idempotent; a failure is
+        # logged and left for the next start or subscribe.
+        async def _give_bot_ids() -> None:
+            from kiro_crew.channel_host import bot_id
+
+            try:
+                await asyncio.to_thread(bot_id.give_each_bot_one, bot_id.owned_addresses)
+            except Exception:
+                logger.warning("giving each Bot its bot_id failed", exc_info=True)
+
+        await tab_restore.run_pass(state, "giving each Bot its bot_id", _give_bot_ids())
+
         # Each folder whose Default agent holds a crewmate's label is named in one
         # notice: once per data home, after the socket is up; never raises.
         from kiro_crew.dashboard.chat_folders_records import migrate_folder_member_labels

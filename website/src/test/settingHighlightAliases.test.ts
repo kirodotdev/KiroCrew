@@ -18,6 +18,8 @@ describe('resolveLegacyHighlightId', () => {
     expect(resolveLegacyHighlightId('voice.dictation-panel')).toBe('voice.animation-while-recording')
     expect(resolveLegacyHighlightId('voice.voice-2')).toBe('voice.voice')
     expect(resolveLegacyHighlightId('voice.speed-2')).toBe('voice.speed')
+    expect(resolveLegacyHighlightId('developer.keep-a-chat-s-loop-check-ins-running-through-a-restart'))
+      .toBe('developer.keep-a-chat-s-loops-running-through-a-restart')
   })
 
   it('maps slack.* ids to the suffixed channels.* forms (tab collapse + label suffix)', () => {

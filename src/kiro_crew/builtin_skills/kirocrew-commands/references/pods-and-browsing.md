@@ -63,8 +63,8 @@ Browsing is not a `kirocrew` subcommand. It is the **`browser` MCP tool**:
 It drives one browser the gateway owns (the user's own Chrome where there is
 one, Edge on Windows without Chrome, otherwise Kiro's headless Chromium), and the
 user watches the page live in the chat, where one click takes over. It opens
-public `http(s)` URLs only, plus local origins (loopback, a dev name or a
-private-network IPv4 address) the user listed under
+public `http(s)` URLs only, plus a loopback or private-network IPv4 `host:port` the
+owner of this computer wrote in this chat, and local origins (those, or a dev name) the owner listed under
 **Settings → Browser → More → Local addresses**.
 
 | Op | Description |

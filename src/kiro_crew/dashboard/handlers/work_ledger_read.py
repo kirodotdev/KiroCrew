@@ -296,6 +296,8 @@ async def api_work_ledger_accept_eval(request: web.Request) -> web.Response:
 
     batch = work_ledger.accept_batch(items)
     rows = [item.to_dict() for item in items]
+    for row in rows:
+        row.pop("wake_ref", None)
     # The gateway's working directory is not the channel's worktree, so an item the
     # selection hands the evaluator whose bar leans on one (a PR with no repo, a
     # relative file path) is skipped with that reason rather than judged against the
@@ -395,6 +397,7 @@ def _row_with_flags(
     *ask_events* (an item with no ``ask``) it is ``False``.
     """
     row = item.to_dict()
+    row.pop("wake_ref", None)  # the owner's alone (``member_goals.wake_spend``)
     row["orphaned"] = work_ledger.is_orphaned(item, conductor_slot_exists=conductor_alive)
     # A terminal item is never stale (``is_stale``), so its worker's liveness is not
     # read: the board keeps every closed item, and these reads run on the event loop.

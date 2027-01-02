@@ -1025,7 +1025,8 @@ def _dequeue_next_message(slot, merge_enabled: bool, *, selected: bool = False) 
     expansions, and where the injected-text mark (:data:`TEXT_INJECTED_META_KEY`)
     changes, so a typed message keeps its pictures, and where the Slack sender
     (``slack.sender_label``) changes, so each person's words run under their own
-    name; an entry that starts no run pops alone.
+    name, and where the starter changes in an app's own chat
+    (``crew_api_app_chats.same_starter``); an entry that starts no run pops alone.
     """
     group = not selected and slot._queue and slot._queue[0].get(PUT_BACK_KEY)
     if len(slot._queue) > 1 and (merge_enabled or group):
@@ -1034,6 +1035,7 @@ def _dequeue_next_message(slot, merge_enabled: bool, *, selected: bool = False) 
 
         # circular import: chat_delivery imports chat_utils, which loads this module.
         from kiro_crew.dashboard.chat_delivery import EXPANSIONS_OFF_META_KEY
+        from kiro_crew.dashboard.crew_api_app_chats import same_starter
         from kiro_crew.dashboard.desktop_run import is_panel_request
         from kiro_crew.slack.sender_label import channel_server_door, label_of
 
@@ -1060,6 +1062,9 @@ def _dequeue_next_message(slot, merge_enabled: bool, *, selected: bool = False) 
             if to_merge and item.get(PUT_BACK_KEY) != to_merge[0].get(PUT_BACK_KEY):
                 break
             if to_merge and _stamped_turn_actor(item) != _stamped_turn_actor(to_merge[0]):
+                break
+            # In an app's own chat a turn has one starter, the app or the owner.
+            if to_merge and not same_starter(item, to_merge[0]):
                 break
             # Admission judges a turn by every source channel its entries carry,
             # so entries from different channels (or one with none) never share a

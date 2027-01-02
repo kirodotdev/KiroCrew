@@ -807,6 +807,21 @@ class ConversationLog:
         """
         return self._listing_index.list_sessions()
 
+    def indexed_rows_for_stems(self, stems: Iterable[str]) -> dict[str, dict]:
+        """The listing rows of the transcripts *stems* name, by canonical key.
+
+        What :meth:`list_sessions_indexed` holds for them, as fresh copies and as
+        current, but the cost follows the number of stems asked for, not the number
+        of sessions: a caller that needs a few rows does not copy them all. A stem is
+        looked up by its canonical key (:meth:`_canonical_key`), as the listing
+        folds stacked ``dashboard_`` copies into one row, so the row that answers is
+        the listing's one for that conversation. A stem with no transcript has no
+        entry.
+        """
+        canons = {self._canonical_key(stem) for stem in stems}
+        rows = self._listing_index.rows_for_canons(canons)
+        return {self._canonical_key(str(row.get("key", ""))): row for row in rows}
+
     def list_sessions_current(self) -> list[dict]:
         """:meth:`list_sessions_indexed`, as current as :meth:`list_sessions`.
 

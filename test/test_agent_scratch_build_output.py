@@ -38,7 +38,7 @@ def scratch_root(monkeypatch, tmp_path: Path) -> Path:
     monkeypatch.setattr(sc, "config_dir", lambda: home)
     # Every owner is dead and no process uses a tree, whatever this host runs.
     monkeypatch.setattr(sc, "_pgroup_alive", lambda pid: False)
-    monkeypatch.setattr(sc.agent_scratch_users, "scratch_users", lambda root, keys: {})
+    monkeypatch.setattr(sc.agent_scratch_users, "scratch_users", lambda root, keys, hidden: {})
     return home / "scratch"
 
 

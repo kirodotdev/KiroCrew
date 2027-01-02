@@ -114,8 +114,8 @@ def note_engines_spent(engines: int = 1) -> None:
         said.spent(engines)
 
 
-async def given_up_engines_ended() -> None:
-    """Wait until every engine a start gave up has ended, for the gateway's close."""
+async def given_up_engines_ended(of: object = None) -> None:
+    """Wait until every engine a start gave up has ended, or those of the provider *of*."""
     from kiro_crew.acp.kas_hung_start import given_up_ended
 
-    await given_up_ended()
+    await given_up_ended(of=of)

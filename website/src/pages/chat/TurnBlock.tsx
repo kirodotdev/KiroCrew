@@ -16,7 +16,7 @@ import { isSpawnRunTool } from './SubagentRunCard'
 import { isWorkflowCompletionMessage } from '../../lib/workflowCompletion'
 import { isSubagentCompletionMessage } from '../../lib/subagentCompletion'
 import { isReasoningBurst } from './groupDisplayItems'
-import { isTurnEnd, isRecoveryInjection, isTurnStatusRow, isEnvelopeRow, isSynthesisInjection, startsNewTurnPart } from './groupDisplayItems'
+import { endsRunTurn, isTurnEnd, isRecoveryInjection, isTurnStatusRow, isEnvelopeRow, isSynthesisInjection, startsNewTurnPart } from './groupDisplayItems'
 import { isSystemNoticeRow } from '../../lib/systemNotice'
 import { parseRecoveryMessage } from './RecoveryCard'
 import { isDiffToolMessage } from './toolDiff'
@@ -25,8 +25,9 @@ import { findOptionMarkers, stripOptionMarkers } from '../../app-sdk/protocol/op
 import { extractSteeringAcks } from '../../app-sdk/protocol/steering'
 import { hasKeepVisibleMarker } from '../../app-sdk/protocol/keepVisibleMarker'
 import { i18nT } from '../../i18n/t'
-import BrowserLiveCard, { browserLiveAnchor, isBrowserToolMessage } from './BrowserLiveCard'
-import ComputerUseLiveCard, { SubagentLiveCard, isComputerUseToolMessage } from './ComputerUseLiveCard'
+import { browserLiveAnchor, isBrowserToolMessage } from './browserLiveRow'
+import { isComputerUseToolMessage } from './computerUseRow'
+import { BrowserLiveCard, ComputerUseLiveCard, SubagentLiveCard, liveCardLoading } from './lazyLiveCards'
 import { desktopLiveAnchor, itemOfRun, turnHoldsCall, type PlacedCard, type TurnLive } from './turnLiveCards'
 import { useDismissedSpecHooksNotice } from './SpecHooksNotice'
 import { isToolCallRow } from '../../lib/toolRowContract'
@@ -51,14 +52,15 @@ function livePlacement(items: TurnItem[], isCall: (msg: ChatMessage) => boolean,
 }
 
 /** The turn's browser card. A turn that was cut and goes on has a browser record for each
- *  part, so the card's anchor is the first call of the newest part that has one. That holds
+ *  part, and the end of a run starts a part too: a turn the agent or the gateway starts has no
+ *  row above its first. So the card's anchor is the first call of the newest part that has one. That holds
  *  by choice also for a call the gateway refused before it opened a record: the rows alone
  *  place the card, live and after a reload alike. A browser the person still holds from
  *  before the cut is then handed back in the side panel's "Agent browser". */
 function browserPlacement(items: TurnItem[]): ReturnType<typeof livePlacement> {
   const placed = livePlacement(items, isBrowserToolMessage)
   if (!placed) return null
-  const cut = items.findLastIndex((it, at) => at < placed.after && it.kind === 'single' && startsNewTurnPart(it.msg))
+  const cut = items.findLastIndex((it, at) => at < placed.after && it.kind === 'single' && (startsNewTurnPart(it.msg) || endsRunTurn(it.msg) === 'final'))
   return { ...placed, anchor: (livePlacement(items.slice(cut + 1), isBrowserToolMessage) ?? placed).anchor }
 }
 
@@ -899,7 +901,7 @@ function TurnBlock({ turn, renderItem, collapseAll = false, appToolCallIds = EMP
     if (browserLive && browserLiveSessionKey && i === browserLive.after) {
       out.push(
         <div key={`browser-live-${browserLive.anchor.key}`}>
-          <BrowserLiveCard sessionKey={browserLiveSessionKey} anchorKey={browserLive.anchor.key} anchorTs={browserLive.anchor.ts} running={!turn.complete} />
+          <BrowserLiveCard sessionKey={browserLiveSessionKey} anchorKey={browserLive.anchor.key} anchorTs={browserLive.anchor.ts} running={!turn.complete} loading={!turn.complete ? liveCardLoading : null} />
         </div>,
       )
     }
@@ -910,7 +912,7 @@ function TurnBlock({ turn, renderItem, collapseAll = false, appToolCallIds = EMP
       const running = k === desktopCards.length - 1 && ((!turn.complete && turnHoldsCall(items, isComputerUseToolMessage)) || !!live?.desktopHeld)
       out.push(
         <div key={`computer-use-live-${anchor.key}`}>
-          <ComputerUseLiveCard sessionKey={desktopKey} anchorKey={anchor.key} anchorTs={anchor.ts} running={running} />
+          <ComputerUseLiveCard sessionKey={desktopKey} anchorKey={anchor.key} anchorTs={anchor.ts} running={running} loading={running ? liveCardLoading : null} />
         </div>,
       )
     })

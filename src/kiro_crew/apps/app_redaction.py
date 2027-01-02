@@ -335,6 +335,7 @@ _CARRIED = frozenset(
         "restart_available",
         "mcp_readiness_timeout",
         "scope_start_refused",
+        "user_manager_starting",
         "session_start_died",
         "agent",
         "agent_id",

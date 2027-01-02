@@ -203,6 +203,38 @@ describe('RunInTerminalShellBridge', () => {
     expect(screen.queryByTestId('run-in-terminal-error')).not.toBeInTheDocument()
   })
 
+  it('names the config-read failure as beside the run, and never the reason it was not sent', async () => {
+    cfg.fail = true
+    term.atLimit = true
+    const onRunError = vi.fn(), failing = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    renderHook(() => {
+      const refs = useRunInTerminalRefs(), cwdRef = useRef<string | undefined>('/proj')
+      useRunInTerminalBridge({ queryClient: failing, showActionError: () => {}, onRunError, cwdRef, acceptUnscoped: true, ...refs })
+      return refs
+    }, { wrapper: ({ children }) => <QueryClientProvider client={failing}>{children}</QueryClientProvider> })
+    await waitFor(() => expect(failing.getQueryState(['kirocrewConfig'])?.status).toBe('error'))
+    run({ code: 'npm test', reqId: 'r1' })
+    expect(onRunError.mock.calls).toEqual([
+      ['r1', expect.stringContaining('terminal settings'), true],
+      ['r1', expect.any(String), undefined],
+    ])
+  })
+
+  it.each([
+    [false, true, 'the working directory of the chat it comes from'],
+    [true, false, 'the chat it comes from runs on a Session Environment'],
+    [true, undefined, 'where the chat it comes from runs'],
+  ])('does not say "this chat" for a host outside it (ready %s, here %s)', (ready, here, told) => {
+    const onRunError = vi.fn()
+    renderHook(() => useRunInTerminalBridge({
+      queryClient: qc, showActionError: () => {}, onRunError, elsewhere: true, acceptUnscoped: true, cwdRef: { current: '/proj' },
+      readyRef: { current: ready }, runsHereRef: { current: here }, ...useRunInTerminalRefs(),
+    }), { wrapper: ({ children }) => wrap(children) })
+    run({ code: 'npm test', reqId: 'r1' })
+    expect(onRunError).toHaveBeenCalledExactlyOnceWith('r1', expect.stringContaining(told), undefined)
+    expect(onRunError.mock.calls[0][1]).not.toMatch(/this chat/i)
+  })
+
   it('keeps the config-read failure notice when that same run succeeds', async () => {
     // A failed reuse-setting read: the run still goes to a fresh tab.
     cfg.fail = true

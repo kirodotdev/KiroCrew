@@ -981,15 +981,17 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
         logger.info("Aborting dispatch for %s: its conductor mode crew is paused", session_key)
         # Its prompt is already in the transcript: Resume all must continue it,
         # whatever the pause's own Stop of this session answered.
+        owner = turn._directive_owner_origin is True
+        void = not owner and crew_pause.voids_turn(slot.key)
         try:
             owed = await asyncio.to_thread(
-                crew_pause.owe_turn, slot.key, asked=not turn._agent_started
+                crew_pause.owe_turn, slot.key, asked=not turn._agent_started, owner=owner
             )
         except Exception:
             owed = True  # end it, as the hold says; Continue still reaches it
             logger.warning("crew pause: could not record the turn owed to %s", slot.key)
-        ends = owed or crew_pause.holds_slot(slot) or _stop_pressed(turn)
-        if ends:
+        ends = void or owed or crew_pause.holds_slot(slot) or _stop_pressed(turn)
+        if ends and not void:
             # Also a turn that got here after Resume all read what the pause stopped.
             from kiro_crew.dashboard import pause_cut_note
 
@@ -1227,7 +1229,11 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     # The Crew API's ``chat.turn.started``, for the turn ``chat.turn.completed``
     # will end: queued in order, written off the loop, no suspension point. Imported
     # here: this function runs on ``chat_runner``'s globals.
-    from kiro_crew.dashboard import crew_api_chat_list_events, crew_api_chat_stream
+    from kiro_crew.dashboard import (
+        crew_api_app_chats,
+        crew_api_chat_list_events,
+        crew_api_chat_stream,
+    )
 
     # The live turn stream's record first, so a reader told of the start finds it.
     crew_api_chat_stream.open_turn(
@@ -1237,6 +1243,7 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
         _turn_start_mid or "",
         crew_api_chat_stream.sent_ids(turn),
         getattr(slot, "_active_turn_session_key", ""),
+        crew_api_app_chats.turn_starter(turn),
     )
     crew_api_chat_list_events.publish_turn_started(turn.state, slot, _crew_log_turn_no)
     # The chat goes on, so the bell's note that it had stopped waits for nothing.

@@ -22,6 +22,7 @@ from kiro_crew import member_memory_auth
 from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig, config_dir
 from kiro_crew.cron import CronService
 from kiro_crew.cron_service.identity import cron_run_principal
+from kiro_crew.dashboard import remote_woken
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard.handlers import cron
 from kiro_crew.execution_context import (
@@ -43,6 +44,7 @@ def state(tmp_path, monkeypatch: pytest.MonkeyPatch):
         return "", None
 
     monkeypatch.setattr(cron, "resolve_lesson_memory_store", _store)
+    monkeypatch.setattr(remote_woken, "_woken", {})  # read, and no Bot is in it
     monkeypatch.setattr(
         member_memory_auth,
         "memory_request_identity",

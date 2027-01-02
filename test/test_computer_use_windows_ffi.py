@@ -24,6 +24,7 @@ from __future__ import annotations
 import ctypes
 import inspect
 from contextlib import contextmanager, nullcontext
+from types import SimpleNamespace
 
 import pytest
 from _clock_isolation import assert_clock_is_private
@@ -653,7 +654,7 @@ class TestSafearrayRankIsChecked:
                 raise AssertionError("a 2-D array must be refused before any element read")
 
         monkeypatch.setattr(ffi, "_libraries", lambda: {"oleaut32": _Oleaut()})
-        assert ffi._safearray_doubles(_FakeElement()) is None
+        assert ffi._safearray_numbers(_FakeElement(), ctypes.c_double) is None
 
     def test_a_one_dimensional_array_is_decoded(self, monkeypatch) -> None:
         values = [10.0, 20.0, 300.0, 40.0]
@@ -679,7 +680,13 @@ class TestSafearrayRankIsChecked:
                 return ffi.S_OK
 
         monkeypatch.setattr(ffi, "_libraries", lambda: {"oleaut32": _Oleaut()})
-        assert ffi._safearray_doubles(_FakeElement()) == values
+        assert ffi._safearray_numbers(_FakeElement(), ctypes.c_double) == values
+        values = [42, 197382, -4]
+        assert ffi._safearray_numbers(_FakeElement(), ctypes.c_int32) == values
+        values = [1] * ffi.MAX_NUMBERS
+        assert ffi._safearray_numbers(_FakeElement(), ctypes.c_int32) == values
+        values.append(1)
+        assert ffi._safearray_numbers(_FakeElement(), ctypes.c_int32) is None
 
 
 class TestClientLifetimeIsGenerationStamped:
@@ -1464,24 +1471,21 @@ class TestTheMouseRecords:
 
         monkeypatch.setattr(ffi, "_send", send)
         monkeypatch.setattr(ffi, "_virtual_screen", lambda: (0, 0, 1920, 1200))
+        a_minute = SimpleNamespace(GetDoubleClickTime=lambda: 60_000)  # a slow run is not too late
+        monkeypatch.setattr(ffi, "_libraries", lambda: {"user32": a_minute})
         return batches
 
     def test_a_click_moves_THEN_presses_in_one_batch(self, monkeypatch) -> None:
         """One batch so no other thread's input interleaves: a move and a press
-        submitted separately can have the pointer moved between them."""
+        submitted separately can have the pointer moved between them. So is each
+        further click, which aims again."""
         batches = self._spy(monkeypatch)
-        ffi.post_mouse_click(100.0, 200.0, button="left", count=1)
-        (batch,) = batches
+        ffi.post_mouse_click(100.0, 200.0, button="left", count=2)
+        batch, second = batches
         assert batch[0][1] & ffi.MOUSEEVENTF_MOVE
         assert batch[1][1] == ffi.MOUSEEVENTF_LEFTDOWN
         assert batch[2][1] == ffi.MOUSEEVENTF_LEFTUP
-
-    def test_a_double_click_repeats_the_button_pair(self, monkeypatch) -> None:
-        batches = self._spy(monkeypatch)
-        ffi.post_mouse_click(10.0, 10.0, button="left", count=2)
-        (batch,) = batches
-        downs = [f for _t, f, _x, _y in batch if f == ffi.MOUSEEVENTF_LEFTDOWN]
-        assert len(downs) == 2
+        assert len(batch) == 3 and second == batch
 
     @pytest.mark.parametrize(
         ("button", "down"),

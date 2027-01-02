@@ -20,7 +20,8 @@ and a reader who is not the owner gets it redacted in full, whatever the setting
 
 Every one of those edges also hands a non-owner the plain copy of a host sandbox
 refusal row (``host_sandbox_refusal``), whatever the setting reads: that row's text
-is the machine owner's runbook for the host.
+is the machine owner's runbook for the host. The websocket edge also takes the command a
+reply hands to the owner off each row of the chat list (``run_yourself_fence``).
 
 A full pass here runs in a fresh :class:`contextvars.Context` under ``always_scan``,
 as the live log stream's does (``handlers.updates_streams._stream_safe``), so no seam
@@ -40,7 +41,7 @@ from typing import Any, TypeVar
 from aiohttp import web
 
 from kiro_crew import redaction_seams
-from kiro_crew.dashboard import conditional_get, host_sandbox_refusal
+from kiro_crew.dashboard import conditional_get, host_sandbox_refusal, run_yourself_fence
 from kiro_crew.dashboard.owner_identity import owner_view_for_request
 
 logger = logging.getLogger(__name__)
@@ -558,6 +559,7 @@ def for_socket(ws: Any, text: str, *, owner: bool) -> str | None:
         return text
     try:
         text = host_sandbox_refusal.text_for_non_owner(text)
+        text = run_yourself_fence.text_for_non_owner(text)
         return _non_owner_text(ws, text, redaction_seams.published_off())
     except Exception:
         logger.warning("a frame for a non-owner socket could not be redacted; not sent")

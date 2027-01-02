@@ -490,6 +490,8 @@ _UNATTRIBUTED_NOTIFICATION_EVENTS = frozenset(
         "notification_ack",
         "notification_unack",
         "notification_dismiss",
+        # {ts, repeats, repeated_at}: a count and two times, and no source either.
+        "notification_repeat",
         "notifications_clear",
     }
 )
@@ -548,6 +550,7 @@ _GLOBAL_EVENT_DECLARATIONS: dict[str, str] = {
     "notification_ack": "notification",
     "notification_unack": "notification",
     "notification_dismiss": "notification",
+    "notification_repeat": "notification",
     "notifications_clear": "notification",
     # Channel mute/priority metadata only ({muted, priority}) -- same domain as
     # the notification events themselves, so it rides the same declaration.
@@ -1656,7 +1659,8 @@ def filter_slots_for_app(
 #: the dashboard-user list, so they are removed here as well as never being put
 #: on the bare list (``slack/code_channels/dashboard_view.py``). ``person_asks`` is on the
 #: bare list, and holds the words of a work ledger no app may read (``crew_work``).
-_PERSON_ONLY_SLOT_KEYS = ("code_channel", "code_channel_pending", "person_asks")
+#: ``run_yourself`` is the owner's alone (``run_yourself_fence``).
+_PERSON_ONLY_SLOT_KEYS = ("code_channel", "code_channel_pending", "person_asks", "run_yourself")
 
 
 def _withhold_from_apps(slot_dict: dict[str, Any]) -> dict[str, Any]:

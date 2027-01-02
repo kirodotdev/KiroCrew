@@ -1,8 +1,9 @@
 /**
- * Four messages that were two translated sentences joined in code.
+ * Messages that were two translated sentences joined in code.
  *
  * The source-links stop note, the browser permission explainer, the usage
- * chart's slider label and the crew memory-binding notice each glued two
+ * chart's slider label, the crew memory-binding notice and the
+ * move-to-background notice with its waiting line each glued two
  * catalog messages with an English space (or `. `). In Japanese and
  * Simplified Chinese that put an ASCII space, or an ASCII full stop, between
  * full-width sentences. Each is now one catalog message.
@@ -25,6 +26,9 @@ const KEYS: Array<[string, Record<string, unknown>]> = [
   ['pages.overview.usageSeriesChart.aria_label_keyboard_hint', {}],
   ['pages.kiroCrewAgentsPage.memory_binding_mismatch_diagnostic', { command: 'kirocrew doctor' }],
   ['pages.kiroCrewAgentsPage.memory_binding_unavailable_diagnostic', { command: 'kirocrew doctor' }],
+  ['pages.chat.backgroundTasks.move_all_moved_waiting', { count: 1 }],
+  ['pages.chat.backgroundTasks.move_all_partial_waiting', { count: 2, moved: 1, total: 4 }],
+  ['pages.chat.backgroundTasks.move_all_failed_waiting', { count: 1 }],
 ]
 
 describe('whole-message joins outside Settings', () => {
@@ -68,6 +72,7 @@ describe('whole-message joins outside Settings', () => {
     ['pages/chat/BrowserLiveCardViews.tsx', "allow_explainer')} {i18nT("],
     ['pages/overview/TokenStackedAreaChart.tsx', "usageSeriesChart.aria_label')}. ${i18nT("],
     ['components/crew/CrewEditorNextDialog.tsx', "memory_binding_unavailable')} ${i18nT("],
+    ['pages/chat/backgroundTasks/moveAllToBackground.ts', '} ${waiting}'],
   ])('%s no longer glues translated sentences (%s)', (file, literal) => {
     expect(fs.readFileSync(path.join(SRC, file), 'utf8')).not.toContain(literal)
   })
