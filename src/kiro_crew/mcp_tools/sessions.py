@@ -350,7 +350,36 @@ def _release_search_log(cl: ConversationLog) -> None:
             store.close()
 
 
+_PROBE_FIRST = [True]
+
+
 def search_chat_history(name: str, args: dict[str, Any]) -> str:
+    # PROBE (never merged): profile the first search in this process.
+    if not _PROBE_FIRST:
+        return _search_chat_history(name, args)
+    _PROBE_FIRST.clear()
+    import cProfile
+    import io
+    import pstats
+    import sys
+    import time
+
+    profile = cProfile.Profile()
+    started = time.perf_counter()
+    profile.enable()
+    try:
+        return _search_chat_history(name, args)
+    finally:
+        profile.disable()
+        took = time.perf_counter() - started
+        out = io.StringIO()
+        stats = pstats.Stats(profile, stream=out)
+        stats.sort_stats("cumulative").print_stats(45)
+        stats.sort_stats("tottime").print_stats(25)
+        print(f"probe: first search_chat_history took {took:.3f}s\n{out.getvalue()}", file=sys.stderr, flush=True)
+
+
+def _search_chat_history(name: str, args: dict[str, Any]) -> str:
     args = validate_tool_args(args, SEARCH_CHAT_HISTORY_SCHEMA)
     session_key, refusal = mcp_core.require_strict_session_key(
         "Error: chat history requires an established session."
