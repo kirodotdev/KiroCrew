@@ -10,11 +10,13 @@ registration merges three blocks, one ``match`` item of one rule at a time:
 * the *fresh*, the block the template has now.
 
 What the owner did to the base is kept in the record (:data:`OWNER_RULES_KEY`), so it
-holds across template versions that happen to agree with it for a while:
+holds across template versions that happen to agree with it for a while, once the
+record says the merge wrote it (:data:`PAIR_KEY`):
 
 * an item the owner added stays, in its own rule as written;
 * a base item the owner removed stays removed, and a template ``allow`` of the same
-  resource stays out while the owner does not put one back;
+  resource stays out unless an installed ``allow`` of that resource already grants
+  all it does;
 * an ``exclude`` the owner put on a template ``allow`` is added to every template
   ``allow`` of that capability, so a template that rewrites the rule's ``match`` does
   not undo it;
@@ -31,7 +33,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from typing import Any, Mapping
+from typing import Any, Container, Mapping
 
 from kiro_crew.sel import sel
 
@@ -43,8 +45,16 @@ PERMISSIONS_KEY = "permissions"
 #: ``//`` namespace of the record's other non-spec keys (``agent_copies.SOURCE_KEY``).
 #: Only this merge writes it; a template key of that name is never copied.
 OWNER_RULES_KEY = "//owner-permissions"
+#: Template-record key tying the record to its spec: ``written``, the block this
+#: record's registration wrote; ``before`` and ``beforeWritten``, the record state and
+#: the spec's block just before it. The record is written first, so a spec write that
+#: stopped leaves the spec with ``beforeWritten`` and the next merge reads it against
+#: ``before``. Only this merge writes the key, so a record without it came from the
+#: writer before the merge, which copied every template key, and its
+#: :data:`OWNER_RULES_KEY` may be the template's.
+PAIR_KEY = "//permissions-pair"
 #: The record keys this merge owns.
-RECORD_KEYS = frozenset({PERMISSIONS_KEY, OWNER_RULES_KEY})
+RECORD_KEYS = frozenset({PERMISSIONS_KEY, OWNER_RULES_KEY, PAIR_KEY})
 
 _BLOCK_KEYS = frozenset({"rules", "policies"})
 _RULE_KEYS = frozenset({"capability", "effect", "match", "exclude"})
@@ -74,7 +84,7 @@ class _Owner:
     """What the record says the owner did to the template's block."""
 
     rules: _Block
-    removed: set[tuple[Any, ...]]
+    removed: set[_Entry]
     exclude: dict[str, set[str]]
     policies: list[Any]
     removed_policies: list[Any]
@@ -123,7 +133,7 @@ def _rule_entries(rule: object) -> list[_Entry] | None:
 def _read(block: object) -> _Block | None:
     """*block* as rules and entries, an empty block for None, or None when it is not
     a block this merge can read item by item (KAS refuses such a block whole).
-    ``policies: null`` names no bundle, to KAS as here."""
+    ``policies: null`` names no bundle, to KAS as here; a bundle is a policy id."""
     if block is None:
         return _Block([], [], [])
     if not isinstance(block, dict) or not set(block) <= _BLOCK_KEYS:
@@ -131,7 +141,7 @@ def _read(block: object) -> _Block | None:
     rules, policies = block.get("rules", []), block.get("policies")
     if policies is None:
         policies = []
-    if not isinstance(rules, list) or not isinstance(policies, list):
+    if not isinstance(rules, list) or not _ids(policies):
         return None
     entries = [_rule_entries(rule) for rule in rules]
     if any(found is None for found in entries):
@@ -139,12 +149,38 @@ def _read(block: object) -> _Block | None:
     return _Block(list(rules), [found for found in entries if found is not None], policies)
 
 
-def _removal_key(entry: _Entry) -> tuple[Any, ...]:
-    """What an owner's removal of *entry* covers: an ``allow`` of the same resource
-    whatever its ``exclude`` (a template that changes only the exclusions must not
-    grant it back), any other rule exactly as it was."""
+def _ids(value: object) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+def _allow_excludes(entries: set[_Entry]) -> dict[tuple[str, str | None], list[set[str]]]:
+    """The ``exclude`` of each ``allow`` in *entries*, by resource."""
+    found: dict[tuple[str, str | None], list[set[str]]] = {}
+    for capability, effect, exclude, item in entries:
+        if effect == "allow":
+            found.setdefault((capability, item), []).append(set(exclude))
+    return found
+
+
+def _granted(entry: _Entry, installed: Mapping[tuple[str, str | None], list[set[str]]]) -> bool:
+    """Whether an installed ``allow`` of *entry*'s resource grants all *entry* does."""
+    capability, _, exclude, item = entry
+    return any(own <= set(exclude) for own in installed.get((capability, item), []))
+
+
+def _removed_from(
+    removed: set[_Entry], entry: _Entry, installed: Mapping[tuple[str, str | None], list[set[str]]]
+) -> bool:
+    """Whether the owner's *removed* items keep *entry* out: an ``allow`` of a removed
+    ``allow``'s resource, whatever its ``exclude`` (a template that changes only the
+    exclusions must not grant it back), unless an installed ``allow`` already grants
+    all it does; any other rule exactly as it was."""
     capability, effect, _, item = entry
-    return (capability, effect, item) if effect == "allow" else entry
+    if effect != "allow":
+        return entry in removed
+    return not _granted(entry, installed) and any(
+        r[1] == "allow" and (r[0], r[3]) == (capability, item) for r in removed
+    )
 
 
 def _read_owner(value: object) -> _Owner | None:
@@ -166,13 +202,13 @@ def _read_owner(value: object) -> _Owner | None:
             isinstance(patterns, list) and all(isinstance(p, str) for p in patterns)
             for patterns in exclude.values()
         )
-        or not isinstance(policies, list)
-        or not isinstance(removed_policies, list)
+        or not _ids(policies)
+        or not _ids(removed_policies)
     ):
         return None
     return _Owner(
         rules,
-        {_removal_key(entry) for entry in removed.entry_set()},
+        removed.entry_set(),
         {str(capability): set(patterns) for capability, patterns in exclude.items()},
         policies,
         removed_policies,
@@ -204,13 +240,9 @@ def _owner_rules(prior: _Block, owner: set[_Entry], skip: set[_Entry]) -> list[d
     return out
 
 
-def _as_rule(entry: tuple[Any, ...]) -> dict[str, Any]:
-    """A removal key as a rule the record keeps (:func:`_read_owner` reads it back)."""
-    if len(entry) == 3:
-        capability, effect, item = entry
-        exclude: tuple[str, ...] = ()
-    else:
-        capability, effect, exclude, item = entry
+def _as_rule(entry: _Entry) -> dict[str, Any]:
+    """A removed item as a rule the record keeps (:func:`_read_owner` reads it back)."""
+    capability, effect, exclude, item = entry
     rule: dict[str, Any] = {"capability": capability, "effect": effect}
     if item is not None:
         rule["match"] = [item]
@@ -221,32 +253,34 @@ def _as_rule(entry: tuple[Any, ...]) -> dict[str, Any]:
 
 def _owner_excludes(
     prior: _Block, base: _Block, skip: set[_Entry], recorded: Mapping[str, set[str]]
-) -> tuple[set[_Entry], dict[str, set[str]]]:
+) -> tuple[dict[_Entry, _Entry], dict[str, set[str]]]:
     """The prior ``allow`` items that are a *base* item with more exclusions (the
-    owner narrowed it), and the owner's exclusions per capability.
+    owner narrowed it), each with the base item it narrowed, and the owner's
+    exclusions per capability.
 
-    Those are the patterns each narrowing adds, plus each recorded one the install
-    still shows on a template ``allow`` of that capability, or shows none to judge by.
-    One the owner took off every such ``allow`` is gone. *skip* are the owner's own
-    items, never a narrowing."""
-    by_resource: dict[tuple[str, str | None], list[set[str]]] = {}
-    for capability, effect, base_exclude, item in base.entry_set():
-        if effect == "allow":
-            by_resource.setdefault((capability, item), []).append(set(base_exclude))
-    narrowed: set[_Entry] = set()
+    A base item still installed as it is was not narrowed: an item beside it is one
+    the owner added. The exclusions are the patterns each narrowing adds, plus each
+    recorded one the install still shows on a template ``allow`` of that capability,
+    or shows none to judge by. One the owner took off every such ``allow`` is gone.
+    *skip* are the owner's own items, never a narrowing."""
+    base_set, prior_set = base.entry_set(), prior.entry_set()
+    by_resource = _allow_excludes(base_set)
+    narrowed: dict[_Entry, _Entry] = {}
     added: dict[str, set[str]] = {}
     shown: dict[str, list[set[str]]] = {}
-    for entry in prior.entry_set() - skip:
+    for entry in prior_set - skip:
         capability, effect, patterns, item = entry
         exclude = set(patterns)
         bases = [b for b in by_resource.get((capability, item), []) if b <= exclude]
         if effect != "allow" or not bases:
             continue
         shown.setdefault(capability, []).append(exclude)
+        bases = [b for b in bases if (capability, effect, tuple(sorted(b)), item) not in prior_set]
+        if entry in base_set or not bases:
+            continue
         widest = max(bases, key=len)
-        if exclude != widest:
-            narrowed.add(entry)
-            added.setdefault(capability, set()).update(exclude - widest)
+        narrowed[entry] = (capability, effect, tuple(sorted(widest)), item)
+        added.setdefault(capability, set()).update(exclude - widest)
     owned: dict[str, set[str]] = {}
     for capability in set(added) | set(recorded):
         seen = shown.get(capability, [])
@@ -279,44 +313,100 @@ def _refusal(block: object) -> str:
     return permissions_block_refusal(block)
 
 
+def _committed(
+    prior_spec: Mapping[str, Any] | None, record: Mapping[str, Any]
+) -> Mapping[str, Any]:
+    """*record*, or the record state before it when the spec write after it stopped:
+    the spec still has the block it had then and not the one *record* wrote.
+
+    The bridge drops ``before`` once the spec is written (:func:`settled`).
+
+    shortcut: a stop after the spec write and before that settle, then an owner edit
+    back to exactly the earlier block, reads as a stopped write; closing it needs a
+    journal of the write itself."""
+    pair = record.get(PAIR_KEY)
+    if not (prior_spec and isinstance(pair, dict) and isinstance(pair.get("before"), dict)):
+        return record
+    prior = prior_spec.get(PERMISSIONS_KEY)
+    if prior == pair.get("written") or prior != pair.get("beforeWritten"):
+        return record
+    return {**pair["before"], PAIR_KEY: {"written": prior}}
+
+
+def settled(record: Mapping[str, Any]) -> dict[str, Any]:
+    """*record* once the spec beside it is written: the pair keeps only the block it
+    wrote, so a later owner edit back to the earlier block is not read as a stopped
+    write."""
+    pair = record.get(PAIR_KEY)
+    if not (isinstance(pair, dict) and "before" in pair):
+        return dict(record)
+    return {**record, PAIR_KEY: {"written": pair.get("written")}}
+
+
 def refresh(
-    prior_spec: Mapping[str, Any] | None, fresh: object, record: Mapping[str, Any] | None
+    prior_spec: Mapping[str, Any] | None,
+    fresh: object,
+    record: Mapping[str, Any] | None,
+    *,
+    shipped: Container[str] = (),
 ) -> Refresh:
     """The ``permissions`` block to write over the installed spec *prior_spec* (None
     on a first registration) from the template's *fresh* block, read against the
-    template record *record*.
+    template record *record*. *shipped* are the template's own keys.
 
     The installed block stays as it is, and so does the record (the next
     registration merges against the same base), when the owner has edited it and
     this merge cannot read a block item by item, or KAS would refuse the merged block
-    whole (an unknown capability, over its rule cap): written, it would drop every
-    rule in it, the owner's denies too. :attr:`Refresh.kept` says why.
+    whole (an unknown capability, over its rule cap), or the install is as its base
+    and KAS would refuse the fresh block whole: written, it would drop every rule in
+    it, the owner's denies too. :attr:`Refresh.kept` says why.
+
+    The owner's part of the record counts only beside :data:`PAIR_KEY` and when the
+    template ships neither key itself: otherwise it may be a template's copy.
 
     A record with no ``permissions`` key beside a spec that has the block was written
     before records kept it, so which installed rules were the template's is unknown.
     Every installed deny, ask and policy bundle stays, and reads as the owner's from
     then on, since keeping one only narrows; an installed allow the fresh template
     does not have is withheld (:func:`report_withheld`), and a fresh allow the
-    installed block does not have reads as the owner's removal.
+    installed block does not have, or grants more than, reads as the owner's removal.
     """
-    known = record or {}
+    known = _committed(prior_spec, record or {})
     old = {key: known[key] for key in RECORD_KEYS if key in known}
     baseline = {PERMISSIONS_KEY: fresh}
     if not prior_spec:
         # Recorded even when the template has no block, so an owner's later block
         # is never read as one from before records kept it.
-        return Refresh(fresh, baseline)
+        return Refresh(fresh, {**baseline, PAIR_KEY: {"written": fresh}})
     prior_has = PERMISSIONS_KEY in prior_spec
     prior = prior_spec.get(PERMISSIONS_KEY)
     legacy = PERMISSIONS_KEY not in old
-    if (not prior_has and legacy) or (
-        not legacy and OWNER_RULES_KEY not in old and prior == old[PERMISSIONS_KEY]
-    ):
-        # Nothing of the owner's to keep: the template's block as it ships.
-        return Refresh(fresh, baseline)
+    trusted = isinstance(old.get(PAIR_KEY), dict) and not (
+        OWNER_RULES_KEY in shipped or PAIR_KEY in shipped
+    )
+    owned = old.get(OWNER_RULES_KEY) if trusted and not legacy else None
 
     def unchanged(why: str) -> Refresh:
-        return Refresh(prior if prior_has else fresh, old, kept=why)
+        return Refresh(prior, old, kept=why)
+
+    def written(block: object, state: dict[str, Any], withheld: list[str]) -> Refresh:
+        before = {} if legacy else {PERMISSIONS_KEY: old[PERMISSIONS_KEY]}
+        if owned is not None:
+            before[OWNER_RULES_KEY] = owned
+        pair = old.get(PAIR_KEY)
+        if not (state == before and isinstance(pair, dict) and pair.get("written") == block):
+            pair = {"written": block, "before": before, "beforeWritten": prior}
+        return Refresh(block, {**state, PAIR_KEY: pair}, withheld)
+
+    if (not prior_has and legacy) or (
+        not legacy and owned is None and prior == old[PERMISSIONS_KEY]
+    ):
+        # Nothing of the owner's to keep: the template's block as it ships, unless
+        # that would take a working block away.
+        why = _refusal(fresh)
+        if why and prior_has and not _refusal(prior):
+            return unchanged(f"the template's new block would be refused whole ({why})")
+        return written(fresh, baseline, [])
 
     prior_block, fresh_block = _read(prior), _read(fresh)
     if prior_block is None:
@@ -324,7 +414,7 @@ def refresh(
     if fresh_block is None:
         return unchanged("the template's new block cannot be read rule by rule")
     base = fresh_block if legacy else _read(old[PERMISSIONS_KEY])
-    recorded = _read_owner(None if legacy else old.get(OWNER_RULES_KEY))
+    recorded = _read_owner(owned)
     if base is None or recorded is None:
         return unchanged("its template record cannot be read")
     prior_set, fresh_set, base_set = (
@@ -334,11 +424,12 @@ def refresh(
     )
     recorded_owner = recorded.rules.entry_set() & prior_set
     narrowed, exclude = _owner_excludes(prior_block, base, recorded_owner, recorded.exclude)
-    prior_keys = {_removal_key(entry) for entry in prior_set}
+    originals = set(narrowed.values())
+    installed = _allow_excludes(prior_set)
     withheld: list[str] = []
     if legacy:
         owner = {entry for entry in prior_set if entry[1] != "allow"}
-        removed = {_removal_key(entry) for entry in fresh_set if entry[1] == "allow"} - prior_keys
+        removed = {e for e in fresh_set if e[1] == "allow"} - prior_set - originals
         ordered = dict.fromkeys(entry for entries in prior_block.entries for entry in entries)
         withheld = [
             _describe(entry)
@@ -348,21 +439,26 @@ def refresh(
         owner_policies = list(prior_block.policies)
         removed_policies: list[Any] = []
     else:
-        owner = recorded_owner | (prior_set - base_set - narrowed)
-        removed = (recorded.removed | {_removal_key(entry) for entry in base_set}) - prior_keys
+        owner = recorded_owner | (prior_set - base_set - set(narrowed))
+        removed = recorded.removed | (base_set - prior_set - originals)
         owner_policies = [
             p for p in prior_block.policies if p in recorded.policies or p not in base.policies
         ]
         removed_policies = [
             p for p in [*recorded.removed_policies, *base.policies] if p not in prior_block.policies
         ]
-    kept_fresh = {entry for entry in fresh_set if _removal_key(entry) not in removed}
+    # A removal the owner put back is not kept.
+    removed = {
+        r for r in removed if not (_granted(r, installed) if r[1] == "allow" else r in prior_set)
+    }
+    kept_fresh = {entry for entry in fresh_set if not _removed_from(removed, entry, installed)}
     rules: list[dict[str, Any]] = []
     for rule, entries in zip(fresh_block.rules, fresh_block.entries):
         kept_rule = _kept(rule, entries, kept_fresh)
         if kept_rule is not None:
             rules.append(_excluded(kept_rule, exclude))
-    rules += _owner_rules(prior_block, owner, kept_fresh)
+    emitted = {entry for rule in rules for entry in _rule_entries(rule) or []}
+    rules += _owner_rules(prior_block, owner, emitted)
     policies = [p for p in fresh_block.policies if p not in removed_policies]
     policies += [p for p in owner_policies if p not in policies]
     ownership: dict[str, Any] = {
@@ -372,9 +468,9 @@ def refresh(
         "policies": owner_policies,
         "removedPolicies": list(dict.fromkeys(removed_policies)),
     }
-    new_record: dict[str, Any] = dict(baseline)
+    state: dict[str, Any] = dict(baseline)
     if any(ownership.values()):
-        new_record[OWNER_RULES_KEY] = {key: value for key, value in ownership.items() if value}
+        state[OWNER_RULES_KEY] = {key: value for key, value in ownership.items() if value}
     block: object
     if rules == fresh_block.rules and policies == fresh_block.policies:
         block = fresh
@@ -389,7 +485,7 @@ def refresh(
     why = _refusal(block)
     if why:
         return unchanged(f"the merged block would be refused whole when a session starts ({why})")
-    return Refresh(block, new_record, withheld)
+    return written(block, state, withheld)
 
 
 def report_withheld(app_name: str, agent_name: str, withheld: list[str]) -> None:

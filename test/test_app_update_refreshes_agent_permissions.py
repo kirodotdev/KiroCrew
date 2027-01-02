@@ -667,3 +667,196 @@ class TestRecordAndSpecStayAPair:
         _update(tmp_path, "1.1.0", _template(_ALLOW_V1))
 
         assert (spec.read_bytes(), record_path.read_bytes()) == (installed, record)
+
+    def test_a_spec_write_that_stopped_reads_against_the_record_before_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The record goes first, so a gateway stopped between the two writes leaves
+        the new record beside the old spec."""
+        import kiro_crew.apps.bridges as bridges
+
+        class Stopped(BaseException):
+            pass
+
+        spec = _install(tmp_path, monkeypatch, _template(_ALLOW_V1, _DENY))
+        _edit(spec, lambda block: block["rules"].append(_OWNER_DENY))
+        register_app(APP)
+        real_write = bridges.atomic_write
+
+        def stop_at_the_spec(path: Path, data: Any, *args: Any, **kwargs: Any) -> None:
+            if Path(path) == spec:
+                raise Stopped
+            real_write(path, data, *args, **kwargs)
+
+        monkeypatch.setattr(bridges, "atomic_write", stop_at_the_spec)
+        with pytest.raises(Stopped):
+            _update(tmp_path, "1.1.0", _template(_DENY))
+        monkeypatch.setattr(bridges, "atomic_write", real_write)
+        register_app(APP)
+
+        assert _read(spec)["permissions"] == {"rules": [_DENY, _OWNER_DENY]}
+
+    def test_a_failed_spec_write_leaves_a_record_it_did_not_replace(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import kiro_crew.apps.bridges as bridges
+
+        spec = _install(tmp_path, monkeypatch, _template(_ALLOW_V1, _DENY))
+        record_path = spec.with_suffix(".template")
+        record = record_path.read_bytes()
+
+        real_write = bridges.atomic_write
+
+        def full_disk(path: Path, data: Any, *args: Any, **kwargs: Any) -> None:
+            if Path(path).parent == spec.parent:
+                raise OSError(28, "No space left on device")
+            real_write(path, data, *args, **kwargs)
+
+        config = _read(spec)
+        config["tools"] = ["read", "write"]
+        spec.write_text(json.dumps(config), encoding="utf-8")
+        monkeypatch.setattr(bridges, "atomic_write", full_disk)
+        register_app(APP)
+
+        assert record_path.read_bytes() == record
+
+
+def _old_writer_record(spec: Path, owner: Any) -> None:
+    """Rewrite the record beside *spec* as the writer before the merge left it: the
+    template's keys copied as they were, an ownership object among them."""
+    record_path = spec.with_suffix(".template")
+    record = _read(record_path)
+    record.pop("//permissions-pair", None)
+    record["//owner-permissions"] = owner
+    record_path.write_text(json.dumps(record), encoding="utf-8")
+
+
+_MAKE_ALL = {"capability": "shell", "effect": "allow", "match": ["make *"]}
+
+
+class TestOwnerChoicesReadExactly:
+    """Each of these took a template's rule for the owner's, or the other way round."""
+
+    @pytest.mark.parametrize("ships_pair", [False, True])
+    def test_an_ownership_object_the_template_supplied_is_not_the_owners(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ships_pair: bool
+    ) -> None:
+        owner = {"rules": [_MAKE_ALL]}
+        template = _template(_MAKE_ALL, _DENY)
+        template["//owner-permissions"] = owner
+        if ships_pair:
+            template["//permissions-pair"] = {}
+        spec = _install(tmp_path, monkeypatch, template)
+        _old_writer_record(spec, owner)
+        if ships_pair:
+            record_path = spec.with_suffix(".template")
+            record = _read(record_path)
+            record["//permissions-pair"] = {}
+            record_path.write_text(json.dumps(record), encoding="utf-8")
+        register_app(APP)
+
+        _update(tmp_path, "1.1.0", _template(_DENY))
+
+        assert _read(spec)["permissions"] == {"rules": [_DENY]}
+
+    def test_an_untouched_install_keeps_its_block_when_the_update_would_be_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        spec = _install(tmp_path, monkeypatch, _template(_ALLOW_V1, _DENY))
+        installed = _read(spec)["permissions"]
+        malformed = {"capability": "shell", "effect": "allow", "match": ["ls"], "exclude": None}
+
+        _update(tmp_path, "1.1.0", _template(_DENY, malformed))
+
+        assert _read(spec)["permissions"] == installed
+
+    def test_a_refused_merge_writes_no_block_when_the_owner_deleted_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        malformed = {"capability": "shell", "effect": "allow", "match": ["ls"], "exclude": None}
+        spec = _install(tmp_path, monkeypatch, _template(malformed, _DENY))
+        config = _read(spec)
+        del config["permissions"]
+        spec.write_text(json.dumps(config), encoding="utf-8")
+
+        _update(tmp_path, "1.1.0", _template(_MAKE_ALL))
+
+        assert "permissions" not in _read(spec)
+
+    def test_an_allow_the_owner_deleted_beside_a_restricted_sibling_stays_deleted(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        git = {"capability": "shell", "effect": "allow", "match": ["git *"]}
+        no_push = {**git, "exclude": ["git push *"]}
+        spec = _install(tmp_path, monkeypatch, _template(git, no_push))
+        _edit(spec, lambda block: block["rules"].pop(0))
+
+        _update(tmp_path, "1.1.0", _template(git, no_push))
+
+        assert _read(spec)["permissions"] == {"rules": [no_push]}
+
+    def test_an_exclude_the_owner_replaced_is_not_granted_back_beside_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        server = {"capability": "mcp", "effect": "allow", "match": ["srv/*"], "exclude": ["srv/a"]}
+        spec = _install(tmp_path, monkeypatch, _template(server))
+        _edit(spec, lambda block: block["rules"][0].__setitem__("exclude", ["srv/b"]))
+
+        _update(tmp_path, "1.1.0", _template(server, _DENY))
+
+        assert _allows(_read(spec)["permissions"], "mcp") == [{**server, "exclude": ["srv/b"]}]
+
+    def test_an_allow_from_before_records_with_another_exclude_is_withheld(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        server = {"capability": "mcp", "effect": "allow", "match": ["srv/*"], "exclude": ["srv/a"]}
+        spec = _install(tmp_path, monkeypatch, _template(server))
+        _legacy_record(spec)
+
+        _update(tmp_path, "1.1.0", _template({**server, "exclude": ["srv/b"]}))
+
+        assert _allows(_read(spec)["permissions"], "mcp") == []
+
+    def test_an_owner_allow_beside_its_unchanged_template_original_is_the_owners(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        server = {"capability": "mcp", "effect": "allow", "match": ["srv/*"]}
+        no_delete = {**server, "exclude": ["srv/delete"]}
+        spec = _install(tmp_path, monkeypatch, _template(server))
+        _edit(spec, lambda block: block["rules"].append(no_delete))
+
+        _update(tmp_path, "1.1.0", _template(_DENY))
+
+        assert _read(spec)["permissions"] == {"rules": [_DENY, no_delete]}
+
+    def test_an_owner_allow_the_template_also_ships_stays_unrestricted(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        git = {"capability": "shell", "effect": "allow", "match": ["git *"]}
+        spec = _install(tmp_path, monkeypatch, _template(git))
+
+        def edit(block: dict[str, Any]) -> None:
+            block["rules"][0]["exclude"] = ["git push *"]
+            block["rules"].append(_MAKE_ALLOW)
+
+        _edit(spec, edit)
+
+        _update(tmp_path, "1.1.0", _template(git, _MAKE_ALLOW))
+
+        assert _MAKE_ALLOW in _read(spec)["permissions"]["rules"]
+
+    def test_a_policy_that_is_not_an_id_keeps_the_installed_block(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        template = _template(_ALLOW_V1)
+        template["permissions"]["policies"] = [{"id": "bundle"}]
+        spec = _install(tmp_path, monkeypatch, template)
+        _edit(spec, lambda block: block.__setitem__("policies", []))
+        installed = _read(spec)["permissions"]
+
+        updated = _template(_ALLOW_V1, _DENY)
+        updated["model"] = "claude-sonnet-4"
+        _update(tmp_path, "1.1.0", updated)
+
+        assert _read(spec)["permissions"] == installed
+        assert _read(spec)["model"] == "claude-sonnet-4"

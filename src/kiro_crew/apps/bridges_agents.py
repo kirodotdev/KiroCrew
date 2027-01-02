@@ -857,7 +857,9 @@ def _template_record(
     (:func:`agent_permissions_merge.refresh`), in the template key's place.
     """
     owned = _user_owned_agent_keys(prior, record)
-    shared = agent_permissions_merge.refresh(prior, fresh.get(PERMISSIONS_KEY), record).record
+    shared = agent_permissions_merge.refresh(
+        prior, fresh.get(PERMISSIONS_KEY), record, shipped=fresh
+    ).record
     kept: dict[str, Any] = {}
     for key, value in fresh.items():
         if key == PERMISSIONS_KEY:
@@ -931,7 +933,9 @@ def _preserve_user_agent_edits(
         if merged.get(key) != value:
             merged[key] = value
             kept.append(key)
-    shared = agent_permissions_merge.refresh(prior, fresh.get(PERMISSIONS_KEY), template_record)
+    shared = agent_permissions_merge.refresh(
+        prior, fresh.get(PERMISSIONS_KEY), template_record, shipped=fresh
+    )
     if shared.block is None:
         merged.pop(PERMISSIONS_KEY, None)
     else:
@@ -1097,6 +1101,7 @@ def _write_spec_and_record(
     record_text: str,
     mode: int,
     guard: Callable[[], Any],
+    settled_text: str | None = None,
 ) -> None:
     """Write an agent spec and its template record as a pair, or leave the last pair.
 
@@ -1105,8 +1110,12 @@ def _write_spec_and_record(
     the old template's rules as the owner's, an old record beside the new spec reads
     an owner's rule equal to one this write dropped as the template's. The record goes
     first; when it cannot be written the spec is not, and when the spec cannot be
-    written (inside *guard*) the previous record is put back. Either raises the
-    ``OSError``, so the registration of this agent reports the failure.
+    written (inside *guard*) a record this call replaced is put back. Either raises
+    the ``OSError``, so the registration of this agent reports the failure. A process
+    stopped between the two writes leaves the new record beside the old spec; the
+    record names the block each spec had (``agent_permissions_merge.PAIR_KEY``), so
+    the next merge reads the old spec against the record before it. Once the spec is
+    written, *settled_text* replaces the record (``agent_permissions_merge.settled``).
     """
     from kiro_crew.unchanged_file import already_written
 
@@ -1114,12 +1123,15 @@ def _write_spec_and_record(
         previous: bytes | None = read_bytes_with_retry(record_path)
     except FileNotFoundError:
         previous = None
-    if not already_written(record_path, record_text):
+    replaced = not already_written(record_path, record_text)
+    if replaced:
         atomic_write(record_path, record_text, mode=mode)
     try:
         with guard():
             atomic_write(spec_path, payload, mode=mode)
     except OSError:
+        if not replaced:
+            raise
         try:
             if previous is None:
                 record_path.unlink(missing_ok=True)
@@ -1132,6 +1144,13 @@ def _write_spec_and_record(
             with suppress(OSError):
                 record_path.unlink()
         raise
+    if settled_text is not None and settled_text != record_text:
+        try:
+            atomic_write(record_path, settled_text, mode=mode)
+        except OSError as exc:
+            # The pair stays readable: only an owner edit back to exactly the
+            # earlier block would read as a stopped write.
+            logger.warning("Could not settle %s: %s", record_path.name, exc)
 
 
 def _register_agents(
@@ -1442,6 +1461,8 @@ def _register_agents(
                                 lambda: crew_written(
                                     link_path, hooks, payload=payload, copied=True
                                 ),
+                                json.dumps(agent_permissions_merge.settled(record), indent=2)
+                                + "\n",
                             )
                             written = True
                             logger.info("Registered agent: %s (from %s)", link_name, agent_path)

@@ -1844,26 +1844,39 @@ servers:
   (`null` when it ships none) and, under `//owner-permissions`, what the user did
   to it: the rules they added, the items they removed, the `exclude` patterns they
   put on template `allow` rules (per capability) and the policy bundles they added
-  or removed. Only the merge writes that key; a template key of the same name is
-  never copied into the record. Each of these holds across template versions that
+  or removed. Only the merge writes that key and `//permissions-pair` (below); a
+  template key of either name is never copied into the record. The writer before
+  the merge copied every template key, so the user's part counts only beside
+  `//permissions-pair` and when the template ships neither key; otherwise the
+  recorded template block stays the base and the user's part is read again from
+  the install. Each of these holds across template versions that
   agree with it for a while: an added item stays, in its own rule as written, after
   a template that shipped it drops it again; a removed item stays out after a
   template that dropped it ships it again, and a removed `allow` stays out whatever
-  `exclude` the template gives it; a user `exclude` is added to every template
-  `allow` of that capability, so a template that rewrites the rule's `match` does
-  not undo it, until the user takes it off every such rule. Every other item follows
+  `exclude` the template gives it, unless an installed `allow` of that resource
+  already grants all it does (so a restricted sibling the user kept stays); a user
+  `exclude` is added to every template `allow` of that capability, so a template
+  that rewrites the rule's `match` does not undo it, until the user takes it off
+  every such rule. Items are paired exactly, `exclude` included: an item beside a
+  template item still installed as it is is the user's addition, not an edit of it,
+  and the user's additions are kept unless a template item emitted after the
+  user's exclusions is the same. Every other item follows
   the new template, so a rule it drops or narrows is gone. An install exactly as its
   recorded template block, with nothing of the user's recorded, takes the new
-  template block as it ships, a malformed one included. An absent and an empty
-  `match` are one unconditional item, an absent and an empty `exclude` are the same,
-  and `policies: null` names no bundle. Otherwise a block the merge cannot read item
-  by item (`exclude: null`, an unknown key), and a merged block the session
-  projection would refuse whole (an unknown capability, over its rule cap), are
-  left as installed, with the record unchanged and a WARNING that the installed
+  template block as it ships, a malformed one included, unless the session
+  projection would refuse the new block whole and accepts the installed one. An
+  absent and an empty `match` are one unconditional item, an absent and an empty
+  `exclude` are the same, `policies: null` names no bundle, and a bundle is a policy
+  id. Otherwise a block the merge cannot read item by item (`exclude: null`, an
+  unknown key, a bundle that is not an id, in the install, the template or the
+  record), and a merged block the session projection would refuse whole (an
+  unknown capability, over its rule cap), are left as installed (no block when the
+  user deleted it), with the record unchanged and a WARNING that the installed
   rules stay active. A record from before records kept `permissions` cannot say
   which installed rules were the template's: every installed `deny`, `ask` and
   policy bundle stays and is recorded as the user's, a template `allow` the
-  installed block lacks is recorded as the user's removal, and every installed
+  installed block lacks exactly is recorded as the user's removal (so one whose
+  `exclude` differs from the installed one is left out), and every installed
   `allow` the new template does not have is withheld, logged at WARNING and audited
   in SEL (`app_agent_permissions_withheld`).
 
@@ -1871,10 +1884,17 @@ The record is not `.json`, so kiro-cli and every spec scan skip it. It sits in t
 agents directory, which the sandbox seals read-only like the spec. The spec and
 its record are written as a pair, under the same lock (`_write_spec_and_record`):
 the record first, then the spec. A failed record write leaves both files as they
-were; a failed spec write puts the previous record back. Either fails that agent's
+were; a failed spec write puts the previous record back when this write replaced
+it, and leaves an unchanged record alone. Either fails that agent's
 registration, so the next one merges against a consistent pair. Only when the
 previous record cannot be put back is it removed, which reads every value on disk
-as the user's and keeps every installed `deny` and `ask`. `_deregister_agents` removes the
+as the user's and keeps every installed `deny` and `ask`. A process stopped between
+the two writes runs no rollback, so the record's `//permissions-pair` names the
+block this write put in the spec and, until the spec is written and the record is
+settled again, the record state and block from just before it: the next merge
+reads a spec that still has that earlier block against the earlier record state.
+A stop after the spec write and before the settle, followed by a user edit back to
+exactly the earlier block, reads as a stopped write. `_deregister_agents` removes the
 record with the spec. The prune of an agent a new version dropped removes only the
 spec; its record stays until the app is disabled or uninstalled and is ignored
 meanwhile, because with no spec beside it there is nothing to compare.
