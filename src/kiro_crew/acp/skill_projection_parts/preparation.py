@@ -34,6 +34,8 @@ from kiro_crew.acp.skill_projection_parts.inheritance_overlay import (
     _PREVIOUS_INHERITANCE,
     _UNREADABLE_SETTINGS_ERRORS,
     _inheritance_preference,
+    _publish_settings,
+    _read_settings_snapshot,
     _restore_inheritance,
     _settings,
 )
@@ -581,7 +583,7 @@ def prepare_native_skill_projection(
         try:
             with workspace_cli_settings_lock(work_dir) as locked_settings:
                 try:
-                    local = _settings(locked_settings, may_pause=False)
+                    local, snapshot = _read_settings_snapshot(locked_settings, may_pause=False)
                 except _UNREADABLE_SETTINGS_ERRORS as exc:
                     # Nothing proves what the file says, so the rollback is
                     # skipped and the file left as it is.
@@ -591,7 +593,7 @@ def prepare_native_skill_projection(
                         exc,
                     )
                     return None
-                _restore_inheritance(locked_settings, local)
+                _restore_inheritance(locked_settings, local, snapshot)
         except OSError:
             logger.warning(
                 "skill projection: workspace settings lock unavailable during rollback",
@@ -827,9 +829,11 @@ def prepare_native_skill_projection(
                 # This is the authoritative read for both projected resources and
                 # the write below. Every in-product workspace cli.json writer uses
                 # the same sidecar lock, so no effort or Tool Search update can land
-                # between this read and commit.
+                # between this read and commit. The publication still re-checks
+                # these bytes before each rename, because a writer outside that
+                # lock can save the file during a rename backoff.
                 try:
-                    local = _settings(locked_settings, may_pause=False)
+                    local, snapshot = _read_settings_snapshot(locked_settings, may_pause=False)
                 except _UNREADABLE_SETTINGS_ERRORS as exc:
                     # Same fallback as the global read above: no view is
                     # published and the file is left byte-for-byte.
@@ -956,12 +960,12 @@ def prepare_native_skill_projection(
                         # not rewrite the setting against each other.
                         # Restore native inheritance (undoing any overlay a
                         # non-governed spawn left) so kiro-cli loads the defaults.
-                        _restore_inheritance(locked_settings, local)
+                        _restore_inheritance(locked_settings, local, snapshot)
                     else:
                         local[_MANAGED_SETTING] = inherited
                         local[_INHERIT_SOURCE] = preference_source
                         local[_INHERIT_SETTING] = True
-                        atomic_write(locked_settings, json.dumps(local, indent=2))
+                        _publish_settings(locked_settings, local, snapshot)
                     prepared = NativeSkillProjection(
                         aliases,
                         specs,
