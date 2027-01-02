@@ -7489,7 +7489,10 @@ preview off nothing is read and nothing is drawn.
 (`useCommandCards.ts`, `CommandCardBody.tsx`). Such a card is no stored decision card: it is a
 second view of the approval on the chat's row (`pending_approval_info`), one card for a chat, with
 the chat card's own choices and answer path. One rule says when it stands (`stands`): while the
-row lists the request. The card says "exact request" only for an input known to be whole (`input_whole`, given while
+row lists the request. Its menus keep the chat's words, "this chat", and the tray stands on every page, so a short label says which chat
+that is (`chatNote`, "This chat: <name>"): at the top of the Trust menu and of a refused command's menu, in the line left after a Trust, and beside a
+note that says it or a lone button that allows for the session. That is the chat the request is in, a worker's too, by its title; a Bot's own chat goes by the
+Bot. The chat's own card passes none. The card says "exact request" only for an input known to be whole (`input_whole`, given while
 nothing in it was hidden or left out, and shown unchanged), else "request"; a start of a sub-agent or a workflow that the gateway itself asks about always says "request". A press on the card keeps it until its answer is back, and a request the
 gateway said is over does not come back with an older list. What the card can no longer say, a "Remember this"
 that was not saved or an answer that was not taken while the card was closed or behind another one, stands in the tray's own notice

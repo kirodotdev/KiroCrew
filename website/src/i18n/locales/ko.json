@@ -23723,6 +23723,7 @@
     "command_run_title": "이 명령을 직접 실행하세요",
     "command_said": "{{name}}의 말: <words/>",
     "command_trusted": "신뢰됨",
+    "command_this_chat": "이 채팅: {{name}}",
     "command_written": "{{name}}의 채팅 답변에 있는 명령",
     "command_written_chat": "‘{{name}}’ 채팅의 답변에 있는 명령",
     "tool_allow_title": "이 도구 호출을 허용할까요?",

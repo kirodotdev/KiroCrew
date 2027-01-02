@@ -23675,6 +23675,7 @@
     "command_run_title": "请你来运行这条命令",
     "command_said": "{{name}} 说：<words/>",
     "command_trusted": "已信任",
+    "command_this_chat": "本次聊天：{{name}}",
     "command_written": "{{name}} 的聊天里给的命令",
     "command_written_chat": "聊天“{{name}}”里给的命令",
     "tool_allow_title": "允许用这个工具吗？",

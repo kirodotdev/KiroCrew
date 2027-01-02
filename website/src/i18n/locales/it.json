@@ -24821,6 +24821,7 @@
     "command_run_title": "Esegui tu questo comando",
     "command_said": "{{name}} dice: <words/>",
     "command_trusted": "Attendibile",
+    "command_this_chat": "Questa chat: {{name}}",
     "command_written": "Comando da una risposta nella chat con {{name}}",
     "command_written_chat": "Comando da una risposta nella chat «{{name}}»",
     "tool_allow_title": "Consentire questa chiamata allo strumento?",

@@ -24272,6 +24272,7 @@
     "command_run_title": "এই কমান্ডটি নিজে চালাও",
     "command_said": "{{name}} বলছে: <words/>",
     "command_trusted": "বিশ্বস্ত",
+    "command_this_chat": "এই চ্যাট: {{name}}",
     "command_written": "{{name}}-এর চ্যাটের একটি উত্তরের কমান্ড",
     "command_written_chat": "“{{name}}” চ্যাটের একটি উত্তরের কমান্ড",
     "tool_allow_title": "এই টুল কলের অনুমতি দেবে?",

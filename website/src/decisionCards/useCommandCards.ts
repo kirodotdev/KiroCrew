@@ -28,6 +28,7 @@ import { stripPromptChars } from '../components/RunInTerminalBtn'
 import { useOwnerOnlyAction } from '../hooks/sharedCrew/useOwnerOnlyAction'
 import { useOptionalTheme } from '../hooks/useTheme'
 import { showInvisible } from '../utils/invisibleText'
+import { sessionDisplayTitle } from '../utils/sessionDisplayTitle'
 import { spawnPromptLabel } from '../utils/spawnApprovalText'
 import { lookOf } from './cardLook'
 import { headline, ownLook } from './commandLook'
@@ -35,7 +36,8 @@ import { handedCommands } from './handedCommand'
 import { memberSlugOf } from './memberSlug'
 
 export type TrayCommand =
-  | { is: 'approval'; slot: string; target: ApprovalTarget; info: PendingApproval; waiting: number; words: CardWords; picture?: string }
+  /** *chat*: the title of the chat it is of, where that is not the Bot's own chat. */
+  | { is: 'approval'; slot: string; chat?: string; target: ApprovalTarget; info: PendingApproval; waiting: number; words: CardWords; picture?: string }
   | { is: 'run'; slot: string; code: string; summary: string; words: CardWords; picture?: string }
 
 /** The Bot's words under the title. *titled*: the title itself is the Bot's words too, else it is the dashboard's. */
@@ -49,8 +51,9 @@ export const COMMAND_REFUSED = '_refused'
 /** One whose request was over before the answer: nothing was sent. */
 export const COMMAND_OVER = '_over'
 
-/** How a card ended. *label*: what it says as it goes. *receipt*: what the answer covers and until when. */
-export interface CommandEnd { label: string; as: 'taken' | 'refused' | 'over'; receipt?: ReactNode }
+/** How a card ended. *label*: what it says as it goes. *receipt*: what the answer covers and until when.
+ *  *chatNote*: which chat its "this chat" is. */
+export interface CommandEnd { label: string; as: 'taken' | 'refused' | 'over'; receipt?: ReactNode; chatNote?: string }
 
 const commands = new WeakMap<DecisionCard, TrayCommand>()
 /** The command *card* stands for; nothing for a decision card. */
@@ -144,7 +147,7 @@ export const callNameOf = (a: PendingApproval): string => (
 /** Whose card it is: the Bot whose thread it is or that sent the worker, else the chat itself. */
 function ownerOf(row: ChatSlot): { slot: string; owner_kind: string; owner_name: string } {
   const root = mateRootOf(row) || row.key, slug = memberSlugOf(root)
-  return slug ? { slot: root, owner_kind: 'bot', owner_name: slug } : { slot: row.key, owner_kind: 'chat', owner_name: row.title || row.key }
+  return slug ? { slot: root, owner_kind: 'bot', owner_name: slug } : { slot: row.key, owner_kind: 'chat', owner_name: sessionDisplayTitle(row) }
 }
 
 /** Each waiting card's face, by its id: its Bot's page colours and picture. A card is listed once its
@@ -204,7 +207,7 @@ export function useCommandCards(on: boolean, openId: string | null, host: { read
       // the colours are the dashboard's and no picture stands over the warning.
       const warned = !!info.deny_override || !!info.soft_confirm, said = info.tool_purpose ?? ''
       add(id, row, (face, head) => ({
-        is: 'approval', slot: row.key, target, info, waiting, picture: warned ? undefined : face.picture,
+        is: 'approval', slot: row.key, chat: memberSlugOf(row.key) ? undefined : sessionDisplayTitle(row), target, info, waiting, picture: warned ? undefined : face.picture,
         words: { titled: !warned && !!head, rest: !warned && head ? head.rest : said },
       }), said, line ? t('decisionCards.command_allow_title') : t('decisionCards.tool_allow_title'), showInvisible(line || callNameOf(info)), info.asked_at, warned)
     }

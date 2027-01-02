@@ -25370,6 +25370,7 @@
     "command_run_title": "Выполни эту команду самостоятельно",
     "command_said": "{{name}} говорит: <words/>",
     "command_trusted": "Доверенное",
+    "command_this_chat": "Этот чат: {{name}}",
     "command_written": "Команда из ответа в чате {{name}}",
     "command_written_chat": "Команда из ответа в чате «{{name}}»",
     "tool_allow_title": "Разрешить этот вызов инструмента?",
