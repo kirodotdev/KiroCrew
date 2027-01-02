@@ -1009,11 +1009,15 @@ describe('SecurityPanel — trusted third-party apps', () => {
     const row = await screen.findByTestId('trusted-app-launchdarkly')
     // The notice is a consequence of the response, so it is absent beforehand.
     expect(screen.queryByText(T.revokeDisables('launchdarkly'))).not.toBeInTheDocument()
+    const appsChanged = vi.fn()
+    window.addEventListener('mc:apps-changed', appsChanged, { once: true })
     fireEvent.click(within(row).getByRole('button', { name: T.revoke() }))
     const dialog = await screen.findByRole('dialog')
     fireEvent.click(within(dialog).getByRole('button', { name: T.revokeConfirmOk() }))
 
     expect(await screen.findByText(T.revokeDisables('launchdarkly'))).toBeInTheDocument()
+    // The app is off now: what shows it, such as an open chat's skill list, hears of it.
+    expect(appsChanged).toHaveBeenCalled()
   })
 
   it('does NOT surface the also-disabled notice when disabled is false', async () => {
