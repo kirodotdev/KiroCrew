@@ -401,8 +401,10 @@ async def _acquire_step_session(
             step_key=key,
         )
     )
-    if runtime_fabric_on() and not verdict.rides_parent(sessions, parent_session_key, step_facts):
-        runtime = None  # the engine's own MCP servers or its joined tool list forbid it
+    if runtime_fabric_on() and verdict.ride_refusal(sessions, parent_session_key, step_facts):
+        # The engine's own MCP servers or its joined tool list forbid it, or no place is left
+        # there for the step's web servers.
+        runtime = None
     # No await between the cap check above and this reservation.
     if runtime is not None:
         # The agent a dedicated start with no agent runs, never the chat's own:

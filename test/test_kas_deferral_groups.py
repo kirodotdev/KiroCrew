@@ -22,6 +22,7 @@ import pytest
 from chat_runtime_sharing_helpers import _PlacementProvider, make_placement
 from test_chat_runtime_sharing import spawner
 from test_chat_runtime_sharing_cleanup import fresh_table_fixture  # noqa: F401
+from test_engine_start_load import _hanging
 from test_kas_deferral_share import _CHAT, _ON, _Admitted, _Specs
 from test_kas_engine_loader import _Gate
 
@@ -500,9 +501,24 @@ class TestAChildOnItsChatsEngine(_Specs):
             facts = await fabric_session_verdict.child_facts(
                 sessions, "parent", "subagent:1", agent="child", work_dir="/work"
             )
-            return fabric_session_verdict.rides_parent(sessions, "parent", facts)
+            return fabric_session_verdict.ride_refusal(sessions, "parent", facts)
 
-        assert asyncio.run(go()) is not outgrows
+        assert bool(asyncio.run(go())) is outgrows
+
+    @pytest.mark.parametrize(("silent", "rides"), [(WEB_SLOTS - 1, True), (WEB_SLOTS, False)])
+    def test_the_verdict_asks_for_a_free_place_for_web_servers(self, silent, rides):
+        """Every start waits for Kiro Crew's own web servers, which need one."""
+        provider = _PlacementProvider(backend=ACP_BACKEND_KAS)
+        sessions = SimpleNamespace(get_provider=lambda key: provider)
+
+        async def go():
+            chat = await _hanging("parent", silent, spawner(self.engine("agent-a")))
+            provider._client = SimpleNamespace(
+                _runtime=chat.runtime, _shared_runtime=True, _runtime_lease=chat.lease
+            )
+            return fabric_session_verdict.ride_refusal(sessions, "parent", None)
+
+        assert (asyncio.run(go()) == "") is rides
 
 
 def test_no_engine_no_live_list(runtime_fabric_on, fresh_table):

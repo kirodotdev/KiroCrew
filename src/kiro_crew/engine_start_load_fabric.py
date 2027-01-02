@@ -86,9 +86,11 @@ def fits(connecting: int, web: int) -> bool:
     web servers ask for *web* of KAS's :data:`WEB_SLOTS` places.
 
     One that accepts the connection and never answers keeps its place until KAS gives it up
-    (300 s), so one place stays free for Kiro Crew's own servers, which are web servers too and
-    which every chat's start waits for. A start whose servers nobody counted is bounded by those
-    places and the start burst alone."""
+    (300 s), so a start goes only where one is free for Kiro Crew's own servers, which are web
+    servers too and which every start waits for. What the start brings counts for the next one
+    alone, so chats that start together can take the last place; their sub-agents and steps then
+    start elsewhere (``fabric_session_verdict.ride_refusal``). A start whose servers nobody
+    counted is bounded by those places and the start burst alone."""
     return web < WEB_SLOTS and (not arriving_servers() or connecting <= SERVERS_AHEAD)
 
 
@@ -190,17 +192,25 @@ class StartLoad:
         start whose session is not up yet; each one KAS lists as connecting in a session, also
         long after its start, when its chat asks for a failed one again (a session that just
         came up counts in both for a moment); and each of the arriving start's that another
-        chat here still waits for, since it may hang.
+        chat here still waits for, since it may hang. Sub-agents and steps on their chat's
+        engine use its connections (``kas_mcp_session_scope``), which KAS makes once for each
+        folder, so a server they all wait for is one.
 
         *waited*: only the servers of sessions that began as long ago, which are not about to
         come up. *but*: the report of the session that is loaded again, left out. *beside*: the
         leases whose start is left out."""
-        reports = (getattr(self.runtime, "_session_mcp_reports", None) or {}).values()
-        asked = [
-            self.web & report._host_pending
-            for report in reports
-            if report is not but and now - report.began_at >= waited
-        ]
+        from kiro_crew.agent_sdk.kas_mcp_sessions import scope_owner
+
+        reports = (getattr(self.runtime, "_session_mcp_reports", None) or {}).items()
+        # By session id, as ``mcp_gateway.http_session.note_http_session`` keeps them.
+        handles = getattr(self.runtime, "__dict__", {}).get("_http_session_handles") or {}
+        chats: dict[Any, set[str]] = {}
+        for session, report in reports:
+            if report is not but and now - report.began_at >= waited:
+                handle = handles.get(session)
+                chat = (scope_owner(handle._session_key), handle._bound_cwd) if handle else session
+                chats.setdefault(chat, set()).update(self.web & report._host_pending)
+        asked: list[Any] = list(chats.values())
         again = _ARRIVING_WEB.get() & set().union(*asked)
         if not waited:
             new = [s for k, s in self.starts.items() if s.report is None and k not in beside]

@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 from runtime_fabric_fakes import LiveRuntime, runtime_spawner
@@ -21,8 +23,10 @@ from kiro_crew import engine_start_load_fabric as load
 from kiro_crew import runtime_death
 from kiro_crew import runtime_recovery_fabric as recovery
 from kiro_crew.acp.declared_server_count_fabric import count_declared_servers
+from kiro_crew.acp.kas_mcp_session_scope import share_parent_scope
 from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.types import METHOD_KAS_MCP_STATUS, JsonRpcMessage
+from kiro_crew.mcp_gateway.http_session import note_http_session
 from kiro_crew.testing.wait import async_wait_until, finished
 
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -374,6 +378,32 @@ def test_web_servers_tried_again_take_their_places_again(table):
         return [got.runtime is placed[0].runtime for got in joined]
 
     assert asyncio.run(run()) == [True, False, True]
+
+
+def test_a_sub_agent_takes_no_place_for_a_connection_of_its_chat():
+    """KAS connects a chat to a server once in each folder it works in."""
+    chat_key = "dashboard:chat-0-1"
+    for child in ("subagent:1", "subagent:2"):
+        share_parent_scope(child, chat_key)
+
+    async def run():
+        chat = await _hanging("0", 4, runtime_spawner())
+        [entry] = ro.table()._entries
+
+        def opens(session: str, key: str, folder: str) -> int:
+            handle = SimpleNamespace(_session_key=key, _bound_cwd=folder)
+            note_http_session(chat.runtime, session, "", handle)
+            _kas_lists(replace(chat, lease=session), _web(4))
+            return entry.load.web_places(rof._now())
+
+        return [
+            opens(chat.lease, chat_key, "/project"),
+            opens("child", "subagent:1", "/project"),
+            opens("child in a folder of its own", "subagent:2", "/worktree"),
+            opens("another chat", "dashboard:chat-1-1", "/project"),
+        ]
+
+    assert asyncio.run(run()) == [4, 4, 8, 12]
 
 
 @pytest.mark.parametrize(("web", "engines"), [(3, 2), (5, 2), (6, 3), (8, 4)])

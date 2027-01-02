@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from chat_runtime_sharing_helpers import _PlacementProvider
+from test_engine_start_load import _hanging
 from test_kas_subagent_sharing import TestTheRunHonoursTheCap as _CappedRun
 from test_session_sharing import _cfg_patch, _wait_until_done
 from test_workflows_shared_nodes import cfg  # noqa: F401 - the fixture is used by name
@@ -32,6 +33,7 @@ from kiro_crew.agent_sdk.backends import (
 )
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.config import paths as paths_mod
+from kiro_crew.engine_start_load_fabric import WEB_SLOTS
 from kiro_crew.fabric_session_verdict import SessionFacts, Tri
 from kiro_crew.providers import chat_share_fabric
 from kiro_crew.subagent import SubagentInfo
@@ -377,9 +379,20 @@ def _parent_on(sessions, runtime, *, shared: bool, facts: SessionFacts | None = 
     sessions.get_provider = lambda key: provider
 
 
-async def _run_child(agent: str, *, shared: bool, facts=None, keep: bool = False):
+async def _hold_every_place(client) -> None:
+    """Silent web servers hold every connection KAS makes at once on *client*'s engine."""
+    client._runtime._session_mcp_reports = {}
+    chat = await _hanging("1", WEB_SLOTS, AsyncMock(return_value=client._runtime))
+    client._runtime_lease = chat.lease
+
+
+async def _run_child(
+    agent: str, *, shared: bool, facts=None, keep: bool = False, full: bool = False
+):
     manager, sessions, runtime = _CappedRun._manager(0)
     _parent_on(sessions, runtime, shared=shared, facts=facts)
+    if full:
+        await _hold_every_place(sessions.get_provider("")._client)
     with (
         _cfg_patch() as load,
         patch("kiro_crew.subagent.Stats"),
@@ -422,6 +435,18 @@ async def test_a_child_with_engine_servers_never_rides_a_shared_engine(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("healthy_host_memory", "close_subagent_managers")
+async def test_a_child_starts_elsewhere_while_its_chats_engine_connects_no_web_server(agents):
+    """Its start waits for Kiro Crew's own, which are web servers."""
+    agents("plain", tools=["read"], **_OFF)
+    info, on_parent, own = await _run_child("plain", shared=True, full=True)
+    assert (on_parent, bool(own), info._session_sharing) == (0, True, False)
+    assert info._placement_reason == (
+        "MCP servers still connecting hold every place on the chat's engine"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("healthy_host_memory", "close_subagent_managers")
 async def test_a_kept_run_never_rides_so_a_continuation_on_another_agent_needs_no_question(agents):
     """``spawn_continue`` starts a kept run (``keep``), whatever agent it names."""
     agents("plain", tools=["read"], **_OFF)
@@ -434,6 +459,24 @@ async def test_a_kept_run_never_rides_so_a_continuation_on_another_agent_needs_n
 # ── A workflow step on its launching chat's engine ───────────────────────────────
 
 
+async def _run_step(agent: str | None, *, shared: bool, full: bool = False) -> bool:
+    """Whether a step of *agent* ran on its chat's engine."""
+    sessions = _Sessions()
+    sessions.chat._client._shared_runtime = shared
+    if full:
+        await _hold_every_place(sessions.chat._client)
+    shared_nodes._placed.clear()
+    try:
+        provider, _, _ = await shared_nodes.acquire_step_session(
+            sessions, "wf:run:1", parent_session_key=PARENT, agent=agent, model=None, cwd=None
+        )
+    finally:
+        shared_nodes._placed.clear()
+    rode = provider.tag == "shared"
+    assert bool(sessions.opened) is rode and bool(sessions.created) is not rode
+    return rode
+
+
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("cfg")
 @pytest.mark.parametrize(
@@ -444,14 +487,11 @@ async def test_a_step_with_engine_servers_takes_an_engine_of_its_own(agents, age
     agents("plain", tools=["read"], **_OFF)
     agents("kirocrew", tools=["read"], **_OFF)
     agents("mine", tools=["read"], **_ON)
-    sessions = _Sessions()
-    sessions.chat._client._shared_runtime = shared
-    shared_nodes._placed.clear()
-    try:
-        provider, _, _ = await shared_nodes.acquire_step_session(
-            sessions, "wf:run:1", parent_session_key=PARENT, agent=agent, model=None, cwd=None
-        )
-    finally:
-        shared_nodes._placed.clear()
-    assert provider.tag == ("shared" if rides else "dedicated")
-    assert bool(sessions.opened) is rides and bool(sessions.created) is not rides
+    assert await _run_step(agent, shared=shared) is rides
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("cfg")
+async def test_a_step_starts_elsewhere_while_its_chats_engine_connects_no_web_server(agents):
+    agents("plain", tools=["read"], **_OFF)
+    assert await _run_step("plain", shared=True, full=True) is False

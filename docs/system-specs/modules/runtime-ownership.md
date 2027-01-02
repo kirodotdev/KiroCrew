@@ -627,7 +627,11 @@ Pinned by `test_kas_file_servers.py`.
 A sub-agent and a workflow step take their parent chat's engine without a placement of
 their own. When other chats may be on that engine, `child_may_ride` refuses it when
 `engine_native` is YES for the parent or for the child, and the child starts on an engine
-of its own, as main's does for every child of a chat on a shared process. On an engine
+of its own, as main's does for every child of a chat on a shared process. Then
+`ride_refusal`, which asks it, refuses an engine where web servers hold every place
+(`StartLoad.web_places` below): the child's start waits for Kiro Crew's own web servers and
+would fail after 180 s. A sub-agent then starts an engine of its own, and a step is placed
+like a chat, on an engine with a place. On an engine
 that serves the parent's chat alone every child rides, as on main. The run reads the
 child's agent file off the event loop before it plans its start
 (`turn_session.start_kwargs`, `shared_nodes`); a spawn that is only being priced has not
@@ -799,16 +803,19 @@ own connection to every remote server"), so a few chats with a few such servers 
 
 - by each web server of a start whose session is not up yet;
 - by each one KAS lists as connecting in a session, however old the session is, because a chat
-  has its failed servers tried again;
+  has its failed servers tried again; once for a chat and its sub-agents and steps in one
+  folder, which use one connection;
 - by each of the arriving chat's own that another chat there still waits for, because it may
   hang as well.
 
-So one place stays free, and Kiro Crew's own servers pass through it one after another.
+So a start finds a place free, and Kiro Crew's own servers pass through it one after another.
 Nothing else the chat brings is counted: healthy servers are up in a second or two, and
-counting them would open engines for nothing. One of these that hangs as well may take the last
-place: the chat starts and answers all the same, and gets the servers behind it once KAS gives
-one up. So chats with up to 12 servers, five of them web servers, are placed by the start burst
-alone, and two chats with about 30 start on one engine. The count is the session's: the
+counting them would open engines for nothing. Chats that start together can therefore take the
+last place with servers that hang. Each of them starts and answers all the same, and gets the
+servers behind it once KAS gives one up; until then its sub-agents and workflow steps start
+elsewhere (`ride_refusal` above). So chats with up to 12 servers, five of them web servers, are
+placed by the start burst alone, and two chats with about 30 start on one engine.
+The count is the session's: the
 servers of its projected spec and the `mcp.json` ones its agent gets beside them
 (`kas_file_servers_fabric.reached_servers`), read before the placement. A start's servers count
 from its lease until its session's MCP report (`McpSessionReport.still_starting`)

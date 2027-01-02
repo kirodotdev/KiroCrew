@@ -153,20 +153,18 @@ def _should_use_session_sharing_impl(self: RunEventCoordinator, info: SubagentIn
             return False
         # Main gives every sub-agent of a chat on a shared process its own. Here only one
         # the engine starts MCP servers for itself gets one (another chat's would be the
-        # same process), or one the engine's joined tool list would show more tools. ``start_kwargs`` read the facts; a spawn being priced has none.
-        from kiro_crew.fabric_session_verdict import rides_parent
+        # same process), one the engine's joined tool list would show more tools, or one
+        # whose web servers the engine has no place for. ``start_kwargs`` read the facts;
+        # a spawn being priced has none.
+        from kiro_crew.fabric_session_verdict import ride_refusal
 
-        if not rides_parent(
+        refused = ride_refusal(
             self._manager._sessions,
             info.parent_session_key,
             getattr(info, "_engine_native_facts", None),
-        ):
-            facts = getattr(info, "_engine_native_facts", None)
-            info._placement_reason = (
-                "the chat's engine would show it more tools up front than its own"
-                if getattr(facts, "outgrows", False)
-                else "the engine would start its MCP servers beside other chats"
-            )
+        )
+        if refused:
+            info._placement_reason = refused
             return False
     return eligible
 

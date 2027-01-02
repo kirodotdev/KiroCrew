@@ -27,7 +27,10 @@ import enum
 import logging
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal, cast
+
+if TYPE_CHECKING:
+    from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
 
 logger = logging.getLogger(__name__)
 
@@ -246,7 +249,7 @@ def _shared_kas_host(sessions: Any, parent_key: str) -> tuple[Any, Any] | None:
 async def child_facts(
     sessions: Any, parent_key: str, child_key: str, *, agent: str, work_dir: str | Path | None
 ) -> SessionFacts | None:
-    """The facts :func:`rides_parent` asks of a child about to start, read off the loop.
+    """The facts :func:`ride_refusal` asks of a child about to start, read off the loop.
 
     ``None`` when the parent's engine is its own, which reads nothing. An unnamed agent or
     folder is the engine's own, as ``AcpRuntime.create_session`` resolves them.
@@ -271,15 +274,30 @@ async def child_facts(
     return SessionFacts(engine_native=native, outgrows=outgrows)
 
 
-def rides_parent(sessions: Any, parent_key: str, child: SessionFacts | None) -> bool:
-    """:func:`child_may_ride` for the chat *parent_key* as it stands now. Reads memory only."""
+def ride_refusal(sessions: Any, parent_key: str, child: SessionFacts | None) -> str:
+    """Why a sub-agent or a workflow step may not run on the engine of the chat *parent_key*
+    as it stands now, in words for the log, or ``""``. Reads memory only.
+
+    :func:`child_may_ride`, then whether web servers that do not come up hold every place
+    there (``engine_start_load_fabric``): the child's start waits for Kiro Crew's own web
+    servers, and would fail. Nobody placed it on that engine, so nobody asked before.
+    """
     host = _shared_kas_host(sessions, parent_key)
     if host is None:
-        return True
+        return ""
     parent = getattr(host[0], "_session_facts", None)
-    return child_may_ride(
+    if not child_may_ride(
         parent if isinstance(parent, SessionFacts) else None, child, serves_other_chats=True
-    )
+    ):
+        if child is not None and child.outgrows:
+            return "the chat's engine would show it more tools up front than its own"
+        return "the engine would start its MCP servers beside other chats"
+    from kiro_crew.runtime_ownership import table
+
+    lease = getattr(getattr(host[0], "_client", None), "_runtime_lease", None)
+    if cast("FabricRuntimeOwnership", table()).waits_for_a_web_place(lease, None):
+        return "MCP servers still connecting hold every place on the chat's engine"
+    return ""
 
 
 def http_replace_scope(facts: SessionFacts) -> HttpScope:

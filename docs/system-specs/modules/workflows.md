@@ -2069,8 +2069,9 @@ never spawns `kiro-cli` in tests. Two production adapters:
   or `session=`, the run carries no `extra_env`, member context or non-persistent
   memory mode, the agent has no configured session effort, the step's `cwd` is unset
   or the chat's folder, the chat's process carries no AWS profile the step would not,
-  with the runtime fabric on the engine starts no MCP server itself for the step's agent
-  while other chats may be on that process (`fabric_session_verdict.child_may_ride`),
+  with the runtime fabric on, while other chats may be on that process, the engine starts no
+  MCP server itself for the step's agent and has a place left for its web servers
+  (`fabric_session_verdict.ride_refusal`),
   and fewer than `KAS_SHARED_NODES_PER_PARENT` (8) steps sit on it, whatever
   `limits_off.PARENT_PLACES` says (that switch lifts the sub-agent bound only).
   A ninth step takes the dedicated path; on a gateway whose chats share processes
