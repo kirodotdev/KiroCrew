@@ -54,7 +54,6 @@ export const MemberRow = memo(function MemberRow({
   reduceMotion,
   scrollActiveRowIntoView,
   slugCollides,
-  indented,
   faceOnStage,
   reorderable,
   reclickPanel,
@@ -74,8 +73,6 @@ export const MemberRow = memo(function MemberRow({
   reduceMotion: boolean | null
   scrollActiveRowIntoView: (el: HTMLButtonElement | null) => void
   slugCollides: boolean
-  /** The row sits under a team header: stepped in so the header reads as its group. */
-  indented: boolean
   /** This crewmate's face is centre stage in the first Mate's entrance (#23207):
    *  the row keeps its box and holds the face unpainted until it lands. */
   faceOnStage: boolean
@@ -183,9 +180,7 @@ export const MemberRow = memo(function MemberRow({
           ref={view.name === activeName ? scrollActiveRowIntoView : undefined}
           className={cn(
             'w-full flex items-center gap-2.5 text-sm text-left transition-all select-none',
-            ROW_BOX_CLS, 'pr-8',
-            // Grouped-row indent = ROW_BOX_CLS left pad (14) + 14: `pl-7` 28.
-            indented && 'pl-7',
+            ROW_BOX_CLS, 'pl-2.5 pr-8 rounded-xl',
             view.name === activeName ? ROW_ACTIVE_CLS : ROW_IDLE_CLS,
           )}
           aria-current={view.name === activeName ? 'true' : undefined}
@@ -211,8 +206,8 @@ export const MemberRow = memo(function MemberRow({
             signals={signalsOf(view)}
             automation={automationOf(view)}
             slotKey={slotKeyOf(view)}
-            size={36}
-            surface="page"
+            size={32}
+            surface="elevated"
             testIdPrefix="member"
             faceOnStage={faceOnStage}
           />

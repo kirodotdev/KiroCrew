@@ -35,7 +35,7 @@ vi.mock('../pages/members/CrewmateRowBody', async (orig) => {
   return {
     ...actual,
     default: (p: Parameters<typeof Real>[0]) => {
-      if (p.surface === 'page') rowRenders.set(p.m.name, (rowRenders.get(p.m.name) ?? 0) + 1)
+      rowRenders.set(p.m.name, (rowRenders.get(p.m.name) ?? 0) + 1)
       return Real(p)
     },
   }
@@ -120,6 +120,8 @@ describe.each([5, 20, 50])('roster frames with %i Bots', (n) => {
   // render is never measured, so it would jump to its new place. Unstarred:
   // the starred rows keep the dock's order under either sort.
   it('renders every row a re-sort moves', async () => {
+    // The sort is in the full list's filter menu.
+    localStorage.setItem('mc-members-roster-pinned', '1')
     await renderRoster(n, false)
     fireEvent.keyDown(screen.getByTestId('member-filter-menu'), { key: 'Enter' })
     const byName = await screen.findByTestId('member-sort-name')

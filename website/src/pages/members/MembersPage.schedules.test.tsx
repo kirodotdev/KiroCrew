@@ -722,8 +722,7 @@ describe('MembersPage Profile card — unsaved schedule draft', () => {
     await openDraft('oncall', ['scribe'])
     const pickScribe = async () => {
       fireEvent.keyDown(screen.getByTestId('crewmate-switcher'), { key: 'ArrowDown' })
-      const list = await screen.findByTestId('crewmate-switcher-list')
-      fireEvent.click(within(list).getByRole('option', { name: /scribe/ }))
+      fireEvent.click(await within(screen.getByTestId('member-roster')).findByText('scribe'))
     }
     await pickScribe()
     await answer('Cancel')
@@ -837,7 +836,7 @@ describe('MembersPage Profile card — unsaved schedule draft', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Open closed session' }))
     await waitFor(() => expect(api.sessionMeta).toHaveBeenCalledWith(CLOSED.stem))
     fireEvent.keyDown(screen.getByTestId('crewmate-switcher'), { key: 'ArrowDown' })
-    fireEvent.click(within(await screen.findByTestId('crewmate-switcher-list')).getByRole('option', { name: /scribe/ }))
+    fireEvent.click(await within(screen.getByTestId('member-roster')).findByText('scribe'))
     await waitFor(() => expect(screen.getByTestId('chat-pane-stub')).toHaveTextContent('member-scribe'))
 
     await act(async () => { finishCheck() })
@@ -859,7 +858,7 @@ describe('MembersPage Profile card — unsaved schedule draft', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Open closed session' }))
     await waitFor(() => expect(api.sessionMeta).toHaveBeenCalledWith(CLOSED.stem))
     fireEvent.keyDown(screen.getByTestId('crewmate-switcher'), { key: 'ArrowDown' })
-    fireEvent.click(within(await screen.findByTestId('crewmate-switcher-list')).getByRole('option', { name: /scribe/ }))
+    fireEvent.click(await within(screen.getByTestId('member-roster')).findByText('scribe'))
     await screen.findByRole('dialog')
 
     await act(async () => { finishCheck() })
@@ -1286,7 +1285,7 @@ describe('MembersPage Profile card — Goals retention and delivery', () => {
   it.each(['goal', 'milestone'] as const)('keeps the %s draft on a declined member switch', async kind => {
     const input = await openGoalsDraft(kind)
     fireEvent.keyDown(screen.getByTestId('crewmate-switcher'), { key: 'ArrowDown' })
-    fireEvent.click(await screen.findByRole('option', { name: /scout/i }))
+    fireEvent.click(await within(screen.getByTestId('member-roster')).findByText('scout'))
     await answer('Cancel')
     expect(input).toHaveValue(draftText)
     expect(screen.getByTestId('chat-pane-stub')).toHaveTextContent('member-oncall')

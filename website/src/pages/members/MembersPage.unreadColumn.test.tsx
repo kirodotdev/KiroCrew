@@ -76,7 +76,7 @@ async function openOncall(others: string[]) {
 }
 
 beforeEach(() => {
-  vi.clearAllMocks()
+  vi.resetAllMocks()
   localStorage.clear()
   __resetPanelTabs()
   Object.defineProperty(window, 'innerWidth', { value: 1440, configurable: true, writable: true })
@@ -94,15 +94,31 @@ describe('MembersPage thread header unread column', () => {
     expect(api.memberThread).toHaveBeenLastCalledWith('research')
   })
 
-  it('"+N" opens the switcher list rather than a mate', async () => {
+  it('"+N" floats the roster, focus in its search, rather than opening a mate', async () => {
     const others = ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot']
+    const team = 'abc123abc123'
+    vi.mocked(api.teams.list).mockResolvedValueOnce({ teams: [{ id: team, name: 'Team', members: others }] })
+    localStorage.setItem('mc-members-starred-only', '1')
+    localStorage.setItem('mc-members-source', 'package')
+    localStorage.setItem('mc-members-status', '["working"]')
+    localStorage.setItem('mc-members-teams-collapsed', JSON.stringify([team]))
     const { store } = await openOncall(others)
     act(() => { for (const n of others) store.dispatch(markSlotUnread(`member-${n}`)) })
     const column = screen.getByTestId('crewmate-unread-column-slot')
     const more = await within(column).findByTestId('crewmate-switcher-unread-more')
-    expect(screen.queryByTestId('crewmate-switcher-list')).toBeNull()
+    expect(screen.getByTestId('member-roster')).toHaveAttribute('data-mode', 'hidden')
     fireEvent.click(more)
-    expect(await screen.findByTestId('crewmate-switcher-list')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByTestId('member-roster')).toHaveAttribute('data-mode', 'floating'))
+    await waitFor(() => expect(screen.getByTestId('member-search')).toHaveFocus())
+    const roster = within(screen.getByTestId('member-roster'))
+    for (const name of others) expect(roster.getByText(name)).toBeVisible()
+    // The saved filters and the fold are back with the full list.
+    fireEvent.click(screen.getByTestId('member-roster-hide'))
+    expect(roster.queryByText('foxtrot')).toBeNull()
+    expect(localStorage.getItem('mc-members-starred-only')).toBe('1')
+    expect(localStorage.getItem('mc-members-source')).toBe('package')
+    expect(localStorage.getItem('mc-members-status')).toBe('["working"]')
+    expect(localStorage.getItem('mc-members-teams-collapsed')).toBe(JSON.stringify([team]))
     expect(screen.getByTestId('chat-pane-stub')).toHaveTextContent('member-oncall')
   })
 })

@@ -91,6 +91,8 @@ let server: ReturnType<typeof row>[] = []
 beforeEach(() => {
   vi.clearAllMocks()
   localStorage.clear()
+  // The full list: filters, team headers and labels are drawn in that one alone.
+  localStorage.setItem('mc-members-roster-pinned', '1')
   dnd.props = null
   dnd.rows.clear()
   ;(api.members as Mock).mockImplementation(() => Promise.resolve({ members: server.map((r) => ({ ...r })) }))
@@ -175,16 +177,18 @@ describe('Bots panel starred order', () => {
     expect(labelledRows()).toEqual([])
   })
 
-  it('each team group draws its own label over its starred rows', async () => {
+  it('each team group leads with its starred rows, under no second label', async () => {
     ;(api.teams.list as Mock).mockImplementation(() =>
       Promise.resolve({ teams: [{ id: 'team-a', name: 'Alpha', members: ['atlas', 'bolt'] }] }),
     )
     await renderPage()
     expect(names()).toEqual(['atlas', 'bolt', 'dune', 'comet', 'ember'])
-    expect(labelledRows()).toEqual(['atlas', 'dune'])
+    expect(labelledRows()).toEqual([])
   })
 
   it('Alt+ArrowDown moves a starred row through the dock\'s writes, and the dock shows the same order', async () => {
+    // Pinned: put away in the chip the roster takes no focus.
+    localStorage.setItem('mc-members-roster-pinned', '1')
     await renderPage(ROSTER, { dock: true })
     rowButton('dune').focus()
     altArrow('dune', 'ArrowDown')

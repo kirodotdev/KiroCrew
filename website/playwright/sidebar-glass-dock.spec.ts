@@ -136,9 +136,10 @@ test.describe('Floating search dock: controls hit, opaque shelf inert', () => {
     const dock = page.locator('#main-content [data-testid="list-dock"]').first()
     await expect(dock).toBeVisible({ timeout: 15000 })
     await expect(page.locator('#main-content [data-testid="search-field-glass"]').first()).toBeVisible()
+    // The card grows out of the chip, clipped until it is full size, so poll.
+    await expect.poll(async () => (await dockControlMisses(page, '#main-content [data-testid="list-dock"]')).misses, 'every roster dock control must be what the pointer reaches').toEqual([])
     const probe = await dockControlMisses(page, '#main-content [data-testid="list-dock"]')
     expect(probe.count, 'the roster dock holds the field and its menu').toBeGreaterThanOrEqual(2)
-    expect(probe.misses, 'every roster dock control must be what the pointer reaches').toEqual([])
     await expect.poll(() => gapAboveFieldLandsOn(page, '#main-content [data-testid="list-dock"]'), 'the strip above the roster field is not the list').toBe('panel')
   })
 })

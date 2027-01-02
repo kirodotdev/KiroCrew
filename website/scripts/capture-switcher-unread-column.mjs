@@ -1,10 +1,9 @@
 /**
  * Screenshot harness for the crewmate switcher's unread column (issue #19045).
  *
- * The closed chip is the other crewmates' faces and a chevron — no "Crewmates"
- * word, no roster count. Under it hangs one pill per crewmate with an unread
- * message (not the open one), capped at four plus a "+N" pill that opens the
- * list. The identity pill in the middle keeps face + name + activity at rest.
+ * The closed chip is the other crewmates' faces and a chevron. Under it hangs one pill per crewmate with an unread
+ * message (not the open one), capped at four plus a "+N" pill that floats the
+ * roster. The identity pill in the middle keeps face + name + activity at rest.
  *
  *   node scripts/capture-switcher-unread-column.mjs <outDir> <distDir>
  *
@@ -105,7 +104,7 @@ function check(name, ok, detail = '') {
 const CLIP = { x: 0, y: 0, width: 1100, height: 340 }
 
 /** One scene: `unread` names the crewmates whose slots are unread. */
-async function scene(tag, theme, unread, { frames = false, width = 1500 } = {}) {
+async function scene(tag, theme, unread, { width = 1500 } = {}) {
   const context = await browser.newContext({ viewport: { width, height: 940 }, deviceScaleFactor: 2, colorScheme: theme })
   const page = await context.newPage()
   logPageProblems(page)
@@ -128,10 +127,6 @@ async function scene(tag, theme, unread, { frames = false, width = 1500 } = {}) 
   const title = page.getByTestId('member-title-row')
   check(`[${tag}/${theme}] identity pill shows the name at rest`, await title.isVisible() && (await title.boundingBox()).width > 20)
   check(`[${tag}/${theme}] identity pill carries no fold column`, (await page.getByTestId('member-pill-text').count()) === 0)
-  // The chip: faces + chevron, no count, roster word folded.
-  check(`[${tag}/${theme}] chip has no count`, (await page.getByTestId('crewmate-switcher-count').count()) === 0)
-  const labelW = (await page.getByTestId('crewmate-switcher-label').boundingBox())?.width ?? 0
-  check(`[${tag}/${theme}] roster word folded at rest`, labelW < 2, `width=${labelW}`)
   // The column.
   const pills = page.getByTestId('crewmate-switcher-unread-pill')
   const expectPills = Math.min(unread.filter((n) => n !== OPEN_MEMBER).length, 4)
@@ -162,25 +157,6 @@ async function scene(tag, theme, unread, { frames = false, width = 1500 } = {}) 
   }
   await page.screenshot({ path: join(OUT, `${tag}-${theme}-rest.png`), clip: { ...CLIP, width: Math.min(CLIP.width, width) } })
 
-  // Hover the chip: the roster word slides in.
-  const chip = page.getByTestId('crewmate-switcher')
-  if (frames) {
-    // The slide, as frames: rest, mid-transition, open. The GIF built from
-    // these is the evidence that the word grows out of the chip rather than
-    // popping in beside it.
-    await chip.hover()
-    for (const [i, wait] of [[0, 0], [1, 60], [2, 60], [3, 120]]) {
-      await page.waitForTimeout(wait)
-      await page.screenshot({ path: join(OUT, `frame-${theme}-${i}.png`), clip: { x: 0, y: 0, width: 420, height: 130 } })
-    }
-  } else {
-    await chip.hover()
-  }
-  await page.waitForTimeout(400)
-  const openW = (await page.getByTestId('crewmate-switcher-label').boundingBox())?.width ?? 0
-  check(`[${tag}/${theme}] roster word open under hover`, openW > 40, `width=${openW}`)
-  await page.screenshot({ path: join(OUT, `${tag}-${theme}-hover-chip.png`), clip: { ...CLIP, width: Math.min(CLIP.width, width) } })
-
   if (expectPills > 0) {
     // A pill names who and why, and opens that thread.
     const first = pills.first()
@@ -201,10 +177,10 @@ async function scene(tag, theme, unread, { frames = false, width = 1500 } = {}) 
     await pill.waitFor({ state: 'visible', timeout: 30000 })
     await page.waitForTimeout(700)
     await more.click()
-    const list = page.getByTestId('crewmate-switcher-list')
+    const list = page.locator('[data-testid="member-roster"][data-mode="floating"]')
     await list.waitFor({ state: 'visible', timeout: 10000 })
     await page.waitForTimeout(400)
-    check(`[${tag}/${theme}] "+N" opens the list with every unread dot`, (await list.getByTestId('crewmate-switcher-row-unread-dot').count()) >= unread.length - 1)
+    check(`[${tag}/${theme}] "+N" floats the roster with every unread dot`, (await list.getByTestId('member-unread-dot').count()) >= unread.length - 1)
     await page.screenshot({ path: join(OUT, `${tag}-${theme}-more-open.png`), clip: { x: 0, y: 0, width: 1100, height: 560 } })
   }
   await context.close()
@@ -258,7 +234,7 @@ async function arrives(theme) {
 
 for (const theme of ['light', 'dark']) {
   await scene('none', theme, [])
-  await scene('two', theme, ['build-watcher', 'oncall'], { frames: theme === 'light' })
+  await scene('two', theme, ['build-watcher', 'oncall'])
   await scene('six', theme, ['build-watcher', 'researcher', 'oncall', 'pipeline', 'scribe', 'radar'])
   await arrives(theme)
 }

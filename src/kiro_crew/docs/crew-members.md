@@ -94,12 +94,15 @@ is the first switch under [Proactive](#proactive) on the Bot's
 is doing (working, needs you, last turn failed, on watch), with the state named
 when you point at it. The choice is saved on this browser only.
 
-On a wide screen, opening a chat on the Bots page folds the roster into the
-switcher at the top of the thread. Point at the switcher (or Tab onto it) to
-see the Bot list; press ArrowDown to search it. Click the switcher, or choose
-**Show the full roster** in its list, to bring the column back beside the chat.
-This browser remembers it: the roster stays open after a reload and in new tabs
-until you close it with its own close button.
+On a wide screen, opening a chat on the Bots page puts the roster away into a
+chip at the top of the thread. Point at the chip (or Tab onto it) and the roster
+comes out over the chat, in a short form: a search, every Bot, **New bot** and
+**Import from file**. Move away and it goes back. Press ArrowDown to search it.
+The sidebar button at the top left keeps it open beside the chat, and the same
+button hides it again; a click on the chip also keeps it open. Kept open, it is
+the full list, with the count, the filters, the teams, a **+** menu and a dots
+menu. A filter you saved or a team you folded there hides no Bot in the short form.
+This browser remembers which one you chose, after a reload and in new tabs.
 
 ## The standing thread
 
@@ -232,8 +235,8 @@ A pause does not hold a scheduled run already going, a schedule that runs severa
 agents in turn, or chats that run the Bot elsewhere (the agent picker, a folder
 default, a channel thread run as the Bot). The confirm says so before you pause.
 
-To pause or resume several Bots at once, use the **Pause or resume bots** button
-at the right end of the Bots page's count line ("3 bots"): **Pause bots…** or
+To pause or resume several Bots at once, keep the roster open and use the dots
+menu at the right end of its header (**Pause or resume bots**): **Pause bots…** or
 **Resume bots…** (each offered only while a listed Bot is in that state; the menu
 is the owner's). The dialog lists the Bots the page lists in that state, in the
 page's order, read fresh when it opens, with nothing ticked; tick the ones you
@@ -246,8 +249,8 @@ roster shows each **Paused** chip. A Bot on another crew is not listed.
 
 ## Creating and editing
 
-**New Bot** — the hero button on an empty roster, or the **+** menu in the
-roster header once one exists (its one row is **New Bot**)
+**New bot** — the hero button on an empty roster; once one exists, the line under
+the Bots when you point at the chip, or the **+** menu in the open roster's header
 — opens an in-page form on the Bots page. It asks for a **Name** and
 shows the Bot's picture (press its pencil to pick an icon and a colour);
 press
@@ -278,8 +281,9 @@ second its own identity, so each keeps its own chat and memory.
 
 ### Teams
 
-Teams group the roster: a team's Bots are listed under its header, and
-opening the team shows the team view. Creating a team is not offered on the
+Teams group the open roster: a team's Bots are listed under its name. Press the
+name to open the team view, and the arrow beside it to fold the team. Point at the
+name to see how many Bots it has; a phone always shows that. Creating a team is not offered on the
 page for now (the **+** menu has no **New team** row); an existing team is
 renamed, re-membered or deleted from its view's **Edit team**. When a
 Bot there asks a question, an answer option drafts a reply in that

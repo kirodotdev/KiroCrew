@@ -38,7 +38,7 @@ const keys = {
   status: [...KEY, 'status'] as const,
 }
 
-/** For the people and channel reads: a new observer (the switcher opening) does not
+/** For the people and channel reads: a new observer (a channel opening) does not
  *  re-read a failed list on mount, so a notice already shown stays up; the poll
  *  re-reads it. Spread into every observer of these keys: one without it would
  *  re-read for all of them. */
@@ -341,6 +341,6 @@ export function closeOpenChannel() {
 }
 
 /** While a channel covers the main column, the element in its header the
- *  folded Bot switcher moves into, so the switcher stays reachable; else null. */
+ *  Bot list's chip moves into, so the list stays reachable; else null. */
 export const BotMessagingSwitcherSlot = createContext<HTMLElement | null>(null)
 export const useBotMessagingSwitcherSlot = () => useContext(BotMessagingSwitcherSlot)

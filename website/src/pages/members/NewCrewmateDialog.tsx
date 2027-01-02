@@ -314,9 +314,10 @@ export interface CrewmateDraft {
 
 export default function NewCrewmateDialog({
   open, onClose, onCreated, existingNames, startExpanded = false, firstGreeting = false,
-  initialDraft, guided = false, onDraftStateChange, onFailed,
+  initialDraft, returnFocusTo, guided = false, onDraftStateChange, onFailed,
 }: {
   open: boolean
+  returnFocusTo?: React.RefObject<HTMLElement | null>
   /** Pre-fills the opening (see the header comment). A new object re-fills an
    *  opening already on screen; the host replaces it only once leaving the
    *  current draft was agreed. */
@@ -1112,6 +1113,7 @@ export default function NewCrewmateDialog({
       <Modal
         open={open}
         onClose={onClose}
+        returnFocusTo={returnFocusTo}
         title={title}
         maxWidth={480}
         guardAccidentalDismiss={dirty}

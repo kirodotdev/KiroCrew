@@ -55,7 +55,7 @@ const BOTS_STALE_MS = 60_000
 /** Stable empty fallback for partial (test) stores. */
 const EMPTY_WARM: Record<string, WarmConn> = {}
 
-export default function OtherCrewsBots({ search }: { search: string }) {
+export default function OtherCrewsBots({ search, empty = null, onOpened }: { search: string; empty?: React.ReactNode; onOpened?: () => void }) {
   const { t } = useTranslation()
   const embedded = isEmbeddedPane()
   // The shared ['instances'] cache the switcher already reads on every page.
@@ -88,12 +88,18 @@ export default function OtherCrewsBots({ search }: { search: string }) {
     const reloads = selectInstance(crewId)
     // A pane the switch (re)loads takes the name only once its new page is ready.
     dispatch(setPendingPaneSlot({ id: crewId, member: name, staleToken: reloads && w ? w.token : undefined }))
+    onOpened?.()
   }
 
-  if (crews.length === 0) return null
+  const instancesSearch = !embedded && !!needle && crews.length === 0
+  if (instancesSearch && instancesQuery.isPending) {
+    return <li className={cn('pl-8 pr-3 py-1 text-muted', ROW_STATUS_CLS)}>{t('pages.membersPage.other_crews_loading')}</li>
+  }
+  const failed = crews.length ? botsQuery.isError : instancesSearch && instancesQuery.isError
+  if (crews.length === 0 && !failed) return empty
   // The local read failing is one notice for the section, never a fault laid on
   // each crew.
-  const groups = botsQuery.isError ? [] : crews.flatMap((crew) => {
+  const groups = failed ? [] : crews.flatMap((crew) => {
     const read = botsQuery.data?.crews.find(c => c.id === crew.id)
     const bots = (read?.bots ?? []).filter(b => !needle || matchesSearch(b, needle))
     // A crew the reply leaves out is not connected: its tab's own state says how,
@@ -112,11 +118,11 @@ export default function OtherCrewsBots({ search }: { search: string }) {
     if (!read?.error && !tunnelError && !status && !read?.omitted && bots.length === 0) return []
     return [{ crew, read, bots, status, tunnelError }]
   })
-  if (!botsQuery.isError && groups.length === 0) return null
+  if (!failed && groups.length === 0) return empty
   // Folded by default. A search that leaves any group here, or whose read
   // failed, opens it, so neither a hit nor the failure is hidden; that open is
   // not remembered.
-  const autoOpen = needle !== '' && (groups.length > 0 || botsQuery.isError)
+  const autoOpen = needle !== '' && (groups.length > 0 || failed)
   const open = needle === '' ? userOpen
     : searchFold ? searchFold.open
     : userOpen || autoOpen
@@ -145,14 +151,14 @@ export default function OtherCrewsBots({ search }: { search: string }) {
             aria-hidden="true"
           />
           <span className="truncate min-w-0">{t('pages.membersPage.other_crews_heading')}</span>
-          {!botsQuery.isError && !botsQuery.isPending && !unknown && (
+          {!failed && !botsQuery.isPending && !unknown && (
             <span className="shrink-0 font-normal" data-testid="other-crews-count">{fmtNumber(botCount)}</span>
           )}
         </Btn>
       </li>
       {/* The rows are siblings in the page's flat list, so the toggle points at this empty marker. */}
       <li id={bodyId} hidden aria-hidden="true" />
-      {open && botsQuery.isError && (
+      {open && failed && (
         <li className="px-3.5 py-1">
           <ErrorNotice
             variant="inline"

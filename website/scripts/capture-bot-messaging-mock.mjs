@@ -86,6 +86,16 @@ async function panelToSessions(page) {
   await page.waitForTimeout(300)
 }
 
+/** Hover the header chip until the roster is out of it. */
+async function floatRoster(page) {
+  await page.mouse.move(900, 700)
+  await page.getByTestId('crewmate-switcher').hover()
+  const list = page.locator('[data-testid=member-roster][data-mode=floating]')
+  await list.waitFor()
+  await page.waitForTimeout(300)
+  return list
+}
+
 async function assertLaunch(page, name) {
   const conv = page.getByTestId('bot-messaging-conversation')
   await conv.waitFor()
@@ -112,8 +122,6 @@ async function closeDetails(page) {
 {
   const page = await newPage({ panelW: 420 })
   await page.getByTestId('crewmate-switcher').click()
-  await page.getByTestId('bot-messaging-switcher-channels').waitFor()
-  await page.getByTestId('crewmate-switcher-roster').click()
   await page.getByTestId('bot-messaging-roster-channels').waitFor()
   await page.locator('li [data-testid=bot-messaging-channel-row][data-channel=launch]').click()
   await assertLaunch(page, 'open-channel')
@@ -131,28 +139,24 @@ async function closeDetails(page) {
   await page.close()
 }
 
-// Roster folded: the switcher moves into the open channel's header and still works.
+// Roster put away: its chip moves into the open channel's header and still works.
 {
   const page = await newPage({ panelW: 420 })
   await panelToSessions(page)
-  await page.getByTestId('crewmate-switcher').click()
-  await page.getByTestId('bot-messaging-switcher-channels').waitFor()
-  await page.locator('[data-testid=bot-messaging-switcher-channels] [data-channel=launch]').click()
+  await floatRoster(page)
+  await page.locator('[data-testid=bot-messaging-channel-row][data-channel=launch]').click()
   await assertLaunch(page, 'folded')
   await closeDetails(page)
   const inHeader = page.getByTestId('bot-messaging-conversation-header').getByTestId('crewmate-switcher')
   check('folded switcher in channel header', (await inHeader.count()) === 1 && await inHeader.isVisible(), 'visible over the channel')
-  await inHeader.click()
-  const list = page.getByTestId('bot-messaging-switcher-channels')
-  await list.waitFor()
-  await page.waitForTimeout(400)
-  const selected = await list.locator('[role=option][aria-selected=true] [data-channel=launch]').count()
-  const botRows = await page.getByTestId('crewmate-switcher-row').count()
-  const botLit = await page.locator('[data-testid=crewmate-switcher-row][data-active]').count()
-  check('folded switcher open over channel', selected === 1 && botRows >= 3 && botLit === 0, `launch selected=${selected} bot rows=${botRows} bot lit=${botLit}`)
-  await page.screenshot({ path: `${OUT}/bot-messaging-folded-switcher-open.png` })
-  // A Bot picked from it closes the channel; the switcher is back in the thread header.
-  await page.getByTestId('crewmate-switcher-row').filter({ hasText: 'fixer' }).first().click()
+  const list = await floatRoster(page)
+  const selected = await list.locator('[data-testid=bot-messaging-channel-row][data-channel=launch][aria-current=true]').count()
+  const botRows = await list.locator('[data-member-row]').count()
+  const botLit = await list.locator('[data-member-row][aria-current=true]').count()
+  check('roster floats over channel', selected === 1 && botRows >= 3 && botLit === 0, `launch selected=${selected} bot rows=${botRows} bot lit=${botLit}`)
+  await page.screenshot({ path: `${OUT}/bot-messaging-roster-floating.png` })
+  // A Bot picked from it closes the channel; the chip is back in the thread header.
+  await list.locator('[data-member-row]', { hasText: 'fixer' }).first().click()
   await page.getByTestId('bot-messaging-conversation').waitFor({ state: 'detached' })
   check('folded bot pick closes channel', (await page.getByTestId('member-thread-header').getByTestId('crewmate-switcher').count()) === 1, 'switcher back in the thread header')
   await page.close()
@@ -162,8 +166,8 @@ async function closeDetails(page) {
 {
   const page = await newPage({ panelW: 420 })
   await panelToSessions(page)
-  await page.getByTestId('crewmate-switcher').click()
-  await page.locator('[data-testid=bot-messaging-switcher-channels] [data-channel=launch]').click()
+  await floatRoster(page)
+  await page.locator('[data-testid=bot-messaging-channel-row][data-channel=launch]').click()
   await assertLaunch(page, 'composer')
   await closeDetails(page)
   const input = page.getByTestId('bot-messaging-input')
@@ -182,7 +186,7 @@ async function closeDetails(page) {
   await page.getByText('mock reply from fixer', { exact: false }).first().waitFor({ timeout: 8000 })
   check('bot replies to mention', true, 'reply arrived through the Crew API routes')
   await page.getByTestId('crewmate-switcher').click()
-  await page.getByTestId('bot-messaging-switcher-channels').getByTestId('bot-messaging-new-channel').click()
+  await page.getByTestId('bot-messaging-new-channel').click()
   const dialog = page.getByTestId('bot-messaging-new-dialog')
   await dialog.waitFor()
   await dialog.getByRole('textbox').fill('release-notes')
@@ -203,7 +207,7 @@ async function closeDetails(page) {
   const page = await newPage({ panelW: 420 })
   await panelToSessions(page)
   await page.getByTestId('crewmate-switcher').click()
-  await page.getByTestId('bot-messaging-switcher-channels').getByTestId('bot-messaging-new-channel').click()
+  await page.getByTestId('bot-messaging-new-channel').click()
   const dialog = page.getByTestId('bot-messaging-new-dialog')
   await dialog.waitFor()
   await dialog.getByRole('textbox').fill('launch')
@@ -215,8 +219,7 @@ async function closeDetails(page) {
   await page.keyboard.press('Escape')
   await page.waitForTimeout(300)
   if (await dialog.count()) await page.getByRole('button', { name: /cancel/i }).click()
-  await page.getByTestId('crewmate-switcher').click()
-  await page.locator('[data-testid=bot-messaging-switcher-channels] [data-channel=launch]').click()
+  await page.locator('[data-testid=bot-messaging-channel-row][data-channel=launch]').click()
   await page.getByTestId('bot-messaging-conversation').waitFor()
   // Registered last, so it answers before the fixture: the server refuses the post.
   await page.route(u => /\/v1\/crew\/bot-messaging\/conversations\/[^/]+\/messages$/.test(new URL(u).pathname), async route => {

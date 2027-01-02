@@ -1820,12 +1820,6 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
             "id": "desktop:members.switcher",
             "location": "members.switcher",
             "label_key": "pages.membersPage.switch_crewmate",
-            "scope": "menu:members.switcher"
-          },
-          {
-            "id": "desktop:members.switcher.show-roster",
-            "location": "members.switcher.show-roster",
-            "label_key": "pages.membersPage.roster_show",
             "when": "crewmate_roster_folded",
             "scope": "members.roster"
           },
@@ -1876,12 +1870,6 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
             "id": "desktop:members.switcher",
             "location": "members.switcher",
             "label_key": "pages.membersPage.switch_crewmate",
-            "scope": "menu:members.switcher"
-          },
-          {
-            "id": "desktop:members.switcher.show-roster",
-            "location": "members.switcher.show-roster",
-            "label_key": "pages.membersPage.roster_show",
             "when": "crewmate_roster_folded",
             "scope": "members.roster"
           },
@@ -1944,12 +1932,6 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
             "id": "desktop:members.switcher",
             "location": "members.switcher",
             "label_key": "pages.membersPage.switch_crewmate",
-            "scope": "menu:members.switcher"
-          },
-          {
-            "id": "desktop:members.switcher.show-roster",
-            "location": "members.switcher.show-roster",
-            "label_key": "pages.membersPage.roster_show",
             "when": "crewmate_roster_folded",
             "scope": "members.roster"
           },
@@ -2301,102 +2283,6 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
             "id": "desktop:members.switcher",
             "location": "members.switcher",
             "label_key": "pages.membersPage.switch_crewmate"
-          }
-        ]
-      }
-    ]
-  },
-  "members.switcher.import": {
-    "version": 2,
-    "label_key": "pages.membersPage.import_from_file",
-    "placements": [
-      {
-        "id": "desktop",
-        "route": "/members",
-        "viewport": "desktop",
-        "steps": [
-          {
-            "id": "desktop:select:crewmate_selected",
-            "kind": "select",
-            "location": "members.roster-list",
-            "label_key": "pages.membersPage.title",
-            "selection": "crewmate_selected",
-            "entity": "crewmate"
-          },
-          {
-            "id": "desktop:members.switcher",
-            "location": "members.switcher",
-            "label_key": "pages.membersPage.switch_crewmate",
-            "scope": "menu:members.switcher"
-          },
-          {
-            "id": "desktop:members.switcher.import",
-            "location": "members.switcher.import",
-            "label_key": "pages.membersPage.import_from_file"
-          }
-        ]
-      }
-    ]
-  },
-  "members.switcher.new": {
-    "version": 2,
-    "label_key": "pages.membersPage.add_member",
-    "placements": [
-      {
-        "id": "desktop",
-        "route": "/members",
-        "viewport": "desktop",
-        "steps": [
-          {
-            "id": "desktop:select:crewmate_selected",
-            "kind": "select",
-            "location": "members.roster-list",
-            "label_key": "pages.membersPage.title",
-            "selection": "crewmate_selected",
-            "entity": "crewmate"
-          },
-          {
-            "id": "desktop:members.switcher",
-            "location": "members.switcher",
-            "label_key": "pages.membersPage.switch_crewmate",
-            "scope": "menu:members.switcher"
-          },
-          {
-            "id": "desktop:members.switcher.new",
-            "location": "members.switcher.new",
-            "label_key": "pages.membersPage.add_member"
-          }
-        ]
-      }
-    ]
-  },
-  "members.switcher.show-roster": {
-    "version": 2,
-    "label_key": "pages.membersPage.roster_show",
-    "placements": [
-      {
-        "id": "desktop",
-        "route": "/members",
-        "viewport": "desktop",
-        "steps": [
-          {
-            "id": "desktop:select:crewmate_selected",
-            "kind": "select",
-            "location": "members.roster-list",
-            "label_key": "pages.membersPage.title",
-            "selection": "crewmate_selected",
-            "entity": "crewmate"
-          },
-          {
-            "id": "desktop:members.switcher",
-            "location": "members.switcher",
-            "label_key": "pages.membersPage.switch_crewmate",
-            "scope": "menu:members.switcher"
-          },
-          {
-            "id": "desktop:members.switcher.show-roster",
-            "location": "members.switcher.show-roster",
-            "label_key": "pages.membersPage.roster_show"
           }
         ]
       }
