@@ -484,7 +484,7 @@ for _override in _SHELL_OVERRIDES:
 #: child can hang. A test of the install deletes it. Spelled literally
 #: (``dashboard.memory_index_install.SKIP_INSTALL_ENV``).
 _SKIP_INDEX_INSTALL_ENV = "KIROCREW_SKIP_MEMORY_INDEX_INSTALL"
-os.environ[_SKIP_INDEX_INSTALL_ENV] = "1"
+os.environ[_SKIP_INDEX_INSTALL_ENV] = "1"  # flake-ok: set once at load, like the drops above
 
 
 @floor_guard
