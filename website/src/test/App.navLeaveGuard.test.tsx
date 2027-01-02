@@ -22,9 +22,11 @@ import { LAZY_ROUTE_CHUNK } from './lazyRouteChunk'
 import { useAppSelector } from '../store'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { setActiveSlot, type ChatState } from '../store/chatSlice'
+import { crewWindowCalls, currentCrewWindow, openCrewWindow } from '../pages/chat/crew-window/crewWindowStore'
 import { resumeLandedActions } from './resumeLanded'
 import { filePopoutSlot } from '../utils/filePopout'
-import { setActiveId } from '../store/instancesSlice'
+import { noLaterPick } from '../lib/openClosedSession'
+import { relayOpenStarted, relayPaneOpened, setActiveId } from '../store/instancesSlice'
 import { PREFILL_STORAGE_KEY } from '../utils/navIntent'
 import type { NavIntent } from '../utils/popoutController'
 import { api } from '../api/client'
@@ -800,9 +802,39 @@ describe('popout hand-off to the session already on screen', () => {
     const store = createTestStore()
     renderWithProviders(<NavigationLeaveGuardProvider><App /></NavigationLeaveGuardProvider>, { route: '/chat', store })
     await waitFor(() => expect(navIntent.artifactHandler).not.toBeNull())
+    const windowCalls = crewWindowCalls()
     deliver(store, 'chat-1')
     expect(store.getState().chat.mainComposerAppend).toEqual({ slot: 'chat-1', text: 'ref' })
+    expect(crewWindowCalls()).toBe(windowCalls) // a session still being created may open
     expect(sessionStorage.getItem(PREFILL_STORAGE_KEY)).toBeNull()
+  })
+
+  it('brings the local Crew forward when a Remote Crew, or the window of its chat, covers the target slot', async () => {
+    const store = createTestStore()
+    store.dispatch(setActiveId('remote-1'))
+    openCrewWindow({ instanceId: 'remote-1', key: 'k1' })
+    renderWithProviders(<NavigationLeaveGuardProvider><App /></NavigationLeaveGuardProvider>, { route: '/chat', store })
+    await waitFor(() => expect(navIntent.artifactHandler).not.toBeNull())
+    deliver(store, 'chat-1')
+    expect(store.getState().chat.mainComposerAppend).toEqual({ slot: 'chat-1', text: 'ref' })
+    expect(store.getState().instances.activeId).toBeNull()
+    expect(currentCrewWindow()).toBeNull()
+  })
+
+  it('keeps the target slot in front when a relay Crew was still connecting over it', async () => {
+    const store = createTestStore()
+    renderWithProviders(<NavigationLeaveGuardProvider><App /></NavigationLeaveGuardProvider>, { route: '/chat', store })
+    await waitFor(() => expect(navIntent.artifactHandler).not.toBeNull())
+    act(() => { store.dispatch(relayOpenStarted({ id: 'r1', name: 'R1' })) })
+    const gen = store.getState().instances.relayOpening!.gen
+    deliver(store, 'chat-1')
+    expect(store.getState().instances.pickSeq).not.toBe(gen) // the "Connecting…" cover is gone
+    const wanted = noLaterPick(store.getState) // as a click on a closed session's chip asks once its lookup answers
+    deliver(store, 'chat-1')
+    expect(wanted()).toBe(true)
+    act(() => { store.dispatch(relayPaneOpened({ id: 'r1', name: 'R1', gen })) })
+    expect(store.getState().instances.relayActive ?? null).toBeNull()
+    expect(store.getState().instances.relayTabs).toEqual([{ id: 'r1', name: 'R1' }])
   })
 
   it('seeds the prefill instead when /chat shows another slot', async () => {
