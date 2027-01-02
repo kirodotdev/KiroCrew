@@ -93,6 +93,8 @@ export const PierreEditor = memo(forwardRef<PierreEditorHandle, {
   /** Live-diff editing only: whether the live diff was dropped for being
    *  over the inline budget (see `PierreEditorImpl`). */
   onLiveDiffDegraded?: (degraded: boolean) => void
+  /** A `.md` file: spreadsheet cells pasted in become a GFM table. */
+  tablePaste?: boolean
   className?: string
 }>(function PierreEditor(props, ref) {
   // The lazy views below render translated notices; repaint them on a language switch.

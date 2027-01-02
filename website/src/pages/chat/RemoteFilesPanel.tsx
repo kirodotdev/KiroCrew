@@ -308,6 +308,7 @@ function RemoteFilesPanelBrowser({ slot, name, workdir, onOpenTerminal }: {
                     } },
                   }))}
                   onSave={doSave}
+                  tablePaste
                   className="h-full"
                 />
               </div>
