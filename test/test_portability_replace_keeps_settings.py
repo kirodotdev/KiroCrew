@@ -186,3 +186,29 @@ def test_replace_names_disabled_hooks_only_when_it_installs_hooks_json(
     if not named:
         assert "disabled_hooks" not in summary
         assert json.loads((home / "hooks.json").read_text(encoding="utf-8")) == {"hooks": []}
+
+
+@pytest.mark.parametrize(
+    ("document", "installed"),
+    [
+        (b'{"hooks": [', False),
+        (b"[]", False),
+        (b'{"hooks": {}}', False),
+        (json.dumps({"hooks": []}).encode("utf-16"), True),
+    ],
+    ids=["torn", "not-an-object", "no-list", "utf-16"],
+)
+def test_the_pick_installs_only_a_hooks_file_the_store_can_load(tmp_path, document, installed):
+    home = _live_home(tmp_path, with_settings=True)
+    live = (home / "hooks.json").read_bytes()
+    zip_path = tmp_path / "h.zip"
+    with zipfile.ZipFile(str(zip_path), "w") as zf:
+        zf.writestr("snap/MANIFEST.json", json.dumps({"version": 2}))
+        zf.writestr("snap/config.json", json.dumps(MARKER))
+        zf.writestr("snap/hooks.json", document)
+
+    summary = _import(zip_path, home, include_settings=True)
+
+    assert (home / "hooks.json").read_bytes() == (document if installed else live)
+    assert summary.get("refused_merges", []) == ([] if installed else ["hooks"])
+    assert "config.json" in summary["settings_installed"], "the rest is imported"

@@ -341,7 +341,8 @@ def _skip_setting(summary: dict, label: str, why: str) -> None:
 def _vet_archive_settings(snap: Path, summary: dict) -> dict[str, object]:
     """Validate every settings document the archive carries, BEFORE either branch applies one.
 
-    Returns the parsed form of each document that passed, keyed by file name. A document
+    Returns the parsed form of each document that passed, keyed by file name, except
+    ``hooks.json``, which is only checked. A document
     that failed is reported as skipped and REMOVED from the extracted archive, so neither
     branch can install it: merge never reads it, and replace (`_do_replace`) leaves the
     live copy in place for a file the bundle does not carry.
@@ -358,6 +359,7 @@ def _vet_archive_settings(snap: Path, summary: dict) -> dict[str, object]:
         ("config.local.json", "config.local"),
         ("ui-prefs.json", "ui-prefs"),
         ("notification_settings.json", "notification-settings"),
+        ("hooks.json", "hooks"),
     ):
         src = snap / name
         if not src.is_file():
@@ -387,6 +389,16 @@ def _vet_archive_settings(snap: Path, summary: dict) -> dict[str, object]:
                 # staged name since the read. No mode, matching the live writer.
                 atomic_write(src, json.dumps({"channel_settings": channels}, indent=2))
                 vetted[name] = (channels, dropped)
+            elif name == "hooks.json":
+                # What `ScriptHookStore` cannot load, from the bytes as it reads them. No
+                # size limit: `_disable_imported_script_hooks` has read the file whole
+                # already, and a big one works. Not kept in `vetted`: nobody reads it there.
+                try:
+                    hooks = json.loads(src.read_bytes())
+                except (OSError, ValueError, RecursionError) as exc:
+                    raise _SettingsRefused(f"the archive's {name} is unreadable ({exc})") from None
+                if not isinstance(hooks, dict) or not isinstance(hooks.get("hooks", []), list):
+                    raise _SettingsRefused(f"the archive's {name} holds no list of hooks")
             else:
                 document = _read_archive_object(src)
                 if name in ("config.json", "config.local.json"):
