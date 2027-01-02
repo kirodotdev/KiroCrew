@@ -2208,8 +2208,8 @@
       "guidable": false
     },
     {
-      "id": "developer.keep-a-chat-s-loop-check-ins-running-through-a-restart",
-      "label": "Keep a chat's Loop check-ins running through a restart",
+      "id": "developer.keep-a-chat-s-loops-running-through-a-restart",
+      "label": "Keep a chat's loops running through a restart",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=key%3Achannel_servers.loops_on_schedule",
       "configKey": "channel_servers.loops_on_schedule",
@@ -3750,6 +3750,7 @@
     "developer.github-sign-in-by-kiro-crew": "developer.mcp-sign-in-by-kiro-crew",
     "developer.kas-background-jobs": "chat.move-long-commands-to-the-background-automatically",
     "developer.kas-sub-agents": "developer.kiro-agent-sub-agents",
+    "developer.keep-a-chat-s-loop-check-ins-running-through-a-restart": "developer.keep-a-chat-s-loops-running-through-a-restart",
     "developer.kiro-agent-background-jobs": "chat.move-long-commands-to-the-background-automatically",
     "developer.move-long-commands-to-the-background-automatically": "chat.move-long-commands-to-the-background-automatically",
     "developer.pages-read-through-the-crew-api": "developer.artifacts-via-crew-api",

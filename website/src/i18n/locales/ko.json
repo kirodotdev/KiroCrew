@@ -17267,8 +17267,9 @@
         "needs_webhook_inbox": "‘다른 프로그램의 메시지가 바쁜 채팅을 안전하게 기다림’을 켜야 합니다. 그 스위치 아래의 선택입니다.",
         "needs_webhook_inbox_saved_on": "켜짐으로 저장되었지만 ‘다른 프로그램의 메시지가 바쁜 채팅을 안전하게 기다림’이 켜질 때까지 꺼져 있습니다.",
         "webhook_wake_inbox_not_local": "이 채팅 받은편지함에서는 안 됩니다. 이 컴퓨터의 받은편지함에서만 작동합니다.",
-        "loops_on_schedule": "재시작 후에도 채팅의 Loop 체크인을 계속 실행",
-        "loops_on_schedule_effect": "끄면 새로운 것만 바뀝니다.",
+        "loops_on_schedule": "재시작 후에도 채팅의 루프를 계속 실행",
+        "loops_on_schedule_effect": "끄면 재시작 때 새 루프가 멈추고, 루프 재개를 누를 때까지 기다릴 수 있습니다.",
+        "loops_on_schedule_owner_only": "아래 루프 스위치는 이 Crew의 소유자만 변경할 수 있습니다.",
         "wake_policy_at_claim": "대기 중인 예약 메시지 다시 확인",
         "wake_policy_at_claim_effect": "켜면 더 이상 허용되지 않는 것은 실행되지 않습니다.",
         "missed_minute_at_start": "{{productName}} 중지 중에 놓친 반복 메시지 보내기",
@@ -21910,7 +21911,8 @@
       "dictation_panel": "음성 입력 패널",
       "max_tree_nodes": "최대 트리 노드 수",
       "slide_to_send": "오른쪽 위로 밀어 전송",
-      "streaming": "스트리밍"
+      "streaming": "스트리밍",
+      "loop_check_ins": "재시작 후에도 채팅의 Loop 체크인을 계속 실행"
     }
   },
   "store": {

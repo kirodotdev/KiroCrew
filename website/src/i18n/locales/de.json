@@ -17720,8 +17720,9 @@
         "needs_webhook_inbox": "Braucht „Nachrichten von anderen Programmen warten sicher auf einen beschäftigten Chat“ an: Es ist eine Wahl unter diesem Schalter.",
         "needs_webhook_inbox_saved_on": "Als an gespeichert, aber aus, bis „Nachrichten von anderen Programmen warten sicher auf einen beschäftigten Chat“ an ist.",
         "webhook_wake_inbox_not_local": "Nicht mit diesem Chat-Eingang: Es funktioniert nur mit einem auf diesem Computer.",
-        "loops_on_schedule": "Loop-Nachfragen eines Chats über einen Neustart hinweg weiterlaufen lassen",
-        "loops_on_schedule_effect": "Ausschalten ändert nur neue.",
+        "loops_on_schedule": "Schleifen eines Chats über einen Neustart hinweg weiterlaufen lassen",
+        "loops_on_schedule_effect": "Aus kann ein Neustart eine neue Schleife anhalten, bis du Schleife fortsetzen drückst.",
+        "loops_on_schedule_owner_only": "Nur der Besitzer dieser Crew kann den Schleifen-Schalter unten ändern.",
         "wake_policy_at_claim": "Wartende geplante Nachrichten erneut prüfen",
         "wake_policy_at_claim_effect": "Ein: Was nicht mehr erlaubt ist, läuft nie.",
         "missed_minute_at_start": "Eine wiederkehrende Nachricht senden, die verpasst wurde, während {{productName}} gestoppt war",
@@ -22440,7 +22441,8 @@
       "dictation_panel": "Diktierpanel",
       "max_tree_nodes": "Maximale Baumknoten",
       "slide_to_send": "Nach oben rechts wischen zum Senden",
-      "streaming": "Streaming"
+      "streaming": "Streaming",
+      "loop_check_ins": "Loop-Nachfragen eines Chats über einen Neustart hinweg weiterlaufen lassen"
     }
   },
   "store": {

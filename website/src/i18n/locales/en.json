@@ -9938,7 +9938,8 @@
       "dictation_panel": "Dictation panel",
       "max_tree_nodes": "Max tree nodes",
       "slide_to_send": "Slide up and right to send",
-      "streaming": "Streaming"
+      "streaming": "Streaming",
+      "loop_check_ins": "Keep a chat's Loop check-ins running through a restart"
     }
   },
   "uiLocations": {

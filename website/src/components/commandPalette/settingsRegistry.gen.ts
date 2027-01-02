@@ -2999,8 +2999,8 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "description": "Kept in this dashboard's secret store on the machine that runs Kiro Crew, never in config.json, and never shown again once you save it."
   },
   {
-    "id": "developer.keep-a-chat-s-loop-check-ins-running-through-a-restart",
-    "label": "Keep a chat's Loop check-ins running through a restart",
+    "id": "developer.keep-a-chat-s-loops-running-through-a-restart",
+    "label": "Keep a chat's loops running through a restart",
     "labelKey": "pages.settings.devSwitchesSection.loops_on_schedule",
     "tab": "developer",
     "type": "toggle",
