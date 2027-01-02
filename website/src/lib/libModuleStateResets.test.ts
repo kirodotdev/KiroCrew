@@ -19,6 +19,7 @@ import { holdChatTranscriptMount, isChatTranscriptMounted } from './mountedChatT
 import { getMountedMemberThreadSlot, setMountedMemberThreadSlot } from './mountedMemberThread'
 import { lastInputIsPointer } from './quietFocusReturn'
 import { stageSlotSwitchTarget, stagedSlotSwitchTarget } from './slotSwitch'
+import { getSplitPaneFocus, setSplitPaneFocus } from './splitPaneFocus'
 import { holdStreamingFlushes, streamingFlushHoldMs } from './streamHold'
 import { viewedSubagentSlots, viewSubagentSlots } from './subagentReplayScope'
 import { resolveLinkPreviews, servedLinkPreviewClaims, setServedLinkPreviews } from '../linkPreview/linkPreviewRegistry'
@@ -126,6 +127,16 @@ describe('slotSwitch', () => {
   })
   it(LOAD_STATE, () => {
     expect(stagedSlotSwitchTarget('model', 'chat-1')).toBeNull()
+  })
+})
+
+describe('splitPaneFocus', () => {
+  it('a test reports a pane focus and never ends it', () => {
+    setSplitPaneFocus('chat-1')
+    expect(getSplitPaneFocus()).toBe('chat-1')
+  })
+  it(LOAD_STATE, () => {
+    expect(getSplitPaneFocus()).toBeUndefined()
   })
 })
 
