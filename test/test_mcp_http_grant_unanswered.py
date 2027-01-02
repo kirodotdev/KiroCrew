@@ -31,7 +31,7 @@ from test_mcp_http_grant_lifecycle import (  # noqa: F401 -- fixtures register b
 )
 
 from kiro_crew.mcp_gateway import http_front as hf
-from kiro_crew.mcp_gateway import http_session, transport
+from kiro_crew.mcp_gateway import http_rule, http_session, transport
 from kiro_crew.testing.wait import finished
 
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -343,21 +343,46 @@ async def test_a_daemon_that_stops_reading_holds_no_caller_past_its_bound(short_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("first", [{"type": "http-refused", "reason": "no listener"}, {}])
+async def test_a_daemon_that_closes_before_it_answers_was_not_reached(short_sock_dir):
+    async def closes(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readline()
+        writer.close()
+
+    path = str(short_sock_dir / "closes.sock")
+    server = await transport.serve(path, closes, limit=1 << 20)
+    try:
+        with pytest.raises(ConnectionResetError):
+            await finished(http_session._ask(path, {"type": "http_grant"}), "the ask")
+        # The rule stays owed: the daemon's next pong sends it again.
+        sent = http_rule._send_rule(path, "stub-r", "allow")
+        assert await finished(sent, "the verdict") is False
+    finally:
+        server.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "first",
+    [{"type": "http-refused", "reason": "no listener"}, ConnectionResetError("no answer")],
+    ids=["refused as not serving", "closed unanswered"],
+)
 async def test_a_regrant_a_front_not_serving_yet_refuses_keeps_the_record(
     start_grants, monkeypatch, first  # noqa: F811 -- the fixture imported above
 ):
     record = http_session._Granted(_SOCK, {"pid": ME, "servers": {}}, 4242, 1)
     monkeypatch.setitem(http_session._GRANTED, "stub-r", record)
     monkeypatch.setattr(http_session, "_PASS_TOLD", {})
-    answers: list[dict[str, Any]] = [
-        first,  # refused as not serving, or closed unanswered
+    answers: list[dict[str, Any] | Exception] = [
+        first,
         {"type": "http-granted", "port": 4242, "daemon_pid": 77},
         {"type": "http-regrant-done"},
     ]
 
     async def _ask(socket_path: str, frame: dict[str, Any]) -> dict[str, Any]:
-        return answers.pop(0)
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
     monkeypatch.setattr(http_session, "_ask", _ask)
     monkeypatch.setattr(http_session, "_grant", _real_grant)

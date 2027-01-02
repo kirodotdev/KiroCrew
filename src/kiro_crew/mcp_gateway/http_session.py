@@ -262,7 +262,7 @@ def stands_for_stub(element: Any) -> bool:
 
 
 async def _ask(socket_path: str, frame: dict[str, Any]) -> Any:
-    """The daemon's answer to one control frame (``{}`` when it sent none)."""
+    """The daemon's answer to one control frame; ``ConnectionResetError`` when it sent none."""
     reader, writer = await transport.connect(socket_path)
     try:
         writer.write(json.dumps(frame).encode("utf-8") + b"\n")
@@ -278,7 +278,9 @@ async def _ask(socket_path: str, frame: dict[str, Any]) -> Any:
         await writer.wait_closed()
     except OSError:
         pass
-    return json.loads(raw.decode("utf-8")) if raw else {}
+    if not raw:
+        raise ConnectionResetError("the daemon closed the connection before it answered")
+    return json.loads(raw.decode("utf-8"))
 
 
 async def send_listener_again(socket_path: str, daemon_pid: object) -> None:
@@ -317,8 +319,6 @@ async def _grant(
     start keeps them (:attr:`_Granted.running`).
     """
     answer = await _ask(socket_path, frame)
-    if answer == {}:
-        raise ConnectionError("gatewayd closed the grant's connection unanswered")
     if isinstance(answer, dict) and answer.get("type") == "http-granted":
         port = answer.get("port")
         daemon_pid = answer.get("daemon_pid")
@@ -767,7 +767,7 @@ async def _revoke(socket_path: str, stub_session_token: str) -> None:
     frame = {"type": "http_revoke", "stub_session_token": stub_session_token}
     answer = await asyncio.wait_for(_ask(socket_path, frame), _GRANT_TIMEOUT_SECS)
     if not isinstance(answer, dict) or answer.get("type") != "http-revoked":
-        # Closed unanswered, or refused: the kernel did not name this gateway as the peer.
+        # Refused: the kernel did not name this gateway as the peer.
         raise ConnectionError("gatewayd did not take the revoke")
 
 
