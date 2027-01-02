@@ -64,6 +64,8 @@ if [ "$(id -u)" != "0" ] && has sudo; then SUDO="sudo"; fi
 # Pinned AWS CLI / SSM plugin versions and their sha256 (packaging/pins).
 # shellcheck source=packaging/pins/aws-tools.env
 . "$REPO_ROOT/packaging/pins/aws-tools.env"
+# shellcheck source=scripts/lib/venv-with-pip.sh
+. "$REPO_ROOT/scripts/lib/venv-with-pip.sh"
 
 # fetch_verified <url> <out> <sha256>: download, then keep the file only if its
 # sha256 matches. On any failure the file is removed and nothing is installed.
@@ -224,7 +226,7 @@ if [ -x "$_venv/bin/python" ] \
     warn "Existing venv predates the Python 3.12 floor — recreating it"
     rm -rf "$_venv"
 fi
-[ -x "$_venv/bin/python" ] || "$PY" -m venv "$_venv"
+venv_with_pip "$PY" "$_venv" || { warn "Failed to set up the virtual environment at $_venv (see above)"; exit 1; }
 "$_venv/bin/pip" install --upgrade pip -q 2>/dev/null || true
 _pip_target="$REPO_ROOT"
 if [ "$WITH_VOICE" -eq 1 ]; then

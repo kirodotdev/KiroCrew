@@ -27,6 +27,8 @@ cd "$_kirocrew_dir" || return 1
 # ACP_NPM_PKG and acp_adapter_spec (the exact pinned version).
 # shellcheck source=scripts/lib/acp-adapter-pin.sh
 . "$_kirocrew_dir/scripts/lib/acp-adapter-pin.sh"
+# shellcheck source=scripts/lib/venv-with-pip.sh
+. "$_kirocrew_dir/scripts/lib/venv-with-pip.sh"
 
 echo "👻 KiroCrew Setup"
 echo ""
@@ -233,13 +235,13 @@ if [ ! -d "$_venv" ] || [ ! -x "$_venv/bin/python" ] \
     else
         echo "→ Creating virtual environment..."
     fi
-    "$_py" -m venv "$_venv" || {
-        echo "  ❌ Failed to create venv"
-        umask "$_KC_PREV_UMASK"
-        cd - > /dev/null 2>&1
-        return 1 2>/dev/null || exit 1
-    }
 fi
+venv_with_pip "$_py" "$_venv" || {
+    echo "  ❌ Failed to set up the virtual environment"
+    umask "$_KC_PREV_UMASK"
+    cd - > /dev/null 2>&1
+    return 1 2>/dev/null || exit 1
+}
 echo "→ Installing kirocrew (pip)..."
 "$_venv/bin/pip" install --upgrade pip setuptools wheel -q 2>/dev/null || true
 if KIROCREW_SKIP_FRONTEND=1 "$_venv/bin/pip" install -e "$_kirocrew_dir" -q; then

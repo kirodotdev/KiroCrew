@@ -103,7 +103,7 @@ backend:
 	  fi; \
 	  if [ -d $(VENV) ] && [ -n "$$(find $(VENV) $(VENV)/bin -prune \( -perm -g+w -o -perm -o+w \) -print 2>/dev/null)" ]; then \
 	    echo "  → recreating $(VENV) (existing tree is group/world-writable)"; rm -rf $(VENV); fi; \
-	  test -x $(VENV)/bin/python || { $(TIGHT_UMASK) && "$$PY" -m venv $(VENV); }
+	  $(TIGHT_UMASK) && . scripts/lib/venv-with-pip.sh && venv_with_pip "$$PY" $(VENV)
 	$(TIGHT_UMASK) && $(PIP) install --upgrade pip setuptools wheel
 	# Dependencies from prebuilt wheels only, as in install.sh. On hosts below the
 	# modern manylinux baseline (e.g. Amazon Linux 2, glibc 2.26) the newest

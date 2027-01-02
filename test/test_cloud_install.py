@@ -53,6 +53,8 @@ def test_root_without_sudo(tmp_path: Path, has_unzip: bool) -> None:
     held = re.sub(r"(?m)^(\w*SHA256\w*)=.*", rf"\g<1>={empty}", held)
     (repo / pins).write_text(held, encoding="utf-8")
 
+    (repo / "scripts").symlink_to(CLOUD_INSTALL_SH.parent / "scripts")
+
     # The whole PATH: no sudo, and a dpkg of somebody else's in front of the system's own.
     for name, where in REAL_TOOLS.items():
         (tools / name).symlink_to(where)
