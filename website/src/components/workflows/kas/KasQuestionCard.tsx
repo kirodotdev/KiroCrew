@@ -287,7 +287,9 @@ export function KasQuestionForm({
 export function KasQuestionCard({ question, stepLabel }: { question: KasQuestion; stepLabel?: string | null }) {
   const { question: mutation } = useKasParityActions()
   const pending = mutation.isPending && mutation.variables?.key === question.key
-  const title = question.title || (stepLabel ? i18nT('apps.workflows.kas.question_from_step', { step: stepLabel }) : i18nT('apps.workflows.kas.question_title'))
+  // The gateway titles a step's ask with its one prompt: the heading then says who asks.
+  const ownTitle = question.questions.some(q => q.prompt === question.title) ? null : question.title
+  const title = ownTitle || (stepLabel ? i18nT('apps.workflows.kas.question_from_step', { step: stepLabel }) : i18nT('apps.workflows.kas.question_title'))
   const failure = mutation.error && mutation.variables?.key === question.key ? mutation.error : null
   const failureTitle = mutation.variables?.dismiss
     ? i18nT('components.pendingQuestionCard.dismiss_failed')

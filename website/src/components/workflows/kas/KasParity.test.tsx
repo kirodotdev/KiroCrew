@@ -465,6 +465,16 @@ describe('8. question card', () => {
     expect(reason.closest('[role="alert"]')).toHaveTextContent('Couldn’t dismiss this question. Try again.')
   })
 
+  it('asks a question once when the gateway titles it with its own words', () => {
+    // Given: the gateway's shape, one question whose title is its prompt
+    const asked = 'Which theme should the page use?'
+    const items = [{ id: 'q', prompt: asked, options: [{ label: 'Light' }, { label: 'Dark' }] }]
+    renderWithProviders(<KasQuestionCard question={kasQuestion({ title: asked, questions: items })} stepLabel="choose" />)
+    // Then: the heading says which step asks, and the question is there once
+    expect(screen.getByText('Question from choose')).toBeInTheDocument()
+    expect(screen.getAllByText(asked)).toHaveLength(1)
+  })
+
   it('two mounted copies of one question show one answer, whichever it was picked in', () => {
     // Given: the same question drawn twice, as the in-chat card and the run view draw it
     renderWithProviders(
