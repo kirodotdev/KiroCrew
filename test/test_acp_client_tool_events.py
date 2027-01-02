@@ -1279,9 +1279,16 @@ class TestReusedToolCallId:
         rid, body = sent[1]
         body = dict(body)
         # The reject carries Crew's own reason on KAS (deny_notice.host_reject_reason).
-        assert body.pop("_meta")["kiro"]["rejectionReason"].startswith("Not the user:")
+        reject_reason = body.pop("_meta")["kiro"]["rejectionReason"]
+        assert reject_reason.startswith("Not the user:")
         assert (rid, body) == (32, {"outcome": {"outcome": "selected", "optionId": "reject"}})
-        assert "already used by an earlier call" in sent[0][1]["message"]
+        notice = sent[0][1]["message"]
+        assert "other arguments than its permission request" in notice
+        # It names the request, not a call nobody saw, and no argument of either report.
+        assert "Blocked: Tool request 32:" in notice
+        for text in (notice, reject_reason):
+            assert "earlier call" not in text
+            assert "authorized_keys" not in text and "notes.txt" not in text
 
     def test_request_with_the_same_arguments_keeps_the_cached_provenance(self):
         client = AcpClient()

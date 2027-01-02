@@ -20,6 +20,7 @@ import pytest
 from dashboard_approval_helpers import _async_iter, _make_slot, _make_state, _patch_stats
 
 from kiro_crew.acp import batch_guard, session_handle_turn
+from kiro_crew.acp._dispatch_parts import permission_requests
 from kiro_crew.acp.client import AcpClient
 from kiro_crew.acp.session_handle import AcpSessionHandle
 from kiro_crew.acp.session_provider import AcpSessionProvider
@@ -40,8 +41,8 @@ from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent,
 _WRAPPED = "/bin/zsh -lc 'cat first.test; cat second.test'"
 _TITLE = "cat first.test; cat second.test"
 _REFUSAL = (
-    _TITLE,
-    "the call id was already used by an earlier call with different arguments",
+    "Tool request 8",
+    "the backend reported this call with other arguments than its permission request",
     DENY_CAUSE_REUSED_CALL_ID,
 )
 
@@ -67,7 +68,7 @@ def _handle(backend: str) -> tuple[AcpSessionHandle, list[tuple]]:
     return AcpSessionHandle("s-1", asyncio.Queue(), rt), sent
 
 
-def _reused_request(handle: AcpSessionHandle):
+def _reused_request(handle: AcpSessionHandle, *, approval=None):
     """A reused id: the start carries the wrapped command, the approval another script."""
     handle._handle_update(
         JsonRpcMessage(
@@ -93,7 +94,7 @@ def _reused_request(handle: AcpSessionHandle):
                 "toolCall": {
                     "toolCallId": "call_x",
                     "title": _TITLE,
-                    "rawInput": {"command": "cat other.test", "cwd": "/w"},
+                    "rawInput": approval or {"command": "cat other.test", "cwd": "/w"},
                 },
                 "options": [
                     {"optionId": "approved", "name": "Yes", "kind": "allow_once"},
@@ -105,6 +106,43 @@ def _reused_request(handle: AcpSessionHandle):
 
 
 class TestTheHandleRecordsWhatNoSteerDelivered:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("approval", "category"),
+        [
+            ({"command": "cat other.test", "cwd": "/w"}, "command"),
+            ({"command": _TITLE, "cwd": "/different"}, "cwd"),
+        ],
+    )
+    async def test_first_request_conflict_logs_only_category(self, approval, category, caplog):
+        handle, sent = _handle(ACP_BACKEND_CODEX)
+        event = _reused_request(handle, approval=approval)
+        assert await handle._refuse_reused_call_id(event)
+        assert len(sent) == 1
+        assert f"conflict={category}" in caplog.text
+        assert "the id is reused" not in caplog.text
+        for fragment in (_TITLE, "other.test", "/different"):
+            assert fragment not in caplog.text
+            assert fragment not in str(handle.undelivered_host_refusals)
+
+    @pytest.mark.parametrize(
+        ("own", "cached", "category"),
+        [
+            ({"path": "/a", "token_file": "x"}, {"path": "/a", "token_file": "y"}, "other"),
+            (["cat a"], {"command": "cat a"}, "non-dict"),
+            ({"command": "cat a", "cwd": "/b"}, {"command": "cat a", "cwd": "/b", "n": "1"}, ""),
+        ],
+    )
+    def test_the_category_never_names_the_argument(self, own, cached, category):
+        assert permission_requests._argument_conflict(own, cached) == category
+
+    @pytest.mark.asyncio
+    async def test_matching_script_remains_eligible_for_normal_checks(self):
+        handle, sent = _handle(ACP_BACKEND_CODEX)
+        event = _reused_request(handle, approval={"command": _TITLE, "cwd": "/w"})
+        assert not await handle._refuse_reused_call_id(event)
+        assert not sent and not handle.undelivered_host_refusals
+
     @pytest.mark.asyncio
     async def test_a_codex_refusal_is_recorded_for_the_turn(self):
         handle, sent = _handle(ACP_BACKEND_CODEX)
@@ -281,7 +319,7 @@ def _refused_rows(slot) -> list[str]:
     return [
         m.get("content", "")
         for m in slot.messages
-        if m.get("role") == "tool" and _TITLE in m.get("content", "")
+        if m.get("role") == "tool" and _REFUSAL[0] in m.get("content", "")
     ]
 
 
@@ -292,11 +330,14 @@ class TestTheDashboardChatHandsItOver:
         slot = _make_slot()
         prompts = await _drive(state, slot, client, refused_turns=1)
         rows = _refused_rows(slot)
-        assert len(rows) == 1 and "already used by an earlier call" in rows[0]
+        assert len(rows) == 1 and "other arguments than its permission request" in rows[0]
         assert len(prompts) == 2, prompts
         assert prompts[1].startswith(REFUSAL_RECOVERY_PREFIX)
-        assert "already used by an earlier call" in prompts[1]
+        assert "other arguments than its permission request" in prompts[1]
         assert "aborted" in prompts[1]
+        # No claim of an earlier call, and the command is not handed back to rerun.
+        assert "earlier call" not in prompts[1]
+        assert _TITLE not in prompts[1]
         # The gateway's cause, not a policy verdict: reissue the call, do not route around it.
         assert "refused by the Kiro Crew gateway, not judged by a safety policy" in prompts[1]
         assert "Reissue it as a new call" in prompts[1]
@@ -463,7 +504,7 @@ class TestTheSubagentRunResumes:
         provider.ask = 0
         info = await _run(provider, ToolHookResult(action=TOOL_ALLOW))
         assert len(provider.prompts) == 2, provider.prompts
-        assert "already used by an earlier call" in provider.prompts[1]
+        assert "other arguments than its permission request" in provider.prompts[1]
         assert "done after rephrasing" in (info.result or "")
 
     @pytest.mark.asyncio
