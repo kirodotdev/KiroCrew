@@ -30,7 +30,8 @@ the child-origin loss counters or `_child_liveness` belongs in `emit_runtime`, b
 | `crew_log/emit_runtime.py` | the installed writer, turn tracker and warning budget and every function that rebinds or reads them: `reset_caches`; the handle cache that is the writer's `open_unit` adapter; `_write`, `_submit`, `_hand_over` and the settlement of a job the writer rejected at its ceiling; the supersede repair; `flush`, `drain_for_shutdown` and the loss counters; `live_turn` and `asking_turn`; the child-origin pins and `child_origin_attempt`; `on_session_closed`; `_release_landed_handle`, which lets a cached handle go once an entry has landed |
 | `crew_log/emit_text.py` | `_safe_text` and `safe_work_fields` (redaction), `_clip`, the one-line fit checks, `_append_body_entry`'s `message/chunk` slicing, `_payload_digest` |
 | `crew_log/late_writes.py` | where a write of a carried fold (the ledger, the work board, its relay, the crew panel, the dashboard's values, records, refusals, goal and waiting snapshots) lands once its slot may have moved on: the carriers this process committed (`note_carried`), whether a later unit carried one of the writer's folds, the named unit is closed `superseded`, or a later unit's log holds a carry an earlier process wrote, read once per unit per process (`carrier_after`, `_read_carries`), the folds an entry type feeds (`folds_fed_by`), the hand-over of the writer job to the slot's newest unit, and its requeue onto the slot's lane for a unit claimed with no slot key (`hand_to_carrier`), and the ledger job's `Receipt` (the unit and seq the entry landed at); its docstring lists which entry types hand over and which stay in their own unit |
-| `crew_log/emit_session.py` | `on_session_opened`, `on_session_adopted`, `on_session_released`, `on_session_spawned`, `on_class_observed` and `on_open_tab_unrestored`; the slot carry that follows a create (`set_session_key_probe`, `_queue_slot_carry` through `_close_superseded`), its stand-down for a slot holding a session-tree or creation record (`_holds_tree_record`) and its keep of an older unit holding an entry no carry holds (`_uncarried_holders`) |
+| `crew_log/emit_session.py` | `on_session_opened`, `on_session_adopted`, `on_session_released`, `on_session_spawned`, `on_class_observed` and `on_open_tab_unrestored` |
+| `crew_log/emit_carry.py` | the slot carry that follows a create (`set_session_key_probe`, `_queue_slot_carry` through `_close_superseded`), its stand-down for a slot holding a session-tree or creation record (`_holds_tree_record`) and its keep of an older unit holding an entry no carry holds (`_uncarried_holders`) |
 | `crew_log/emit_turn.py` | a turn's start and end; messages, request configuration, the composed context, steps, tool calls, approvals, the plan, model selection and compaction; `close_open_tool_calls`; `background/completed` |
 | `crew_log/emit_children.py` | `subagent/*` entries on the dispatching session's log, and `dismiss_child` |
 | `crew_log/emit_surfaces.py` | ledger, object, work, panel and dashboard entries, change cards and guides, an app's own guest entries (`on_app_recorded`, `app_entry_fits`), and their `*_entry_fits` checks |
@@ -1758,7 +1759,7 @@ read off it, and each refusing rather than guessing:
    that neither carries a fold nor names it blank (a fold a later build added, or a group written
    before the `blank` field existed) gives no state to continue from; the other folds of the same group still continue from it.
    With no group in reach, or no state for a fold, the carry folds ONLY those folds right there
-   (`emit_session._prime_lacking_folds`), over the exact unit lists it asked for, and goes on in the
+   (`emit_carry._prime_lacking_folds`), over the exact unit lists it asked for, and goes on in the
    same job: it runs on the carry worker, never on a writer lane or the append path, and it is the one
    read from the first record the carry makes. It happens once per slot and process: the group the
    carry writes names every fold, so the next carry continues from it. A slot whose longest list
@@ -1767,8 +1768,8 @@ read off it, and each refusing rather than guessing:
    older units stay open until a later unit finds a warm cell, a savepoint or a group to continue
    from. No other path folds a slot's units from the first record. This is what lets a slot with more than the 512 units its
    capped folds read carry: the capped list loses its oldest unit on each rollover, which no warm cell or
-   savepoint can follow. A carry records a watermark (`watermark`: its predecessor) and, in `open_units` (at most 32), every unit it queues a close for or could not read the close of; the next carry drops one only after it has seen that unit's durable `superseded` close, so a close that was declined or lost is asked again. When more than 32 are pending the watermark stops at the newest that fits. The next carry looks only at the units after the watermark, through the `previous` links back to that carry (at most 32), and at the retry list; it never reads a unit behind the watermark, closed or kept open for an entry no carry holds. With no watermark in reach (a carry written before it, or a watermark unit retention removed), or more than 32 units after it, a carry examines only the oldest 32 of those units beside the `previous` chain and the retry list, leaves the rest open with no close read and no close job, and records the newest unit it examined as its watermark; each later carry takes the next 32. A unit left past the batch that the fold read is still tail-checked on the writer's lane, so an entry it gains before the write folds the carry again. The previous carry's group is found where its successor's close records it (`carried_at`), so a group that landed after a long run of records is found. A unit closed `destroyed` is neither closed again nor put in `open_units`. Only when the carry will be written: a carry that stands down (not ready, over the prime budget) reads no close. A unit whose log cannot be read for an entry no carry holds is kept open and put in `open_units`, so the next carry examines it again. The writer's commit reads only the NEW unit's own log for what it gained since the fold (nothing when its tail has not moved), because its first turn lands right after the rollover, opening the file at a resume point the fold found off the writer (`emit_session._resume_point`), and advances each lagging fold over those entries in one call, one state copy per fold. A unit already closed `superseded` is not closed again, and its
-   tail is not re-checked on the writer's lane (`emit_session._settled_units`). That
+   savepoint can follow. A carry records a watermark (`watermark`: its predecessor) and, in `open_units` (at most 32), every unit it queues a close for or could not read the close of; the next carry drops one only after it has seen that unit's durable `superseded` close, so a close that was declined or lost is asked again. When more than 32 are pending the watermark stops at the newest that fits. The next carry looks only at the units after the watermark, through the `previous` links back to that carry (at most 32), and at the retry list; it never reads a unit behind the watermark, closed or kept open for an entry no carry holds. With no watermark in reach (a carry written before it, or a watermark unit retention removed), or more than 32 units after it, a carry examines only the oldest 32 of those units beside the `previous` chain and the retry list, leaves the rest open with no close read and no close job, and records the newest unit it examined as its watermark; each later carry takes the next 32. A unit left past the batch that the fold read is still tail-checked on the writer's lane, so an entry it gains before the write folds the carry again. The previous carry's group is found where its successor's close records it (`carried_at`), so a group that landed after a long run of records is found. A unit closed `destroyed` is neither closed again nor put in `open_units`. Only when the carry will be written: a carry that stands down (not ready, over the prime budget) reads no close. A unit whose log cannot be read for an entry no carry holds is kept open and put in `open_units`, so the next carry examines it again. The writer's commit reads only the NEW unit's own log for what it gained since the fold (nothing when its tail has not moved), because its first turn lands right after the rollover, opening the file at a resume point the fold found off the writer (`emit_carry._resume_point`), and advances each lagging fold over those entries in one call, one state copy per fold. A unit already closed `superseded` is not closed again, and its
+   tail is not re-checked on the writer's lane (`emit_carry._settled_units`). That
    order must END with the new unit, or nothing is carried: it is never moved there, since a reader
    would still fold the units in its own order and read twice whatever the move put before the
    carry. It is never the header clock's either: an owner with a recorded order places a unit the
@@ -1782,7 +1783,7 @@ read off it, and each refusing rather than guessing:
    pin is released, until the closer's `after` runs: landed, dropped or rejected), stands the carry
    down, because that turn or child is still writing what the carry would replace. Any other job
    the writer owes the unit, the predecessor walk's next hop for one, does not. The tail of
-   every unit the folds read but the new one is taken (`emit_session._unit_tail`, the segments'
+   every unit the folds read but the new one is taken (`emit_carry._unit_tail`, the segments'
    identity, size and mtime from stat calls alone, over each fold's unit list as
    `projection_readers.carried_fold_units` computes it, once: the slot's own units, the tree's, and
    the ledger join's units of other spellings; the fold then reads exactly those lists). Right after
@@ -1792,7 +1793,7 @@ read off it, and each refusing rather than guessing:
    creation record: a `session/opened` naming a parent on its head, or anywhere in its whole log
    (every segment, a first-match scan, `store.first_entry_of_types`) a `session/spawned`, a
    `session/adopted` or a `session/released` the tree would read; a unit that cannot be read for
-   this stands it down too (`emit_session._holds_tree_record`). The session tree, the
+   this stands it down too (`emit_carry._holds_tree_record`). The session tree, the
    created-session roster, revive's ownership check, the restart fence and the workers fold read
    those units, so such a slot keeps every one as before. A record landing after that read moves
    a tail, which step 3 answers. The units holding an entry no carry holds, a retired type's or an
@@ -1808,7 +1809,7 @@ read off it, and each refusing rather than guessing:
    carried, then closed `superseded`"). A new unit whose opening states no `session_key`, or cannot
    be read, carries nothing and closes nothing. Nor does a slot whose join lists a unit headed with
    neither the slot nor a raw caller key the gateway names it from, another conversation's unit
-   (`emit_session._joins_another_conversation`, `session_ledger.other_conversations_units`): a
+   (`emit_carry._joins_another_conversation`, `session_ledger.other_conversations_units`): a
    workflow's fallback tab and its chat. When a unit headed with another spelling may hold
    a carry of that spelling's own (its opening states a session key), the ledger is folded cold
    by `projection_readers.fold_joined_checkpoint`, which applies the leading spelling's own carry
@@ -1818,7 +1819,7 @@ read off it, and each refusing rather than guessing:
    first unit carries only the ledger, and only when its ledger readers join units headed with
    a raw caller key it is named from (`projection_readers.ledger_units_of_other_spellings`); it
    has no older unit, so nothing is closed. Nothing runs when an owner does not read the new unit last, or when the
-   new unit is no longer the slot's newest by succession (`emit_session._still_slots_newest`,
+   new unit is no longer the slot's newest by succession (`emit_carry._still_slots_newest`,
    over `newest_unit_in_succession`): a slot that moved again before this fold ran, a reset and
    then a model switch for one, has a later unit whose own carry folds this one, and a carry from
    here would fold that later unit first and be published after it. Every fact this step and
@@ -1842,13 +1843,13 @@ read off it, and each refusing rather than guessing:
    (`session-work-ledger.md`: a carry of it would serve a deleted conversation's state to whoever
    holds the slot key next) stands the whole carry down: nothing is written and nothing is closed.
    The list asked is the slot's and that of every spelling whose units the fold read, because a
-   delete excludes a unit under the slot its header names (`emit_session._deleted_since_the_fold`);
+   delete excludes a unit under the slot its header names (`emit_carry._deleted_since_the_fold`);
    the fold itself leaves out a unit excluded before it read.
    Every tail step 2 took is asked again too:
    a unit whose tail moved gained an entry the fold may not have read (a turn that started and
    ended in between, a late closer, a record), and a carry of the state read before it would
    replace that entry and let the unit's close hand it to retention. So the carry folds again from
-   step 2, at most `emit_session._CARRY_REFOLDS` times, and then stands down. What this relies on:
+   step 2, at most `emit_carry._CARRY_REFOLDS` times, and then stands down. What this relies on:
    the writer writes one slot's units on one lane at a time (`writer_groups`, keyed by each unit's
    header slot as this process notes it), so between these checks and the append no unit of the slot
    gains an entry and no later unit of it opens. The job asks the writer's hold for that lane first

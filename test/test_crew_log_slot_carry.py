@@ -308,7 +308,7 @@ def test_a_work_tree_fold_carry_publishes_the_work_order_the_tree_is_read_in():
     laid over the state it carries.
     """
     from kiro_crew import session_ledger
-    from kiro_crew.crew_log import emit_session
+    from kiro_crew.crew_log import emit_carry
 
     previous = ""
     for unit_id in ("u1", "u2", "u3", "u4"):
@@ -317,7 +317,7 @@ def test_a_work_tree_fold_carry_publishes_the_work_order_the_tree_is_read_in():
     session_ledger.note_work_unit_recorded(SLOT, "u1")
     session_ledger.note_work_unit_recorded(SLOT, "u2")
 
-    emit_session._note_carried_order(SLOT, "u3", frozenset({projection.WORKTREE_FOLD_NAME}))
+    emit_carry._note_carried_order(SLOT, "u3", frozenset({projection.WORKTREE_FOLD_NAME}))
 
     assert session_ledger.work_crew_log_units(SLOT) == ("u1", "u2", "u3", "u4")
     units, _ = projection.tree_fold_units(SLOT, projection.WORKTREE_FOLD_NAME)

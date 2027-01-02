@@ -791,7 +791,7 @@ Seven things are skipped regardless of age, and each is a refusal rather than an
   the lease) reads the tail window first, then every segment to the first such entry
   (`store_retention.holds_uncarried_entry`), and keeps a unit it cannot read.
 - **A `superseded` unit that holds a session-tree or creation record** (`session/spawned`,
-  `session/adopted`, `session/released`, `emit_session._TREE_RECORD_TYPES`). The tree is not
+  `session/adopted`, `session/released`, `emit_carry._TREE_RECORD_TYPES`). The tree is not
   carried, and the tree, the created-session roster and the ownership checks read the record. The
   emitter never closes a unit of a slot holding one; this catches one its writer, which files it
   under the unit it named, appended after the close. Read in the same pass as the uncarried
@@ -846,7 +846,7 @@ reader lists it under any slot, `omit_disproved`) stops no carry:
    (`emit_runtime.child_pinned_to`, over the pin and `emit_runtime.owe_child_closer`'s count: its
    closers land there), stands the carry down before anything is read. Any other job the writer
    owes such a unit, the predecessor walk's next hop for one, does not. A unit whose tail moved
-   between the read and the commit (`emit_session._unit_tail`, a stat of its segments) makes the
+   between the read and the commit (`emit_carry._unit_tail`, a stat of its segments) makes the
    fold run again, a bounded number of times, and then stand down.
    A state too large for one entry carries nothing and closes nothing, and so does a unit the slot
    has already moved past when its fold runs or its carry is written, or one a fold's reader does not
@@ -908,7 +908,7 @@ reads the records of the units that carry joined too. A spelling list that canno
 nothing and closes nothing (session-work-ledger.md, "Fold control files"). A slot whose join lists
 a unit headed with neither the slot nor a raw caller key the gateway names the slot from (2 above),
 or one whose header cannot be proved, reads another conversation's units, so it carries nothing and
-closes nothing (`emit_session._joins_another_conversation`,
+closes nothing (`emit_carry._joins_another_conversation`,
 `session_ledger.other_conversations_units`): see "A joined spelling with carries of its own".
 
 **A joined spelling with carries of its own.** A joined spelling can be a slot that carries and
@@ -932,7 +932,7 @@ kept: the first and third keep the chat's records reading in the tab.
    without it retires cold.
 2. A slot's own older-build raw-key spellings are carried: its FIRST unit carries the
    ledger too when its ledger readers join units headed with a raw caller key it is named from
-   (`emit_session._fold_carry`, `projection.ledger_units_of_other_spellings`), carrying no other
+   (`emit_carry._fold_carry`, `projection.ledger_units_of_other_spellings`), carrying no other
    fold and closing nothing, since the slot has no older unit. When a unit headed with such a
    spelling may hold a carry of its own (its opening states a session key), the ledger carry is
    folded cold by `projection.fold_joined_checkpoint`, which applies the same leading run as 1, and

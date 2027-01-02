@@ -19,7 +19,7 @@ same helper). The job asks :func:`hand_to_carrier`, appends,
 and publishes the unit order (where the fold keeps one) for the unit the entry landed in.
 It runs in the named unit's bucket, and the writer holds one slot's units to one lane
 (``writer_groups``), which is where the successor's carry is committed too
-(``emit_session._write_carries``, which calls :func:`note_carried` before it publishes
+(``emit_carry._write_carries``, which calls :func:`note_carried` before it publishes
 the carrier's order). So the carry lands wholly before the job or wholly after it.
 Before, the job finds it and hands itself to the slot's newest unit, which asks again.
 After, the carry reads the entry: the older unit's tail moved since the carry's fold read
@@ -358,7 +358,7 @@ def hand_to_carrier(
     ahead of every job queued after it, and claims on that lane, where it asks again. A requeued job still not held there raises :class:`CarrierUnreadable`, so
     the writer retries it and reports it not landed once it gives up; it never decides off
     the lane. A slot the key will not take (over the writer's key limits) has no lane, and
-    no carry is ever committed for it (``emit_session._write_carries`` stands down on the
+    no carry is ever committed for it (``emit_carry._write_carries`` stands down on the
     same check), so the job decides where it is.
 
     *on_drop* is the follow-on's drop hook: the writer runs it once if it gives that job
@@ -438,7 +438,7 @@ def _read_carries(slot: str, unit: str) -> "frozenset[str] | None":
 
     The folds its ``session/carried`` entries for *slot* name. A unit holds at most one
     carry (the slot carry runs for a unit when it is created), and
-    ``emit_session._write_carries`` appends it in ONE group commit. So the segments are read
+    ``emit_carry._write_carries`` appends it in ONE group commit. So the segments are read
     oldest first and the read stops at the first record after that run; a unit holding none
     is read through once. A raw record without the marker is skipped unparsed, so a message
     body costs no parse. ``None`` for a unit whose directory does not exist, which carried

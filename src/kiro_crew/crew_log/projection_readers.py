@@ -165,7 +165,7 @@ def fold_joined_checkpoint(name: str, unit_ids: Sequence[str], *, slot: str) -> 
     The ledger carry's fold when the slot's readers join units headed with another
     spelling of it (:func:`~kiro_crew.session_ledger.ledger_carry_units`): a raw caller
     key the gateway names the slot from, since a join that reads another conversation's
-    units carries nothing (``emit_session._joins_another_conversation``). Those units
+    units carries nothing (``emit_carry._joins_another_conversation``). Those units
     come first, and that spelling is a slot of its own whose newest unit may carry ITS
     ledger over units retention has since collected. A plain fold of *slot* skips that
     carry, so here a carry a unit holds for its OWN header's slot replaces the state too,
@@ -527,7 +527,7 @@ def carried_fold_units(
     read from each of them, so an entry one of them gains after the fold read it would be
     in no carry; the emitter takes each one's tail before the fold, hands these lists to
     :func:`carried_fold_states` (``units=``) and checks each tail again before the carry
-    is written (``emit_session._write_carries``).
+    is written (``emit_carry._write_carries``).
     """
     return {name: tuple(_carried_units(slot, name, newest)) for name in sorted(names)}
 

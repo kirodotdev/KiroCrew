@@ -16,7 +16,7 @@ from conftest_guards import per_test_guard
 _MAPS = {
     "kiro_crew.crew_log.eager": ("_published", "_session_published"),
     "kiro_crew.crew_log.emit_crew": ("_dispatch_indexes",),
-    "kiro_crew.crew_log.emit_session": (
+    "kiro_crew.crew_log.emit_carry": (
         "_PRIME_DECLINED",
         "_TREE_GEN",
         "_TREE_STATE",

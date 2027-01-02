@@ -3,7 +3,7 @@
 An installed app appends its own ``app:<name>/<action>`` entries into the session crew log
 of a chat slot it owns and reads them back over every unit of that slot
 (``apps/chat_slot_crew_log.py``). No carry holds them, so once the slot moves to a new
-session a unit holding one is not closed ``superseded`` (``emit_session._uncarried_holders``)
+session a unit holding one is not closed ``superseded`` (``emit_carry._uncarried_holders``)
 and the sweep does not collect a ``superseded`` unit holding one
 (``store_retention._still_expired``), exactly as for a retired ``radar/recorded`` entry. A unit
 that cannot be read for that is kept the same way, and a unit holding no such entry still
