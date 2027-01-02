@@ -52,6 +52,7 @@ from kiro_crew.acp.types import (
 )
 from kiro_crew.acp_backends import POLICY_ID_BY_BACKEND
 from kiro_crew.agent_sdk.backends import (
+    ACP_BACKENDS_CONTEXT_TIER_AT_LAUNCH,
     ACP_BACKENDS_DEFAULT_PSEUDO_MODEL,
     ACP_BACKENDS_EFFORT_AT_LAUNCH,
     ACP_BACKENDS_FAST_MODE_CONFIG_OPTION,
@@ -59,6 +60,7 @@ from kiro_crew.agent_sdk.backends import (
     FAST_MODE_CONFIG_OPTION_ID,
     ULTRACODE_CONFIG_OPTION_ID,
     effort_refused_by_model,
+    launch_context_tier,
     launch_effort_supported,
 )
 from kiro_crew.agent_sdk.drivers.acp import apply_effort_config_option
@@ -81,6 +83,20 @@ logger = logging.getLogger("kiro_crew.providers.acp")
 #: How long a cancel waits for the effort write after a landed model switch. A
 #: write still running at the end of this wait is cancelled.
 _EFFORT_WRITE_CANCEL_WAIT_SECS = 30.0
+
+
+def changes_context_tier(self: AcpProvider, model_id: str) -> bool:
+    """Whether this pick needs a tier relaunch; snapshot before attempting it.
+
+    A failed replacement can leave its launched tier recorded while the prior
+    pick is restored, so reading this after the switch loses its rollback rule.
+    """
+    client = self._client
+    return (
+        isinstance(client, AcpClient)
+        and client.backend in ACP_BACKENDS_CONTEXT_TIER_AT_LAUNCH
+        and launch_context_tier(client.backend, model_id) != client._launched_long_context
+    )
 
 
 async def maybe_refresh_available_models(

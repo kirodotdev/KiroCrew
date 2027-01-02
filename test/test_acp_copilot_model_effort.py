@@ -107,7 +107,7 @@ def test_session_new_advertises_a_model_and_an_effort_select() -> None:
 def test_the_client_reads_the_advertised_models(tmp_path) -> None:
     client = AcpClient(work_dir=tmp_path, acp_backend=COPILOT)
     client._capture_available_models(_answer(2)["result"])
-    assert client._advertised_model_ids() == [START, SWITCHED]
+    assert client._advertised_model_ids() == [START, SWITCHED, START + "[1m]", SWITCHED + "[1m]"]
 
 
 def test_the_provider_reads_the_advertised_effort_levels(tmp_path) -> None:
@@ -126,6 +126,8 @@ def test_the_provider_reads_the_advertised_effort_levels(tmp_path) -> None:
 async def test_a_model_switch_travels_as_the_model_config_option(tmp_path) -> None:
     client = AcpClient(work_dir=tmp_path, acp_backend=COPILOT)
     client._session_id = "copilot-session-1"
+    # Launched on the default tier, so a plain pick stays on the wire.
+    client._launched_long_context = False
     client._acp_config_options = _options(2)
     writes: list[tuple[str, str]] = []
 

@@ -168,16 +168,19 @@ def _pin_row_field(slot: _ChatSlot, backend: str, provider: Any = None) -> dict[
     """``pin_row``: ``{"pin", "row"}``, the list row the slot's own pick is a spelling of.
 
     Present only when the pick applies to this harness (``pin_applies``, the session
-    factory's scope check) and the wire's fold (``resolve_pin_spelling``) finds a row in
+    factory's scope check) and the wire's fold (``resolve_pin_spelling_on``) finds a row in
     the live session's list, else in the list this harness last advertised.
     """
     pin = slot.model or ""
     if not pin.strip() or pin.strip().lower() == "auto":
         return {}
     from kiro_crew import model_scope
-    from kiro_crew.agent_sdk.backends import model_registry_namespace
+    from kiro_crew.agent_sdk.backends import (
+        ACP_BACKENDS_CONTEXT_TIER_AT_LAUNCH,
+        model_registry_namespace,
+    )
     from kiro_crew.agent_sdk.capabilities import capabilities_for
-    from kiro_crew.agent_sdk.drivers.acp import advertised_model_ids, resolve_pin_spelling
+    from kiro_crew.agent_sdk.drivers.acp import advertised_model_ids, resolve_pin_spelling_on
 
     live: list[str] = []
     getter = getattr(provider, "available_models", None) if provider is not None else None
@@ -190,8 +193,14 @@ def _pin_row_field(slot: _ChatSlot, backend: str, provider: Any = None) -> dict[
         pin, capabilities_for(backend).model_id_namespace, advertised=live
     ):
         return {}
-    row = resolve_pin_spelling(
-        pin, live or model_registry.advertised_models(model_registry_namespace(backend))
+    # A context-tier harness folds within the requested tier, as its startup apply
+    # does, so a plain pin never shows its long-context sibling as selected. Every
+    # other harness keeps the plain fold (an empty backend).
+    tier_backend = backend if backend in ACP_BACKENDS_CONTEXT_TIER_AT_LAUNCH else ""
+    row = resolve_pin_spelling_on(
+        pin,
+        live or model_registry.advertised_models(model_registry_namespace(backend)),
+        tier_backend,
     )
     return {"pin_row": {"pin": pin, "row": row}} if row else {}
 
