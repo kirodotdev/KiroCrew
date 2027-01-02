@@ -988,15 +988,19 @@ def _heredoc_body_quotes_literal(command: str) -> str:
 # for the reset reading of the walk: bash matches a closing tag case-sensitively, so
 # the bodies are found on the words as written. A tuple, since redirect views key on str.
 _SUBMITTED_KEY = ("submitted_command",)
+# Where it keeps that only a remote workspace's ``sh`` runs that command.
+_GUEST_KEY = ("submitted_to_guest",)
 
 
-def _keep_submitted_command(command: str) -> None:
-    """Keep *command* as submitted for the rest of this gate call (``is_denied``)."""
+def _keep_submitted_command(command: str, *, guest: bool = False) -> None:
+    """Keep *command* as submitted, and whether only a *guest* runs it, for the rest of
+    this gate call (``is_denied``)."""
     from .shell_commands import _CALL_VIEWS  # circular import: the reader imports this module
 
     views = _CALL_VIEWS.get()
     if views is not None:
         views[_SUBMITTED_KEY] = command
+        views[_GUEST_KEY] = guest
 
 
 def _submitted_pipes_only_as_or_lists() -> bool:

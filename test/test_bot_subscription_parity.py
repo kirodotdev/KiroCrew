@@ -71,6 +71,11 @@ def _owner_caller(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+def _owners_turn() -> bool:
+    """The Bot's owner's own turn calls (``dashboard.owner_turn``)."""
+    return True
+
+
 async def _subscribe(
     source: McpSource,
     session: str,
@@ -81,7 +86,14 @@ async def _subscribe(
     owner: str = "",
 ) -> str:
     held = await source.subscribe(
-        session, to, "fake", "thing.happened", {"topic": topic}, text, owner=owner
+        session,
+        to,
+        "fake",
+        "thing.happened",
+        {"topic": topic},
+        text,
+        owner=owner,
+        owner_turn=_owners_turn,
     )
     return str(held["id"])
 
@@ -129,7 +141,7 @@ async def test_under_a_changed_session_key_a_row_made_before_owners_cannot_be_co
     source = _source(tmp_path, inbox, _AnySession({"fake": _Holder(LISTED)}))
     row = await _subscribe(source, FIRST)
     assert await _listed(source, SECOND, owner=OWNER) == []
-    assert await source.cancel(SECOND, BOT, row, owner=OWNER) is False
+    assert await source.cancel(SECOND, BOT, row, owner=OWNER, owner_turn=_owners_turn) is False
     await source.on_page(row, _page("e1"), "c1", False)
     await _sent(source)
     assert len(inbox.events) == 1
@@ -144,7 +156,7 @@ async def test_under_a_changed_session_key_the_bot_lists_and_cancels_its_own_row
     source = _source(tmp_path, _Inbox(), _AnySession({"fake": _Holder(LISTED)}))
     row = await _subscribe(source, FIRST, owner=OWNER)
     assert await _listed(source, second, owner=OWNER) == [row]
-    assert await source.cancel(second, BOT, row, owner=OWNER) is True
+    assert await source.cancel(second, BOT, row, owner=OWNER, owner_turn=_owners_turn) is True
     assert await _listed(source, FIRST, owner=OWNER) == []
     await source.close()
 
@@ -158,7 +170,7 @@ async def test_after_a_restart_under_a_changed_key_the_bot_still_controls_its_ro
     await before.close()
     after = _source(tmp_path, _Inbox(), _AnySession({"fake": _Holder(LISTED)}))
     assert await _listed(after, SECOND, owner=OWNER) == [row]
-    assert await after.cancel(SECOND, BOT, row, owner=OWNER) is True
+    assert await after.cancel(SECOND, BOT, row, owner=OWNER, owner_turn=_owners_turn) is True
     await after.close()
 
 
@@ -279,7 +291,14 @@ async def test_made_again_from_another_session_a_paused_row_says_it_is_paused(
     row = await _subscribe(source, FIRST, owner=OWNER)
     assert source._events.set_health(row, "paused", "20 wakes today") is True
     held = await source.subscribe(
-        SECOND, BOT, "fake", "thing.happened", {"topic": "a"}, "Look.", owner=OWNER
+        SECOND,
+        BOT,
+        "fake",
+        "thing.happened",
+        {"topic": "a"},
+        "Look.",
+        owner=OWNER,
+        owner_turn=_owners_turn,
     )
     assert held["id"] == row and held["paused"].startswith("until ")
     assert held["paused"].endswith("(20 wakes today)")

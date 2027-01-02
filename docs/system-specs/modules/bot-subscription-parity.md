@@ -16,6 +16,9 @@ servers, the shims and the Bot handler, and
   restart and a rename, and so does the `bot_id` that owns a row sent to it: the same
   Bot lists and cancels it under any of its session keys. A row made before owners still
   needs the session key that subscribed.
+- **Only the owner's own turn changes a Bot's row.** One decision (`bot_rows.may_change`)
+  is asked at every create, update and cancel; a wake, a job, a sub-agent, another chat or a
+  teammate changes nothing. It cannot tell text the owner pasted from their own words.
 - **Slack v2 has a pinned baseline.** Its order (store, then acknowledge), its routing and
   its trust rules each name a test below. What only a live workspace can show is listed at
   the end.
@@ -100,6 +103,68 @@ owners, and an adopting Bot on that thread key inherits it as before
 A same-named Bot created without adopting gets a new id, so it inherits nothing:
 `test_a_same_named_create_without_asking_still_starts_fresh` in
 `test/test_member_memory_adopt.py`.
+
+## Who may change a Bot's row
+
+One decision, `bot_rows.may_change`, is asked at every create, update and cancel of a row.
+A row with an owner, or a subscribe that would make one, changes only in its owner's own
+trusted turn; a row with no owner keeps its session's rules, as on main. It is asked in
+`McpSource.subscribe` (before anything is held, and again under the row lock just before
+the save, so a turn that ended or took in someone else's words meanwhile saves nothing), in
+`McpSource.update` and in `McpSource.cancel` (`events/mcp_row_changes.py`; a cancel is
+asked again under the row lock just before the delete). A subscribe that would make an owned
+row is asked before the server is listed, so a refused call contacts no server. Those are the only
+calls that change a row on someone's request: `McpEvents.forget` (a chat gone for good) asks
+as the row's session alone, which controls no owned row, and the ends a source decides itself
+(the owner gone, the server ended it) are not requests. A caller that passes no answer gets
+"not the owner's".
+
+The answer comes from the tool path (`/api/automation`, `handlers/automation.py`), which reads
+the calling slot and its running task before anything is awaited and hands
+`dashboard/owner_turn.call_asker` to `mcp_event_sink.answer`: a `subscribe` or `cancel` gets
+the owner's answer only when the owner's turn runs, the call names its own op's tool, and it
+is one of that turn's own open calls (`_is_its_call`, as a `schedule` call is matched, with the call's harness id `tool_call_id`, which a claude frame must carry), so a late call of the turn before,
+which comes with the same session, is not the owner's. `owner_turn.owners_own_turn` is asked
+at each change. The MCP request carries no `user`, so the only record of who asked is the
+running turn the gateway wrote on the slot, and it counts only while that same task still
+runs there:
+
+| Turn | Owner's own | Why |
+| --- | --- | --- |
+| The host owner's message sent from the dashboard | yes | `_turn_owner_sent`, set at the turn's entry from `is_host_owner_dashboard_request` |
+| A turn an event woke, a cron, a loop or a sub-agent's report | no | Never declares owner origin |
+| Another chat's `session_send` | no | Its provenance is not the owner's |
+| A Shared Crew teammate's message | no | Sets `_turn_teammate_sent`, never `_turn_owner_sent` |
+| A queued batch where any message is not the owner's | no | `queue_drain` keeps owner origin only when every entry has it |
+| A steer by anyone else, or channel text in the turn | no | `chat_delivery` clears the mark; `turn_is_owners` and the mixed-turn marks refuse |
+| A retry read back from disk, a turn an agent or a job started | no | `_turn_provenance_restored`, `_agent_started`, `_job_wake` |
+
+A refusal answers `Refused (not_owner_turn)` and changes nothing. The owner is the host owner:
+a Bot a Shared Crew teammate made cannot change its own rows yet, since no record names the
+person who made a Bot. Cases: `test/test_bot_row_changes.py`.
+
+**Known gap: pasted text.** The check is per turn, never per sentence. Text the owner pasted
+into their own message (a Slack post, a quote, a knock) counts as the owner's words, because
+nothing in one message says which part they wrote. What the code does hold: an event, a
+knock or a channel post reaches the Bot as a turn of its own, or as a steer or batch entry
+that clears the owner mark, so such text never reaches this check as the owner's unless the
+owner copies it into a message of their own. Telling quoted text apart needs a way to mark
+it in the message, which is not in this step.
+
+**Update.** `subscribe` with `id` and `revision` (either one makes the call an edit, which
+needs both) replaces only the row's text, with a compare-and-swap in the store's write
+transaction (`LocalEvents.revise`): a stale revision, or two edits of one revision at once,
+get `revision_conflict` for all but one. The revision (`local.revision_of`, shown by `list`)
+is the row's `generation`, which every save of the subscription already raises, and its
+`created`, so a row ended and made again under the same id is never named by an old
+revision. The update asks the same policy question for the row's server that a subscribe
+asks. A wake already sent to the inbox keeps its old text. Other arguments are refused `unsupported_filter`, since they name the row and its
+poll: subscribe with the new ones, then cancel the old. A build without update reads an
+updated row as any other: no column, key or store version is new
+(`test_an_updated_row_reads_in_a_build_without_update`).
+
+All of this runs only with `mcp_gateway.event_subscriptions.enabled` on (Developer page,
+default off): `state._mcp_events`, which every path above goes through, exists only then.
 
 ## Every reader, and when it acknowledges
 
