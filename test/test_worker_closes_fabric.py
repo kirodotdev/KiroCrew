@@ -814,6 +814,25 @@ async def test_a_start_closes_only_the_chats_still_owed_a_close(
 
 
 @pytest.mark.asyncio
+async def test_a_settle_before_the_starts_look_drops_no_close_owed_from_before(
+    crew, tmp_path, monkeypatch
+):
+    """The start may still wait for another board's log while this conductor settles more."""
+    names = ("chat-2", "chat-3")
+    slots = [_peer_target(crew.state, name, crew.lead) for name in names]
+    owed, next_one = (crew.reported(slot) for slot in slots)
+    _works(slots[0], asyncio.Event())
+    await crew.settle(owed)
+    await crew.stops()
+
+    started = _Crew(run_chat_state(tmp_path, monkeypatch))
+    chats = [_peer_target(started.state, name, started.lead) for name in names]
+    reply = await started.settle(next_one)
+    assert reply["worker_closing"] == 1  # its own alone
+    await started.gone(*chats)
+
+
+@pytest.mark.asyncio
 async def test_a_start_with_the_fabric_off_closes_nothing(
     tmp_path, monkeypatch, runtime_fabric_off
 ):

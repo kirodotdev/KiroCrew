@@ -429,6 +429,8 @@ async def _settle_under_board(
     if refusal is not None:
         return refusal
     whole = await work_unrecorded_fabric.finish_settle(state, key)
+    if close_workers:  # before this settle's own names are in that file
+        await worker_closes_fabric.take_over(state, key)
     # A patrol's turn is for the wake of the items still open. Asked before these close, as
     # the answer holds for what the same turn creates later.
     await wake_lineage.turn_wake(state, routes._worker_slot(state, key), key)

@@ -116,23 +116,30 @@ async def hand_over(state: Any, key: str, items: Iterable[Any]) -> tuple[int, li
 async def resume(state: Any) -> None:
     """Owe again, at gateway start, the closes the last gateway did not get to."""
     boards = board_notes_fabric.open_boards(state)
-    for key, items in (await asyncio.to_thread(_noted, boards)).items():
+    for key in await asyncio.to_thread(board_notes_fabric.of_boards, boards, CLOSES):
         async with routes._board_lock(key):
-            await hand_over(state, key, items)
+            await take_over(state, key)
 
 
-def _noted(keys: Iterable[str]) -> dict[str, list[Any]]:
-    """The accepted items the file of each board of *keys* names. BLOCKING."""
-    found: dict[str, list[Any]] = {}
-    for key, item_ids in board_notes_fabric.of_boards(keys, CLOSES).items():
-        found[key] = []
-        for item_id in item_ids:
-            try:
-                item = work_ledger.read_work_item(key, item_id)
-            except (routes.WorkLedgerError, OSError):  # a line a power cut tore names none
-                continue
-            if item is not None and item.state == "accepted":
-                found[key].append(item)
+async def take_over(state: Any, key: str) -> None:
+    """Own the closes *key*'s file names and this gateway does not own yet: a settle may
+    come before the start's look. The caller holds the board's lock."""
+    owned = _closes(state).owed.get(key, {})
+    named = (await asyncio.to_thread(board_notes_fabric.of_boards, [key], CLOSES)).get(key, [])
+    if left := [item_id for item_id in named if item_id not in owned]:
+        await hand_over(state, key, await asyncio.to_thread(_accepted, key, left))
+
+
+def _accepted(key: str, item_ids: list[str]) -> list[Any]:
+    """Those of *item_ids* that *key*'s board holds ``accepted``. BLOCKING."""
+    found: list[Any] = []
+    for item_id in item_ids:
+        try:
+            item = work_ledger.read_work_item(key, item_id)
+        except (routes.WorkLedgerError, OSError):  # a line a power cut tore names none
+            continue
+        if item is not None and item.state == "accepted":
+            found.append(item)
     return found
 
 

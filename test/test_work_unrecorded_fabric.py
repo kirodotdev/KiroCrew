@@ -184,17 +184,37 @@ def test_a_settle_a_stop_cut_short_is_in_the_log_after_the_next_start(board, sto
 
 
 def test_what_is_recorded_afterwards_is_what_the_settle_would_have_recorded(board, monkeypatch):
-    """Field for field and with the same audit rows. An item the log never held goes there
-    whole, as it stands. The first gateway's append changes nothing when it lands after all."""
+    """Field for field, and with what follows each write. An item the log never held goes
+    there whole, as it stands. The first gateway's append changes nothing when it lands after
+    all."""
     ids = board.done(2)
     old = wl.apply_conductor_action(CONDUCTOR, "create", title="from before", acceptance=BAR)
     ids.append(old["item"].item_id)
     wl.apply_worker_report(CONDUCTOR, ids[2], **DONE)
     audits: list[tuple[str, ...]] = []
     redone: list[dict[str, Any]] = []
+    follows: list[tuple[str, str, str]] = []
     append = fabric.on_work_recorded_together
     with _stop_in_the_append() as asked:
         board.settle(dict(zip(ids, VERDICTS)))
+
+    async def grants(_state: Any, action: str, item: Any) -> None:
+        follows.append(("grants", action, item.item_id))
+
+    async def traced(_unit: str, _key: str, action: str, *, item: Any, **_said: Any) -> None:
+        follows.append(("trace", action, item.item_id))
+
+    async def run_ended(_state: Any, _key: str, item: Any) -> None:
+        follows.append(("run", "close", item.item_id))
+
+    monkeypatch.setattr(fabric, "drop_item_grants", grants)
+    monkeypatch.setattr(
+        routes,
+        "_count_recorded",
+        lambda action, item, _header: follows.append(("count", action, item.item_id)),
+    )
+    monkeypatch.setattr(routes.trace_work, "recorded", traced)
+    monkeypatch.setattr(routes, "_count_crew_mode_run", run_ended)
     monkeypatch.setattr(
         fabric,
         "on_work_recorded_together",
@@ -213,6 +233,12 @@ def test_what_is_recorded_afterwards_is_what_the_settle_would_have_recorded(boar
     assert redone[3]["title"] == "from before"
     assert audits == [
         ("work_ledger_record", "ok", f"{entry['action']} {entry['item_id']}", "") for entry in asked
+    ]
+    steps = {"verdict": ("grants", "count", "trace"), "close": ("grants", "count", "trace", "run")}
+    assert follows == [
+        (step, entry["action"], entry["item_id"])
+        for entry in asked
+        for step in steps[entry["action"]]
     ]
     assert all(item.recorded_at for item in _items())
     assert append(UNIT, asked)

@@ -412,6 +412,20 @@ def _critical() -> None:
     raise wl.WorkLedgerError("memory is short", code=wl.CODE_HOST_MEMORY_CRITICAL)
 
 
+def test_a_later_cut_batch_refused_for_the_same_reason_is_told_as_well(board, monkeypatch):
+    """Each has one try, and what it lacks is on no board: only the notice can say so."""
+    board.slots[CONDUCTOR]._session_notice_marks = []
+    rows = _rows(monkeypatch)
+    for first in (0, 5):
+        with _stop_before(wl, "_commit_item_locked", 2):
+            board.dispatch(5, first=first)
+        with monkeypatch.context() as patch:
+            patch.setattr(wl, "_refuse_if_host_critical", _critical)
+            _restart(board)
+    said = [notice["content"] for notice in _notices(rows)]
+    assert said == [creates.notice(3, "memory is short")] * 2
+
+
 def test_what_the_next_start_is_refused_is_told_once_and_not_tried_again(board, monkeypatch):
     with _stop_before(wl, "_commit_item_locked", 2):
         board.dispatch(5)

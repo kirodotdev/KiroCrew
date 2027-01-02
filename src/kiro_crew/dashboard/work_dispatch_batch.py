@@ -231,7 +231,7 @@ async def _tell_unstarted(state: Any, slot: Any, count: int, why: str, own: str 
         from kiro_crew.dashboard.state import append_and_surface, load_window_off_loop
 
         await load_window_off_loop(slot)
-        if _session_notice_is_new(slot, text, RESTART_NOTICE_KIND, why):
+        if own or _session_notice_is_new(slot, text, RESTART_NOTICE_KIND, why):
             token = gn.GATEWAY_NOTICE_BATCH_RESTART_UNSTARTED
             named = gn.gateway_notice_meta(token, count=count, reason=notice_reason(why))
             meta = {"kind": RESTART_NOTICE_KIND, **({} if own else named)}
