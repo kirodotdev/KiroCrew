@@ -1,0 +1,5 @@
++18
+`_plain_case_pattern_indices` in `argv_floor_ssh.py` restores the case syntax masked
+inside a quoted `sh -c` or `bash -c` payload. It maps words split by a masked newline
+back to their original token indices, so plain alternated, parenthesized, and multiline
+arms keep their pattern words out of the verb reading while the operand walk stays masked.

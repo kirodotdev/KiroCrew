@@ -935,8 +935,26 @@ def _plain_case_pattern_indices(tokens: "list[str]", written: "str | None") -> "
     written source, or on any other shape, it returns an empty set, so every word
     keeps its verb reading.
     """
+    # A quoted ``-c`` payload's shell still reads these masked bytes as case syntax.
+    # Restore only syntax this case reader consumes; the operand walk remains masked.
+    for separator in (";", "|", "(", "\n"):
+        sentinel = _QUOTED_SEP_SENTINELS[separator]
+        tokens = [token.replace(sentinel, separator) for token in tokens]
+        written = None if written is None else written.replace(sentinel, separator)
+    expanded: list[str] = []
+    origins: list[int] = []
+    for index, token in enumerate(tokens):
+        for line_index, line in enumerate(token.split("\n")):
+            if line_index:
+                expanded.append(";")
+                origins.append(index)
+            if line:
+                expanded.append(line)
+                origins.append(index)
     reader = {
-        i for i in _argv_rules._case_arm_pattern_indices(tokens)[0] if tokens[i].endswith(")")
+        origins[i]
+        for i in _argv_rules._case_arm_pattern_indices(expanded)[0]
+        if expanded[i].endswith(")")
     }
     if not reader or written is None:
         return set()
