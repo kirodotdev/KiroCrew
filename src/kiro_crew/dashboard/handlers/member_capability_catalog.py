@@ -531,6 +531,9 @@ async def additions_to_draft(
     names the tools the card lists as running without asking. Anything the
     worker already has, a name the gateway already uses for another server, and
     an edition package (whose install runs outside the crewmate's file) are refused with :class:`mate_capability_catalog.AdditionError`.
+    So is a server whose name holds ``/`` (``slash_name``), unless the worker's
+    ``tools`` select every server: ``@server/tool`` is read up to the first ``/``,
+    so the selector written for it would not name it.
     """
     additions = _addition_list(draft)
     if set(draft) - {"additions", "enroll"}:
@@ -601,6 +604,16 @@ async def additions_to_draft(
         )
         if name in have_servers:
             raise await _has_server(name)
+        if "/" in name and not catalog_mod.server_selectors(spec, [name]):
+            # ``@server/tool`` is read up to the first "/", so the ``@name`` this
+            # card would write names another server, or none, and never mounts
+            # *name*. Only a worker whose tools select every server mounts it.
+            raise catalog_mod.AdditionError(
+                "slash_name",
+                f"{name} has a '/' in its name, and a worker's tools list reads a "
+                "server's name only up to the first '/', so it cannot name this "
+                "server; it cannot be added under this name",
+            )
         ops.extend(catalog_mod.addition_operations(name, transport, tools))
         origins[name] = origin
     out: dict[str, Any] = {"operations": ops}
