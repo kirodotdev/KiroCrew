@@ -1852,14 +1852,17 @@ async def test_a_bearer_pinned_through_the_entry_port_is_served_over_either_loop
 
 @_needs_ipv6
 @pytest.mark.asyncio
-async def test_a_bearer_pinned_on_the_gateway_port_is_refused_from_the_other_loopback_address(
+async def test_a_bearer_pinned_on_the_gateway_port_is_served_from_the_other_loopback_address(
     ipv6_gateway,
 ) -> None:
-    """Off the entry port the pin stays the caller's own address."""
+    """Off the entry port a direct loopback caller is one peer over both addresses.
+
+    The gateway listens on ``127.0.0.1`` and ``[::1]`` and ``localhost`` resolves to both,
+    so one local client's requests can arrive from either.
+    """
     gateway = ipv6_gateway
     bearer = _bearer(_session_token(OWNER))
     first = await gateway.send(MODELS, entry=False, headers=bearer)
     assert first.status == 200
     again = await _send_over_ipv6(gateway, gateway.client.port, bearer)
-    assert again.status == 401
-    assert (await again.json())["error"]["message"].startswith("IP mismatch")
+    assert again.status == 200

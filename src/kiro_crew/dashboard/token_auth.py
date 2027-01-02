@@ -117,6 +117,7 @@ from kiro_crew.dashboard.token_auth_tokens import (  # noqa: F401  # re-export t
     _ct_eq,
     _get_revoked_store,
     _state,
+    address_pin_key,
     bind_token_peer,
     check_token_peer,
     claims_an_app_unverified,
@@ -624,7 +625,7 @@ def token_auth_middleware(
                 # Every connection on the entry port is the same-machine proxy, and a
                 # proxy that dials ``localhost`` uses either loopback address.
                 return "ip:127.0.0.1"
-            return f"ip:{request.remote or 'unknown'}"
+            return address_pin_key(request)
 
         def _check_pin(
             token: str, *, allow_unbound_require_peer_link: bool = False, bearer: bool = False

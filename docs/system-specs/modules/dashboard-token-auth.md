@@ -1176,7 +1176,8 @@ and reading the cookie. Only a credential presented as a
 Crew API bearer takes a first-use pin: on its first authenticated request,
 `_check_pin(..., bearer=True)` binds an unbound bearer through `bind_token_peer` to
 the same peer key as a link exchange, the verified tailnet identity or
-`ip:<request.remote>` (including loopback). The pin expires at the token's signed
+`ip:<request.remote>`; a direct request from either loopback address is keyed
+`ip:127.0.0.1` (see *Entry port*). The pin expires at the token's signed
 `session_exp`; another peer is refused with the same error as for an exchanged
 cookie. An app credential sent as a bearer is pinned only to a verified peer and
 otherwise keeps its existing address semantics. A session presented as a cookie,
@@ -1603,14 +1604,24 @@ asked, the audit names the token's subject, the tailnet allowlist neither admits
 refuses it, and a bearer's first use pins it to the key `ip:127.0.0.1`, whichever
 loopback address the proxy connected from, because every connection on the entry
 port is that same-machine proxy. So a proxy that dials `localhost` and reaches the
-port over both `127.0.0.1` and `::1` is served with the same bearer; off the entry
-port the key stays `ip:<request.remote>`; successful use of an existing address pin
+port over both `127.0.0.1` and `::1` is served with the same bearer. Off the entry
+port a DIRECT request (`token_auth_tokens.address_pin_key`: no forwarding header, not
+SSM, no verified tailnet peer) from `127.0.0.1`, `::1` or `::ffff:127.0.0.1` gets the
+same key, because the gateway listens on both loopback addresses and `localhost`
+resolves to both, so one local window reaches it from either. Every other request
+keeps `ip:<request.remote>` exactly as the socket reports it: a forwarded request,
+any other address (including another `127.x` address), a scoped or unreadable
+address, and `ip:unknown` when there is none. The pins are in memory, so one stored
+under the old key does not outlive the restart that brings this change. The
+boot-bound rotation in `auth_refresh._rebind_rotated_token_to_peer` pins through
+the same function. Successful use of an existing address pin
 on the entry port marks it shared for Security Posture without changing its key or
 expiry, and later direct use does not clear that mark, as pinned by
 `test_an_entry_request_marks_an_existing_address_pin_shared_without_rebinding`. Pinned by
 `test_entry_gate.py`
 (`test_a_bearer_pinned_through_the_entry_port_is_served_over_either_loopback_address`,
-`test_a_bearer_pinned_on_the_gateway_port_is_refused_from_the_other_loopback_address`,
+`test_a_bearer_pinned_on_the_gateway_port_is_served_from_the_other_loopback_address`,
+`test_token_auth_loopback_pin.py`,
 `test_an_entry_request_has_no_forwarded_tailnet_candidate`,
 `test_an_entry_request_is_never_a_forwarded_tailnet_request`,
 `test_an_allowlisted_forwarded_address_names_nobody_on_the_entry_port` and its

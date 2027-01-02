@@ -51,7 +51,7 @@ from kiro_crew.dashboard.token_auth import (
     FAMILY_STATE_UNAVAILABLE,
     MAX_SESSION_TTL_SECS,
     _cookie_port_from_host,
-    bind_token_ip,
+    address_pin_key,
     bind_token_peer,
     credential_family_refusal,
     extract_numeric_claim,
@@ -1009,10 +1009,9 @@ async def _rebind_rotated_token_to_peer(
             bind_token_peer(access_token, peer_pin_key(peer, trust.pin_scope), session_exp)
             return
     if boot_bound:
-        # Same key shape the middleware uses for the default address pin, so the
+        # The key the middleware computes for the default address pin, so the
         # rotated token is checked exactly as the one it replaces was.
-        client_ip = request.remote or "unknown"
-        bind_token_ip(access_token, client_ip, session_exp)
+        bind_token_peer(access_token, address_pin_key(request), session_exp)
 
 
 async def api_auth_logout(request: web.Request) -> web.Response:
