@@ -2115,10 +2115,13 @@ a peer. On KAS, while the guard is on, the projection closes that gap for the
 write table's MCP tools (`batch_guard.withhold_write_auto_approval`, called by
 `kas_agents.to_client_custom_agent` on the merged policy before the PreToolUse
 hook asks): each write-class MCP tool the policy auto-approves (an `allow`
-matches it and no `ask` or `deny` does, read as KAS reads them: an empty `match`
-covers every resource, `**` crosses path segments, `*` and `?` stay in one, and a
-glob it cannot read counts as covered by an `ask` or `deny` and not by an `allow`;
-the match of a readable glob against one resource is a pure function of the two
+covers it and no `ask` or `deny` does, read as KAS compiles them by
+`kas_skill_scope.rule_covers`: an empty `match` covers every resource, and `*` is
+any run of characters, a slash included. Where a shell glob, which KAS takes to the
+letter, would change that answer, `batch_guard._glob_matches` reads the whole policy
+instead: `**` crosses path segments, `*` and `?` stay in one, and a pattern with a
+bracket, a brace or `!` counts as covered by an `ask` or `deny` and not by an
+`allow`. The match of such a glob against one resource is a pure function of the two
 strings, so `batch_guard._read_glob_matches` memoizes it, bounded, and every
 decision built on it is still made fresh)
 gets an

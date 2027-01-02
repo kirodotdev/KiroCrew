@@ -54,9 +54,10 @@ def _has_skill_search(agent: str, spec: dict[str, Any]) -> bool:
     channel, a scheduled job and a worker do not, so there the tool is the only way in.
     Switch-offs outside the spec count, read as the KAS projection reads them. Blocking.
     """
-    from kiro_crew.acp.batch_guard import _rule_matches
+    from kiro_crew.acp.batch_guard import _auto_approved
     from kiro_crew.acp.default_crew_servers import _registry_mode, opted_out
     from kiro_crew.acp.kas_engine_loader import kas_exclusions
+    from kiro_crew.acp.kas_permissions import _asking_only, parse_user_permissions
     from kiro_crew.acp.kas_tool_limits import kas_globs
     from kiro_crew.acp.session_mcp import session_mcp_disabled_tools
     from kiro_crew.agent_discovery import skill_search_refusal
@@ -77,15 +78,12 @@ def _has_skill_search(agent: str, spec: dict[str, Any]) -> bool:
         for glob in kas_globs(tool) or [tool]
     ):
         return False
-    permissions = spec.get("permissions")
-    rules = permissions.get("rules") if isinstance(permissions, dict) else None
-    for rule in rules if isinstance(rules, list) else ():
-        if not isinstance(rule, dict) or rule.get("effect") != "deny":
-            continue
-        if rule.get("capability") in ("mcp", "all") and _rule_matches(
-            rule, "kirocrew-core/skill_search", restrictive=True
-        ):
-            return False
+    # KAS alone applies a deny for one tool, and gets no rule of a block the projection refuses.
+    rules = parse_user_permissions(spec.get("permissions"), audit_decision=_asking_only) or ()
+    denies = [rule for rule in rules if rule["effect"] == "deny"]
+    every = {"capability": "mcp", "effect": "allow"}
+    if not _auto_approved([every, *denies], "kirocrew-core/skill_search"):
+        return False
     return tools == "*" or isinstance(tools, list) and any(map(_names_search, tools))
 
 

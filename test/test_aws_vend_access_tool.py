@@ -934,4 +934,5 @@ def test_every_allow_that_reaches_the_tool_gets_the_ask(allow, monkeypatch):
 
     out = kas_aws_ask.with_access_ask(policy)
 
+    assert out["rules"][-1]["effect"] == "ask"
     assert batch_guard._auto_approved(out["rules"], kas_aws_ask.RESOURCE) is False

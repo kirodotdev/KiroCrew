@@ -1260,7 +1260,10 @@ settings with defaults and help, editable in `config.json`:
   first and is unchanged. On the KAS backend it also covers Kiro Crew's own write
   tools (ledger, report and send) that an agent's `allowedTools` auto-approves:
   they come back as approval requests Kiro Crew answers itself, so a write sent
-  alone still runs with no prompt. It applies from the next session. Turning it
+  alone still runs with no prompt. It does not answer for a write that the agent's
+  own `permissions` rules hold back by its name or with a `*`, which covers a slash
+  too. With a `?`, a bracket or a brace in such a rule it can still answer.
+  It applies from the next session. Turning it
   off mid-session leaves those approval requests in place, and Kiro Crew still
   answers them, so nothing new prompts. Such a write now passes the gate's
   governance checks, so under a configured governance profile or a matching

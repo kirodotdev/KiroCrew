@@ -1711,9 +1711,12 @@ async def reject(
 #: negation). A pattern carrying one is judged by the caller's *unread* answer.
 _UNREAD_GLOB_CHARACTERS = frozenset("[]{}!")
 
+#: Characters that make a pattern a shell glob. KAS takes each of them to the letter.
+_SHELL_GLOB_CHARACTERS = _UNREAD_GLOB_CHARACTERS | {"?"}
+
 
 def _glob_matches(pattern: str, resource: str, *, unread: bool) -> bool:
-    """Whether the KAS ``<server>/<tool>`` resource glob *pattern* matches *resource*.
+    """Whether the shell glob *pattern* matches the MCP *resource* ``<server>/<tool>``.
 
     ``**`` crosses path segments, ``*`` and ``?`` stay inside one, every other
     character is literal. A pattern with syntax this does not read answers
@@ -1806,27 +1809,30 @@ def _glob_match_steps(pattern: str, resource: str) -> tuple[bool, int]:
     return len(tokens) in states, steps
 
 
-def _rule_matches(rule: dict[str, Any], resource: str, *, restrictive: bool) -> bool:
-    """Whether *rule* covers the MCP *resource*, read as KAS reads it.
+def _rule_matches(rule: dict[str, Any], resource: str, globs: frozenset[str]) -> bool:
+    """Whether *rule* covers the MCP *resource*, read as KAS compiles it, where a ``*``
+    crosses the slash (``kas_skill_scope.rule_covers``).
 
-    A missing or empty ``match`` covers every resource. For a *restrictive* rule
-    (``ask``, ``deny``) every reading fails toward covering, so an author's hold is
-    never missed; for an ``allow`` it fails toward not covering, which only leaves
-    the call to the engine as before.
+    A pattern with a character of *globs* is read by :func:`_glob_matches` instead. For an
+    ``ask``, a ``deny`` or an effect this does not know, that reading fails toward covering,
+    so an author's hold is never missed; for an ``allow`` it fails toward not covering,
+    which only leaves the call to the engine as before.
     """
-    match = rule.get("match")
-    if isinstance(match, list) and match:
-        patterns = [p for p in match if isinstance(p, str)]
-        if not any(_glob_matches(p, resource, unread=restrictive) for p in patterns):
-            return False
-    elif match is not None and not isinstance(match, list):
-        return restrictive
-    exclude = rule.get("exclude")
-    if isinstance(exclude, list):
-        for p in exclude:
-            if isinstance(p, str) and _glob_matches(p, resource, unread=not restrictive):
-                return False
-    return True
+    from kiro_crew.acp.kas_skill_scope import rule_covers
+
+    restrictive = rule.get("effect") != "allow"
+
+    def as_kas(pattern: str, unread: bool) -> str:
+        if globs.isdisjoint(pattern):
+            return pattern
+        # What the glob says about this resource, as a pattern for it alone or for nothing.
+        return resource if _glob_matches(pattern, resource, unread=unread) else ""
+
+    sides = {"match": restrictive, "exclude": not restrictive}
+    read = {
+        side: [as_kas(p, unread) for p in rule.get(side) or ()] for side, unread in sides.items()
+    }
+    return rule_covers({**rule, **read}, "mcp", resource)
 
 
 def _auto_approved(rules: list[Any], resource: str) -> bool:
@@ -1835,22 +1841,22 @@ def _auto_approved(rules: list[Any], resource: str) -> bool:
     KAS resolves the most restrictive matching rule (``deny`` over ``ask`` over
     ``allow``), so the resource is auto-approved only when an ``allow`` matches it
     and no ``ask`` or ``deny`` does. ``all`` reaches MCP like ``mcp``.
-    """
-    from kiro_crew.acp.kas_permissions import META_CAPABILITY_EXPANSION
 
-    allowed = False
-    for rule in rules:
-        if not isinstance(rule, dict) or not isinstance(rule.get("capability"), str):
-            continue
-        if "mcp" not in META_CAPABILITY_EXPANSION.get(rule["capability"], (rule["capability"],)):
-            continue
-        effect = rule.get("effect")
-        if effect == "allow":
-            allowed = allowed or _rule_matches(rule, resource, restrictive=False)
-        elif _rule_matches(rule, resource, restrictive=True):
-            # ``ask``, ``deny`` and any effect this does not know hold the call.
-            return False
-    return allowed
+    The answer is the one KAS gives. Where a shell glob, read as one, would change it,
+    :func:`_glob_matches` reads every pattern, a ``*`` too. One answer never mixes the two:
+    an ``allow`` from one and an ``exclude`` from the other could let a call run that both
+    hold back.
+    """
+    from kiro_crew.acp.kas_skill_scope import rule_capability
+
+    about_mcp = [r for r in rules if isinstance(r, dict) and rule_capability(r, "mcp")]
+
+    def runs(globs: frozenset[str]) -> bool:
+        covering = [r for r in about_mcp if _rule_matches(r, resource, globs)]
+        return bool(covering) and all(r.get("effect") == "allow" for r in covering)
+
+    kas = runs(frozenset())
+    return kas if runs(_SHELL_GLOB_CHARACTERS) == kas else runs(_SHELL_GLOB_CHARACTERS | {"*"})
 
 
 def withhold_write_auto_approval(

@@ -174,6 +174,9 @@ class TestTheProjectionDoesNotMove:
         reading the scopes itself. 'After' is the code as it runs: warm memo, files
         already in place, one scope reading handed down. Same bytes."""
         spec = _cp64_spec()
+        # Of the patterns in a policy, the memo keeps the shell globs.
+        ask = {"capability": "mcp", "match": ["s1/read_?"], "effect": "ask"}
+        spec["permissions"] = {"rules": [ask]}
         real_holds = kas_env_launch._holds_exactly
         real_read = batch_guard._read_glob_matches
 
