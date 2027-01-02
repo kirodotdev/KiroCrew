@@ -768,6 +768,32 @@ export type CreateBotRequest = {
     template: string;
 };
 
+/**
+ * What the machine owner may pick for a new chat (amendment, 2027-01-02, accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/64007#issuecomment-8302197901). Any other field is 400 invalid_request. An app sends bot and title instead, both required.
+ */
+export type CreateChatRequest = {
+    /**
+     * App only, and required from an app. The Bot that runs the chat, one the app's grant may run.
+     */
+    bot?: string;
+    /**
+     * Machine owner only. The language model, an id the chat's agent engine knows. An empty string follows the default.
+     */
+    llm?: string;
+    /**
+     * Machine owner only. The agent or Bot that runs the chat, by an id GET /v1/models lists. Without it the chat runs the default agent.
+     */
+    model?: string;
+    /**
+     * Machine owner only. How much the language model reasons. An empty string follows the default. It has no effect on a language model without effort levels.
+     */
+    reasoning_effort?: '' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+    /**
+     * App only, and required from an app. The chat's title, not empty. One longer than 200 characters is cut.
+     */
+    title?: string;
+};
+
 export type CreateCommentRequest = {
     /**
      * Reply to a comment.
@@ -6132,7 +6158,7 @@ export type ListChatsResponses = {
 export type ListChatsResponse = ListChatsResponses[keyof ListChatsResponses];
 
 export type CreateChatData = {
-    body?: never;
+    body?: CreateChatRequest;
     headers?: {
         /**
          * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
@@ -6154,7 +6180,7 @@ export type CreateChatData = {
 
 export type CreateChatErrors = {
     /**
-     * 400: invalid_request, for a body that is not empty and not {}, or an Idempotency-Key that is not valid. A caller that comes through a relay or a private network can get another code from it. Nothing was created.
+     * 400: invalid_request, for a field or a value the body does not take, or an Idempotency-Key that is not valid. model_unavailable, the chat's agent engine does not serve the language model in llm. A caller that comes through a relay or a private network can get another code from it. Nothing was created.
      */
     400: Error;
     /**
@@ -6166,7 +6192,7 @@ export type CreateChatErrors = {
      */
     403: Error;
     /**
-     * 404: not_found, or slot_not_found when the dashboard's create saw it first. The chat was closed before the answer.
+     * 404: not_found, or slot_not_found when the dashboard's create saw it first. The chat was closed before the answer. model_not_found, GET /v1/models does not list the model; nothing was created.
      */
     404: Error;
     /**

@@ -191,6 +191,41 @@ async def _set_title(
     return None if saved else _not_saved(request)
 
 
+def is_language_model_id(llm: str) -> bool:
+    """Whether *llm* can name a language model at all. The per-turn routing entry is a setting
+    of the picker, not a language model."""
+    from kiro_crew.dashboard.chat_handlers import _is_jev_route_pick
+    from kiro_crew.platform.context import redact_via_context
+    from kiro_crew.security import refuses
+    from kiro_crew.validation import MODEL_PICKER_HIDDEN_MODEL_ID_RE
+
+    return not (
+        _is_jev_route_pick(llm)
+        or not MODEL_PICKER_HIDDEN_MODEL_ID_RE.fullmatch(llm)
+        or refuses(llm, redact_via_context)
+    )
+
+
+def judged_on(llm: str, backend: str) -> tuple[str, str]:
+    """*llm* as the engine *backend* names it, and why that engine would not run it or ``""``.
+    The one judgment of a chat's language model, for a new chat and for a change of one."""
+    from kiro_crew import model_registry
+    from kiro_crew.agent_sdk.capabilities import MODEL_NAMESPACE_ACP, capabilities_for
+    from kiro_crew.agent_sdk.provider_identity import is_claude_code
+    from kiro_crew.dashboard.chat_handlers import _normalize_model
+    from kiro_crew.dashboard.session_control_parts.model_switch import _unserved_model_reason
+
+    if is_claude_code(capabilities_for(backend).provider_seam):
+        return llm, ""  # takes names its list does not hold
+    llm = _normalize_model(llm)
+    takes_acp_ids = capabilities_for(backend).model_id_namespace == MODEL_NAMESPACE_ACP
+    if takes_acp_ids and not model_registry.is_canonical_key(llm):
+        # This engine does not take an alias: the next cold start would drop it and run the
+        # default. A registry key stays as it is, for ``_model_rejected_reason`` to refuse.
+        llm = model_registry.acp_id_correction(llm) or llm
+    return llm, _unserved_model_reason(llm, backend)
+
+
 async def _judged_llm(state: Any, slot: Any, llm: str) -> tuple[str, str, str]:
     """*llm* as the chat's engine names it, then the code and the reason it cannot run there,
     or two empty strings.
@@ -198,33 +233,14 @@ async def _judged_llm(state: Any, slot: Any, llm: str) -> tuple[str, str, str]:
     The dashboard's own switch asks a running session. A chat with none would store any
     text, and its next turn would run the default instead.
     """
-    from kiro_crew import model_registry
-    from kiro_crew.agent_sdk.capabilities import (
-        MODEL_NAMESPACE_ACP,
-        SessionCapabilities,
-        capabilities_for,
-    )
-    from kiro_crew.agent_sdk.provider_identity import is_claude_code
+    from kiro_crew.agent_sdk.capabilities import SessionCapabilities
     from kiro_crew.crewmate_harness import CrewmateHarnessUnavailable
-    from kiro_crew.dashboard.chat_handlers import (
-        _configured_backend_for_slot,
-        _is_jev_route_pick,
-        _normalize_model,
-    )
+    from kiro_crew.dashboard.chat_handlers import _configured_backend_for_slot
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
-    from kiro_crew.dashboard.session_control_parts.model_switch import _unserved_model_reason
-    from kiro_crew.platform.context import redact_via_context
-    from kiro_crew.security import refuses
-    from kiro_crew.validation import MODEL_PICKER_HIDDEN_MODEL_ID_RE
 
     if not llm:
         return llm, "", ""
-    # The per-turn routing entry is a setting of the picker, not a language model.
-    if (
-        _is_jev_route_pick(llm)
-        or not MODEL_PICKER_HIDDEN_MODEL_ID_RE.fullmatch(llm)
-        or refuses(llm, redact_via_context)
-    ):
+    if not is_language_model_id(llm):
         return llm, "invalid_request", "llm is not a language model id"
     running = getattr(
         state.sessions.get_provider(effective_session_key(slot)), "capabilities", None
@@ -238,15 +254,7 @@ async def _judged_llm(state: Any, slot: Any, llm: str) -> tuple[str, str, str]:
     # judges the model, not the engine the chat's next session starts on.
     if runs_on is not None and runs_on != backend:
         return llm, "", ""
-    if is_claude_code(capabilities_for(backend).provider_seam):
-        return llm, "", ""  # takes names its list does not hold
-    llm = _normalize_model(llm)
-    takes_acp_ids = capabilities_for(backend).model_id_namespace == MODEL_NAMESPACE_ACP
-    if takes_acp_ids and not model_registry.is_canonical_key(llm):
-        # This engine does not take an alias: the next cold start would drop it and run the
-        # default. A registry key stays as it is, for the switch to refuse.
-        llm = model_registry.acp_id_correction(llm) or llm
-    reason = _unserved_model_reason(llm, backend)
+    llm, reason = judged_on(llm, backend)
     return llm, "model_unavailable" if reason else "", reason
 
 

@@ -500,6 +500,33 @@ class CreateBotRequest(BaseModel):
     """
 
 
+class CreateChatRequest(BaseModel):
+    """
+    What the machine owner may pick for a new chat (amendment, 2027-01-02, accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/64007#issuecomment-8302197901). Any other field is 400 invalid_request. An app sends bot and title instead, both required.
+    """
+
+    bot: str | None = None
+    """
+    App only, and required from an app. The Bot that runs the chat, one the app's grant may run.
+    """
+    llm: str | None = None
+    """
+    Machine owner only. The language model, an id the chat's agent engine knows. An empty string follows the default.
+    """
+    model: str | None = None
+    """
+    Machine owner only. The agent or Bot that runs the chat, by an id GET /v1/models lists. Without it the chat runs the default agent.
+    """
+    reasoning_effort: Literal["", "low", "medium", "high", "xhigh", "max"] | None = None
+    """
+    Machine owner only. How much the language model reasons. An empty string follows the default. It has no effect on a language model without effort levels.
+    """
+    title: str | None = None
+    """
+    App only, and required from an app. The chat's title, not empty. One longer than 200 characters is cut.
+    """
+
+
 class CreateCommentRequest(BaseModel):
     parent_id: str | None = None
     """

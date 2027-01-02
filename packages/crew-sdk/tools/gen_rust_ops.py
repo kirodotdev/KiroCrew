@@ -25,6 +25,9 @@ from python_spec import python_variant
 from gen_python_ops import FORM, JSON, METHODS, MULTIPART, SSE, _auth, _deref, _ref_name, _snake
 
 # Rust keywords a parameter name could hit; such a name gets a trailing _.
+#: Operations that took no body at first. Each keeps the function its callers have, and the
+#: body has a function of its own.
+BODY_CAME_LATER = frozenset({"create_chat"})
 KEYWORDS = frozenset(
     "as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod "
     "move mut pub ref return self static struct super trait true type unsafe use where while abstract become box "
@@ -309,16 +312,27 @@ def emit(doc: dict, types: set[str]) -> str:
             auth = "Auth::Bearer" if "bearer" in auth_ways else ""
             summary = op.get("summary", op_id)
             description = op.get("description", "")
-            signatures = [(name, [], args)]
+            signatures = [(name, [], args, body_line)]
+            if name in BODY_CAME_LATER:
+                signatures = [
+                    (name, [], [*args[:body_at], *args[body_at + 1 :]], None),
+                    (
+                        f"{name}_with",
+                        ["///", f"/// The same call as [`{name}`], with a body."],
+                        args,
+                        body_line,
+                    ),
+                ]
             if union:
                 signatures.append(
                     (
                         f"{name}_any_kind",
                         ["///", f"/// The same call as [`{name}`], with a body of any kind."],
                         [*args[:body_at], f"body: &{union}", *args[body_at + 1 :]],
+                        body_line,
                     )
                 )
-            for function, note, taken in signatures:
+            for function, note, taken, sends in signatures:
                 functions += [
                     *_doc_lines(summary),
                     "///",
@@ -327,9 +341,9 @@ def emit(doc: dict, types: set[str]) -> str:
                     *(["///", *_doc_lines(description)] if description else []),
                     *note,
                     f"pub async fn {function}({', '.join(['crew: &Crew', *taken])}) -> Result<{returned}, Error> {{",
-                    f'    let {"mut " if lines or body_line else ""}call = Call::new("{method.upper()}", "{path}", vec![{", ".join(path_params)}], &[{auth}]);',
+                    f'    let {"mut " if lines or sends else ""}call = Call::new("{method.upper()}", "{path}", vec![{", ".join(path_params)}], &[{auth}]);',
                     *lines,
-                    *([body_line] if body_line else []),
+                    *([sends] if sends else []),
                     f"    let expect = {expect};",
                     f"    {finish}",
                     "}",
