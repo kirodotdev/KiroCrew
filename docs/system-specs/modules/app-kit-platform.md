@@ -13415,8 +13415,10 @@ requires the shell bridge naming that app and window, reads the app row, and mou
 declared `entry` through `AppHost` (§18) with `onFailure`, so a bundle that fails or
 throws renders nothing and closes the window. A browser tab on the same path has no
 bridge and renders nothing. A window is shown only when its page calls `ready()`, and a
-main-frame error document or transport failure is latched hidden (§6) until a later
-answered tick reloads it. A crashed page is closed; an `openOnEnable` one is reopened at
+main-frame error document, transport failure or refused redirect of a page not shown yet
+is latched hidden (§6) until a later answered tick reloads it. The redirect is what a
+crew's gateway answers on `127.0.0.1` when the window's sign-in failed: it sends the
+signed-out page to `localhost`. A crashed page is closed; an `openOnEnable` one is reopened at
 tick cadence. A background page that dies, or closes itself, is reopened at once while
 its app still declares it, at most once per tick interval; one that dies again sooner is
 reopened by the next tick, `openOnEnable` or not, unless it was closed on purpose in
