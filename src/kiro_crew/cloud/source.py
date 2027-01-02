@@ -1138,16 +1138,17 @@ def ensure_instance_boundary(profile: str = "", region: str = "") -> str:
     from kiro_crew.cloud import iam
 
     account = _require_account(profile, region)
+    partition = iam.partition_for_region(region)
     return _ensure_boundary(
         name=iam.BOUNDARY_NAME,
-        arn=iam.boundary_arn(account),
-        expected=iam.boundary_policy_document(account),
+        arn=iam.boundary_arn(account, partition),
+        expected=iam.boundary_policy_document(account, partition),
         description=(
             "Kiro Crew EC2 instance permissions ceiling (SSM core + launcher source read)."
         ),
         profile=profile,
         region=region,
-        previous=iam.previous_boundary_documents(account),
+        previous=iam.previous_boundary_documents(account, partition),
     )
 
 
@@ -1171,10 +1172,11 @@ def ensure_instance_kms_boundary(profile: str = "", region: str = "", create: bo
     from kiro_crew.cloud import iam
 
     account = _require_account(profile, region)
+    partition = iam.partition_for_region(region)
     return _ensure_boundary(
         name=iam.KMS_BOUNDARY_NAME,
-        arn=iam.kms_boundary_arn(account),
-        expected=iam.kms_boundary_policy_document(account),
+        arn=iam.kms_boundary_arn(account, partition),
+        expected=iam.kms_boundary_policy_document(account, partition),
         description=(
             "Kiro Crew EC2 instance permissions ceiling (SSM core + launcher source "
             "read + KMS for encrypted Session Manager)."
@@ -1182,7 +1184,7 @@ def ensure_instance_kms_boundary(profile: str = "", region: str = "", create: bo
         profile=profile,
         region=region,
         admin_step="" if create else "kirocrew cloud iam-boundary --ssm-kms",
-        previous=iam.previous_kms_boundary_documents(account),
+        previous=iam.previous_kms_boundary_documents(account, partition),
         upgrade_step=KMS_UPGRADE_STEP,
     )
 
@@ -1206,9 +1208,10 @@ def ensure_crew_boundary(profile: str = "", region: str = "") -> str:
     from kiro_crew.cloud import iam
 
     account = _require_account(profile, region)
+    partition = iam.partition_for_region(region)
     return _ensure_boundary(
         name=iam.CREW_BOUNDARY_NAME,
-        arn=iam.crew_boundary_arn(account),
+        arn=iam.crew_boundary_arn(account, partition),
         expected=iam.crew_boundary_policy_document(),
         description=("Kiro Crew Fargate crew permissions ceiling (the four SSM channel actions)."),
         profile=profile,
@@ -1232,9 +1235,10 @@ def ensure_crew_exec_boundary(profile: str = "", region: str = "") -> str:
     from kiro_crew.cloud import iam
 
     account = _require_account(profile, region)
+    partition = iam.partition_for_region(region)
     return _ensure_boundary(
         name=iam.CREW_EXEC_BOUNDARY_NAME,
-        arn=iam.crew_exec_boundary_arn(account),
+        arn=iam.crew_exec_boundary_arn(account, partition),
         expected=iam.crew_exec_boundary_policy_document(),
         description=(
             "Kiro Crew Fargate execution-role ceiling (crew secret read, log stream, ECR pull)."
@@ -1511,21 +1515,22 @@ def upgrade_instance_boundary(profile: str = "", region: str = "", kms: bool = F
     from kiro_crew.cloud import iam
 
     account = _require_account(profile, region)
+    partition = iam.partition_for_region(region)
     if kms:
         return upgrade_boundary(
             name=iam.KMS_BOUNDARY_NAME,
-            arn=iam.kms_boundary_arn(account),
-            expected=iam.kms_boundary_policy_document(account),
-            previous=iam.previous_kms_boundary_documents(account),
+            arn=iam.kms_boundary_arn(account, partition),
+            expected=iam.kms_boundary_policy_document(account, partition),
+            previous=iam.previous_kms_boundary_documents(account, partition),
             profile=profile,
             region=region,
             create_step="kirocrew cloud iam-boundary --ssm-kms",
         )
     return upgrade_boundary(
         name=iam.BOUNDARY_NAME,
-        arn=iam.boundary_arn(account),
-        expected=iam.boundary_policy_document(account),
-        previous=iam.previous_boundary_documents(account),
+        arn=iam.boundary_arn(account, partition),
+        expected=iam.boundary_policy_document(account, partition),
+        previous=iam.previous_boundary_documents(account, partition),
         profile=profile,
         region=region,
     )
@@ -1623,9 +1628,10 @@ def delete_instance_boundary(profile: str = "", region: str = "") -> dict:
     from kiro_crew.cloud import iam
 
     account = _account_id(profile, region)
+    partition = iam.partition_for_region(region)
     if not account:
         return {"removed": False, "arn": "", "error": "could not resolve account id"}
-    arn = iam.boundary_arn(account)
+    arn = iam.boundary_arn(account, partition)
     rc, _out, err = aws.run_aws(["iam", "delete-policy", "--policy-arn", arn], profile, region)
     if rc == 0 or "NoSuchEntity" in (err or ""):
         _audit_iam_policy_change("iam.delete-policy", arn, "allowed")

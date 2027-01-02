@@ -847,9 +847,9 @@ export function PrereqRow({
 /** A copy button's answer. `notice` is the gateway's word that a second launcher policy is needed: status, not an error. */
 export interface CopyAnswer { copied?: boolean; error?: string; notice?: string }
 
-/** Copies the launcher policy: the CloudFormation check's row and a denied launch's card. */
-export function CopyPolicyAction({ answer: { copied, notice } = {}, onCopy }: { answer?: CopyAnswer; onCopy: (policy: LauncherPolicy) => void }) {
-  const { data: policy, error, refetch } = useQuery(launcherPolicyQuery)
+/** Copies the launcher policy for *region*: the CloudFormation check's row and a denied launch's card. */
+export function CopyPolicyAction({ answer: { copied, notice } = {}, onCopy, region }: { answer?: CopyAnswer; onCopy: (policy: LauncherPolicy) => void; region: string }) {
+  const { data: policy, error, refetch } = useQuery(launcherPolicyQuery(region))
   // No hand-off: it sits beside the live launch form, which navigating away discards.
   // The connection banner speaks for this read while it shows. Where there is none,
   // this Retry also ends an outage's shared wait.

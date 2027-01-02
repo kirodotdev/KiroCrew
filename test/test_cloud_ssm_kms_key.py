@@ -342,8 +342,9 @@ class TestValidation:
         "arn",
         [
             "arn:aws:kms:us-east-1:111122223333:alias/aws/ssm",
-            # Other partitions: the ceiling is an arn:aws ARN, so they would be
-            # capped to nothing.
+            # Other partitions, with no Region naming them: the ceiling is built in
+            # the aws partition, so they would be capped to nothing. The template's
+            # pattern admits them, since its Region decides the partition.
             "arn:aws-us-gov:kms:us-gov-west-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab",
             "arn:aws-cn:kms:cn-north-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab",
             "alias/ssm",
@@ -362,7 +363,7 @@ class TestValidation:
     def test_bad_arn_is_refused(self, arn):
         with pytest.raises(ValidationError):
             ec2.validate_ssm_kms_key_arn(arn)
-        if arn:
+        if arn and not arn.startswith(("arn:aws-us-gov:", "arn:aws-cn:")):
             assert not _allowed_pattern("SsmKmsKeyArn").fullmatch(arn), arn
 
     def test_deploy_refuses_a_bad_arn_before_any_aws_call(self, monkeypatch):

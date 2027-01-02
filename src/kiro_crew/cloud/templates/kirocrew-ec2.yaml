@@ -63,7 +63,9 @@ Parameters:
     # role can EVER do, regardless of inline/attached policies.
     # Exactly two names: the default boundary, and the opt-in KMS-session one
     # (kirocrew-ec2-kms-boundary) a `--ssm-kms-key` launch passes instead.
-    AllowedPattern: "^arn:aws:iam::[0-9]{12}:policy/kirocrew-ec2-(kms-)?boundary$"
+    # The partition is aws, aws-cn or aws-us-gov (iam.partition_for_region), so a
+    # China or GovCloud boundary ARN passes.
+    AllowedPattern: "^arn:aws(-cn|-us-gov)?:iam::[0-9]{12}:policy/kirocrew-ec2-(kms-)?boundary$"
     Description: >-
       ARN of the pre-created shared instance permissions boundary
       (arn:aws:iam::<account>:policy/kirocrew-ec2-boundary, or
@@ -161,7 +163,7 @@ Parameters:
     Default: ""
     # Mirrors the CLI's _SSM_KMS_KEY_RE (cloud/ec2.py): one full key ARN, never
     # an alias or a wildcard, because it becomes an IAM Resource.
-    AllowedPattern: "^$|^arn:aws:kms:[a-z]{2}(-[a-z]+)+-[0-9]:[0-9]{12}:key/(mrk-[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"
+    AllowedPattern: "^$|^arn:aws(-cn|-us-gov)?:kms:[a-z]{2}(-[a-z]+)+-[0-9]:[0-9]{12}:key/(mrk-[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"
     Description: >-
       Optional (the launch flag --ssm-kms-key). The KMS key your account pins
       for Session Manager encryption. When set, the role may use exactly this
@@ -172,7 +174,7 @@ Parameters:
     Default: ""
     # Mirrors cloud/host_policy.py _POLICY_ARN_RE and MAX_MANAGED_POLICIES: up to
     # eight comma-separated IAM policy ARNs, no wildcard, no comma in a name.
-    AllowedPattern: "^$|^arn:aws:iam::(aws|[0-9]{12}):policy/[A-Za-z0-9+=.@_/-]{1,512}(,arn:aws:iam::(aws|[0-9]{12}):policy/[A-Za-z0-9+=.@_/-]{1,512}){0,7}$"
+    AllowedPattern: "^$|^arn:aws(-cn|-us-gov)?:iam::(aws|[0-9]{12}):policy/[A-Za-z0-9+=.@_/-]{1,512}(,arn:aws(-cn|-us-gov)?:iam::(aws|[0-9]{12}):policy/[A-Za-z0-9+=.@_/-]{1,512}){0,7}$"
     Description: >-
       Managed policies the edition attaches to the instance role beside Session
       Manager's (the cloud_instance_policy seam). The launcher fills it; the
@@ -232,8 +234,8 @@ Resources:
         - HasExtraManagedPolicies
         - !Split
           - ","
-          - !Sub "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore,${ExtraManagedPolicyArns}"
-        - - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+          - !Sub "arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore,${ExtraManagedPolicyArns}"
+        - - !Sub "arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
       # Read-only access to just this launch's source object (when S3-sourced).
       # ARN derived from the deterministic launcher path, NOT SourceBucket/
       # SourceKey params (see the boundary statement above for why).
@@ -245,7 +247,7 @@ Resources:
               Statement:
                 - Effect: Allow
                   Action: s3:GetObject
-                  Resource: !Sub "arn:aws:s3:::kirocrew-src-${AWS::AccountId}-${AWS::Region}/${StackTag}/kirocrew-src.tar.gz"
+                  Resource: !Sub "arn:${AWS::Partition}:s3:::kirocrew-src-${AWS::AccountId}-${AWS::Region}/${StackTag}/kirocrew-src.tar.gz"
         - !Ref AWS::NoValue
       Tags:
         - { Key: "kirocrew:managed", Value: "true" }

@@ -166,13 +166,19 @@ def boundary_statements() -> list[dict[str, Any]]:
     return list(instance_policy()[1])
 
 
-def managed_policy_arns(account: str) -> list[str]:
+def managed_policy_arns(account: str, partition: str = "aws") -> list[str]:
     """The validated managed-policy ARNs for *account* (``{account}`` filled in).
 
     ``account="*"`` gives the account-agnostic form the printed launcher policy
-    uses, so one document still works in every account.
+    uses, so one document still works in every account. *partition* is the launch
+    region's (``iam.partition_for_region``); the edition writes ``arn:aws:``.
     """
-    return [arn.replace(ACCOUNT_PLACEHOLDER, account) for arn in instance_policy()[0]]
+    from kiro_crew.cloud import iam
+
+    return [
+        iam.in_partition(arn.replace(ACCOUNT_PLACEHOLDER, account), partition)
+        for arn in instance_policy()[0]
+    ]
 
 
 def require_managed_policies(arns: Sequence[str], profile: str, region: str) -> None:
@@ -213,7 +219,7 @@ def require_managed_policies(arns: Sequence[str], profile: str, region: str) -> 
         hint = (
             " Apply the current `kirocrew cloud iam-policy --host-policies` so the "
             "launcher may read it."
-            if code == "AccessDenied" and _addendum_grants_read()
+            if code == "AccessDenied" and _addendum_grants_read(region)
             else ""
         )
         logger.warning(
@@ -225,7 +231,7 @@ def require_managed_policies(arns: Sequence[str], profile: str, region: str) -> 
         )
 
 
-def _addendum_grants_read() -> bool:
+def _addendum_grants_read(region: str = "") -> bool:
     """Whether this build's ``--host-policies`` addendum carries the read.
 
     It does not when the read would take it past IAM's size cap, and then
@@ -233,4 +239,4 @@ def _addendum_grants_read() -> bool:
     """
     from kiro_crew.cloud import iam
 
-    return iam.grants_host_policy_read(iam.host_policy_document())
+    return iam.grants_host_policy_read(iam.host_policy_document(iam.partition_for_region(region)))
