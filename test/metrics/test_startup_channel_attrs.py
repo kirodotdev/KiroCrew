@@ -262,6 +262,7 @@ class TestPrefixDrift:
             session_mod.BACKGROUND_KEY,
             session_mod.HEARTBEAT_KEY,
             session_mod.CONSOLIDATE_KEY,
+            session_mod.WRITING_STYLE_KEY,
         ):
             assert telemetry_channel_of(key) != "other"
 

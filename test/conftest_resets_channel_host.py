@@ -35,12 +35,17 @@ def _forget_channel_host_start():
             boot._apply = None
             boot._listens = None
             boot._ui_call = None
+            boot._servers = None
         auto_boot = sys.modules.get("kiro_crew.channel_host.auto_boot")
         if auto_boot is not None:
             auto_boot.started_with_preview = False
         bm_boot = sys.modules.get("kiro_crew.channel_host.bot_messaging_boot")
         if bm_boot is not None:
             bm_boot.started_with_preview = False
+        bm = sys.modules.get("kiro_crew.channel_host.bot_messaging")
+        if bm is not None:
+            # ``delivered_chats.delivers_to`` reads the running Bot Messaging's host.
+            bm._RUNNING = None
         card_notice = sys.modules.get("kiro_crew.channel_host.card_notice")
         if card_notice is not None:
             # A turn one test left running must not take another test's card lines.

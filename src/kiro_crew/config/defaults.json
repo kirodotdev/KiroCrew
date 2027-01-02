@@ -68,7 +68,8 @@
     "@kirocrew-mate/decision_card",
     "@kirocrew-mate/decision_card_withdraw",
     "@kirocrew-mate/decision_card_list",
-    "@kirocrew-mate/command_picture"
+    "@kirocrew-mate/command_picture",
+    "@kirocrew-mate/restyle_as_owner"
   ],
   "resources": [
     "file://.kiro/steering/**/*.md"

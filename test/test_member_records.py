@@ -19,6 +19,7 @@ import pytest
 from kiro_crew import (
     member_goals,
     member_records,
+    member_writing_style,
     members,
     platform_compat,
     sandbox,
@@ -153,6 +154,7 @@ def test_the_spelled_names_match_their_owners() -> None:
         mate_pending_reports.KIND,
         protected_app_state.APP_UPDATE_TREES_KIND,
         remote_woken.KIND,
+        member_writing_style.WRITING_STYLE_KIND,
     )
     assert member_records.MIGRATED_KINDS == (
         members.RULES_DIR_NAME,

@@ -59,7 +59,7 @@ STARTS_NOTHING = frozenset("""
 
     update_self set_model set_approval_mode find_capabilities request_capabilities goal_read
     set_key_results offer_dashboard_page key_result_progress save_goal_report save_notes
-    memory_list propose_memory_changes
+    memory_list propose_memory_changes restyle_as_owner
 
     guide_list_actions guide_start guide_status guide_cancel list_change_kinds find_setting
     get_member_capabilities diagnose_settings propose_change get_change_status search_docs

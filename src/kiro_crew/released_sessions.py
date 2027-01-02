@@ -46,7 +46,7 @@ from typing import Any
 
 from kiro_crew import kas_record_files, platform_compat
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, fsync_dir
 from kiro_crew.config.paths import data_home
 
 logger = logging.getLogger(__name__)
@@ -150,11 +150,19 @@ def schedule(
     delay_secs: float,
     now: float | None = None,
     owner: str = "",
+    durable: bool = False,
 ) -> None:
     """Record that a session's record is to be deleted ``delay_secs`` from now.
 
     ``owner`` names the Kiro Crew transcript the record belongs to, so
     :func:`expedite` can make the delete due as soon as that transcript is gone.
+
+    ``durable`` also syncs to disk the entry's file, its folder and the data home that
+    names that folder, whoever made the folder, plus the parent of each folder the call
+    creates, so a power loss after the call cannot lose the entry. The chain ends at the
+    data home: its own entry in its parent is synced only when this call made it. Off
+    by default: only a writer that sends the record text it must not outlive pays for
+    those syncs.
 
     Raises ``OSError`` when the record cannot be stored and ``ValueError`` for an
     id that is not a safe file name. Either way the caller deletes the session's
@@ -171,17 +179,37 @@ def schedule(
     }
     if owner:
         entry["owner"] = owner
-    _write_entry(path, entry)
+    _write_entry(path, entry, durable=durable)
 
 
-def _write_entry(path: Path, entry: dict[str, Any]) -> None:
+def _write_entry(path: Path, entry: dict[str, Any], *, durable: bool = False) -> None:
     directory = path.parent
+    created = _missing_folders(directory) if durable else []
     directory.mkdir(parents=True, exist_ok=True)
     platform_compat.make_owner_only_dir(directory)
     platform_compat.restrict_dir_to_owner(directory)
     # ``atomic_write`` applies the owner-only lockdown to the temp file before any
     # content reaches it, so the entry never exists in a readable file.
-    atomic_write(path, json.dumps(entry), restrict_to_owner=True)
+    atomic_write(path, json.dumps(entry), restrict_to_owner=True, fsync=durable)
+    if durable:
+        # Quiet on Windows, which has no directory descriptor to sync. Another writer may
+        # have made the folder with no sync, so the data home that names it is synced
+        # every time. A folder made here is named only in its parent, so that parent is
+        # synced too.
+        chain = [directory, directory.parent]
+        chain += [folder.parent for folder in created if folder.parent not in chain]
+        for folder in chain:
+            fsync_dir(folder)
+
+
+def _missing_folders(directory: Path) -> list[Path]:
+    """*directory* and each ancestor of it that does not exist yet, deepest first."""
+    missing: list[Path] = []
+    folder = directory
+    while not folder.exists() and folder.parent != folder:
+        missing.append(folder)
+        folder = folder.parent
+    return missing
 
 
 def expedite(owners: Collection[str], *, now: float | None = None) -> int:

@@ -554,6 +554,9 @@ HARNESS_EXEMPT_SETS: dict[str, str] = {
     "ACP_BACKENDS_MCP_SILENCE_HOLDS_START": (
         "standard ACP: session/new is not answered while one mcpServers element is silent"
     ),
+    "ACP_BACKENDS_WRITING_STYLE": (
+        "Crew-side: KAS retries record deletion; Claude Code writes no transcript"
+    ),
     "ACP_BACKENDS_NO_MCP_INIT_FRAMES": "Crew-side: how long Crew drains after session/new",
     "ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS": (
         "standard ACP: available_commands_update and a /name session/prompt; "

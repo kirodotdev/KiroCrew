@@ -1,7 +1,8 @@
 """The session map's critical section and its file: the lock, the load, the flush and the write.
 
 ``_MAP_LOCK`` serializes every structural access to the map, ``_guarded`` holds it for one
-call, and ``batched_save`` holds it across a block that writes once on the way out. The file
+call, ``batched_save`` holds it across a block that writes once on the way out, and
+``lock_if_free`` holds it only when no other thread does. The file
 is read by ``_load``, and once more only after a failed load; every mutation reaches it through
 ``_save``, inline off the event loop or as a debounced deferred flush on it, whose snapshot is
 serialized under the lock and written in a worker thread. ``flush``, ``aflush`` and ``aclose``
@@ -80,6 +81,22 @@ def _guarded(fn: Callable[_P, _R]) -> Callable[_P, _R]:
             return fn(*args, **kwargs)
 
     return wrapper
+
+
+@contextmanager
+def lock_if_free(self: SessionMap) -> Iterator[bool]:
+    """Hold :data:`_MAP_LOCK` only when no other thread holds it; yields whether it does.
+
+    For a check on the event loop that may read the map but must not wait on a worker
+    thread's batch, which holds the lock across its whole-map write. Like
+    :func:`batched_save`, it is never held across an ``await``.
+    """
+    held = _MAP_LOCK.acquire(blocking=False)
+    try:
+        yield held
+    finally:
+        if held:
+            _MAP_LOCK.release()
 
 
 @contextmanager

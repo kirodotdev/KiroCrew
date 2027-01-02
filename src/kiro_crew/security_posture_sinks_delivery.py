@@ -1016,4 +1016,10 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "monitor_update) pass the URL and credential redactors before they are stored on the "
         "row and sent with its wakes, as the arm redacts them.",
     ),
+    (
+        "Writing-style rewrite responses",
+        "dashboard/handlers/member_restyle.py",
+        "The rewritten draft passes the context-aware credential redactor after the "
+        "post-answer admission check and before the route returns JSON.",
+    ),
 )

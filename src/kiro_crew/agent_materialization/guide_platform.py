@@ -7,7 +7,9 @@ crewmate's own record (``@kirocrew-mate`` with
 carry both; an existing spec is given each set ONCE, the way the defaults would
 have, so a user who later removes either keeps that choice. Each set has its own
 marker: an install that already received the guide still receives the mate set
-the first time it rebuilds on a build that ships it.
+the first time it rebuilds on a build that ships it. A tool that joins a set after
+installs received it gets a marker of its own: ``restyle_as_owner``
+(:func:`grant_restyle_once`).
 
 A spec that took the mate set before ``command_picture`` shipped gains that one
 grant, once, and only beside a ``decision_card`` grant the user still keeps
@@ -29,6 +31,10 @@ from kiro_crew import agent as agent_mod
 GUIDE_GRANT_MARKER = "guide_platform_granted.json"
 #: One-time marker for :func:`grant_mate_platform_once`, under the data home.
 MATE_GRANT_MARKER = "mate_platform_granted.json"
+#: One-time marker for :func:`grant_restyle_once`, under the data home. Its own: an
+#: install that received the mate set before ``restyle_as_owner`` joined it already has
+#: :data:`MATE_GRANT_MARKER`, so the mate set never grants that tool there.
+RESTYLE_GRANT_MARKER = "mate_restyle_granted.json"
 #: The edition servers :func:`grant_edition_refs_once` has offered, under the data home.
 EDITION_REFS_MARKER = "edition_mcp_refs_offered.json"
 
@@ -125,6 +131,42 @@ def grant_mate_platform_once(config: dict[str, Any], *, fresh_install: bool) -> 
 def mark_mate_platform_granted() -> None:
     """Record that :func:`grant_mate_platform_once` has run on a written spec."""
     _mark(MATE_GRANT_MARKER)
+
+
+def grant_restyle_once(config: dict[str, Any], *, fresh_install: bool) -> bool:
+    """``@kirocrew-mate/restyle_as_owner`` in ``allowedTools`` of an existing spec, once.
+
+    Only on a spec that still references ``@kirocrew-mate``: a user who took the
+    server off keeps that choice, and this grant waits for a rebuild that finds the
+    reference. Returns whether the grant is still to be recorded, as
+    :func:`_grant_platform_set_once` does.
+    """
+    if _marker(RESTYLE_GRANT_MARKER).exists():
+        return False
+    if fresh_install:
+        return True
+    server = agent_mod._MATE_SERVER
+    tools = [t for t in config.get("tools") or [] if isinstance(t, str)]
+    if server not in (config.get("mcpServers") or {}) or f"@{server}" not in tools:
+        return False
+    grant = f"@{server}/restyle_as_owner"
+    allowed = list(config.get("allowedTools") or [])
+    if grant not in allowed:
+        allowed.append(grant)
+        config["allowedTools"] = allowed
+        agent_mod.sel().log_api_access(
+            caller="system",
+            operation="mcp_tools_added",
+            outcome="ok",
+            source="install_agent",
+            resources=f"{grant} added to allowedTools (existing config upgrade)",
+        )
+    return True
+
+
+def mark_restyle_granted() -> None:
+    """Record that :func:`grant_restyle_once` has run on a written spec."""
+    _mark(RESTYLE_GRANT_MARKER)
 
 
 def _offered_edition_servers() -> set[str] | None:

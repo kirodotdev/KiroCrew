@@ -441,6 +441,26 @@ def test_a_crew_with_only_its_operator_is_personal(monkeypatch):
     assert memory_changes.crew_is_shared(MagicMock(owner_id=""), operator) is True
 
 
+@pytest.mark.parametrize("tailnet_on", [False, True])
+def test_an_unreadable_identity_allowlist_raises_only_from_the_strict_read(monkeypatch, tailnet_on):
+    from kiro_crew.dashboard.kiro_relay import ingress as relay_ingress
+    from kiro_crew.shared_crew import access, people
+    from kiro_crew.shared_crew.identity import local_operator_principal
+
+    monkeypatch.setattr(people, "registry", lambda: MagicMock(snapshot=lambda: []))
+    monkeypatch.setattr(relay_ingress, "_published_ingress", None)
+    operator = local_operator_principal("owner")
+    host = "crew.example.ts.net" if tailnet_on else ""
+    access.note_tailnet(enabled=tailnet_on, host=host, identity_config_unreadable=True)
+    try:
+        with pytest.raises(RuntimeError, match="team configuration"):
+            memory_changes.crew_is_shared_strict(MagicMock(owner_id=""), operator)
+        # The lenient read answers from the sharing paths, unreadable allowlist or not.
+        assert memory_changes.crew_is_shared(MagicMock(owner_id=""), operator) is tailnet_on
+    finally:
+        access._reset_setup_paths_for_tests()
+
+
 def test_a_team_crew_on_the_relay_is_shared_before_any_teammate_is_seen(monkeypatch):
     from kiro_crew.dashboard.kiro_relay import ingress as relay_ingress
     from kiro_crew.dashboard.kiro_relay.caller import CrewKind

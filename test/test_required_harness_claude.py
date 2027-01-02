@@ -4,7 +4,7 @@
 checks: the adapter version the handshake reported against the claim's range, the
 spec it projects, and the envelope Crew is about to send (``strictMcpConfig``, the
 ``tools`` option, the ``mcpServers`` array). The claude client runs it where it builds
-that envelope (``client_claude_session._harness_session_meta``), so a refusal comes
+that envelope (``client_claude_harness_seams._harness_session_meta``), so a refusal comes
 before ``session/new`` or ``session/load`` is sent. The warm pool never hands a
 required run a pooled child (``bypass_required_run``), and a required run's launch
 names the adapter's own Claude Code build whatever the owner's environment holds
@@ -256,7 +256,7 @@ class TestTheEnvelopeSeam:
         for name, count in sites.items():
             text = (src / name).read_text(encoding="utf-8")
             assert text.count("._harness_session_meta(") == count, name
-        body = (src / "client_claude_session.py").read_text(encoding="utf-8")
+        body = (src / "client_claude_harness_seams.py").read_text(encoding="utf-8")
         seam = body[body.index("def _harness_session_meta(") :]
         seam = seam[: seam.index("\ndef ")]
         assert "_check_claude_required_run(" in seam

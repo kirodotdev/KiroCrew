@@ -57,8 +57,8 @@ _lite_rewrites = {"begun": 0, "running": 0}
 #: Repairs in flight, held so a cancelled turn cannot drop one before it finishes.
 _lite_rewrite_tasks: set[asyncio.Task[None]] = set()
 
-#: ``_consolidate`` -> the session generation a background turn started there and the
-#: model it named. Every claim of the session moves the generation, so the record serves
+#: ``_consolidate`` and ``_writing_style`` -> the session generation a background turn
+#: started there and the model it named. Every claim of the session moves the generation, so the record serves
 #: that turn's check after its start and the next job on that session's check before it.
 _lite_start_models: dict[str, tuple[int, str]] = {}
 
@@ -749,7 +749,8 @@ async def repair_lite_spec(sessions: Any) -> None:
 async def _rewrite_lite_spec(sessions: Any) -> None:
     """Repair the ``kirocrew-lite`` spec, then reset the sessions that may have loaded the old one.
 
-    ``_bg`` and ``_consolidate`` outlive a turn and can start without the pre-spawn read
+    ``_bg``, ``_consolidate`` and ``_writing_style`` outlive a turn and can start without the
+    pre-spawn read
     (``_ensure_background``, the next conversation a turn opens), so either may still run
     on the old file; a turn running on one ends. Each reset is bounded, and one that
     raises or times out leaves its provider in ``_lite_resets_failed``
@@ -758,14 +759,20 @@ async def _rewrite_lite_spec(sessions: Any) -> None:
     cancelled meanwhile must not close it early. Raises nothing but a cancellation.
     """
     from kiro_crew.agent import repair_lite_agent_spec, reset_after_spec_repair
-    from kiro_crew.session import BACKGROUND_KEY, CONSOLIDATE_KEY  # circular import
+    from kiro_crew.session import (  # circular import
+        BACKGROUND_KEY,
+        CONSOLIDATE_KEY,
+        WRITING_STYLE_KEY,
+    )
 
     try:
         if await asyncio.to_thread(repair_lite_agent_spec):
             # Fixed keys: an ``_ensure_background`` start in flight is not yet in
             # ``session_keys()``, and the reset of ``_bg`` must still move its generation.
             await reset_after_spec_repair(
-                sessions, (BACKGROUND_KEY, CONSOLIDATE_KEY), _lite_resets_failed
+                sessions,
+                (BACKGROUND_KEY, CONSOLIDATE_KEY, WRITING_STYLE_KEY),
+                _lite_resets_failed,
             )
     finally:
         _lite_rewrites["running"] -= 1
@@ -939,6 +946,7 @@ async def background_turn(
         BACKGROUND_AGENT,
         BACKGROUND_KEY,
         CONSOLIDATE_KEY,
+        WRITING_STYLE_KEY,
     )
     from kiro_crew.session_background import leave_unanswered_prompt
 
@@ -1067,7 +1075,7 @@ async def background_turn(
         if memory_store:
             await _retire_member_call(sessions, key, memory_store, log)
         raise
-    if _new and key == CONSOLIDATE_KEY and "model" in create_kwargs:
+    if _new and key in (CONSOLIDATE_KEY, WRITING_STYLE_KEY) and "model" in create_kwargs:
         # Only a session this call started: ``_bg`` is started by the shared start
         # path, which does not take this model, so its start model is not known here.
         _lite_start_models[key] = (sessions.session_generation(key), create_kwargs["model"])

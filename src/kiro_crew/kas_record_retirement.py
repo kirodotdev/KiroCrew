@@ -8,8 +8,12 @@ good, and an index that only grows ends with an engine that cannot read it.
 
 The rule this module holds: a KAS record lives as long as Kiro Crew's own transcript
 of that chat or run, and ends once nothing in Kiro Crew can load it.
-Four paths call in here:
+Five paths call in here:
 
+- **A writing-style rewrite.** :func:`register_record_retirement` writes the
+  pending delete, synced to disk, before the rewrite prompt, with a delay past the
+  turn budget. The normal settlement still makes the same record due sooner after
+  the turn ends.
 - **A stateless cron run.** :func:`note_stateless_run_session` registers the run's
   session when the run claims it, as a ``released_sessions`` entry owned by the run
   key and due one transcript lifetime later. When ``cron_service.run_residue``
@@ -66,7 +70,9 @@ logger = logging.getLogger(__name__)
 _RUN_RECORD_GRACE_SECS = 86400.0
 
 
-def _schedule(session_id: str, *, delay_secs: float, owner: str = "") -> bool:
+def _schedule(
+    session_id: str, *, delay_secs: float, owner: str = "", durable: bool = False
+) -> bool:
     """Write one pending delete. False, logged, when it cannot be written."""
     if sandbox_launch_mark.launched_in_sandbox():
         # ``released-sessions/`` is masked in a sandboxed process: an entry written
@@ -74,12 +80,26 @@ def _schedule(session_id: str, *, delay_secs: float, owner: str = "") -> bool:
         return False
     try:
         released_sessions.schedule(
-            session_id, backend=ACP_BACKEND_KAS, delay_secs=delay_secs, owner=owner
+            session_id,
+            backend=ACP_BACKEND_KAS,
+            delay_secs=delay_secs,
+            owner=owner,
+            durable=durable,
         )
     except (OSError, ValueError):
         logger.warning("could not schedule the delete of KAS record %s", session_id, exc_info=True)
         return False
     return True
+
+
+def register_record_retirement(session_id: str, *, delay_secs: float) -> bool:
+    """Register one KAS session record for delayed deletion, synced to disk.
+
+    A writing-style rewrite writes it before its prompt, so a power loss after KAS
+    stores that prompt still leaves the entry. Blocking file I/O: call it off the event
+    loop. Returns whether the pending delete was written and synced.
+    """
+    return _schedule(session_id, delay_secs=delay_secs, durable=True)
 
 
 def note_stateless_run_session(session_key: str, provider: Any) -> bool:
