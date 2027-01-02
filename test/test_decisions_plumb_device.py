@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import io
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 from types import SimpleNamespace
@@ -129,7 +130,7 @@ def _host(files: Mapping[str, str | bytes], ram_gib: float = 184.7, sysconf: boo
     fake_os: Any = SimpleNamespace()
     if sysconf:
         fake_os.sysconf = lambda name: {"SC_PHYS_PAGES": pages, "SC_PAGE_SIZE": 4096}[name]
-    return {"open": fake_open, "os": fake_os}
+    return {"open": fake_open, "os": fake_os, "sys": SimpleNamespace(platform="linux")}
 
 
 def _dtype(device: str, files: Mapping[str, str | bytes], **host: Any) -> str:
@@ -209,6 +210,86 @@ def test_a_group_path_holding_each_kind_of_byte_is_read(kind: str) -> None:
     assert _dtype("cpu", files) == "bfloat16"
 
 
+def _job_limit_reader(job_limit: Any) -> Any:
+    """A stand-in for the ctypes job read: a limit in GiB, ``None``, or an error to raise."""
+
+    def read() -> int | None:
+        if isinstance(job_limit, BaseException):
+            raise job_limit
+        return None if job_limit is None else int(job_limit * _GIB)
+
+    return read
+
+
+def _windows_dtype(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    machine: str = "AMD64",
+    bf16: bool = False,
+    amx: bool = False,
+    ram_gib: float = 128,
+    psutil: str = "ok",
+    probes: str = "ok",
+    job_limit: Any = None,
+) -> str:
+    cpu = SimpleNamespace(
+        _is_avx512_bf16_supported=lambda: bf16, _is_amx_tile_supported=lambda: amx
+    )
+    if probes == "missing":
+        cpu = SimpleNamespace()
+    elif probes == "raise":
+        cpu._is_avx512_bf16_supported = lambda: (_ for _ in ()).throw(RuntimeError("cpuinfo"))
+    namespace = {
+        **_host({}, sysconf=False),
+        "sys": SimpleNamespace(platform="win32"),
+        "platform": SimpleNamespace(machine=lambda: machine),
+        "torch": SimpleNamespace(cpu=cpu),
+        "_windows_job_memory_limit": _job_limit_reader(job_limit),
+    }
+    total = int(ram_gib * _GIB)
+    fake_psutil = SimpleNamespace(virtual_memory=lambda: SimpleNamespace(total=total))
+    if psutil == "raise":
+        fake_psutil.virtual_memory = lambda: (_ for _ in ()).throw(RuntimeError("psutil"))
+    monkeypatch.setitem(sys.modules, "psutil", None if psutil == "missing" else fake_psutil)
+    return _load(_DTYPE_FNS, namespace, _CONSTANTS)["_dtype"]("cpu")
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        pytest.param({"ram_gib": 96}, id="96-gib-no-job-limit"),
+        pytest.param({"ram_gib": 128}, id="128-gib-no-job-limit"),
+        pytest.param({"job_limit": 24}, id="job-limit-at-the-peak"),
+        pytest.param({"job_limit": 83.2}, id="default-job-limit"),
+    ],
+)
+def test_windows_x86_without_native_bf16_that_holds_it_loads_float32(
+    monkeypatch: pytest.MonkeyPatch, host: dict[str, Any]
+) -> None:
+    assert _windows_dtype(monkeypatch, **host) == "float32"
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        pytest.param({"bf16": True}, id="bf16-core"),
+        pytest.param({"amx": True}, id="amx"),
+        pytest.param({"machine": "ARM64"}, id="arm64"),
+        pytest.param({"ram_gib": 95.9}, id="small-machine"),
+        pytest.param({"psutil": "missing"}, id="no-psutil"),
+        pytest.param({"psutil": "raise"}, id="psutil-raises"),
+        pytest.param({"probes": "missing"}, id="torch-without-probes"),
+        pytest.param({"probes": "raise"}, id="probe-raises"),
+        pytest.param({"job_limit": 20}, id="job-limit-below-the-peak"),
+        pytest.param({"job_limit": OSError("QueryInformationJobObject")}, id="job-unreadable"),
+    ],
+)
+def test_windows_keeps_bfloat16_unless_every_condition_holds(
+    monkeypatch: pytest.MonkeyPatch, host: dict[str, Any]
+) -> None:
+    assert _windows_dtype(monkeypatch, **host) == "bfloat16"
+
+
 def test_the_apple_gpu_keeps_bfloat16() -> None:
     assert _dtype("mps", _ROOMY) == "bfloat16"
 
@@ -227,8 +308,8 @@ def _load_model(
     namespace = {
         "torch": _torch(mps),
         "JevK5": _Model(fail_on, calls),
-        "sys": SimpleNamespace(stderr=log),
         **_host(files or {}),
+        "sys": SimpleNamespace(platform="linux", stderr=log),
     }
     loaded = _load(_DTYPE_FNS | {"_model_device", "_load_model"}, namespace, _CONSTANTS)
     return loaded["_load_model"]("/weights"), calls, log.getvalue()
@@ -275,3 +356,28 @@ def test_the_launcher_builds_its_model_through_the_device_choice() -> None:
     source = ast.unparse(_tree())
     assert "model = _load_model(args.weights)" in source
     assert "device='cpu', dtype=torch.bfloat16" not in source.replace('"', "'")
+
+
+def test_the_job_limit_read_uses_the_kernel_layout_platform_compat_uses() -> None:
+    """The launcher's copy of ``JOBOBJECT_EXTENDED_LIMIT_INFORMATION`` matches the shared one."""
+    import ctypes
+    from ctypes import wintypes
+
+    from kiro_crew.platform_compat_native import _JobObjectExtendedLimitInformation
+
+    reader = next(
+        node
+        for node in _tree().body
+        if isinstance(node, ast.FunctionDef) and node.name == "_windows_job_memory_limit"
+    )
+    classes = [node for node in reader.body if isinstance(node, ast.ClassDef)]
+    namespace: dict[str, Any] = {"ctypes": ctypes, "wintypes": wintypes}
+    code = compile(ast.Module(body=classes, type_ignores=[]), str(_PLUMB), "exec")
+    # Executes class definitions parsed from a tracked repository file, no external input.
+    # nosemgrep: python.lang.security.audit.exec-detected.exec-detected
+    exec(code, namespace)  # noqa: S102
+    ours, shared = namespace["_Extended"], _JobObjectExtendedLimitInformation
+    assert ctypes.sizeof(ours) == ctypes.sizeof(shared)
+    for field in ("ProcessMemoryLimit", "JobMemoryLimit"):
+        assert getattr(ours, field).offset == getattr(shared, field).offset
+    assert ours.BasicLimitInformation.offset == shared.BasicLimitInformation.offset
