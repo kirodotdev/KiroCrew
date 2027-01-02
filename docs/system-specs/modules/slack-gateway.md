@@ -113,12 +113,14 @@ apps nobody has asked for ([app-kit-platform](app-kit-platform.md) §7.5).
 **The MCP probe lets a person go first** (runtime fabric on,
 `dashboard/cautious_boot_fabric.py`). The start's own round of the probe starts a process for
 every local server, so it asks no further server while a person waits for a first word: their
-dashboard turn until its first stream event, a channel message until its prompt is built, or
-a chat they made less than `NEW_CHAT_SECS` (3 s) ago. Then it goes on where it was, and a
-start in which nobody writes holds nothing. The hold also ends for whoever needs the answers
-(`GET /api/mcp`, a caller that joins the round), at a stop or a restart, which asks no server
-it still held, and `HELD_MAX_SECS` (10 s) after the first server was held. A server with no
-stored tool names (`mcp_tool_names_store`) is never held, nor is a probe somebody asked for.
+dashboard turn until its first stream event, or a channel message until its prompt is built.
+Then it goes on where it was. A chat made less than `NEW_CHAT_SECS` (3 s) ago counts as a
+message on its way, also one the page makes by itself, so a new chat in which nobody writes
+holds the round for that long. A start with neither a message nor a new chat holds nothing.
+The hold also ends for whoever needs the answers (`GET /api/mcp`, a caller that joins the
+round), at a stop or a restart, which asks no server it still held, and `HELD_MAX_SECS`
+(10 s) after the first server was held. A server with no stored tool names
+(`mcp_tool_names_store`) is never held, nor is a probe somebody asked for.
 `run` does not wait for this round when the gateway serves the page: Slack connects beside
 it, and the background session and the warm pool start once the share pass is applied
 (`sessions_may_start`). The healthy-boot marker waits for the whole round, the hold included.

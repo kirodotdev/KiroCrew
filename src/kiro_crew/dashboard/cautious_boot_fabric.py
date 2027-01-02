@@ -4,7 +4,9 @@ Once the saved chats are back, the start asks every configured MCP server for it
 That starts a process for every local one, and a person who writes as soon as the gateway
 is ready shares the CPU with all of them: on four CPUs their first word comes two seconds
 later. So this round asks no further server while a person waits for a first word, and goes
-on where it was once that word is out. A start in which nobody writes holds nothing.
+on where it was once that word is out. A chat just made counts as a message on its way, also
+one the page makes by itself: with no message behind it, it holds the round for
+:data:`NEW_CHAT_SECS`. A start with neither holds nothing.
 
 What ends the wait:
 
@@ -43,8 +45,8 @@ logger = logging.getLogger(__name__)
 #: longest wait for a first word measured on a busy machine (9.1 s): the handshake costs
 #: that turn most in its second half, and a bound of 3 s made the word later than no hold.
 HELD_MAX_SECS = 10.0
-#: How long a chat that a person just made counts as a message on its way. Its first
-#: message comes up to 1.5 s behind the create while the start still runs.
+#: How long a chat just made counts as a message on its way. A person's first message comes
+#: up to 1.5 s behind the create while the start still runs.
 NEW_CHAT_SECS = 3.0
 
 _now = time.monotonic
@@ -53,7 +55,7 @@ _now = time.monotonic
 _ROUND: contextvars.ContextVar[_Round | None] = contextvars.ContextVar(
     "kirocrew_start_mcp_round", default=None
 )
-#: Until when a chat a person made on this loop counts as a message on its way.
+#: Until when a chat made on this loop counts as a message on its way.
 _NEW_CHAT_UNTIL: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, float] = (
     weakref.WeakKeyDictionary()
 )
@@ -130,7 +132,7 @@ def readings_wanted(task: asyncio.Task[None] | None) -> None:
 
 
 def new_chat(request: web.Request) -> None:
-    """A chat is being made: a person's counts as a message on its way for a while."""
+    """A chat is being made: one from the owner's page counts as a message on its way."""
     from kiro_crew.dashboard.request_priority import owner_start_priority
 
     if owner_start_priority(request) is StartPriority.FOREGROUND:
