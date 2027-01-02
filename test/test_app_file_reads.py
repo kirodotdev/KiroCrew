@@ -49,6 +49,8 @@ def test_only_a_manifest_that_cannot_hold_the_name_is_ruled_out(
     assert may_declare("declares", "config_keys")
     plain.write_text('{"config\\u005fkeys": ["spelled"]}', encoding="utf-8")
     assert may_declare("plain", "config_keys"), "an escape can spell the name"
+    plain.write_text('{"description": "a \\u2014 b"}', encoding="utf-8")
+    assert not may_declare("plain", "config_keys"), "a non-ASCII escape spells no ASCII name"
     plain.unlink()
     assert may_declare("plain", "config_keys"), "a file that cannot be read may hold it"
 

@@ -19,8 +19,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from kiro_crew.apps.manifest_contributes import SelectionActionConfig
-
 #: The grant family this module derives.
 SELECTION_ACTION_GRANT_FAMILIES = ("selectionActions",)
 
@@ -54,7 +52,12 @@ def _items(contributes: Any) -> list[dict[str, Any]]:
     for item in raw:
         if isinstance(item, dict):
             # A raw manifest dict: parse it the way install does, so the entry
-            # reads the resolved defaults rather than the author's spelling.
+            # reads the resolved defaults rather than the author's spelling. Deferred:
+            # the grant registry loads this module in each MCP helper.
+            from kiro_crew.apps.manifest_contributes import (  # noqa: PLC0415
+                SelectionActionConfig,
+            )
+
             item = SelectionActionConfig.from_dict(item)
         to_dict = getattr(item, "to_dict", None)
         if callable(to_dict):

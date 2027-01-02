@@ -187,8 +187,9 @@ def _owner_importers(sources: Iterable[tuple[Path, str]], root: Path) -> set[str
 #: first config load, each MCP helper included, and needs only the records owner's scan;
 #: through the facade it would load every lifecycle owner in each helper. A patch made
 #: through the facade still reaches it: the mirror writes every holder, and the import at
-#: the call reads what is there.
-CALL_TIME_READERS = frozenset({"config/validation.py"})
+#: the call reads what is there. ``apps.app_file_reads.may_declare`` is asked of every
+#: installed app by that scan, so it reads the records owner too.
+CALL_TIME_READERS = frozenset({"apps/app_file_reads.py", "config/validation.py"})
 
 
 def test_only_the_family_imports_an_owner() -> None:
