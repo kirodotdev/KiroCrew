@@ -813,3 +813,26 @@ def test_a_code_channels_board_is_still_posted_top_level_and_pinned(slack, monke
     assert slack.of("post_blocks")[0][2] is None  # no thread
     assert len(slack.of("add_pin")) == 1
     assert surface_store.store().get("C1").board_ts == "100.1"  # keyed by the channel, as before
+
+
+def test_thread_board_drain_returns_when_a_finished_refresh_is_still_registered():
+    """Same shape as the change-card drain: a finished refresh whose removal
+    callback has not run yet must not make drain() spin forever."""
+
+    async def _run() -> None:
+        async def _done() -> None:
+            return None
+
+        task = asyncio.create_task(_done())
+        await task
+        thread_board._tasks["room-drain-test"] = task
+        asyncio.get_running_loop().call_soon(
+            thread_board._tasks.pop, "room-drain-test", None
+        )
+        try:
+            await asyncio.wait_for(thread_board.drain(), 5)
+        finally:
+            thread_board._tasks.pop("room-drain-test", None)
+        assert "room-drain-test" not in thread_board._tasks
+
+    asyncio.run(_run())
