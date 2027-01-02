@@ -45,12 +45,15 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (
 from kiro_crew.agent_sdk.kas_subagent_runs import liveness_key
 from kiro_crew.dashboard.engine_subagent_cards import (
     ENGINE_TURN_FIELD,
+    DispatchRow,
     EngineRow,
     child_tool_frame,
+    dispatch_rows,
     engine_rows,
     engine_turn_key,
     remember_dispatch_tasks,
     turn_runs_engine_children,
+    turn_runs_on_kas,
 )
 from kiro_crew.dashboard.native_child_stop import STOP_REQUESTED
 from kiro_crew.dashboard.state import (
@@ -252,6 +255,10 @@ def _native_subagent_sync(state, slot, subagents, tracker, card_output=None) -> 
 
     An ``EngineRow`` is a KAS engine turn's own sub-agent
     (``dashboard.engine_subagent_cards.engine_rows``): its card is marked ``engine``.
+    A ``DispatchRow`` is a sub-agent a KAS session's agent dispatched outside such a
+    turn (``dispatch_rows``, in a KAS turn only): its record is marked ``dispatch``,
+    which lists the child's tool calls on the card, and the card's own frames carry
+    no mark.
     """
     if not isinstance(subagents, list):
         return
@@ -322,6 +329,8 @@ def _native_subagent_sync(state, slot, subagents, tracker, card_output=None) -> 
                 tracker[sid]["engine"] = True
                 if sub.get(ENGINE_TURN_FIELD):
                     tracker[sid][ENGINE_TURN_FIELD] = sub[ENGINE_TURN_FIELD]
+            if isinstance(sub, DispatchRow):
+                tracker[sid]["dispatch"] = True
             if isinstance(sub, BackgroundCardRow):
                 tracker[sid]["background"] = sub.get("background") is True
                 for key in ("label", "model"):
@@ -764,6 +773,9 @@ async def _on_subagent_list(turn: _ChatTurn, event) -> None:
     remember_dispatch_tasks(turn._engine_dispatch_tasks, _rows)
     if turn_runs_engine_children(turn):
         _rows = engine_rows(_rows, _native_tracker, engine_turn_key(turn))
+    elif turn_runs_on_kas(turn):
+        # A child the session's own agent dispatched: its card lists its calls.
+        _rows = dispatch_rows(_rows)
     _native_subagent_sync(state, slot, _rows, _native_tracker, _native_card_output)
     # A card opened again starts with no text, so its count goes too.
     for card in turn._native_card_output_len.keys() - _native_card_output.keys():
@@ -816,18 +828,21 @@ async def _on_subagent_activity(turn: _ChatTurn, event) -> None:
     # agent_message_chunk on this channel — surface it on the card.
     if _sid in _native_tracker and event.text:
         _native_card_text(turn, _sid, event.text)
-    # A KAS engine child's tool call reaches the turn only as this event, never as
-    # a flat tool event, so its card lists the call from here.
+    # A KAS child's tool call reaches the turn only as this event, never as a flat
+    # tool event, so its card lists the call from here: an engine child's, and a
+    # child the session's own agent dispatched (``dispatch_rows``). Only an engine
+    # card also takes the finished call's output.
     if _sid in _native_tracker and event.tool_call_id and event.title:
         _info = _native_tracker[_sid]
-        if _info.get("engine") and not _info.get("done"):
+        if (_info.get("engine") or _info.get("dispatch")) and not _info.get("done"):
             _frame = child_tool_frame(_info, event.tool_call_id, event.title)
             if _frame is not None:
                 turn.state.broadcast_ws(
                     "subagent_tool",
                     {"id": f"native:{_redact_tool_field(_sid)}", "slot": slot.key, **_frame},
                 )
-            _engine_child_result(turn, _sid, event)
+            if _info.get("engine"):
+                _engine_child_result(turn, _sid, event)
 
 
 def _engine_child_result(turn: _ChatTurn, sid: str, event) -> None:

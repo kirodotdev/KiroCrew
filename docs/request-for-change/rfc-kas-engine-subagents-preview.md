@@ -155,7 +155,7 @@ it.
 |---|---|---|
 | Default agent's dashboard chat on KAS | `spawn_sub_agents`, as on main | The engine's sub-agent tool, with `kirocrew-helper` (**head**) and up to 8 of the person's own agents (**next**). `spawn_sub_agents` leaves that agent's tool list, and the one contract sentence that named it names the engine's tool (**head**: `SPAWN_SUB_AGENTS_SENTENCE`, `ENGINE_SUB_AGENT_SENTENCE`) |
 | `spawn_run` | Unchanged | Unchanged for that chat and every other |
-| A person's own agent that mounts the engine's sub-agent tool | As on main, plus the holds below | The same |
+| A person's own agent that mounts the engine's sub-agent tool | As on main, plus the holds below. The card of each sub-agent it starts lists that child's tool calls and takes nothing else an engine child's card carries (`dispatch_rows` in `src/kiro_crew/dashboard/engine_subagent_cards.py`) | The same |
 | A `spawn_run` child on another agent, on KAS | Held to what every session above it refuses (**next**) | The same hold, and it runs unasked only what its founding chat runs unasked (**next**) |
 | An own agent whose `excludedTools` name the sub-agent tool | Starts no engine sub-agent (**head**: `deny_excluded_subagent_tool`) | Read as kiro-cli v3 reads it; the chat says so when it starts (**next**) |
 | Three `deniedCommands` forms that kiro-cli v3 reads wider than their text | As on main, plus hold 4 below | Read as kiro-cli v3 reads them; the session-start notice says what each refuses (**next**) |

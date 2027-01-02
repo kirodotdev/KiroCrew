@@ -2187,8 +2187,12 @@ session runs now, which is the record its permission stamps read; taken once per
 turn off the slot's live client) the card also
 carries what the engine reported and is marked `engine: true` on its
 `subagent_spawn`, `subagent_done` and replayed frames; a native card of any other
-turn (a custom or AIM agent's own KAS children, kiro-cli, Claude Code, codex) is
-drawn exactly as before. The preview's live value is not read: a chat keeps the
+turn (a custom or AIM agent's own KAS children, kiro-cli, Claude Code, codex)
+takes none of that: it carries no mark, no task or agent off the dispatch, no
+engine reason and no call's output, and it keeps its Cancel, its `(output in chat)`
+marker and its place off the composer's chip. One thing such a turn's KAS children
+share with an engine child is the list of their tool calls (below, *A dispatched
+child outside an engine turn*). The preview's live value is not read: a chat keeps the
 sub-agent path it was opened with, so a chat that mounted the tool keeps its engine
 cards after the preview is turned off, a chat registered with it off gains none when
 it is turned on, and a session registered again (a resume after a gateway restart)
@@ -2261,6 +2265,33 @@ The engine reports no credits, tokens, context use or model per child, so no fig
 for them is ever drawn. Tests: `test_engine_subagent_cards.py`,
 `test_engine_subagent_session_mount.py`, `test_engine_subagent_redaction.py`,
 `website/src/test/SubagentEngineChildren.test.tsx`.
+
+**A dispatched child outside an engine turn.** A chat whose own agent mounts the
+engine's sub-agent tool itself, and for which Kiro Crew mounted no helper, starts
+its children in the engine too: a person's own agent or one a tool installed, on
+either value of the preview, and any other agent whose file mounts the tool while
+no helper is mounted for it (one with saved capability choices, an app's). Their
+cards are not engine cards. A KAS child's tool call reaches the turn only as
+its activity event (`acp/session_handle_updates.py` returns that event alone for a
+child's nested tool frame), never as a flat tool event, so nothing else can list
+it. The card of such a child therefore lists each call from that event, when the
+engine reports the call: one `subagent_tool` frame per call with `tool_call_id` and
+`tool_count`, and `is_update` for a rename, built by the same `child_tool_frame`
+under the same bounds and the same display cut as an engine card's. That is the
+whole difference: the card's frames carry no `engine` mark, its task stays the
+dispatch's title (`Sub-agent: <agent>`), and a finished call's output is not put
+on it. Which card it is: in a turn whose session runs on KAS
+(`engine_subagent_cards.turn_runs_on_kas`), the one whose roster row the session
+handle wrote from a dispatch frame, which carries `dispatch_call`
+(`engine_subagent_cards.dispatch_rows` types such a row `DispatchRow`). Only Kiro
+Crew's KAS session handle writes that field. It is read off the row, and a roster a
+harness sends whole is not filtered for it, which is why a row is typed in a KAS
+turn only: a Claude Code or codex card is never typed, whatever its row carries,
+and is fed by its own harness's frames. A KAS roster that carried the field off
+the wire would have that child's card list the calls the engine reports for it;
+nothing but that list reads the mark. A pipeline stage's row names no dispatch, so
+a stage's card outside an engine turn lists no call. Tests:
+`test_kas_dispatched_child_card_tool_calls.py`, `test_engine_subagent_cards.py`.
 
 **The lasting record of a turn's engine sub-agents.** A marked card lives only in the
 slot's in-memory tracker (50 cards, an hour, gone at a gateway restart), and such a
@@ -4354,7 +4385,7 @@ The REST listing's app bound gates on the presence of the caller's app CLAIM, ne
 
 The record lives in its own top-level `panel-dismissals/` leaf of the data home, OUTSIDE the run folder, and deliberately NOT under `trust/`. A dismissal is an OWNER decision about what the panel hides, which makes it the same class of record as `crew-panels`, `crew-teams` and `tag-grants` — and each of those is its own top-level leaf precisely because `trust/` is a declared sandbox READ-WRITE exception (in-sandbox `verify_session_pid` reads `trust/sel_hmac.key` and the in-sandbox MCP servers append to the audit log). A record under `trust/` stays writable by a sandboxed command that builds the path at runtime, which command matching cannot catch because it has no literal path to match; the cleanup identities that live there are not a precedent for adding records to it. So the leaf is registered in four places, and because nothing in the code fails when one is missing, each is pinned by name in `TestTheDismissalStoreIsRegisteredEverywhereItMustBe`: `paths._CREW_SECRET_LEAVES` for the file gate, `sandbox._CREW_HIDDEN_LEAVES` for the bind mask, `_CREW_PRECREATE_HIDDEN_DIR_LEAVES` because the directory is created on the first dismissal and the mask loop SKIPS a name that does not exist, and `_CREW_NO_ALIAS_LEAVES` because a symlink would attach the mask to the target and leave the name writable. `state.json` and `tombstone.json`, by contrast, are agent-writable, so a marker kept in there would let a run hide its own card from every later rebuild. The write goes through `atomic_write(..., restrict_to_owner=True)` so the lockdown lands on the temp file before the payload and before the rename. The run FOLDER is deliberately left in place rather than deleted — `spawn_continue` reseeds its session map from that folder's `state.json`, so removing it to hide a card would also destroy a conversation the user can still continue, and would take the result text and the prune bookkeeping with it. The reader fails OPEN: an unreadable record yields no id, so a filesystem fault resurrects a dismissed card, which the user can dismiss again, rather than hiding a run nobody dismissed. Records are reclaimed with their folder at both removal sites (`delete_agent_folder` and `prune_stale_tombstones`), and `prune_orphan_panel_dismissals` sweeps once per prune cycle for a folder that left by some other route.
 
-Native subagents (kiro-cli's, KAS's, Claude Code's Agent tool on the claude backend, and Codex's native subagents on the codex harness) run inside the parent ACP turn and are owned by the parent dashboard slot. `DashboardState.native_subagent_snapshots()` replays running native cards as `subagent_snapshot` and recent terminal cards as `subagent_done`. A native `subagent_done` payload may include optional `task`, `agent`, and `result` fields, and a KAS engine sub-agent's frames carry `engine: true` and `engine_turn` (above, *What the dashboard shows for a KAS engine sub-agent*). `result` is a redacted output tail bounded to 8,000 characters, with an explicit truncation marker when earlier output was dropped. Running output retained for replay is bounded to 40,000 characters, with an 80,000-character hard accumulation ceiling. Terminal native records are retained globally up to 50 cards for at most one hour. `DELETE /api/spawn/native:<id>` stops a running card, which is still in `_native_cards`; every completion path unregisters a card from there, so a finished one is dismissed instead: `DashboardState.dismiss_native_subagent` marks its slot's terminal record `dismissed`, the replay skips it, the dismissal is audited under `spawn.dismiss`, and the answer is `{"ok": true, "cancelled": false, "dismissed": true}`. Like the persisted-run dismissal, it refuses an app token, or a request with no app claim, with `403 app_token_forbidden`. The record is marked rather than removed because while the parent turn runs the tracker is the roster reconciler's own dict, and a removed session id that a later `list_update` still lists would be drawn as a new card. An id no slot holds as a finished card answers 404, and a native card from an earlier turn is one: the next turn's start drops that turn's records. Nothing can draw such a card again, so the Subagents panel's "Dismiss done" treats a 404 as already cleared and shows its warning only for any other refusal, such as the `503 dismissal_unwritable` of a persisted run whose dismissal did not land. The client treats `done`, `error` and `stopped` as monotonic terminal states, so a stale running snapshot interleaved after a live completion or stop cannot demote the card. The one exception is a `stopped` card that approval reconciliation retired because no process was found: a snapshot naming that run proves it launched, so it may revive the card.
+Native subagents (kiro-cli's, KAS's, Claude Code's Agent tool on the claude backend, and Codex's native subagents on the codex harness) run inside the parent ACP turn and are owned by the parent dashboard slot. `DashboardState.native_subagent_snapshots()` replays running native cards as `subagent_snapshot` and recent terminal cards as `subagent_done`. A native `subagent_done` payload may include optional `task`, `agent`, and `result` fields, and a KAS engine sub-agent's frames carry `engine: true` and `engine_turn` (above, *What the dashboard shows for a KAS engine sub-agent*). A running card that lists its child's tool calls (an engine card, and the card of a child a KAS session's own agent dispatched) replays `tool_count` and `last_tool_call_id` beside `last_tool`, so a reconnect keeps the list's newest row and its count. `result` is a redacted output tail bounded to 8,000 characters, with an explicit truncation marker when earlier output was dropped. Running output retained for replay is bounded to 40,000 characters, with an 80,000-character hard accumulation ceiling. Terminal native records are retained globally up to 50 cards for at most one hour. `DELETE /api/spawn/native:<id>` stops a running card, which is still in `_native_cards`; every completion path unregisters a card from there, so a finished one is dismissed instead: `DashboardState.dismiss_native_subagent` marks its slot's terminal record `dismissed`, the replay skips it, the dismissal is audited under `spawn.dismiss`, and the answer is `{"ok": true, "cancelled": false, "dismissed": true}`. Like the persisted-run dismissal, it refuses an app token, or a request with no app claim, with `403 app_token_forbidden`. The record is marked rather than removed because while the parent turn runs the tracker is the roster reconciler's own dict, and a removed session id that a later `list_update` still lists would be drawn as a new card. An id no slot holds as a finished card answers 404, and a native card from an earlier turn is one: the next turn's start drops that turn's records. Nothing can draw such a card again, so the Subagents panel's "Dismiss done" treats a 404 as already cleared and shows its warning only for any other refusal, such as the `503 dismissal_unwritable` of a persisted run whose dismissal did not land. The client treats `done`, `error` and `stopped` as monotonic terminal states, so a stale running snapshot interleaved after a live completion or stop cannot demote the card. The one exception is a `stopped` card that approval reconciliation retired because no process was found: a snapshot naming that run proves it launched, so it may revive the card.
 
 Claude Code's Workflow agents are native subagents too; a Workflow agent's card outlives the turn while its run lasts (below, under *MCP Tool: `spawn_sub_agents`*).
 
