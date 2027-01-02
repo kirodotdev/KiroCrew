@@ -12,6 +12,9 @@ chain from a gap in it. :func:`process_ancestry` can, on every platform:
 * Windows reads ``NtQuerySystemInformation(SystemProcessInformation)``: one snapshot
   with each process's parent and creation time, which opens no process and so also
   covers those of the system.
+
+:func:`child_map_below` is the way down, on Linux: everything below a few processes,
+without reading the others.
 """
 
 from __future__ import annotations
@@ -20,10 +23,12 @@ import ctypes
 import errno
 import os
 import sys
+from collections.abc import Iterable
 
 from kiro_crew.platform_compat_proctable import (
     _DARWIN_PROC_BSDSHORTINFO_SIZE,
     _DARWIN_PROC_PIDT_SHORTBSDINFO,
+    _PROC_READ_CHUNK,
     _darwin_libproc_handle,
 )
 
@@ -64,6 +69,88 @@ def process_ancestry(pid: int) -> list[int]:
             return chain
         previous = chain
     raise OSError(f"the parents of process {pid} could not be read")
+
+
+def child_map_below(roots: Iterable[int]) -> dict[int, list[int]] | None:
+    """The children and the session members of *roots* and of everything below them.
+
+    The part of ``proc_child_map(session_members=True)`` that *roots* reach. Linux only.
+    Only the processes below them are read: ``getsid`` answers for the others, and it
+    opens no file and keeps the GIL, so a busy gateway does not wait once per process.
+
+    The kernel may leave out a child while an earlier one in its list exits, or while the
+    thread that started it does. Two equal walks in a row rule that out: whatever left
+    between two reads is in the first walk and not in the second. ``None`` when a process
+    could not be read or the walks keep differing: read the whole table instead.
+    """
+    roots = list(roots)
+    previous: dict[int, list[int]] | None = None
+    for _ in range(_WALKS):
+        try:
+            found = _walk_down(roots)
+        except (OSError, ValueError):
+            found = None
+        if found is not None and found == previous:
+            return found
+        previous = found
+    return None
+
+
+def _walk_down(roots: list[int]) -> dict[int, list[int]]:
+    """One walk down from *roots*. Raises ``OSError`` when a process below them has gone."""
+    listed: set[int] = set()
+    members: dict[int, set[int]] = {}
+    for name in os.listdir(_PROC):
+        if name.isdigit():
+            pid = int(name)
+            try:
+                leader = os.getsid(pid)
+            except ProcessLookupError:
+                continue  # Exited since the listing.
+            listed.add(pid)
+            if leader != pid:
+                members.setdefault(leader, set()).add(pid)
+    found: dict[int, list[int]] = {}
+    frontier = list(roots)
+    while frontier:
+        pid = frontier.pop()
+        if pid in found:
+            continue
+        below = set(members.get(pid, ()))
+        # A root may have exited and left its session behind: it has no children to read.
+        if pid in listed or pid not in roots or not _is_gone(pid):
+            for thread in os.listdir(f"{_PROC}/{pid}/task"):
+                children = _read_children(f"{_PROC}/{pid}/task/{thread}/children")
+                below.update(map(int, children.split()))
+        found[pid] = sorted(below)
+        frontier += below
+    return found
+
+
+def _read_children(path: str) -> bytes:
+    """A ``task/<tid>/children`` file whole, read until ``os.read`` returns nothing.
+
+    The kernel serves the list a page at a time, so one read of a long list stops short
+    of its end. ``os.open`` / ``os.read`` / ``os.close`` for the reason
+    ``platform_compat_proctable._read_proc_file`` gives. Raises ``OSError`` as ``open`` does.
+    """
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        chunks = []
+        while chunk := os.read(fd, _PROC_READ_CHUNK):
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+    return b"".join(chunks)
+
+
+def _is_gone(pid: int) -> bool:
+    """Whether no process has *pid*; one that ``hidepid=`` hides is not gone."""
+    try:
+        os.getsid(pid)
+    except ProcessLookupError:
+        return True
+    return False
 
 
 def _posix_walk(pid: int) -> list[int] | None:

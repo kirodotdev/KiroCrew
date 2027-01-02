@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from typing import Any, Protocol
 
+from kiro_crew.portable_events.api import Fault
+
 #: The type of every event a match sends.
 TYPE_MATCH = "kiro.event.match"
 #: The ``data`` version of the events this build sends.
@@ -58,6 +60,15 @@ class Refused(Exception):
         self.reason = reason
 
 
+class KeyUnreadable(Fault):
+    """``Fault("unavailable")`` from a signer that will not build an event unsigned: this
+    process cannot read the signing key. The send stays owed; the sender can tell it from
+    an inbox that is away."""
+
+    def __init__(self) -> None:
+        super().__init__("unavailable")
+
+
 class Sender(Protocol):
     """Where events go: ``portable_events.api.Port.send``, nothing more."""
 
@@ -72,3 +83,20 @@ class EventPort(Protocol):
 
     def delete(self, *, id: str) -> None:
         """End the row. Unknown ids are a no-op."""
+
+    def get(self, id: str) -> dict[str, Any] | None:
+        """Row *id*, or None."""
+
+    def page(
+        self,
+        *,
+        owner: str,
+        after: str | None = None,
+        to: str | None = None,
+        kind: str | None = None,
+    ) -> dict[str, Any]:
+        """``{rows, next}``: *owner*'s rows by id, :data:`PAGE_ROWS` a page, only those sending
+        to *to* and of source *kind* when given; pass ``next`` as *after*."""
+
+    def set_health(self, id: str, health: str, reason: str = "") -> bool:
+        """Set row *id*'s health (one of :data:`HEALTHS`); False when the row is gone."""

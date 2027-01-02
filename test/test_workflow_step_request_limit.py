@@ -127,12 +127,17 @@ async def test_a_step_refused_after_output_again_and_again_still_answers(step) -
         [*_tools(1), _refused()],
         *[[_refused()] for _ in range(TRANSIENT_RETRIES)],
         [_text("3"), _refused()],
-        [_text("}"), _END],
+        [_text("}"), *_tools(1), _refused()],
+        [_text("| File |\n|---|\n"), *_tools(1), _refused()],
+        [_text("| a.py |"), *_tools(1), _refused()],
+        [_text("\n| b.py |"), _END],
     )
 
-    # What the prompts said reads as one reply: a cut inside a value stays inside it.
-    assert await step(session) == '{"files": 3}'
-    refused = 3 + TRANSIENT_RETRIES
+    # What the prompts said reads as one reply: a cut inside a value stays inside it, and
+    # what follows a tool call is a message of its own, as in a step that was not refused:
+    # a blank line parts them, unless a line already ends there, as in a table.
+    assert await step(session) == '{"files": 3}\n\n| File |\n|---|\n| a.py |\n| b.py |'
+    refused = 6 + TRANSIENT_RETRIES
     assert session.prompts == [_TASK, *[_TRANSIENT_CONTINUE_MSG] * refused]
     # A continue that brought nothing is taken back before the next one.
     assert session.discarded == TRANSIENT_RETRIES

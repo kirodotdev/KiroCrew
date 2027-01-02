@@ -293,6 +293,27 @@ def turn_started(
     return Step(kept)
 
 
+def wake_taken(state: Mapping[str, Any], occurrence: str, *, now: float) -> dict[str, Any] | None:
+    """The inbox took the wake *occurrence*, which no turn took yet: its completion is owed
+    by a deadline from *now*, so the time it waited in the outbox (a signing key this
+    process cannot read, until a restart) is not counted against it. None for any other
+    wake."""
+    kept = dict(state)
+    monitor = watch_of(kept)
+    flight = kept.get(FLIGHT)
+    if (
+        monitor is None
+        or not monitor.wake_in_flight
+        or not isinstance(flight, dict)
+        or flight.get("occurrence") != occurrence
+        or flight.get("chat")
+    ):
+        return None
+    monitor.completion_evidence_deadline = now + MONITOR_COMPLETION_EVIDENCE_TIMEOUT_SECS
+    kept[STATE] = _dumped(monitor)
+    return kept
+
+
 def wake_refused(state: Mapping[str, Any], occurrence: str, *, now: float) -> Step | None:
     """The inbox refused the wake *occurrence* for good before any turn took it: the
     watch stops, as a structured monitor whose wake could not be dispatched stops

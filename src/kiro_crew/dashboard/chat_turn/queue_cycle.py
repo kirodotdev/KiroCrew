@@ -913,7 +913,9 @@ def _note_owner_wake_end(
 ) -> None:
     """Tell the owner's wake that ran as this turn, if one did, how it ended."""
     try:
-        from kiro_crew.dashboard import crew_api_owner_bot_wake
+        from kiro_crew.dashboard import crew_api_owner_bot_wake, wake_lineage
+
+        wake_lineage.note_turn_end(state, slot, actor=turn_exit.actor, turn_id=turn_exit.turn_id)
 
         crew_api_owner_bot_wake.note_turn_end(
             state,
@@ -1004,7 +1006,9 @@ async def _end_turn_tail(
             # full cold start the eager path exists to hide. Keyed on what
             # actually tore down, not on what was queued -- a discard left armed
             # behind attached sub-agents changed nothing to respawn for.
-            if await _consume_pending_reset(state, slot, allow_discard=True, own_turn=True):
+            if await _consume_pending_reset(
+                state, slot, allow_discard=True, own_turn=True, holds_for_jobs=True
+            ):
                 schedule_eager_spawn(state, slot, start_priority=outcome.start_priority)
         except Exception:
             logger.debug("_consume_pending_reset failed", exc_info=True)

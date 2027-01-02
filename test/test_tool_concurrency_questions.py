@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import importlib.util
+import json
 import sqlite3
 import sys
 from types import ModuleType, SimpleNamespace
@@ -58,6 +59,8 @@ def test_every_call_of_a_run_asks_a_question_no_earlier_call_asked(
     # Windows has no load average.
     monkeypatch.setattr(bench.os, "getloadavg", lambda: (0.0, 0.0, 0.0), raising=False)
     monkeypatch.setattr(bench, "_gateway_answered", lambda _log: 0)
+    # No gateway here, so no chat history index to wait for.
+    monkeypatch.setattr(bench, "await_history_indexed", lambda _sessions: 0.0)
     args = SimpleNamespace(index_mode="off", shapes="per-session,one-server", rounds=5)
     gateway = SimpleNamespace(proc=SimpleNamespace(pid=UNALLOCATABLE_PID), home=tmp_path)
     report: dict = {"rows": []}
@@ -85,6 +88,31 @@ def test_a_search_is_keyword_only_only_when_the_tool_says_so(agent):
     assert not agent.keyword_only(_answer("hit one"))
     assert not agent.keyword_only({"error": {"message": "keyword results only"}})
     assert not agent.keyword_only(None)
+
+
+def test_a_recall_is_words_only_when_its_notice_says_so(agent):
+    def recall(*cosines, notice=None) -> dict:
+        rows = [{"retrieval": {"cosine": value}} for value in cosines]
+        payload: dict = {"retrieval": {"facts": rows[:1], "episodes": rows[1:]}}
+        if notice is not None:
+            payload["recall_notice"] = notice
+        return _answer(json.dumps(payload))
+
+    def flags(words_only, estimate, empty) -> dict:
+        return {"words_only": words_only, "words_only_est": estimate, "recall_empty": empty}
+
+    notice = agent.WORDS_ONLY_NOTICE
+    # The notice counts with or without rows, and beside another notice.
+    assert agent.recall_words_only(recall(notice=notice)) == flags(True, False, True)
+    assert agent.recall_words_only(recall(None, notice="Provider. " + notice)) == flags(
+        True, True, False
+    )
+    # No notice: rows without a cosine are only the estimate for an older target.
+    assert agent.recall_words_only(recall(None, None)) == flags(False, True, False)
+    assert agent.recall_words_only(recall(None, 0.61)) == flags(False, False, False)
+    assert agent.recall_words_only(recall()) == flags(False, False, True)
+    assert agent.recall_words_only(_answer("Knowledge Library (reference):")) == {}
+    assert agent.recall_words_only(None) == {}
 
 
 def test_a_write_names_its_round_and_a_search_keeps_its_question(bench):

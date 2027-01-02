@@ -19,6 +19,7 @@ import type {
   KasStepEntry,
 } from '../../../api/client'
 import type { ChatMessage } from '../../../types'
+import { fmtTimeNumeric } from '../../../i18n/format'
 import { i18nT } from '../../../i18n/t'
 import { sessionAllowLabel } from '../../chat-input/sessionAllow'
 
@@ -152,18 +153,6 @@ export interface KasRunControlOffer {
 export const ROW_BUTTONS = 2
 
 /**
- * A row's controls split into its buttons and the rest, which go under the
- * row's one menu: every control when they all fit the row's places, else only
- * `primary` (the first control when not given), so the row holds that button
- * and the menu's trigger. Each list keeps the given order.
- */
-export function splitRow<T>(items: readonly T[], primary: T | undefined = items[0]): { shown: T[]; more: T[] } {
-  if (items.length <= ROW_BUTTONS) return { shown: [...items], more: [] }
-  const lead = primary !== undefined && items.includes(primary) ? primary : items[0]
-  return { shown: [lead], more: items.filter(item => item !== lead) }
-}
-
-/**
  * The controls `row` offers on a surface, in the order they take the row's
  * button places: the primary (Pause, Resume, the inert Pausing, or Respond in
  * chat), Reconnect, Stop, Retry failed steps, Run again, Open chat, Delete.
@@ -217,12 +206,38 @@ export function isRejectOption(option: Pick<KasApprovalOption, 'kind'>): boolean
 }
 
 /**
- * An approval's options split into its buttons and the rest, which go under a
- * "More answers" menu (`splitRow`): both of two options, else the first allow
- * (the option drawn primary) alone, each list in the offered order.
+ * An approval's options split into its row of buttons and the rest, which go
+ * under the "More answers" menu in the card's title row: both of two options,
+ * else the first allow (the option drawn primary) and the first reject, each
+ * list in the offered order.
  */
 export function approvalButtonOptions<T extends Pick<KasApprovalOption, 'kind'>>(options: readonly T[]): { shown: T[]; more: T[] } {
-  return splitRow(options, options.find(o => !isRejectOption(o)))
+  if (options.length <= ROW_BUTTONS) return { shown: [...options], more: [] }
+  const pair = [options.find(o => !isRejectOption(o)), options.find(isRejectOption)]
+  return { shown: options.filter(o => pair.includes(o)), more: options.filter(o => !pair.includes(o)) }
+}
+
+/**
+ * Who asks, for an approval card's title: the step, after its run's title (and
+ * what tells that run from its twin) where the card stands outside the run's
+ * own view. A plan has no step, so inside its run it needs no name. Null when
+ * the run is not known yet.
+ */
+export function approvalAsker(
+  approval: Pick<KasApproval, 'isPlan' | 'nodeId'>,
+  row: KasRunRow | undefined,
+  outside: { mark?: string } | null = null,
+): string | null {
+  if (!row) return null
+  const run = outside ? [runTitle(row), outside.mark] : []
+  return [...run, approval.isPlan ? null : stepName(row.nodes, approval.nodeId)].filter(Boolean).join(' · ') || null
+}
+
+/** True when the request's title only repeats its command, whole or cut short, as Kiro Agent titles a shell call. */
+export function titleRepeatsCommand(approval: Pick<KasApproval, 'title' | 'command'>): boolean {
+  const flat = (text: string) => text.replace(/\s+/g, ' ').trim()
+  const title = flat(approval.title).replace(/\s*(…|\.\.\.)$/, '')
+  return !!title && !!approval.command && flat(approval.command).startsWith(title)
 }
 
 /**
@@ -310,6 +325,31 @@ export function splitRuns(rows: readonly KasRunRow[]): { live: KasRunRow[]; done
 /** A run's heading: its own name, else its workflow's, else its id. */
 export function runTitle(row: Pick<KasRunRow, 'name' | 'workflowName' | 'workflowId'>): string {
   return row.name || row.workflowName || row.workflowId
+}
+
+/** When the run began, to the second, as a row and its confirms name it; null when unknown. */
+export function runStartClock(row: Pick<KasRunRow, 'startedAt' | 'createdAt'>): string | null {
+  const started = runStartedAt(row)
+  return started ? fmtTimeNumeric(started) : null
+}
+
+/**
+ * What tells apart the runs of `rows` that share a title, by workflow id: the
+ * time each began, with the end of its id beside it when two began in the same
+ * second. A run whose title is its own has no entry.
+ */
+export function twinMarks(rows: readonly KasRunRow[]): ReadonlyMap<string, string> {
+  const count = (keys: string[]) => keys.reduce((n, key) => n.set(key, (n.get(key) ?? 0) + 1), new Map<string, number>())
+  const face = (row: KasRunRow) => JSON.stringify([runTitle(row), runStartClock(row)])
+  const titles = count(rows.map(runTitle))
+  const faces = count(rows.map(face))
+  const marks = new Map<string, string>()
+  for (const row of rows) {
+    if ((titles.get(runTitle(row)) ?? 0) < 2) continue
+    const tail = (faces.get(face(row)) ?? 0) > 1 ? row.workflowId.slice(-4) : null
+    marks.set(row.workflowId, [runStartClock(row), tail].filter(Boolean).join(' · ') || row.workflowId)
+  }
+  return marks
 }
 
 // ── IDE-style run card / rail helpers ──
@@ -936,6 +976,33 @@ export function stepDisplayLabel(nodes: readonly KasRunNode[], nodeId: string | 
  */
 export function stepName(nodes: readonly KasRunNode[], nodeId: string): string {
   return stepDisplayLabel(nodes, nodeId, findNode(nodes, nodeId)?.label || nodeId)
+}
+
+/**
+ * The run's nodes with what the person is asked marked on the step that asks. Kiro Agent's
+ * own wait mark (`waitingFor`) can come after the request or question is on screen, and until
+ * then the step would read as in progress right under it. A request names its step by id
+ * alone, so it marks the instance that runs.
+ */
+export function withHeldAsks(
+  nodes: KasRunNode[],
+  approvals: readonly Pick<KasApproval, 'isPlan' | 'nodeId'>[],
+  questions: readonly Pick<KasQuestion, 'nodeId' | 'path'>[],
+): KasRunNode[] {
+  const requests = new Set(approvals.filter(a => !a.isPlan).map(a => a.nodeId))
+  if (requests.size === 0 && questions.length === 0) return nodes
+  const mark = (node: KasRunNode): KasRunNode => {
+    const live = node.type === 'step' && node.status === 'running' && !node.waitingFor
+    const asked = live && questions.some(q => (q.path ? q.path === node.path : q.nodeId === node.id))
+    const waitingFor = live && requests.has(node.id) ? 'approval' : asked ? 'input' : node.waitingFor
+    return {
+      ...node,
+      waitingFor,
+      children: node.children.map(mark),
+      iterations: node.iterations?.map(pass => ({ ...pass, children: pass.children.map(mark) })),
+    }
+  }
+  return nodes.map(mark)
 }
 
 /** The open question-tool asks of one run. */

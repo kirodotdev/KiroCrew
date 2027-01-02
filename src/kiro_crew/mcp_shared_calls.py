@@ -157,6 +157,16 @@ class DeferredTool:
         """
         return None
 
+    def committed(self) -> bool:
+        """True once a step has begun a change a cancel cannot take back (a write).
+
+        Read by the dispatch loop when a cancel landed while a step ran and that
+        step returned text: a committed call is answered and audited as it ran,
+        so the log never says ``cancelled`` for a call that wrote. ``False`` (the
+        default) drops the text, as for any cancelled call.
+        """
+        return False
+
     def on_settled(self, text: str) -> None:
         """Hook run by whoever drives the steps, once, with the text that
         settled the call, AFTER it has decided the call was not cancelled.
@@ -247,6 +257,9 @@ class _MappedDeferred(DeferredTool):
     def abandon(self) -> str | None:
         text = self._inner.abandon()
         return None if text is None else self._fn(text)
+
+    def committed(self) -> bool:
+        return self._inner.committed()
 
     def on_settled(self, text: str) -> None:
         self._inner.on_settled(text)
@@ -616,9 +629,9 @@ def call_tool_with_logging(
         # error" is known, rather than centrally where the real marker lives.
         return f"Error: {neutralize_markers(str(e))}"
 
-    from kiro_crew.remote_turn import tool_refusal, unidentified_refusal
+    from kiro_crew.remote_turn import tool_refusal, unidentified_refusal, woken_refusal
 
-    refused = tool_refusal(name, session_key) or unidentified_refusal(name)
+    refused = tool_refusal(name, session_key) or unidentified_refusal(name) or woken_refusal(name)
     result = refused or inner_fn(name, args)
     # Redact the serialized args before they land in the SEL audit resources.
     # Tool args can carry agent-supplied free text (e.g. artifact_post_comment
@@ -681,6 +694,9 @@ class _AuditedDeferred(DeferredTool):
 
     def abandon(self) -> str | None:
         return self._inner.abandon()
+
+    def committed(self) -> bool:
+        return self._inner.committed()
 
     def on_settled(self, text: str) -> None:
         self._inner.on_settled(text)

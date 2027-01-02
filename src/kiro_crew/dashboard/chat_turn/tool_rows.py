@@ -77,7 +77,10 @@ if TYPE_CHECKING:
         _redact_display_text,
         _reject_after_cancel,
     )
-    from kiro_crew.dashboard.chat_turn.file_change_shapes import _client_cwd, _snapshot_tool_writes
+    from kiro_crew.dashboard.chat_turn.file_change_shapes import (
+        _client_cwd,
+        _snapshots_before_write,
+    )
     from kiro_crew.dashboard.chat_turn.file_changes import (
         _failed_write_entries,
         _record_turn_snapshot,
@@ -1013,9 +1016,7 @@ async def _write_tool_call(turn: _ChatTurn, event) -> None:
     # flushed to assistant message meta in _flush_file_changes on turn end.
     # Prefer the in-band diff_old_text from the ACP content block
     # (authoritative) over a disk read which races with the write.
-    # Offloaded: strReplace reconstruction reads the file from
-    # disk, and a slow/hung filesystem must not stall the loop.
-    _file_snapshots = await asyncio.to_thread(_snapshot_tool_writes, event, _client_cwd(client))
+    _file_snapshots = await _snapshots_before_write(event, _client_cwd(client))
     for _file_snapshot in _file_snapshots:
         _record_turn_snapshot(
             slot,
@@ -1277,11 +1278,8 @@ async def _on_tool_call_update(turn: _ChatTurn, event) -> None:
         # taken there; this is the first event with the file path.
         # Prefer the in-band diff_old_text from the ACP content
         # block (authoritative) over a disk read which races with
-        # the write. Offloaded: reconstruction reads from disk and
-        # a slow/hung filesystem must not stall the loop.
-        _file_snapshots_upd = await asyncio.to_thread(
-            _snapshot_tool_writes, event, _client_cwd(turn.client)
-        )
+        # the write.
+        _file_snapshots_upd = await _snapshots_before_write(event, _client_cwd(turn.client))
         for _file_snapshot_upd in _file_snapshots_upd:
             _record_turn_snapshot(
                 slot,

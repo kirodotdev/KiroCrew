@@ -29,6 +29,7 @@ const { BrowserWindow, screen } = require("electron");
 
 const { mochiPageUrl } = require("./pageUrl");
 const { registerCaptureSurface } = require("../capture-trust");
+const { registerTunnelDocument } = require("../permission-handler");
 
 /** The live crop window, or null. One at a time: a second would cover the first. */
 let snipWin = null;
@@ -104,6 +105,7 @@ function openSnipWindow(baseUrl, token = "") {
   // request right after it opens, and a window kept open (hidden, from a remote
   // crew's page) must not keep taking whole-screen frames.
   registerCaptureSurface(win.webContents, baseUrl, { once: true });
+  registerTunnelDocument(win.webContents, baseUrl);
   win.loadURL(mochiPageUrl(baseUrl, "snip.html", token));
   // Above the pet (which is "screen-saver" too but created earlier); the crop
   // surface must be the topmost thing on screen while it is up.

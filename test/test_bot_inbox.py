@@ -100,7 +100,9 @@ class _Source:
         self.owners.append(owner)
         return {"rows": [], "next": None}
 
-    async def cancel(self, session_key: str, to: str, row_id: str, owner: str = "") -> bool:
+    async def cancel(
+        self, session_key: str, to: str, row_id: str, owner: str = "", **kw: Any
+    ) -> bool:
         self.cancelled.append(to)
         self.owners.append(owner)
         return to == BOT

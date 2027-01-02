@@ -53,10 +53,10 @@ logger = logging.getLogger(__name__)
 #: delete of a tree the sweep logs the next ones at DEBUG: about once a day, not on
 #: every hourly wake.
 _REFUSED_RETRY_SECONDS = 24 * 3600.0
-#: How far a filesystem may stamp a write the refusal made past the clock read after it,
-#: added to the retry's key: FAT rounds a write time up to 2 s, CPython 3.12 on Windows
-#: reads a 15.6 ms tick, and ``st_mtime`` and ``time.time()`` build one instant into
-#: floats that differ in the last bit.
+#: How far a filesystem may stamp a write past the clock read after it, added to the key
+#: of a refused delete's retry and allowed by a one-tree sweep, which has no idle wait:
+#: FAT rounds a write time up to 2 s, CPython 3.12 on Windows reads a 15.6 ms tick, and
+#: ``st_mtime`` and ``time.time()`` build one instant into floats that differ in the last bit.
 _STAMP_SLACK_SECONDS = 2.0
 #: Each tree a full-sweep walk read, by path: its top folder's (device, inode, mtime_ns,
 #: ctime_ns), read before the walk, and the newest write the walk found. Only trees the

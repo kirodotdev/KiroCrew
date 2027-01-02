@@ -174,7 +174,7 @@ const TaskCard = memo(function TaskCard({ slot, task, now, command, prompt, appr
  *  not docked at the bottom), so a jump closes it first or the card stays hidden.
  *  `onClose`: the host's own panel close, used by Show in chat in place of the
  *  store's `closeActivityPanel`, which the Members page's overlay does not follow. */
-export default function BackgroundTasksPanel({ slot, coversChat = false, onClose }: { slot: string | null; coversChat?: boolean; onClose?: () => void }) {
+export default function BackgroundTasksPanel({ slot, coversChat = false, onClose, hasBar = true }: { slot: string | null; coversChat?: boolean; onClose?: () => void; /** False on a Bot's page, whose chat draws no bar to show again. */ hasBar?: boolean }) {
   void useLanguageGeneration()
   const dispatch = useAppDispatch()
   const jump = useCallback((toolCallId: string) => {
@@ -195,7 +195,7 @@ export default function BackgroundTasksPanel({ slot, coversChat = false, onClose
     setRevealId(focused)
     clearTaskFocus(slot)
   }, [focused, slot])
-  const { stop, pendingId, failed, reset } = useStopTask(slot ?? '')
+  const { stop, pendingIds, failed, reset } = useStopTask(slot ?? '')
   const dockRestore = useDockRestore(slot ?? '')
   const wakeRunning = useWakeRunning(slot ?? '', messages)
   const client = useBgQueryClient()
@@ -216,7 +216,7 @@ export default function BackgroundTasksPanel({ slot, coversChat = false, onClose
   const focusActive = useFocusMode().enabled && focusOffered
   // And only while the bar would list a task once shown (one ended over ten
   // minutes ago leaves it empty), or the click would bring back nothing.
-  const restorable = dockRestore.hidden && !(focusActive && !approval) && dockTasks(tasks, NO_IDS, Date.now()).length > 0
+  const restorable = hasBar && dockRestore.hidden && !(focusActive && !approval) && dockTasks(tasks, NO_IDS, Date.now()).length > 0
   // A task update can remove the focused control (its job ended): focus then goes to
   // the panel, so its keys still work. A control removed by a render sends no blur, so
   // the ref still names it; one the person left does not.
@@ -265,7 +265,7 @@ export default function BackgroundTasksPanel({ slot, coversChat = false, onClose
     if (!t?.can_cancel) return
     e.preventDefault()
     // As the card's own Stop button: a repeat while the first is pending sends nothing.
-    if (pendingId !== t.id) stop(t.id)
+    if (!pendingIds.has(t.id)) stop(t.id)
   }
   const card = (t: BackgroundTask) => (
     <TaskCard
@@ -282,7 +282,7 @@ export default function BackgroundTasksPanel({ slot, coversChat = false, onClose
       onStop={stop}
       onJump={jump}
       cardLoaded={!!t.tool_call_id && loadedCalls.has(t.tool_call_id)}
-      stopping={pendingId === t.id}
+      stopping={pendingIds.has(t.id)}
     />
   )
   return (

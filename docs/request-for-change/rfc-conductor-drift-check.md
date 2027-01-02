@@ -108,7 +108,7 @@ item" looks like the same check. It is not enough:
 
 1. **It screens quiet ticks only.** On a monitor-backed loop the judge is asked
    only when the probe reads QUIET (the `irq.Outcome.QUIET` branch of
-   `_monitor_tick_is_quiet` in `autonudge_service/gate.py`); a report wake is delivered
+   `_monitor_tick_is_quiet` in `autonudge_service/gated_observe.py`); a report wake is delivered
    without it. The turns the owner named (a wake) are exactly the ones it never
    screens.
 2. **It cannot see the bar.** The judge reads two criteria of at most

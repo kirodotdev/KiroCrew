@@ -76,6 +76,8 @@ host_shared: dict[str, dict[str, Any]] = {}
 _apply: Callable[[Collection[str]], Awaitable[list[str]]] | None = None
 #: Set while a host runs: whether its server of that name listens now.
 _listens: Callable[[str], bool] | None = None
+#: Set while a host runs: its :meth:`~kiro_crew.channel_host.host.ChannelHost.ui_call`.
+_ui_call: Callable[[str, str, dict[str, Any]], Awaitable[dict[str, Any]]] | None = None
 #: How long :func:`apply_config` waits for a server it touched to listen: a little
 #: over one start's own wait (``host.START_WAIT_SECS``). A start that fails ends it sooner.
 APPLY_WAIT_SECS = 35.0
@@ -332,6 +334,15 @@ def server_listening(name: str) -> bool:
     return _listens is not None and _listens(name)
 
 
+async def ui_call(server: str, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+    """Call UI tool *tool* of the running host's server *server* with the host's UI
+    key. ``RuntimeError`` while no host runs, ``OSError`` while that server does not."""
+    call = _ui_call
+    if call is None:
+        raise RuntimeError("no channel host runs")
+    return await call(server, tool, args)
+
+
 def granted_servers_listen(bot: str) -> bool:
     """Whether a host runs and each server granted to the Bot named *bot* listens now.
 
@@ -541,10 +552,10 @@ async def _start_channel_host(
     Bot's own entry holds (``owner_id``, "" when unset): whether the id is the Crew
     owner's own there. The gateway answers from the owner id and the workspace it
     holds, or from the entry's own owner id in the workspace the server proved; the
-    default names nobody. It picks the owner's label on the
-    line the model reads, nothing else, and is asked only for a message whose turn
-    already follows the chat's grants: a live one from a sender the bot's
-    ``allow_senders`` admits.
+    default names nobody. It is asked only for a live message, and picks the owner's
+    label on the line the model reads (for a turn that already follows the chat's
+    grants) and whom an edition's message gate may answer as the owner
+    (``message_gate.ChannelEvent``), nothing else: it starts and grants nothing.
     """
     task = getattr(orch, "_channel_host_task", None)
     if task is not None and not task.done():
@@ -583,6 +594,7 @@ async def _start_channel_host(
     )
     from kiro_crew.channel_host.grouping import clear_stale, restart_names
     from kiro_crew.channel_host.host import DROPPED, ChannelHost
+    from kiro_crew.channel_host.message_gate import REFUSED, MessageGate
     from kiro_crew.channel_host.settings import entry_fingerprint, parse_servers
     from kiro_crew.channel_host.shim import JOIN_LARGE_CHARS, Joined
     from kiro_crew.config.paths import data_home
@@ -590,7 +602,7 @@ async def _start_channel_host(
     from kiro_crew.mcp_gateway.secret_uri import resolve_secret_uris
     from kiro_crew.slack.events_inbound import TrustedBotTurnLedger
 
-    global _apply, _listens
+    global _apply, _listens, _ui_call
     home = data_home()
     from kiro_crew.channel_host.slack_relay import relay_entry
     from kiro_crew.config.sections_slack import SLACK_TRANSPORT_RELAY
@@ -944,6 +956,7 @@ async def _start_channel_host(
     #: The notices of a thread at that limit still being sent, held so none is
     #: collected mid-flight.
     limit_notices: set[asyncio.Task[None]] = set()
+    gate = MessageGate(orch, lambda server, tool, args: host.ui_call(server, tool, args))
 
     def takes(server: str, bot: str, conversation: str, event_id: str = "") -> bool:
         """Whether *bot* takes an event from *conversation*: its own conversation
@@ -972,7 +985,8 @@ async def _start_channel_host(
         server: str, bot: str, session_key: str, event: dict[str, Any], *, limit_bots: bool = True
     ) -> bool | str | _Ready:
         """What *event* would start: a :class:`_Ready` turn, False to hold it, or
-        ``DROPPED`` for an event taken off the queue that starts no turn.
+        ``DROPPED`` or ``REFUSED`` (the edition's gate, for this sender alone) for an
+        event taken off the queue that starts no turn.
 
         *limit_bots* False skips the bot-turn limit (and its notice): for a post
         judged behind a turn not yet started, whose count it would move."""
@@ -1003,6 +1017,15 @@ async def _start_channel_host(
         # taken off the queue and never delivered, so it starts no turn.
         if not takes(server, bot, conversation, str(event.get("eventId") or "")):
             return DROPPED
+        # The owner id is asked per message: one set or changed since the start counts.
+        workspace = str(event.get("data", {}).get("workspace") or "")
+        entry_owner = spec.owner_id
+        by_owner = server in real and owner_message(
+            event, lambda user_id: is_owner(member, user_id, workspace, entry_owner)
+        )
+        # The edition's own gate, before anything is posted or started.
+        if not gate.admits(server, bot, member, event, by_owner=by_owner):
+            return REFUSED
         # Two Bots on ``*`` would answer each other without end. So a thread (a
         # conversation's top level counts as one) takes only so many posts in a row
         # from bots the list does not name, until a person writes there. A bot the
@@ -1040,13 +1063,8 @@ async def _start_channel_host(
         # Such a message starts a turn that follows the chat's grants, as a
         # dashboard message does; every other message's turn is untrusted.
         trusted = proven_listed(server, bot, event)
-        # The owner's label on the line the model reads, asked per message: an owner
-        # id set or changed since the start counts. Words only.
-        workspace = str(event.get("data", {}).get("workspace") or "")
-        entry_owner = spec.owner_id
-        owner = trusted and owner_message(
-            event, lambda user_id: is_owner(member, user_id, workspace, entry_owner)
-        )
+        # The owner's label on the line the model reads. Words only.
+        owner = trusted and by_owner
         text = await asyncio.to_thread(
             event_text,
             server,
@@ -1140,7 +1158,7 @@ async def _start_channel_host(
     async def deliver(server: str, bot: str, session_key: str, event: dict[str, Any]) -> bool | str:
         ready = await prepare(server, bot, session_key, event)
         if not isinstance(ready, _Ready):
-            return ready
+            return DROPPED if ready is REFUSED else ready
         return await start(session_key, [ready], joined=join_most(orch, members.get(server)) > 0)
 
     async def deliver_group(
@@ -1167,15 +1185,16 @@ async def _start_channel_host(
                 if ahead is DROPPED and _place(event)[0] == _place(turn[0].event)[0]:
                     # Its own conversation refused on the way: nothing starts.
                     return Joined(lead, (), True)
-                if ahead is DROPPED:
+                if ahead is DROPPED or ahead is REFUSED:
                     end = n + 1
                     continue
                 if not isinstance(ahead, _Ready):
                     return Joined(lead, (), True)
                 break
             ready = await prepare(server, bot, session_key, event)
-            if ready is DROPPED:
-                if turn and _place(event)[0] == _place(turn[0].event)[0]:
+            if ready is DROPPED or ready is REFUSED:
+                same = bool(turn) and _place(event)[0] == _place(turn[0].event)[0]
+                if same and ready is DROPPED:
                     # Its own conversation refused on the way (a policy changed):
                     # nothing in this run starts, and the next try judges it again.
                     return Joined(lead, (), True)
@@ -1276,6 +1295,11 @@ async def _start_channel_host(
         )
 
     _listens = listens
+
+    async def ui(server: str, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        return await host.ui_call(server, tool, args)
+
+    _ui_call = ui
     applying = asyncio.Lock()
     #: Bots whose chat is owed a reload once their servers listen.
     owed: set[str] = set()
@@ -1501,7 +1525,7 @@ async def _start_channel_host(
         _apply = apply
 
     async def _run() -> None:
-        global _apply, _listens
+        global _apply, _listens, _ui_call
         try:
             await host.run()
         except asyncio.CancelledError:
@@ -1513,6 +1537,8 @@ async def _start_channel_host(
                 _apply = None
             if _listens is listens:
                 _listens = None
+            if _ui_call is ui:
+                _ui_call = None
             if regroup is not None:
                 regroup.cancel()
                 await asyncio.gather(regroup, return_exceptions=True)
@@ -1541,9 +1567,10 @@ async def stop_channel_host(orch: Any) -> None:
     from kiro_crew.channel_host.bot_messaging_boot import stop_bot_messaging
 
     global host_entries, host_denied, host_grants, host_shared, host_held, host_held_by
-    global _apply, _listens
+    global _apply, _listens, _ui_call
     _apply = None
     _listens = None
+    _ui_call = None
     await stop_bot_messaging(orch)
     task = getattr(orch, "_channel_host_task", None)
     if task is not None and not task.done():

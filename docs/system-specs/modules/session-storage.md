@@ -594,8 +594,19 @@ path and the manifest already avoid this way.
 interval, and `test_a_directory_is_removed_under_a_name_nothing_can_predict`
 covers the unguessable name; the first fails if the re-check goes, the second if
 the rename does. A directory that already has a staging name is staged again under its
-original name with a new suffix, so a mount that fails the re-check every time (a WSL
-`/mnt/c` folder) keeps one leftover of a fixed length instead of a longer name per retry.
+original name with a new suffix, so a re-check that fails every time keeps one leftover of
+a fixed length instead of a longer name per retry.
+
+**On a Windows drive under WSL 2 (`/mnt/c`) the held descriptor is let go before the
+re-check.** There a directory renamed while it is open cannot be found until it is closed,
+so the re-check would fail every time. Callers pass their own descriptor as `held_fd`. Only
+when the mount table says `9p` with `aname=drvfs` and the descriptor itself answers `ENOENT`
+does `remove_dir_verified()` close it, by pointing the number at the null device, and ask
+for the identity again. Nothing is removed unless that answer matches; on every other file
+system the refusal stands as before. What is left on this mount: from the close to the
+`rmdir` the inode number is not held, so a swapped-in directory that also got the same
+number would pass. `rmdir` removes only an empty directory and follows no link.
+`test/test_removal_on_a_wsl_drive.py` covers each part.
 
 A REFUSAL leaves the object under the staging name; only a matched identity is renamed
 back. Renaming back on a mismatch writes to a name the refusal has just proved is not

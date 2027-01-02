@@ -461,10 +461,12 @@ def artifact_revert(name: str, args: dict[str, Any]) -> DeferredTool:
     # Step 1: read the target version's content. Using the API endpoint
     # so the actor / session_id inference from the PATCH stays consistent
     # — we don't bypass the auth-aware handler. The write runs in the step that
-    # sees the read done, so a call cancelled during the read writes nothing.
+    # sees the read done, so a call cancelled during the read writes nothing; a
+    # cancel that lands once the write began is too late, and the call is answered.
     return BodyRead(
         functools.partial(_read_version, slug, target_version),
         functools.partial(_revert_to, slug, target_version),
+        commits=True,
     )
 
 

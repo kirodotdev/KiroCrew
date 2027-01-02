@@ -488,8 +488,8 @@ mandatory, not tidiness: an unregistered tool's arguments pass RAW through
 stdio loop and kills the server.
 
 **A call that left out a required argument is told how to resend it.** The validator
-words that case `<field>: required`, and a model that reads only that may send the
-same call again. Both exits that refuse it, `mcp_computer._validate_args` on the shim
+words that case `<field>: required by tool '<tool>'; accepted fields: ...`, and a model
+that reads only that may send the same call again. Both exits that refuse it, `mcp_computer._validate_args` on the shim
 and `dispatch_tool`'s `ValidationError` exit on the gateway, put the message through
 `types.with_resend_note`, which adds one sentence when it starts with
 `VALIDATION_REQUIRED`: `Send computer_type_text again with element_index, as its input
@@ -549,7 +549,8 @@ review rather than a drift.**
   on every argument.
 
 `computer_list_apps` and `computer_get_state` are the observation tools, which run with
-no approval card on their host-stamped identity ([security](security.md));
+no approval card on their host-stamped identity ([security](security.md)), and which the
+engine does not judge under Approve for me ([acp-client](acp-client.md), `kas_look_asks`);
 `computer_end_turn` is control-plane (it drops Kiro Crew's *own* cached snapshots
 and touches no other application, so it is neither observe nor mutate). The
 class labels above are the code-owned `governance._CU_ACTION_CLASSES` table —
@@ -675,7 +676,7 @@ data only and the line cannot be written twice.
 | `Effect: no change seen (the element reads back as before).` | the same kind of readback shows the state from before the action; advisory, never `Error:` |
 | `Effect: could not confirm (<reason>); <next>.` | everything else, with one reason from the closed set below |
 | `Effect: the window changed: <words>.` | an action that read nothing back, once its window was walked again and shows a difference |
-| `Effect: no change seen in this window: the action did nothing, or something that does not show here.` | the same with no difference. A switch that stayed is named with its state, and a tree that was cut reads `in the part of this window that was read` |
+| `Effect: no change seen in this window: the action did nothing yet, or something that does not show here.` | the same with no difference. A switch that stayed is named with its state, and a tree that was cut reads `in the part of this window that was read` |
 
 | Reason | When | `<next>` |
 |---|---|---|
@@ -683,7 +684,7 @@ data only and the line cannot be written twice.
 | `web content echoes writes` | the element sits under an `AXWebArea`, or on Linux is or sits under an AT-SPI `document web`: a web field's accessibility value echoes a write whether or not the page's script took it | the page can show a value it did not take, so look for its response in a screenshot |
 | `the document edit is not registered` | the element's window holds an `AXDocument`: the readback shows whether the value changed, but an accessibility write leaves the edit outside the app's undo and save, and a toolbar box can drop it | the refreshed state below can show a value the app does not take or save, so type it with computer_type_text instead; select the old text first if yours replaces it. A font or size box changes only text you selected first |
 | `the value cannot be read back` | a read failed, ran past its budget, or answered neither the old state nor the written one | check the refreshed state below |
-| `the app did not answer in time; the action may have landed` | `timed_out`: the action itself got no answer before its timeout, so nothing was read back and the app may still have done it. On Windows, where the system's client supports it, a pattern call or `SetValue` that returns `UIA_E_TIMEOUT` (see [A call into a window that does not answer](#a-call-into-a-window-that-does-not-answer)); on macOS a click-ladder action the timeout classifier calls timed out (see "A macOS click that times out" below) | check the refreshed state below before you repeat it |
+| `the app did not answer in time; the action may have landed` | `timed_out`: the action itself got no answer before its timeout, so nothing was read back and the app may still have done it. On Windows, where the system's client supports it, a pattern call or `SetValue` that returns `UIA_E_TIMEOUT` (see [A call into a window that does not answer](#a-call-into-a-window-that-does-not-answer)); on macOS a click-ladder action the timeout classifier calls timed out (see "A macOS click that times out" below); on Linux also a write that Firefox or a web page did not show in time (see "Firefox answers a write before its tree shows it" below) | check the refreshed state below before you repeat it |
 
 **A producer may only lower certainty, never raise it.** `effect.resolve` reads the
 weakest part of a fact first (no fact, an action that timed out, a web surface, another
@@ -723,7 +724,9 @@ readback failed, keeps its reason and gets `The window changed: ...` after it.
   some rows are different.
 - **No text of a field is quoted**, only that it changed or is empty. What stands inside a field
   is left out too: a web page has the typed text there once more, also for a password field that
-  shows its text for a moment. A password field is never compared; that the focus went into one
+  shows its text for a moment. A switch there counts, and so does on Windows an entry with the
+  action `select`, since the entries of a combo box are in the tree there only while its list is
+  open: both without their names. A password field is never compared; that the focus went into one
   is said without its name. Some apps name a field by what it holds, so a field is named by its
   number alone, and so are a cell and a document that is only shown. A value is quoted only of a role that
   shows one (`_SHOWS`): a cell, or a control an app drew itself, can hold what was typed. A row the reply leaves out has no number,
@@ -743,7 +746,9 @@ readback failed, keeps its reason and gets `The window changed: ...` after it.
   for no app to show more of itself: a browser that shows no page at that moment gives no walk. The walk
   before it is shown then, and the line stays `could not confirm`, since the change may have come
   meanwhile. The Windows and Linux drivers cannot end a walk that way (`ends_walk_in_time`), so
-  there the window is walked once. An arrow key goes on from its element, and a right click opens a menu: neither presses
+  there the window is walked once, and a change that comes after that walk is not in the reply:
+  a browser that has just started can take its first press that late. So the line that
+  reports no change says "yet". An arrow key goes on from its element, and a right click opens a menu: neither presses
   it, so any difference ends their wait. A change that is there at once waits for nothing. Only the last
   walk is cached (`service.snapshot`), since no other call may name a row of a tree that nobody
   was shown. The app's windows are listed once more
@@ -842,8 +847,10 @@ states the same claim twice. `test_computer_use_macos_scroll_effect.py` pins eac
 route's fact and that no route's text repeats an Effect word.
 
 **The Windows `scroll` readback** is the scroller's `ScrollPercent` on the scrolled
-axis, read once after the pages through the element they were sent to
-(`scroll_windows`), and a scroll position is that scroller's own state. A position
+axis, read after each page through the element it was sent to, again until it is
+another one (`effect.reread_late`, 1 s at most). Of a scroll that starts at the requested
+end, and once a page moved nothing, it is read once, after the last page
+(`scroll_windows`). A scroll position is that scroller's own state. A position
 that moved toward the requested end reports `matched` (`confirmed`); one that stayed
 reports `unchanged` (`no change seen`, an ok result), and the text says when that is
 the requested end
@@ -855,6 +862,19 @@ instead (see [A call into a window that does not answer](#a-call-into-a-window-t
 The text gives what was sent and the positions, never the verdict.
 `test_computer_use_windows_scroll.py` pins each reading's fact and that no text
 repeats an Effect word.
+
+**A Windows drop-down that keeps its choice is a refusal too**
+(`windows_driver.set_value`). The `<select>` of a web page answers `SetValue` with `S_OK`
+and keeps what it had. So the value of a `ComboBox` is read before the write and, when
+that was another one than the one sent, after it: again until it is the one sent, for 1 s
+at most (`effect.reread_late`). One that still shows its old value refuses with
+`_ERR_LIST_KEPT`, which gives the way that works there (the action `expand`, then a press
+of the choice) and neither value. One that shows a third value was set, and the result
+says that it is not the one sent (`_NOTE_LIST_OTHER`). A value that cannot be read says nothing, and the
+result stays what it was; a read before the write that times out refuses, with nothing
+sent (see [A call into a window that does not answer](#a-call-into-a-window-that-does-not-answer)).
+No other role is read: what a field holds is a person's text, and the Effect line says
+whether it changed.
 
 **The Linux readbacks** run over AT-SPI through the element the action addressed, on
 the surface its walk recorded (`WalkRefs.surfaces`, from `snapshot_linux.build_snapshot`:
@@ -873,6 +893,45 @@ drag, XTest typing and a key press read nothing back and report no fact, so a po
 event's line is `could not confirm (no readback for this action)` and its note
 (`POSTED_NOTE`) says only that the pointer did not move and that some apps ignore
 posted clicks. `test_computer_use_linux_driver.py` pins each route's fact.
+
+**Firefox answers a write before its tree shows it.** GTK 3, GTK 4 and Qt change a control
+before they answer, so one read right after the answer says what became of the write. In Firefox
+the tree follows with the next frame: within 17 ms, and within 350 ms in a page of 3,000 rows.
+Chromium shows a caret or a number that was set in a page within 18 ms. So typed text, a text, a
+number and a caret that was put back are read again there every `READBACK_POLL_SECS` until they
+read as written, for at most `READBACK_SETTLE_SECS` (`atspi_actions._read_back`), and the call
+goes on with the first reading that fits. No look begins after that time, and one the app answers
+slowly is waited for like any other call. For a number any change fits, since a page may round
+it; where the control did not say what it held before, only the number itself does. This holds in
+Firefox as a whole, on a web surface of any toolkit, where a script can write a field back a
+moment later too, and in an app that did not give its name (`atspi_actions.shows_late`).
+
+Typed text is known by the count of the characters, and in such a field two things would make it say
+something else. Until the write shows, the text that it replaces is still counted, and that can be
+as long as what was typed. So with text that replaces a selection, the characters are counted once
+the selection, the text in its place or their number reads otherwise. It takes all three to tell,
+since a page that selects its text after each edit can show a selection with the same ends for good.
+Text typed over itself in such a field reads as before in every respect, and is told as not
+confirmed. An editable box of a page has a line break of its own while it is empty and behind a last
+one, and the first text typed at it takes its place. So where the text goes to the end of a field,
+that end is read with each look, and a line break in it that was not typed is left out of the count
+(`atspi_actions._untyped_break`), whatever letters the page makes of those that were typed. The text
+that is replaced, and the last character where the text goes right before or behind it, are read
+once before the write, and a field that does not say them gets no text (`ERR_TEXT_LENGTH_UNREAD`).
+
+A write that does not show by then reports `timed_out`, because it may have landed all the same: a
+page whose script runs for longer shows it afterwards. When it was typed over a selection, the
+refusal that names the removed text says so (`REMOVED_THEN_UNCONFIRMED`). A text that stays selected
+gets no key, and after the wait for a caret one more read has to show the focus before a key goes
+out: a page can move it on meanwhile, or take it away and select the text again when it gives it
+back. Text that was set is told as set in the form of an editable box too, which has a line break of
+its own behind a last one and a no-break space where a plain one would not show
+(`atspi_actions._box_shows`), unless the field held that form before. Text that reads otherwise, and
+is not what the field held before, is refused in the words of every other app. For that a text is
+read whole and in one question: a page can write `12.00` where `12` was set, and right after the
+write Firefox can give the old count first and the new text a moment later. One that is more than
+`_LATE_READBACK_SLACK` characters longer than the text asked for is known by its length.
+`test_computer_use_linux_readback.py` pins it.
 
 **A macOS click that times out.** Every action of the accessibility click ladder
 (the press rungs `AXPress`, `AXConfirm` and `AXOpen`, the primary press sent blind
@@ -1557,6 +1616,19 @@ then verifies what came back:
 3. **the argv is exactly `[executable]`.** No document, no flag, no URL — the MCP
    schema has one `app` field and nothing else. Any of those would turn "open an
    application" into "run a program with attacker-chosen input".
+
+An `App Paths` value stored as `REG_EXPAND_SZ` (`%ProgramFiles%\…\app.exe`) is
+expanded before the file test, so the entry is listed like a `REG_SZ` one; a
+`REG_SZ` value is taken as written. The expansion never reads the gateway's
+environment, whose variables the table above counts as agent-settable. It knows
+four names, matched without regard to ASCII case: `%ProgramFiles%`,
+`%ProgramFiles(x86)%` and `%CommonProgramFiles%` from the `ProgramFilesDir`,
+`ProgramFilesDir (x86)` and `CommonFilesDir` values of the same `HKLM` key check 1
+reads, and `%SystemRoot%` from `_system_windows_folder`
+(`GetSystemWindowsDirectoryW`). A value with any other `%…%` token
+(`%LOCALAPPDATA%`, `%USERPROFILE%`), or with one of the four names whose source is
+missing, leaves the entry out of the catalog. Expansion is one pass, so a `%…%`
+inside a substituted value stays as written. The expanded path still gets checks 1 to 3.
 
 macOS needs less of this: an application is a `.app` bundle in a small set of
 conventional directories and there is no `App Paths` analogue, so `launch_macos`
@@ -4281,7 +4353,9 @@ again once the app is idle and that a larger budget does not help, because a lar
 budget only makes the next walk longer. For the cuts a budget does not lift,
 `walk_stop.window_note` replaces `TRUNCATED_WINDOW_NOTE`, which asks for a higher
 budget, with `CUT_WINDOW_NOTE`, which points at the tree's own note. A walk that
-records no code (the Linux driver, a backend-built snapshot) keeps the plain
+records no code (a backend-built snapshot, and the Linux driver but for `unseen`, parts
+left out that may be in view, and `unchecked`, parts that could not be checked for a
+password field) keeps the plain
 `[tree truncated at N nodes]`. The element lookup's early stop records none, since
 its walk is never shown. Pinned by `test_computer_use_walk_stop.py`, which also runs
 each walk's reason through its snapshot builder.
@@ -4754,8 +4828,11 @@ call sends anything, so the refusal they share can say nothing was sent.
   a healthy walk of a large or slow window can run past `STUCK_AFTER_SECS` (the walk
   alone may take `MAX_WALK_SECS`, 10 s, before each element's secure flag is read live),
   and a concurrent call into that window is then refused as not responding until the
-  walk returns. The gate is the one owner of "stuck": `capture_bound` keeps no set of
-  its own.
+  walk returns. A scroll waits between its pages on purpose, so the time of its entry
+  starts again after each page the scroller answered (`stuck_windows.answered`): a scroll of
+  many pages keeps no other call out, and one whose page gets no answer does after 5 s. No
+  other call's entry is touched. The gate is the one owner of "stuck": `capture_bound` keeps
+  no set of its own.
 
 A UI Automation read that returns `UIA_E_TIMEOUT` (resolving the window, a cache
 refresh, a live property such as the secure flag, a pattern lookup, the read-only,
@@ -4791,11 +4868,13 @@ A strict hold, refusing every second call into a window while one call into it i
 flight, is not built.
 
 Pinned by `test_computer_use_stuck_windows.py` (the gate on a manual clock),
+`test_computer_use_windows_scroll.py` (a long scroll keeps no other call out),
 `test_computer_use_windows_responsive.py` (the probe, every public entry that reaches a
 window, the hit test included, refused before its first UI Automation call, a retry into
 a stuck call refused at once and a concurrent one admitted),
-`test_computer_use_uia_timeouts.py` (the client and its fallback, every read that raises
-and every action that reports `timed_out`) and `test_computer_use_windows_point_hit.py`
+`test_computer_use_uia_timeouts.py` (the client and its fallback, every read that raises,
+every action that reports `timed_out` and every write that a Stop during the read before it
+holds back) and `test_computer_use_windows_point_hit.py`
 (the hit test, its climb and its comparison timing out).
 
 ---
@@ -4874,6 +4953,25 @@ Files land in `os.path.join(tempfile.gettempdir(), "kirocrew-computer-shots")`
 through `platform_compat.restrict_to_owner`, ring-trimmed to
 `SCREENSHOT_KEEP = 200`. Only the **path** is ever relayed; the bytes never enter
 a result.
+
+**A frame expires after 24 hours** (`spool_sweep.SCREENSHOT_MAX_AGE_SECS`), with no new
+capture needed. The gateway's session cleanup loop runs `spool_sweep.sweep` at its start
+and on every tick, on the maintenance executor ([session.md](session.md)). A pass covers
+each folder a capture may write to: the default, the `XDG_RUNTIME_DIR` fallback and the
+macOS per-user temp folder, which the writer and the sweep both read from
+`spool.darwin_user_temp`. `TMPDIR` does not move that last folder, so a test run names
+its own in `KIROCREW_HARNESS_USER_TEMP`, which the gateways it starts inherit; only the
+test harness sets it. With no usable temp folder a pass logs one line and sweeps the
+others. It removes only a regular file whose name is exactly
+`shot-<epoch ms>-<8 mkstemp characters>.jpeg` and whose modification time is over the
+limit, through a pinned folder this account owns (Windows reports no owner; there the
+owner-only access list on the folder keeps other accounts out). So a link is never
+followed, a foreign file stays, and a frame the system refuses to remove, as Windows does
+for one that is open, waits for the next pass. Every agent capture runs in the gateway,
+so these are its own folders; a `kirocrew computer call` run under another `TMPDIR`
+writes elsewhere and its frames are not swept. A removed frame cannot be brought back: a path an old chat still names is then not found.
+A frame does not record its chat, so deleting a chat removes none of its frames. Pinned by
+`test_computer_use_spool_sweep.py`.
 
 On Linux that folder is used only when `os.lstat` shows a real directory this account owns
 (`service._own_spool`, through `platform_compat.stat_owned_by_current_user`), and the
@@ -5777,7 +5875,7 @@ With the private desktop on, only the states no call ends count (`latched`, `stu
 `unavailable`), and a program it needs that is missing (`Snapshot.missing`); one that is
 idle, starting or failed for another cause starts with a call, so nothing is said
 and a tick meanwhile is held `window_unavailable` by the driver. With it off, a look for a
-desktop session (`_last_look`, the one copy, which `Owner.offer` reads too: reused for 30 s, or until the driver reads a window, `window_seen`) answers, also where no private desktop can be offered, and
+desktop session (`_last_look`, the one copy, which `Owner.offer` reads too: reused for 30 s, and a window the driver reads counts as one that found a desktop, `window_seen`) answers, also where no private desktop can be offered, and
 a display forwarded over the network counts as none, since the driver keeps to it and cannot
 use it. Under every other driver it is `backend.session_refusal`. While Computer Use or the
 live view is off, neither question is asked: the switch is the reason. A call whose
@@ -6754,13 +6852,15 @@ incidental. Each was measured on Windows 11:
   an explicit `Expanded` publishes the trait, because `PartiallyExpanded` is not open
   and `LeafNode` means the control cannot expand at all, so either would misdescribe
   what a collapse would do. Verified on a real `TreeView`: two nodes read `Collapsed`
-  and `Expanded` while every non-expandable element in the same window (buttons, the
-  title bar, an `Edit`) answered the not-supported sentinel.
+  and `Expanded`. For an element without the pattern (a button, the title bar, an `Edit`)
+  the cache has the property's default, which is `LeafNode`.
 - **A check box or toggle switch shows its state as its value**, `1` on and `0` off,
   from `Toggle.ToggleState` (30086) in the walk's cache request
   (`snapshot_windows._toggle_state`). Without it a model had to toggle a control and read it back to
   learn its state, and a second toggle undid the first. Read TRI-STATE: an `Indeterminate`
-  tri-state check box shows no value and `(mixed)`, and the not-supported sentinel nothing. A value
+  tri-state check box shows no value and `(mixed)`. For an element without `TogglePattern` the
+  cache has the property's default, which is `Indeterminate` too, so the state counts only on a
+  row that offers `toggle`. A value
   the provider gives is kept, and `(on)` or `(off)` stands behind it when it is not that state's
   own, since a box can show `1` and be off (`snapshot_windows._switch`). A secure row's state is
   never read. The value is not in
@@ -6843,6 +6943,13 @@ Every asymmetry below follows from that:
   tells the model which pattern this element answers, so the next turn does not
   re-derive it. Measured usefulness: a WinForms `CheckBox` answers `Invoke`, not
   `Toggle`, which nothing in the tree advertises.
+
+  **A click by number on a `ListItem` or `TreeItem` runs the ladder too**, so `Invoke` can
+  open the row (Explorer opens the file), where a click at the row's point only selects it
+  (the point bullet below). It stays the ladder, because rows of the Settings app open by
+  `Invoke` and have no other action. So where `Invoke` won on a row that offers `select`,
+  the result says that this can open a row and names `computer_perform_action` with
+  `select` (`_NOTE_ROW_INVOKED`).
 
   **`capslock` is refused as a modifier here**, though it stays in the platform-free
   vocabulary because macOS serves it. macOS models it as `FLAG_ALPHA_SHIFT`, a
@@ -7115,8 +7222,20 @@ Every asymmetry below follows from that:
   turns into its focus note), and a focus failure REFUSES rather
   than typing anyway. The policy check cleared the element the model ADDRESSED, so
   keystrokes delivered to a focus that did not move can reach the password field
-  that check just refused. The refusal for an `S_OK` `SetFocus` the element does not
+  that check just refused. A web page takes the focus after `SetFocus` answered `S_OK`, so
+  the element is asked for it again, for 1 s at most (`effect.reread_late`), and nothing is
+  sent before it says yes. Nor is anything sent when the field masks its value by then,
+  which is read once more (`snapshot_windows.secure_refusal`). The focus is the last thing
+  that is read before the keys go out. The refusal for an `S_OK` `SetFocus` the element does not
   hold reports `took_focus=None`, so it also says the operator's focus may have moved.
+- **Stop is asked last** (`served_call.check`), in `windows_ffi` right before each `SetFocus`,
+  each pattern call that acts, each batch of keys and the press of a drag. What is read before
+  them (the pattern, the read-only and the expand state, a scroller's position, the focus, the
+  control at the start of a drag that asked nobody) can wait for the app until its timeout, and
+  the person can press Stop meanwhile. Nothing more is sent then. A click at a point asks last
+  in `ServedCall.press`. The question itself waits for nothing here, since only a run of the
+  desktop agent makes it wait and that is macOS only, so the focus that was read before the keys
+  still holds.
 - **`perform_action` takes a CLOSED vocabulary** (`press`, `toggle`, `select`,
   `expand`, `collapse`), each mapped to one specific pattern method. Forwarding the
   caller's string to `LegacyIAccessiblePattern` would be an un-gated write path:
@@ -7163,7 +7282,19 @@ Every asymmetry below follows from that:
     read again. That is a page in the provider's own terms, what Page Down or a click
     in the scroll bar's track moves, so how far a page goes is the provider's choice,
     and the result reports the `ScrollPercent` before and after for the model to read
-    the distance from. It names what scrolled (`element N`, or
+    the distance from. A browser scrolls in the page's own process after it answered, and
+    counts the next page from where it was then. So after each page the position is read
+    until it is another one, for 1 s at most, and the next page goes out then. Once that is
+    the requested end the rest is not sent, and the result names both counts
+    (`scrolled element 0 down 1 of 20 page(s): vertical position 80% -> 100%`). In a scroll
+    that starts at that end, and once a page moved nothing, no page is waited for and all are
+    sent. The end is 100% or 0% to the last digit: the file list of
+    Explorer reads 99.98% at its bottom, so a page down from there is waited for. Measured in
+    Edge: a new position came up to 0.17 s after a page of a list and up to 0.5 s after one of
+    a document, in one step, also where the page asks for a smooth scroll and Windows shows
+    its animations. So 20 pages take 2 s in the list and 10 s in the document. Of 20 that are
+    sent at once 2 arrive in the list and 10 in the document. It names what scrolled
+    (`element N`, or
     `an unnamed Pane with no index`, with the container's relation to the addressed
     element), the pages sent and the position before and after:
     `scrolled element 4 down 2 page(s): vertical position 0% -> 50%`. A `pages` that
@@ -7936,6 +8067,70 @@ uses is Pillow, for the JPEG).
   at most 255 by the D-Bus grammar, so the remembered walks and the window-id
   table hold bounded refs; a longer path is left out as a malformed one is: a
   walk that met one is truncated, and a listing leaves out the app or frame.
+- **Parts that say they are out of view** (`atspi_unseen`). The walk leaves out
+  a part that does not say SHOWING, with all below it, and two kinds of app also
+  say it of parts that are on the screen. GTK 3 compares a part's place with how
+  far its page is scrolled, and counts that place from the nearest window around
+  the part. In an event box, a list row, a stack, a split pane or an info bar
+  that is not the page's own window, so the answer can be wrong once the page is
+  scrolled; a viewport says it of itself as well. A part in Chromium or Gecko
+  answers for its own box alone, so a dialog that stays in its place can lie
+  inside a part that was scrolled away. So the walk goes into every viewport
+  that is VISIBLE, and when it is done the app looks for itself, in one question
+  (`Collection.GetMatches`) for each page that the walk left a part of out (its
+  password fields that are VISIBLE) and, in a browser, one for the window (every
+  part that says SHOWING). Such a page is asked wherever it is scrolled to,
+  because it can move while the walk runs. A page with all of it in the walk is
+  not asked, nor is a walk that was cut or any other window (LibreOffice builds
+  the cells of a sheet to answer). Last, the role of each part that the app
+  named is read, and in every window, after a walk that was cut as well, the
+  role and the states of each field that the walk lists (a text field, a combo
+  box or a spin button): one can start to hide its text while the walk runs.
+  Such a field is then a password field in the snapshot, without text, value or
+  selection. One that gives no role or no states, or that is DEFUNCT, keeps no
+  name, text or selection: another field can be in its place, as Gecko puts one
+  there whenever a field starts to hide its text. Where the toolkit is not
+  proven, a field passes because it offers Copy or Cut, as a text view of GTK 4
+  does. All its actions are read again then, and when neither is among them it is
+  `unproven text` by the same rule.
+  A browser also names a label, a heading, a table cell or a button after the
+  text of a field, and names them anew in the same update, so in a browser with
+  a secure field, or with one that is silent or gone, every part is asked for
+  its name once more, and one with another name keeps no text that was read
+  before. One password field is enough for `has_secure`, and so for no picture,
+  whatever else gives no answer. A listed field that is silent or gone, an
+  answer that cannot be read or names no part the walk lists, a part that the
+  app named or the walk left out and that does not give its role, and a toolkit
+  that gives no name or whose password fields are not proven to say what they
+  are, make the snapshot `truncated` with `walk_stop.UNCHECKED`. There is no
+  picture then either, but that alone is no password field for the person to
+  fill in, and the note says that a larger budget does not help. A snapshot that
+  may miss parts that are on the screen is `truncated` with `walk_stop.UNSEEN`,
+  so its tree ends with a note and a guarded call refuses, and this is the one
+  code with which the picture can be taken. A browser names those parts; one
+  without a size, or inside a part that is not VISIBLE (the choice of a closed
+  selection box), is none of them. GTK does not name them, so a scrolled page
+  may miss some when it left a part out or holds a list of which the walk read
+  the first 64 rows alone, but not where plain boxes alone lie between the page
+  and each of those parts. On a page at its start such a list is asked which of
+  its rows say SHOWING, as far as one more than the walk lists, and the page may
+  miss some when it names one that is not listed or does not answer. The rows
+  that were read do not tell: one that is out of view can lie past the edge of a
+  grid, or be hidden by a search. A tree view says SHOWING of nearly every cell,
+  so a long one gets the note wherever its rows are. For this note a page is at
+  its start, where GTK's answer is right, when the scroll bars beside it all
+  said zero in the walk and say it again after it: GTK lists both, drawn or not.
+  A bar that does not answer and a page without one count as scrolled, and so
+  does the page around a part that was scrolled by itself, such as a layout.
+  Residuals: a page with a password field out of view, in a folded part or
+  behind another tab gives no picture, also at its start; the missing parts are
+  not listed; a field past the first 64 rows of a list is found on a page alone;
+  a viewport that its app gave another role is not taken for one; a password
+  field that is new since the walk is found only where the app is asked; a part
+  that comes into view, or a page that goes back to its start, while the walk
+  runs can be missing from one snapshot without the note; and what changes in
+  the few milliseconds between the last answer and the picture is not seen.
+  Pinned by `test_computer_use_linux_scrolled_page.py`.
 - **An app that switched its bridge off** (`atspi_bus.bridge_switched_off`). When
   no application on the bus has the window's pid (`atspi_tree.AtspiNoApplication`,
   an `AtspiNoFrame` that `find_frame` raises before any frame is read), the
@@ -8047,7 +8242,8 @@ uses is Pillow, for the JPEG).
   the table does not know) that nothing proves is not a password field. GTK 3 or
   older, Chromium and Gecko prove it, because their password widgets report
   `PASSWORD_TEXT`, and so does a copy or cut action on the node. A secure node
-  shows only its kind, is never written, and withholds the window's screenshot.
+  shows only its kind, is never written, and withholds the window's screenshot, as
+  does a password field among the parts the walk left out.
   A click on a secure node, with either button, is refused before anything is
   sent, so it is never focused and its context menu (which offers Paste) never
   opens.
@@ -8055,7 +8251,9 @@ uses is Pillow, for the JPEG).
   the same xid and the same pid. When that window is gone the call refuses; it
   never moves to another window of the app.
 - **Input.** An element click presses through the AT-SPI action ladder (a right
-  click opens the context menu or refuses, a middle click refuses). A text field
+  click opens the context menu or refuses, a middle click refuses), which ends with
+  `check`, `uncheck` and `cycle`, a browser's names for the press of a check box, a
+  radio button and a switch. A text field
   takes keyboard focus instead, which can also raise its window, and the result
   says so. A point click or drag is a posted `SendEvent` to the app's own window,
   or to a menu or popup its client put over it (an override-redirect window),
@@ -8093,10 +8291,12 @@ uses is Pillow, for the JPEG).
   (`ERR_SELECTION_REMOVED`, `short_insert_refusal`). It is a plain refusal, with no
   refreshed tree, and the removed text is not put back. With nothing selected, only
   an insert that shows no change says the field did not change (`ERR_NOT_TYPED`);
-  a short or miscounted one is `ERR_PARTIAL` or `ERR_COUNT_MISMATCH`. A control without it, and every key press, takes X and AT-SPI
-  focus first and refuses Caps Lock (typing only), a held modifier, a hidden or
-  unmapped window, or a window holding a viewable window another client embedded
-  in it (`x11_windows.has_foreign_child`; the server sends a key to the window
+  a short or miscounted one is `ERR_PARTIAL` or `ERR_COUNT_MISMATCH`. In Firefox and in a
+  web page an insert that shows no change is not refused, since it may show later (see
+  "Firefox answers a write before its tree shows it"). A control without it, and every key
+  press, takes X and AT-SPI focus first and refuses Caps Lock (typing only), a held
+  modifier, a hidden or unmapped window, or a window holding a viewable window another
+  client embedded in it (`x11_windows.has_foreign_child`; the server sends a key to the window
   under the pointer when it is inside the focus window), all before focus is
   asked. Once the focus holds, right before the keys, the held-modifier check,
   the grab probe below, the X focus read-back (`x11_input.require_focus`) and the
@@ -8109,7 +8309,8 @@ uses is Pillow, for the JPEG).
   take focus, so where the element has Text its caret and selection are read before
   the grab and again when the wait for FOCUSED ends, whether or not it showed. A
   selection the grab made or changed, or whose caret end it moved, is put back with
-  one `SetSelection` (caret end last) or `SetCaretOffset` and read again, and marks
+  one `SetSelection` (caret end last) or `SetCaretOffset` and read again, in Firefox
+  and in a web page until it shows, and marks
   that still differ or cannot be read refuse before any key or text
   (`ERR_FOCUS_SELECTED_TEXT`, `ERR_FOCUS_MARKS_UNREAD`), with the focus note. A
   caret that moved with nothing selected is left where it is: it replaces no text,
@@ -8146,6 +8347,38 @@ uses is Pillow, for the JPEG).
   a NaN passes the schema's range check, and on a scroll bar it works out to the
   bar's start whichever way the scroll goes. A refused background route never
   falls back to one that moves the pointer or focus.
+- **A page tab** (`atspi_select.open_tab`). A GTK 3 tab names no action, so its list opens
+  it (`Selection.SelectChild`) by the number the tab gives itself (`GetIndexInParent`), and
+  only when the list names this very tab under that number, which is the last thing read: a
+  tab that moves or closes leaves its number to another one. GTK answers True also when the
+  app kept its page, so what counts is what the list reads back (`IsChildSelected`) within
+  `OPEN_SETTLE_SECS`, its last answer included: selected is "confirmed", or "no change seen"
+  for a tab that was open already, and still not selected refuses (`ERR_TAB_NOT_OPENED`). No
+  answer, or no connection any more, is "could not confirm", and so is a number that is
+  another tab's by then: a "+" tab puts a new one in its own place. A tab of a browser's
+  own strip is pressed by the action it names, `switch` (Firefox) or `dodefault` (Chromium),
+  and nothing is read back: Chromium's strip has no `Selection`. Only page tabs: Chromium
+  names `dodefault` on nearly every part, and a row or a cell that its list selects can join
+  other chosen ones. A tab of another toolkit is pressed by the press it names (Qt), or
+  refused as any part that names none (GTK 4).
+- **A disabled control** (`atspi_actions.refuse_disabled`). A press, toggle, selection,
+  expansion or collapse refuses with `disabled_target.ERR_TARGET_DISABLED` on a control
+  that says it is disabled (`says_disabled`), which is what `(disabled)` in the tree stands
+  for. AT-SPI has no word for it: such a control says neither ENABLED nor SENSITIVE. One of
+  the two is enough to be on, as GTK 4 says only SENSITIVE, and states that could not be
+  read say nothing. READ_ONLY in place of the two means read-only and not disabled:
+  Chromium says it alone of a control that works, such as a select box without a search
+  field, a cell of a read-only grid, or what its page marks `aria-readonly`. Firefox, GTK 4
+  and Qt say it beside the two (`READ_ONLY_BESIDE`), so there a control with READ_ONLY alone
+  is disabled. GTK 3 and Firefox answer True to a press on a disabled control and do
+  nothing, and the tab list of GTK 3 opens a disabled tab all the same. Chromium and Qt name
+  no press on such a control, and GTK 4 refuses it. The states are those `live_check` reads
+  right before the write, so the check asks nothing of its own, and what counts is how the
+  control is now, not how the snapshot shows it. A part that names no press keeps the
+  refusal that says so. A control that its page only calls disabled (`aria-disabled`)
+  refuses too, though the page may act on a press. A context menu is asked for all the same,
+  since Chromium opens it there. Text and values are written and read back: a disabled GTK 3
+  entry takes both.
 - **Keys** (`x11_input.send_chord`, `type_chars`). Every key and typed character
   is looked up in the server's own keyboard map, levels 1 and 2 of the active
   group, and the map is never changed. Layouts list Cyrillic, Greek, Czech and
@@ -8575,8 +8808,11 @@ thread posts a request or waits for an answer, and a read never raises.
   unsupported with kind `none`. That read is the native driver's: a display forwarded
   over the network (`localhost:10.0`) names no desktop it can use on this computer, so
   discovery then runs as if none were named; a local desktop with a problem is not
-  offered. One look serves 30 s (`OFFER_CACHE_SECS`), or until the driver reads a window:
-  it is the copy the live view reads (`_last_look`).
+  offered. One look serves 30 s (`OFFER_CACHE_SECS`): it is the copy the live view reads
+  (`_last_look`). A window the driver reads proves a desktop and counts as a look that found
+  one (`window_seen`), so an act right after it looks for none. When the private desktop
+  stops, that is dropped, since the window may have been one of its own. The host is checked
+  (`availability`) only where no desktop is found.
   `service.session_refusal(state)` returns the offer's text before the backend's own
   refusal while the key in that same keystone read is off
   (`private_desktop.offer_refusal`): "No screen is attached to this
@@ -9892,8 +10128,8 @@ computer use.
   `0o700` temp dir the agent can reach with `fs_read` — the same posture browse
   already ships. Computer use widens WHAT can be in frame (any window, not one
   browser tab). Mitigations: per-window capture only (never full-screen),
-  whole-window suppression when any node is secure, and ring-trim to 200. This
-  design does not widen the posture and does not claim to close it.
+  whole-window suppression when any node is secure, ring-trim to 200, and expiry
+  after 24 hours. This design does not widen the posture and does not claim to close it.
 - **"No screenshots" is not "no disclosure."** The accessibility tree itself
   leaked real paths, window titles and bundle ids in live probes, and a document
   path inside an `AXTitle` is not a credential so redaction will not catch it.
@@ -10190,6 +10426,8 @@ chat meanwhile wins. A Stop, or Computer Use turned off, meanwhile is still answ
   wrong is caught at the session's start, which then leaves the pin unsent
   (`apply_configured_model`).
 - *Approve for me* (`chat_default_mode.seed_panel_chat`) is on before the chat has a session.
+  The engine judges the calls that act. It does not judge the two looks, which only read, so each
+  comes about a second sooner, and no verdict can hold one for a card.
   Where it cannot run (another engine
   than KAS, an engine too old, an `approval_modes` policy or an LTS build that does not permit
   it, a governance profile) the chat is on Normal and asks. So it is when the
@@ -14078,7 +14316,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/snapshot_windows.py` | Iterative bounded UIA walk of the one window it names (`_WalkReads`), UIA role vocabulary, window-local frames, truncation flags, the index lookup (`addressed`, and `addressed_chain` with the path to the window), and the checks a walk or lookup runs first (`_answering`: the gate, liveness, the probe, a timed-out read refused) |
 | `computer_use/capture_windows.py` | `PW_RENDERFULLCONTENT` into a 32bpp DIB sized to what the window renders + GDI+ JPEG encode (`capture_window_frame`, in memory), with pixel validation because a blank capture reports success. No `BitBlt` fallback: it reads the screen. A layered window is never captured |
 | `computer_use/capture_bound.py` | The capture deadline: `run_bounded` on its own pool (`capture_executor`, four `mc-capture` workers, left out of the exit join), the late-result dispose and its log line, and the capture's entry in the window gate |
-| `computer_use/stuck_windows.py` | The one gate per window, platform-free: an entry held by every call into a window until its native call returns, the refusal of a new call into a window whose earlier call was given up or has run `STUCK_AFTER_SECS`, and `ERR_NOT_RESPONDING` |
+| `computer_use/stuck_windows.py` | The one gate per window, platform-free: an entry held by every call into a window until its native call returns, the refusal of a new call into a window whose earlier call was given up or has run `STUCK_AFTER_SECS`, counted again from each page of a scroll (`answered`), and `ERR_NOT_RESPONDING` |
 | `computer_use/windows_rights_by_open.py` | Whether this account holds a right on a path whose security descriptor it may not read, asked by opening the path once per right with `NtOpenFile`; unknown when the backup or restore privilege is enabled. Also which privileges the token holds |
 | `computer_use/launch_windows.py` | `computer_launch_app`'s Windows resolver: the `App Paths` catalog (read including the writable hive) verified against protected install roots + a basename match, the shell-target refusal, and the no-arguments spawn that asks for its window without activation; `installed_program_verdict`, the one owner of "is this a program file this account cannot change", shared with the allowed-apps identity check |
 | `computer_use/launch_macos.py` | The macOS resolver: `.app` bundles under the conventional roots, handed to `/usr/bin/open -g -a` (pinned absolute, launched without coming forward) with no document and no arguments |
@@ -14108,7 +14346,10 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/x11_input.py` | XTEST pointer and keyboard input, posted pointer events, the keymap, held-modifier checks and verified focus |
 | `computer_use/atspi_bus.py` | Finding the AT-SPI bus: the environment, the runtime path, this user's processes' environments and the X root window's `AT_SPI_BUS`, in order, the client opened on it (`open_client`) and the bus state setup reports (`bus_state`); and whether an app's own process was started with `NO_AT_BRIDGE` set (`bridge_switched_off`), through the same bounded environment reader |
 | `computer_use/atspi_tree.py` | The AT-SPI client: finding the frame, the bounded walk, live node reads and the secure rule |
+| `computer_use/atspi_unseen.py` | The password fields among the parts an AT-SPI walk left out as out of view, asked of the app itself, whether other parts that are on the screen may be missing, and what each listed field is by the end of the walk |
+| `computer_use/atspi_rects.py` | How much two rectangles cover of each other, which matches an AT-SPI frame to its window |
 | `computer_use/atspi_actions.py` | Element actions over AT-SPI: the live re-check, action ladders, focus, text insertion, values and scrolling |
+| `computer_use/atspi_select.py` | Opening a page tab over AT-SPI: by the press a browser's tab names, or through the tab list of GTK 3, read back from that list |
 | `computer_use/snapshot_linux.py` | Shapes one AT-SPI walk and its window (an X window, or a route `wa` frame) into a `Snapshot` and the `WalkRefs` an action re-checks |
 | `dbus_wire.py` | D-Bus message marshalling and unmarshalling. The encoder checks every signature, object path, name (grammar and 255 characters), integer range, string, required header field and size limit it writes; the decoder enforces the size, depth and alignment limits, header-field types and required fields, signatures, object paths and UTF-8, and returns interface, member, error and bus names unvalidated |
 | `dbus_client.py` | The unix-socket D-Bus client: address discovery, SASL EXTERNAL, bounded calls, no auto-start, no re-send |
@@ -14133,6 +14374,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/chromium_page_macos.py` | Makes a page in a Chromium browser or an Electron app take a press: the switch to the complete accessibility mode before the first one, and whether a live element lists it |
 | `computer_use/snapshot_macos.py` | Iterative AX walk, `AXManualAccessibility` and Chromium `AXEnhancedUserInterface` retries, secure detection |
 | `computer_use/capture_macos.py` | In-process capture between two reads of its window + ImageIO encode (`capture_window_frame`, in memory) + `0o700` persistence + ring trim |
+| `computer_use/spool_sweep.py` | The 24-hour age limit on spooled screenshots: which folders a capture may have written to, the rule for what is an expired frame, and the pass the session cleanup loop runs |
 | `computer_use/live_capture_macos.py` | The macOS source of the owner's live stream: the lock read, one in-memory capture through `capture_window_frame` between two walks (`floors.capture_between_walks`, the walk before kept from the last frame by `floors.LiveWalks` when it still serves), and `MacOSLiveFrame`, the `live_frame` verb and `live_capture_needs_consent` flag `MacOSBackend` inherits |
 | `computer_use/live_capture_windows.py` | The Windows source of the owner's live stream: the input-desktop read, the `windows_ffi.window_responds` check at 250 ms (`not_responding`), one in-memory `PrintWindow` capture through `capture_window_frame` between two reads of the window and between two walks (`floors.capture_between_walks`); frees the hub thread's UI Automation clients |
 | `computer_use/live_capture_linux.py` | The Linux source of the owner's live stream: route `x` only (`wa` and `wx` answer `unsupported` before any read, and `streams_here` answers False there before a stream opens), the screen lock probe before any read of the window (`screen_locked`), the shared AT-SPI walk (`LinuxBackend._walk_window`, no index write) at a 1.5 s tick deadline, the yield to a model call holding the AT-SPI connection (`TICK_YIELDED`, 0.1 s wait), and one in-memory `GetImage` capture through `x11_capture.capture_window` between two walks (`floors.capture_between_walks`) |
@@ -14177,7 +14419,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/front_macos.py` | Bringing a macOS app and its window to the front: `raise_window`, which `AXRaise` on a window comes to, and `bring_forward`, the app's own part of it |
 | `computer_use/point_refusals_macos.py` | The refusals a macOS coordinate gesture gets with nothing sent: an `app_post` or `sky_click` point outside the target window (`outside_target_window`), a point on an app-modal dialog (`modal_dialog`, also the driver's `window_bounds_refusal`), a window rect that changed across the driver's reads (`window_moved`), an `app_post` point another window of the app covers (`under_own_window`), a `global` gesture the real-pointer guard refuses (`not_ours`, worded from its verdict by `point_not_owned`), and a later press of a `global` click that another app's window would take (`under_another_app`) |
 | `computer_use/pointer_toolkit_macos.py` | Which toolkit that cannot take a background point click (Tk, LibreOffice's VCL, Quartz GDK) a pid has mapped (`pointer_toolkit`), read from `proc_pidinfo(PROC_PIDREGIONPATHINFO)` through `platform_compat`'s shared `libproc` handle, bounded and never raising, and the refusal the driver returns for one (`refusal`) |
-| `computer_use/served_call.py` | What a driver may ask of the call it serves: whether it may still act (`check`), to wait for a lock (`turn`), and to record a borrowed window; `tools._run` opens it, the macOS keyboard verbs and `sky_click` read it |
+| `computer_use/served_call.py` | What a driver may ask of the call it serves: whether it may still act (`check`), to wait for a lock (`turn`), and to record a borrowed window; `tools._run` opens it; the macOS keyboard verbs and `sky_click` read it, and so does `windows_ffi` before each `SetFocus`, pattern call, batch of keys and drag |
 | `computer_use/type_text_macos.py` | Typing into a macOS app: the borrowed key window for one that is not in front, the wait until the text has arrived, the note when nothing changed, and the same window for a named key; the focus write both keyboard verbs make first; a click in a text field that takes no press |
 | `computer_use/set_value_macos.py` | The macOS `set_value` write and its readback through the written element: the surface walk, the value before and after, the budget; its surface walk (`surface_of`) is the one the row selection asks too |
 | `computer_use/ax_select_macos.py` | The macOS row selection: which element click it routes (`routes`), the live settable, surface and enabled reads before it, the `AXSelected` write under the row's own timeout, its readback and the container's selection list, and its three refusals |

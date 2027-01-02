@@ -78,7 +78,8 @@ def audits(monkeypatch: pytest.MonkeyPatch) -> list[tuple]:
     seen: list[tuple] = []
 
     def _record(tool_name, pattern, mechanism="_DENY_EXCEPTIONS", *, extra=None, critical=False):
-        seen.append((tool_name, pattern, mechanism, extra))
+        if not deny_gate._AUDIT_MUTED.get():  # a question about another reading records nothing
+            seen.append((tool_name, pattern, mechanism, extra))
         return True
 
     monkeypatch.setattr(deny_gate, "_emit_deny_exception_event", _record)

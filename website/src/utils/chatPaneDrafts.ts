@@ -97,7 +97,7 @@ export function textPrint(s: string): string {
  *  null too while a link's or a widget's text is in the page (that gain is saved, not shown).
  *  `drop` empties the page's copy while it still trims to `text` (a command
  *  that ran after the pane handed its draft back), and says whether it did.
- *  A staged quote is not handed back: the page has no place for it yet.
+ *  A staged quote is not handed back: the page has no place for it yet, so the pane parks it in this store.
  *  `restore` adds a payload handed back after the pane handed its draft back
  *  (a refused send) to the page's copy, and is true once a saved copy holds it
  *  (then its `applied` sends' records retire); false leaves it to this store. */

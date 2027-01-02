@@ -485,6 +485,7 @@ class _ChatSlot:
         "_turn_wrote_text",
         "_turn_row",
         "_asked_words",
+        "_typed_for_check",
         "_steer_admissions",
         "_steer_decision_strips",
         "_steer_possibly_delivered",
@@ -522,6 +523,11 @@ class _ChatSlot:
         "_row_redacted_memo",
         "_row_links_memo",
         "_slot_links_memo",
+        # When its last reply came, if that may hand the owner a command
+        # (``dashboard/run_yourself_fence.py``).
+        "_run_yourself_ts",
+        # The pictures its Bot drew for commands (``dashboard/command_pictures.py``).
+        "_command_pictures",
         # A per-slot record kept outside the slot (the code-channel sender record)
         # holds it weakly, so a closed slot is freed with everything it carries.
         "__weakref__",
@@ -542,6 +548,8 @@ class _ChatSlot:
     _row_redacted_memo: tuple[Any, ...] | None
     _row_links_memo: tuple[list[dict], list[dict]] | None
     _slot_links_memo: tuple[Any, ...] | None
+    _run_yourself_ts: str | None
+    _command_pictures: dict[str, Any]
 
     # Initialised by state_parts/slot_sidebar.py.
     _artifact: str
@@ -1010,6 +1018,8 @@ class _ChatSlot:
     #: What the person typed for the last prompt sent, kept in this process for a retry of
     #: it (``turn_own_words.with_asked_words``), or ``""``.
     _asked_words: str
+    #: The last turn's ``_typed_for_check``, kept in this process for a Continue of it.
+    _typed_for_check: "str | None"
     _steer_admissions: dict[str, dict]
     _steer_decision_strips: dict[str, dict]
     _steer_possibly_delivered: set[str]

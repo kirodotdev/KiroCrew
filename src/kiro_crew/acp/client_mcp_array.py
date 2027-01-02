@@ -93,6 +93,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_CODEX,
     ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS,
     ACP_BACKENDS_CREW_OAUTH_BRIDGE,
+    member_dispatch_backends,
 )
 from kiro_crew.mcp_gateway.claim import send_claim
 from kiro_crew.mcp_gateway.mate_overlays import MATE_WORKER_AGENT
@@ -752,7 +753,6 @@ def _mirrorless_member_mounts(self: AcpClient, stubbed: Collection[str]) -> list
     mounted = _predicted_dispatch_mount(self)
     try:
         from kiro_crew.acp.session_mcp import session_mcp_projection
-        from kiro_crew.mate_spec_policy import applies_spec_policy
 
         def project(session_control_mounted: bool | None) -> SessionMcpProjection:
             return session_mcp_projection(
@@ -761,7 +761,7 @@ def _mirrorless_member_mounts(self: AcpClient, stubbed: Collection[str]) -> list
                 work_dir=self._work_dir,
                 session_key=self._session_key or "",
                 worker_tool_limits_honoured=self.backend in ACP_BACKENDS_MATE_WORKER_TOOL_LIMITS,
-                spec_policy_honoured=applies_spec_policy(self.backend),
+                spec_policy_backend=self.backend,
                 # What this start mounts for a crewmate's worker, so its kit follows it.
                 session_control_mounted=session_control_mounted,
                 # A Bot's own chat gets its extra servers on a host that carries a
@@ -1071,7 +1071,9 @@ def _append_member_dispatch_server(
     # them (see :attr:`member_dispatch_mounted`).
     started = getattr(self, "_member_dispatch_mounted", None)
     self._member_dispatch_mounted = False
-    if self.backend not in ACP_BACKENDS_MEMBER_DISPATCH:
+    # Asked now, not read off a set fixed at import: strands holds the mount only
+    # while this gateway serves an agent socket (``member_dispatch_backends``).
+    if self.backend not in member_dispatch_backends():
         return servers
     # circular import: members' module graph is heavy; resolved at call time.
     from kiro_crew.members import (

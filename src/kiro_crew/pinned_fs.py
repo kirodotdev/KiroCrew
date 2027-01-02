@@ -150,13 +150,15 @@ def open_in_pinned_parent(
     mode: int,
     what: str,
     refusal: type[Exception] = PinnedPathRefusal,
+    traverse_only: bool = False,
 ) -> int:
     """Open *name* under *resolved_parent* with the parent chain pinned.
 
     *name* is opened as given, so a link at the final name is refused by
-    ``O_NOFOLLOW`` in *flags*. See :func:`pin_parent` for what pinning buys.
+    ``O_NOFOLLOW`` in *flags*. See :func:`pin_parent` for what pinning buys, and for
+    *traverse_only*.
     """
-    dir_fd = pin_parent(resolved_parent, what=what, refusal=refusal)
+    dir_fd = pin_parent(resolved_parent, what=what, refusal=refusal, traverse_only=traverse_only)
     try:
         return os.open(name, flags, mode, dir_fd=dir_fd)
     finally:
@@ -168,6 +170,7 @@ def open_dir_pinned(
     *,
     what: str,
     refusal: type[Exception] = PinnedPathRefusal,
+    traverse_only: bool = False,
 ) -> int:
     """Open a DIRECTORY with its whole ancestor chain pinned, final component included.
 
@@ -180,7 +183,8 @@ def open_dir_pinned(
 
     Here the parent chain is resolved once and pinned component by component, and
     the root's own name is then opened relative to the pinned parent. Nothing in the
-    subtree is ever addressed by a path again.
+    subtree is ever addressed by a path again. *traverse_only* is :func:`pin_parent`'s,
+    for the ancestors only: the directory itself is still opened for reading.
     """
     as_given = Path(path)
     resolved_parent = os.path.realpath(as_given.parent or Path("."))
@@ -192,6 +196,7 @@ def open_dir_pinned(
             mode=0o700,
             what=what,
             refusal=refusal,
+            traverse_only=traverse_only,
         )
     except OSError as exc:
         # Same translation as `create_and_open_dir_pinned`. Without it the raw errno
@@ -572,6 +577,9 @@ REMOVAL_STAGE_FAILED = "removal_stage_failed"
 #: The name :func:`remove_dir_verified` stages a directory under; group 1 is its original name.
 _STAGED_NAME = re.compile(r"\.(.+)\.removing-[0-9a-f]{8}", re.DOTALL)
 
+#: The mount table :func:`_on_wsl_drive` reads.
+_MOUNTINFO = "/proc/self/mountinfo"
+
 
 def close_all(fds: Iterable[int]) -> None:
     """Close every descriptor in *fds*, tolerating one that is already closed.
@@ -835,11 +843,71 @@ def _name_is_free(parent_fd: int, name: str) -> bool:
     return False
 
 
+def _on_wsl_drive(device: int) -> bool:
+    """Whether *device* is a Windows drive mounted by WSL 2 (``9p`` with ``aname=drvfs``)."""
+    try:
+        with open(_MOUNTINFO, "rb") as table:
+            rows = table.read().split(b"\n")
+    except OSError:
+        return False
+    number = f"{os.major(device)}:{os.minor(device)}".encode()
+    for row in rows:
+        # id, parent, device, root, mount point, options, tags..., "-", type, source, options
+        mount, _, filesystem = row.partition(b" - ")
+        if mount.split(b" ")[2:3] == [number]:
+            kind, *_source, options = filesystem.split(b" ")
+            return kind == b"9p" and any(
+                option.split(b";")[0] == b"aname=drvfs" for option in options.split(b",")
+            )
+    return False
+
+
+def _let_go(held_fd: int, device: int) -> bool:
+    """Close the directory behind *held_fd* if being open is what hides its new name.
+
+    True only on a WSL 2 Windows drive, and only once the descriptor itself answers
+    ``ENOENT``: it then proves nothing any more. The NUMBER stays open, on the null device,
+    so its owner still closes what it opened and any use of it as a directory fails.
+    """
+    try:
+        os.fstat(held_fd)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return False
+    else:
+        return False
+    if not _on_wsl_drive(device):
+        return False
+    try:
+        null = os.open(os.devnull, os.O_RDONLY)
+    except OSError:
+        return False
+    try:
+        os.dup2(null, held_fd, inheritable=False)
+    finally:
+        os.close(null)
+    return True
+
+
+def _hold_again(held_fd: int, parent_fd: int, name: str, expect: tuple[int, int]) -> None:
+    """Undo :func:`_let_go` for a directory that stayed, if *name* still is *expect*."""
+    with suppress(OSError):
+        again = os.open(name, dir_flags(), dir_fd=parent_fd)
+        try:
+            info = os.fstat(again)
+            if (info.st_dev, info.st_ino) == expect:
+                os.dup2(again, held_fd, inheritable=False)
+        finally:
+            os.close(again)
+
+
 def remove_dir_verified(
     parent_fd: int,
     name: str,
     *,
     expect: tuple[int, int],
+    held_fd: int | None = None,
 ) -> StagedRemoval:
     """Remove the directory at *name* under *parent_fd*, only if it is *expect*.
 
@@ -857,8 +925,19 @@ def remove_dir_verified(
     POSIX: a predictable name is one that can be squatted.
 
     A *name* that is itself a leftover staging name is staged under its ORIGINAL name with a
-    new suffix. Where step 2 always fails (a WSL ``/mnt/c`` mount cannot stat a renamed
-    directory that is still open), each retry would otherwise nest the name one level deeper.
+    new suffix. Where step 2 keeps failing, each retry would otherwise nest the name one
+    level deeper.
+
+    *held_fd* is the caller's own descriptor on this directory; pass it whenever one is open,
+    and hold no second one.
+    It matters on one mount. On a Windows drive under WSL 2 (``/mnt/c``) a directory renamed
+    while it is open cannot be found until it is closed, so step 2 would always fail. There,
+    and only there, the descriptor is let go (:func:`_let_go`) and step 2 is asked again with
+    the same *expect*. While a descriptor is open its inode number cannot be given to another
+    directory; from the close to the ``rmdir`` nothing holds the number. What is left on that
+    mount is a swap that also gets the same number, and ``rmdir`` bounds it: it removes an
+    empty directory or nothing, and never follows a link. If the directory stays, the
+    descriptor is opened on it again; after a refusal it stays on the null device.
 
     The rename BACK is the part that is easy to get wrong, so both halves are stated.
 
@@ -895,8 +974,15 @@ def remove_dir_verified(
         os.rename(name, staging, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
     except OSError as exc:
         return StagedRemoval(removed=False, reason=REMOVAL_STAGE_FAILED, error=exc)
+    released: int | None = None
     try:
-        moved = os.stat(staging, dir_fd=parent_fd, follow_symlinks=False)
+        try:
+            moved = os.stat(staging, dir_fd=parent_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            if held_fd is None or not _let_go(held_fd, expect[0]):
+                raise
+            released = held_fd
+            moved = os.stat(staging, dir_fd=parent_fd, follow_symlinks=False)
     except OSError as exc:
         # NOT restored. What is under the staging name is unknown, so putting it back means
         # renaming an unknown object onto the original name -- and POSIX rename REPLACES
@@ -924,6 +1010,8 @@ def remove_dir_verified(
                 pass
             else:
                 left = None
+        if released is not None:
+            _hold_again(released, parent_fd, left or name, expect)
         return StagedRemoval(
             removed=False,
             reason=REMOVAL_FAILED,
@@ -1240,7 +1328,7 @@ def remove_tree_pinned(
                     try:
                         # The FULL key, so the directory about to go is itself checked
                         # against the scanned inode -- not merely the chain leading to it.
-                        open_verified_chain(
+                        victim = open_verified_chain(
                             root_fd, key, cache=cache, dirs=tree.dirs, device=device
                         )
                         holder = open_verified_chain(
@@ -1252,6 +1340,7 @@ def remove_tree_pinned(
                         holder,
                         key[-1],
                         expect=(device, tree.dirs[key]),
+                        held_fd=victim,
                     )
                     if outcome.staged_name is not None:
                         staged = outcome.staged_name
@@ -1297,6 +1386,7 @@ def remove_tree_pinned(
                     parent_fd,
                     target.name,
                     expect=(pinned.st_dev, pinned.st_ino),
+                    held_fd=root_fd,
                 )
                 return TreeRemoval(
                     removed=outcome.removed,
@@ -1362,7 +1452,7 @@ def _remove_with_deferred_entry(
         # The rename moved something that is not the verified entry, so the unlink at the
         # end of this would destroy it. Left as debris, named for a human.
         return TreeRemoval(removed=False, reason=REMOVAL_IDENTITY_CHANGED, staged_name=debris)
-    outcome = remove_dir_verified(parent_fd, name, expect=expect)
+    outcome = remove_dir_verified(parent_fd, name, expect=expect, held_fd=root_fd)
     if not outcome.removed:
         put_back_no_clobber(parent_fd, root_fd, debris, entry, expect_ino=landed)
         # The debris is KEPT here, and that is the whole point of this branch. The tree

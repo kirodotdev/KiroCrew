@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from kiro_crew import session_cleanup_leftovers as _leftovers
 from kiro_crew import session_cleanup_spare as _spare
 from kiro_crew import session_cleanup_token_sweep as _token_sweep
+from kiro_crew.computer_use import spool_sweep as _shots
 from kiro_crew.messaging.link import is_channel_session_key
 from kiro_crew.metrics.events import SESSION_RUNTIME_RECONCILE
 from kiro_crew.process_identity import (
@@ -836,10 +837,11 @@ class SessionCleanup:
                 limit = _spare.rss_limit_for(self, pid, rss)
                 # ``None`` leaves the session running: it is under the ceiling, its
                 # runtime's own footprint is over it, or recycling it cannot help.
-                notify, log = self._owner.on_rss_hold, self._deps.logger
-                tick = self.MAX_TICK_INTERVAL_SECS
+                tell, log = self._owner.on_rss_hold, self._deps.logger
+                state, tick = self.state, self.MAX_TICK_INTERVAL_SECS
+                start = _leftovers.spawned_start_id(session)
                 rebounds = judge_rss_reading(
-                    self.state, key, pid, rss, limit, now=now, tick=tick, logger=log, notify=notify
+                    state, key, pid, rss, limit, start, now=now, tick=tick, logger=log, notify=tell
                 )
                 if rebounds is not None:
                     victims.append((key, pid, rss, limit, session, rebounds))
@@ -1200,23 +1202,21 @@ class SessionCleanup:
     async def _cleanup_loop(self) -> None:
         interval = self._adopt_idle_policy()
 
-        # One reclaim pass at START, and deliberately NOT awaited here. Every
-        # other sweep in this loop is housekeeping that can wait an interval, but
-        # this one reclaims the runtime-tmpfs entries whose exhaustion makes
-        # `systemd-run --scope` fail, and a host in that state cannot spawn an
-        # agent AT ALL -- so an update that installs the fix must apply it now,
-        # not in 5-10 minutes. Fire-and-forget for two reasons: the loop's other
-        # sweeps (idle sessions, PIDs, MCPs) must not queue behind it, and a pass
-        # slowed by a pathological pile or a stalled filesystem must not be able
-        # to keep this loop from ever starting. The work itself is bounded twice
-        # over: it runs in the maintenance executor (never on the event loop) and
-        # the sweep enforces its own wall-clock budget per pass, resuming on the
-        # next tick. Cancelled on shutdown with the loop.
+        # Two passes at START, deliberately NOT awaited here. The sandbox one
+        # reclaims the runtime-tmpfs entries whose exhaustion makes `systemd-run
+        # --scope` fail, and a host in that state cannot spawn an agent AT ALL, so
+        # an update that installs the fix must apply it now, not in 5-10 minutes.
+        # The other removes screenshots that expired while no gateway ran. The
+        # loop's other sweeps must not queue behind them, and a slow pass must not
+        # keep this loop from starting. Both run in the maintenance executor,
+        # never on the event loop. Cancelled on shutdown with the loop.
         boot_reclaim = asyncio.create_task(self._sweep_sandbox_artifacts())
+        boot_shots = asyncio.create_task(_shots.sweep(self))
         try:
             await self._run_cleanup_ticks(interval)
         finally:
             boot_reclaim.cancel()
+            boot_shots.cancel()
 
     async def _run_cleanup_ticks(self, interval: float) -> None:
         # The sleep is chopped into short waits so a config write that shortens
@@ -1255,6 +1255,7 @@ class SessionCleanup:
             await self._sweep_member_pid_bindings()
             await self._sweep_session_staging_temps()
             await self._sweep_shell_audit_log()
+            await _shots.sweep(self)
             await self._maybe_prune_pycache()
             await self._sweep_periodic_pids()
             await self._sweep_untracked_mcps()

@@ -18,7 +18,7 @@ const HEX = /^#[0-9a-f]{6}$/i
 const channels = (hex: string): Rgb => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)) as unknown as Rgb
 const hex = (c: Rgb) => `#${c.map(v => Math.round(v).toString(16).padStart(2, '0')).join('')}`
 /** *share* of *a* over *b*. */
-const mix = (a: string, b: string, share: number) => { const x = channels(a), y = channels(b); return hex([0, 1, 2].map(i => x[i] * share + y[i] * (1 - share)) as unknown as Rgb) }
+export const mix = (a: string, b: string, share: number) => { const x = channels(a), y = channels(b); return hex([0, 1, 2].map(i => x[i] * share + y[i] * (1 - share)) as unknown as Rgb) }
 export const contrast = (a: string, b: string) => contrastRatio(relativeLuminance(...channels(a)), relativeLuminance(...channels(b)))
 
 /** Text on a ground of *under*: black or white, whichever reads better. */

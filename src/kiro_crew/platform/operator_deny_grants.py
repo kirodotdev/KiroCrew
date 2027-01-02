@@ -108,7 +108,8 @@ def exact_tool_grants(
 
     For a server whose whole grant something withholds: a deny rule
     (:func:`sibling_tool_grants`) or a tool the person set to Ask
-    (``mcp_provenance.ASK_TOOLS_KEY``).
+    (``mcp_provenance.ASK_TOOLS_KEY``), or a list of the only tools that run unasked
+    (``CHOSEN_TOOLS_KEY``), which *permits* applies.
     """
     if not _EXACT_SERVER.fullmatch(server):
         return []
@@ -195,11 +196,13 @@ def add_sibling_grants(
     *,
     split: Sequence[str] = (),
     asked: Mapping[str, set[str]] = MappingProxyType({}),
+    chosen: Mapping[str, set[str]] = MappingProxyType({}),
 ) -> list[str]:
     """Append :func:`sibling_tool_grants` of each of *refs*, and
     :func:`exact_tool_grants` of each server of *split*, to *config*'s
     ``allowedTools``; the refs the deny stand-ins added, each once. *asked* names the
-    tools of a server that a person set to Ask, which get none.
+    tools of a server that a person set to Ask, which get none, and *chosen* the only
+    tools of a server that may get one.
 
     The user-server sync is the one caller, and the user's own ``mcp.json`` servers
     are the ones whose remembered tool names it reads after a restart."""
@@ -208,7 +211,9 @@ def add_sibling_grants(
 
     def _grants(ref: str) -> bool:
         server, _, tool = ref[1:].partition("/")
-        return tool not in asked.get(server, ()) and permits(ref)
+        if tool in asked.get(server, ()) or tool not in chosen.get(server, (tool,)):
+            return False
+        return permits(ref)
 
     for ref in dict.fromkeys(refs):
         for exact in sibling_tool_grants(ref, _grants, remembered=True):

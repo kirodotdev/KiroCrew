@@ -71,13 +71,14 @@ import ctypes
 import enum
 import logging
 import os
+import re
 import subprocess
 from ctypes import wintypes  # type aliases only; imports cleanly on every platform
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew import platform_compat
-from kiro_crew.computer_use import windows_rights_by_open
+from kiro_crew.computer_use import desktop_env, windows_rights_by_open
 from kiro_crew.computer_use.types import (
     MAX_LAUNCH_SUGGESTIONS,
     AmbiguousLaunchTarget,
@@ -85,6 +86,10 @@ from kiro_crew.computer_use.types import (
     LaunchIdentity,
     NoSuchLaunchTarget,
 )
+from kiro_crew.platform_compat_runtime import _NO_CWD_LOOKUP, _NO_CWD_LOOKUP_OURS
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 logger = logging.getLogger(__name__)
 
@@ -137,6 +142,12 @@ _INSTALL_ROOT_VALUES: tuple[str, ...] = (
     "ProgramFilesDir (x86)",
     "ProgramW6432Dir",
 )
+_APP_PATHS_VARIABLE_SOURCES: tuple[tuple[str, str], ...] = (
+    ("ProgramFiles", "ProgramFilesDir"),
+    ("ProgramFiles(x86)", "ProgramFilesDir (x86)"),
+    ("CommonProgramFiles", "CommonFilesDir"),
+)
+_APP_PATHS_VARIABLE = re.compile(r"%([^%]+)%")
 #: Fallbacks for the unexpected case where the registry names no install root — a
 #: broken image, or a future Windows that moved these values. Hardcoded conventional
 #: paths rather than an environment read, because a fallback that trusts the
@@ -373,24 +384,56 @@ def _install_roots_from_registry() -> "list[str]":
     :func:`_protected_roots` then falls back to the hardcoded conventional paths, which
     is strictly narrower than trusting the environment.
     """
+    values = _install_root_key_values(_INSTALL_ROOT_VALUES)
+    return [values[name] for name in _INSTALL_ROOT_VALUES if name in values]
+
+
+def _install_root_key_values(names: "tuple[str, ...]") -> "dict[str, str]":
     reg = _winreg()
     try:
         key = reg.OpenKey(reg.HKEY_LOCAL_MACHINE, _INSTALL_ROOT_KEY)
     except OSError:
         logger.debug("computer-use launch: install roots unreadable", exc_info=True)
-        return []
-    out: list[str] = []
+        return {}
+    out: dict[str, str] = {}
     try:
-        for name in _INSTALL_ROOT_VALUES:
+        for name in names:
             try:
                 value, _kind = reg.QueryValueEx(key, name)
             except OSError:
                 continue
             if isinstance(value, str) and value.strip():
-                out.append(value.strip())
+                out[name] = value.strip()
     finally:
         reg.CloseKey(key)
     return out
+
+
+def _app_paths_variables() -> "dict[str, str]":
+    values = _install_root_key_values(tuple(name for _, name in _APP_PATHS_VARIABLE_SOURCES))
+    out = {
+        fold_path(variable): values[name]
+        for variable, name in _APP_PATHS_VARIABLE_SOURCES
+        if name in values
+    }
+    windows = _system_windows_folder()
+    if windows:
+        out[fold_path("SystemRoot")] = windows
+    return out
+
+
+def _expand_app_path(raw: str, variables: "dict[str, str]") -> "str | None":
+    unknown: list[str] = []
+
+    def swap(match: "re.Match[str]") -> str:
+        value = variables.get(fold_path(match.group(1)))
+        if value is None:
+            unknown.append(match.group(0))
+            return match.group(0)
+        return value
+
+    expanded = _APP_PATHS_VARIABLE.sub(swap, raw)
+    return None if unknown else expanded
 
 
 def fold_path(path: str) -> str:
@@ -1026,6 +1069,7 @@ def _app_paths_entries() -> "list[InstalledApp]":
     reg = _winreg()
     out: list[InstalledApp] = []
     seen: set[str] = set()
+    variables: "dict[str, str] | None" = None
     for hive_name, label in _APP_PATHS_HIVES:
         hive = getattr(reg, hive_name)
         try:
@@ -1039,9 +1083,13 @@ def _app_paths_entries() -> "list[InstalledApp]":
                 try:
                     key_name = reg.EnumKey(root, position)
                     with reg.OpenKey(hive, f"{_APP_PATHS_KEY}\\{key_name}") as sub:
-                        raw, _kind = reg.QueryValueEx(sub, "")
+                        raw, kind = reg.QueryValueEx(sub, "")
                 except OSError:
                     continue
+                if kind == reg.REG_EXPAND_SZ and isinstance(raw, str):
+                    if variables is None:
+                        variables = _app_paths_variables()
+                    raw = _expand_app_path(raw, variables)
                 # The value is quoted on some entries and bare on others; both are
                 # the documented shape, so the quotes are stripped rather than
                 # treated as a parse failure.
@@ -1220,6 +1268,23 @@ def _no_activate_startupinfo() -> Any:
     )
 
 
+def _launch_env(base: Mapping[str, str]) -> dict[str, str]:
+    """The environment a launched app gets: the desktop allowlist, never the gateway's.
+
+    It keeps ``PATH``, ``PATHEXT`` and a ``NoDefaultCurrentDirectoryInExePath`` the
+    user set (their own program lookup), the Windows system names, and drops the
+    gateway's secrets and Kiro Crew's own lookup marker.
+    """
+    env = desktop_env.desktop_env(base, case_insensitive=True)
+    for name, value in base.items():
+        if name.upper() not in desktop_env.WINDOWS_LAUNCH_NAMES:
+            continue
+        if name.upper() == _NO_CWD_LOOKUP.upper() and value == _NO_CWD_LOOKUP_OURS:
+            continue
+        env[name] = value
+    return env
+
+
 def spawn_detached(executable: str) -> None:
     """Start *executable* with NO arguments, fully detached from the gateway.
 
@@ -1250,9 +1315,7 @@ def spawn_detached(executable: str) -> None:
     subprocess.Popen(  # noqa: S603 - argv is exactly [executable], verified by resolve_target
         [executable],
         cwd=os.path.dirname(executable) or None,
-        # The variables os.environ holds, so the app gets the user's own program
-        # lookup rather than the setting Kiro Crew keeps for its own starts.
-        env=dict(os.environ),
+        env=_launch_env(os.environ),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,

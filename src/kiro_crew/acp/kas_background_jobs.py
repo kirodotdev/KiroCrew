@@ -431,9 +431,10 @@ def _notification_row(session_id: str, update: dict[str, Any]) -> bool:
 
     The job's wake waits from here until a turn tells of it, whatever other frames come
     first (``agent_sdk.pending_wakes``). Its end names the job in
-    ``_meta.kiro.notification.jobId``. A row KAS holds for the running turn
-    (``bufferOnly``) is kept in ``agent_sdk.held_job_notices`` until that turn reads it
-    (:func:`_read_notice`); KAS can report the read first and the row after it, and
+    ``_meta.kiro.notification.jobId``, and its text is kept in
+    ``agent_sdk.held_job_notices`` until someone reads it: a row KAS holds for the running
+    turn (``bufferOnly``) until that turn does (:func:`_read_notice`), any other until its
+    wake is read. KAS can report a read first and the row after it, and
     then nothing waits. A check-in on a silent job names it only in
     its ``notifyId`` (:func:`_check_in_job`), and KAS starts a turn for it all the same:
     missed, that turn runs with no reader, so the first ask in it waits for an answer
@@ -452,21 +453,29 @@ def _notification_row(session_id: str, update: dict[str, Any]) -> bool:
             return False
         bt.STORE.note_wake_notification(session_id, job_id, check_in=True)
         return True
+    bt.STORE.note_end_told(session_id, job_id)
     held = note.get("bufferOnly") is True
     notice_id = bt.plain_id(note.get("notifyId"))
     pending = bt.STORE.pending_wakes(session_id)
     if held and pending.take_read(notice_id):
         return True
+    told = False
     if not held or notice_id is not None:  # with no id its read could not be told
-        bt.STORE.note_wake_notification(session_id, job_id, notice_id=notice_id, held=held)
+        told = bt.STORE.note_wake_notification(session_id, job_id, notice_id=notice_id, held=held)
+    content = update.get("content")
+    text = content.get("text") if isinstance(content, dict) else None
     if held:
         # Held for the running turn, which reads it at its next model call. The record
         # keeps only an id the job store would, and counts one it does not.
-        content = update.get("content")
-        text = content.get("text") if isinstance(content, dict) else None
         # A row can come after its turn's end: only a failed turn's is owed.
         failed = pending.last_turn_failed
-        held_job_notices.note_held(session_id, note.get("notifyId"), text, failed=failed)
+        # A row no wake will name still ends a `wait`, and waits for no wake.
+        waits_for = job_id if told else ""
+        held_job_notices.note_held(
+            session_id, note.get("notifyId"), text, job_id=waits_for, failed=failed
+        )
+    elif told:
+        held_job_notices.note_wake(session_id, notice_id or job_id, text, job_id=job_id)
     return True
 
 

@@ -125,6 +125,10 @@ LIVE_SENDER_KEY = "_live_sender"
 #: retry of such a turn (``approval_opener``): the approval answers this entry's turn, and
 #: no other's. Gateway-written and never durable, as the sender above.
 APPROVAL_OPENER_KEY = "_approval_opener"
+#: Entry key: what the person typed in the turn that a retry or a Continue goes on with, where
+#: the check of Approve for me could not read that turn's prompt to its end
+#: (``typed_commands``). Gateway-written and never durable, as the sender above.
+TYPED_FOR_CHECK_KEY = "_typed_for_check"
 #: Entry key: the ``(server, bot, conversation)`` a channel message came from, so the
 #: turn a drain starts may reply there in text without asking
 #: (``channel_host.reply_grant``). A merge run ends where it differs. Gateway-written
@@ -176,6 +180,14 @@ def stamp_live_sender(owner: Any, queue_id: str, sender_key: str) -> None:
     for item in owner._queue:
         if item.get("id") == queue_id:
             item[LIVE_SENDER_KEY] = sender_key
+            return
+
+
+def stamp_typed_for_check(owner: Any, queue_id: str, typed: "str | None") -> None:
+    """Record *typed* on the queued entry *queue_id* (:data:`TYPED_FOR_CHECK_KEY`)."""
+    for item in owner._queue if typed is not None else ():
+        if item.get("id") == queue_id:
+            item[TYPED_FOR_CHECK_KEY] = typed
             return
 
 
@@ -1349,6 +1361,7 @@ class SlotQueueRepository:
                 CARRIED_USER_SEGMENT_META_KEY,
                 DECISION_CARD_ID_META_KEY,
                 GATEWAY_PROMPT_INJECT_KINDS,
+                KAS_MARKER_META_KEY,
                 MENTION_TYPED_WORDS_META_KEY,
                 RESOURCE_WAKE_KIND,
                 TEXT_INJECTED_META_KEY,
@@ -1388,7 +1401,8 @@ class SlotQueueRepository:
             prune_quote_meta(item.get("meta"), item["content"])
             # Replacement words belong to the editor, not the automation that
             # queued them, nor the peer session whose ``session_send`` did (its
-            # ``relay`` would draw the editor's words as that session's message).
+            # ``relay`` would draw the editor's words as that session's message),
+            # nor the workflow router (its mark would draw them as its notice).
             # Keep actor and authority provenance unchanged; False is a sound-only
             # override that can add a chime but cannot silence one.
             meta = item.get("meta")
@@ -1398,6 +1412,7 @@ class SlotQueueRepository:
             if isinstance(meta, dict):
                 meta.pop(AUTOMATION_STEER_META, None)
                 meta.pop("relay", None)
+                meta.pop(KAS_MARKER_META_KEY, None)
                 if directive_user_origin:
                     meta[SOUND_AUTOMATION_META_KEY] = False
                 # The label summarized the old text; an edited row shows its own.
@@ -1413,6 +1428,8 @@ class SlotQueueRepository:
             item.pop(LIVE_SENDER_KEY, None)
             item.pop(APPROVAL_OPENER_KEY, None)
             item.pop(CHANNEL_REPLIES_KEY, None)
+            if TYPED_FOR_CHECK_KEY in item:
+                item[TYPED_FOR_CHECK_KEY] = ""  # it goes on with that turn in other words
             if item["content"] != previous and isinstance(item.get("meta"), dict):
                 # A code channel's Slack sender names whose words these are;
                 # replacement text is the editor's, so the name goes.

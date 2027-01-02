@@ -17,13 +17,14 @@ import { setGatewayConnected, __resetGatewayConnectedForTests } from '../../util
 import type { McpServer } from '../../types'
 import { ApiError } from '../../api/apiError'
 
-const { grants, setGrant, approveSlot, held } = vi.hoisted(() => ({ grants: vi.fn(), setGrant: vi.fn(), approveSlot: vi.fn(), held: { on: false } }))
+const { grants, setGrant, setLater, approveSlot, held } = vi.hoisted(() => ({ grants: vi.fn(), setGrant: vi.fn(), setLater: vi.fn(), approveSlot: vi.fn(), held: { on: false } }))
 vi.mock('../../hooks/sharedCrew/useOwnerOnlyAction', () => ({ useOwnerOnlyAction: () => held.on }))
 
 vi.mock('../../api/client', () => ({
   api: {
     mcpToolGrants: (...a: unknown[]) => grants(...a),
     mcpToolGrantSet: (...a: unknown[]) => setGrant(...a),
+    mcpToolGrantsLater: (...a: unknown[]) => setLater(...a),
     approveChatSlot: (...a: unknown[]) => approveSlot(...a),
     sharedCrewCapabilities: vi.fn().mockResolvedValue(null),
     sharedCrewMode: vi.fn().mockResolvedValue(null),
@@ -101,6 +102,8 @@ function grantServer(initial: string[], refusal = '') {
   }
   return { refs: () => refs, hold }
 }
+
+beforeEach(() => { setLater.mockReset() })
 
 describe('grant cache refreshes', () => {
   // A config refresh frame and a reconnect invalidate the ['mcp-tool-grants'] prefix,
@@ -613,5 +616,90 @@ describe('TrustDropdown always-allow row', () => {
     expect(btn).toHaveTextContent('asks every time')
     fireEvent.click(btn)
     expect(onAction).not.toHaveBeenCalled()
+  })
+})
+
+describe('tools the server gains later', () => {
+  const answer = (over: object) => ({ grants: [], server: 'notes', refusal: '', agentAllows: ['*'], askLater: false, choicesUnreadable: false, ...over })
+  const later = () => screen.findByRole('switch', { name: 'pages.overview.mcpTab.ask_later' })
+  beforeEach(() => { grants.mockReset(); setGrant.mockReset() })
+
+  it('saves the switch at once and shows the answer', async () => {
+    grants.mockResolvedValue(answer({}))
+    setLater.mockImplementation(async (_server: string, ask: boolean) => {
+      const saved = answer({ askLater: ask, agentAllows: ['lookup'] })
+      grants.mockResolvedValue(saved)
+      return saved
+    })
+    wrap(<ToolList />)
+    expect(await later()).toHaveAttribute('aria-checked', 'false')
+    fireEvent.click(await later())
+    await waitFor(() => expect(setLater).toHaveBeenCalledWith('notes', true))
+    await waitFor(async () => expect(await later()).toHaveAttribute('aria-checked', 'true'))
+    expect(ruleOf('lookup')).toHaveValue('always')
+  })
+
+  it('says that the saved choices cannot be read, beside the switch that replaces them', async () => {
+    grants.mockResolvedValue(answer({ choicesUnreadable: true, agentAllows: [] }))
+    wrap(<ToolList />)
+    await later()
+    expect(screen.queryByTitle('pages.overview.mcpTab.ask_later_hint')).toBeNull()
+    expect(screen.getByText('pages.overview.mcpTab.choices_unreadable pages.overview.mcpTab.choices_unreadable_fix')).toBeInTheDocument()
+    expect(ruleOf('lookup')).toHaveValue('ask')
+  })
+
+  it('says so without the switch too, and then names no switch to turn on', async () => {
+    grants.mockResolvedValue(answer({ askLater: null, choicesUnreadable: true }))
+    wrap(<ToolList />)
+    expect(await screen.findByText('pages.overview.mcpTab.choices_unreadable')).toBeInTheDocument()
+    expect(screen.queryByRole('switch', { name: 'pages.overview.mcpTab.ask_later' })).toBeNull()
+  })
+
+  it('names the patterns of the owner that still approve later tools, only while it is on', async () => {
+    grants.mockResolvedValue(answer({ askLater: true, laterAllowedBy: ['@notes/re*'] }))
+    const view = wrap(<ToolList />)
+    expect(await later()).toHaveAccessibleDescription('pages.overview.mcpTab.ask_later_except')
+    view.unmount()
+    grants.mockResolvedValue(answer({ laterAllowedBy: ['@notes/re*'] }))
+    wrap(<ToolList />)
+    expect(await later()).not.toHaveAccessibleDescription()
+    expect(screen.getByTitle('pages.overview.mcpTab.ask_later_hint')).toBeInTheDocument()
+  })
+
+  it('says when the choice was not saved', async () => {
+    grants.mockResolvedValue(answer({}))
+    setLater.mockRejectedValue(new Error('no'))
+    wrap(<ToolList />)
+    fireEvent.click(await later())
+    expect(await screen.findByText('pages.overview.mcpTab.ask_later_failed')).toBeInTheDocument()
+    expect(await later()).toHaveAttribute('aria-checked', 'false')
+  })
+
+  it('asks for no second try when the choice was saved and only its answer was lost', async () => {
+    grants.mockResolvedValue(answer({}))
+    setLater.mockImplementation(async () => {
+      grants.mockResolvedValue(answer({ askLater: true, agentAllows: ['lookup'] }))
+      throw new Error('lost')
+    })
+    wrap(<ToolList />)
+    fireEvent.click(await later())
+    // The rejected save stays busy until the list is read again; only then can its notice show.
+    await waitFor(() => {
+      const toggle = screen.getByRole('switch', { name: 'pages.overview.mcpTab.ask_later' })
+      expect(toggle).toHaveAttribute('aria-checked', 'true')
+      expect(toggle).not.toHaveAttribute('aria-busy', 'true')
+    }, { timeout: 5000 })
+    expect(screen.queryByText('pages.overview.mcpTab.ask_later_failed')).toBeNull()
+  })
+
+  it('is not offered where the page does not decide it, and is locked while the server is off', async () => {
+    grants.mockResolvedValue(answer({ askLater: null }))
+    const view = wrap(<ToolList />)
+    await waitFor(() => expect(optionOf('lookup', 'always')).toBeEnabled())
+    expect(screen.queryByTestId('mcp-later-tools')).toBeNull()
+    view.unmount()
+    grants.mockResolvedValue(answer({}))
+    wrap(<ToolList locked />)
+    expect(await later()).toHaveAttribute('aria-disabled', 'true')
   })
 })

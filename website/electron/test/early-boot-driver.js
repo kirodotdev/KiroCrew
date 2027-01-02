@@ -119,7 +119,13 @@ const app = {
   on() {},
   once() {},
   whenReady: () => new Promise(() => {}),
-  commandLine: { appendSwitch() {}, hasSwitch: () => false },
+  commandLine: {
+    appendSwitch(name, value) {
+      if (name === "enable-features") process.stdout.write("FEATURES:" + value + "\n");
+    },
+    getSwitchValue: (name) => (name === "enable-features" ? "FromTheUser" : ""),
+    hasSwitch: () => false,
+  },
   exit(code) {
     if (mode === "stale-lock") process.stdout.write("SINGLETON_LEFT:" + singletonFilesLeft().join(",") + "\n");
     process.stdout.write("APP_EXIT:" + code + "\n");

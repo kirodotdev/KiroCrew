@@ -1676,7 +1676,8 @@ paused and revoked as an entry grant is. What differs:
    they can read the owner's local secret anyway. The host owner's
    session from another machine is refused too. `kirocrew grants create-remote` is the
    terminal's way ([cli](cli.md)).
-2. **Terms.** Scopes from `crew_api_owner_remote.SCOPES`; any other is 400. 30 days when
+2. **Terms.** Scopes from `crew_api_owner_remote.SCOPES`; any other is 400, and so is one of
+   `NEEDS_MANAGE` (`bots:restart`) without `bots:manage`. 30 days when
    left out, at most 90. `bots` and `chat_titles` are 400, an empty one too. The Owner
    `PATCH` of such a grant refuses `bots`, `entitlements` and `workspace_roots` with 422
    `capability_unavailable`, an empty list too: it keeps no such list, so nothing would be
@@ -1696,7 +1697,9 @@ paused and revoked as an entry grant is. What differs:
    `request["user"]` and `request["app"]`, and the credential under `REMOTE_KEY`, never
    under `CREDENTIAL_KEY`. So every owner check refuses it unless the check asks
    `crew_api_owner_remote.admitted`: `require_owner_dashboard_request`,
-   `_host_owner_refusal`, `_deny_app_caller` and the two Bot reads do.
+   `_host_owner_refusal`, `_deny_app_caller` and the two Bot reads do. The health and restart
+   routes then ask `crew_api_owner_bot_config.remote_refusal`: a Bot the credential did not make
+   is `403 insufficient_scope`, and a restart asks again right before its Stop.
 5. **Turns.** A turn runs in an owner session and follows
    [the Trust and YOLO table](../../decisions/2026-12-21-trust-asks-once-a-session-and-yolo-asks-only-for-the-held-class-in-every-session.md)
    as every session of the owner's does. It opens in the Bot's approval mode, `trust` when the
@@ -1779,6 +1782,41 @@ paused and revoked as an entry grant is. What differs:
    change was not made, or that its second row was lost: that one is queued, so a busy log does
    not hold up a revoke. Each request writes the `crew_api.app_credential` row with the caller, the
    method and path, the client id and the grant's name.
+9. **The Bots it woke end with it.** `dashboard/remote_woken.py` keeps one record for each
+   Bot chat the credential woke (`member-records/remote-woken/`, which no sandboxed session
+   can read or write), written by `mark` before the wake runs. No route writes one yet: the
+   wake of a remote credential is not built. While it stands, `limited` is true for the Bot's
+   chat, each of its workers and each sub-agent of these, and not for a turn the owner typed
+   in the Bot's own chat. A limited session is refused, with `remote_credential_caller`, what
+   the end would not stop: the delegation routes of `card_send` except session control and
+   sub-agents, `session_release` and `session_handoff` (`target_authorization`), and, in the
+   tool servers, each tool of `remote_turn.LEAVES_WORK` that `ENDS_WITH_THE_BOT` does not
+   name. Once the credential is revoked, paused or over, also while the gateway was down, each
+   of those Bots is paused once, as by its profile's Pause. Turns that wait for the person,
+   background jobs and every sub-agent are stopped until none is left. Then the
+   record and the limit go; until then a resume is refused (503 `still_stopping`), since what
+   still runs would go on. The owner resumes the Bot on its profile or
+   with `kirocrew grants resume-bot`; neither a resume nor a renewal of the credential does.
+   **Only what the owner typed outlives the end.** `remote_ended.drop_rest` takes every other
+   waiting message of the Bot and its workers away, with the unread reports and clicks, and
+   the pause record (`owner_only` in `crew_pause.py`) never owes a turn the owner did not
+   type, so a resume runs none of it. The owner's messages are known by the mark the gateway
+   put on the queue entry (`_directive_owner_origin`), never by their text; the record names
+   them (`kept`) before anything is stopped, and after a restart it alone counts. An entry
+   nobody can tell counts as not the owner's. A waiting wake of an app or of the owner's own
+   program stays: the gateway keeps it under its sender's name and asks again before it runs
+   whether that sender may wake the Bot. A wake with a name of neither kind goes. One row in
+   the Bot's thread (`meta.dropped`) says how many pieces of work went. It is a `card` row:
+   the Bot's own chat draws those and no `notice` row. The chats are on disk without them
+   before the record goes, and the resume drops once more what came in since, before it
+   lifts the pause. The Continue of one worker does the same for that worker. A resume that a
+   restart cuts leaves those stopped turns named in the pause file (`cards_wait`), so the next
+   press still sends no card from before the restart that the owner did not choose. While an
+   end is applied, or a worker of any chat the Bot had still runs or will start a turn by
+   itself, the kept store of a deleted Bot, and with it its chat, is not handed to a new one
+   (409); the hand-over later deletes the old pause, so the new Bot is not born paused.
+   Pinned by `test_remote_woken.py`, `test_remote_end_stages.py`, `test_remote_ended.py`,
+   `test_remote_release.py` and `test_member_memory_adopt.py`.
 
 Three limits the owner accepts by making one. `responses:write` alone reaches every tool the
 owner approved in advance, a Bot's Trust included, which can include reading files and opening
@@ -2967,8 +3005,13 @@ its answer and writes no row from this check. So a named call is still the perso
 backend cannot be matched: the two cases above, a lookup that fails, and a backend that
 closes its connection or exits before the gateway reads its owners. Over loopback TCP the
 lookup runs on `internal_caller_executor`; on Linux it first lists the processes under the
-backends (`apps.backend.backend_process_candidates`, one pass over `/proc/<pid>/stat`) and
-reads only their descriptors.
+backends (`apps.backend.backend_process_candidates`) and reads only their descriptors. That
+listing opens files of the backends' own processes only
+(`platform_compat_ancestry.child_map_below`); when these cannot be read steadily it is one
+pass over every `/proc/<pid>/stat`. Calls that wait together share one such list
+(`dashboard/app_backend_pass.py`), read by a pass that began after they came in, as a list
+of a call's own would be. The list only bounds whose descriptors are read: each call's
+owners are read for that call alone, and an empty list means no backend.
 A connection the gateway itself holds is its own call. A caller no process
 can be named for (no readable owner, owners in two apps, any owner that exited before it
 was matched, or no match while a backend's Job or the caller's chain of parents could not

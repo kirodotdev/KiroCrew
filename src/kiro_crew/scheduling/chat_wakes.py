@@ -39,6 +39,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, TypeVar
 
 from kiro_crew.channel_host import inbox_worker, wake_rights
 from kiro_crew.portable_events.api import Fault, Port
+from kiro_crew.scheduling import api
 from kiro_crew.scheduling import idle as idle_timing
 from kiro_crew.scheduling import loops as loop_jobs
 from kiro_crew.scheduling import missed_minutes, pause_stops
@@ -1264,8 +1265,8 @@ class ChatWakes:
         ``every_secs`` (a quiet-time schedule, :mod:`.idle`) or ``cron_expr``, with
         ``timezone``. *lends* is asked once the grant is signed: a no, for a turn that lost
         the right *follows* meanwhile, stores the schedule with none. *pause_began* makes it a
-        kept pause (``dashboard.kept_pause``), one that began then. *agents_of* names the agents of the chat's session key, whose ``task`` profiles are asked and recorded. Raises ``ValueError``
-        with words for the model when the schedule is not valid."""
+        kept pause (``dashboard.kept_pause``), one that began then. *agents_of* names the agents of the chat's session key, whose ``task`` profiles are asked and recorded. Raises ``api.Refused``,
+        a ``ValueError`` with words for the model, when the schedule is not valid."""
         import sqlite3  # here: the tool listing imports this module and must not load it
 
         from kiro_crew import milestones
@@ -1276,11 +1277,13 @@ class ChatWakes:
             raise Fault("unavailable")
         key = await session_key_of(self._orch.dashboard_state, chat)
         if key is None:
-            raise ValueError("this chat's transcript cannot be read now. Nothing was set.")
+            raise api.Refused(
+                api.UNAVAILABLE, "this chat's transcript cannot be read now. Nothing was set."
+            )
         agents = agents_of(key) if agents_of is not None else ()
         refused = await asyncio.to_thread(governance_refusal, key, agents=agents)
         if refused:
-            raise ValueError(refused.removeprefix("Error: ") + ". Nothing was set.")
+            raise api.Refused(api.REFUSED, refused.removeprefix("Error: ") + ". Nothing was set.")
         # The store may be a service of somebody else.
         safe = redact_credentials(redact_exfiltration_urls(text)[0])[0]
         name = (_NAME_PREFIX if pause_began is None else PAUSE_PREFIX) + secrets.token_hex(6)
@@ -1293,18 +1296,22 @@ class ChatWakes:
         except (Fault, OSError, sqlite3.Error) as exc:
             code = exc.code if isinstance(exc, Fault) else type(exc).__name__
             logger.warning("chat wakes: the inbox cannot be made: %s", code)
-            raise ValueError(f"the store cannot take it now ({code}). Nothing was set.") from exc
+            raise api.Refused(
+                api.UNAVAILABLE, f"the store cannot take it now ({code}). Nothing was set."
+            ) from exc
         cron = await self._engine_for_write()
         async with self._lock:
             # stop() takes this lock: past this check the engine runs until the job is stored.
             if self._stopping:
-                raise ValueError("Kiro Crew is stopping. Nothing was set.")
+                raise api.Refused(api.UNAVAILABLE, "Kiro Crew is stopping. Nothing was set.")
             if len(self._jobs_of(chat)) >= WAKES_MAX:
-                raise ValueError(f"This chat has {WAKES_MAX} schedules already. Cancel one first.")
+                raise api.Refused(
+                    api.TOO_MANY, f"This chat has {WAKES_MAX} schedules already. Cancel one first."
+                )
             # A chat that schedules is back: an inbox of it removed as gone may come again.
             # One the Receiver still finds gone (deleted while this call ran) gets none.
             if not await self.reader.may_send(chat):
-                raise ValueError("This chat was deleted. Nothing was set.")
+                raise api.Refused(api.GONE, "This chat was deleted. Nothing was set.")
             at_ts = when.get("at_ts")
             # Built, signed and saved in one write, so no runnable job is ever on disk
             # without its grant (as ``add_job_async`` saves its own fields).
@@ -1354,14 +1361,15 @@ class ChatWakes:
                         await self._start_engine(locked=True)
                     except OSError as exc:
                         logger.warning("chat wakes: the store cannot be made: %s", exc.strerror)
-                        raise ValueError(
+                        raise api.Refused(
+                            api.UNAVAILABLE,
                             "this computer cannot keep schedules now (its data folder "
-                            "cannot be written). Nothing was set."
+                            "cannot be written). Nothing was set.",
                         ) from exc
                 if self._stopping:
                     # stop() may have run while the engine started, and found nothing to stop.
                     await self._stop_locked()
-                    raise ValueError("Kiro Crew is stopping. Nothing was set.")
+                    raise api.Refused(api.UNAVAILABLE, "Kiro Crew is stopping. Nothing was set.")
         cron = self.cron
         if cron is None:
             raise Fault("unavailable")
@@ -1388,7 +1396,7 @@ class ChatWakes:
             ]
 
         found = await asyncio.to_thread(rows)
-        return sorted(found, key=lambda row: row["next"] or float("inf"))
+        return api.in_next_order(found)
 
     async def cancel(
         self,

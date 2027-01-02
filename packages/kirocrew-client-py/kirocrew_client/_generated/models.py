@@ -226,6 +226,10 @@ class Features(BaseModel):
     Amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it: whether when_busy of POST /v1/crew/chats/{chat_id}/messages and the operations of /v1/crew/chats/{chat_id}/queue can be used. False to an app credential.
     """
     client_tools: bool | None = None
+    decision_cards: bool | None = None
+    """
+    Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change: whether the decision cards of the Bots can be read and answered at /v1/crew/owner/decision-cards. It is true only to the machine owner, and only while the decision_cards Feature Preview is on.
+    """
     file_uploads: bool | None = None
     """
     Whether POST /v1/files can be used (phase 2).
@@ -595,7 +599,15 @@ class CreateOwnerRemoteGrantRequest(BaseModel):
     """
     kind: Literal["owner_remote"]
     scopes: Annotated[
-        list[Literal["responses:write", "approvals:answer", "bots:manage", "owner:read"]],
+        list[
+            Literal[
+                "responses:write",
+                "approvals:answer",
+                "bots:manage",
+                "owner:read",
+                "bots:restart",
+            ]
+        ],
         Field(min_length=1),
     ]
 
@@ -1479,7 +1491,7 @@ class OwnerBotGoals(BaseModel):
     slug: str
     spend: dict[str, Any] | None = None
     """
-    On the read only: what the Bot's workers used. Proposed amendment, 2027-01-01, not built yet: for the machine owner, and for a remote owner credential with owner:read, it also carries wakes, wakes_omitted and no_wake_credits, as 'What the workers of a wake used' in the RFC says.
+    On the read only: what the Bot's workers used. For the machine owner, and for a remote owner credential with owner:read, it also carries wakes, wakes_omitted and no_wake_credits, as 'What the workers of a wake used' in the RFC says (amendment, 2027-01-01).
     """
 
 
@@ -1803,6 +1815,93 @@ class OwnerCardList(BaseModel):
     """
 
     cards: list[OwnerCard]
+
+
+class Image(BaseModel):
+    caption: str | None = None
+    height: int
+    name: str
+    """
+    Read it at the card's pictures route.
+    """
+    width: int
+
+
+class OwnerDecisionCardAnswer(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    action: Literal["choose", "reply", "decline"]
+    """
+    choose takes answer_id, reply takes text, decline is no answer.
+    """
+    answer_id: str | None = None
+    """
+    choose only.
+    """
+    chat: Annotated[str, Field(pattern="^chat_")]
+    """
+    As the card gave it.
+    """
+    confirm_final: bool | None = False
+    """
+    True only after the person confirmed an answer marked final in a step of its own.
+    """
+    open_id: str
+    """
+    As the card gave it.
+    """
+    text: str | None = None
+    """
+    reply only: the person's own words.
+    """
+    when_busy: Literal["steer", "queue"] | None = "steer"
+    """
+    While the Bot works, steer joins its turn where the dashboard's answer may, and waits in the chat's queue otherwise. queue always waits.
+    """
+
+
+class OwnerDecisionCardAnswered(BaseModel):
+    already: bool
+    """
+    Whether the chat had this answer before the request.
+    """
+    card_id: str
+    object: Literal["decision_card.answer"]
+    state: Literal["answered"]
+
+
+class OwnerDecisionCardChoice(BaseModel):
+    """
+    Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change. One answer the card offers.
+    """
+
+    effect: str | None = None
+    final: bool
+    """
+    It cannot be taken back. Ask the person once more, then send it with confirm_final.
+    """
+    has_picture: bool
+    hint: str | None = None
+    id: str
+    label: str
+    recommended: bool
+
+
+class AnswerPictures(BaseModel):
+    data_url: str | None = None
+    name: str | None = None
+
+
+class Page(BaseModel):
+    drawn: bool
+    """
+    Whether it is a drawing and not only text.
+    """
+    html: str
+    """
+    A whole HTML document made from the page the Bot wrote. Its content policy allows no script, no load from the network and no form, and it holds no link to press. Show it in a frame or a web view that is locked too, or leave it out and say that the card has a page that is not shown.
+    """
 
 
 class OwnerGoalMember(BaseModel):
@@ -3337,6 +3436,123 @@ class OwnerBotMcpServerList(BaseModel):
     data: list[OwnerBotMcpServer]
     object: Literal["list"]
     revision: str
+
+
+class OwnerDecisionCard(BaseModel):
+    """
+    Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change. A question a Bot asks the owner. A field the card does not have is left out.
+    """
+
+    answers: list[OwnerDecisionCardChoice]
+    big: dict[str, Any] | None = None
+    """
+    One number before and after: name, now and to.
+    """
+    bot: str
+    chart: dict[str, Any] | None = None
+    """
+    type and the rows or values to draw: checks, changes, scale or timeline. Open set.
+    """
+    chat: Annotated[str, Field(pattern="^chat_")]
+    """
+    The Bot's own chat with the owner. GET /v1/crew/chats lists it only while it is open.
+    """
+    created_at: int
+    """
+    Unix seconds.
+    """
+    expires_at: int
+    """
+    Unix seconds.
+    """
+    has_page: bool
+    id: str
+    images: list[Image] | None = None
+    kind: str
+    """
+    Open set.
+    """
+    look: dict[str, Any] | None = None
+    """
+    The card's colours as #rrggbb (surface, ink, muted, accent), and radius and title (sans or serif) when the Bot set them.
+    """
+    object: Literal["decision_card"]
+    open_id: str
+    """
+    Names this open of the card. A Bot that opens the card again gives it another one.
+    """
+    subtitle: str | None = None
+    title: str
+    """
+    The question.
+    """
+
+
+class OwnerDecisionCardDetail(BaseModel):
+    """
+    Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change. The card, with its page and its drawings when it has them.
+    """
+
+    answer_pictures: dict[str, AnswerPictures] | None = None
+    """
+    The pictures of the answers, by answer id. Each has a name for the card's pictures route, or a data_url to show as an image.
+    """
+    answers: list[OwnerDecisionCardChoice]
+    art: str | None = None
+    """
+    An SVG drawn behind the card. Show it as an image, never as markup of the client's own page.
+    """
+    big: dict[str, Any] | None = None
+    """
+    One number before and after: name, now and to.
+    """
+    bot: str
+    chart: dict[str, Any] | None = None
+    """
+    type and the rows or values to draw: checks, changes, scale or timeline. Open set.
+    """
+    chat: Annotated[str, Field(pattern="^chat_")]
+    """
+    The Bot's own chat with the owner. GET /v1/crew/chats lists it only while it is open.
+    """
+    created_at: int
+    """
+    Unix seconds.
+    """
+    expires_at: int
+    """
+    Unix seconds.
+    """
+    has_page: bool
+    id: str
+    images: list[Image] | None = None
+    kind: str
+    """
+    Open set.
+    """
+    look: dict[str, Any] | None = None
+    """
+    The card's colours as #rrggbb (surface, ink, muted, accent), and radius and title (sans or serif) when the Bot set them.
+    """
+    object: Literal["decision_card"]
+    open_id: str
+    """
+    Names this open of the card. A Bot that opens the card again gives it another one.
+    """
+    page: Page | None = None
+    subtitle: str | None = None
+    title: str
+    """
+    The question.
+    """
+
+
+class OwnerDecisionCardList(BaseModel):
+    data: list[OwnerDecisionCard]
+    first_id: str | None = None
+    has_more: bool
+    last_id: str | None = None
+    object: Literal["list"]
 
 
 class OwnerQuestion(BaseModel):

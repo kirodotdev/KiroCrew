@@ -390,9 +390,9 @@ _ENTRIES: "dict[str, Callable[[], Any]]" = {
         _APP, (10.0, 10.0), origin=(0.0, 0.0, 300.0, 200.0)
     ),
 }
-#: The one public entry that takes a window but runs only inside a lookup above, whose
-#: checks it relies on: the driver calls it on the element ``addressed`` yielded.
-_INSIDE_A_LOOKUP = {"point_hit_windows.confirm"}
+#: The public entries that take a window but run only inside a lookup above, whose checks
+#: they rely on: the driver calls them on the element ``addressed`` yielded.
+_INSIDE_A_LOOKUP = {"point_hit_windows.confirm", "snapshot_windows.secure_refusal"}
 
 
 class TestNoPublicEntryReachesAWindowThatDoesNotAnswer:

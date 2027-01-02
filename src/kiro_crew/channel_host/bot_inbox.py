@@ -9,20 +9,28 @@ This module takes what waits in that address's inbox and decides (:meth:`BotInbo
 For now the decision is one: wake the Bot's own thread, as the chat wakes' reader wakes a
 chat (``wake_batch.Batcher``): a background turn after the running one, one turn for what
 waited, a repeat by its event id starting none. A Bot that is gone for good has its waiting
-events dropped and its inbox removed. Another decision later (record it, ignore it) changes
-this module alone. Started only with MCP event subscriptions (``dashboard.mcp_event_sink``).
+events dropped and its inbox removed.
+
+A remote MCP server's event names a held text (``held_text``): the Bot's turn reads it as a
+chat's does, only in an untrusted wake signed for this address, and every way a signed row
+leaves this inbox (its turn started, a repeat, another Bot's, the Bot gone) lets that text go,
+after the turn that holds it began and before the row's ack.
+
+Another decision later (record it, ignore it) changes this module alone. Started only with MCP event subscriptions (``dashboard.mcp_event_sink``).
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import logging
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.channel_host import held_text
 from kiro_crew.channel_host.wake_batch import NoQuietTime
 from kiro_crew.portable_events.api import Fault, Port
 from kiro_crew.portable_events.worker import Message, NotNow
@@ -96,7 +104,8 @@ def foreign(address: str, event: dict[str, Any]) -> bool | None:
     wakes nobody. None when that cannot be told now, so it waits. An event with no
     ``owner`` is its address's, as before owners. The owner is not signed: removing it
     gives no more than an event without one; the signed address still decides which Bot it
-    may wake. Blocking."""
+    may wake, and a held text is handed over only for the owner its store kept at the send
+    (``remote_held_texts``), never for the one this event names. Blocking."""
     from kiro_crew.channel_host.bot_id import stale
 
     data = event.get("data")
@@ -225,6 +234,20 @@ class BotInbox(NoQuietTime):
         wakes = self._wakes()
         return wakes.news_for(chat.inbox) if wakes is not None else None
 
+    def batcher(self, thread: _Thread) -> Any:
+        """The look of *thread*'s reader (``wake_batch.Batcher``), each row that leaves it
+        letting its held text go."""
+        from kiro_crew.channel_host import wake_batch
+
+        return wake_batch.Batcher(
+            self,  # type: ignore[arg-type]
+            thread,  # type: ignore[arg-type]
+            is_for=thread.is_for,
+            follows=_follows,
+            hold=_hold,
+            settled=functools.partial(_row_settled, thread.inbox),
+        )
+
     async def read(
         self,
         key: str,
@@ -236,16 +259,10 @@ class BotInbox(NoQuietTime):
         """Read the Bot inbox *key*, at the store's *address* (``ReaderKind``), until
         nothing waits in it."""
         from kiro_crew import members
-        from kiro_crew.channel_host import inbox_worker, wake_batch
+        from kiro_crew.channel_host import inbox_worker
 
         thread = _Thread(key)
-        batcher = wake_batch.Batcher(
-            self,  # type: ignore[arg-type]
-            thread,  # type: ignore[arg-type]
-            is_for=thread.is_for,
-            follows=_follows,
-            hold=_hold,
-        )
+        batcher = self.batcher(thread)
         ended = asyncio.Event()
         # The session whose turn a waiting event is tried again after, the moment it ends.
         slug = slug_in(key) or ""
@@ -349,6 +366,8 @@ class BotInbox(NoQuietTime):
                 "bot inbox: dropped delivery %s, not signed for it or for another Bot",
                 lease["delivery_id"],
             )
+            if signed is not None:
+                await _let_go(address, lease["event"], signed=True)  # before the ack
             await asyncio.to_thread(
                 port.ack, delivery_id=lease["delivery_id"], lease=lease["lease"]
             )
@@ -390,10 +409,12 @@ class BotInbox(NoQuietTime):
             lease = await asyncio.to_thread(port.claim, address=box)
             if lease is None:
                 break
+            event = lease["event"]
+            if address:
+                await _let_go(address, event)  # before the ack: a crash leaves no text
             await asyncio.to_thread(
                 port.ack, delivery_id=lease["delivery_id"], lease=lease["lease"]
             )
-            event = lease["event"]
             if (
                 address
                 and event.get("type") == webhook_wake_inbox_boot.EVENT_TYPE
@@ -414,7 +435,7 @@ class BotInbox(NoQuietTime):
         event this gateway did not sign for this very address is dropped: nothing reaches a
         Bot that its own thread did not ask for."""
         from kiro_crew.channel_host import inbox_worker, wake_batch, wake_rights
-        from kiro_crew.channel_host.wake_receiver import row_meta, wake_line
+        from kiro_crew.channel_host.wake_receiver import WakeReceiver, row_meta, wake_line
 
         event = message.event
         from kiro_crew.dashboard import webhook_wake_inbox_boot
@@ -441,6 +462,7 @@ class BotInbox(NoQuietTime):
             logger.warning(
                 "bot inbox: dropped delivery %s, sent for another Bot", message.delivery_id
             )
+            await _let_go(thread.inbox, event, signed=True)
             return None
         # A third party's text never runs in the thread's mode, whatever its grant says.
         crew = signed is True and await asyncio.to_thread(
@@ -449,9 +471,26 @@ class BotInbox(NoQuietTime):
         listed = signed is False and await asyncio.to_thread(
             wake_rights.runs_as_listed, thread.inbox, event
         )
+        # Outside text is read only into an untrusted wake signed for this address: a trusted
+        # one shows its own fixed line.
+        # The chat reader's own read, for this Bot's address (``_Thread.inbox``).
+        held = (
+            None if (crew or listed) else await WakeReceiver._held(thread, event)  # type: ignore[arg-type]
+        )
+        if held is held_text.WAIT:
+            return NotNow("its text cannot be read yet")
+        if held is held_text.GONE:
+            await asyncio.to_thread(held_text.lost, event, thread.inbox)
+            await _let_go(thread.inbox, event, signed=True)
+            return None  # Its text is gone: taken with no turn, never an empty one.
         message = replace(message, delivery_id=str(event["id"]))
-        line = wake_line(message, crew=crew or listed, now=time.time())
-        return await inbox_worker._receive(
+        line = wake_line(
+            message,
+            crew=crew or listed,
+            now=time.time(),
+            text=held if isinstance(held, str) else None,
+        )
+        left = await inbox_worker._receive(
             self._orch,
             "bot",
             "",
@@ -468,3 +507,30 @@ class BotInbox(NoQuietTime):
                 [wake_batch.Row(message.delivery_id, message.sender, event, signed, crew)]
             ),
         )
+        if left is None:
+            # Its turn started (the thread's row holds the text now), or it ran already.
+            await _let_go(thread.inbox, event, signed=True)
+        return left
+
+
+async def _let_go(address: str, event: dict[str, Any], *, signed: bool | None = None) -> None:
+    """Let the text *event* names go, for *address* only, when the event is signed for it
+    (*signed* known already, else read). A fault is logged: the text waits for the next one."""
+    from kiro_crew.channel_host import wake_rights
+
+    if held_text.held_of(event) is None or held_text.hands_over(event):
+        return
+    if signed is None:
+        signed = await asyncio.to_thread(wake_rights.event_follows, address, event) is not None
+    if not signed:
+        return
+    try:
+        await asyncio.to_thread(held_text.let_go, event, address)
+    except Exception:  # noqa: BLE001 - its text stays until the next let go
+        logger.warning("bot inbox: the held text of %s stays", event.get("id"), exc_info=True)
+
+
+async def _row_settled(address: str, row: Any, turn: bool) -> None:
+    """A row of the batch left the Bot's inbox (its turn started, or none): its text goes."""
+    if row.signed is not None:
+        await _let_go(address, row.event, signed=True)

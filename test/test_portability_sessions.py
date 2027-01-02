@@ -303,7 +303,7 @@ class TestExportFitsImport:
         assert not any("dashboard_huge" in m for m in _members(zip_bytes))
         assert manifest["contents"]["sessions_skipped_size"] == 1
 
-    @pytest.mark.parametrize("image_name", ["x" * 180, "雪" * 60], ids=["ascii", "escaped-unicode"])
+    @pytest.mark.parametrize("image_name", ["x" * 90, "雪" * 60], ids=["ascii", "escaped-unicode"])
     def test_manifest_byte_cap_keeps_newest_whole_chats_and_restores_epochs(
         self, aged_home, tmp_path, monkeypatch, manual_clock, image_name
     ):

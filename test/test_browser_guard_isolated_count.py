@@ -864,6 +864,7 @@ def test_the_worker_evaluates_in_an_isolated_world_of_the_top_frame() -> None:
             "Page.getFrameTree": {"frameTree": {"frame": {"id": "TOP"}}},
             "Page.createIsolatedWorld": {"executionContextId": 7},
             "Runtime.evaluate": {"result": {"value": 3}},
+            "DOM.performSearch": {"searchId": "s", "resultCount": 0},
         }
     )
     assert helper_worker._local_js_isolated(fake, "1 + 2") == 3
@@ -885,6 +886,7 @@ def test_the_worker_evaluates_in_an_isolated_world_of_the_top_frame() -> None:
             "Page.getFrameTree": {"frameTree": {"frame": {"id": "TOP"}}},
             "Page.createIsolatedWorld": {"executionContextId": 7},
             "Runtime.evaluate": {"exceptionDetails": {"text": "boom"}},
+            "DOM.performSearch": {"searchId": "s", "resultCount": 0},
         },
     ],
 )

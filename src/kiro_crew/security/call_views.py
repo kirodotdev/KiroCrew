@@ -45,14 +45,26 @@ def sharing_views(fn):  # type: ignore[no-untyped-def]  # one view cache per cal
     return run
 
 
-def once_per_call(*, fresh: Callable[[Any], Any] | None = None) -> Callable[[_F], _F]:
+def once_per_call(
+    *,
+    fresh: Callable[[Any], Any] | None = None,
+    state: Callable[[], Hashable] | None = None,
+    words: bool = False,
+    most: int = 0,
+) -> Callable[[_F], _F]:
     """Mark a pure reader: inside a call, each distinct set of arguments is read once.
 
     The arguments must be hashable. The same values spelled another way (a default
     left out, a keyword given by position) are a second key, so they are read again,
     never handed another reading's answer. *fresh* copies a mutable answer on EVERY
     return, the first included, so a caller that edits what it was handed cannot
-    change what the next one reads. An answer that raised is not kept.
+    change what the next one reads. An answer that raised is not kept, nor one read while
+    :func:`read_cut_short` was told of a failure. *state* names what
+    else decides the answer, such as a context variable that selects the reading: a read
+    under another state is another key. With *words*, an argument may be a list of words,
+    which the key holds as a tuple. *most* bounds what one call keeps of a reader whose answer
+    is much larger than its text, in characters of the texts: past it, a new text is read
+    afresh each time and not kept.
     """
 
     def mark(fn: _F) -> _F:
@@ -61,16 +73,42 @@ def once_per_call(*, fresh: Callable[[Any], Any] | None = None) -> Callable[[_F]
             views = _CALL_VIEWS.get()
             if views is None:
                 return fn(*args, **kwargs)
-            key = (fn, args, tuple(kwargs.items())) if kwargs else (fn, args)
+            named, options = args, tuple(kwargs.items())
+            if words:
+                named = tuple(tuple(a) if isinstance(a, list) else a for a in args)
+                options = tuple((k, tuple(a) if isinstance(a, list) else a) for k, a in options)
+            key: tuple[Any, ...] = (fn, named, options) if options else (fn, named)
+            if state is not None:
+                key += (state(),)
             try:
                 answer = views[key]
             except KeyError:
-                answer = views[key] = fn(*args, **kwargs)
+                cut = views.get(_CUT, 0)
+                answer = fn(*args, **kwargs)
+                kept = views.get((fn, _KEPT), 0) + len(args[0]) if most else 0
+                if kept <= most and views.get(_CUT, 0) == cut:
+                    views[key] = answer
+                    if most:
+                        views[fn, _KEPT] = kept
             return answer if fresh is None else fresh(answer)
 
         return cast(_F, read)
 
     return mark
+
+
+#: With a reader, the key of how many characters its kept answers are for.
+_KEPT = object()
+#: The key of how many reads of this call ran out of stack.
+_CUT = object()
+
+
+def read_cut_short() -> None:
+    """Say that a read ran out of stack: a caller less deep can read the same text in full, so
+    no answer that rests on this one is kept."""
+    views = _CALL_VIEWS.get()
+    if views is not None:
+        views[_CUT] = views.get(_CUT, 0) + 1
 
 
 #: The characters the same-line variable substitutions of one gate call may add, over

@@ -119,10 +119,11 @@ def click(
 def _press(
     self: LinuxBackend, app: AppRef, rec: ElementRec | None, req: ClickRequest, moves: _Moves
 ) -> DriverResult:
-    from kiro_crew.computer_use import atspi_actions
+    from kiro_crew.computer_use import atspi_actions, atspi_select
     from kiro_crew.computer_use.atspi_tree import (
         CONDITIONAL_TEXT_ROLES,
         IFACE_EDITABLE_TEXT,
+        ROLE_PAGE_TAB,
         STATE_EDITABLE,
         TEXT_INPUT_ROLES,
     )
@@ -151,6 +152,7 @@ def _press(
                 ref,
                 node,
                 atspi_actions.MENU_LADDER,
+                toolkit=refs.toolkit,
                 verb=_VERB_MENU,
                 index=rec.index,
                 app_label=label,
@@ -181,6 +183,7 @@ def _press(
                 clock=self._clock,
                 sleep=self._sleep,
                 refuse_secure=True,
+                late=atspi_actions.shows_late(refs.toolkit, refs.surfaces[rec.index]),
             )
             if held:
                 moves.held = True
@@ -191,15 +194,33 @@ def _press(
             ref,
             node,
             atspi_actions.PRESS_LADDER,
+            toolkit=refs.toolkit,
             verb=_VERB_PRESS,
             index=rec.index,
             app_label=label,
             deadline=deadline,
         )
+        effect = None
+        if name is None and node.role == ROLE_PAGE_TAB:
+            name, effect = atspi_select.open_tab(
+                client,
+                ref,
+                node,
+                toolkit=refs.toolkit,
+                surface=refs.surfaces[rec.index],
+                verb=_VERB_PRESS,
+                index=rec.index,
+                app_label=label,
+                deadline=deadline,
+                clock=self._clock,
+                sleep=self._sleep,
+            )
     if name is None:
         tried = ", ".join(atspi_actions.PRESS_LADDER)
         return _fail(_ERR_NO_PRESS.format(index=rec.index, app=label, tried=tried))
-    return DriverResult(ok=True, text=_RESULT_PRESSED.format(index=rec.index, name=name))
+    return DriverResult(
+        ok=True, text=_RESULT_PRESSED.format(index=rec.index, name=name), effect=effect
+    )
 
 
 def _button(self: LinuxBackend, name: str) -> int:

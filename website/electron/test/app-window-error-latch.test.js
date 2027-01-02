@@ -55,6 +55,23 @@ test("only a main-frame transport failure that was not superseded is latched", (
   assert.equal(latch.isBlanked(failed), true);
 });
 
+test("a main-frame redirect the host held back is latched until a page loads", () => {
+  const blanked = [];
+  const latch = createAppWindowErrorLatch({ onBlank: (win) => blanked.push(win) });
+  const subframe = fakeWindow();
+  const held = fakeWindow();
+
+  latch.handleHeldRedirect(subframe, false);
+  latch.handleHeldRedirect(held, true);
+  latch.handleLoadFailure(held, -3, true);
+
+  assert.deepEqual(blanked, [held]);
+  assert.equal(latch.isBlanked(subframe), false);
+  assert.equal(latch.isBlanked(held), true);
+  latch.handleNavigation(held, 200);
+  assert.equal(latch.isBlanked(held), false);
+});
+
 test("rearm visits only live blanked windows and keeps them latched until success", () => {
   const latch = createAppWindowErrorLatch();
   const failed = fakeWindow();

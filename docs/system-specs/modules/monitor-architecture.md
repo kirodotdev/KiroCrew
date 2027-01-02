@@ -297,6 +297,74 @@ one side has, counting a shadow wake while the old patrol was not active as `old
 stopped` and an old stale or recheck wake with a `fixed:` row after it (before that item's
 next old wake) as `fixed before the shadow looked`; it counts the old quiet ticks and lists the refused ones.
 
+**A patrol wake kept on disk** (`channel_host/patrol_keep.py`, with
+`channel_servers.patrol_wake_outbox` on when the gateway started; not in an LTS build; part of
+#59689). Only the patrol's delivery step changes: its clock, holds, bounds and gate stay the
+ones above. A claimed loop is an active, gated default patrol of a dashboard board (its own, a
+Bot's or a crew member's) watching that board's own ledger with the fixed payload
+(`patrol_wake.admits`); a Slack or Discord conductor, an edited row and a plain loop stay on
+the old fire. For a claimed loop `firing._run_fire_cycle` calls `PatrolKeep.fire` instead of
+its claim and callback:
+- No cycle claim is written and `last_fire_ts` is not stamped before the turn starts, so the
+  row's fingerprint (`cycle_count`, `last_fire_ts`, `monitor.gate_fallbacks`) is the charge's
+  until the write-back, and a kill before it never loads as `interrupted_cycle`.
+- The wake, with the briefs the gate staged and that fingerprint, is written to
+  `events/patrol-outbox.db` first. A row that cannot be written falls back to today's fire.
+- It is handed to today's turn starter by `channel_host/patrol_wake.hand`, whose sent mark is
+  kept on the same row ([channel-host](channel-host.md) "A conductor patrol wake handed over in
+  process").
+- Delivered, or already ran: today's delivered settlement (`_settle_fire_cycle`) is the
+  write-back (the count, `last_fire_ts`, the wake counters and the marker cleared, one write),
+  then the outbox row goes. Marked but not on disk: charged the same way and never sent again;
+  the loop then owes one plain patrol turn at once (its marker set again, a pulled-forward tick),
+  in which the conductor reads the board, since the kernel already counts those items as
+  reported.
+- Kept back (busy, held, still loading, or pending in a running turn): the same entry stays,
+  the marker stays set, and the loop re-arms with the refused-fire backoff. The next tick
+  sends that entry before the gate (`PatrolKeep.owes`), so the gate never consumes its marker,
+  and the hand-over's checks keep a second send from starting a second turn.
+- Stale, refused or ended: the entry goes and the marker gives today's one fallback turn.
+
+At a claimed loop's first tick in a process, whatever armed it (an overdue row at boot, its
+timer, a worker's push, Run now), `PatrolKeep.owes` reads the outbox before the gate
+(`PatrolOutbox.at_start`): a kept wake whose marker is still set and whose fingerprint still
+matches is sent again instead of reading the board; any other row is dropped. With the switch
+off, or on an older build, there is no keeper and the file is not opened; a kept wake's marker
+then gives one plain fallback turn. A kill after the turn started and before the write-back
+gives one turn more there, as a kill between a turn and its settlement does today. The
+clock, holds and gate moving to the Event side is a later step. Tests: `test/test_patrol_keep.py`.
+
+**The patrol's own clock** (`events/ledger_patrol.py`, `PatrolRunner`; part of #59689). Nothing
+starts it yet: a later step gives a gateway a runner behind an owner-only switch and makes the
+old clock's callers forward a claimed patrol's arms, deadline arms, cancels and boot replay to
+it. The runner owns only the clock, one timer task per patrol in its own table. Each rule of a
+tick is the old engine's own code, called by the runner instead of by
+`firing._run_timer_callback`: the wait and the admission (`firing._wait_for_tick`,
+`firing._run_admitted`), the tick (`firing._tick_prologue`, `firing._left_to_a_loop_job`,
+`firing._tick_rules`, so the memory hold, the bounds and holds, the gate and the fire with its
+settlement) and the arming rules (`timers._arms_refused`, `timers._arm_toward_deadline`,
+`timers._retire_timer`) with the runner's table in place of `svc._timers`. The runner imports
+none of them: it is handed `autonudge_service/runner_steps.py`, which reads each from its owner at
+call time (typed by the `TickSteps` Protocol), so `events/` imports only the names
+`test/test_event_imports_of_the_service.py` lists. The runner still depends on these old-engine
+steps: the step that deletes the old engine must move them first.
+The push marks, boot replays, fire window and boot pacer stay the service's own sets. Who recovers
+a patrol:
+- A tick that raises is caught and counted failed. The runner arms it again with the refused-fire
+  backoff only when the tick left no other live timer and delivered no turn; a push its fire
+  window deferred, or the re-arm a delivered turn's end makes, stays as the tick left it.
+- A patrol a tick leaves with no timer on purpose (a refused store, a claim that could not be
+  saved, a turn that ended without its stop hook) is the old engine's reconciler's to rescue: with
+  the readers forwarded it sees the runner's timers, and its rescue arms through the forwarded
+  arm, onto the runner.
+- The runner has no stop of its own: the service's `stop` and `shutdown` retire its timers
+  through the forwarded `_cancel_timer`, and shutdown drains a tick inside its bookkeeping.
+
+Tests: `test/test_patrol_runner_parity.py` (a scripted day armed the same on both clocks; a tick
+that raises before delivery backs off 15 s then 30 s, one whose fire window took a push still
+ticks at once as a pushed tick, one whose write failed after delivery adds no tick) and
+`test/test_patrol_tick_characterization.py` (each tick rule through both engines).
+
 Every full patrol turn of a `work-ledger` watch on a dashboard thread, wake or floor, carries the
 `[needs you]` list, under the cycle header (`ledger_attention.block_for`,
 inserted by `nudge_dashboard_fire._work_ledger_needs_you`): each open item that is `stale`
@@ -1220,7 +1288,25 @@ a gated one retries at its next tick and counts a start failure. A wake that wai
 chat is asked again when the chat takes it (`dashboard.mcp_wake_held`, from
 `channel_host.wake_batch`): one that is not its row's wake in flight now (the row ended,
 its budget stopped it, or a newer wake replaced it) is dropped with no turn, as a loop's
-queued fire is once its loop ended. The row counts the loop's ticks (`metrics/monitor_loops.record_tick`, `quiet` / `delivered` / `refused` / `failed`) once each step is stored, and labels its judge's delivery as the loop does at the turn's end (`judge.label_latest_delivery`, then the calibration rows through `gated_tick.append_judge_labels`): the chat turn's tail hands `mcp_watch_turns.turn_facts` the facts it hands `notify_turn_complete`, and a landed wake turn labels only the verdict its own start stamped (`pr_watch_gated.LABEL_DUE`), so a label a restart lost is missing, never put on a later delivery. A row ended by its settlement, cap or budget still takes its last turn's label, as a loop still active at that turn's end does; any other end drops it. A turn that took two watches' wakes gives both the same reading. While the source is starting, away or has not read its rows,
+queued fire is once its loop ended. The chat knows a watch's wake only by its signature, so
+while this process cannot read the signing key the wake is not sent: the one signer
+(`mcp_event_sink.signed_event`) raises `events.api.KeyUnreadable`, a `Fault("unavailable")`, for an event whose payload
+`watch` names its own row, as it does for a Bot's address, and the wake stays owed in the
+row's outbox, tried again every `RESUME_RETRY_SECS` (60 s) by that row's own sender, with no
+wake counted and no turn charged, and said once in the log. The row reads `retrying` with the
+reason `KEY_WAIT` until it is sent; a retry sets the reason again when a holder's trouble
+replaced it. A row that ended meanwhile (the policy stopped it) drops the wake, uncounted,
+so the stop notice behind it is sent. The key is read once per process (`token_secret`), so the hold ends at a restart
+with a readable key, when the outbox is sent first and the wake goes once, signed. While it
+is owed the holder reads no page (`may_poll` answers no while the outbox owes), so no tick
+ends the watch. The wake's completion deadline counts from the moment the inbox took it,
+stored with the outbox entry's removal (`LocalEvents.outbox_done(state=...)`,
+`pr_watch_gated.wake_taken`: a typed row's `completion_evidence_deadline`, a gated row's
+flight `at`), so the first page after a long hold keeps the wake and its turn lands. A gated
+watch whose own runtime budget ran out meanwhile stops before its wake is sent
+(`WatchRows._unsent_wake`, `runtime_spent`, under the sender's row lock), as the loop's next
+tick stops it before a retried fire; a cancelled row drops the wake with its outbox. A plain MCP event row and a watch
+row's notice are still sent unsigned while the key is unreadable. The row counts the loop's ticks (`metrics/monitor_loops.record_tick`, `quiet` / `delivered` / `refused` / `failed`) once each step is stored, and labels its judge's delivery as the loop does at the turn's end (`judge.label_latest_delivery`, then the calibration rows through `gated_tick.append_judge_labels`): the chat turn's tail hands `mcp_watch_turns.turn_facts` the facts it hands `notify_turn_complete`, and a landed wake turn labels only the verdict its own start stamped (`pr_watch_gated.LABEL_DUE`), so a label a restart lost is missing, never put on a later delivery. A row ended by its settlement, cap or budget still takes its last turn's label, as a loop still active at that turn's end does; any other end drops it. A turn that took two watches' wakes gives both the same reading. While the source is starting, away or has not read its rows,
 or the question fails, the wake waits; with MCP event subscriptions off it runs as before. A turn
 running in this gateway process holds the row however long it runs; a turn started in a
 process that is gone (a restart mid-turn), or one this process no longer knows

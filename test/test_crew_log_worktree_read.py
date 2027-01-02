@@ -48,7 +48,9 @@ def _live_crew_log(tmp_path, _floor_monkeypatch):
     _floor_monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
     _floor_monkeypatch.setenv("KIROCREW_CREW_LOG", "1")
     bindings = {MID: ROOT, LEAF: MID}
-    _floor_monkeypatch.setattr(work_relay, "_bound_board", lambda worker: bindings.get(worker, ""))
+    _floor_monkeypatch.setattr(
+        work_relay, "_bound_board", lambda worker: (bindings.get(worker, ""), "")
+    )
     _reset()
     yield bindings
     emit.flush()

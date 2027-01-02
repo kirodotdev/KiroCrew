@@ -49,6 +49,7 @@ from aiohttp import web
 from kiro_crew.dashboard import create_rate_limit as limits
 from kiro_crew.dashboard import local_authorization as la
 from kiro_crew.dashboard import local_authorization_entry as entry
+from kiro_crew.dashboard import remote_woken
 from kiro_crew.dashboard.crew_api_auth import _audit_text
 from kiro_crew.dashboard.crew_api_errors import (
     CREW_API_VERSION,
@@ -181,8 +182,11 @@ async def renew_grant(request: web.Request) -> web.Response:
         return _error(400, "invalid_request", "expires_in_days must be a whole number")
     grant_id, subject = request.match_info["grant_id"], str(request["user"])
     try:
+        keep = remote_woken.keep_end
         renewed = await asyncio.to_thread(
-            lambda: entry.renew(la.gateway_local_authorization(), grant_id, days, caller=subject)
+            lambda: entry.renew(
+                la.gateway_local_authorization(), grant_id, days, caller=subject, keep_end=keep
+            )
         )
     except entry.TermsRefused as exc:
         return _error(400, "invalid_request", str(exc))

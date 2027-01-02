@@ -57,7 +57,6 @@ import QueueStack, { SubagentDeliveryProgress, splitPaneMessages } from './Queue
 import McpLoadingBar from '../pages/chat/McpLoadingBar'
 import { ChatTranscriptSkeleton } from './ChatTranscriptSkeleton'
 import SubagentProgressBar from '../pages/chat/SubagentProgressBar'
-import ActivityDock from '../pages/chat/backgroundTasks/ActivityDock'
 import ChatFooter, { allToolCallsReturned, transcriptActivityKey, turnSentHere } from '../pages/chat/ChatFooter'
 import { useChatProjectDir, useChatRunsHere, useEnvironmentStartLabel, useSlotRunsHere } from './sessionEnvironmentHooks'
 import { ChatProjectDirCtx, ChatRunsHereCtx } from './markdown/contexts'
@@ -138,6 +137,7 @@ import { slotIsRemoteBound } from '../store/slotIdentity'
 import { isChatPageSurface } from '../utils/channelOrigin'
 import { useMarkTranscriptShown } from '../hooks/useAckCronNotesInView'
 import { useFirstChatShown } from '../lib/firstScreen'
+import { useEarlyPaneReread } from './useEarlyPaneReread'
 import { platformShortcut } from '../utils/platform'
 import { showsSubagentWork } from '../pages/chat/sessionLane'
 import { useChatPaneSessionControls } from './ChatPaneSessionControls'
@@ -189,7 +189,6 @@ export default function ChatPane({
   openSideChat,
   onShowPins,
   hostPinError,
-  backgroundTasks = true,
   leading,
   onFileOpen,
   onFolderOpen,
@@ -810,6 +809,7 @@ export default function ChatPane({
   const activePageLoaded = useAppSelector((s) => selectPageLoaded(s, slotKey))
   const transcriptLoaded = paneIsActive ? activePageLoaded : warmHasMore !== undefined
   useFirstChatShown(transcriptLoaded)
+  useEarlyPaneReread(slotKey, connected, transcriptLoaded)
   // Rows can come live before the first page does. The skeleton gives way to them, so
   // the earlier-messages bar, busy and with its spinner, says the rest of the chat is still on its way.
   // `historyKnown` also turns true on this chat's own first send, which has nothing older, so
@@ -868,7 +868,7 @@ export default function ChatPane({
   // thinking block expanding) and turn-collapse shrink re-pin too.
 
 
-  const pickerActions = useChatPanePickerActions({ slotKey, paneSlot, dispatch, queryClient, codexPairModels, agentDD, modelDD, templatesOnly: pickerModels.templatesOnly })
+  const pickerActions = useChatPanePickerActions({ slotKey, paneSlot, dispatch, queryClient, codexPairModels, advertisedModels: pickerModels.ownModelsQuery.data, agentDD, modelDD, templatesOnly: pickerModels.templatesOnly })
   const { switchError, setSwitchError } = pickerActions
   const memorySwitch = useChatPaneMemorySwitch({ slotKey, paneSlot, dispatch, replace: onReplaceSession, carryHostDraft: carryHostDraft && draft.handOver(carryHostDraft), readDraft: draft.readDraft, mountedRef, showError: setSwitchError })
   const crewChip = useChatPaneCrewModeChip({ paneSlot, defaultAgent, switchAgent: pickerActions.switchAgent, newSession: transcriptLoaded && allMessages.length === 0 && !olderHasMore && !running && !pendingQuestion, hasUserMessage: !transcriptLoaded || olderHasMore || paneHasUserMessage, memory: onReplaceSession ? memorySwitch : undefined })
@@ -1078,24 +1078,6 @@ export default function ChatPane({
   // layout, shared measurement): `dockH` is what the scroller pays below its
   // last row, `inputAreaRef` the quote flight's landing box.
   const { inputAreaRef, dockH, dockGutter, dockRef } = useComposerDockMetrics(scrollerRef)
-  // The Bot dock's capped scroll box catches input only while it overflows
-  // (`data-overflowing`, the `.dock-inert` rule in liquid-glass.css), as the chat
-  // page's band does (useChatPageTranscriptController.tsx).
-  const botDockObserverRef = useRef<ResizeObserver | null>(null)
-  const markOverflowing = useCallback((el: HTMLDivElement | null) => {
-    botDockObserverRef.current?.disconnect()
-    botDockObserverRef.current = null
-    if (!el || typeof ResizeObserver === 'undefined') return
-    const measure = () => { el.dataset.overflowing = el.scrollHeight > el.clientHeight ? 'true' : 'false' }
-    const ro = new ResizeObserver(measure)
-    // The bar's entrance slides it up without a resize, so measure once it lands.
-    el.addEventListener('animationend', measure)
-    ro.observe(el)
-    // The list's wrapper too: at the cap the box keeps its size while the list grows,
-    // and the wrapper stays when the keyed list inside is swapped for another Bot's.
-    if (el.firstElementChild) ro.observe(el.firstElementChild)
-    botDockObserverRef.current = ro
-  }, [])
   // Quote / Ask on selected assistant text — the same chat-core seam the main
   // chat uses (chat-core/composer/selectionActions), bound to THIS pane's
   // composer and slot. Before this the pane's selection toolbar offered Copy
@@ -1339,8 +1321,8 @@ export default function ChatPane({
             hideCardOwnedOAuth={connectionsUiOn}
             // No "Ask the agent" on this list's notices: the hand-off navigates
             // away and unmounts the pane. Its composer is parked per slot
-            // (useChatPaneDraft), but a Split View pane (`draftHost`) neither parks nor
-            // hands back a staged message quote, so that would be lost.
+            // (useChatPaneDraft), but a Split View pane (`draftHost`) hands the page no
+            // staged message quote: it would be out of sight until the chat's next pane.
             handOff={false}
             onDisplayItems={onDisplayItems}
             hiddenRow={pinHiddenRow}
@@ -1500,25 +1482,9 @@ export default function ChatPane({
             (docs/decisions/2026-10-09-crewmate-chat-draws-messages-only.md),
             and the Bot says in its own words when a server it needs is not up. */}
         {!crewmate && <McpLoadingBar slot={slotKey} />}
-        {/* A Bot's chat draws no sub-agent chip, but it draws the Background
-            tasks bar: the person's own Stop for a job the Bot runs. The Members
-            page's side panel does not follow the chat page's open request, so
-            the bar leaves out its links into that panel. */}
-        {crewmate
-          // Keyed by the chat: a Stop's state stays with the Bot it was pressed for.
-          // Capped and scrolled as the chat page's stack (ComposerDockView), so a
-          // long list on a short screen keeps Stop all reachable.
-          ? (
-            // `dock-inert` too, marked while it overflows, as the chat page's band:
-            // the empty strip beside a short bar passes the wheel to the transcript.
-            // Hidden, not unmounted, while withheld: a Stop in flight keeps its result.
-            <div ref={markOverflowing} hidden={!backgroundTasks} className="max-h-[50svh] overflow-y-auto pt-1 dock-inert" data-testid="bot-activity-dock-scroll">
-              <div className="dock-inert">
-                <ActivityDock key={slotKey} slot={slotKey} showSubagents={false} showTasks panelLinks={false} />
-              </div>
-            </div>
-          )
-          : <SubagentProgressBar slot={slotKey} />}
+        {/* A Bot's chat draws neither the sub-agent chip nor the Background tasks
+            bar: the Bot's Sessions list holds its running tasks, with their Stop. */}
+        {!crewmate && <SubagentProgressBar slot={slotKey} />}
 
         {!crewmate && <SubagentDeliveryProgress count={systemDeliveryCount} />}
         {/* Rendered on server state only. A `steer-only` host never ASKS for a
@@ -1631,6 +1597,7 @@ export default function ChatPane({
         <ErrorNotice
           className="mx-4 mt-2"
           testId="chat-pane-slash-error"
+          title={slashError?.slot === slotKey ? slashError.title : undefined}
           message={slashError?.slot === slotKey ? slashError.message : ''}
           onDismiss={() => setSlashError(null)}
           footer={slashError?.slot === slotKey && slashError.elsewhere ? (

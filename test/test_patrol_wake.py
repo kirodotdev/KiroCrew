@@ -6,7 +6,7 @@ board and ledger, no hold may apply, the row must not have moved since the charg
 the turn must not have run already; the checks run again at the turn's last gate; and a
 wake counts as delivered only once the chat is saved and the model took it. The last
 cases compare the turn a handed wake starts with the one today's fire starts, byte for
-byte, and pin that nothing in this build hands a wake over yet.
+byte, and pin that the switch's keeper is the one module that hands a wake over.
 """
 
 from __future__ import annotations
@@ -949,9 +949,9 @@ class TestTheMarkOnTheRealFire:
         assert outcome is pw.Outcome.KEEP and not mark.marked, "nothing was sent"
 
 
-def test_nothing_hands_a_patrol_wake_over_yet():
-    """6H-2 ships the hand-over alone: no module sends a wake, so no user sees a change.
-    The runner that will (6H-3) removes this pin in the same change."""
+def test_only_the_keeper_hands_a_patrol_wake_over():
+    """The one sender is ``channel_host.patrol_keep``, which a gateway gets only with
+    ``channel_servers.patrol_wake_outbox`` on (``test_patrol_keep.py``)."""
     import ast
 
     root = Path(pw.__file__).resolve().parents[1]
@@ -973,7 +973,7 @@ def test_nothing_hands_a_patrol_wake_over_yet():
             )
             if any(name.endswith("patrol_wake") or ".patrol_wake." in name for name in names):
                 users.append(path.relative_to(root).as_posix())
-    assert users == [], f"a module hands patrol wakes over already: {users}"
+    assert sorted(set(users)) == ["channel_host/patrol_keep.py"], users
 
 
 # ── every route to the model, against the mark's four rules ───────────────

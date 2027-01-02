@@ -1213,18 +1213,19 @@ async def _resolve_permission(
             return unconditional
         return "policy_deny"
 
-    _hit = await asyncio.to_thread(
-        tool_input_screen, event, hooks, normalized, judged_title, _denied_regexes, _waived
-    )
+    def _screen() -> tuple[str, str] | None:
+        """The screen's refusal and its mechanism. One worker reads both: each judges the
+        whole command, which takes long for a long one, and the loop serves every chat."""
+        hit = tool_input_screen(event, hooks, normalized, judged_title, _denied_regexes, _waived)
+        if hit is None:
+            return None
+        kind, reason, matched, tier = hit
+        return reason, _regex_deny_mechanism(matched, tier) if kind == "regex" else tier
+
+    _hit = await asyncio.to_thread(_screen)
     if _hit is not None:
-        _kind, _reason, _matched, _tier = _hit
-        _log(
-            "denied",
-            error=_reason,
-            metadata={
-                "mechanism": (_regex_deny_mechanism(_matched, _tier) if _kind == "regex" else _tier)
-            },
-        )
+        _reason, _mechanism = _hit
+        _log("denied", error=_reason, metadata={"mechanism": _mechanism})
         reject_kwargs = host_reject_kwargs(event, _reason, cause=DENY_CAUSE_POLICY)
         await _steer_host_deny(
             provider, event, _reason, cause=DENY_CAUSE_POLICY, reason_sent=bool(reject_kwargs)

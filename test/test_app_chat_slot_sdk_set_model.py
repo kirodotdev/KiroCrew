@@ -58,7 +58,7 @@ class _State:
 def gateway(monkeypatch):
     """The picker's id rules and the session control, recorded."""
     seen: dict[str, Any] = {
-        "armed": [],
+        "owed": [],
         "rejected": {},
         "deferred": "",
         "checked": [],
@@ -91,19 +91,19 @@ def gateway(monkeypatch):
     monkeypatch.setattr(f"{handlers}._model_rejected_reason", _rejected)
     monkeypatch.setattr(f"{control}.model_switch_deferred", lambda state, slot: seen["deferred"])
     monkeypatch.setattr(
-        f"{control}.arm_model_switch_reset", lambda state, slot: seen["armed"].append(slot)
+        f"{control}.owe_model_switch", lambda state, slot: seen["owed"].append(slot)
     )
     return seen
 
 
-def test_a_switch_writes_the_model_bumps_the_pick_and_arms_the_deferred_reset(gateway):
+def test_a_switch_writes_the_model_bumps_the_pick_and_is_owed_to_the_next_turn(gateway):
     slot = _Slot()
     state = _State(slot)
     assert ChatSlotSDK(APP).set_model(state, slot, "triage-model") == ""
     assert slot.model == "triage-model"
     assert slot._model_pick_gen == 4
     assert slot._dirty is True
-    assert gateway["armed"] == [slot]
+    assert gateway["owed"] == [slot]
     assert gateway["checked"] == [("triage-model", (f"dashboard:{KEY}",))]
     assert state.pushes == 1
 
@@ -111,7 +111,7 @@ def test_a_switch_writes_the_model_bumps_the_pick_and_arms_the_deferred_reset(ga
 def test_the_same_model_writes_nothing(gateway):
     slot = _Slot()
     assert ChatSlotSDK(APP).set_model(_State(slot), slot, "work-model") == ""
-    assert (slot._model_pick_gen, gateway["armed"], slot._dirty) == (3, [], False)
+    assert (slot._model_pick_gen, gateway["owed"], slot._dirty) == (3, [], False)
 
 
 def test_a_deprecated_id_is_written_as_its_replacement(gateway):
@@ -124,7 +124,7 @@ def test_the_default_model_is_a_switch_like_any_other(gateway):
     slot = _Slot()
     assert ChatSlotSDK(APP).set_model(_State(slot), slot, "") == ""
     assert slot.model == ""
-    assert gateway["armed"] == [slot]
+    assert gateway["owed"] == [slot]
 
 
 def test_a_running_turn_keeps_its_model_and_nothing_is_written(gateway):
@@ -132,7 +132,7 @@ def test_a_running_turn_keeps_its_model_and_nothing_is_written(gateway):
         slot = _Slot()
         slot.task = asyncio.get_running_loop().create_future()
         answer = ChatSlotSDK(APP).set_model(_State(slot), slot, "triage-model")
-        assert (slot.model, gateway["armed"]) == ("work-model", [])
+        assert (slot.model, gateway["owed"]) == ("work-model", [])
         slot.task.cancel()
         return answer
 
@@ -143,7 +143,7 @@ def test_a_deferral_the_session_control_names_is_answered_and_nothing_is_written
     gateway["deferred"] = "alias mid-turn"
     slot = _Slot()
     assert ChatSlotSDK(APP).set_model(_State(slot), slot, "triage-model") == "alias mid-turn"
-    assert (slot.model, gateway["armed"]) == ("work-model", [])
+    assert (slot.model, gateway["owed"]) == ("work-model", [])
 
 
 def test_a_queued_pick_is_left_to_commit(gateway):
@@ -206,7 +206,7 @@ def test_a_concrete_switch_ends_decision_model_routing(gateway):
     slot.jev_route = True
     assert ChatSlotSDK(APP).set_model(_State(slot), slot, "triage-model") == ""
     assert (slot.model, slot.jev_route) == ("triage-model", False)
-    assert gateway["armed"] == [slot]
+    assert gateway["owed"] == [slot]
 
 
 def test_the_same_model_still_ends_routing_without_a_reset(gateway):
@@ -215,12 +215,12 @@ def test_the_same_model_still_ends_routing_without_a_reset(gateway):
     state = _State(slot)
     assert ChatSlotSDK(APP).set_model(state, slot, "work-model") == ""
     assert (slot.jev_route, slot._dirty, state.pushes) == (False, True, 1)
-    assert (slot._model_pick_gen, gateway["armed"]) == (3, [])
+    assert (slot._model_pick_gen, gateway["owed"]) == (3, [])
 
 
-def test_the_same_model_under_a_serving_fallback_still_arms_the_reset(gateway):
+def test_the_same_model_under_a_serving_fallback_is_still_owed(gateway):
     slot = _Slot()
     slot._active_fallback_model = "fallback-model"
     assert ChatSlotSDK(APP).set_model(_State(slot), slot, "work-model") == ""
     assert (slot.model, slot._model_pick_gen) == ("work-model", 4)
-    assert gateway["armed"] == [slot]
+    assert gateway["owed"] == [slot]

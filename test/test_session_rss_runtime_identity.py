@@ -223,6 +223,22 @@ class TestRssTick:
         assert (PID in footprints) is kept
 
     @pytest.mark.asyncio
+    async def test_a_new_process_on_a_reused_number_starts_its_own_size_history(
+        self, host: _Host
+    ) -> None:
+        """Another chat's process had this number and was read under the ceiling."""
+        manager = _manager(_session(OURS))
+        manager.reset = AsyncMock(return_value=True)
+        footprints = manager._cleanup_boundary().state.rss_footprints
+        footprints[PID] = RssFootprint(seen_at=0.0, settled=True, start_id="an earlier process")
+
+        await manager._rss_threshold_check()
+
+        manager.reset.assert_not_awaited()
+        first = footprints[PID]
+        assert (first.seen_mb, first.settled, first.start_id) == (2048, False, OURS)
+
+    @pytest.mark.asyncio
     async def test_a_turns_notice_is_not_rearmed_by_one_unreadable_identity(
         self, host: _Host
     ) -> None:

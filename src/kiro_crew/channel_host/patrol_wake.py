@@ -31,8 +31,8 @@ write clears the mark. A turn refused after that gate (the gateway closing, a St
 pressed while it prepared, any return before the model) was never sent, so the mark is
 cleared while this process lives. A charge with a mark is not sent again: when its turn
 is not on disk (a kill between the mark and the row), :func:`hand` answers
-:attr:`Outcome.MARKED_UNSEEN`, and the sender settles the charge and reads the current
-board once, now, which charges anything still unanswered afresh with its own briefs.
+:attr:`Outcome.MARKED_UNSEEN`, and the sender settles the charge and gives one plain
+patrol turn at once, in which the conductor reads the board.
 The one exception: a late steer acknowledgment can make the same briefs arrive a second
 time (a loss-prone client took the steer past its deadline, the steer answers
 unavailable, and the mark is cleared).
@@ -105,7 +105,7 @@ class Outcome(str, Enum):
     #: wake, and the board's claim ends.
     ENDED = "ended"
     #: The charge carries a sent mark, but its turn is not on disk: it is never sent
-    #: again. The sender settles it and reads the current board once, now.
+    #: again. The sender settles it and gives one plain patrol turn, now.
     MARKED_UNSEEN = "marked_unseen"
 
 

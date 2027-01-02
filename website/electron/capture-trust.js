@@ -34,8 +34,9 @@
 //      the host is identical.
 //
 // The port matters here and deliberately differs from `isAppOrigin`, which
-// compares hostname only because a remote host reaches a dashboard through an
-// SSH forward onto a loopback port. That reasoning is about which port the
+// compares hostname only for `localhost` (a remote crew's `127.0.0.1` window is
+// held to its exact registered origin there) because a remote host reaches a
+// dashboard through an SSH forward onto a loopback port. That reasoning is about which port the
 // DASHBOARD is served on; it is not licence to accept every loopback port for
 // the same webContents, which is exactly what the promoted-pane path abuses.
 //

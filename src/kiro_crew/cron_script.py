@@ -1456,7 +1456,10 @@ def run_command_sandboxed(
                 # Locale decoding, on purpose: an arbitrary command writes in
                 # the host's encoding, and forcing UTF-8 with errors="replace"
                 # would turn every other byte into U+FFFD before delivery.
+                # A byte that encoding cannot read is replaced: raising on it
+                # would lose the command's exit code.
                 text=True,  # subprocess-encoding: locale
+                errors="replace",
             )
         except Exception:
             # See the script path: no child exists, so clear any recorded cancel
@@ -1774,6 +1777,10 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         CANONICAL_TEMP_KEYS,
         refuse_unaudited_on_dead_fs,
         run_limited,
+    )
+    from kiro_crew.sandbox_tiers import (  # noqa: F401
+        _CODER_AGENT_ENV_PREFIX,
+        scrub_prefixes_for,
     )
     from kiro_crew.secrets import SecretVault  # noqa: F401
     from kiro_crew.security import (  # noqa: F401

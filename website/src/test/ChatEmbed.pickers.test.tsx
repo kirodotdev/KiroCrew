@@ -37,6 +37,8 @@ import { EMBED_FILE_SEARCH_PATH, EMBED_SLASH_COMMANDS_PATH, embedPickerSource } 
 import { offers } from '../chat-core/composer/pickerSource'
 import { resetEmbedRecoveryForTests } from '../app-sdk/embedSendRecovery'
 import { stripPickedToken, useMentionSlice } from '../chat-core/composer/mention'
+import { KAS_WORKFLOW_COMMAND_NAMES } from '../components/chat-input/kasSlashCommands'
+import { KAS_ENGINE_KEY } from '../components/workflows/kas/useKasWorkflows'
 
 let queryClient: QueryClient
 
@@ -110,6 +112,18 @@ describe('ChatEmbed pickers with the grants', () => {
     expect(within(list).queryByText('/onboarding')).toBeNull()
     expect(mockGet).toHaveBeenCalledWith(EMBED_SLASH_COMMANDS_PATH, expect.objectContaining({ signal: expect.anything() }))
     expect(dashboardApi.slashCommands).not.toHaveBeenCalled()
+  })
+
+  it('leaves out the /workflow-* commands while Kiro Workflows is on, as the embed does not run them', async () => {
+    // Given: Kiro Workflows on, and an embed with the command grant
+    queryClient.setQueryData(KAS_ENGINE_KEY, { engine: 'kas' })
+    mount(GRANTED)
+    // When: the person types /
+    await act(async () => { type('/') })
+    const list = await screen.findByRole('listbox')
+    await waitFor(() => expect(within(list).getByText('/compact')).toBeInTheDocument())
+    // Then: the menu offers none of the four
+    for (const name of KAS_WORKFLOW_COMMAND_NAMES) expect(within(list).queryByText(name)).toBeNull()
   })
 
   it('Enter on a command fills the composer instead of sending', async () => {

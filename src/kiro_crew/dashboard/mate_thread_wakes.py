@@ -808,15 +808,19 @@ def stop_held(state: Any, key: str) -> bool:
 
 def wake_held(state: Any, key: str, slot: Any) -> bool:
     """Whether no wake may start in thread *key*: a person's Stop or a Bot's Pause holds it,
-    or a Resume still runs, which continues the stopped turn first.
+    or a Resume still runs, which continues the stopped turn first, or the remote credential
+    that woke the Bot is not known to work.
 
-    What is pending stays: the thread's next turn end, or the end of Resume, schedules it
-    again.
+    What is pending stays: the thread's next turn end, the end of Resume, or the answer about
+    the credential schedules it again.
     """
     from kiro_crew import crew_pause
+    from kiro_crew.dashboard import remote_woken
 
-    return stop_held(state, key) or (
-        slot is not None and (crew_pause.holds_slot(slot) or crew_pause.resume_running(key))
+    return (
+        stop_held(state, key)
+        or (slot is not None and (crew_pause.holds_slot(slot) or crew_pause.resume_running(key)))
+        or remote_woken.holds_wake(state, key)
     )
 
 
@@ -1088,6 +1092,7 @@ def _again(state: Any) -> set[str]:
 async def _flush(state: Any, key: str) -> bool:
     """Deliver *key*'s pending reports as one hidden turn once the thread is idle."""
     from kiro_crew.dashboard import crew_api_owner_bot_wake as owner_wake
+    from kiro_crew.dashboard import wake_lineage
     from kiro_crew.dashboard.mate_welcome import (
         app_is_stopping,
         dispatch_hidden_turn,
@@ -1459,6 +1464,7 @@ async def _flush(state: Any, key: str) -> bool:
                     )
                     await _shielded_written(state, restore_generation)
                     return False
+                wake_lineage.note_report_turn(state, slot, tuple(reports))
                 signs_in = {name for names in sign_in_names.values() for name in names}
                 if signs_in:
                     _sign_in_told(state).setdefault(key, set()).update(signs_in)

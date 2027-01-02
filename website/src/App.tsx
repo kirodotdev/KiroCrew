@@ -31,12 +31,12 @@ import { PermissionGuideHardExit } from './pages/desktop-agent/permissionGuideHa
 
 import ErrorBoundary from './components/ErrorBoundary'
 import DecisionTrayMount from './decisionCards/tray/DecisionTrayMount'
+import { PAGE_DIM_SLOT_ID } from './decisionCards/tray/pageDimSlot'
 import { KeptAppPagesProvider } from './components/KeptAppPages'
 import { Lightbox } from './components/MarkdownRenderer'
 const GoLinkPage = lazy(() => import('./guide/GoLinkPage'))
 const ConnectPage = lazy(() => import('./pages/ConnectPage'))
 const SessionsPage = lazy(() => import('./pages/SessionsPage'))
-import LogsPage from './pages/LogsPage'
 // Lazy: /members is a standalone surface not needed at startup, and the main
 // chunk sits at its size budget — the import() boundary keeps the page (and
 // its drawer/roster tree) out of the initial bundle.
@@ -149,9 +149,8 @@ const LibraryPage = lazy(() => import('./pages/apps/LibraryPage'))
 
 // Every page below is reached only through its own route, so each rides an
 // on-demand chunk instead of the app-core chunk the chat route has to parse on
-// first load. Pages another eager module imports statically stay eager above
-// (LogsPage via the chat ActivityViewer): a lazy boundary there would not move
-// their code.
+// first load.
+const LogsPage = lazyPage(() => import('./pages/LogsPage'))
 const ArtifactDetailPage = lazyPage(() => import('./pages/ArtifactDetailPage'))
 // An artifact popout window's frame; it holds ArtifactDetailPage.
 const ArtifactPopoutFrame = lazyPage(() => import('./pages/ArtifactPopoutFrame'))
@@ -709,6 +708,10 @@ export default function App() {
         className="fixed inset-0 pointer-events-none"
         style={{ zIndex: -1 }}
       />
+
+      {/* Where a phone's open decision card dims the page. In the shell, which stands behind the keyboard too, and before
+          the tray, which goes over it. Takes no grid cell. */}
+      <div id={PAGE_DIM_SLOT_ID} className="contents" />
 
       {/* Full-height activity bar slot: ChatSidePanels portals its
           Activity panel here on desktop so it spans the window top-to-bottom

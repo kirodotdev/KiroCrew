@@ -1264,7 +1264,7 @@
       "label": "Move long commands to the background automatically",
       "tab": "chat",
       "route": "/settings/chat/advanced?highlight=key%3Aagent.kas_auto_background",
-      "description": "Each job that ends starts a turn, which uses credits.",
+      "description": "When a moved command finishes or runs long, the agent may reply again. Each time costs about one reply.",
       "configKey": "agent.kas_auto_background",
       "searchWords": "auto background, background long commands, keep commands in the turn, auto move to background, kas background jobs, background jobs",
       "guidable": true
@@ -2208,8 +2208,8 @@
       "guidable": false
     },
     {
-      "id": "developer.keep-a-chat-s-loop-check-ins-running-through-a-restart",
-      "label": "Keep a chat's Loop check-ins running through a restart",
+      "id": "developer.keep-a-chat-s-loops-running-through-a-restart",
+      "label": "Keep a chat's loops running through a restart",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=key%3Achannel_servers.loops_on_schedule",
       "configKey": "channel_servers.loops_on_schedule",
@@ -2360,6 +2360,15 @@
       "description": "Off hides existing threads. It deletes none.",
       "configKey": "dashboard.crewmate_threads",
       "searchWords": "threads in bot chat, reply in a thread, bot message threads",
+      "guidable": true
+    },
+    {
+      "id": "developer.resend-work-reports-cut-off-by-a-kiro-crew-restart",
+      "label": "Resend work reports cut off by a Kiro Crew restart",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=key%3Achannel_servers.patrol_wake_outbox",
+      "configKey": "channel_servers.patrol_wake_outbox",
+      "searchWords": "patrol wake outbox, conductor patrol restart, work ledger wake on disk, patrol wake sent again, missed check-in",
       "guidable": true
     },
     {
@@ -3741,6 +3750,7 @@
     "developer.github-sign-in-by-kiro-crew": "developer.mcp-sign-in-by-kiro-crew",
     "developer.kas-background-jobs": "chat.move-long-commands-to-the-background-automatically",
     "developer.kas-sub-agents": "developer.kiro-agent-sub-agents",
+    "developer.keep-a-chat-s-loop-check-ins-running-through-a-restart": "developer.keep-a-chat-s-loops-running-through-a-restart",
     "developer.kiro-agent-background-jobs": "chat.move-long-commands-to-the-background-automatically",
     "developer.move-long-commands-to-the-background-automatically": "chat.move-long-commands-to-the-background-automatically",
     "developer.pages-read-through-the-crew-api": "developer.artifacts-via-crew-api",
