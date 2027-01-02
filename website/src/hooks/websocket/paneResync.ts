@@ -81,13 +81,10 @@ export function resyncOnScreenPanes(dispatch: AppDispatch, queryClient: QueryCli
   for (const slot of slots) void reReadPane(dispatch, slot)
 }
 
-/** Listen for the page coming back and re-read what is on screen then.
- *  Returns the detach. `now` is injectable for tests. */
-export function attachReturnResync(
-  dispatch: AppDispatch,
-  queryClient: QueryClient,
-  now: () => number = Date.now,
-): () => void {
+/** Call `back` when the page comes back after a hide long enough to have lost a frame, or
+ *  out of the back-forward cache, with its timers and sockets as they were. Returns the
+ *  detach. `now` is injectable for tests. */
+export function onPageReturn(back: () => void, now: () => number = Date.now): () => void {
   let hiddenAt = document.hidden ? now() : 0
   const onVisibility = (): void => {
     if (document.hidden) {
@@ -96,12 +93,12 @@ export function attachReturnResync(
     }
     const since = hiddenAt
     hiddenAt = 0
-    if (since && now() - since >= RETURN_RESYNC_MIN_HIDDEN_MS) resyncOnScreenPanes(dispatch, queryClient)
+    if (since && now() - since >= RETURN_RESYNC_MIN_HIDDEN_MS) back()
   }
   const onPageShow = (event: PageTransitionEvent): void => {
     if (!event.persisted) return
     hiddenAt = 0
-    resyncOnScreenPanes(dispatch, queryClient)
+    back()
   }
   document.addEventListener('visibilitychange', onVisibility)
   window.addEventListener('pageshow', onPageShow)
@@ -109,6 +106,11 @@ export function attachReturnResync(
     document.removeEventListener('visibilitychange', onVisibility)
     window.removeEventListener('pageshow', onPageShow)
   }
+}
+
+/** Listen for the page coming back and re-read what is on screen then. */
+export function attachReturnResync(dispatch: AppDispatch, queryClient: QueryClient, now?: () => number): () => void {
+  return onPageReturn(() => resyncOnScreenPanes(dispatch, queryClient), now)
 }
 
 /** Per slot, the row reading a behind-the-server re-read was sent for, so a

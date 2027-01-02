@@ -367,6 +367,7 @@ class BrowserLiveStore {
     claim: (k: string) => api.browserInputClaim(k) as Promise<unknown>,
     release: (k: string, said?: BrowserHandbackSaid) => api.browserInputRelease(k, said) as Promise<unknown>,
     input: (k: string, e: BrowserInputEvent) => api.browserInputEvent(k, e) as Promise<unknown>,
+    selection: (k: string, cut: boolean) => api.browserInputSelection(k, cut) as Promise<unknown>,
     open: (k: string) => api.browserLiveOpenInBrowser(k) as Promise<unknown>,
     reopen: (k: string, turnId: string) => api.browserLiveReopen(k, turnId) as Promise<unknown>,
     close: (k: string) => api.browserLiveClose(k) as Promise<unknown>,
@@ -860,6 +861,13 @@ class BrowserLiveStore {
         return { sent: false, reply: undefined }
       },
     )
+  }
+
+  /** What the person selected on the page (`''` for nothing), and the `id` a cut names it by.
+   *  Rejects when it cannot be read. */
+  async readSelection(sessionKey: string, cut: boolean): Promise<{ text: string; id: string }> {
+    const reply = await this.writes.selection(sessionKey, cut) as { text?: unknown; id?: unknown } | null
+    return { text: typeof reply?.text === 'string' ? reply.text : '', id: typeof reply?.id === 'string' ? reply.id : '' }
   }
 
   /** Bring the agent's browser window forward. A failure is kept as the card's control error. */

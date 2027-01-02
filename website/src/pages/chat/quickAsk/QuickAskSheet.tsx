@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react'
-import { EyeOff, Lock, Unlock, X } from 'lucide-react'
+import { EyeOff, Loader2, Lock, Unlock, X } from 'lucide-react'
 
 import { Btn } from '../../../components/ui'
 import Clickable from '../../../components/Clickable'
@@ -25,6 +25,10 @@ import type { QuickAsk, QuickAskAction, QuickAskField, QuickAskValues, QuickAskV
  *
  * Esc and "Not now" FOLD the sheet to the one-line hint (nothing is sent);
  * Decline tells the agent no. Tab stays inside the sheet while it is open.
+ *
+ * Sent. A sign-in can take the gateway many seconds (it waits for each screen of
+ * the site). The sheet has nothing left to ask then, so it steps aside for one
+ * line and the page shows; a refusal brings it back with the reason.
  *
  * Secrets. Every typed value lives only in its native input (uncontrolled:
  * never React state, so never in devtools or a re-render's props). On submit
@@ -66,8 +70,12 @@ export default function QuickAskSheet({ ask, sessionKey, mode, onCollapse }: {
     stopMeasure.current = () => ro?.disconnect()
   }, [attachScroll])
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
+  const [ownError, setError] = useState('')
+  /** A sign-in's values are on their way: the sheet is out of sight, still mounted. */
+  const signingIn = askUi.isSigningIn(ask.id)
+  const error = ownError || askUi.refusal(ask.id)
   const alive = useRef(true)
+  useEffect(() => { if (error && ref.current) ref.current.scrollTop = 0 }, [error, signingIn])
 
   // Focus moves in, but never out of a box the person is typing in elsewhere
   // (the composer): their next keys would land in this sheet's fields. On a
@@ -89,15 +97,19 @@ export default function QuickAskSheet({ ask, sessionKey, mode, onCollapse }: {
   const send = async (action: QuickAskAction, values?: QuickAskValues, vault?: QuickAskVaultChoice): Promise<boolean> => {
     setBusy(true)
     setError('')
+    const signIn = action === 'fill' && ask.kind === 'credentials'
+    askUi.markSignIn(ask.id, signIn ? '' : null)
     const r = await browserLiveStore.answerAsk(sessionKey, ask.id, action, values, vault)
     // The sheet goes with the ask; a save that did not land is said by the card.
     if (r.ok && vault?.save && r.saved === false) askUi.markUnsaved(sessionKey)
+    const why = r.ok ? '' : answerErrorText(r.error ?? '')
+    // Before the check below: another surface may hold this ask's sheet by now.
+    if (signIn) askUi.markSignIn(ask.id, r.ok ? null : why)
+    if (r.ok && action !== 'take_over') askUi.markAnswered(ask.id)
     if (!alive.current) return r.ok
     // take_over stays busy: the gateway's next event moves the ask to taken_over.
     if (!r.ok || action !== 'take_over') setBusy(false)
-    if (r.ok) {
-      if (action !== 'take_over') askUi.markAnswered(ask.id)
-    } else setError(answerErrorText(r.error ?? ''))
+    if (!r.ok && !signIn) setError(why)
     return r.ok
   }
 
@@ -160,14 +172,15 @@ export default function QuickAskSheet({ ask, sessionKey, mode, onCollapse }: {
         </Btn>
       </div>
       <ReasonLine ask={ask} className="mt-3" />
+      {/* Above the fields: under them it is out of sight in a short box. No hand-off: the
+          sheet's inputs may hold an unsent password, code or field value, and handing off
+          to the agent would leave the sheet and drop them. */}
+      <ErrorNotice variant="inline" message={error} className="mt-3" testId="quick-ask-error" />
       <div className="mt-3" ref={attachContent}>
         <SheetFit.Provider value={{ moreBelow: edges.bottom, tall, setRowPinned }}>
           <AskBody ask={ask} busy={busy} send={send} />
         </SheetFit.Provider>
       </div>
-      {/* No hand-off: the sheet's inputs may hold an unsent password, code or field
-          value, and handing off to the agent would leave the sheet and drop them. */}
-      <ErrorNotice variant="inline" message={error} className="mt-3" testId="quick-ask-error" />
       {/* The sheet's bottom space (and the phone's bottom inset) lives here, not in
           the sheet's padding: the scroll then ends at the sheet's edge, so the
           pinned answer row leaves no strip for the fields to show through. */}
@@ -176,23 +189,33 @@ export default function QuickAskSheet({ ask, sessionKey, mode, onCollapse }: {
     </div>
   )
 
+  const progress = signingIn && (
+    <div role="status" data-testid="quick-ask-signing-in" className={`flex items-center gap-2 text-[13px] text-text-strong motion-safe:animate-[ft-fade_.2s_ease-out] ${mode === 'overlay' ? 'absolute bottom-3 right-3 z-20 rounded-full border border-border bg-bg-elevated/95 px-3 py-1.5 shadow-md' : 'border-t border-border px-3 py-2'}`}>
+      <Loader2 size={14} aria-hidden="true" className="shrink-0 text-accent motion-safe:animate-spin" />
+      {i18nT('pages.chat.quickAsk.signing_in')}
+    </div>
+  )
+
   if (mode === 'overlay') {
     return (
-      <div className="absolute inset-0 z-20" data-testid="quick-ask-overlay">
+      <>
+      {progress}
+      <div className="absolute inset-0 z-20 motion-safe:animate-[ft-fade_.2s_ease-out]" hidden={signingIn} data-testid="quick-ask-overlay">
         <QuickAskTargetRing ask={ask} dim />
         {/* Right-aligned so the ringed element on the page tends to stay in sight. */}
         <div className="absolute inset-0 flex items-center justify-end overflow-hidden p-3">{panel}</div>
       </div>
+      </>
     )
   }
   const bottom = (
-    <div className="fixed inset-0 z-50 flex flex-col justify-end bg-black/50" data-testid="quick-ask-bottom">
+    <div className={`fixed inset-0 z-50 flex-col justify-end bg-black/50 ${signingIn ? 'hidden' : 'flex'}`} data-testid="quick-ask-bottom">
       {/* The backdrop folds the sheet like Esc; it is not a control of its own. */}
       <Clickable aria-hidden="true" tabIndex={-1} className="flex-1" onClick={onCollapse} />
       {panel}
     </div>
   )
-  return inDialog ? bottom : <OverlayPortal>{bottom}</OverlayPortal>
+  return <>{progress}{inDialog ? bottom : <OverlayPortal>{bottom}</OverlayPortal>}</>
 }
 
 /**

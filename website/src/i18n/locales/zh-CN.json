@@ -11616,6 +11616,19 @@
         "stop_until": "快速模式已结束：等待的结束条件出现了。",
         "stop_user_in_control": "你接管了浏览器，快速模式已停止。"
       },
+      "browserLiveEdit": {
+        "copy": "复制",
+        "copy_failed": "没能复制。你的浏览器可能不让这个页面使用剪贴板。",
+        "copy_too_long": "内容太长，复制不了：最多 {{max}} 个字符。请少选一些。",
+        "label": "编辑页面",
+        "nothing_selected": "没有选中内容",
+        "not_taken": "页面没有接受这段文字",
+        "nothing_to_paste": "没有可粘贴的文字",
+        "paste": "粘贴",
+        "paste_here": "粘贴到这里",
+        "select_all": "全选",
+        "too_long": "内容太长，粘贴不了：最多 {{max}} 个字符。请分段粘贴。"
+      },
       "browserLiveHandback": {
         "choice_didnt_work": "没成功",
         "choice_done": "完成了",

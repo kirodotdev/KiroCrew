@@ -25,6 +25,9 @@ export interface QuickAskSlots {
 
 const NONE: QuickAskSlots = { frameOverlay: null, askSlot: null, zoom: null, scoped: false }
 
+/** Whether the page may have the person's clipboard: not while a human check alone takes input. */
+export const clipboardAllowed = (ask: QuickAsk | null): boolean => !(ask?.kind === 'human_check' && ask.phase === 'taken_over')
+
 /**
  * What one live surface (the chat card, priority 1; the big view, priority 2
  * while showing) draws for the session's pending ask. See `askUi` for why

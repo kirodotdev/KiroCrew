@@ -575,6 +575,7 @@ GATED_POSTS = (
     "/api/browser/live/reopen",
     "/api/browser/input/claim",
     "/api/browser/input/event",
+    "/api/browser/input/selection",
     "/api/browser/ask/answer",
     "/api/browser/media",
 )

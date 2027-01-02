@@ -11880,6 +11880,19 @@
         "stop_until": "Schnellmodus beendet: Das erwartete Ende ist eingetreten.",
         "stop_user_in_control": "Schnellmodus gestoppt, weil du übernommen hast."
       },
+      "browserLiveEdit": {
+        "copy": "Kopieren",
+        "copy_failed": "Kopieren fehlgeschlagen. Dein Browser lässt diese Seite vielleicht nicht an die Zwischenablage.",
+        "copy_too_long": "Zu lang zum Kopieren: höchstens {{max}} Zeichen. Wähle einen kürzeren Teil aus.",
+        "label": "Seite bearbeiten",
+        "nothing_selected": "Nichts ausgewählt",
+        "not_taken": "Die Seite hat den Text nicht angenommen",
+        "nothing_to_paste": "Kein Text zum Einfügen",
+        "paste": "Einfügen",
+        "paste_here": "Hier einfügen",
+        "select_all": "Alles auswählen",
+        "too_long": "Zu lang zum Einfügen: höchstens {{max}} Zeichen. Füge einen kürzeren Teil ein."
+      },
       "browserLiveHandback": {
         "choice_didnt_work": "Hat nicht geklappt",
         "choice_done": "Erledigt",

@@ -12144,6 +12144,19 @@
         "stop_until": "Modo rápido terminado: apareció el final que esperaba.",
         "stop_user_in_control": "Modo rápido detenido porque tomaste el control."
       },
+      "browserLiveEdit": {
+        "copy": "Copiar",
+        "copy_failed": "No se pudo copiar. Puede que tu navegador no permita que esta página use el portapapeles.",
+        "copy_too_long": "Es demasiado largo para copiar: {{max}} caracteres como máximo. Selecciona una parte más corta.",
+        "label": "Editar la página",
+        "nothing_selected": "No hay nada seleccionado",
+        "not_taken": "La página no aceptó el texto",
+        "nothing_to_paste": "No hay texto para pegar",
+        "paste": "Pegar",
+        "paste_here": "Pega aquí",
+        "select_all": "Seleccionar todo",
+        "too_long": "Es demasiado largo para pegar: {{max}} caracteres como máximo. Pega una parte más corta."
+      },
       "browserLiveHandback": {
         "choice_didnt_work": "No funcionó",
         "choice_done": "Listo",

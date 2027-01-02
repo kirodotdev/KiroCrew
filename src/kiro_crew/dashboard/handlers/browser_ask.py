@@ -28,7 +28,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew.browser_harness import quick_ask as qa
-from kiro_crew.browser_harness import vault_fill
+from kiro_crew.browser_harness import quick_ask_watch, vault_fill
 from kiro_crew.browser_harness.budgets import ASK_WAIT_S
 from kiro_crew.browser_harness.governance import DENIED_CODE
 from kiro_crew.browser_harness.live_hub import LiveHub, get_live_hub
@@ -163,6 +163,9 @@ async def run_ask(
     _record(hub, key, ask, "ask", "pending")
     _audit("browser_ask", "pending", spec.kind)
     await hub.ask_changed(key)
+    watch = asyncio.create_task(_watch(hub, key, ask), name="quick-ask-watch")
+    _watches.add(watch)
+    watch.add_done_callback(_watches.discard)
     return {"ok": True, "ask_id": ask.id, "expires_at": ask.expires_at}
 
 
@@ -214,8 +217,12 @@ async def handed_back(hub: LiveHub, key: str) -> None:
         await _finish(hub, key, ask, "hand_back", qa.PASSED)
 
 
-async def _tick(hub: LiveHub, key: str, ask: qa.QuickAsk) -> None:
-    """Lazy upkeep on every poll: the deadline, and a human_check's takeover.
+async def _tick(hub: LiveHub, key: str, ask: qa.QuickAsk, *, look: bool = True) -> None:
+    """An open ask's upkeep: the deadline, the page moving on, and a takeover made for it.
+
+    Run by :func:`_watch`, and by every poll of the agent's. Only the watch *looks* at a
+    waiting ask's page: looks count by how far apart they are, and a poll between two of
+    them would count one redraw of a form twice.
 
     Skipped while an answer is running: it settles the ask itself, and a timeout
     stamped under a click that then lands would tell the agent the wrong thing.
@@ -225,7 +232,11 @@ async def _tick(hub: LiveHub, key: str, ask: qa.QuickAsk) -> None:
     if asyncio.get_running_loop().time() >= ask.deadline:
         await _finish(hub, key, ask, "timeout", qa.TIMED_OUT)
         return
-    if not ask.spec.takes_over or ask.phase != qa.PHASE_TAKEN_OVER:
+    if ask.phase == qa.PHASE_WAITING:
+        if look:
+            await _end_if_page_moved_on(hub, key, ask)
+        return
+    if not ask.spec.takes_over:
         return
     sign_in = ask.spec.sign_in_takeover
     sess = hub.get(key)
@@ -252,6 +263,51 @@ async def _tick(hub: LiveHub, key: str, ask: qa.QuickAsk) -> None:
         return
     if passed:
         await _finish(hub, key, ask, "auto", qa.PASSED)
+
+
+async def _end_if_page_moved_on(hub: LiveHub, key: str, ask: qa.QuickAsk) -> None:
+    """End a waiting ask that the page has no place for (``quick_ask_watch.ended``)."""
+    sess = hub.get(key)
+    stream = sess.stream if sess is not None else None
+    if stream is None or not stream.session_id:
+        return
+    if stream.target_id != ask.target_id:
+        # Another tab is shown (a sign-in window closed): an answer would be refused there.
+        outcome, looks = qa.ORIGIN_CHANGED, quick_ask_watch.LOOKS
+    else:
+        probe = qa.PageProbe(stream.relay, stream.session_id)
+        frames = getattr(stream, "frames", None)
+        outcome, looks = await quick_ask_watch.ended(probe, ask, frames)
+    ask.looks = ask.looks + 1 if outcome == ask.ending else 1
+    ask.ending = outcome
+    if not outcome or ask.looks < looks:
+        return
+    # An answer or a takeover that began during the look decides for itself.
+    if not ask.lock.locked() and ask.phase == qa.PHASE_WAITING:
+        await _finish(hub, key, ask, "page_moved", outcome)
+
+
+#: How often an open ask's page is looked at. The agent's own poll comes every few
+#: seconds, too slow for a sheet over a page that has moved on.
+WATCH_S = 0.5
+_watches: set[asyncio.Task[None]] = set()
+
+
+async def _watch(hub: LiveHub, key: str, ask: qa.QuickAsk) -> None:
+    """Look after *ask* until it ends or goes with its turn."""
+    while not ask.outcome:
+        try:
+            await asyncio.wait_for(ask.settled.wait(), timeout=WATCH_S)
+            return
+        except asyncio.TimeoutError:
+            pass
+        sess = hub.get(key)
+        if sess is None or sess.ask is not ask:
+            return
+        try:
+            await _tick(hub, key, ask)
+        except Exception:  # noqa: BLE001 - the next look, or the agent's poll, goes on
+            logger.debug("quick ask watch: a look failed")
 
 
 async def api_browser_ask_poll(request: web.Request) -> web.Response:
@@ -282,13 +338,13 @@ async def api_browser_ask_poll(request: web.Request) -> web.Response:
     if ask is None or ask.id != body.get("ask_id"):
         # Ended with the turn (or replaced): nobody answered it.
         return web.json_response({"done": True, "outcome": qa.CANCELLED})
-    await _tick(hub, key, ask)
+    await _tick(hub, key, ask, look=False)
     if not ask.outcome:
         try:
             await asyncio.wait_for(ask.settled.wait(), timeout=ASK_WAIT_S)
         except asyncio.TimeoutError:
             pass
-        await _tick(hub, key, ask)
+        await _tick(hub, key, ask, look=False)
     if not ask.outcome:
         return web.json_response({"done": False})
     if sess is not None and sess.ask is ask:

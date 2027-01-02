@@ -12144,6 +12144,19 @@
         "stop_until": "Mode rapide terminé : la fin attendue est apparue.",
         "stop_user_in_control": "Mode rapide arrêté, car tu as pris la main."
       },
+      "browserLiveEdit": {
+        "copy": "Copier",
+        "copy_failed": "Copie impossible. Ton navigateur n’autorise peut-être pas cette page à utiliser le presse-papiers.",
+        "copy_too_long": "Trop long à copier : {{max}} caractères au maximum. Sélectionne une partie plus courte.",
+        "label": "Modifier la page",
+        "nothing_selected": "Rien n’est sélectionné",
+        "not_taken": "La page n’a pas accepté le texte",
+        "nothing_to_paste": "Aucun texte à coller",
+        "paste": "Coller",
+        "paste_here": "Colle ici",
+        "select_all": "Tout sélectionner",
+        "too_long": "Trop long à coller : {{max}} caractères au maximum. Colle une partie plus courte."
+      },
       "browserLiveHandback": {
         "choice_didnt_work": "Ça n’a pas marché",
         "choice_done": "C’est fait",

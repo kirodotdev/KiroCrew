@@ -31,6 +31,7 @@ import type { FrameSize } from '../hooks/useBrowserLive.input'
 import type { BrowserHandbackSaid } from '../api/client/browserLive'
 import { useDocumentVisible } from '../lib/pollRule'
 import BrowserLiveCardCanvas, { type BrowserLiveCanvasHandle } from '../pages/chat/BrowserLiveCardCanvas'
+import { clipboardAllowed } from '../pages/chat/quickAsk/useQuickAsk'
 import { hostOf } from '../pages/chat/BrowserLiveCardViews'
 import { PictureBox } from '../pages/chat/BrowserLiveReplayStage'
 import { BrowserLiveHandbackBar } from '../pages/chat/BrowserLiveHandback'
@@ -376,6 +377,7 @@ export default function BrowserView({
                 turnId={turn.turnId}
                 visible={shown}
                 interactive={canInteract}
+                clipboard={clipboardAllowed(turn.ask)}
                 onHandBack={() => release()}
                 onClaim={interactive && live && !inControl ? claim : undefined}
                 onFrameSize={setFrame}

@@ -3,13 +3,16 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useSta
 import { isIosWebKit } from '../../lib/sideInsetRail'
 import { browserLiveStore } from '../../hooks/useBrowserLive'
 import { createImeLatch, type ImeLatch } from '../../hooks/useImeGuard'
+import { copyTextWhenReady } from '../../utils/clipboard'
 import { decodeJpeg, newestWinsPump } from '../../live/livePaint'
 import type { DecodedBrowserFrame, MaskRect } from '../../hooks/useBrowserLive.frame'
 import {
-  desktopProxyKeyIsForwarded, diffToEvents, focusOfReply, isHandBackKey, isImePlaceholderKey, isSwipe, keyboardHints,
-  keyToEvent, keyUpFor, MULTI_CLICK_PX, nextClickCount, pointerToEvent, proxyKeyIsForwarded, swipeToWheel, TEXT_CHUNK,
+  desktopProxyKeyIsForwarded, diffToEvents, copyChord, focusOfReply, isHandBackKey, isImePlaceholderKey, isPasteChord,
+  isSwipe, keyboardHints, keyToEvent, keyUpFor, LONG_PRESS_MS, mapPointToFrame, MAX_PASTE_CHARS, MOD_META, MULTI_CLICK_PX, nextClickCount,
+  pointerToEvent, proxyKeyIsForwarded, selectAllEvents, swipeToWheel, TEXT_CHUNK, TOO_LONG_ID,
   wheelToEvent, type BrowserInputEvent, type FrameSize, type PressRecord, type Pt,
 } from '../../hooks/useBrowserLive.input'
+import BrowserLiveEditMenu, { type CopyResult, type EditMenuProblem, type EditMenuState } from './BrowserLiveEditMenu'
 
 type CoalescedKind = 'move' | 'wheel'
 /**
@@ -25,6 +28,8 @@ interface HeldKey { down: BrowserInputEvent; sent: boolean; pending: number }
 
 /** A mouse press the page may hold. */
 interface HeldPress { button: number; count: number; down: BrowserInputEvent; last: Pt; sent: boolean }
+/** One finger on the frame; `lift` is what a long press does when it lets go. */
+interface TouchGesture { id: number; start: Pt; last: Pt; swiping: boolean; lift?: () => void }
 /** What a queued job reports back: when its turn came, and whether it reached the page. */
 interface JobHooks { start?: () => void; done?: (sent: boolean) => void }
 
@@ -114,6 +119,11 @@ function paintSecretFocus(ctx: CanvasRenderingContext2D, [x, y, w, h]: MaskRect,
  * per character the card typed into it (`paintSecretFocus`) until focus
  * leaves. The count stays in this canvas.
  *
+ * Clipboard. The page's browser has its own clipboard, so the person's is carried
+ * across: their paste keys raise a `paste` event on the proxy whose text is posted
+ * as one paste, their copy keys fetch what the page has selected, and a right click
+ * or a long press opens both as a menu (`BrowserLiveEditMenu`).
+ *
  * Replay. `replay(frames)` repaints a recorded sequence with its original
  * spacing (gaps capped so a long pause does not stall the replay); a live
  * frame or `stop()` ends it.
@@ -138,6 +148,8 @@ interface Props {
   visible: boolean
   /** Route input to the browser (the person is in control). */
   interactive: boolean
+  /** Offer paste and copy; not while only a human check's own box takes input. */
+  clipboard?: boolean
   /** Esc, or any other hand-back gesture the canvas owns. */
   onHandBack?: () => void
   /** Hover-to-take-over affordance: a click while live claims input. */
@@ -148,12 +160,15 @@ interface Props {
   'aria-label': string
 }
 
+/** How long input waits for a copy to reach the clipboard (a permission prompt may sit there). */
+const COPY_WAIT_MS = 3000
+
 /** The longest gap a replay keeps between two frames. */
 const REPLAY_MAX_GAP_MS = 500
 const REPLAY_MIN_GAP_MS = 16
 
 const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(function BrowserLiveCardCanvas(
-  { sessionKey, turnId, visible, interactive, onHandBack, onClaim, onFrameSize, className, 'aria-label': ariaLabel },
+  { sessionKey, turnId, visible, interactive, clipboard = true, onHandBack, onClaim, onFrameSize, className, 'aria-label': ariaLabel },
   ref,
 ) {
   const onFrameSizeRef = useRef(onFrameSize)
@@ -234,6 +249,7 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
   const noteSent = useCallback((ev: BrowserInputEvent) => {
     const s = secretRef.current
     if (!s) return
+    if (ev.type === 'paste') { s.typed += Array.from(ev.text ?? '').length; repaintMask(); return }
     if (ev.type === 'wheel' || ev.key === 'Tab' || ev.key === 'Enter') { endSecret(); return }
     if (ev.type !== 'key' || ev.action === 'up') return
     s.typed = Math.max(0, s.typed + (ev.key === 'Backspace' ? -1 : Array.from(ev.text ?? '').length))
@@ -349,7 +365,7 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
   // the job has run, whether every event of it reached the page: it passed the
   // generation check AND the gateway answered that it dispatched it. A press
   // records that, so its release is sent only for a press the page actually has.
-  const enqueue = useCallback((take: () => readonly BrowserInputEvent[], release = false, hooks?: JobHooks): Promise<unknown> => {
+  const enqueue = useCallback((take: () => readonly BrowserInputEvent[] | Promise<readonly BrowserInputEvent[]>, release = false, hooks?: JobHooks): Promise<unknown> => {
     const gen = genRef.current
     inFlight.current += 1
     // A failed send must not stop every later one: the chain always resolves.
@@ -358,7 +374,8 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
         let sent = false
         try {
           hooks?.start?.()
-          const evs = take()
+          const taken = take()
+          const evs = taken instanceof Promise ? await taken : taken
           // A release undoes a press of its own takeover, so it may run after the
           // hand-back; once the card has taken control again it is dropped, so it can
           // never lift a key the new takeover is holding.
@@ -418,7 +435,7 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
   }, [coalesce])
 
   /** A discrete job: the moves and wheels recorded before it go first. */
-  const sendJobInOrder = useCallback((take: () => readonly BrowserInputEvent[], hooks?: JobHooks): Promise<unknown> => {
+  const sendJobInOrder = useCallback((take: () => readonly BrowserInputEvent[] | Promise<readonly BrowserInputEvent[]>, hooks?: JobHooks): Promise<unknown> => {
     flushMove()
     flushWheel()
     openJob.current = null
@@ -463,9 +480,12 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
    * checks on the chain that its press went out, so no release is sent for a
    * press that was dropped.
    */
-  const releaseKeys = useCallback(() => {
-    for (const rec of keysDown.current.values()) void enqueue(() => (rec.sent ? [keyUpFor(rec.down)] : []), true)
-    keysDown.current.clear()
+  const releaseKeys = useCallback((but?: (down: BrowserInputEvent) => boolean) => {
+    for (const [code, rec] of keysDown.current) {
+      if (but?.(rec.down)) continue
+      keysDown.current.delete(code)
+      void enqueue(() => (rec.sent ? [keyUpFor(rec.down)] : []), true)
+    }
   }, [enqueue])
 
   const releaseMouse = useCallback(() => {
@@ -501,13 +521,164 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
   const desktopRef = useRef(false)
   /** An IME composition is live in the proxy. */
   const composingRef = useRef(false)
+  const afterComposition = useRef<Array<() => void>>([])
   /** The shared IME latch: WebKit's candidate-commit Enter arrives after
    *  `compositionend` with `isComposing` false, so only the latch can keep it
    *  from reaching the page as a real Enter. */
   const imeRef = useRef<ImeLatch | null>(null)
   /** The proxy's value as the page last heard it; the next edit is diffed against it. */
   const proxySent = useRef(PROXY_FILL)
+  const afterEditBoundary = useRef(false)
   const tapSeq = useRef(0)
+
+  // ---- the person's clipboard ------------------------------------------------
+  const [editAt, setEditAt] = useState<EditMenuState | null>(null)
+  const editOpenRef = useRef(false)
+  editOpenRef.current = editAt !== null
+  /** The copy or cut under way: whether its text is on the clipboard (`null`: nothing was
+   *  selected, so the clipboard is as it was). */
+  const copyingRef = useRef<{ gen: number; copied: boolean | null; text: string; dropped: boolean } | null>(null)
+  const clipboardRef = useRef(clipboard)
+  clipboardRef.current = clipboard
+  if (editAt && !(interactive && clipboard)) setEditAt(null)
+
+  /** Open the menu to say what could not be done: at the last press, which is where the
+   *  person types, or at the middle of the frame. Paste is offered again only for *field*. */
+  const sayProblem = (problem: EditMenuProblem, field?: string) => {
+    const r = canvasRef.current?.getBoundingClientRect()
+    if (!r) return
+    const at = lastPress.current ?? { x: r.left + r.width / 2, y: r.top + r.height / 2 }
+    setEditAt({ x: at.x, y: at.y, paste: !!field, field, problem })
+  }
+  /** Send what *take* gives when its turn comes, and say so when nothing there took it. */
+  const sendPaste = (take: () => string, id?: string) => {
+    const gen = genRef.current
+    if (composingRef.current) {
+      afterComposition.current.push(() => {
+        if (gen === genRef.current && interactiveRef.current) sendPaste(take, id)
+      })
+      return
+    }
+    forgetWord()
+    void sendJobInOrder(() => {
+      const text = take()
+      return text ? [{ type: 'paste', text, ...(id ? { id } : {}) }] : []
+    }).then(reply => {
+      const sent = (reply as { sent?: unknown } | undefined)?.sent
+      if (sent === 0 && gen === genRef.current && interactiveRef.current) sayProblem('not_taken')
+    })
+  }
+  /** Copy or cut, then paste at once: *own* was read before the copied text reached the
+   *  clipboard. When that text did not make it, *own* is not what was meant either. `false`
+   *  with no copy under way. */
+  const pasteAfterCopy = (own: string, id?: string): boolean => {
+    const copying = copyingRef.current?.gen === genRef.current ? copyingRef.current : null
+    if (!copying) return false
+    sendPaste(() => {
+      const text = copying.copied === null ? own : copying.copied ? copying.text : ''
+      // Said, and a cut still to come is off: its text would be nowhere on the page.
+      if (copying.copied === false) { copying.dropped = true; sayProblem('not_taken', id) }
+      if (Array.from(text).length > MAX_PASTE_CHARS) { sayProblem('too_long', id); return '' }
+      return text
+    }, id)
+    return true
+  }
+  /** One event, in order with the keys: the page gets it whole, line breaks included.
+   *  `false` when it is too long to send, which the menu says; it is never cut. *id* names
+   *  the field a menu was opened on: the page gets nothing once another one has the focus. */
+  const pasteText = (text: string, id?: string): boolean => {
+    if (!text) return false
+    if (Array.from(text).length > MAX_PASTE_CHARS) { sayProblem('too_long', id); return false }
+    if (!pasteAfterCopy(text, id)) sendPaste(() => text, id)
+    return true
+  }
+  const onPaste = (e: React.ClipboardEvent) => {
+    if (!interactive) return
+    e.preventDefault()
+    e.stopPropagation()
+    // A human check takes no text, so none leaves this computer.
+    if (!clipboardRef.current) return
+    const own = e.clipboardData.getData('text/plain')
+    if (!pasteAfterCopy(own)) pasteText(own)
+  }
+
+  /**
+   * The page's selection to the person's clipboard: whether it got there, `null` when
+   * nothing is selected. Runs inside the press or key that asked (`copyTextWhenReady`).
+   *
+   * It is ONE job on the input chain, `then` included: input after it waits until the text
+   * is on the clipboard and what follows from that (a cut's delete) has reached the page.
+   * It waits at most `COPY_WAIT_MS` for the read and the write together. A read that comes
+   * later is dropped; a write that is still waiting (a permission prompt) goes on, and its
+   * own end is the answer.
+   */
+  const copySelection = (cut = false, then: (copied: boolean | null, id: string) => readonly BrowserInputEvent[] = () => []): Promise<CopyResult> => {
+    let give: (text: string) => void = () => {}
+    let fail: (e: unknown) => void = () => {}
+    const wrote = copyTextWhenReady(new Promise<string>((resolve, reject) => { give = resolve; fail = reject }))
+    let copied: boolean | null = false
+    let waiting = false
+    let id = ''
+    const gen = genRef.current
+    const job = { gen, copied: false as boolean | null, text: '', dropped: false }
+    const current = () => { if (gen !== genRef.current) throw new Error('that takeover is over') }
+    copyingRef.current = job
+    return sendJobInOrder(async () => {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const late = new Promise<'late'>(r => { timer = setTimeout(() => r('late'), COPY_WAIT_MS) })
+      try {
+        current()
+        const got = await Promise.race([browserLiveStore.readSelection(sessionKey, cut), late])
+        if (got === 'late') throw new Error('the selection came too late')
+        // Another takeover's selection is not for this press.
+        current()
+        id = got.id
+        if (id === TOO_LONG_ID) throw new Error('the selection is too long')
+        give(got.text)
+        const done = got.text ? await Promise.race([wrote, late]) : null
+        waiting = done === 'late'
+        copied = done === 'late' ? false : done
+        job.copied = copied
+        job.text = got.text
+      } catch (e) { fail(e) } finally { clearTimeout(timer) }
+      return then(copied, id)
+    }).then(() => {
+      const settled = () => { if (copyingRef.current === job) copyingRef.current = null }
+      if (!waiting) { settled(); return id === TOO_LONG_ID ? id : copied }
+      // Until the clipboard has answered, a paste cannot know what it holds.
+      return wrote.then(ok => {
+        settled()
+        // For a paste queued meanwhile, and for the cut, which asks again when its turn comes.
+        job.copied = ok
+        // A cut names its own selection, so it can still follow a late yes.
+        const rest = ok && !job.dropped && gen === genRef.current ? then(true, id) : []
+        if (rest.length) void sendJobInOrder(() => (job.dropped ? [] : rest))
+        return ok
+      })
+    })
+  }
+  /** Copy or cut by key. With a selection the page never has the key: its browser would put
+   *  the text on the clipboard of its own computer. Without one Ctrl+C is the page's
+   *  (a web terminal) and a cut does nothing. A cut that could not be copied takes nothing away. */
+  const copyByKey = (e: KeyboardEvent) => {
+    if (!clipboardRef.current) return
+    // As pressed, not as the shortcut key: a Mac's Cmd+C must not be a terminal's Ctrl+C.
+    const down = { ...keyToEvent('down', e), primary: undefined }
+    const cut = copyChord(e) === 'cut'
+    const gen = genRef.current
+    if (cut) forgetWord()
+    void copySelection(cut, (copied, id) => {
+      if (copied) return cut ? [{ type: 'cut', id }] : []
+      // Not a cut: an editor would cut its line, or a selection made since, to the other clipboard.
+      // Nor when the field is a secret one (`id` without text), whose text the page would copy.
+      return copied === null && !cut && !id ? [down, keyUpFor(down)] : []
+    }).then(copied => { if ((copied === false || copied === TOO_LONG_ID) && gen === genRef.current && interactiveRef.current) sayProblem(copied ? 'copy_too_long' : 'copy_failed') })
+  }
+  const closeEdit = () => {
+    setEditAt(null)
+    // The paste box took the focus; the page's keyboard gets it back.
+    proxyRef.current?.focus({ preventScroll: true })
+  }
 
   const resetProxy = () => {
     const p = proxyRef.current
@@ -515,6 +686,13 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
     p.value = PROXY_FILL
     proxySent.current = PROXY_FILL
     try { p.setSelectionRange(PROXY_FILL.length, PROXY_FILL.length) } catch { /* not focused */ }
+  }
+
+  /** A paste, a cut or a select all changes what stands before the caret: a correction the
+   *  phone's keyboard makes after it must not reach back across. A word still being composed
+   *  is the IME's. */
+  const forgetWord = () => {
+    if (!composingRef.current) { resetProxy(); afterEditBoundary.current = true }
   }
 
   /** Raise the keyboard. Runs inside the tap's own handler; must not await. */
@@ -619,6 +797,11 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
     })
   }
 
+  // Blur commits the proxy word and queues its pending paste against the old field.
+  const settlePendingPaste = () => {
+    if (afterComposition.current.length) proxyRef.current?.blur()
+  }
+
   /** A tap on the page: one click there, in order, and the keyboard raised now. */
   const tap = (clientX: number, clientY: number) => {
     const size = sizeRef.current
@@ -626,21 +809,47 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
     const b = box()
     const down = pointerToEvent('down', { clientX, clientY, button: 0, buttons: 1, altKey: false, ctrlKey: false, metaKey: false, shiftKey: false }, b, size)
     if (!down) return
+    settlePendingPaste()
     focusProxyAt(clientX, clientY)
     void sendInOrder(down)
     const up: BrowserInputEvent = { ...down, action: 'up' }
     afterTap(sendInOrder(up), releaseAt(up, size))
   }
 
+  /** A right click or a long press: the field under it takes focus (nothing is clicked)
+   *  and the menu opens; a long press's lift then raises the keyboard as a tap would. */
+  const openEditAt = (clientX: number, clientY: number): (() => void) | null => {
+    const size = sizeRef.current
+    const p = size && clipboardRef.current ? mapPointToFrame(clientX, clientY, box(), size) : null
+    if (!p || !size) return null
+    const seq = ++pressSeq.current
+    const id = `${seq}-${Math.random().toString(36).slice(2)}`
+    const focus: BrowserInputEvent = { type: 'focus', x: p.x, y: p.y, w: size.w, id }
+    settlePendingPaste()
+    const reply = sendInOrder(focus)
+    const gen = genRef.current
+    // Opened by the reply, which says whether Paste has a field here. Not once a newer
+    // press or touch began or this one was cancelled.
+    void reply.then(r => {
+      if (gen !== genRef.current || !interactiveRef.current || pressSeq.current !== seq) return
+      setEditAt({ x: clientX, y: clientY, paste: !!focusOfReply(r)?.editable, field: id })
+    })
+    return () => { focusProxyAt(clientX, clientY); afterTap(reply, releaseAt(focus, size)) }
+  }
+
   // The listeners below outlive a render (re-binding would drop a swipe mid-way).
   const tapRef = useRef(tap)
   tapRef.current = tap
+  const openEditRef = useRef(openEditAt)
+  openEditRef.current = openEditAt
 
   // Touch is read from touch events, not pointer events: touchend is where iOS
   // honours a focus, and its preventDefault is what stops the phone's own
   // emulated mouse click -- which would focus the canvas and take the
   // keyboard away again.
-  const gesture = useRef<{ id: number; start: Pt; last: Pt; swiping: boolean } | null>(null)
+  const gesture = useRef<TouchGesture | null>(null)
+  /** Moves on with every press, touch and cancel: a menu opens only for the newest. */
+  const pressSeq = useRef(0)
 
   useEffect(() => {
     const c = canvasRef.current
@@ -649,12 +858,20 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
       for (let i = 0; i < list.length; i += 1) if (list[i].identifier === id) return list[i]
       return null
     }
+    let holdTimer: ReturnType<typeof setTimeout> | undefined
     const onTouchStart = (e: TouchEvent) => {
+      clearTimeout(holdTimer)
+      if (editOpenRef.current) setEditAt(null)
+      pressSeq.current += 1
       // A second finger (pinch) ends the gesture: it is neither a tap nor a swipe.
       if (e.touches.length !== 1) { gesture.current = null; return }
       const t = e.changedTouches[0]
       const at = { x: t.clientX, y: t.clientY }
       gesture.current = { id: t.identifier, start: at, last: at, swiping: false }
+      holdTimer = setTimeout(() => {
+        const g = gesture.current
+        if (g && !g.swiping) g.lift = openEditRef.current(g.start.x, g.start.y) ?? undefined
+      }, LONG_PRESS_MS)
     }
     const onTouchMove = (e: TouchEvent) => {
       // The chat behind the card must not scroll instead of the page.
@@ -664,8 +881,9 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
       const t = find(e.changedTouches, g.id)
       if (!t) return
       const now = { x: t.clientX, y: t.clientY }
-      if (!g.swiping && !isSwipe(g.start, now)) return
+      if (g.lift || (!g.swiping && !isSwipe(g.start, now))) return
       g.swiping = true
+      clearTimeout(holdTimer)
       const size = sizeRef.current
       const step = size ? swipeToWheel(g.last, now, g.start, box(), size) : null
       g.last = now
@@ -680,16 +898,19 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
       const t = find(e.changedTouches, g.id)
       if (!t) return
       gesture.current = null
+      clearTimeout(holdTimer)
       if (e.cancelable) e.preventDefault()
+      if (g.lift) { g.lift(); return }
       if (g.swiping) { flushWheel(); return }
       tapRef.current(t.clientX, t.clientY)
     }
-    const onTouchCancel = () => { gesture.current = null; flushWheel() }
+    const onTouchCancel = () => { clearTimeout(holdTimer); gesture.current = null; pressSeq.current += 1; flushWheel() }
     c.addEventListener('touchstart', onTouchStart, { passive: true })
     c.addEventListener('touchmove', onTouchMove, { passive: false })
     c.addEventListener('touchend', onTouchEnd, { passive: false })
     c.addEventListener('touchcancel', onTouchCancel)
     return () => {
+      clearTimeout(holdTimer)
       c.removeEventListener('touchstart', onTouchStart)
       c.removeEventListener('touchmove', onTouchMove)
       c.removeEventListener('touchend', onTouchEnd)
@@ -703,8 +924,11 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!interactive || isTouch(e)) return
     e.preventDefault()
+    setEditAt(null)
+    pressSeq.current += 1
     // Typing goes through the proxy on a desktop too: a canvas takes no IME
     // composition, so Chinese, Japanese or Korean input could not be typed.
+    settlePendingPaste()
     focusProxyForDesktop(e.clientX, e.clientY)
     try { canvasRef.current?.setPointerCapture(e.pointerId) } catch { /* not a pointer device */ }
     flushMove()
@@ -760,6 +984,11 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
     e.stopPropagation()
     if (!interactive) return
     const ime = imeRef.current
+    // The first Esc closes the menu; the browser stays the person's.
+    if (editAt) {
+      setEditAt(null)
+      if (isHandBackKey(e.key)) { e.preventDefault(); return }
+    }
     if (isHandBackKey(e.key)) {
       // Esc during a composition cancels the candidate; it is the IME's.
       if (composingRef.current || (ime && !ime.claimSyntheticKey(e))) return
@@ -767,6 +996,9 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
       handBackFromProxy()
       return
     }
+    // Not prevented: the browser answers it with the `paste` event (`onPaste`).
+    if (isPasteChord(e.nativeEvent)) return
+    if (copyChord(e.nativeEvent)) { e.preventDefault(); if (!e.repeat) copyByKey(e.nativeEvent); return }
     const desktop = desktopRef.current
     if (desktop ? composingRef.current || !desktopProxyKeyIsForwarded(e.nativeEvent) : !proxyKeyIsForwarded(e.nativeEvent)) return
     // The post-composition latch is for the candidate-commit Enter alone on a
@@ -783,6 +1015,9 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
   }
   const onProxyKeyUp = (e: React.KeyboardEvent<HTMLInputElement>) => {
     e.stopPropagation()
+    // macOS reports no key-up for a letter let go while Cmd is held: let go of all of them.
+    // It does report a key's that was down before Cmd, and that one may still be held.
+    if (e.key === 'Meta') { e.preventDefault(); releaseKeys(down => down.key !== 'Meta' && !((down.modifiers ?? 0) & MOD_META)); return }
     if (!sendKeyUp(e.code || e.key, keyToEvent('up', e.nativeEvent))) return
     e.preventDefault()
   }
@@ -798,7 +1033,11 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
     /** Send what changed since the page last heard; refill once the IME lets go. */
     const syncProxy = () => {
       const next = p.value
-      for (const ev of diffToEvents(proxySent.current, next)) void sendInOrder(ev)
+      // A keyboard may replace the entire local value, sentinel included. The sentinel
+      // is not a character on the page after a paste; only a real Backspace can delete there.
+      const replaced = afterEditBoundary.current && next && !next.startsWith(PROXY_FILL)
+      afterEditBoundary.current = false
+      for (const ev of diffToEvents(replaced ? '' : proxySent.current, next)) void sendInOrder(ev)
       proxySent.current = next
       // Forget the text once its word is done: back to the one character there
       // is to delete (so Backspace in an "empty" field still reports). The word
@@ -807,6 +1046,9 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
       // the word until it commits. A password is forgotten at once.
       const wordDone = p.type === 'password' || /\s$/.test(next) || Array.from(next).length > TEXT_CHUNK || !next.startsWith(PROXY_FILL)
       if (!composingRef.current && wordDone) resetProxy()
+    }
+    const flushPastes = () => {
+      for (const paste of afterComposition.current.splice(0)) paste()
     }
     const onInput = () => syncProxy()
     const onCompositionEnd = (e: CompositionEvent) => {
@@ -819,7 +1061,7 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
       commitTimer = setTimeout(() => {
         commitTimer = null
         syncProxy()
-        if (!composingRef.current) resetProxy()
+        if (!composingRef.current) { resetProxy(); flushPastes() }
       }, 0)
     }
     // A blur with keys still down (the keyboard closed mid-press, focus left
@@ -828,10 +1070,12 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
     // password box it typed into loses its ring.
     const onBlur = () => {
       releaseKeys()
+      if (afterComposition.current.length) syncProxy()
       composingRef.current = false
       ime.reset()
       if (commitTimer) { clearTimeout(commitTimer); commitTimer = null }
       resetProxy()
+      flushPastes()
       leaveSecret()
     }
     const onCompositionStart = () => { composingRef.current = true; ime.onCompositionStart() }
@@ -846,6 +1090,7 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
       p.removeEventListener('blur', onBlur)
       if (commitTimer) clearTimeout(commitTimer)
       ime.reset()
+      afterComposition.current = []
       if (imeRef.current === ime) imeRef.current = null
       composingRef.current = false
       resetProxy()
@@ -894,8 +1139,10 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
   // key is never a key for the page.
   const onKeyDown = (e: React.KeyboardEvent<HTMLCanvasElement>) => {
     if (!interactive) return
-    e.preventDefault()
     e.stopPropagation()
+    if (isPasteChord(e.nativeEvent)) return
+    e.preventDefault()
+    if (copyChord(e.nativeEvent)) { if (!e.repeat) copyByKey(e.nativeEvent); return }
     if (isHandBackKey(e.key)) { onHandBack?.(); return }
     if (isImePlaceholderKey(e.nativeEvent) || isQueuedRepeat(e)) return
     // Recorded with the proxy's keys, so a hand-back or blur releases it too.
@@ -917,11 +1164,18 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
     if (!c || !interactive) return
     const onWheel = (e: WheelEvent) => {
       e.preventDefault()
+      // The menu belongs to a point of the page that now moves.
+      if (editOpenRef.current) setEditAt(null)
+      pressSeq.current += 1
       const size = sizeRef.current
       const ev = size ? wheelToEvent(e, box(), size) : null
       if (ev) coalesce('wheel', ev)
     }
-    const onContextMenu = (e: MouseEvent) => e.preventDefault()
+    const onContextMenu = (e: MouseEvent) => {
+      e.preventDefault()
+      // A finger's long press has its own timer: Android raises this event for it too, iOS does not.
+      if (!gesture.current) openEditRef.current(e.clientX, e.clientY)
+    }
     c.addEventListener('wheel', onWheel, { passive: false })
     c.addEventListener('contextmenu', onContextMenu)
     return () => {
@@ -931,6 +1185,8 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
   }, [interactive, coalesce])
 
   useEffect(() => () => {
+    // Nothing queued here, a cut waiting for a yes included, belongs to a later takeover.
+    genRef.current += 1
     if (moveTimer.current) clearTimeout(moveTimer.current)
     if (wheelTimer.current) clearTimeout(wheelTimer.current)
   }, [])
@@ -959,8 +1215,19 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
       onFocus={onCanvasFocus}
       onKeyDown={onKeyDown}
       onKeyUp={onKeyUp}
+      onPaste={onPaste}
       onClick={onClick}
     />
+    {editAt && (
+      <BrowserLiveEditMenu
+        key={`${editAt.x},${editAt.y}`}
+        at={editAt}
+        onPaste={text => pasteText(text, editAt.field)}
+        onCopy={() => copySelection()}
+        onSelectAll={() => { forgetWord(); for (const ev of selectAllEvents()) void sendInOrder(ev) }}
+        onClose={closeEdit}
+      />
+    )}
     {/* The phone keyboard's target (see focusProxyAt). In the DOM and in the
         viewport (iOS opens no keyboard for a hidden field), all but invisible,
         out of the tab order, 16px so iOS does not zoom on focus. It holds at
@@ -978,6 +1245,7 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
       defaultValue={PROXY_FILL}
       onKeyDown={onProxyKeyDown}
       onKeyUp={onProxyKeyUp}
+      onPaste={onPaste}
       onFocus={() => setProxyFocused(true)}
       onBlur={() => setProxyFocused(false)}
       style={{ position: 'fixed', left: 0, top: 0, width: 1, height: 1, padding: 0, border: 0, opacity: 0.01, fontSize: 16, pointerEvents: 'none', background: 'transparent', color: 'transparent', caretColor: 'transparent' }}

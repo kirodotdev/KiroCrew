@@ -1066,6 +1066,7 @@ from kiro_crew.dashboard.handlers.browser_live import (  # noqa: E402, F401
     api_browser_input_claim,
     api_browser_input_event,
     api_browser_input_release,
+    api_browser_input_selection,
     api_browser_live_ack,
     api_browser_live_close,
     api_browser_live_open_in_browser,

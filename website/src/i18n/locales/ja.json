@@ -11616,6 +11616,19 @@
         "stop_until": "高速モード終了: 待っていた終わりが来ました。",
         "stop_user_in_control": "あなたが操作を引き継いだため、高速モードを止めました。"
       },
+      "browserLiveEdit": {
+        "copy": "コピー",
+        "copy_failed": "コピーできませんでした。ブラウザーがこのページのクリップボード利用を許可していない可能性があります。",
+        "copy_too_long": "長すぎてコピーできません（最大 {{max}} 文字）。選択範囲を短くしてください。",
+        "label": "ページを編集",
+        "nothing_selected": "何も選択されていません",
+        "not_taken": "ページがテキストを受け付けませんでした",
+        "nothing_to_paste": "貼り付けるテキストがありません",
+        "paste": "貼り付け",
+        "paste_here": "ここに貼り付け",
+        "select_all": "すべて選択",
+        "too_long": "長すぎて貼り付けられません（最大 {{max}} 文字）。短く分けて貼り付けてください。"
+      },
       "browserLiveHandback": {
         "choice_didnt_work": "うまくいかなかった",
         "choice_done": "完了",

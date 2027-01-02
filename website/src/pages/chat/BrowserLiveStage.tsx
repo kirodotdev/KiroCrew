@@ -24,7 +24,7 @@ import type { BrowserHandbackSaid } from '../../api/client/browserLive'
 import { ReplayStepList, ReplayTimeline, replayKeyAction, useReplayPlayer } from './BrowserLiveTimeline'
 import { QuickAskLapsedRow } from './quickAsk/QuickAskLapsedRow'
 import { QuickAskZoom } from './quickAsk/QuickAskParts'
-import { useQuickAsk } from './quickAsk/useQuickAsk'
+import { clipboardAllowed, useQuickAsk } from './quickAsk/useQuickAsk'
 import { VaultUnsavedNotice } from './quickAsk/QuickAskVault'
 
 /**
@@ -307,6 +307,7 @@ export default function BrowserLiveStage({ sessionKey, stage, active, sessionTit
                       turnId={turn.turnId}
                       visible={active}
                       interactive={inControl || quick.scoped}
+                      clipboard={clipboardAllowed(turn.ask)}
                       onHandBack={() => release()}
                       onClaim={inControl || quick.scoped || turn.readOnly ? undefined : claim}
                       onFrameSize={setFrameSize}

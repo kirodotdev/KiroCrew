@@ -4918,6 +4918,19 @@
         "stop_until": "Fast mode finished: the end it watched for showed up.",
         "stop_user_in_control": "Fast mode stopped because you took over."
       },
+      "browserLiveEdit": {
+        "copy": "Copy",
+        "copy_failed": "Could not copy. Your browser may not let this page use the clipboard.",
+        "copy_too_long": "Too long to copy: at most {{max}} characters. Select a shorter part.",
+        "label": "Edit the page",
+        "nothing_selected": "Nothing is selected",
+        "not_taken": "The page did not take the text",
+        "nothing_to_paste": "No text to paste",
+        "paste": "Paste",
+        "paste_here": "Paste here",
+        "select_all": "Select all",
+        "too_long": "Too long to paste: at most {{max}} characters. Paste a shorter part."
+      },
       "browserLiveHandback": {
         "choice_didnt_work": "Didn't work",
         "choice_done": "Done",
