@@ -250,7 +250,7 @@ def test_a_stop_that_ran_out_of_time_does_not_start_another_write(
     _tell("s-1")
     with monkeypatch.context() as patch:
         patch.setattr(emit_runtime, "_writer_instance", object())
-        patch.setattr(emit_runtime, "_drain_writer_and_relay", lambda *_drain: False)
+        patch.setattr(emit, "_drain_writer_and_relay", lambda *_drain: False)
         assert not emit.drain_for_shutdown(default_timeout())
     assert _saved() is None
 
