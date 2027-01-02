@@ -52,6 +52,7 @@ from kiro_crew.acp.transport_framing import settle_drain
 from kiro_crew.acp.types import ACP_BACKEND_KAS
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.runtime_ownership import outstanding_leases
+from kiro_crew.sandbox_windows_launcher import STARTED_LINE
 from kiro_crew.session_pid import (
     _pgroup_has_member_besides,
     _untrack_root_by_identity,
@@ -985,7 +986,7 @@ async def _drain_stderr(self: AcpRuntime) -> None:
             if not line:
                 break
             text = line.decode(errors="replace").strip()
-            if text:
+            if text and text != STARTED_LINE:
                 if self.recording_allowed:
                     self._stderr_lines.append(text)
                     if len(self._stderr_lines) > 20:

@@ -176,6 +176,8 @@ _SPAWN_NAMES = {
     "run_killing_tree_on_timeout",
     "stdlib_run_killing_tree_on_timeout",
     "run_stopping_own_tree_on_timeout",
+    # The harness child run timed from the mask launcher's start; its call sites must stay visible.
+    "run_harness_child",
     # The backend SDK's own-interpreter start; a call site of it must stay visible.
     "spawn_python",
     # The off-loop module's whole-command-line start; its call sites must stay visible.

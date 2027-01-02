@@ -30,12 +30,13 @@ import kiro_crew.agent_sdk.project_config_gate as project_config_gate
 from kiro_crew import acp_tool_gate, platform_compat
 from kiro_crew.acp import launch as launch_mod
 from kiro_crew.acp.harness.base import ProcessAdapter, ProcessSession, SpawnContext, SpawnPlan
-from kiro_crew.acp.harness.version_check import version_check_outcome
+from kiro_crew.acp.harness.version_check import stderr_detail, version_check_outcome
 from kiro_crew.acp.harness_tool_names import (
     MAX_HARNESS_CONFIG_MCP_SERVERS,
     MAX_HARNESS_TOOL_NAME_LEN,
     opencode_rewrites_name,
 )
+from kiro_crew.acp.mask_child_run import run_harness_child
 from kiro_crew.acp.transport_errors import AcpToolGateUnroutable
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_OPENCODE, launch_for
 from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT
@@ -82,7 +83,9 @@ _OPENCODE_VERSION_ARGS = ("--version",)
 # harness keeps its minimum version in its own module.
 _OPENCODE_TESTED_MAJOR = 1
 # The version child is bounded like the read-back: a binary that hangs on the
-# flag must refuse the launch, not stall the gateway loop that awaited it.
+# flag must refuse the launch, not stall the gateway loop that awaited it. Both
+# limits count from the child's own start (``run_harness_child``), plus as long as
+# the Windows mask's labelling before it took.
 _OPENCODE_VERSION_TIMEOUT_S = 15.0
 # Bounded so a wedged harness cannot hold the spawn open: the read-back is a
 # short-lived child, measured at ~2.3s on a loaded dev desktop.
@@ -220,13 +223,12 @@ def _opencode_reported_major(session: ProcessSession, argv: list[str]) -> int | 
     )
     env["PATH"] = augmented_path(env.get("PATH", ""))
     # In its own process group, so a timeout ends everything the probe started.
-    completed = platform_compat.run_killing_tree_on_timeout(
+    completed = run_harness_child(
         argv,
         cwd=session._spawn_work_dir,
         env=env,
         start_new_session=platform_compat.IS_POSIX,
         creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
-        capture_output=True,
         text=True,
         encoding="utf-8",
         errors="replace",
@@ -756,13 +758,12 @@ def _verify_opencode_routing(
         env[project_config_gate.ENV_OPENCODE_DISABLE_PROJECT_CONFIG] = "1"
     try:
         # In its own process group, so a timeout ends everything the probe started.
-        completed = platform_compat.run_killing_tree_on_timeout(
+        completed = run_harness_child(
             argv,
             cwd=session._spawn_work_dir,
             env=env,
             start_new_session=platform_compat.IS_POSIX,
             creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
-            capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
@@ -778,7 +779,7 @@ def _verify_opencode_routing(
         # refusal learns both that the harness failed and which recognised fault it
         # hit.
         detail = f"exit {completed.returncode}"
-        detail = launch_mod._readback_detail_with_diagnosis(detail, completed.stderr)
+        detail = stderr_detail(detail, completed.stderr)
         return (
             f"the resolved configuration could not be read back ({detail})",
             _opencode_readback_remedy(),

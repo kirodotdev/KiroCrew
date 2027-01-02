@@ -85,6 +85,7 @@ from kiro_crew.sandbox import (
     release_bound_agent_workspace,
     resolve_bound_session_workspace,
 )
+from kiro_crew.sandbox_windows_launcher import STARTED_LINE
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.session_pid import _replace_child_pids
 from kiro_crew.session_token_sig import schedule_session_token_publish
@@ -371,6 +372,8 @@ async def _drain_stderr(
         # reused for the throttle check below.
         now = platform_compat.awake_now()
         self._last_activity = now
+        if text == STARTED_LINE:
+            continue
         if any(marker in text for marker in _SUPPRESSED_STDERR_MARKERS):
             # Drop the line: no per-occurrence WARNING, and crucially do not
             # append to the bounded _stderr_lines ring buffer — otherwise a
