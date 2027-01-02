@@ -25,10 +25,13 @@ kept. A call where the credential pass stands down for its caller
 from __future__ import annotations
 
 import hashlib
+import json
 import os
+import sys
 import threading
+import time
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from types import ModuleType
 
 from kiro_crew.platform.context import _redact_degrades, current_context, redact_via_context
@@ -178,18 +181,10 @@ def shown_text(text: str) -> str:
     the same rules and setting."""
     if _bypassed():
         return redact(text)
-    global _memo_epoch, _changed_chars
     key = _digest(text)
     epoch = redaction_epoch()
     with _lock:
-        if epoch != _memo_epoch:
-            _clean.clear()
-            _changed.clear()
-            _changed_chars = 0
-            _memo_epoch = epoch
-        if key in _clean:
-            return text
-        found = _changed.get(key)
+        found = _recalled(key, text, epoch)
         if found is not None:
             return found
     shown = redact(text)
@@ -197,15 +192,130 @@ def shown_text(text: str) -> str:
         # A flip while this text was redacted: the answer is returned, not kept.
         if _memo_epoch != epoch or redaction_epoch() != epoch:
             return shown
-        if shown == text:
-            _clean.add(key)
-        elif len(shown) <= CHANGED_TEXT_MAX_CHARS and key not in _changed:
-            _changed[key] = shown
-            _changed_chars += len(shown)
-            while len(_changed) > CHANGED_MEMO_MAX or _changed_chars > CHANGED_MEMO_CHARS:
-                _, dropped = _changed.popitem(last=False)
-                _changed_chars -= len(dropped)
+        _keep(key, text, shown)
     return shown
+
+
+def _align(epoch: tuple[object, ...]) -> None:
+    """Empty a memo made under another epoch than *epoch*. Callers hold ``_lock``."""
+    global _memo_epoch, _changed_chars
+    if epoch != _memo_epoch:
+        _clean.clear()
+        _changed.clear()
+        _changed_chars = 0
+        _memo_epoch = epoch
+
+
+def _recalled(key: int, text: str, epoch: tuple[object, ...]) -> str | None:
+    """The memo's answer for *text* under *epoch*. Callers hold ``_lock``."""
+    _align(epoch)
+    if key in _clean:
+        return text
+    return _changed.get(key)
+
+
+def _keep(key: int, text: str, shown: str) -> None:
+    """Remember that *text* is shown as *shown*. Callers hold ``_lock``."""
+    global _changed_chars
+    if shown == text:
+        _clean.add(key)
+    elif len(shown) <= CHANGED_TEXT_MAX_CHARS and key not in _changed:
+        _changed[key] = shown
+        _changed_chars += len(shown)
+        while len(_changed) > CHANGED_MEMO_MAX or _changed_chars > CHANGED_MEMO_CHARS:
+            _, dropped = _changed.popitem(last=False)
+            _changed_chars -= len(dropped)
+
+
+# ---- titles redacted once for every process -------------------------------------------
+#
+# Each process that searches redacts every chat title it lists once, which the memo
+# above keeps only for that process. The gateway therefore saves each title's redacted
+# form beside its listing row (``history_listing_store``), under :func:`title_marker`,
+# and a process that loads the rows puts those forms in its own memo (:func:`seed`)
+# when its marker is the same. Only the redacted form is ever saved, and a form is used
+# only for the exact title it was made from (:func:`title_digest`).
+
+#: Titles the gateway redacts in one go before it pauses for the other threads.
+FILL_BATCH = 32
+#: The pause between two batches.
+FILL_PAUSE_SECS = 0.002
+
+
+def title_marker() -> str | None:
+    """What a saved redacted title depends on, or None when none may be saved or used.
+
+    The loaded rule table, the installed credential policy (its class and its package's
+    version) and the token-parameter prefixes it exempts: ``redact`` reads all three. None
+    while the owner's redaction is off in this process, while the credential pass stands
+    down for the caller, or when the rules or the policy cannot be read.
+    """
+    if _bypassed():
+        return None
+    display_battery, redaction_seams, redaction, _switch = _epoch_sources()
+    digest = display_battery.LOADED_DIGEST
+    if redaction_seams.published_off() or digest is None:
+        return None
+    try:
+        kind = type(current_context().credentials)
+        package = sys.modules.get(kind.__module__.partition(".")[0])
+        prefixes = list(redaction._token_param_exempt_prefixes())
+    except Exception:  # noqa: BLE001 -- unknown rules: the titles are redacted live
+        return None
+    policy = f"{kind.__module__}.{kind.__qualname__}@{getattr(package, '__version__', '')}"
+    payload = json.dumps([digest.hex(), policy, prefixes], separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def title_digest(title: str) -> str:
+    """The digest a saved redacted form names its title by, the same in every process."""
+    return hashlib.sha256(title.encode("utf-8", "surrogatepass")).hexdigest()[:32]
+
+
+def remembered_title(title: str) -> str | None:
+    """*title*'s redacted form when this process's memo holds it, else None. Redacts nothing."""
+    if not title or _bypassed():
+        return None
+    with _lock:
+        return _recalled(_digest(title), title, redaction_epoch())
+
+
+def fill_titles(titles: Iterable[str], should_stop: Callable[[], bool]) -> None:
+    """Redact each title the memo lacks, :data:`FILL_BATCH` at a time with a pause between.
+
+    For a worker thread of the gateway, so the forms its next save writes are in the memo.
+    Stops when *should_stop* answers True.
+    """
+    done = 0
+    for title in titles:
+        if not title or remembered_title(title) is not None:
+            continue
+        if should_stop():
+            return
+        shown_text(title)
+        done += 1
+        if done % FILL_BATCH == 0:
+            time.sleep(FILL_PAUSE_SECS)
+
+
+def seed(marker: object, titles: Iterable[tuple[str, str, str]]) -> int:
+    """Put saved ``(title, digest, redacted form)`` triples in the memo; how many were put.
+
+    Nothing is put unless *marker* is this process's :func:`title_marker`. A triple whose
+    digest is not its title's is skipped: that form was made from another title.
+    """
+    current = title_marker()
+    if current is None or marker != current:
+        return 0
+    epoch = redaction_epoch()
+    put = 0
+    with _lock:
+        _align(epoch)
+        for title, digest, shown in titles:
+            if title and isinstance(shown, str) and digest == title_digest(title):
+                _keep(_digest(title), title, shown)
+                put += 1
+    return put
 
 
 def shown_title(title: object) -> str:
@@ -224,8 +334,13 @@ def on_shown_title(match: Callable[[str], bool]) -> Callable[[str], bool]:
 
 
 __all__ = [
+    "fill_titles",
     "on_shown_title",
     "redaction_epoch",
+    "remembered_title",
+    "seed",
+    "title_digest",
+    "title_marker",
     "shown_text",
     "shown_title",
     "shown_title_folded",

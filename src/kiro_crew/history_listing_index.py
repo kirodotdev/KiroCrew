@@ -85,6 +85,7 @@ from kiro_crew.history_files import CacheIdentity, _safe_key
 from kiro_crew.history_listing_store import SavedHead, SavedHeads, is_saved_mode
 from kiro_crew.history_listing_store import save as save_heads
 from kiro_crew.history_search import _jsonl_stem
+from kiro_crew.search_shown_text import fill_titles, remembered_title, title_digest, title_marker
 
 if TYPE_CHECKING:
     from kiro_crew.history import ConversationLog
@@ -285,6 +286,19 @@ def _head_of(entry: _Entry) -> SavedHead | None:
     return SavedHead(entry.stamp, entry.row, entry.has_messages, entry.tab_id, entry.size)
 
 
+def _with_shown(head: SavedHead) -> SavedHead:
+    """*head* with its title's redacted form when this process holds it (redacts nothing).
+
+    The form is saved with the digest of the title it was made from, so a reader uses it
+    only for that title: a renamed chat's new title is redacted when it is used.
+    """
+    title = head.row.get("title")
+    if not isinstance(title, str) or not title:
+        return head
+    shown = remembered_title(title)
+    return head if shown is None else head._replace(shown=(title_digest(title), shown))
+
+
 class SessionListingIndex:
     """Listing rows for one :class:`ConversationLog`, refreshed incrementally."""
 
@@ -346,6 +360,9 @@ class SessionListingIndex:
         #: file last held them.
         self._changes = 0
         self._saved_changes = -1
+        #: The redaction marker of the titles the file last held, so a rule change
+        #: writes the file again with no row changed.
+        self._saved_marker: str | None = None
         #: :meth:`save` was asked for once, so a reconcile keeps the file current.
         self._keeps_file = False
         self._last_save = 0.0
@@ -635,6 +652,7 @@ class SessionListingIndex:
         try:
             self.reconcile()
             if self._keeps_file and self._clock() - self._last_save >= SAVE_SECS:
+                self.fill_titles(lambda: False)
                 self.save()
         except Exception:  # noqa: BLE001 - a failed pass leaves the rows as they were
             logger.warning("Session listing reconcile failed", exc_info=True)
@@ -657,6 +675,7 @@ class SessionListingIndex:
         self._keeps_file = True
         history_state_places.save(self._log._dir)
         changes: int | None = None
+        marker = title_marker()
 
         def rows() -> list[tuple[str, SavedHead]] | None:
             nonlocal changes
@@ -669,19 +688,39 @@ class SessionListingIndex:
                 if self._rebuild_due or not self._within_budget():
                     return None
                 self._last_save = self._clock()
-                if self._changes == self._saved_changes:
+                if self._changes == self._saved_changes and marker == self._saved_marker:
                     return None
                 changes = self._changes
                 entries = list(self._entries.items())
             finally:
                 self._lock.release()
-            return [(stem, head) for stem, e in entries if (head := _head_of(e)) is not None]
+            return [
+                (stem, _with_shown(head))
+                for stem, e in entries
+                if (head := _head_of(e)) is not None
+            ]
 
-        if not save_heads(self._log._dir, rows) or changes is None:
+        if not save_heads(self._log._dir, rows, title_marker) or changes is None:
             return False
         with self._lock:
             self._saved_changes = changes
+            self._saved_marker = marker
         return True
+
+    def fill_titles(self, should_stop: Callable[[], bool]) -> None:
+        """Redact the titles of the rows whose redacted form this process lacks.
+
+        For a worker thread, ahead of :meth:`save`, which writes only the forms this
+        process already holds. Reads the titles under the index lock and redacts them
+        outside it, a few at a time (``search_shown_text.fill_titles``).
+        """
+        with self._lock:
+            titles = [
+                title
+                for entry in self._entries.values()
+                if entry.row is not None and isinstance(title := entry.row.get("title"), str)
+            ]
+        fill_titles(titles, should_stop)
 
     def search_state_lines(self, should_stop: Callable[[], bool]) -> None:
         """Find the state lines a start put off, read each row that waits for one, and save.
@@ -871,6 +910,7 @@ class SessionListingIndex:
         if known and kept == len(known) and not any(map(_head_of, fresh.values())):
             # The file already holds these rows.
             self._saved_changes = self._changes
+            self._saved_marker = self.saved.marker
 
     def _within_budget(self) -> bool:
         """False, after dropping every row, when the rows hold over :data:`MAX_RETAINED_BYTES`.

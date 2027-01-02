@@ -100,6 +100,9 @@ class SavedHead(NamedTuple):
     tab_id: str
     #: The row's memory charge (``history_listing_index._retained_bytes``).
     size: int
+    #: ``(title digest, redacted title)`` for the row's title, made under the file's
+    #: ``shown`` marker (``search_shown_text.title_marker``); None when not saved.
+    shown: tuple[str, str] | None = None
 
 
 def heads_path(sessions_dir: Path) -> Path:
@@ -113,7 +116,9 @@ def is_saved_mode(row: dict) -> bool:
 
 def _entry_line(stem: str, head: SavedHead) -> bytes:
     row = without_owner_creator(head.row)
-    entry = [stem, list(head.stamp), head.has_messages, head.tab_id, head.size, row]
+    entry: list = [stem, list(head.stamp), head.has_messages, head.tab_id, head.size, row]
+    if head.shown is not None:
+        entry.append(list(head.shown))
     return json.dumps(entry, separators=(",", ":")).encode("ascii")
 
 
@@ -122,7 +127,8 @@ def _parse_entry(line: bytes, owner: dict) -> tuple[str, SavedHead]:
 
     *owner* is the creator a row of the owner's lists (``owner_creator``).
     """
-    stem, stamp, has_messages, tab_id, size, row = json.loads(line)
+    stem, stamp, has_messages, tab_id, size, row, *rest = json.loads(line)
+    shown = _shown_of(rest)
     if not (
         isinstance(stem, str)
         and isinstance(stamp, list)
@@ -131,7 +137,7 @@ def _parse_entry(line: bytes, owner: dict) -> tuple[str, SavedHead]:
         and (has_messages is None or isinstance(has_messages, bool))
         and isinstance(tab_id, str)
         and type(size) is int
-        and size >= len(line)
+        and size >= len(line) - _shown_bytes(rest)
         and isinstance(row, dict)
         and row.get("key") == stem
         and isinstance(row.get("modified"), (int, float))
@@ -141,52 +147,113 @@ def _parse_entry(line: bytes, owner: dict) -> tuple[str, SavedHead]:
     # One object per field name across the rows, as the rows built from the files have.
     row = {sys.intern(field): value for field, value in row.items()}
     identity = (stamp[0], stamp[1], stamp[2], stamp[3])
-    return stem, SavedHead(identity, with_owner_creator(row, owner), has_messages, tab_id, size)
+    head = SavedHead(identity, with_owner_creator(row, owner), has_messages, tab_id, size, shown)
+    return stem, head
+
+
+def _shown_bytes(rest: list) -> int:
+    """What an entry's seventh field adds to its line: the row's charge leaves it out."""
+    return len(json.dumps(rest[0], separators=(",", ":")).encode("ascii")) + 1 if rest else 0
+
+
+def seed_titles(marker: str | None, heads: Iterable[SavedHead]) -> int:
+    """Hand the saved redacted titles to this process's search memo; how many it took.
+
+    The memo takes them only when *marker* is this process's own
+    (``search_shown_text.seed``); every other title is redacted when search uses it.
+    """
+    if marker is None:
+        return 0
+    from kiro_crew.search_shown_text import seed
+
+    return seed(
+        marker,
+        (
+            (title, *head.shown)
+            for head in heads
+            if head.shown is not None and isinstance(title := head.row.get("title"), str)
+        ),
+    )
+
+
+def _shown_of(rest: list) -> tuple[str, str] | None:
+    """The redacted title an entry's seventh field holds; None for an entry without one.
+
+    Any other shape there is left out, not refused: the row is still good, and its
+    title is redacted when it is used.
+    """
+    if len(rest) == 1 and isinstance(rest[0], list) and len(rest[0]) == 2:
+        digest, shown = rest[0]
+        if isinstance(digest, str) and isinstance(shown, str):
+            return digest, shown
+    return None
 
 
 def load(sessions_dir: Path) -> dict[str, SavedHead]:
-    """Transcript stem -> its saved entry; empty when there is no file or any doubt about it.
+    """Transcript stem -> its saved entry; empty when there is no file or any doubt about it."""
+    return load_marked(sessions_dir)[0]
+
+
+def load_marked(sessions_dir: Path) -> tuple[dict[str, SavedHead], str | None]:
+    """:func:`load`, and the marker the entries' redacted titles were made under.
 
     Checks nothing against the transcripts: the caller compares each ``stamp`` with the
-    file it names before it uses the entry. A line :func:`forget` blanked is skipped.
+    file it names before it uses the entry. A line :func:`forget` blanked is skipped. The
+    marker is None for a file with none (an older one): its titles are redacted on use.
     """
     try:
         with open_regular_nofollow(heads_path(sessions_dir), max_bytes=MAX_FILE_BYTES) as handle:
             lines = handle.read().split(b"\n")
     except FileNotFoundError:
-        return {}
+        return {}, None
     except OSError:
         logger.debug("Saved transcript heads could not be read", exc_info=True)
-        return {}
+        return {}, None
     try:
         header = json.loads(lines[0])
+        marker = header.pop("shown", None) if isinstance(header, dict) else None
         if header != {"v": _FORMAT, "rules": _ROW_RULES, "n": len(lines) - 2}:
-            return {}
+            return {}, None
         owner = owner_creator()
-        return dict(_parse_entry(line, owner) for line in lines[1:-1] if line.strip())
+        rows = dict(_parse_entry(line, owner) for line in lines[1:-1] if line.strip())
+        return rows, marker if isinstance(marker, str) else None
     except (ValueError, TypeError, RecursionError):
         logger.info("Saved transcript heads are damaged; reading the transcripts instead")
-        return {}
+        return {}, None
 
 
-def save(sessions_dir: Path, rows: Callable[[], Iterable[tuple[str, SavedHead]] | None]) -> bool:
+def save(
+    sessions_dir: Path,
+    rows: Callable[[], Iterable[tuple[str, SavedHead]] | None],
+    shown_marker: Callable[[], str | None] = lambda: None,
+) -> bool:
     """Replace the file with what *rows* returns; True when it was written.
 
     *rows* is called under this module's writer lock and answers None to leave the
     file alone. An entry whose transcript is gone by then is left out, which covers a
     delete by another process. A failed write is logged and keeps the old file, whose
     entries are checked on use like any other.
+
+    *shown_marker* names what the entries' redacted titles were made under; it is asked
+    before and after *rows*, and when the two answers differ, or are None, no redacted
+    title is written.
     """
     with _write_lock:
+        before = shown_marker()
         taken = rows()
         if taken is None:
             return False
+        marker = before if before is not None and shown_marker() == before else None
+        if marker is None:
+            taken = [(stem, head._replace(shown=None)) for stem, head in taken]
         path = heads_path(sessions_dir)
         try:
             with os.scandir(sessions_dir) as found:
                 present = {entry.name for entry in found}
             lines = [_entry_line(stem, head) for stem, head in taken if f"{stem}.jsonl" in present]
-            header = {"v": _FORMAT, "rules": _ROW_RULES, "n": len(lines)}
+            header: dict = {"v": _FORMAT, "rules": _ROW_RULES, "n": len(lines)}
+            if marker is not None:
+                header["shown"] = marker
             payload = b"\n".join([json.dumps(header).encode("ascii"), *lines, b""])
             if len(payload) > MAX_FILE_BYTES:
                 path.unlink(missing_ok=True)
@@ -257,12 +324,15 @@ class SavedHeads:
         self._loaded = False
         self._rows: dict[str, SavedHead] = {}
         self._tab_ids: dict[str, tuple[CacheIdentity, str]] = {}
+        #: The redaction marker the file's titles were made under, once read.
+        self.marker: str | None = None
 
     def _load_once(self) -> None:
         if not self._loaded:
             self._loaded = True
-            self._rows = load(self._dir)
+            self._rows, self.marker = load_marked(self._dir)
             self._tab_ids = {stem: (h.stamp, h.tab_id) for stem, h in self._rows.items()}
+            seed_titles(self.marker, self._rows.values())
 
     def rows(self) -> dict[str, SavedHead]:
         """The saved rows, until :meth:`release_rows`; empty after it."""

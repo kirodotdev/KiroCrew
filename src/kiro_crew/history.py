@@ -844,6 +844,14 @@ class ConversationLog:
         """
         return self._listing_index.warm(should_stop)
 
+    def fill_listing_titles(self, should_stop: Callable[[], bool]) -> None:
+        """Redact the listed titles this process has no redacted form of, so the next
+        :meth:`save_listing_index` saves each one for every process that searches.
+
+        Blocking, a few titles at a time; the gateway runs it on a worker thread.
+        """
+        self._listing_index.fill_titles(should_stop)
+
     def save_listing_index(self) -> bool:
         """Keep the listing index's rows on disk for the next start; True when written.
 

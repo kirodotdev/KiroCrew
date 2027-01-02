@@ -327,6 +327,14 @@ def _kick_session_search_index(state: DashboardState) -> None:
             log.warm_search()
         except Exception:  # noqa: BLE001 — a warm-up must never stop indexing
             logger.warning("Session search warm-up failed", exc_info=True)
+        # Each title's redacted form, saved with the rows below, so a session's first
+        # search does not redact every title again.
+        fill_titles = getattr(log, "fill_listing_titles", None)
+        if fill_titles is not None and not shutdown_event.is_set():
+            try:
+                fill_titles(shutdown_event.is_set)
+            except Exception:  # noqa: BLE001 -- those titles are redacted when used
+                logger.warning("Session listing titles were not redacted ahead", exc_info=True)
         save_listing = getattr(log, "save_listing_index", None)
         if save_listing is not None and not shutdown_event.is_set():
             try:
