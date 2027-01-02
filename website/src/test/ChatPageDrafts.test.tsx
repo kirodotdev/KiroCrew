@@ -224,7 +224,9 @@ describe('ChatPage error handoff', { timeout: 15_000 }, () => {
     // The seed raises the prefill hint: it is what lifts the composer to the
     // prefill height cap and says the box was pre-filled. Without it a 13-line
     // error report sat in the ~6-line typing box, showing only its tail.
-    expect(screen.getByText(/Prompt pre-filled/)).toBeInTheDocument()
+    // The composer text is an external store and can commit before the hint's
+    // state update, so the hint is awaited on its own.
+    expect(await screen.findByText(/Prompt pre-filled/)).toBeInTheDocument()
     expect(JSON.parse(localStorage.getItem('mc-chat-drafts') || '{}')['slot-a']).toBe('keep this draft')
     expect(store.getState().chat.slotMessages['slot-a']).toEqual(originalMessages)
   })
@@ -243,8 +245,8 @@ describe('ChatPage error handoff', { timeout: 15_000 }, () => {
       expect((screen.getByLabelText('Message input') as HTMLTextAreaElement).value).toBe(prompt)
     })
     // Same hint on the in-chat path (an error surface inside chat hands off
-    // with no route change).
-    expect(screen.getByText(/Prompt pre-filled/)).toBeInTheDocument()
+    // with no route change). Awaited for the same reason as above.
+    expect(await screen.findByText(/Prompt pre-filled/)).toBeInTheDocument()
     expect(JSON.parse(localStorage.getItem('mc-chat-drafts') || '{}')['slot-a']).toBe('question in progress')
   })
 
