@@ -159,9 +159,10 @@ def owner_message(event: dict[str, Any], is_owner: Callable[[str], bool]) -> boo
     """Whether the Crew's owner wrote *event*: a person's own
     :func:`listed_message` from an id *is_owner* names.
 
-    It picks the label on the line the model reads (:func:`event_text`), nothing
-    else: what the turn may take is :func:`listed_message`'s answer for the Bot's
-    own list of senders. An app's post under the owner's id is not the owner's.
+    It picks the label on the line the model reads (:func:`event_text`) and whom an
+    edition's message gate may answer as the owner (``message_gate.ChannelEvent``),
+    nothing else: what the turn may take is :func:`listed_message`'s answer for the
+    Bot's own list of senders. An app's post under the owner's id is not the owner's.
     """
     return person_message(event) and listed_message(event, is_owner)
 
