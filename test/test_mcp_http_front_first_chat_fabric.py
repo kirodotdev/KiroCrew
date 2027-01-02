@@ -43,7 +43,7 @@ from kiro_crew.mcp_gateway import (
 from kiro_crew.mcp_gateway.hashing import format_pool_label, hash_command, hash_effective_env
 from kiro_crew.mcp_gateway.pool import PoolKey
 from kiro_crew.mcp_gateway.rewriter import env_sidecar_dir, env_sidecar_name, resolve_overlay_dir
-from kiro_crew.testing.wait import finished
+from kiro_crew.testing.wait import LoopHop, finished
 
 # The Runtime Fabric's own behaviour: it runs with the fabric on.
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -441,17 +441,19 @@ async def test_a_chat_that_ended_while_its_server_was_refused_gets_no_copy(
 async def test_a_chat_that_ends_while_its_servers_env_is_read_gets_no_copy(daemon, monkeypatch):
     daemon.refuses["files"] = _COMPAT
     await _granted(_frame("files"))
-    loop = asyncio.get_running_loop()
+    hop = LoopHop(asyncio.get_running_loop())
 
     async def end() -> None:
         http_front.apply_revoke({"stub_session_token": "stub-1"}, ME, ME)
 
     def read(_register: dict[str, Any]) -> str:  # in a worker thread, the loop free meanwhile
-        asyncio.run_coroutine_threadsafe(end(), loop).result(timeout=10)
+        hop.run(end(), "the chat's end")
         return ""
 
     monkeypatch.setattr(per_chat_copy, "keeps_its_stub", read)
-    assert await _asked("files") == (401, None)
+    answer = await _asked("files")
+    hop.check()
+    assert answer == (401, None)
     assert http_per_chat._COPIES == {} and http_per_chat._HOLDERS == {}
 
 
