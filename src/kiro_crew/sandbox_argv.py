@@ -706,6 +706,7 @@ def _live_plan_host(
     install_root_targets = tuple(_resolved_install_root_targets())
     # Call-time import, so a helper that only imports the sandbox never loads it.
     from kiro_crew.sandbox_moved_stores import live_moved_store_targets
+    from kiro_crew.sandbox_wsl_profiles import with_wsl_profiles
 
     moved_dirs, moved_files, moved_parents, moved_carved = live_moved_store_targets(
         home,
@@ -1175,9 +1176,9 @@ def _live_plan_host(
         config_file_display="" if config_file == "~/.kiro/crew/config.json" else config_file,
         tmux_tmpdir=_tmux_socket_dir(uid) if namespace else "",
     )
-    # Call-time import, so the facade's census of this module's names is unchanged.
-    import dataclasses
+    import dataclasses  # call time, so the facade's census of these names is unchanged
 
+    host = with_wsl_profiles(host, request, str(config_dir()))
     caps = sandbox_plan.CAPABILITIES[request.backend]
     sources = sandbox_plan._mask_sources(sandbox_plan._tier_dirs(request, host, caps), host)
     present = [source for source in sources if os.path.exists(source)]

@@ -169,11 +169,14 @@ class PlanHost:
     mask_target_spellings: tuple[str, ...] = ()
     #: The stores a tier entry hides at its ``$HOME`` default, where the tool's own
     #: variable in the gateway's environment moved them: folders, masked like a tier
-    #: entry, and single files, masked like :attr:`cc_files`. They may sit in the person's
+    #: entry, and single files, masked like :attr:`cc_files`; and the same entries in a WSL
+    #: host's Windows profiles (``sandbox_wsl_profiles``). They may sit in the person's
     #: own folders, so like :attr:`project_mcp_targets` they never refuse an operator's
     #: write exception that holds them: the mask is applied after it and lands on top.
     moved_store_dirs: tuple[str, ...] = ()
     moved_store_files: tuple[str, ...] = ()
+    #: Files kept readable, as a copy, inside the :attr:`moved_store_dirs` that hide them.
+    store_copies: tuple[str, ...] = ()
     #: Seatbelt only: of each policy file a governance variable names, its name, each link
     #: on its walk and the file, each carved out of a moved store folder's read deny where
     #: it lies in it. The namespace backend masks no store that holds any step of that walk.
@@ -1463,6 +1466,7 @@ def _namespace_plan(
     # Caller re-exposures are a COPY, never the inode: strictly weaker than lifting the
     # tree with ``extra_visible_dirs``.
     expose += [(absolute(p, host.cwd), os.path.basename(p)) for p in request.extra_expose_files]
+    expose += [(p, os.path.basename(p)) for p in host.store_copies if os.path.dirname(p) in kept]
     # Deduplicated: the restore loop opens each destination for WRITE after the first
     # pass made it read-only, so a repeated entry kills the spawn.
     expose = list(dict.fromkeys(expose))
