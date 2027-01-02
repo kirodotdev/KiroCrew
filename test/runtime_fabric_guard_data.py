@@ -1042,9 +1042,18 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.acp.runtime_liveness", "_exit_watch_loop"),
         ("kiro_crew.config.live", "ConfigWatch._run"),
         ("kiro_crew.dashboard.chat_yolo", "watch"),
-        ("kiro_crew.dashboard.dashboard_persistence", "DashboardPersistenceCoordinator._flush_loop"),
-        ("kiro_crew.dashboard.server_runtime.maintenance", "_kick_session_search_index._session_index_supervisor"),
-        ("kiro_crew.metrics.http_metrics", "make_route_latency_middleware.route_latency_middleware"),
+        (
+            "kiro_crew.dashboard.dashboard_persistence",
+            "DashboardPersistenceCoordinator._flush_loop",
+        ),
+        (
+            "kiro_crew.dashboard.server_runtime.maintenance",
+            "_kick_session_search_index._session_index_supervisor",
+        ),
+        (
+            "kiro_crew.metrics.http_metrics",
+            "make_route_latency_middleware.route_latency_middleware",
+        ),
         ("kiro_crew.metrics.inventory_gauges", "_read_installed_skills_uncached"),
         ("kiro_crew.crew_log.eager", "_await_wake"),
         ("kiro_crew.crew_log.eager", "_fold_batch"),
