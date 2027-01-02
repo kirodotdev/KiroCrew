@@ -8,7 +8,6 @@ path-probe pool, and a refused or unanswered probe counts as "not a directory".
 from __future__ import annotations
 
 import asyncio
-import os
 import threading
 
 import pytest
@@ -30,13 +29,16 @@ async def test_a_directory_is_a_directory_and_a_file_is_not(tmp_path):
 async def test_the_stat_runs_off_the_event_loop_thread(tmp_path, monkeypatch):
     loop_thread = threading.get_ident()
     seen: list[int] = []
-    real_isdir = os.path.isdir
+    real_probe = terminal._run_path_probe
 
-    def recording_isdir(path):
-        seen.append(threading.get_ident())
-        return real_isdir(path)
+    async def recording_probe(fn, *args, **kwargs):
+        def recorded(*fn_args, **fn_kwargs):
+            seen.append(threading.get_ident())
+            return fn(*fn_args, **fn_kwargs)
 
-    monkeypatch.setattr(os.path, "isdir", recording_isdir)
+        return await real_probe(recorded, *args, **kwargs)
+
+    monkeypatch.setattr(terminal, "_run_path_probe", recording_probe)
 
     assert await terminal._probed_isdir(str(tmp_path), 5.0) is True
     assert seen and loop_thread not in seen
