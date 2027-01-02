@@ -395,6 +395,18 @@ class ComputerUseBackend(abc.ABC):
         """
         return self.session_refusal()
 
+    def session_refusal_for_tool(self, tool_name: str) -> "str | None":
+        """:meth:`session_refusal_for_call` for *tool_name*, the tool about to run.
+
+        The dispatch chokepoint asks this one, through ``ComputerUseService``. The
+        default asks :meth:`session_refusal_for_call` and ignores the name, so a backend
+        that overrides only that hook answers as it did. The macOS driver overrides this
+        one: it refuses a tool in its lock refusal set while the screen reads locked
+        (``session_macos.LockCheck``), a set that is empty until a locked run of every
+        tool is recorded. It must never raise.
+        """
+        return self.session_refusal_for_call()
+
     def frontmost(self, app: AppRef) -> "bool | None":
         """Whether *app* is the app the user's keystrokes go to, or ``None`` when unknown.
 

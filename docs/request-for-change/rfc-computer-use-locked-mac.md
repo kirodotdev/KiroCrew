@@ -1,13 +1,13 @@
 ---
 title: Computer Use on a locked Mac (a per-tool lock refusal, then an owner opt-in that unlocks the session under a cover for one turn)
-summary: "Nothing built; it changes no code. Answers [#51618](https://github.com/kirodotdev/KiroCrew/issues/51618) (`tier:T3`, parked); acceptance of Phase 1 on its own, and for Phases 2 and 3 a governance ruling on a third on/off row, requested from a maintainer. Verified at `7eba187a2e`: macOS already reads the lock (`session_macos.screen_locked()`) and names it for an empty window read (`snapshot_macos._no_window`) and in the live view (`live_capture_macos.live_frame`), but no tool call is refused on it; `MacOSBackend.session_refusal` refuses only a process the window server gives no session, and `tools._dispatch` step 1b calls `session_refusal_for_call`, which takes no tool name. Proposes Phase 1, a per-tool lock refusal at step 1b through a `tool_name` on `session_refusal_for_call` and the existing reader, for the tools a probe shows failing; then an owner switch `unlock_for_computer_use` (off), ANDed with a new `capabilities.unlock_for_computer_use` row, `capabilities.keep_screen_awake` and `capabilities.computer_use` (all off in LTS), that unlocks a locked Mac only for an attested call whose live turn the owner or the owner's hand-made cron job started, through an authorization plug-in and a single-use ticket a signed helper signs with a Secure Enclave key after covering every display, relocking at the last lease and at once on local input. A Phase 0 probe on a test Mac gates the mechanism."
+summary: "Phase 1's dispatch seam (`session_refusal_for_tool` beside `session_refusal_for_call`, `session_macos.LockCheck`, [#57107](https://github.com/kirodotdev/KiroCrew/pull/57107)) is built with an empty refusal set, so no call is refused yet; nothing else is built. Answers [#51618](https://github.com/kirodotdev/KiroCrew/issues/51618) (`tier:T3`, parked); acceptance of Phase 1 on its own, and for Phases 2 and 3 a governance ruling on a third on/off row, requested from a maintainer. Verified at `7eba187a2e`: macOS already reads the lock (`session_macos.screen_locked()`) and names it for an empty window read (`snapshot_macos._no_window`) and in the live view (`live_capture_macos.live_frame`), but no tool call is refused on it; `MacOSBackend.session_refusal` refuses only a process the window server gives no session, and `tools._dispatch` step 1b calls `session_refusal_for_call`, which takes no tool name. Proposes Phase 1, a per-tool lock refusal at step 1b through `session_refusal_for_tool` beside `session_refusal_for_call` and the existing reader, for the tools a probe shows failing; then an owner switch `unlock_for_computer_use` (off), ANDed with a new `capabilities.unlock_for_computer_use` row, `capabilities.keep_screen_awake` and `capabilities.computer_use` (all off in LTS), that unlocks a locked Mac only for an attested call whose live turn the owner or the owner's hand-made cron job started, through an authorization plug-in and a single-use ticket a signed helper signs with a Secure Enclave key after covering every display, relocking at the last lease and at once on local input. A Phase 0 probe on a test Mac gates the mechanism."
 status: draft
 author: inariku
 created: 2026-12-12
 last-audited: 2026-12-22
 audited-at: 7eba187a2e
 doc-pr: 51661
-implementation-prs: []
+implementation-prs: [57107]
 tracking-issues: [51618]
 supersedes: []
 superseded-by: []
@@ -15,7 +15,8 @@ superseded-by: []
 
 # RFC: Computer Use on a locked Mac
 
-**Status:** `draft`. Nothing here is built. Measured against main `7eba187a2e`. It answers
+**Status:** `draft`. Phase 1's dispatch seam is built with an empty refusal set, so no call is
+refused yet; nothing else is built. Current state was measured before Phase 1, against main `7eba187a2e`. It answers
 [#51618](https://github.com/kirodotdev/KiroCrew/issues/51618) (`tier:T3`, parked). Maintainer
 bolichen97's triage there calls it a design change and names three points a design must answer: an
 unattended unlock changes what a locked screen protects, an unlock secret would be kept on the Mac,
@@ -137,9 +138,10 @@ silent install; Macs without a Secure Enclave; installs outside the signed deskt
 ### 1. The per-tool lock refusal (Phase 1)
 
 - **The read** is `session_macos.screen_locked()`, unchanged; only a definite yes refuses.
-- **The seam.** `session_refusal_for_call` gains an optional `tool_name` on `ComputerUseBackend`, on
-  `ComputerUseService` (passed through) and on `LinuxBackend`'s override (accepted, ignored); step 1b
-  passes it. `MacOSBackend` overrides `session_refusal_for_call`: its existing `session_refusal`
+- **The seam.** `ComputerUseBackend` gains `session_refusal_for_tool(tool_name)`, whose default asks
+  `session_refusal_for_call()`; that hook and its overrides keep their signature.
+  `ComputerUseService.session_refusal_for_call` gains an optional `tool_name` and asks the new
+  method; step 1b passes it. `MacOSBackend` overrides the new method: its `session_refusal_for_call`
   answer first, then `REFUSAL_SCREEN_LOCKED` when `screen_locked()` is true and the tool is in the
   refusal set. `session_refusal` stays tool-blind, because the live view asks it and already refuses
   on the lock. `computer_end_turn` still skips step 1b.
@@ -331,12 +333,12 @@ TextEdit while locked, only the lock screen and cover are seen, and a key press 
 
 - **Phase 1.** Locked, refusal-set tools get a named refusal instead of a failure; unlocked or unknown,
   nothing changes. Readers of the widened seam: `tools._dispatch` step 1b (every entry: chat, cron,
-  sub-agent, app, CLI) passes the name; `ComputerUseService.session_refusal_for_call` passes it on;
-  `ComputerUseBackend`'s default and `LinuxBackend.session_refusal_for_call` ignore it; `MacOSBackend`
-  gains the override. `session_refusal`, its live-view reader `ComputerUseService.live_frame`, and
-  `WindowsBackend` are unchanged. Two test fakes override `session_refusal_for_call(self)`
-  (`test/test_computer_use_session_refusal.py`, `test/test_computer_use_private_desktop_wiring.py`)
-  and gain the argument.
+  sub-agent, app, CLI) passes the name; `ComputerUseService.session_refusal_for_call` passes it to
+  `ComputerUseBackend.session_refusal_for_tool`, whose default asks `session_refusal_for_call()`
+  without it; `MacOSBackend` overrides the new method. `session_refusal`, its live-view reader
+  `ComputerUseService.live_frame`, `WindowsBackend`, and `session_refusal_for_call` with its
+  overrides (`LinuxBackend`, and the test fakes in `test/test_computer_use_session_refusal.py` and
+  `test/test_computer_use_private_desktop_wiring.py`) are unchanged.
 - **Phase 3** adds a key, a scope, two leaves (joining the dispositions pinned by
   `test/test_sandbox_governance_mask.py`), a cron mark, a switch and the installer. Removes nothing.
 
