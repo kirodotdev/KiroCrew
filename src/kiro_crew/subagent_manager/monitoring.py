@@ -899,6 +899,8 @@ class OrphanStallMonitor(ManagerComponent):
             note=note,
             requested_model=str(state.get("requested_model") or ""),
             resolved_model=str(state.get("resolved_model") or ""),
+            picked_model=_redact(str(state.get("picked_model") or "")),
+            backend=str(state.get("harness_backend") or ""),
         )
 
         # Redact before any delivery path (injection or Slack DM)

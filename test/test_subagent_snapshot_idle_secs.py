@@ -199,3 +199,12 @@ def test_replay_rejects_malformed_frames_without_guessing_an_owner():
     )
     assert _subagent_replay_has_owner({"type": "subagent_snapshot", "data": {"slot": 7}}) is False
     assert _subagent_replay_has_owner(None) is False
+
+
+def test_the_snapshot_frame_carries_the_backend():
+    data = build_subagent_snapshot(_agent(harness_backend="claude"), now=1000.0)
+    assert data["backend"] == "claude"
+
+
+def test_the_snapshot_frame_backend_is_empty_on_kiro():
+    assert build_subagent_snapshot(_agent(harness_backend=""), now=1000.0)["backend"] == ""

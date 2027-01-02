@@ -10,16 +10,24 @@
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from session_pool_helpers import _make_manager, _make_provider
+from acp_runtime_helpers import _make_runtime, _register
+from session_pool_helpers import (  # noqa: F401 -- the autouse fixture registers by import
+    _isolate_config_dir,
+    _make_manager,
+    _make_provider,
+)
 
 from kiro_crew.agent_sdk import capabilities as caps_mod
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_CODEX,
+    ACP_BACKEND_KAS,
     ACP_BACKENDS_KNOWN,
     ACP_BACKENDS_MODEL_AT_LAUNCH,
 )
@@ -198,3 +206,124 @@ async def test_a_claim_leaves_the_refusal_that_describes_its_own_model(
         pooled.client.set_model.assert_not_awaited()
     else:
         pooled.client.set_model.assert_awaited_once_with(switched)
+
+
+class TestAClaimThatNeverRunsThePinLeavesNoPick:
+    """A claim whose switch is refused or foreign-scope never runs the pin, so it
+    must leave no pick: the pool default's own pick would make persist_spawn_records
+    record the served id as the pick, and the downgrade note compares it with itself."""
+
+    _POOL_PICK = "claude-opus-5.5"  # the id _apply_startup_model recorded at pool start
+
+    @pytest.mark.asyncio
+    async def test_a_refused_claim_clears_the_pool_default_pick(self) -> None:
+        mgr, _factory = _make_manager(pool_agent="kirocrew")
+        pooled = _pooled("")
+        pooled.client.picked_model = self._POOL_PICK
+        pooled.client.model_pin_refused = ""
+        pooled.client.refresh_available_models = AsyncMock(return_value=[])
+        pooled.available_models = MagicMock(return_value=_SNAPSHOT)
+        mgr._drain_and_claim = AsyncMock(return_value=pooled)
+        mgr._schedule_replenish = MagicMock()
+        with patch.object(type(mgr), "_resolve_agent_model", return_value="claude-opus-5.5"):
+            await mgr.get_or_create("test-key", agent="kirocrew", model="gpt-6.1-sol")
+
+        assert pooled.client.model_pin_refused == "gpt-6.1-sol"
+        assert pooled.client.set_model.await_count == 0
+        assert pooled.client.picked_model == ""
+
+    @pytest.mark.asyncio
+    async def test_a_foreign_scope_claim_clears_the_pool_default_pick(self, monkeypatch) -> None:
+        from kiro_crew import model_scope
+
+        monkeypatch.setattr(model_scope, "pin_applies", lambda *_a, **_k: False)
+        mgr, _factory = _make_manager(pool_agent="kirocrew")
+        pooled = _pooled("")
+        pooled.client.picked_model = self._POOL_PICK
+        pooled.client.model_pin_refused = ""
+        pooled.client.refresh_available_models = AsyncMock(return_value=_SNAPSHOT)
+        pooled.available_models = MagicMock(return_value=_SNAPSHOT)
+        mgr._drain_and_claim = AsyncMock(return_value=pooled)
+        mgr._schedule_replenish = MagicMock()
+        with patch.object(type(mgr), "_resolve_agent_model", return_value="claude-opus-5.5"):
+            await mgr.get_or_create("test-key", agent="kirocrew", model="another-harness-model")
+
+        assert pooled.client.model_pin_refused == ""
+        assert pooled.client.set_model.await_count == 0
+        assert pooled.client.picked_model == ""
+
+
+#: The pool default a shared-runtime claim inherits, and the pin the claim applies.
+_POOL_MODEL = "kas-pool-model"
+_NEW_MODEL = "kas-new-model"
+
+
+def _shared_pooled(advertised: list[str]) -> tuple[MagicMock, Any, Any]:
+    """A claimed process whose client is a real ``AcpSessionProvider`` over a live handle."""
+    from kiro_crew.acp.runtime import AcpSessionHandle
+    from kiro_crew.acp.session_provider import AcpSessionProvider
+    from kiro_crew.providers.acp import AcpProvider
+
+    rt, _, _proc = _make_runtime()
+    rt._acp_backend = ACP_BACKEND_KAS
+    queues = _register(rt, "sA")
+
+    async def _answer(_method: str, _params: dict, **_kw: object):
+        future = asyncio.get_running_loop().create_future()
+        future.set_result({})
+        return future
+
+    rt.send_request_for_answer = _answer
+
+    async def _probe(*_a: object, **_k: object) -> list[dict[str, str]]:
+        return [{"modelId": m} for m in advertised]
+
+    rt.probe_advertised_models = _probe
+    handle = AcpSessionHandle("sA", queues["sA"], rt)
+    handle._available_models = [{"modelId": m} for m in advertised]
+    provider = AcpSessionProvider(handle, rt)
+    # What the pool's own start recorded (apply_configured_model).
+    handle.picked_model = _POOL_MODEL
+
+    pooled = _make_provider()
+    pooled.__class__ = AcpProvider
+    pooled.client = provider
+    # The real AcpProvider.available_models delegates to the session provider.
+    pooled.available_models = MagicMock(return_value=[{"modelId": m} for m in advertised])
+    return pooled, provider, handle
+
+
+def _claiming_manager() -> Any:
+    mgr, _factory = _make_manager(pool_agent="kirocrew")
+    return mgr
+
+
+class TestTheSharedRuntimeClaimRecordsItsPick:
+    """A claim of a shared-runtime process records its pick on the handle: after a
+    successful switch the applied id, after a refused one nothing -- the pool
+    default's own pick survives neither."""
+
+    @pytest.mark.asyncio
+    async def test_a_successful_claim_switch_records_the_applied_id(self) -> None:
+        pooled, _provider, handle = _shared_pooled([_POOL_MODEL, _NEW_MODEL])
+        mgr = _claiming_manager()
+        mgr._drain_and_claim = AsyncMock(return_value=pooled)
+        mgr._schedule_replenish = MagicMock()
+        with patch.object(type(mgr), "_resolve_agent_model", return_value=_POOL_MODEL):
+            await mgr.get_or_create("test-key", agent="kirocrew", model=_NEW_MODEL)
+
+        assert handle.model_pin_refused == ""  # the switch was sent and served
+        assert handle.picked_model == _NEW_MODEL  # read on the handle, not via the provider
+
+    @pytest.mark.asyncio
+    async def test_a_refused_claim_leaves_no_pick_on_the_handle(self) -> None:
+        pooled, _provider, handle = _shared_pooled([_POOL_MODEL])
+        mgr = _claiming_manager()
+        mgr._drain_and_claim = AsyncMock(return_value=pooled)
+        mgr._schedule_replenish = MagicMock()
+        with patch.object(type(mgr), "_resolve_agent_model", return_value=_POOL_MODEL):
+            await mgr.get_or_create("test-key", agent="kirocrew", model=_NEW_MODEL)
+
+        assert handle.model_pin_refused == _NEW_MODEL  # the pin never ran
+        assert pooled.client.picked_model == ""
+        assert handle.picked_model == ""  # the pool default's pick did not survive

@@ -4,6 +4,9 @@ pin adds nothing, and a routing-prefix or version-tail difference is inconclusiv
 
 from __future__ import annotations
 
+import json
+import re
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -12,6 +15,7 @@ from idle_tab_drain_helpers import (  # noqa: F401 -- the autouse fixture regist
 )
 from test_subagent_no_tool_calls_note import TestCompletionEventNote as _CompletionHarness
 
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KIRO
 from kiro_crew.model_registry import is_model_downgrade
 from kiro_crew.subagent import SubagentInfo
 
@@ -59,6 +63,197 @@ class TestTheSameModelRuleMatchesTheCard:
     )
     def test_a_different_model_is_a_downgrade(self, requested, served):
         assert is_model_downgrade(requested, served) is True
+
+    @pytest.mark.parametrize(
+        ("requested", "served"),
+        [
+            ("claude-opus-5-5", "global.anthropic.claude-opus-5-6[1m]"),
+            ("claude-opus-5-5", "claude-opus-4-8"),
+        ],
+    )
+    def test_a_versioned_request_served_another_version_is_a_downgrade(self, requested, served):
+        assert is_model_downgrade(requested, served) is True
+
+    @pytest.mark.parametrize(
+        ("requested", "served"),
+        [
+            # Only a requested bare opus/sonnet carries the any-version rule; a
+            # bare haiku or fable keeps the registry's own verdict (origin/main's
+            # answer).
+            ("haiku", "claude-haiku-4.5"),
+            ("fable", "claude-haiku-4.5"),
+        ],
+    )
+    def test_a_bare_haiku_or_fable_request_gets_no_any_version_rule(self, requested, served):
+        assert is_model_downgrade(requested, served) is True
+
+
+class TestTheComparisonIsWithThePickedModel:
+    """A run is compared with the id its pick resolved to on its backend, not the alias."""
+
+    @staticmethod
+    def _run(backend: str, requested: str, picked: str, served: str) -> SubagentInfo:
+        info = SubagentInfo(id="a1", task="t")
+        info.harness_backend = backend
+        info.requested_model = requested
+        info.picked_model = picked
+        info.resolved_model = served
+        return info
+
+    @pytest.mark.parametrize(
+        ("backend", "requested", "picked", "served"),
+        [
+            (
+                ACP_BACKEND_CLAUDE,
+                "opus",
+                "global.anthropic.claude-opus-5-6[1m]",
+                "global.anthropic.claude-opus-5-6[1m]",
+            ),
+            # No picked id (an older run) on Claude: the note is missed, not false.
+            (ACP_BACKEND_CLAUDE, "opus", "", "claude-opus-4-8"),
+        ],
+    )
+    def test_a_run_on_the_id_it_picked_has_no_note(self, backend, requested, picked, served):
+        assert self._run(backend, requested, picked, served).served_model_downgrade == ""
+
+    @pytest.mark.parametrize(
+        ("backend", "requested", "picked", "served"),
+        [
+            (ACP_BACKEND_KIRO, "opus", "claude-opus-4.8", "claude-opus-4.7"),
+            # No picked id on Kiro: the registry rule decides, as it does on main.
+            (ACP_BACKEND_KIRO, "opus", "", "claude-opus-4.7"),
+            # A refused pin served the default: the request is compared, not hidden.
+            (ACP_BACKEND_CLAUDE, "deepseek-3.2", "", "claude-opus-5-5[1m]"),
+            (
+                ACP_BACKEND_CLAUDE,
+                "opus",
+                "global.anthropic.claude-opus-5-5[1m]",
+                "global.anthropic.claude-opus-4-8[1m]",
+            ),
+            (
+                ACP_BACKEND_CLAUDE,
+                "sonnet",
+                "global.anthropic.claude-sonnet-4-6[1m]",
+                "claude-haiku-4.5",
+            ),
+            (
+                ACP_BACKEND_CLAUDE,
+                "opus",
+                "global.anthropic.claude-opus-5-5[1m]",
+                "global.anthropic.claude-sonnet-5-5[1m]",
+            ),
+        ],
+    )
+    def test_a_run_served_another_model_than_it_picked_has_the_note(
+        self, backend, requested, picked, served
+    ):
+        expected = f"model {served} (asked for {requested})"
+        assert self._run(backend, requested, picked, served).served_model_downgrade == expected
+
+
+class TestAChangeOfFamilyIsNeverHidden:
+    """An unknown pick hides only the version, never a change of family."""
+
+    @staticmethod
+    def _run(backend: str, requested: str, picked: str, served: str) -> SubagentInfo:
+        info = SubagentInfo(id="a1", task="t")
+        info.harness_backend = backend
+        info.requested_model = requested
+        info.picked_model = picked
+        info.resolved_model = served
+        return info
+
+    @pytest.mark.parametrize(
+        ("backend", "requested", "picked", "served", "downgraded"),
+        [
+            # Claude, bare opus ask, pick unknown or bare: any Opus served stays quiet.
+            (ACP_BACKEND_CLAUDE, "opus", "", "claude-opus-4-8", False),
+            (ACP_BACKEND_CLAUDE, "opus", "", "claude-opus-5-5[1m]", False),
+            (ACP_BACKEND_CLAUDE, "opus", "opus", "claude-opus-5-6", False),
+            (ACP_BACKEND_CLAUDE, "opus", "opus", "claude-opus-4-20250514", False),
+            (ACP_BACKEND_CLAUDE, "opus", "", "global.anthropic.claude-opus-5-5[1m]", False),
+            (ACP_BACKEND_CLAUDE, "opus", "opus", "opus", False),
+            # ...but a Sonnet or Haiku id, or a bare sonnet/haiku, is a change of family.
+            (ACP_BACKEND_CLAUDE, "opus", "", "claude-sonnet-5-5[1m]", True),
+            (ACP_BACKEND_CLAUDE, "opus", "opus", "claude-haiku-4.5", True),
+            (ACP_BACKEND_CLAUDE, "opus", "", "sonnet", True),
+            (ACP_BACKEND_CLAUDE, "opus", "opus", "haiku", True),
+            # A bare sonnet ask served by Haiku — the Sonnet registry row lists
+            # claude-haiku-4.5 as an alias, so the family is read off the served
+            # id, never off the row's alias list.
+            (ACP_BACKEND_CLAUDE, "sonnet", "", "claude-haiku-4.5", True),
+            (ACP_BACKEND_CLAUDE, "sonnet", "sonnet", "claude-haiku-4.5", True),
+            # An opaque served id names no family: only the version is unknown.
+            (ACP_BACKEND_CLAUDE, "opus", "", "totally-unknown-model-9000", False),
+            (ACP_BACKEND_CLAUDE, "opus", "opus", "acme.vendor-thing-7", False),
+            # A served model the registry knows that is not a Claude one is a family change.
+            (ACP_BACKEND_CLAUDE, "opus", "", "fable-5", True),
+            (ACP_BACKEND_CLAUDE, "opus", "opus", "amazon-ergo-1.0", True),
+            # A pick naming a version is compared as picked.
+            (ACP_BACKEND_CLAUDE, "opus", "5.5", "claude-opus-5-5", False),
+            (ACP_BACKEND_CLAUDE, "opus", "5.5", "claude-opus-4-8", True),
+            (ACP_BACKEND_CLAUDE, "opus", "5.5", "claude-sonnet-5-5", True),
+            (ACP_BACKEND_CLAUDE, "opus", "5.6", "claude-opus-5-6", False),
+            # Kiro keeps the registry's own verdict, as on main.
+            (ACP_BACKEND_KIRO, "opus", "", "claude-opus-4.8", False),
+            (ACP_BACKEND_KIRO, "opus", "", "claude-opus-4.7", True),
+            (ACP_BACKEND_KIRO, "opus", "", "claude-sonnet-4.6", True),
+            # A versioned pin is compared as asked, whatever the pick.
+            (ACP_BACKEND_CLAUDE, "claude-opus-4.8", "opus", "claude-opus-5.5", True),
+            (ACP_BACKEND_KIRO, "claude-opus-4.8", "claude-opus-5-6", "claude-opus-4-8", True),
+            # No harness recorded: as on main.
+            ("", "opus", "", "claude-sonnet-5-5[1m]", True),
+            ("", "opus", "", "opus", False),
+        ],
+    )
+    def test_a_change_of_family_is_never_hidden_by_an_unknown_pick(
+        self, backend, requested, picked, served, downgraded
+    ):
+        expected = f"model {served} (asked for {requested})" if downgraded else ""
+        assert self._run(backend, requested, picked, served).served_model_downgrade == expected
+
+    @pytest.mark.parametrize(
+        ("requested", "served", "downgraded"),
+        [
+            # Real Claude ids of every shape: dated 3.x, an anthropic/ prefix,
+            # an au.anthropic. routing prefix, bare and [1m]-suffixed 5.x.
+            ("opus", "claude-3-opus-20240229", False),
+            ("sonnet", "claude-3-5-haiku-20241022", True),
+            ("opus", "claude-3-7-sonnet-20250219", True),
+            ("sonnet", "anthropic/claude-haiku-4.5", True),
+            ("opus", "au.anthropic.claude-sonnet-5-5", True),
+            ("opus", "claude-opus-5-5", False),
+            ("opus", "global.anthropic.claude-opus-5-6[1m]", False),
+            # An opaque id naming no registry row is never a family change,
+            # whatever the pin: the family is read only off a real Claude id
+            # shape, never off a family token glued into someone else's id.
+            ("opus", "acme-opus-x", False),
+            ("sonnet", "acme-opus-x", False),
+            ("opus", "my-haiku-proxy", False),
+            ("sonnet", "my-haiku-proxy", False),
+            # A registry id that is not a Claude one stays a family change.
+            ("opus", "amazon-ergo-1.0", True),
+            # One routing prefix + vendor, then optional `claude-` and version:
+            # anything else before the family token leaves the id opaque (A8).
+            ("opus", "my-proxy/opus", False),
+            ("opus", "acme.opus", False),
+            ("opus", "vendor/sonnet-4", False),
+            ("opus", "us-east.claude-opus-4", False),
+            ("opus", "foo.bar.claude-opus-4", False),
+            ("opus", "x/opus", False),
+            ("opus", "1.opus", False),
+            ("opus", "claude-1-2-3-opus", False),
+            ("opus", "openrouter/anthropic/claude-sonnet-4.5", False),
+            ("opus", "anthropic/claude-sonnet-4.5", True),
+            ("opus", "global.anthropic.claude-haiku-4-5", True),
+            ("opus", "bedrock/claude-3-5-haiku-20241022", True),
+        ],
+    )
+    def test_the_family_comes_only_from_a_claude_id_shape(self, requested, served, downgraded):
+        expected = f"model {served} (asked for {requested})" if downgraded else ""
+        assert self._run(ACP_BACKEND_CLAUDE, requested, "", served).served_model_downgrade == (
+            expected
+        )
 
 
 class TestTheRunRecordNamesIt:
@@ -231,3 +426,169 @@ class TestTheStatusToolsCarryIt:
         out = _call("spawn_status", {"agent_id": "a1"}, payload)
         assert f"This agent ran on {_QUALIFIER}." in out
         assert out.index("asked for") < out.index("LGTM")
+
+
+class TestAPickOnlyStandsForABareAlias:
+    """``picked`` replaces the request only when the request is itself a bare opus/sonnet."""
+
+    def test_a_versioned_pin_compared_with_the_bare_pick_is_a_downgrade(self):
+        assert is_model_downgrade("claude-opus-4.8", "claude-opus-5.5", "opus") is True
+
+    def test_a_versioned_pin_on_claude_served_another_version_has_the_note(self):
+        info = SubagentInfo(id="a1", task="t")
+        info.harness_backend = ACP_BACKEND_CLAUDE
+        info.requested_model = "claude-opus-4.8"
+        info.picked_model = "opus"
+        info.resolved_model = "claude-opus-5.5"
+        assert info.served_model_downgrade == "model claude-opus-5.5 (asked for claude-opus-4.8)"
+
+    def test_a_versioned_pin_with_no_pick_on_claude_has_the_note(self):
+        info = SubagentInfo(id="a1", task="t")
+        info.harness_backend = ACP_BACKEND_CLAUDE
+        info.requested_model = "claude-opus-4.8"
+        info.picked_model = ""
+        info.resolved_model = "claude-opus-5.5"
+        assert info.served_model_downgrade == "model claude-opus-5.5 (asked for claude-opus-4.8)"
+
+    def test_a_bare_opus_with_no_backend_served_an_unregistered_version_stays_amber(self):
+        assert is_model_downgrade("opus", "claude-opus-5-6", "") is True
+
+    @pytest.mark.parametrize(
+        ("served", "expected"),
+        [
+            ("claude-opus-5.6", "model claude-opus-5.6 (asked for claude-opus-5-5)"),
+            ("claude-opus-5-5", ""),
+        ],
+    )
+    def test_a_versioned_pin_with_no_pick_on_claude_is_compared_with_the_served_model(
+        self, served, expected
+    ):
+        info = SubagentInfo(id="a1", task="t")
+        info.harness_backend = ACP_BACKEND_CLAUDE
+        info.requested_model = "claude-opus-5-5"
+        info.resolved_model = served
+        assert info.served_model_downgrade == expected
+
+
+class TestAWindowSuffixedFamilyPickIsVersionless:
+    """``opus[1m]`` as a pin or a pick is still a family without a version, like the
+    bare alias: served by any version of its own family it gets no note."""
+
+    @staticmethod
+    def _run(requested: str, picked: str, served: str) -> SubagentInfo:
+        info = SubagentInfo(id="a1", task="t")
+        info.harness_backend = ACP_BACKEND_CLAUDE
+        info.requested_model = requested
+        info.picked_model = picked
+        info.resolved_model = served
+        return info
+
+    @pytest.mark.parametrize(
+        ("requested", "picked", "served"),
+        [
+            ("opus[1m]", "opus[1m]", "claude-opus-5-5[1m]"),
+            ("opus[1m]", "opus[1m]", "global.anthropic.claude-opus-5-6[1m]"),
+            ("sonnet[1m]", "sonnet[1m]", "claude-sonnet-5-5[1m]"),
+        ],
+        ids=["opus-served-its-own", "opus-served-newer", "sonnet-served-its-own"],
+    )
+    def test_a_window_suffixed_family_pick_served_its_own_family_has_no_note(
+        self, requested, picked, served
+    ):
+        assert self._run(requested, picked, served).served_model_downgrade == ""
+
+    @pytest.mark.parametrize(
+        ("requested", "picked", "served"),
+        [("opus[1m]", "opus[1m]", "claude-haiku-4.5")],
+    )
+    def test_a_window_suffixed_family_pick_served_another_family_still_has_the_note(
+        self, requested, picked, served
+    ):
+        expected = f"model {served} (asked for {requested})"
+        assert self._run(requested, picked, served).served_model_downgrade == expected
+
+
+_WINDOW_CASES = json.loads(
+    (Path(__file__).parent / "fixtures" / "window_downgrade_cases.json").read_text(encoding="utf-8")
+)["cases"]
+
+_WINDOW_SUFFIX_RE = re.compile(r"\[\w+\]\s*$")
+
+
+class TestAnExplicitWindowPromiseIsCheckedAgainstTheRegistryRow:
+    """A pin or pick carrying a window suffix (``[1m]``) promises that window: a
+    served model whose registry-row window is known and smaller is a downgrade,
+    an unknown window decides nothing, and no suffix promises none. The rows are
+    the shared table the card's ``isModelDowngrade`` reads too."""
+
+    @pytest.mark.parametrize(
+        "case",
+        [case for case in _WINDOW_CASES if case["backend"] == "claude"],
+        ids=[case["name"] for case in _WINDOW_CASES if case["backend"] == "claude"],
+    )
+    def test_the_claude_family_branch(self, case):
+        info = SubagentInfo(id="a1", task="t")
+        info.harness_backend = ACP_BACKEND_CLAUDE
+        info.requested_model = case["requested"]
+        info.picked_model = case["picked"]
+        info.resolved_model = case["served"]
+        expected = (
+            f"model {case['served']} (asked for {case['requested']})" if case["downgrade"] else ""
+        )
+        assert info.served_model_downgrade == expected
+
+    @pytest.mark.parametrize(
+        "case",
+        [case for case in _WINDOW_CASES if case["backend"] == ""],
+        ids=[case["name"] for case in _WINDOW_CASES if case["backend"] == ""],
+    )
+    def test_the_general_path(self, case):
+        assert (
+            is_model_downgrade(case["requested"], case["served"], case["picked"])
+            is case["downgrade"]
+        )
+
+    @staticmethod
+    def _answer(case: dict) -> bool:
+        if case["backend"] == "claude":
+            info = SubagentInfo(id="a1", task="t")
+            info.harness_backend = ACP_BACKEND_CLAUDE
+            info.requested_model = case["requested"]
+            info.picked_model = case["picked"]
+            info.resolved_model = case["served"]
+            return bool(info.served_model_downgrade)
+        return is_model_downgrade(case["requested"], case["served"], case["picked"])
+
+    @staticmethod
+    def _bare(form: str) -> str:
+        stripped = _WINDOW_SUFFIX_RE.sub("", form.strip().lower())
+        return stripped if stripped in ("", "opus", "sonnet") else form
+
+    def test_the_suffix_never_removes_a_note_the_bare_form_gives(self):
+        """Rule 2 over the table: only a bare pin/pick's suffix is stripped, and it never removes a note."""
+        for case in _WINDOW_CASES:
+            bare = self._answer(
+                {
+                    **case,
+                    "requested": self._bare(case["requested"]),
+                    "picked": self._bare(case["picked"]),
+                }
+            )
+            assert self._answer(case) == bare or self._answer(case) is True, case["name"]
+
+    def test_an_id_asked_picked_and_served_as_itself_never_notes(self):
+        """Over the whole table: the same id as pin, pick and served is never a downgrade."""
+        for case in _WINDOW_CASES:
+            id_ = case["served"]
+            assert (
+                self._answer(
+                    {**case, "requested": id_, "picked": id_, "served": id_, "backend": ""}
+                )
+                is False
+            ), case["name"]
+            assert (
+                self._answer(
+                    {**case, "requested": id_, "picked": id_, "served": id_, "backend": "claude"}
+                )
+                is False
+            ), f"claude {case['name']}"

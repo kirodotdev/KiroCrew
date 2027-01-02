@@ -774,7 +774,7 @@ export const subagentReducers = {
     current.approvalRetired = true
     current.elapsed = 0
   },
-  sseSubagentSpawn(state: ChatState, action: PayloadAction<{ slot: string; id: string; task: string; agent: string; label?: string; model?: string; requested_model?: string; child_session?: string; batch_id?: string; engine?: boolean; engine_turn?: string }>) {
+  sseSubagentSpawn(state: ChatState, action: PayloadAction<{ slot: string; id: string; task: string; agent: string; label?: string; model?: string; requested_model?: string; picked_model?: string; backend?: string; child_session?: string; batch_id?: string; engine?: boolean; engine_turn?: string }>) {
     if (isUnsafeKey(action.payload.slot) || isUnsafeKey(action.payload.id)) return
     // The run's own card replaces an approval card raised for it on another slot.
     for (const [m, copy] of otherSlotCopies(state, action.payload.slot, action.payload.id)) {
@@ -795,6 +795,8 @@ export const subagentReducers = {
       if (action.payload.model) existing.model = action.payload.model
       // Same guard for requestedModel: only set when the frame carries a value.
       if (action.payload.requested_model) existing.requestedModel = action.payload.requested_model
+      if (action.payload.picked_model) existing.pickedModel = action.payload.picked_model
+      if (action.payload.backend) existing.backend = action.payload.backend
       if (action.payload.child_session) existing.childSession = action.payload.child_session
       // Same guard for the wave id: only set when the frame names a wave, so a
       // later frame that omits it cannot blank a known batch.
@@ -811,6 +813,10 @@ export const subagentReducers = {
       label: action.payload.label || existing?.label || undefined,
       model: action.payload.model || '',
       requestedModel: action.payload.requested_model || existing?.requestedModel || undefined,
+      // Unconditional, like `model`: a failover hop's re-spawn names no pick, and the old one belongs to the refused backend.
+      pickedModel: action.payload.picked_model || undefined,
+      // '' is Kiro's backend: a hop to it must clear the refused backend's name.
+      backend: action.payload.backend ?? existing?.backend,
       childSession: action.payload.child_session || undefined,
       batchId: action.payload.batch_id || existing?.batchId || undefined,
       engine: action.payload.engine === true || existing?.engine || undefined,
@@ -993,7 +999,7 @@ export const subagentReducers = {
       delete subs[id]
     }
   },
-  sseSubagentDone(state: ChatState, action: PayloadAction<{ slot: string; id: string; elapsed: number; credits?: number; cost_usd?: number; error?: string; stopped?: boolean; start_rejected?: boolean; outcome?: 'completed' | 'failed' | 'stopped'; task?: string; agent?: string; label?: string; model?: string; requested_model?: string; child_session?: string; batch_id?: string; result?: string; engine?: boolean; engine_turn?: string; started?: number }>) {
+  sseSubagentDone(state: ChatState, action: PayloadAction<{ slot: string; id: string; elapsed: number; credits?: number; cost_usd?: number; error?: string; stopped?: boolean; start_rejected?: boolean; outcome?: 'completed' | 'failed' | 'stopped'; task?: string; agent?: string; label?: string; model?: string; requested_model?: string; picked_model?: string; backend?: string; child_session?: string; batch_id?: string; result?: string; engine?: boolean; engine_turn?: string; started?: number }>) {
     if (isUnsafeKey(action.payload.slot) || isUnsafeKey(action.payload.id)) return
     confirmReplayed(state, action.payload.id)
     const subs = action.payload.slot !== state.activeSlot
@@ -1046,8 +1052,10 @@ export const subagentReducers = {
       if (action.payload.model) a.model = action.payload.model
       // Carry the requested pin so a card that subagent_done rebuilds (one a
       // tab opened after the run ended) keeps the live-downgrade amber chip.
-      // Never clobber a known value to ''.
+      // Never clobber a known requested value to ''; an explicit picked '' clears the pick.
       if (action.payload.requested_model) a.requestedModel = action.payload.requested_model
+      if (action.payload.picked_model !== undefined) a.pickedModel = action.payload.picked_model
+      if (action.payload.backend !== undefined) a.backend = action.payload.backend
       if (action.payload.child_session && !a.childSession) a.childSession = action.payload.child_session
       // Carry the wave id so a reconnect that rehydrates a completed card keeps
       // its batch chip. Never clobber a known value to ''.
@@ -1077,6 +1085,8 @@ export const subagentReducers = {
         label: action.payload.label || undefined,
         model: action.payload.model || '',
         requestedModel: action.payload.requested_model || undefined,
+        pickedModel: action.payload.picked_model || undefined,
+        backend: action.payload.backend || undefined,
         childSession: action.payload.child_session || undefined,
         batchId: action.payload.batch_id || undefined,
         status: doneStatus,
@@ -1101,7 +1111,7 @@ export const subagentReducers = {
       if (copy !== a && isActiveSubagent(copy)) copy.status = doneStatus
     }
   },
-  sseSubagentSnapshot(state: ChatState, action: PayloadAction<{ id: string; slot: string; task: string; agent: string; label?: string; model?: string; requested_model?: string; child_session?: string; batch_id?: string; streaming: string; last_tool: string; last_tool_call_id?: string; started: number; tool_count?: number; stalled?: boolean; idle_secs?: number; engine?: boolean; engine_turn?: string; computer_use?: unknown }>) {
+  sseSubagentSnapshot(state: ChatState, action: PayloadAction<{ id: string; slot: string; task: string; agent: string; label?: string; model?: string; requested_model?: string; picked_model?: string; backend?: string; child_session?: string; batch_id?: string; streaming: string; last_tool: string; last_tool_call_id?: string; started: number; tool_count?: number; stalled?: boolean; idle_secs?: number; engine?: boolean; engine_turn?: string; computer_use?: unknown }>) {
     const d = action.payload
     // A snapshot without an owning slot is an orphan, not evidence that it
     // belongs to whichever chat this browser happens to show. Popout windows
@@ -1145,6 +1155,8 @@ export const subagentReducers = {
         task: d.task || existing.task, agent: d.agent || existing.agent || 'kirocrew',
         label: d.label || existing.label, model: d.model || existing.model,
         requestedModel: d.requested_model || existing.requestedModel,
+        pickedModel: d.picked_model ?? existing.pickedModel,
+        backend: d.backend ?? existing.backend,
         childSession: d.child_session || existing.childSession,
         batchId: d.batch_id || existing.batchId,
         engine: d.engine === true || existing.engine || undefined,
@@ -1178,6 +1190,8 @@ export const subagentReducers = {
       model: d.model || existing?.model || '',
       // Same guard for requestedModel: prefer frame value, fall back to existing.
       requestedModel: d.requested_model || existing?.requestedModel || undefined,
+      pickedModel: d.picked_model ?? existing?.pickedModel,
+      backend: d.backend ?? existing?.backend,
       childSession: d.child_session || existing?.childSession || undefined,
       batchId: d.batch_id || existing?.batchId || undefined,
       engine: d.engine === true || existing?.engine || undefined,

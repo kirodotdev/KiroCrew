@@ -24,7 +24,7 @@
  */
 import type { ChatMessage } from '../types'
 import { normalizeModelKey } from './model'
-import { canonicalKey, isFamilyAliasOf } from '../providers/modelRegistry'
+import { canonicalKey, claudeFamily, isFamilyAliasOf, registryWindow } from '../providers/modelRegistry'
 
 const SINGLE_PREFIX = '[Subagent completion event]'
 const BATCH_PREFIX = '[Subagent batch completion event]'
@@ -114,7 +114,10 @@ function headerOutcome(rest: string): { outcome: SubagentOutcome; note: string }
  * True only when a model was BOTH requested and served, both ids are known, and
  * they name genuinely different models. The ``"auto"`` sentinel (no explicit
  * pin) and an unknown ("") id never count as a downgrade — a downgrade is a
- * broken PROMISE, and neither made one.
+ * broken PROMISE, and neither made one. `picked`, the id the run's backend chose
+ * for a bare pin (`opus`), replaces the pin in the comparison; mirrors
+ * `model_registry.is_model_downgrade`. On the `claude` backend a bare or absent
+ * `picked` hides only the version: the served id's own family decides (`backend` arg).
  *
  * "Same model?" is decided by the shared ``normalizeModelKey`` (``lib/model.ts``,
  * mirroring the backend ``_normalize_model_key``), which routes both ids through
@@ -139,14 +142,36 @@ function headerOutcome(rest: string): { outcome: SubagentOutcome; note: string }
  * registry: there the canonical fold is authoritative, so a registered pin
  * served an unregistered id (or vice versa) is a genuine difference and flags.
  */
-export function isModelDowngrade(requestedModel: string, resolvedModel: string): boolean {
-  const req = requestedModel.trim()
-  const res = resolvedModel.trim()
-  if (!req || !res) return false
-  const reqKey = normalizeModelKey(req)
+export function isModelDowngrade(requestedModel: string, resolvedModel: string, picked = '', backend = ''): boolean {
+  const asked = requestedModel.trim()
+  let res = resolvedModel.trim()
+  if (!asked || !res) return false
   // `normalizeModelKey` folds `auto`/`default` to `"auto"` — no pin, so nothing
   // to downgrade from.
-  if (reqKey === 'auto') return false
+  if (normalizeModelKey(asked) === 'auto') return false
+  // A bare `opus`/`sonnet` pin (a window suffix, `opus[1m]`, does not make it versioned) is the
+  // only one a picked id stands in for.
+  const windowSuffix = /\[\w+\]$/
+  const askedFamily = asked.toLowerCase().replace(windowSuffix, '')
+  const bareAlias = ['opus', 'sonnet'].includes(askedFamily)
+  const bareOrNoPick = ['', 'opus', 'sonnet'].includes(picked.trim().toLowerCase().replace(windowSuffix, ''))
+  // A `[1m]` suffix promises a window: a known smaller served window is a downgrade. It only adds
+  // a note; otherwise the rules below answer as they would without the suffix.
+  const promised = [asked, picked].some(s => s.trim().toLowerCase().endsWith('[1m]'))
+  if (bareAlias && bareOrNoPick && promised && (registryWindow(res) ?? Infinity) < 1_000_000) return true
+  // The window is settled: a bare served id (`opus[1m]`) is compared without its suffix, like the pin.
+  if (bareAlias && ['opus', 'sonnet'].includes(res.toLowerCase().replace(windowSuffix, ''))) res = res.replace(windowSuffix, '')
+  // The claude backend serves a bare `opus`/`sonnet` (or no pick) as its current version, so only
+  // the served family can break the promise; an id naming no known model stays silent.
+  if (backend === 'claude' && bareAlias && bareOrNoPick) {
+    const family = claudeFamily(res)
+    return family === null ? canonicalKey(res) !== null : family !== askedFamily
+  }
+  // The id the run's backend picked for a bare pin (`opus`) is the promise, so it
+  // replaces the pin; with none (older rows), or a versioned pin, the pin itself is compared.
+  // A bare pin or pick drops its window suffix: the window was settled above.
+  const req = bareAlias ? (bareOrNoPick ? picked.trim().replace(windowSuffix, '') : picked.trim()) || askedFamily : asked
+  const reqKey = normalizeModelKey(req)
   const resKey = normalizeModelKey(res)
   if (reqKey === resKey) return false
   // The registry fold is authoritative when it recognizes BOTH sides: two
@@ -235,6 +260,13 @@ export interface ParsedSingleCompletion {
    *  the backend `resolvedModel` meta key; the card shows this and flags a
    *  downgrade when it differs from `requestedModel`. */
   resolvedModel: string
+  /** Id the run's backend picked for a bare pin (`opus`), the side the downgrade
+   *  check compares with. Absent when unknown. Mirrors the backend `pickedModel`
+   *  meta key. */
+  pickedModel?: string
+  /** Backend the run executed on. Absent when unknown. Mirrors the backend
+   *  `backend` meta key. */
+  backend?: string
   /** Cumulative credits as accounted, unrounded. Absent means "not reported",
    *  not zero. Mirrors the backend `credits` meta key. */
   credits?: number
@@ -392,6 +424,8 @@ function fromMeta(content: string, meta: Record<string, unknown> | undefined): P
       task: isStr(d.task) ? d.task.trim() : '',
       requestedModel: isStr(d.requestedModel) ? d.requestedModel : '',
       resolvedModel: isStr(d.resolvedModel) ? d.resolvedModel : '',
+      ...(isStr(d.pickedModel) && d.pickedModel ? { pickedModel: d.pickedModel } : {}),
+      ...(isStr(d.backend) && d.backend ? { backend: d.backend } : {}),
       ...(credits !== undefined ? { credits } : {}),
       ...(elapsed !== undefined ? { elapsed } : {}),
       ...(costUsd !== undefined ? { costUsd } : {}),

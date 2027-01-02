@@ -4188,11 +4188,28 @@ harness's model list scopes out. Passing the guard does not confirm which model
 answered. A refused role pin or routed tier is not judged: that run keeps going on
 the session's model.
 
+`picked_model` is the id the run's session was sent for the pin, read from the
+session's own `picked_model` record at spawn (`persist_spawn_records`) and persisted in
+`state.json`; `""` when the session runs its default or the record predates the field.
+The session sets that record where the pin is applied, so a substitute a refused
+`session/new` adopts, or a later promoted fallback, does not replace it, and a warm
+claim that refused or scoped out the pin clears it. Each persist assigns it, `""`
+included. An `agent.acp_failover` hop clears it and `harness_backend`, in memory
+and in `state.json`, with `resolved_model`, since the ids belong to the backend left.
+The single-completion meta carries it as `pickedModel` only when known.
+
 The resolved id rides the wire as a `model` field on the `subagent_spawn`,
 `subagent_done`, and reconnect `subagent_snapshot` payloads, and the requested pin
 rides alongside it as a `requested_model` field on those same payloads (both are
-`_redact()`-ed, since the pin is caller-supplied). The single-completion
-meta (`subagent_completion_meta.single_completion_meta`, mirrored by
+`_redact()`-ed, since the pin is caller-supplied). The same payloads carry
+`picked_model` (also redacted: a refused pin is the caller's own text) and the run's
+`backend`, the harness id the session runs on (`SubagentInfo.harness_backend`, read from
+`capabilities_of(client).backend` at spawn and kept in `state.json`; `""` on Kiro or
+before the session starts). It is set for a run on the gateway default too, unlike the
+per-spawn `SubagentInfo.backend`. A bare or absent pick on `claude` hides only the
+version of a bare `opus` / `sonnet` pin, never a change of family. The completion
+meta, including the orphan notice's, carries `backend` only when known. The
+single-completion meta (`subagent_completion_meta.single_completion_meta`, mirrored by
 `website/src/lib/subagentCompletion.ts`) additionally carries `requestedModel`
 and `resolvedModel`, plus the usage keys `credits` and `elapsed` (**Usage keys**
 below). The frontend renders the resolved model as a chip beside the
@@ -4521,7 +4538,14 @@ per-sub-agent completion note. Dashboard chat only.
   `spawn_sub_agents` record, a `This agent ran on …` line ahead of a `spawn_status` result, and
   `served_model_downgrade` on `GET /api/spawn/{id}`. No pin, `auto`, an alias of
   the pin, or a difference that is only a routing prefix or version tail adds
-  nothing. Notice-only, like the note above
+  nothing. A bare `opus` / `sonnet` pin is compared by the id the run picked
+  (`picked_model`, below), not the alias: the same id served is no downgrade, any
+  other model is. A Claude run pinned to a bare alias with no picked id, or a bare
+  one, gets a note only for a change of family (read off a Claude-shaped served id) or
+  a known non-Claude model. Any run with a bare `opus` / `sonnet` pin, Claude or not, also
+  gets one for a served registry window smaller than a `[1m]` suffix on the pin or the
+  pick promised (the row decides; only `us.` / `eu.` / `apac.` / `global.` and a vendor prefix are peeled, and any other id shape, such as `au.…`, a path form or an ARN, has no known window). The window only adds a note: with an unknown, equal or larger window it decides nothing, and the pin and pick without the suffix decide, so a suffix never removes a note the bare form gives (only a bare or absent pick drops its suffix; a versioned pick keeps it); a versioned or other-vendor pin is always compared with
+  the served model. Notice-only, like the note above
   ([decision](../../decisions/2026-12-02-a-sub-agent-result-names-the-requested-model-when-a-different-one-served.md)).
 - **Crew's tools withheld** — a claude run whose folder holds a `.claude` settings
   file Crew cannot govern starts with no `mcpServers` array at all (claude-code-provider

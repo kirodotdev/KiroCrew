@@ -18,6 +18,7 @@ type Entry = {
   supports_auto?: boolean
   released_at?: string
   aliases?: string[]
+  claude_code_aliases?: string[]
   providers: Record<string, string>
 }
 
@@ -71,10 +72,24 @@ const PROVIDER_ORDER = ['acp', 'claude_code'] as const
 // the backend mirrors it in `model_registry._ROUTING_PREFIX_RE`.
 export const ROUTING_PREFIX_RE = /^(?:(?:us|eu|apac|global)\.)?(?:anthropic|amazon|openai|bedrock)\./
 
+/** The Claude family (`opus`, `sonnet`, `haiku`) a served id names, or `null`.
+ *  Read from the id's shape (routing prefix, `claude-`, version, family), so
+ *  `claude-3-5-haiku-20241022` names haiku and `acme-opus-x` names nothing.
+ *  Never read from a registry row's alias list: the Sonnet row lists
+ *  `claude-haiku-4.5`. Keep the pattern textually equal to
+ *  `model_registry._CLAUDE_FAMILY_RE`. A Bedrock ARN is read at the model id after
+ *  `foundation-model/` or `inference-profile/` (any partition); an
+ *  `application-inference-profile/<opaque id>` names no model. */
+export function claudeFamily(id: string): string | null {
+  const shape =
+    /^(?:arn:[^:]*:bedrock:[^:]*:[^:]*:(?:foundation-model|inference-profile)\/)?(?:(?:(?:us|eu|apac|global|au|us-gov|jp)\.)?(?:anthropic|amazon|openai|bedrock)[./])?(?:claude-(?:\d+(?:[-.]\d+)?-)?)?(opus|sonnet|haiku)(?![a-z])/
+  return shape.exec((id || '').trim().toLowerCase())?.[1] ?? null
+}
+
 function lookup(id: string): string | null {
   for (const provider of PROVIDER_ORDER) {
-    const key = CANONICAL_INDEX[provider]?.[id]
-    if (key !== undefined) return key
+    const index = CANONICAL_INDEX[provider]
+    if (index && Object.hasOwn(index, id)) return index[id]
   }
   return null
 }
@@ -119,7 +134,16 @@ export function canonicalKey(name: string): string | null {
 export function isFamilyAliasOf(id: string, key: string): boolean {
   const alias = (id || '').trim().toLowerCase()
   if (!alias || /\d/.test(alias)) return false
-  return (REGISTRY[key]?.aliases ?? []).some(a => a.toLowerCase() === alias)
+  const row = REGISTRY[key]
+  return [...(row?.aliases ?? []), ...(row?.claude_code_aliases ?? [])].some(
+    a => a.toLowerCase() === alias,
+  )
+}
+
+/** Registry context window of an id, or `null` when unregistered; resolves through `canonicalKey`, as `is_window_downgrade` does on the backend. */
+export function registryWindow(name: string): number | null {
+  const key = canonicalKey(name)
+  return key === null ? null : REGISTRY[key].window || null
 }
 
 /** Registry-declared effort support, or `null` when the row declares none or

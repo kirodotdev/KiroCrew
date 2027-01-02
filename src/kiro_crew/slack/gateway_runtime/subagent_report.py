@@ -301,6 +301,10 @@ def _compose_subagent_completion(info: SubagentInfo, *, _flush_only: bool) -> _S
         f"Usage: {usage}\n\n"
         f"{detail}" + (f"\n\n{announce_notes}" if announce_notes else "")
     )
+    _picked = info.picked_model
+    if isinstance(_picked, str) and _picked:
+        # The pick can hold a custom id someone typed: redact before it is broadcast.
+        _picked, _ = redact_for_display(_picked, redact_via_context)
     # Structured header facts for the dashboard card, stamped on the row
     # so a reword of the prose above cannot silently break rendering.
     # The card reads this; the frontend regexes are a fallback.
@@ -314,6 +318,8 @@ def _compose_subagent_completion(info: SubagentInfo, *, _flush_only: bool) -> _S
         task=task_text,
         requested_model=info.requested_model or info.model or "",
         resolved_model=info.resolved_model or "",
+        picked_model=_picked,
+        backend=info.harness_backend,
         # Unrounded; the builder omits a key whose value is unknown.
         credits=info.credits,
         elapsed=info.elapsed,

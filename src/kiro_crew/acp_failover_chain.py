@@ -230,14 +230,21 @@ async def take_runtime_hop(info: Any, manager: Any) -> None:
         )
     # Persist before publishing: a continuation after a restart reads
     # ``state.json`` ``backend``, so a hop the record does not hold must not run.
-    # The model reads ``""`` (unknown) until the successor names its own.
+    # The model, pick and harness read ``""`` (unknown) until the successor names its own.
     if not await manager._write_state_off_loop(
-        info, "failover backend", backend=hop, resolved_model=""
+        info,
+        "failover backend",
+        backend=hop,
+        resolved_model="",
+        picked_model="",
+        harness_backend="",
     ):
         raise RuntimeError(f"could not record the move to {backend_to_stored(hop)!r}")
     info.failover_from = info.failover_from or current
     info.backend = hop
     info.resolved_model = ""
+    info.picked_model = ""
+    info.harness_backend = ""
     logger.warning(
         "Subagent %s: %s on %r before any output; agent.acp_failover moved it to %r",
         info.id,

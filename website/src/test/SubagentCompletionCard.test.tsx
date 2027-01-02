@@ -729,6 +729,45 @@ describe('model provenance on the completion card (#3582)', () => {
 })
 
 describe('isModelDowngrade / normalizeModelId (GPT review on #3582)', () => {
+  it('does not flag a bare opus/sonnet pin served by the 5.5 row (claude_code_aliases)', () => {
+    expect(isModelDowngrade('opus', 'claude-opus-5.5')).toBe(false)
+    expect(isModelDowngrade('sonnet', 'claude-sonnet-5.5')).toBe(false)
+  })
+
+  it('does not flag a bare pin served a version its own registry row lists', () => {
+    expect(isModelDowngrade('opus', 'global.anthropic.claude-opus-4-8[1m]')).toBe(false)
+    expect(isModelDowngrade('opus', 'global.anthropic.claude-opus-5-5[1m]')).toBe(false)
+  })
+
+  it('compares a window-suffixed family pin through its picked id off the claude path', () => {
+    expect(isModelDowngrade('opus[1m]', 'claude-opus-5-5[1m]', 'claude-opus-5-5[1m]')).toBe(false)
+  })
+
+  it('flags a bare pin served another version when no picked id is known', () => {
+    expect(isModelDowngrade('opus', 'global.anthropic.claude-opus-5-6[1m]')).toBe(true)
+    expect(isModelDowngrade('opus', 'claude-opus-5.6')).toBe(true)
+    expect(isModelDowngrade('opus', 'claude-opus-4-8-20251101')).toBe(true)
+    expect(isModelDowngrade('sonnet', 'global.anthropic.claude-sonnet-5-6[1m]')).toBe(true)
+  })
+
+  it('still flags a bare family request served another family', () => {
+    // The Sonnet row lists claude-haiku-4.5 as a substitution alias, not a Sonnet.
+    expect(isModelDowngrade('opus', 'global.anthropic.claude-sonnet-5-5[1m]')).toBe(true)
+    expect(isModelDowngrade('opus', 'global.anthropic.claude-haiku-5-5[1m]')).toBe(true)
+    expect(isModelDowngrade('sonnet', 'claude-haiku-4.5')).toBe(true)
+  })
+
+  it('gives a bare haiku or fable request the registry verdict', () => {
+    // A bare haiku or fable keeps the registry's own verdict.
+    expect(isModelDowngrade('haiku', 'claude-haiku-4.5')).toBe(true)
+    expect(isModelDowngrade('fable', 'claude-haiku-4.5')).toBe(true)
+  })
+
+  it('still flags a versioned request served another version', () => {
+    expect(isModelDowngrade('claude-opus-5-5', 'global.anthropic.claude-opus-5-6[1m]')).toBe(true)
+    expect(isModelDowngrade('claude-opus-5-5', 'claude-opus-4-8')).toBe(true)
+  })
+
   it('does not flag a pin vs its provider-prefixed canonical served id', () => {
     // The false positive the reviews caught: a config pin (dotted
     // `claude-opus-4.8`) and the id the adapter serves for the SAME registry
@@ -883,6 +922,23 @@ describe('isModelDowngrade / normalizeModelId (GPT review on #3582)', () => {
   })
 })
 
+describe('isModelDowngrade: a window-qualified family pick is versionless (PR #24463 round 4)', () => {
+  it('gives a window-suffixed family pin served the claude backend\'s current version no note', () => {
+    // `opus[1m]` names the opus family as surely as bare `opus`: a session that
+    // lists it and is served the backend's current Opus must not amber.
+    expect(isModelDowngrade('opus[1m]', 'claude-opus-5-5[1m]', '', 'claude')).toBe(false)
+    expect(isModelDowngrade('sonnet[1m]', 'claude-sonnet-5-5[1m]', '', 'claude')).toBe(false)
+  })
+
+  it('treats a window-suffixed pick as the bare family it names', () => {
+    expect(isModelDowngrade('opus[1m]', 'claude-opus-5-5[1m]', 'opus[1m]', 'claude')).toBe(false)
+  })
+
+  it('still flags a window-qualified family pin served another family', () => {
+    expect(isModelDowngrade('opus[1m]', 'claude-sonnet-5-5[1m]', '', 'claude')).toBe(true)
+  })
+})
+
 describe('downgrade is visible, not hover-only (UX review on #3582)', () => {
   const store = () => createTestStore({ chat: {} as unknown as ChatState })
   const meta = (req: string, res: string) => ({
@@ -1022,5 +1078,258 @@ describe('SubagentCompletionCard — tally chips and glyph speak in words', () =
     renderWithProviders(<SubagentCompletionCard message={msg(SINGLE, { meta })} />, { store: store() })
     expect(screen.getByText('No final reply')).toBeTruthy()
     expect(screen.queryByText('Completed')).toBeNull()
+  })
+})
+
+describe('downgrade on the Claude backend with no picked id (backend rule)', () => {
+  const store = () => createTestStore({ chat: {} as unknown as ChatState })
+
+  it('is no downgrade for a bare pin on Claude when no picked id is known', () => {
+    expect(isModelDowngrade('opus', 'claude-opus-5.6', '', 'claude')).toBe(false)
+    expect(isModelDowngrade('opus', 'global.anthropic.claude-opus-5-6[1m]', '', 'claude')).toBe(false)
+  })
+
+  it('reads the family from a revision-dated or namespace-prefixed Claude id', () => {
+    // Adversarial review A2: these are real Claude ids Python's `_served_family`
+    // matches, so the card must agree with the Python verdict on every row.
+    expect(isModelDowngrade('opus', 'claude-3-opus-20240229', '', 'claude')).toBe(false)
+    expect(isModelDowngrade('sonnet', 'claude-3-7-sonnet-20250219', '', 'claude')).toBe(false)
+    expect(isModelDowngrade('sonnet', 'claude-3-5-haiku-20241022', '', 'claude')).toBe(true)
+    expect(isModelDowngrade('sonnet', 'anthropic/claude-haiku-4.5', '', 'claude')).toBe(true)
+    expect(isModelDowngrade('opus', 'au.anthropic.claude-sonnet-5-5', '', 'claude')).toBe(true)
+  })
+
+  it('keeps opaque ids silent and a known non-Claude id loud on Claude', () => {
+    // An opaque id with a family token inside names no known model — no note
+    // for either pin; a registered non-Claude id keeps the registry verdict.
+    expect(isModelDowngrade('opus', 'acme-opus-x', '', 'claude')).toBe(false)
+    expect(isModelDowngrade('sonnet', 'my-haiku-proxy', '', 'claude')).toBe(false)
+    expect(isModelDowngrade('opus', 'amazon-ergo-1.0', '', 'claude')).toBe(true)
+    expect(isModelDowngrade('opus', 'claude-opus-5-5', '', 'claude')).toBe(false)
+    expect(isModelDowngrade('opus', 'global.anthropic.claude-opus-5-6[1m]', '', 'claude')).toBe(false)
+  })
+
+  it('agrees with Python on the family-shape table for a bare opus pin', () => {
+    // Adversarial review A8: one routing prefix + vendor before `claude-`, else
+    // the id is opaque — every row must match Python's verdict exactly.
+    expect(isModelDowngrade('opus', 'my-proxy/opus', '', 'claude')).toBe(false)
+    expect(isModelDowngrade('opus', 'acme.opus', '', 'claude')).toBe(false)
+    expect(isModelDowngrade('opus', 'vendor/sonnet-4', '', 'claude')).toBe(false)
+    expect(isModelDowngrade('opus', 'us-east.claude-opus-4', '', 'claude')).toBe(false)
+    expect(isModelDowngrade('opus', 'foo.bar.claude-opus-4', '', 'claude')).toBe(false)
+    expect(isModelDowngrade('opus', 'x/opus', '', 'claude')).toBe(false)
+    expect(isModelDowngrade('opus', '1.opus', '', 'claude')).toBe(false)
+    expect(isModelDowngrade('opus', 'claude-1-2-3-opus', '', 'claude')).toBe(false)
+    expect(isModelDowngrade('opus', 'openrouter/anthropic/claude-sonnet-4.5', '', 'claude')).toBe(false)
+    expect(isModelDowngrade('opus', 'anthropic/claude-sonnet-4.5', '', 'claude')).toBe(true)
+    expect(isModelDowngrade('opus', 'global.anthropic.claude-haiku-4-5', '', 'claude')).toBe(true)
+    expect(isModelDowngrade('opus', 'bedrock/claude-3-5-haiku-20241022', '', 'claude')).toBe(true)
+  })
+
+  it('judges a bare pick by the family the served id names, not the bare alias', () => {
+    expect(isModelDowngrade('opus', 'claude-opus-5.6', 'opus', 'claude')).toBe(false)
+    // The Sonnet registry row lists claude-haiku-4.5, but the served id itself
+    // names Haiku — a different family, so the note shows.
+    expect(isModelDowngrade('sonnet', 'claude-haiku-4.5', 'sonnet', 'claude')).toBe(true)
+  })
+
+  it('compares a versioned pin on Claude with no picked id', () => {
+    expect(isModelDowngrade('claude-opus-5-5', 'global.anthropic.claude-opus-5-6[1m]', '', 'claude')).toBe(true)
+    expect(isModelDowngrade('claude-opus-5-5', 'claude-opus-5.5', '', 'claude')).toBe(false)
+    expect(isModelDowngrade('deepseek-3.2', 'claude-opus-5.5', '', 'claude')).toBe(true)
+  })
+
+  it('still compares a specific picked id on Claude', () => {
+    expect(
+      isModelDowngrade('opus', 'global.anthropic.claude-opus-4-8[1m]', 'global.anthropic.claude-opus-5-5[1m]', 'claude'),
+    ).toBe(true)
+    expect(
+      isModelDowngrade('opus', 'global.anthropic.claude-opus-5-5[1m]', 'global.anthropic.claude-opus-5-5[1m]', 'claude'),
+    ).toBe(false)
+  })
+
+  it('keeps the registry answer on Kiro (empty backend) with no picked id', () => {
+    expect(isModelDowngrade('opus', 'claude-opus-5.6', '', '')).toBe(true)
+    expect(isModelDowngrade('opus', 'claude-opus-5.6')).toBe(true)
+  })
+
+  it('shows no downgrade chip for an old Claude record with no picked id', () => {
+    const meta = {
+      subagentCompletion: {
+        kind: 'single', agentId: '53e3e5eb', agentName: 'kirocrew', outcome: 'ok',
+        task: 'review', note: '', requestedModel: 'opus', resolvedModel: 'claude-opus-5.6',
+        backend: 'claude',
+      },
+    }
+    const { container } = renderWithProviders(
+      <SubagentCompletionCard message={msg(SINGLE, { meta })} />,
+      { store: store() },
+    )
+    expect(screen.getByTestId('subagent-completion-model').className).not.toContain('text-warn')
+    expect(container.querySelector('[data-testid="subagent-completion-downgrade"]')).toBeNull()
+  })
+
+  it('still warns on an old Kiro record with no picked id', () => {
+    const meta = {
+      subagentCompletion: {
+        kind: 'single', agentId: '53e3e5eb', agentName: 'kirocrew', outcome: 'ok',
+        task: 'review', note: '', requestedModel: 'opus', resolvedModel: 'claude-opus-5.6',
+      },
+    }
+    renderWithProviders(<SubagentCompletionCard message={msg(SINGLE, { meta })} />, { store: store() })
+    expect(screen.getByTestId('subagent-completion-model').className).toContain('text-warn')
+    expect(screen.getByTestId('subagent-completion-downgrade')).toBeTruthy()
+  })
+
+  it('warns on a Claude record whose served id names another family', () => {
+    // Sonnet pinned, Haiku 4.5 served, no picked id: the served id's family
+    // decides, so the card agrees with the live row (decision 2026-12-02).
+    const meta = {
+      subagentCompletion: {
+        kind: 'single', agentId: '53e3e5eb', agentName: 'kirocrew', outcome: 'ok',
+        task: 'review', note: '', requestedModel: 'sonnet', resolvedModel: 'claude-haiku-4.5',
+        backend: 'claude',
+      },
+    }
+    renderWithProviders(<SubagentCompletionCard message={msg(SINGLE, { meta })} />, { store: store() })
+    expect(screen.getByTestId('subagent-completion-model').className).toContain('text-warn')
+    expect(screen.getByTestId('subagent-completion-downgrade')).toBeTruthy()
+  })
+
+  it('threads the backend from the completion meta onto the parsed completion', () => {
+    const p = parseSubagentCompletion(SINGLE, {
+      subagentCompletion: { kind: 'single', agentId: '53e3e5eb', outcome: 'ok', backend: 'claude' },
+    })!
+    expect(p.kind).toBe('single')
+    if (p.kind !== 'single') return
+    expect(p.backend).toBe('claude')
+  })
+
+  it('leaves the backend empty on a Kiro record', () => {
+    const p = parseSubagentCompletion(SINGLE, {
+      subagentCompletion: { kind: 'single', agentId: '53e3e5eb', outcome: 'ok' },
+    })!
+    expect(p.kind).toBe('single')
+    if (p.kind !== 'single') return
+    expect(p.backend ?? '').toBe('')
+  })
+})
+
+describe('downgrade compares the picked model, not the alias (picked-model rule)', () => {
+  it('is no downgrade when a run served the id it picked for `opus`', () => {
+    expect(
+      isModelDowngrade(
+        'opus',
+        'global.anthropic.claude-opus-5-6[1m]',
+        'global.anthropic.claude-opus-5-6[1m]',
+      ),
+    ).toBe(false)
+  })
+
+  it('flags a run served a different version than the id it picked', () => {
+    expect(
+      isModelDowngrade(
+        'opus',
+        'global.anthropic.claude-opus-4-8[1m]',
+        'global.anthropic.claude-opus-5-5[1m]',
+      ),
+    ).toBe(true)
+  })
+
+  it('flags a sonnet pin served Haiku', () => {
+    expect(
+      isModelDowngrade('sonnet', 'claude-haiku-4.5', 'global.anthropic.claude-sonnet-4-6[1m]'),
+    ).toBe(true)
+  })
+
+  it('with no picked id, keeps the registry answer for a bare pin', () => {
+    expect(isModelDowngrade('opus', 'claude-opus-4.7', '')).toBe(true)
+  })
+
+  it('threads the picked id from the completion meta onto the parsed completion', () => {
+    const p = parseSubagentCompletion(SINGLE, {
+      subagentCompletion: {
+        kind: 'single',
+        agentId: '53e3e5eb',
+        outcome: 'ok',
+        requestedModel: 'opus',
+        pickedModel: 'global.anthropic.claude-opus-5-6[1m]',
+        resolvedModel: 'global.anthropic.claude-opus-5-6[1m]',
+      },
+    })!
+    expect(p.kind).toBe('single')
+    if (p.kind !== 'single') return
+    expect(p.pickedModel).toBe('global.anthropic.claude-opus-5-6[1m]')
+  })
+})
+
+describe('isModelDowngrade picked id scope (fix/bare-opus-sonnet-alias-5-5 review)', () => {
+  it('compares a versioned pin when the picked id is a bare alias', () => {
+    expect(isModelDowngrade('claude-opus-4.8', 'claude-opus-5.5', 'opus', 'claude')).toBe(true)
+  })
+
+  it('compares a versioned pin with no picked id on claude', () => {
+    expect(isModelDowngrade('claude-opus-4.8', 'claude-opus-5.5', '', 'claude')).toBe(true)
+  })
+
+  it('keeps a bare opus served an unregistered version amber when the backend is unknown', () => {
+    expect(isModelDowngrade('opus', 'claude-opus-5-6', '', '')).toBe(true)
+  })
+})
+
+describe('isModelDowngrade — the Claude bare-pin table (the served family decides)', () => {
+  // The family is read from the served id itself, never from a registry row's
+  // alias list (the Sonnet row lists claude-haiku-4.5). An unknown pick hides
+  // only the version, never the family.
+  const ROWS: [string, string, string, string, boolean][] = [
+    // Claude | opus | none or opus | any Opus id (4.8, 5.5, 5.6, dated, routed) or bare opus | no
+    ['claude', 'opus', '', 'claude-opus-4.8', false],
+    ['claude', 'opus', '', 'claude-opus-5.5', false],
+    ['claude', 'opus', '', 'claude-opus-5.6', false],
+    ['claude', 'opus', '', 'claude-opus-4-8-20251101', false],
+    ['claude', 'opus', '', 'global.anthropic.claude-opus-5-5[1m]', false],
+    ['claude', 'opus', '', 'opus', false],
+    ['claude', 'opus', 'opus', 'claude-opus-5.6', false],
+    ['claude', 'opus', 'opus', 'opus', false],
+    // Claude | opus | none or opus | a Sonnet or Haiku id, or bare sonnet/haiku | yes
+    ['claude', 'opus', '', 'claude-sonnet-5-5', true],
+    ['claude', 'opus', '', 'global.anthropic.claude-sonnet-5-5[1m]', true],
+    ['claude', 'opus', '', 'claude-haiku-4.5', true],
+    ['claude', 'opus', '', 'global.anthropic.claude-haiku-5-5[1m]', true],
+    ['claude', 'opus', '', 'sonnet', true],
+    ['claude', 'opus', '', 'haiku', true],
+    ['claude', 'opus', 'opus', 'sonnet', true],
+    // Claude | sonnet | none or sonnet | claude-haiku-4.5 | yes
+    ['claude', 'sonnet', '', 'claude-haiku-4.5', true],
+    ['claude', 'sonnet', 'sonnet', 'claude-haiku-4.5', true],
+    // ... and a sonnet pin served a Sonnet stays silent
+    ['claude', 'sonnet', '', 'claude-sonnet-5.5', false],
+    // Claude | opus | none or opus | an opaque id naming no known model | no
+    ['claude', 'opus', '', 'acme-internal-llm', false],
+    ['claude', 'opus', 'opus', 'acme-internal-llm', false],
+    // Claude | opus | none or opus | a known model that is not a Claude one | yes
+    ['claude', 'opus', '', 'amazon-ergo-1.0', true],
+    ['claude', 'opus', 'opus', 'amazon-ergo-1.0', true],
+    // Claude | opus | 5.5 | 5.5 no, 4.8 yes, any Sonnet yes
+    ['claude', 'opus', 'claude-opus-5.5', 'claude-opus-5.5', false],
+    ['claude', 'opus', 'claude-opus-5.5', 'claude-opus-4.8', true],
+    ['claude', 'opus', 'claude-opus-5.5', 'claude-sonnet-5-5', true],
+    // Claude | opus | 5.6 | 5.6 no
+    ['claude', 'opus', 'claude-opus-5.6', 'claude-opus-5.6', false],
+    // Kiro | opus | none | 4.8 no, 4.7 yes, Sonnet yes (as main)
+    ['kiro', 'opus', '', 'claude-opus-4.8', false],
+    ['kiro', 'opus', '', 'claude-opus-4.7', true],
+    ['kiro', 'opus', '', 'claude-sonnet-5-5', true],
+    // any | versioned pin | anything | compared as asked (as main)
+    ['claude', 'claude-opus-5-5', 'opus', 'claude-opus-5-6', true],
+    ['', 'claude-opus-5-5', '', 'claude-opus-5-5', false],
+    ['', 'claude-opus-5-5', '', 'claude-opus-5-6', true],
+    // no harness recorded | bare | none | as main
+    ['', 'opus', '', 'claude-haiku-4.5', true],
+    ['', 'opus', '', 'claude-opus-4.8', false],
+    ['', 'sonnet', '', 'claude-sonnet-5.5', false],
+  ]
+  it.each(ROWS)('%s pin %s, pick "%s", served %s', (backend, asked, picked, served, note) => {
+    expect(isModelDowngrade(asked, served, picked, backend)).toBe(note)
   })
 })

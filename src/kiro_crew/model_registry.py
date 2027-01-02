@@ -82,7 +82,6 @@ _FALLBACK_PROVIDER_IDS: dict[str, str] = {
     "fable-5": "global.anthropic.claude-fable-5[1m]",
     "claude-fable-5": "global.anthropic.claude-fable-5[1m]",
     "opus-4.8-1m": "global.anthropic.claude-opus-4-8[1m]",
-    "opus": "global.anthropic.claude-opus-4-8[1m]",
     "claude-opus-4.8": "global.anthropic.claude-opus-4-8[1m]",
     "claude-opus-4-8[1m]": "global.anthropic.claude-opus-4-8[1m]",
     "claude-opus-4.6": "global.anthropic.claude-opus-4-8[1m]",
@@ -95,10 +94,12 @@ _FALLBACK_PROVIDER_IDS: dict[str, str] = {
     "claude-opus-4.7-1m": "global.anthropic.claude-opus-4-7[1m]",
     "claude-opus-4-7[1m]": "global.anthropic.claude-opus-4-7[1m]",
     "opus-5.5-1m": "global.anthropic.claude-opus-5-5[1m]",
+    "opus": "global.anthropic.claude-opus-5-5[1m]",
     "claude-opus-5.5": "global.anthropic.claude-opus-5-5[1m]",
     "claude-opus-5-5": "global.anthropic.claude-opus-5-5[1m]",
     "claude-opus-5-5[1m]": "global.anthropic.claude-opus-5-5[1m]",
     "sonnet-5.5-1m": "global.anthropic.claude-sonnet-5-5[1m]",
+    "sonnet": "global.anthropic.claude-sonnet-5-5[1m]",
     "claude-sonnet-5.5": "global.anthropic.claude-sonnet-5-5[1m]",
     "claude-sonnet-5-5": "global.anthropic.claude-sonnet-5-5[1m]",
     "claude-sonnet-5-5[1m]": "global.anthropic.claude-sonnet-5-5[1m]",
@@ -120,7 +121,6 @@ _FALLBACK_PROVIDER_IDS: dict[str, str] = {
     "claude-fable-5-1": "global.anthropic.claude-fable-5-1[1m]",
     "claude-fable-5-1[1m]": "global.anthropic.claude-fable-5-1[1m]",
     "sonnet-4.6-1m": "global.anthropic.claude-sonnet-4-6[1m]",
-    "sonnet": "global.anthropic.claude-sonnet-4-6[1m]",
     "claude-sonnet-4.6": "global.anthropic.claude-sonnet-4-6[1m]",
     "claude-sonnet-4.6-1m": "global.anthropic.claude-sonnet-4-6[1m]",
     "claude-sonnet-4-6[1m]": "global.anthropic.claude-sonnet-4-6[1m]",
@@ -131,18 +131,22 @@ _FALLBACK_PROVIDER_IDS: dict[str, str] = {
     "auto": "",
 }
 
-# Bare family aliases Claude Code resolves to its own current model. On the
-# ``claude_code`` provider ``to_provider_id`` passes one through unchanged, not
-# folded onto a versioned id that goes stale each release, but only when the
-# backend advertised that exact alias (``advertised_models``). With a cold cache,
-# or a backend that advertises only versioned ids (Bedrock's
-# ``global.anthropic.*``), the registry fold applies.
+# Bare family aliases Claude Code resolves to its OWN current model. On the
+# ``claude_code`` provider ``to_provider_id`` passes one through UNCHANGED, rather
+# than folding it onto the registry's fixed versioned id (which goes stale on
+# every model release), but only when the claude backend advertised that exact
+# alias (``advertised_models``). An unadvertised ``haiku`` or ``fable`` takes the
+# registry fold.
 #
 # ``claude_code`` only: on the ``acp`` (kiro) path these spellings are distinct
 # models (see ``to_acp_id``), so an ``acp`` caller still folds. ``haiku`` is
 # included so Claude Code serves its real Haiku rather than the registry's
 # versioned Haiku 5.5 id, or the Sonnet fold for ``claude-haiku-4.5``.
 CLAUDE_CODE_PASSTHROUGH_ALIASES: frozenset[str] = frozenset({"sonnet", "opus", "haiku", "fable"})
+
+#: Bare aliases that always stay bare; ``resolve_wire_model_id`` picks the versioned
+#: id from the asking session's own list.
+SESSION_PICKED_ALIASES: frozenset[str] = frozenset({"opus", "sonnet"})
 
 _REGISTRY: dict[str, dict[str, Any]] = {}
 try:
@@ -903,7 +907,9 @@ def seed_available_models(provider: str) -> list[str]:
     return _dedup_window_siblings(advertised_models(provider))
 
 
-def resolve_wire_model_id(model_id: str, provider: str) -> str:
+def resolve_wire_model_id(
+    model_id: str, provider: str, *, advertised: Sequence[str] | None = None
+) -> str:
     """Fold a stored provider-model id onto the spelling ``provider`` advertised.
 
     An id the registry does not carry passes through :func:`to_provider_id` bare,
@@ -923,19 +929,33 @@ def resolve_wire_model_id(model_id: str, provider: str) -> str:
     registry entry is accepted. Versioned aliases are excluded on purpose: an
     entry also lists substitution aliases (``claude-haiku-4.5`` under Sonnet,
     because the claude backend serves no Haiku), and folding onto one of those
-    would send a different model the provider really does serve.
+    would send a different model the provider really does serve. On ``claude_code``
+    an unmatched bare ``opus`` / ``sonnet`` takes the newest advertised id of its
+    family.
+
+    A non-empty *advertised*, the asking session's own list, keeps an id it
+    spells and replaces the shared cache for a bare ``opus`` / ``sonnet``. When
+    the shared cache is warm it also replaces it for an id the session lists in
+    another prefix spelling, so the cache's bare ``opus`` cannot absorb it.
     """
     if not model_id or model_id == "auto":
         return model_id
-    adv = advertised_models(provider)
-    if not adv or model_id in adv:
+    if advertised and model_id in advertised:
         return model_id
     want = _normalize_advertised_key(model_id)
-    if not want:
+    adv = advertised_models(provider)
+    if advertised and (
+        model_id in SESSION_PICKED_ALIASES
+        or (adv and want in {_normalize_advertised_key(a) for a in advertised})
+    ):
+        adv = list(advertised)
+    if not adv or model_id in adv or not want:
         return model_id
     matches = [a for a in adv if _normalize_advertised_key(a) == want]
     if not matches:
         matches = _family_alias_matches(model_id, provider, adv)
+    if not matches and provider == "claude_code":
+        return _newest_advertised(model_id, adv) or model_id
     if not matches:
         return model_id
     return preferred_advertised_spelling(_with_1m_spellings(model_id, matches, adv))
@@ -964,11 +984,9 @@ def _family_alias_matches(model_id: str, provider: str, adv: Sequence[str]) -> l
     key = _resolve_canonical(model_id, provider)
     if key is None:
         return []
-    family = {
-        alias.lower()
-        for alias in _REGISTRY[key].get("aliases", [])
-        if not any(ch.isdigit() for ch in alias)
-    }
+    entry = _REGISTRY[key]
+    aliases = [*entry.get("aliases", []), *entry.get("claude_code_aliases", [])]
+    family = {alias.lower() for alias in aliases if not any(ch.isdigit() for ch in alias)}
     return [a for a in adv if a.lower() in family]
 
 
@@ -983,6 +1001,19 @@ def preferred_advertised_spelling(matches: Sequence[str]) -> str:
     """
     ordered = sorted(matches, key=lambda a: (0 if _is_1m_id(a) else 1, len(a)))
     return ordered[0] if ordered else ""
+
+
+_OPUS_SONNET_VERSION = re.compile(r"claude-(opus|sonnet)-(\d+)(?:-(\d{1,2}))?(?:[-@]|$)")
+
+
+def _newest_advertised(alias: str, advertised: Sequence[str]) -> str:
+    """Newest advertised id of the opus/sonnet *alias*; a trailing date is no minor."""
+    by_version: dict[tuple[int, int], list[str]] = {}
+    for adv in advertised:
+        m = _OPUS_SONNET_VERSION.match(_normalize_advertised_key(adv))
+        if m and m[1] == alias:
+            by_version.setdefault((int(m[2]), int(m[3] or 0)), []).append(adv)
+    return preferred_advertised_spelling(by_version[max(by_version)]) if by_version else ""
 
 
 # ── Precomputed indices (built once; the registry is immutable after import) ──
@@ -1001,6 +1032,9 @@ def _build_indices() -> None:
     _CANONICAL_INDEX.clear()
     _CANONICAL_INDEX_FOLDED.clear()
     _DEFAULTS.clear()
+    for key, entry in _REGISTRY.items():
+        for alias in entry.get("claude_code_aliases", []):
+            _CANONICAL_INDEX.setdefault("claude_code", {}).setdefault(alias, key)
     for key, entry in _REGISTRY.items():
         for provider, pid in entry.get("providers", {}).items():
             canonical_of = _CANONICAL_INDEX.setdefault(provider, {})
@@ -1097,14 +1131,13 @@ def to_provider_id(canonical_or_id: str, provider: str) -> str:
     """
     if canonical_or_id == "":
         return ""
-    # A bare family alias passes through unchanged on claude_code only when the
-    # claude backend advertised that alias: an advertised id is one the adapter
-    # accepts back. A cold cache or a versioned-only list falls through to the
-    # registry fold below. See ``CLAUDE_CODE_PASSTHROUGH_ALIASES``.
-    if (
-        provider == "claude_code"
-        and canonical_or_id in CLAUDE_CODE_PASSTHROUGH_ALIASES
-        and canonical_or_id in advertised_models("claude_code")
+    # Bare aliases stay bare on claude_code; see ``CLAUDE_CODE_PASSTHROUGH_ALIASES``.
+    if provider == "claude_code" and (
+        canonical_or_id in SESSION_PICKED_ALIASES
+        or (
+            canonical_or_id in CLAUDE_CODE_PASSTHROUGH_ALIASES
+            and canonical_or_id in advertised_models("claude_code")
+        )
     ):
         return canonical_or_id
     key = _resolve_canonical(canonical_or_id, provider)
@@ -1571,32 +1604,100 @@ def _is_family_alias_of(model_id: str, key: str) -> bool:
     alias = (model_id or "").strip().lower()
     if not alias or any(ch in "0123456789" for ch in alias):
         return False
-    return any(a.lower() == alias for a in _REGISTRY.get(key, {}).get("aliases", []))
+    row = _REGISTRY.get(key, {})
+    return any(
+        a.lower() == alias for a in (*row.get("aliases", []), *row.get("claude_code_aliases", []))
+    )
 
 
 _VERSION_TAIL_RE = re.compile(r"(?::\d+|-v\d+(?::\d+)?|-\d{6,})$", re.ASCII)
 _RAW_ROUTING_PREFIX_RE = re.compile(r"^(?:[a-z]{2}-)?(?:anthropic-|openai-|bedrock-|global-)+")
 
 
-def is_model_downgrade(requested: str, served: str) -> bool:
+# Keep textually equal to `claudeFamily` in website/src/providers/modelRegistry.ts.
+_CLAUDE_FAMILY_RE = re.compile(
+    r"(?:arn:[^:]*:bedrock:[^:]*:[^:]*:(?:foundation-model|inference-profile)/)?"
+    r"(?:(?:(?:us|eu|apac|global|au|us-gov|jp)\.)?(?:anthropic|amazon|openai|bedrock)[./])?"
+    r"(?:claude-(?:\d+(?:[-.]\d+)?-)?)?(opus|sonnet|haiku)(?![a-z])",
+    re.ASCII,
+)
+
+
+def _served_family(model_id: str) -> str:
+    """The Claude family (``opus``, ``sonnet``, ``haiku``) an id names, else ``""``.
+
+    Read only off a Claude id shape, never a registry alias list: the Sonnet row
+    lists ``claude-haiku-4.5``, and ``acme-opus-x`` names no family.
+    """
+    match = _CLAUDE_FAMILY_RE.match(model_id.strip().lower())
+    return match.group(1) if match else ""
+
+
+def is_family_change(alias: str, served: str) -> bool:
+    """True when *served* is another model family than the bare *alias* (``opus``).
+
+    An id naming no Claude family is a change only when the registry knows it, so an
+    opaque id leaves only the version unknown.
+    """
+    family = _served_family(served)
+    if family:
+        return family != alias.strip().lower()
+    return bool(served.strip()) and canonical_key(served.strip().lower()) is not None
+
+
+def is_window_downgrade(requested: str, picked: str, served: str) -> bool:
+    """True when a ``[1m]`` on a bare opus/sonnet pin or pick promised more window than *served* has.
+
+    It only adds a note: any other answer leaves the verdict to the same pin and pick
+    without the suffix. Mirrors the window block of ``isModelDowngrade`` in
+    ``website/src/lib/subagentCompletion.ts``.
+    """
+    asked, pick = (s.strip().lower() for s in (requested, picked))
+    family = asked.partition("[")[0]
+    bare = family in SESSION_PICKED_ALIASES and pick.partition("[")[0] in (
+        "",
+        *SESSION_PICKED_ALIASES,
+    )
+    if not (bare and "[1m]" in (asked[-4:], pick[-4:])):
+        return False
+    key = canonical_key(served.strip().lower())
+    window = _registry_window(key) if key else None
+    return window is not None and window < REFERENCE_WINDOW_TOKENS
+
+
+def is_model_downgrade(requested: str, served: str, picked: str = "") -> bool:
     """True only when a pinned *requested* model and a known *served* one are different models.
 
-    The same answers as ``isModelDowngrade`` in
-    ``website/src/lib/subagentCompletion.ts``, which colours the dashboard card's
-    downgrade chip. No pin (``""``, ``auto``, ``default``) or no served id is
-    never a downgrade. When the registry knows both ids their canonical keys
-    decide, and a bare family alias listed on the other side's row is the same
-    model. Otherwise both raw folds are compared, and a difference that is only
-    a routing prefix or a version tail is inconclusive, because a missed
-    downgrade is safer than a false one.
+    Mirrors ``isModelDowngrade`` in ``website/src/lib/subagentCompletion.ts``. The
+    no-note case for an unknown pick is ``SubagentInfo.served_model_downgrade``'s.
+    No pin (``""``, ``auto``, ``default``) or no served id is never a downgrade.
+    When the registry knows both ids their canonical keys decide, and a bare
+    family alias listed on the other side's row is the same model. Otherwise both
+    raw folds are compared, and a difference that is only a routing prefix or a
+    version tail is inconclusive, because a missed downgrade is safer than a false
+    one. *picked*, the id the run's backend chose for a bare pin (``opus``),
+    replaces *requested* only when *requested* is that bare alias; a versioned pin
+    is compared as asked.
     """
     req = (requested or "").strip()
     res = (served or "").strip()
     if not req or not res:
         return False
-    req_fold = req.lower().replace(".", "-")
-    if req_fold in ("auto", "default"):
+    if req.lower() in ("auto", "default"):
         return False
+    alias = req.lower().partition("[")[0]  # a window suffix leaves the pick versionless
+    if alias in SESSION_PICKED_ALIASES:
+        if is_window_downgrade(req, picked or "", res):
+            return True
+        pick = (picked or "").strip()
+        bare_pick = pick.lower().partition("[")[0] in ("", *SESSION_PICKED_ALIASES)
+        req = (pick.partition("[")[0] if bare_pick else pick) or alias  # versioned keeps `[1m]`
+        served_family = _served_family(res)
+        if served_family and served_family != (_served_family(req) or alias):
+            return True
+        if res.lower().partition("[")[0] in SESSION_PICKED_ALIASES:
+            res = res.partition("[")[0]  # the window was settled above
+    req_fold = req.lower().replace(".", "-")
     req_canon = canonical_key(req.lower())
     res_canon = canonical_key(res.lower())
     res_fold = res.lower().replace(".", "-")

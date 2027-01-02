@@ -58,7 +58,7 @@ from kiro_crew.acp.runtime import (
     AcpRuntimeStdinStalled,
     AcpSessionHandle,
 )
-from kiro_crew.acp.session_handle_model_selection import kas_auto_judged_ids
+from kiro_crew.acp.session_handle_model_selection import fold_on_session_list, kas_auto_judged_ids
 from kiro_crew.acp.types import (
     ACP_BACKEND_CODEX,
     ACP_BACKEND_KAS,
@@ -1370,6 +1370,10 @@ class AcpSessionProvider(LLMProvider):
     # ``kiro_crew.acp.session_provider_claim``.
     rekey = _sp_claim.rekey
     reclaim = _sp_claim.reclaim
+    picked_model = _sp_claim.picked_model
+    _model = _sp_claim._model
+    model_pin_refused = _sp_claim.model_pin_refused  # type: ignore[assignment]
+    model_pin_partial = _sp_claim.model_pin_partial  # type: ignore[assignment]
 
     @property
     def session_identity_token(self) -> str:
@@ -1694,6 +1698,7 @@ class AcpSessionProvider(LLMProvider):
         verdict (fail-safe: no evidence, no entitlement granted).
         """
         advertised = advertised_model_ids(self._handle.available_models)
+        model_id = fold_on_session_list(model_id, self.backend, advertised)
         if model_is_unusable(model_id, advertised):
             # A pair-id harness (e.g. codex-acp) stores a pin in its BARE
             # spelling while the advertised rows carry a ``[effort]`` suffix, so
@@ -1711,6 +1716,7 @@ class AcpSessionProvider(LLMProvider):
                 fresh = advertised_model_ids(
                     await self._guarded(self._handle.refresh_available_models(force=True))
                 )
+                model_id = fold_on_session_list(model_id, self.backend, fresh or advertised)
                 if not resolve_pin_spelling_on(
                     model_id, fresh, backend=self.backend
                 ) and model_is_unusable(model_id, fresh or advertised):
@@ -1722,31 +1728,6 @@ class AcpSessionProvider(LLMProvider):
         await self._guarded(self._handle.set_mode(agent_name))
 
     # ── State (mirrors AcpClient properties/attributes) ──
-
-    @property
-    def _model(self) -> str:
-        """Current model name (AcpClient-compatible attribute)."""
-        return self._handle.model
-
-    @_model.setter
-    def _model(self, value: str) -> None:
-        """Set model name (AcpClient-compatible attribute)."""
-        self._handle._model = value
-
-    @property
-    def model_pin_refused(self) -> str:
-        """The model a non-strict push was refused on — see the handle's field."""
-        return self._handle.model_pin_refused
-
-    @model_pin_refused.setter
-    def model_pin_refused(self, value: str) -> None:
-        """Record a refusal decided above the handle (AcpClient-compatible attribute)."""
-        self._handle.model_pin_refused = value
-
-    @property
-    def model_pin_partial(self) -> str:
-        """The bare model a pair pin landed as — see the handle's field."""
-        return self._handle.model_pin_partial
 
     @property
     def served_model(self) -> str:

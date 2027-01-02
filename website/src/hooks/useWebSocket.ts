@@ -877,7 +877,7 @@ export function useWebSocket() {
           // `getState()` is current at once; only subscribers hear about it at
           // the next frame, and only for sessions nobody is looking at.
           case 'subagent_spawn':
-            dispatch(batchedUnlessOpen(data.slot, sseSubagentSpawn(data as { slot: string; id: string; task: string; agent: string; label?: string; model?: string; requested_model?: string; batch_id?: string })))
+            dispatch(batchedUnlessOpen(data.slot, sseSubagentSpawn(data as { slot: string; id: string; task: string; agent: string; label?: string; model?: string; requested_model?: string; picked_model?: string; backend?: string; batch_id?: string })))
             break
           case 'subagent_queued':
             // The count plus the gate's optional `reason` label (absent from an
@@ -920,7 +920,7 @@ export function useWebSocket() {
             // reducer before this transition whether or not either is deferred;
             // deferring both only moves when subscribers are told, and they are
             // told once, after both have run.
-            dispatch(batchedUnlessOpen(data.slot, sseSubagentDone(data as { slot: string; id: string; elapsed: number; credits?: number; error?: string; stopped?: boolean; outcome?: 'completed' | 'failed' | 'stopped'; task?: string; agent?: string; label?: string; model?: string; requested_model?: string; batch_id?: string; result?: string })))
+            dispatch(batchedUnlessOpen(data.slot, sseSubagentDone(data as { slot: string; id: string; elapsed: number; credits?: number; error?: string; stopped?: boolean; outcome?: 'completed' | 'failed' | 'stopped'; task?: string; agent?: string; label?: string; model?: string; requested_model?: string; picked_model?: string; backend?: string; batch_id?: string; result?: string })))
             break
           case 'app_reload':
             emitAppReload(data as { app: string })
@@ -943,7 +943,7 @@ export function useWebSocket() {
           case 'subagent_snapshot': {
             // Clear any buffered chunks for this agent — the snapshot's streaming
             // field is authoritative and already includes any in-flight text.
-            const snapData = data as { id: string; slot: string; task: string; agent: string; label?: string; model?: string; requested_model?: string; batch_id?: string; streaming: string; last_tool: string; last_tool_call_id?: string; started: number; tool_count?: number; stalled?: boolean }
+            const snapData = data as { id: string; slot: string; task: string; agent: string; label?: string; model?: string; requested_model?: string; picked_model?: string; backend?: string; batch_id?: string; streaming: string; last_tool: string; last_tool_call_id?: string; started: number; tool_count?: number; stalled?: boolean }
             buffers.dropSubagentKey(snapData.slot, snapData.id)
             dispatch(batchedUnlessOpen(snapData.slot, sseSubagentSnapshot(snapData)))
             break

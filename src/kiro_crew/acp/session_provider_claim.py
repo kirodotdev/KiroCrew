@@ -6,7 +6,8 @@ state on the instance, and a patch of the method on the class or on an instance
 reaches every caller. The claim helpers are read off ``acp.session_provider`` at
 call time, so a patch of them there reaches these methods.
 
-Instance fields written: ``_channel_id``, ``_session_crew_agent``, ``_session_key``.
+Instance fields written: ``_channel_id``, ``_session_crew_agent``, ``_session_key``;
+``picked_model``, ``_model`` and ``model_pin_refused`` are properties on the handle's fields.
 
 Instance fields read: ``_channel_id``, ``_handle``, ``_runtime``, ``_session_key``.
 """
@@ -102,6 +103,36 @@ def rekey(
         getattr(self._handle, "stub_session_token", ""), session_key
     )
     return claim_task, publication
+
+
+def _read_picked_model(self: AcpSessionProvider) -> str:
+    return self._handle.picked_model
+
+
+def _write_picked_model(self: AcpSessionProvider, value: str) -> None:
+    self._handle.picked_model = value
+
+
+#: The handle's pick, so a claim's write lands on it and never shadows it.
+picked_model = property(_read_picked_model, _write_picked_model)
+
+
+def _write_model_pin_refused(self: AcpSessionProvider, value: str) -> None:
+    self._handle.model_pin_refused = value
+
+
+def _write_model(self: AcpSessionProvider, value: str) -> None:
+    self._handle._model = value
+
+
+#: Current model name (AcpClient-compatible attribute).
+_model = property(lambda self: self._handle.model, _write_model)
+
+#: The model a non-strict push was refused on, read from the handle; a refusal decided above it is written there.
+model_pin_refused = property(lambda self: self._handle.model_pin_refused, _write_model_pin_refused)
+
+#: The bare model a pair pin landed as, read from the handle.
+model_pin_partial = property(lambda self: self._handle.model_pin_partial)
 
 
 def reclaim(self: AcpSessionProvider) -> None:

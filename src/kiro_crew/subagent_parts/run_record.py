@@ -544,6 +544,13 @@ class SubagentInfo:
     # ``"auto"`` means none of those tiers pinned a model and the provider picks
     # it. Resolved once at spawn.
     requested_model: str = ""
+    # The id the run's session was sent for ``requested_model``, read at spawn: a bare
+    # ``opus`` picks a version on the backend. ``""`` = unknown (an older record).
+    picked_model: str = ""
+    # The harness id the run's session actually runs on, read at spawn
+    # (``capabilities_of(client).backend``); ``""`` is Kiro's own. Unlike ``backend``,
+    # it is set for a run on the gateway default too.
+    harness_backend: str = ""
     # The model ``model.route`` picked for an UNPINNED start and the tier it ran
     # at; both "" when the start was not routed. Kept apart from ``model``, which
     # is only ever a caller's own pin, so a pinned start is never routed, a
@@ -1099,16 +1106,39 @@ class SubagentInfo:
     def served_model_downgrade(self) -> str:
         """``model <served> (asked for <requested>)`` when they are different models, else ``""``.
 
-        Decided by :func:`kiro_crew.model_registry.is_model_downgrade`, the rule the
-        dashboard card's downgrade chip uses. The ids are NOT redacted here: the
-        requested one comes from the caller, so each egress that shows this text
-        (``subagent_report`` and ``run_views``) redacts it, as it does the served id.
+        Decided by :func:`kiro_crew.model_registry.is_model_downgrade` against the id
+        the run picked, the rule the dashboard card's downgrade chip uses. A Claude
+        run pinned to a bare alias whose pick is unknown or still bare gets a note
+        only for a change of family or a known non-Claude model, or for a smaller window
+        than an explicit ``[1m]`` suffix promised. The ids are NOT redacted here: the requested one comes
+        from the caller, so each egress that shows this text (``subagent_report`` and
+        ``run_views``) redacts it, as it does the served id.
         """
-        from kiro_crew.model_registry import is_model_downgrade
+        from kiro_crew.agent_sdk.capabilities import capabilities_for
+        from kiro_crew.agent_sdk.provider_identity import PROVIDER_CLAUDE_CODE
+        from kiro_crew.model_registry import (
+            SESSION_PICKED_ALIASES,
+            is_family_change,
+            is_model_downgrade,
+            is_window_downgrade,
+        )
 
         requested = self.requested_model or self.model or ""
         served = self.resolved_model or ""
-        if not is_model_downgrade(requested, served):
+        # A window suffix (``opus[1m]``) does not make a family pick versioned.
+        requested_family = requested.strip().lower().partition("[")[0]
+        picked_family = self.picked_model.strip().lower().partition("[")[0]
+        if (
+            capabilities_for(self.harness_backend).provider_seam == PROVIDER_CLAUDE_CODE
+            and requested_family in SESSION_PICKED_ALIASES
+            and picked_family in ("", *SESSION_PICKED_ALIASES)
+        ):
+            if not (
+                is_window_downgrade(requested, self.picked_model, served)
+                or is_family_change(requested_family, served)
+            ):
+                return ""
+        elif not is_model_downgrade(requested, served, self.picked_model):
             return ""
         return f"model {served.strip()} (asked for {requested.strip()})"
 

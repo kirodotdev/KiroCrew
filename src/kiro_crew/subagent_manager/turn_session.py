@@ -41,6 +41,7 @@ from collections.abc import Callable
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.agent_sdk.drivers.acp_vocab import is_unpinned_pick
 from kiro_crew.agent_sdk.mcp_problems import UNATTENDED_MCP_WAIT_SECS, wait_for_declared_mcp
 from kiro_crew.chat_sandbox_floor import (
     ChatBelowSandboxFloor,
@@ -1130,6 +1131,9 @@ async def persist_spawn_records(
 ) -> None:
     """Persist the run's model provenance, cleanup identity, PID and session record, and
     fire ``subagent_spawn``, in the order a gateway restart needs them on disk."""
+    from kiro_crew import wrapper_chain
+    from kiro_crew.agent_sdk.capabilities import capabilities_of
+
     _sa = _facade()
     # Reports inherited agent (not just info.agent) so telemetry shows
     # the actual agent used for this subagent session.
@@ -1145,6 +1149,16 @@ async def persist_spawn_records(
     _spawn_model = _sa._resolved_model_of(client)
     if _spawn_model:
         info.resolved_model = _spawn_model
+    # The id the pin was applied as, read off the session's own record: a refused
+    # session/new's substitute and a later promoted fallback replace ``_model``, not it.
+    _records = [getattr(n, "picked_model", None) for n in wrapper_chain.wrapper_chain(client)]
+    _picked = next((r for r in _records if isinstance(r, str)), None)
+    if _picked is None and not info.picked_model:
+        _picked = getattr(getattr(client, "client", None), "_model", "")
+    if isinstance(_picked, str):
+        info.picked_model = "" if is_unpinned_pick(_picked) else _picked
+    # A run on the gateway default names no ``backend``, so the session says which harness it is.
+    info.harness_backend = capabilities_of(client).backend
     # Persist provenance to disk BEFORE the spawn event so a gateway restart
     # in the window between the event and the later session_id state write
     # cannot lose it — orphan recovery reads these from disk. Off-loop and
@@ -1167,6 +1181,8 @@ async def persist_spawn_records(
                 "model provenance",
                 requested_model=info.requested_model,
                 resolved_model=info.resolved_model,
+                picked_model=info.picked_model,
+                harness_backend=info.harness_backend,
                 # What a continuation after a restart keeps: the caller's own
                 # pin, not ``requested_model`` (which also holds a kind pin,
                 # role pin or routed tier), and the effort.
@@ -1210,6 +1226,8 @@ async def persist_spawn_records(
             # unavailable/AKIA-shaped pin must never reach the dashboard
             # socket raw.
             "requested_model": _sa._redact(info.requested_model),
+            "backend": info.harness_backend,
+            "picked_model": _sa._redact(info.picked_model),
             # The sub-agent's own session key (see build_subagent_snapshot):
             # lets a client fetch this node's own context-trace.
             "child_session": info.conversation_key or f"subagent:{info.id}",

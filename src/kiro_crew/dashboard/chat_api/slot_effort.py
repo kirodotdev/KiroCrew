@@ -169,7 +169,8 @@ def _pin_row_field(slot: _ChatSlot, backend: str, provider: Any = None) -> dict[
 
     Present only when the pick applies to this harness (``pin_applies``, the session
     factory's scope check) and the wire's fold (``resolve_pin_spelling``) finds a row in
-    the live session's list, else in the list this harness last advertised.
+    the live session's list, else in the list this harness last advertised. A bare
+    ``opus`` / ``sonnet`` is first folded as the session folds it.
     """
     pin = slot.model or ""
     if not pin.strip() or pin.strip().lower() == "auto":
@@ -190,9 +191,14 @@ def _pin_row_field(slot: _ChatSlot, backend: str, provider: Any = None) -> dict[
         pin, capabilities_for(backend).model_id_namespace, advertised=live
     ):
         return {}
-    row = resolve_pin_spelling(
-        pin, live or model_registry.advertised_models(model_registry_namespace(backend))
-    )
+    namespace = model_registry_namespace(backend)
+    pin_spelling = pin
+    if (
+        capabilities_for(backend).resolves_model_from_advertised_list
+        and pin in model_registry.SESSION_PICKED_ALIASES
+    ):
+        pin_spelling = model_registry.resolve_wire_model_id(pin, namespace, advertised=live)
+    row = resolve_pin_spelling(pin_spelling, live or model_registry.advertised_models(namespace))
     return {"pin_row": {"pin": pin, "row": row}} if row else {}
 
 

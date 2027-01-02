@@ -518,6 +518,9 @@ def _init_subagents(self: GatewayOrchestrator) -> None:
                 # every terminal state whose report could not be injected,
                 # not only successful completions.
                 outcome_line = _injection_notice_outcome(info)
+                picked = info.picked_model
+                if isinstance(picked, str) and picked:
+                    picked = redact_and_truncate(picked)
                 usage = format_subagent_usage(info.credits, info.elapsed)
                 slot.append(
                     "assistant",
@@ -542,6 +545,8 @@ def _init_subagents(self: GatewayOrchestrator) -> None:
                             task=task_preview,
                             requested_model=info.requested_model or info.model or "",
                             resolved_model=info.resolved_model or "",
+                            picked_model=picked,
+                            backend=info.harness_backend,
                         )
                     },
                 )

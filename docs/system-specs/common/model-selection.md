@@ -759,19 +759,81 @@ version-less alias fallback below keeps the window too: a pin with a `[1m]` mark
 or a 1M served window takes the alias's advertised `[1m]` spelling (`sonnet[1m]`)
 over the bare one, the id the seed's deduped list names.
 
-`resolve_wire_model_id` has one fallback past the spelling fold. An adapter can
-advertise a bare family alias (`fable`, `opus`) where a session stored the dotted
-provider id, and those share no normalized key. When the key compare misses, an
-advertised id that is a VERSION-LESS alias of the stored id's own registry entry
-is accepted. Versioned aliases never qualify: an entry also lists substitution
-aliases (`claude-haiku-4.5` under Sonnet), and an adapter advertising one is
-serving that other model.
+`resolve_wire_model_id` has two fallbacks past the spelling fold. First, an adapter
+can advertise a bare family alias (`fable`, `opus`) where a session stored the
+dotted provider id, and those share no normalized key. When the key compare
+misses, an advertised id that is a VERSION-LESS alias of the stored id's own
+registry entry is accepted. Versioned aliases never qualify: an entry also lists
+substitution aliases (`claude-haiku-4.5` under Sonnet), and an adapter advertising
+one is serving that other model. Second, on `claude_code` a bare `opus` or
+`sonnet` that matched nothing takes the newest advertised id of its family,
+compared by `claude-<family>-<major>[-<minor>]` (a trailing date is not a minor; a
+1M spelling wins a tie), so a versioned-only list is never sent a model it does
+not serve. `resolve_wire_model_id` takes the asking session's own list as
+`advertised=`. It keeps an id that list spells exactly, ahead of any alias fold, and uses the list
+instead of the shared cache for a bare `opus` or `sonnet`. With no session list it
+reads the shared cache.
 
-On the `claude_code` provider, `to_provider_id` sends a bare family alias (`opus`,
-`sonnet`, `haiku`, `fable`; `CLAUDE_CODE_PASSTHROUGH_ALIASES`) unchanged only when
-the claude backend advertised that alias, so the adapter resolves its own current
-model rather than the registry's versioned id. With a cold cache, or a backend that
-advertises only versioned ids, the registry fold applies.
+On the `claude_code` provider, `to_provider_id` sends a bare `opus` or `sonnet`
+(`SESSION_PICKED_ALIASES`) unchanged, and `haiku` or `fable`
+(`CLAUDE_CODE_PASSTHROUGH_ALIASES`) unchanged only when the claude backend
+advertised that alias, so the adapter resolves its own current model rather than
+the registry's versioned id. A bare `opus` or `sonnet` stays bare until the session's
+own list is known: the spawn does not fold it. After that, it resolves against that
+session's list in:
+
+- The startup push, the explicit `set_model`, and the shared runtime's `set_model`
+  and configured-model push (the provider's usability check included).
+- The warm-pool claim, the pool's own pin too. With the session's list known and
+  either side bare, the bare side folds onto that list. The two compare equal unless
+  the registry places the folded side and the other as spelled as different models,
+  so a cold or skewed shared cache does not split a bare and a versioned spelling of
+  one model. A 200K pin compares equal to a 1M request only when the shared cache
+  folds it onto the id the session serves. A session that lists nothing compares the
+  versioned side as spelled. Either case can cost one redundant `set_model`, never a
+  different model. A claim whose session list lacks the alias folds it onto the fresh
+  probe's list before the usability check.
+
+The settings-seed share check (and the shared-runtime seed in `harness/claude.py`
+`prepare_session`) runs before the session exists, so it folds against the shared
+cache and never changes the pin.
+
+Fallbacks:
+
+- A cold cache sends the pick from the session's list.
+- A session that lists nothing falls back to the shared cache.
+- With no id of the family, the alias goes to the wire as it is.
+- An unadvertised `haiku` or `fable` takes the registry fold.
+
+The registry marks which row owns a bare `opus` / `sonnet` per backend: the newest
+row lists it under `claude_code_aliases`, which only the `claude_code` index reads,
+while the older row keeps it in `aliases`, so `acp` (Kiro) still resolves bare
+`opus` to Opus 4.8 and `sonnet` to Sonnet 4.6. The website TS loader ignores
+`claude_code_aliases`, so the web chip still labels bare `opus` / `sonnet` as 4.8 /
+4.6 (known limitation). `is_model_downgrade` does not depend on it: it compares the
+served id with the id the run picked for its pin (`SubagentInfo.picked_model`, the
+model the session was first sent), and a bare `opus` / `sonnet` is not a version. The
+picked id stands in only for a request that is itself a bare `opus` / `sonnet` (a
+window suffix, `opus[1m]`, keeps it bare); a versioned or other-vendor request is
+compared as asked. On a Claude run pinned to a
+bare `opus` / `sonnet` with no picked id, or a bare one, an unknown pick hides only the
+version: the family is read off a Claude-shaped served id (`claude-<family>-…`, a
+routing prefix allowed, or a Bedrock ARN naming its model after `foundation-model/`
+or `inference-profile/`; never a row's alias list, since the Sonnet row lists
+`claude-haiku-4.5`), and a served id of another family, or a known
+non-Claude model, is still a downgrade. On any run with a bare `opus` / `sonnet` pin, Claude
+or not, so is a served id whose registry row has a known window below 1M when the pin or the
+pick carries `[1m]` (`is_window_downgrade`; the row decides, never the id's spelling, so
+`us.anthropic.claude-opus-5-5` is the 1M row). Only `us.` / `eu.` / `apac.` / `global.` and a vendor
+prefix are peeled; any other shape (another region prefix such as `au.`, a path form, an ARN) has no
+known window. The window only adds a note: when it is unknown, equal or larger, it decides
+nothing and the pin and pick without the `[1m]` suffix decide (the family-only rule on a Claude
+run with an unknown or bare pick, the registry rule elsewhere), so a suffix never removes a note
+the bare form gives. Only a bare or absent pick drops its suffix; a versioned pick
+(`global.anthropic.claude-opus-4-8[1m]`) keeps it. A Kiro run
+with no pick takes the registry rule, as before. The spawn, done and snapshot frames
+carry the pick as `picked_model`, so the live chip and the report compare with it
+([subagent](../modules/subagent.md)).
 
 Every passthrough alias is also listed on a registry row (`haiku` on
 `haiku-5.5-1m`, as `opus` and `sonnet` are on their rows), and that row answers
@@ -1397,7 +1459,9 @@ its own once the cache refreshes with a list that carries it.
   the model chips: the selection-capabilities read names the row as `pin_row`
   (`slot_effort._pin_row_field`) when the pick applies to the harness
   (`model_scope.pin_applies`) and `resolve_pin_spelling` finds it in the live session's
-  list, else in the harness's last advertised list. `displayPinnedModel` reads the pick
+  list, else in the harness's last advertised list. A bare `opus` / `sonnet` is first
+  folded as the session folds it (`fold_on_session_list`), so the row is the id the
+  wire sends. `displayPinnedModel` reads the pick
   as that row while its own list has it; nothing else about the chip changes.
 
 Member create and update validation pass the DM slot's backend to the shared

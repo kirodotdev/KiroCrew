@@ -647,6 +647,9 @@ class AcpClient:
         # Callers that bill or label a turn by the pin read this to learn the
         # pin never ran.
         self.model_pin_refused: str = ""
+        # The id the original request's pin was applied as, or ``""``: a refused
+        # ``session/new`` that adopts a substitute replaces ``_model`` but not this.
+        self.picked_model: str = ""
         # The pin a launch that takes its model as an argument left off the command
         # line, as another harness's model, or ``""``. Set by each Strands launch.
         self.model_pin_scoped_out: str = ""

@@ -58,6 +58,27 @@ CASES = [
         None,
     ),
     ("no pick", "kiro", "", None, {"acp": [ROW]}, None),
+    (
+        "bare opus, live list with 4.8 and 5.5",
+        "claude",
+        "opus",
+        ["global.anthropic.claude-opus-4-8[1m]", "global.anthropic.claude-opus-5-5[1m]"],
+        {},
+        "global.anthropic.claude-opus-5-5[1m]",
+    ),
+    (
+        "bare opus, no live list, cached 4.8 and 5.5",
+        "claude",
+        "opus",
+        None,
+        {
+            "claude_code": [
+                "global.anthropic.claude-opus-4-8[1m]",
+                "global.anthropic.claude-opus-5-5[1m]",
+            ]
+        },
+        "global.anthropic.claude-opus-5-5[1m]",
+    ),
 ]
 
 

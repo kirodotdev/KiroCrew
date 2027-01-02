@@ -8,16 +8,44 @@ from __future__ import annotations
 
 from typing import Any, cast
 
-from kiro_crew import model_scope
+from kiro_crew import model_registry, model_scope
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_MODEL_AT_LAUNCH
+from kiro_crew.agent_sdk.capabilities import MODEL_NAMESPACE_CLAUDE_CODE
 from kiro_crew.config.loader import template_model_pin
+from kiro_crew.model_registry import SESSION_PICKED_ALIASES, resolve_wire_model_id
+
+
+def _fold_bare_pins(
+    switch_model: str, comparable_pool: str | None, namespace: str, advertised: list[str]
+) -> tuple[str, str | None]:
+    """The switch id and the pool's id, a bare ``opus`` / ``sonnet`` folded onto the session's list.
+
+    With the list known, one bare side folds both sides.
+    """
+    fold_both = bool(advertised and {switch_model, comparable_pool} & SESSION_PICKED_ALIASES)
+    raw_model, raw_pin = switch_model, comparable_pool or ""
+    if fold_both or switch_model in SESSION_PICKED_ALIASES:
+        switch_model = resolve_wire_model_id(switch_model, namespace, advertised=advertised)
+    if comparable_pool and (fold_both or comparable_pool in SESSION_PICKED_ALIASES):
+        comparable_pool = resolve_wire_model_id(comparable_pool, namespace, advertised=advertised)
+        # Bare side folded, other as spelled; a warm cache may fold 200K to 1M.
+        same_model = fold_both and model_registry.same_registered_model(
+            switch_model if raw_model in SESSION_PICKED_ALIASES else raw_model,
+            comparable_pool if raw_pin in SESSION_PICKED_ALIASES else raw_pin,
+        )
+        if same_model and model_registry.catalog_key(comparable_pool) == model_registry.catalog_key(
+            switch_model
+        ):
+            comparable_pool = switch_model
+    return switch_model, comparable_pool
 
 
 async def _revalidated_pin(provider: Any, model: str, deps: Any) -> str:
     """*model* in the spelling a fresh backend answer serves it under, else ``""``.
 
-    A probe that fails or answers nothing is no evidence of entitlement, so it
-    keeps the snapshot's verdict (``""``), as the cold-start withhold does.
+    A bare ``opus`` / ``sonnet`` on Claude folds onto the fresh list first. A probe
+    that fails or answers nothing is no evidence of entitlement, so it keeps the
+    snapshot's verdict (``""``), as the cold-start withhold does.
     """
     try:
         rows = await cast(Any, provider).client.refresh_available_models()
@@ -26,9 +54,19 @@ async def _revalidated_pin(provider: Any, model: str, deps: Any) -> str:
         return ""
     if not fresh:
         return ""
+    namespace = deps.provider_model_namespace(provider)
+    if namespace == MODEL_NAMESPACE_CLAUDE_CODE and model in SESSION_PICKED_ALIASES:
+        model = resolve_wire_model_id(model, namespace, advertised=fresh)
     if not deps.model_is_unusable(model, fresh):
         return model
     return deps.resolve_pin_spelling(model, fresh, provider)
+
+
+def _forget_warm_pick(provider: Any) -> None:
+    """Clear the warm process's pin refusal and pick: this claim decides the model."""
+    client = cast(Any, provider).client
+    client.model_pin_refused = ""
+    client.picked_model = ""
 
 
 def _pool_template_pick(cfg: Any, pool_agent: str, provider: Any, deps: Any) -> str:

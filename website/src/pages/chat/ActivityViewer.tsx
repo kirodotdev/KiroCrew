@@ -401,7 +401,7 @@ function SubagentPane({ a, slot, onClick, selected }: { a: SubagentActivity; slo
           const resolvedKnown = !!a.model
           const display = a.model || a.requestedModel || ''
           if (!display) return null
-          const liveDowngrade = resolvedKnown && isModelDowngrade(a.requestedModel ?? '', a.model!)
+          const liveDowngrade = resolvedKnown && isModelDowngrade(a.requestedModel ?? '', a.model!, a.pickedModel ?? '', a.backend ?? '')
           // Requested-only (model not yet resolved): render a muted chip only
           // for the 'auto' sentinel — the user asked "whatever the server picks"
           // and that deserves a visible label. For a concrete pinned id, render

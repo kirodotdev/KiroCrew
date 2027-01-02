@@ -85,6 +85,8 @@ def single_completion_meta(
     note: str = "",
     requested_model: str = "",
     resolved_model: str = "",
+    picked_model: str = "",
+    backend: str = "",
     credits: float | None = None,
     elapsed: float | None = None,
     cost_usd: float | None = None,
@@ -112,6 +114,11 @@ def single_completion_meta(
     default to ``""`` so existing callers are unchanged and the key is simply
     absent-equivalent when a provider cannot report a model.
 
+    ``picked_model`` is the id the run's session was sent for a bare pin
+    (``opus``), the side the card's downgrade check compares with; the key
+    ``pickedModel`` is added only when it is known. ``backend`` is the harness the
+    run executed on; the key ``backend`` is added only when it is known.
+
     ``credits`` and ``elapsed`` are the run's cumulative usage, unrounded: the
     values ``format_subagent_usage`` reads for the prose line. A key is added
     only when its value is known (``emit_credits`` / ``emit_elapsed``); a reader
@@ -138,6 +145,10 @@ def single_completion_meta(
         "requestedModel": requested_model,
         "resolvedModel": resolved_model,
     }
+    if picked_model:
+        meta["pickedModel"] = picked_model
+    if backend:
+        meta["backend"] = backend
     if partial:
         meta["partial"] = True
     if start_rejected:

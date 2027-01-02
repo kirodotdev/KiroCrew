@@ -177,3 +177,154 @@ def test_a_second_1m_opus_chat_in_the_folder_shares_the_seed(tmp_path, monkeypat
 
     assert sibling._claude_settings_shared is True
     assert sibling._permission_surface_governed is True
+
+
+# ── A bare opus/sonnet pin stays the alias until the session's own list is known ──
+
+OPUS_5_5 = "global.anthropic.claude-opus-5-5[1m]"
+OPUS_4_8 = "global.anthropic.claude-opus-4-8[1m]"
+OPUS_4_7 = "global.anthropic.claude-opus-4-7[1m]"
+
+
+def _claude_session(model):
+    from kiro_crew.acp.client import ACP_BACKEND_CLAUDE, AcpClient
+
+    client = AcpClient(acp_backend=ACP_BACKEND_CLAUDE)
+    client._session_id = "sess-1"
+    client._model = model
+    client._install_idle_reader = lambda: None
+    return client
+
+
+def _accepting_set_config_option(client, applied, accepted):
+    from kiro_crew.acp.client import AcpError
+
+    async def _set_config_option(config_id, value):
+        applied.append((config_id, value))
+        if value not in accepted:
+            raise AcpError(f"Invalid value for config option model: {value}")
+
+    client.set_config_option = _set_config_option
+
+
+async def _spawn_capture_apply(client, session_models, monkeypatch, tmp_path):
+    """resolve_spawn, the session's own capture, then the startup push."""
+    from kiro_crew.acp.client import ACP_BACKEND_CLAUDE
+    from kiro_crew.acp.harness import SpawnContext
+    from kiro_crew.acp.harness import claude as claude_mod
+    from kiro_crew.acp.harness import process_adapter_for
+    from kiro_crew.agent_sdk.drivers.acp import forget_cached_resolution
+
+    async def _prepare(session, argv):
+        return None
+
+    monkeypatch.setattr(claude_mod, "prepare_claude_session", _prepare)
+    monkeypatch.setattr(
+        claude_mod, "_resolve_claude_acp_bin", lambda: (["/opt/bin/claude-agent-acp"], "")
+    )
+    ctx = SpawnContext(
+        agent="kirocrew", work_dir=tmp_path, model=None, environ={}, home=tmp_path, session=client
+    )
+    forget_cached_resolution(ACP_BACKEND_CLAUDE)
+    try:
+        await process_adapter_for(ACP_BACKEND_CLAUDE).resolve_spawn(ctx)
+    finally:
+        forget_cached_resolution(ACP_BACKEND_CLAUDE)
+    after_spawn = client._model
+    if session_models:
+        client._capture_available_models(
+            {"models": {"availableModels": [{"modelId": m, "name": m} for m in session_models]}}
+        )
+    await client._apply_startup_model()
+    return after_spawn
+
+
+@pytest.mark.asyncio
+async def test_bare_opus_takes_the_sessions_only_opus_when_the_cache_names_a_newer_one(
+    monkeypatch, tmp_path
+):
+    _advertise(monkeypatch, [OPUS_5_5])
+    client = _claude_session("opus")
+    applied = []
+    _accepting_set_config_option(client, applied, {OPUS_4_8})
+
+    after_spawn = await _spawn_capture_apply(client, [OPUS_4_8], monkeypatch, tmp_path)
+
+    assert after_spawn == "opus"
+    assert applied == [("model", OPUS_4_8)]
+    assert client.model_pin_refused == ""
+
+
+@pytest.mark.asyncio
+async def test_bare_opus_takes_the_sessions_newest_over_an_older_cache(monkeypatch, tmp_path):
+    _advertise(monkeypatch, [OPUS_4_7])
+    client = _claude_session("opus")
+    applied = []
+    _accepting_set_config_option(client, applied, {OPUS_4_7, OPUS_4_8})
+
+    await _spawn_capture_apply(client, [OPUS_4_7, OPUS_4_8], monkeypatch, tmp_path)
+
+    assert applied == [("model", OPUS_4_8)]
+    assert client.model_pin_refused == ""
+
+
+@pytest.mark.asyncio
+async def test_bare_opus_on_a_cold_cache_takes_the_pick_from_the_sessions_list(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(mr, "_ADVERTISED_MODELS", {})
+    client = _claude_session("opus")
+    applied = []
+    _accepting_set_config_option(client, applied, {OPUS_4_7, OPUS_4_8})
+
+    await _spawn_capture_apply(client, [OPUS_4_7, OPUS_4_8], monkeypatch, tmp_path)
+
+    assert applied == [("model", OPUS_4_8)]
+    assert client.model_pin_refused == ""
+
+
+@pytest.mark.asyncio
+async def test_bare_opus_is_sent_bare_when_the_session_advertises_the_alias(monkeypatch, tmp_path):
+    _advertise(monkeypatch, [OPUS_5_5])
+    client = _claude_session("opus")
+    applied = []
+    _accepting_set_config_option(client, applied, {"opus", "sonnet", "haiku"})
+
+    await _spawn_capture_apply(client, ["opus", "sonnet", "haiku"], monkeypatch, tmp_path)
+
+    assert applied == [("model", "opus")]
+    assert client.model_pin_refused == ""
+
+
+@pytest.mark.asyncio
+async def test_bare_opus_falls_back_to_the_shared_cache_when_the_session_lists_nothing(
+    monkeypatch, tmp_path
+):
+    _advertise(monkeypatch, [OPUS_5_5])
+    client = _claude_session("opus")
+    applied = []
+    _accepting_set_config_option(client, applied, {OPUS_5_5})
+
+    # session/new carried no models at all.
+    await _spawn_capture_apply(client, [], monkeypatch, tmp_path)
+
+    assert applied == [("model", OPUS_5_5)]
+    assert client.model_pin_refused == ""
+
+
+@pytest.mark.asyncio
+async def test_set_model_resolves_a_bare_opus_against_the_sessions_list(monkeypatch, tmp_path):
+    _advertise(monkeypatch, [OPUS_5_5, OPUS_4_8])
+    from kiro_crew.acp.client import ACP_BACKEND_CLAUDE, AcpClient
+
+    client = AcpClient(acp_backend=ACP_BACKEND_CLAUDE, work_dir=tmp_path)
+    client._session_id = "sess-1"
+    client._available_models = [{"modelId": OPUS_4_8, "name": OPUS_4_8}]
+    client._write_settings_seed = lambda: None
+    applied = []
+    _accepting_set_config_option(client, applied, {OPUS_4_8})
+
+    await client.set_model("opus")
+
+    assert applied == [("model", OPUS_4_8)]
+    assert client._model == OPUS_4_8

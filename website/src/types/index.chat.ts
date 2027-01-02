@@ -793,6 +793,10 @@ export interface SubagentActivity {
    *  compared against `model` via `isModelDowngrade` to render the amber chip on
    *  the live card (#5326). */
   requestedModel?: string
+  /** Id the run's backend picked for a bare pin (`picked_model` on the frames); `isModelDowngrade` compares it with `model`. */
+  pickedModel?: string
+  /** Backend the run executes on (`claude`, ...); decides how a bare `opus`/`sonnet` pin is judged. */
+  backend?: string
   /** The sub-agent's OWN session key, where it writes its per-turn context
    *  rows. Carried on the `subagent_spawn`/`subagent_done`/snapshot frames
    *  (backend `conversation_key or subagent:<id>`). The Session Breakdown tree

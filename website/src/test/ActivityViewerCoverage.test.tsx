@@ -57,7 +57,7 @@ import { countDiffStats } from '../utils/diffLineCounts'
 import { api } from '../api/client'
 import { ApiError } from '../api/apiError'
 import { createTestStore } from './helpers'
-import { openActivityToTab, selectSubagent, selectSlotPendingSpawnApprovals, markSubagentApprovalGone } from '../store/chatSlice'
+import { openActivityToTab, selectSubagent, selectSlotPendingSpawnApprovals, markSubagentApprovalGone, sseSubagentSpawn, setActiveSlot } from '../store/chatSlice'
 import { __resetPanelTabs } from '../hooks/usePanelTabs'
 import type { SubagentActivity, ToolActivity, Artifact } from '../types'
 import type { ExtractedLink } from '../utils/extractChatLinks'
@@ -1335,6 +1335,137 @@ describe('ActivityViewer — live model downgrade flag (#5326)', () => {
     const label = chip.getAttribute('aria-label') || ''
     expect(label).toContain('claude-opus-4.8')
     expect(label).toContain('claude-opus-4.7')
+  })
+
+  it('shows no amber chip for a bare opus pin served 5.6 on the Claude backend with no picked id', () => {
+    renderPanel(
+      <ActivityViewer
+        {...baseProps}
+        view="subagents"
+        subagents={{
+          s1: mkAgent('s1', {
+            status: 'running',
+            model: 'claude-opus-5.6',
+            requestedModel: 'opus',
+            backend: 'claude',
+          }),
+        }}
+      />,
+    )
+    const chip = screen.getByTestId('subagent-model')
+    expect(chip.className).not.toContain('text-warn')
+    expect(chip.className).toContain('text-accent')
+  })
+
+  it('still shows the amber chip for the same bare opus pin on Kiro (empty backend)', () => {
+    renderPanel(
+      <ActivityViewer
+        {...baseProps}
+        view="subagents"
+        subagents={{
+          s1: mkAgent('s1', {
+            status: 'running',
+            model: 'claude-opus-5.6',
+            requestedModel: 'opus',
+            backend: '',
+          }),
+        }}
+      />,
+    )
+    expect(screen.getByTestId('subagent-model').className).toContain('text-warn')
+  })
+
+  it('shows the amber chip for a bare opus pin on Claude when the served id names another family', () => {
+    renderPanel(
+      <ActivityViewer
+        {...baseProps}
+        view="subagents"
+        subagents={{
+          s1: mkAgent('s1', {
+            status: 'running',
+            model: 'claude-sonnet-5-5',
+            requestedModel: 'opus',
+            backend: 'claude',
+          }),
+        }}
+      />,
+    )
+    expect(screen.getByTestId('subagent-model').className).toContain('text-warn')
+  })
+
+  it('shows the amber chip for a bare sonnet pin on Claude served Haiku 4.5', () => {
+    renderPanel(
+      <ActivityViewer
+        {...baseProps}
+        view="subagents"
+        subagents={{
+          s1: mkAgent('s1', {
+            status: 'running',
+            model: 'claude-haiku-4.5',
+            requestedModel: 'sonnet',
+            backend: 'claude',
+          }),
+        }}
+      />,
+    )
+    expect(screen.getByTestId('subagent-model').className).toContain('text-warn')
+  })
+
+  it('judges the live row by the picked id the frame carried', () => {
+    renderPanel(
+      <ActivityViewer
+        {...baseProps}
+        view="subagents"
+        subagents={{
+          s1: mkAgent('s1', {
+            status: 'running',
+            model: 'claude-opus-4.8',
+            requestedModel: 'opus',
+            backend: 'claude',
+            pickedModel: 'claude-opus-5.5',
+          }),
+        }}
+      />,
+    )
+    expect(screen.getByTestId('subagent-model').className).toContain('text-warn')
+  })
+
+  it('hides the note when the picked id matches the served version', () => {
+    renderPanel(
+      <ActivityViewer
+        {...baseProps}
+        view="subagents"
+        subagents={{
+          s1: mkAgent('s1', {
+            status: 'running',
+            model: 'claude-opus-5.5',
+            requestedModel: 'opus',
+            backend: 'claude',
+            pickedModel: 'claude-opus-5.5',
+          }),
+        }}
+      />,
+    )
+    const chip = screen.getByTestId('subagent-model')
+    expect(chip.className).not.toContain('text-warn')
+    expect(chip.className).toContain('text-accent')
+  })
+
+  it('carries the spawn frame picked_model onto the live row', () => {
+    const store = createTestStore()
+    store.dispatch(setActiveSlot(SLOT))
+    store.dispatch(
+      sseSubagentSpawn({
+        slot: SLOT, id: 's1', task: 'review the diff', agent: 'ag-s1',
+        requested_model: 'opus', backend: 'claude', model: 'claude-opus-4.8',
+        picked_model: 'claude-opus-5.5',
+      }),
+    )
+    renderPanel(
+      <ActivityViewer {...baseProps} view="subagents" subagents={store.getState().chat.subagents} />,
+      store,
+    )
+    expect(screen.getByTestId('subagent-model').className).toContain('text-warn')
   })
 
   it('shows normal chip when requestedModel is absent', () => {

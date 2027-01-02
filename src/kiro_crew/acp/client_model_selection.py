@@ -13,7 +13,7 @@ Instance fields written: ``_acp_config_options``, ``_activated_model``,
 ``_available_models_captured_at``, ``_available_models_probe_confirmed``,
 ``_entitlement_probe_inflight``, ``_last_substitution_model``, ``_mode_frame_awaited``,
 ``_mode_frame_superseded``, ``_model``, ``_modes_advertised``, ``_resolved_model_id``,
-``model_pin_partial``, ``model_pin_refused``.
+``model_pin_partial``, ``model_pin_refused``, ``picked_model``.
 
 Instance fields read: ``_acp_backend``, ``_agent``, ``_channel_id``,
 ``_derived_spec_snapshot``, ``_engine_fallback``, ``_extra_env``, ``_mcp_gateway_overlay``,
@@ -288,7 +288,9 @@ async def set_model(self: AcpClient, model_id: str) -> None:
         # the fold happened only at spawn, so a pooled runtime claimed for a
         # 4.8 chat could send the base id and silently serve 200K. Capability-
         # gated + namespace-keyed so any future member gets the same fold.
-        model_id = model_registry.resolve_wire_model_id(model_id, self._model_registry_namespace)
+        model_id = model_registry.resolve_wire_model_id(
+            model_id, self._model_registry_namespace, advertised=self._advertised_model_ids()
+        )
     # An advisory belongs to the request that emitted it.  A clean explicit
     # switch must not inherit the served-model attribution from startup.
     self._last_substitution_model = None
@@ -300,6 +302,7 @@ async def set_model(self: AcpClient, model_id: str) -> None:
             {"sessionId": self._session_id, "modelId": model_id},
         )
     self._model = model_id
+    self.picked_model = model_id
     self.model_pin_refused = ""
     self._resolved_model_id = self._last_substitution_model or model_id
     # The switch is what the session runs next, so the next prompt must not
@@ -907,6 +910,7 @@ async def _apply_startup_model(self: AcpClient) -> None:
         # The launch passed the pin as an argument (the adapter's own model
         # scoping applies there); nothing is sent on the wire.
         self._resolved_model_id = self._model or DEFAULT_MODEL
+        self.picked_model = self._model
         logger.info("ACP model: %s (a launch argument)", self._model or "auto")
         return
     if not self._model or self._model == DEFAULT_MODEL:
@@ -944,7 +948,7 @@ async def _apply_startup_model(self: AcpClient) -> None:
         return
     if self._uses_advertised_model_selection:
         self._model = model_registry.resolve_wire_model_id(
-            self._model, self._model_registry_namespace
+            self._model, self._model_registry_namespace, advertised=advertised
         )
     if self._is_kiro and self._model_is_unusable(self._model):
         # A literal miss can be a stale ``<namespace>::`` qualifier on a
@@ -1026,6 +1030,9 @@ async def _apply_startup_model(self: AcpClient) -> None:
     # session/new reports the backend default before an explicit override.
     # A config-option advisory may have substituted the served model.
     self._resolved_model_id = self._last_substitution_model or self._model
+    # A substitute adopted after a refused session/new is the retry's model, not the pick.
+    if not getattr(self, "_adopted_substitute_model", None):
+        self.picked_model = self._model
     logger.info("ACP model: %s", self._model)
 
 

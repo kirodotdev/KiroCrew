@@ -99,6 +99,16 @@ class TestMetaHelperShapes:
         assert m["requestedModel"] == "claude-opus-4.8"
         assert m["resolvedModel"] == "claude-opus-4.7"
 
+    def test_single_carries_the_backend_only_when_known(self) -> None:
+        # The card's downgrade check reads the backend: Claude with no picked id
+        # names no version. Kiro and older records leave the key out.
+        m = single_completion_meta(agent_id="a1", outcome=OUTCOME_OK, backend="claude")
+        assert m["backend"] == "claude"
+        assert "backend" not in single_completion_meta(agent_id="a1", outcome=OUTCOME_OK)
+        assert "backend" not in single_completion_meta(
+            agent_id="a1", outcome=OUTCOME_OK, backend=""
+        )
+
     def test_single_model_fields_default_empty_when_unknown(self) -> None:
         # A provider that cannot report a served model leaves both "" — the card
         # must treat that as "don't show", never as a wildcard.

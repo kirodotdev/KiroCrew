@@ -13,8 +13,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from kiro_crew.dashboard.ws import build_subagent_snapshot
 from kiro_crew.execution_context import execution_for_store
 from kiro_crew.subagent import SubagentInfo, SubagentManager
+from kiro_crew.subagent_manager import turn_session
+from kiro_crew.subagent_persistence import create_agent_folder, read_state, update_state
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 # ``SubagentManager.spawn`` refuses while the host looks short of memory, which
@@ -1680,3 +1683,151 @@ def test_no_on_loop_update_state_inside_a_coroutine() -> None:
         "`_write_state_off_loop`, which also drains the worker on cancellation"
         "."
     )
+
+
+@pytest.fixture
+def registry(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The run registry below *tmp_path*, on the module that reads it.
+
+    The shared ``agent_root`` fixture patches ``subagent_persistence``, but the reads go
+    through ``subagent_persistence_layout``, so it does not redirect them.
+    """
+    root = tmp_path / "subagents"
+    root.mkdir()
+    monkeypatch.setattr("kiro_crew.subagent_persistence_layout._SUBAGENTS_DIR", root)
+    return root
+
+
+def _pinned_client(model: str) -> MagicMock:
+    """A session client whose inner ACP client was sent *model* for its pin."""
+    client = MagicMock()
+    client.served_model = ""
+    client.client._model = model
+    return client
+
+
+async def _persist_spawn(client: Any, agent_id: str) -> SubagentInfo:
+    """Run the real ``persist_spawn_records`` for a run whose folder exists on disk."""
+    manager = SubagentManager(
+        sessions=_mock_sessions(served_model=""),
+        ctx_builder=_mock_ctx_builder(),
+        is_yolo=lambda: True,
+    )
+    info = SubagentInfo(execution_context=execution_for_store(""), id=agent_id, task="pick task")
+    create_agent_folder(agent_id, task="pick task", parent_session="dashboard:default")
+    manager._agents[info.id] = info
+    with patch("kiro_crew.subagent.sel"):
+        await turn_session.persist_spawn_records(
+            manager._run_events, info, f"subagent:{info.id}", "", client
+        )
+    return info
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("agent_id", "sent", "stored"),
+    [("pick01", "claude-opus-5-5[1m]", "claude-opus-5-5[1m]"), ("pick02", "auto", "")],
+    ids=["pinned-pick", "auto-is-unknown"],
+)
+async def test_a_spawn_pick_is_persisted_to_state_json(
+    registry: Any, agent_id: str, sent: str, stored: str
+) -> None:
+    """The id the session was sent for reaches ``state.json``; ``auto`` is stored as ``""``."""
+    info = await _persist_spawn(_pinned_client(sent), agent_id)
+    assert info.picked_model == stored
+    state = read_state(info.id)
+    assert state is not None and state["picked_model"] == stored
+
+
+@pytest.mark.asyncio
+async def test_a_stored_pick_reaches_the_orphan_notice_card(registry: Any) -> None:
+    """A restart's orphan notice reads ``picked_model`` back from ``state.json`` onto the card."""
+    create_agent_folder("pick03", task="pick task", parent_session="dashboard:default")
+    update_state("pick03", picked_model="claude-opus-5-5[1m]")
+    manager = SubagentManager(
+        sessions=_mock_sessions(served_model=""),
+        ctx_builder=_mock_ctx_builder(),
+        is_yolo=lambda: True,
+    )
+    state = read_state("pick03")
+    assert state is not None
+    with (
+        patch("kiro_crew.subagent.has_dashboard_surface", return_value=True),
+        patch.object(
+            manager, "_try_inject_orphan_notification", AsyncMock(return_value=False)
+        ) as inject,
+    ):
+        await manager._notify_orphan("pick03", state, False)
+    row_meta = inject.await_args.args[2]
+    assert row_meta["pickedModel"] == "claude-opus-5-5[1m]"
+
+
+@pytest.mark.asyncio
+async def test_a_later_turn_keeps_the_first_picked_model(registry: Any) -> None:
+    """A promoted engine fallback rewrites the live pick; a later turn keeps the first one."""
+    manager = SubagentManager(
+        sessions=_mock_sessions(served_model=""),
+        ctx_builder=_mock_ctx_builder(),
+        is_yolo=lambda: True,
+    )
+    info = SubagentInfo(execution_context=execution_for_store(""), id="pick04", task="pick task")
+    create_agent_folder("pick04", task="pick task", parent_session="dashboard:default")
+    manager._agents[info.id] = info
+    with patch("kiro_crew.subagent.sel"):
+        await turn_session.persist_spawn_records(
+            manager._run_events,
+            info,
+            "subagent:pick04",
+            "",
+            _pinned_client("claude-opus-5-5[1m]"),
+        )
+        await turn_session.persist_spawn_records(
+            manager._run_events,
+            info,
+            "subagent:pick04",
+            "",
+            _pinned_client("claude-sonnet-5-5[1m]"),
+        )
+    assert info.picked_model == "claude-opus-5-5[1m]"
+    state = read_state("pick04")
+    assert state is not None and state["picked_model"] == "claude-opus-5-5[1m]"
+
+
+@pytest.mark.asyncio
+async def test_a_default_backend_claude_run_records_its_harness(registry: Any) -> None:
+    """A run on the default Claude backend names no backend of its own, so the session's harness is recorded."""
+    from kiro_crew.agent_sdk.capabilities import capabilities_for
+
+    client = _pinned_client("opus")
+    client.capabilities = capabilities_for("claude")
+    info = await _persist_spawn(client, "pick05")
+    info.requested_model = "opus"
+    info.resolved_model = "claude-opus-5-6"
+    assert info.served_model_downgrade == ""
+    assert info.backend is None
+    assert info.harness_backend == "claude"
+    state = read_state(info.id)
+    assert state is not None and state["harness_backend"] == "claude"
+    assert build_subagent_snapshot(info)["backend"] == "claude"
+
+
+@pytest.mark.asyncio
+async def test_a_stored_harness_reaches_the_orphan_notice_card(registry: Any) -> None:
+    """A restart's orphan notice reads ``harness_backend`` back from ``state.json`` onto the card."""
+    create_agent_folder("pick06", task="pick task", parent_session="dashboard:default")
+    update_state("pick06", harness_backend="claude")
+    manager = SubagentManager(
+        sessions=_mock_sessions(served_model=""),
+        ctx_builder=_mock_ctx_builder(),
+        is_yolo=lambda: True,
+    )
+    state = read_state("pick06")
+    assert state is not None
+    with (
+        patch("kiro_crew.subagent.has_dashboard_surface", return_value=True),
+        patch.object(
+            manager, "_try_inject_orphan_notification", AsyncMock(return_value=False)
+        ) as inject,
+    ):
+        await manager._notify_orphan("pick06", state, False)
+    assert inject.await_args.args[2]["backend"] == "claude"
