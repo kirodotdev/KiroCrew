@@ -876,6 +876,13 @@ events key. A `tools/call` naming an argument the tool does not declare is
 refused with the list of arguments it takes; the SDK would otherwise drop the
 argument and run the call.
 
+The Slack server also takes the host's UI key (`CHANNEL_UI_KEYS`, audience `ui` in
+`kirocrew_channel_kit.guard.Keys`). A UI key lists and calls only the tools marked for
+that audience, `post_private_line` today (`private_line.py`, the edition's message gate
+under Inbound): no model tool, no harness tool such as `set_posting`, and no `events/*`.
+A bot's action or events key neither lists nor calls a UI tool, and a server started
+without `CHANNEL_UI_KEYS` takes no UI caller.
+
 One Slack server owns its state directory: it holds an exclusive lock on
 `<state dir>/server.lock` for its life and refuses to start while another holds it
 (the host's back-off retries), and it exits when its parent, the channel
@@ -1015,6 +1022,60 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   the session took the event, and drops a re-delivered `eventId`. A gateway
   restart resumes from that cursor. When a harness speaks MCP Events the shim is
   the piece to remove; the server interface stays.
+- **The edition's message gate** (`channel_host/message_gate.py`). An edition's
+  `SlackEnterpriseGate.intercept_message` ([platform-context](platform-context.md), Slack
+  message-gate seams) judges a Slack channel server's events as it judges the built-in
+  Slack's. The host's `deliver` (`boot.py`) asks it, through
+  `slack/message_gate.py::turn_admitted`, for every event of an entry whose `channels`
+  member is `slack`: a message, a button press, a reaction, and a bot's post too. It asks
+  after the policy, the posture and the Bot's own conversation list, and before the bot-turn
+  limit and everything else that posts or starts something. Only `PROCESS` goes on. On any
+  other answer, a gate that raises included, the event is taken off the queue, starts no
+  turn and leaves one `slack.message.intercept` denied row (`entry=channel_server`). The
+  person writes again once the gate lets them in. Each event is asked about once for the
+  same facts (the last 2,000 answers are kept, under a digest of the server, the Bot, the
+  event id, the conversation, the sender and the two facts below), so a held message that
+  is tried again every few seconds posts no second line, and one from the owner is asked about again after
+  its server restarts, when nothing proves who wrote it. A Stop never asks. The gate is
+  handed the gateway's orchestrator with two things of its own. The first is `channel_event`
+  (`message_gate.ChannelEvent`): `by_owner`, the owner check of "Whose message" below on a
+  live post of a person's own, on an entry that talks to real Slack (`CHANNEL_REAL=1`; a
+  stand-in proves nothing), and `addressed`, true for a direct message and an @mention of
+  the Bot, and false for any other message, a reaction and a button press. The built-in
+  Slack asks the gate only about a person the owner allowed and, unless a channel is set to
+  answer everything, a message the Bot was spoken to in; a Bot may hear everyone in a
+  channel (`*`), and every message there. So a gate that answers with something of the
+  owner's, a sign-in link say, sends it only when `by_owner` is true, and posts nothing for
+  a message that is not `addressed`. `by_owner` is also false for what cannot be proven (no
+  owner id known, a message that waited over a restart), so a line to anyone else says what
+  the owner does next. The second is the Bot's own connection as its `slack`, which has
+  `post_message` and `post_ephemeral` and nothing else. Both call the server's UI tool
+  `post_private_line` (`kirocrew_channel_slack/private_line.py`): a plain message in a
+  one-to-one direct message, `chat.postEphemeral` for the named person anywhere else, in the
+  thread the person wrote in, and a refusal when a line outside a direct message names
+  nobody. Each line leaves one `slack.message.private_line` row, `ok` or `error`, with the
+  server and the conversation and never the text. A UI tool, because a bot's action key has
+  its text scrubbed, which would cut a one-time link; the conversation policy is asked for
+  it as for every tool. A plain message stays in the direct message's history and comes back
+  as an event, and the Bot must not get the line. So it is one section block whose
+  `block_id` is `kirocrew_private_line`, up to Slack's 3,000 characters, with link previews
+  off, and the message's `text`, which a search, a notification and `socket-journal.jsonl`
+  (a sandboxed chat can read it) carry, only says that there is a private message.
+  `without_lines` takes a marked block, and an attachment that holds one, out of what
+  `read_history`, `read_thread` and the stand-in's search answer. It is in
+  `channel_host/private_line.py`, since the relay below uses it too and `kiro_crew` never
+  imports the server's package. It goes by the block's exact name, so no form of link passes
+  it, and a message that only mentions the name stays whole. The relay carries no direct
+  message, but a person can forward the line into a channel it does carry, so
+  `BotRelay.take` takes it out before the relay's journal (an agent can read that file) gets
+  the event. Slack lets an app edit whatever the app
+  posted, the line included, so for a direct message `update_message` first asks Slack for
+  that message (`private_line.check_edit`) and refuses a marked one, or an answer without
+  exactly that id; the Bot's own posts stay editable. Posting can be turned off during that
+  read, so the grant is asked again before the edit. Nothing is remembered for this, so it
+  holds after a restart and when the other server takes over. The Rust build has the same
+  tool, reads and refusals. The public default answers `PROCESS`, so nothing here refuses or
+  posts.
 - **Whose message.** In plain words: while the Bot's chat is on Trust or YOLO,
   anyone on the Bot's allowed senders list can run tools with no approval, as
   the owner can from the dashboard. An id written in the list is followed
@@ -1140,10 +1201,10 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   post (`socket_feed.message_update` reads the event's `bot_id`, `app_id` and
   `bot_profile`).
 
-  The owner's id only picks the label on the line the model reads
-  (`deliver.owner_message`, `event_text(owner=...)`): it never decides what a
-  turn may take. The gateway hands the host the owner check at
-  start (`start_channel_host(orch, permitted, is_owner)`), asked with the entry's
+  The owner's id picks the label on the line the model reads
+  (`deliver.owner_message`, `event_text(owner=...)`) and tells an edition's message gate
+  (Inbound, above) whose message it is: it never decides what a turn may take. The
+  gateway hands the host the owner check at start (`start_channel_host(orch, permitted, is_owner)`), asked with the entry's
   `channel_type`, the sender id and the vouched workspace for each message: it
   answers yes only for `slack`, the built-in Slack's own owner check
   (`slack.handler.is_owner`: the id `KIROCREW_OWNER_ID` holds, or the same
@@ -1168,9 +1229,10 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   matched only in the one workspace the owner's own token named. An unset or
   malformed id, another chat app, or a page that proved no workspace names
   nobody; an entry that names no owner id answers exactly as before.
-  The host asks it only for a message whose turn already follows the grants. No
-  saved owner id, another chat app, another workspace, or a built-in Slack that
-  is not connected (on an entry with no owner id of its own) heads the line
+  The label is given only to a message whose turn already follows the grants; the
+  edition's message gate (above) reads the same answer for every live post of a
+  person's own. No saved owner id, another chat app, another workspace, or a built-in
+  Slack that is not connected (on an entry with no owner id of its own) heads the line
   `allowed sender` instead. A display name and
   the text are never read for either answer. The default check names nobody.
 - **A reply goes free.** The recorded decision

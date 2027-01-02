@@ -221,7 +221,7 @@ def _bot(server: str, name: object, raw: object) -> BotSpec | None:
     ):
         _bad(server, f"bot {name!r}: allow_conversations must be a list of conversation ids")
         return None
-    # An unreadable owner id names nobody and keeps the bot: it only picks a label.
+    # An unreadable owner id names nobody and keeps the bot: it grants nothing.
     owner_id = raw.get("owner_id", "")
     if not isinstance(owner_id, str) or len(owner_id) > _USER_ID_MAX:
         logger.warning(
