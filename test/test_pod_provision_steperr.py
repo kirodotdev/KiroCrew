@@ -277,7 +277,7 @@ class TestOnlyTheTerminalFailureIsNamed:
         def fake_run(cmd: list[str], cwd: Path, env: dict | None = None) -> int:
             calls.append(cmd)
             idx = next(counter)
-            if materialize is not None and cmd[1:3] == ["-m", "venv"]:
+            if materialize is not None and cmd[1:4] == ["-P", "-m", "venv"]:
                 materialize.parent.mkdir(parents=True, exist_ok=True)
                 materialize.write_text("#!/bin/sh\n")
                 materialize.chmod(0o755)

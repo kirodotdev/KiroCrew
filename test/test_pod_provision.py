@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import subprocess
 import sys
 import types
 from pathlib import Path
@@ -29,6 +30,7 @@ from conftest import host_abs
 from kiro_crew import env as env_mod
 from kiro_crew import platform_compat
 from kiro_crew.pod import provision as prov
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 def _npm(*args: str) -> list[str]:
@@ -69,7 +71,7 @@ class TestProvisionBuildPaths:
         monkeypatch.setattr(prov, "_find_uv", lambda: None)
 
         def fake_run(cmd: list[str], cwd: Path, env: dict | None = None) -> int:
-            if cmd[1:3] == ["-m", "venv"]:
+            if cmd[1:4] == ["-P", "-m", "venv"]:
                 b = prov.venv_bin(co)
                 b.parent.mkdir(parents=True, exist_ok=True)
                 b.write_text("#!/bin/sh\n")
@@ -96,7 +98,7 @@ class TestProvisionBuildPaths:
 
         def fake_run(cmd: list[str], cwd: Path, env: dict | None = None) -> int:
             calls.append(cmd)
-            if cmd[1:3] == ["-m", "venv"]:
+            if cmd[1:4] == ["-P", "-m", "venv"]:
                 b = prov.venv_bin(co)
                 b.parent.mkdir(parents=True, exist_ok=True)
                 b.write_text("#!/bin/sh\n")
@@ -105,7 +107,7 @@ class TestProvisionBuildPaths:
 
         monkeypatch.setattr(prov, "_run", fake_run)
         assert prov.ensure_venv(co) is True
-        assert calls[0][1:3] == ["-m", "venv"], "pip path must run first, not uv"
+        assert calls[0][1:4] == ["-P", "-m", "venv"], "pip path must run first, not uv"
         assert not any(Path(c[0]).name in ("uv", "uv.exe") for c in calls), calls
 
     def test_a_uv_that_cannot_be_executed_falls_back_to_pip(
@@ -126,7 +128,7 @@ class TestProvisionBuildPaths:
             calls.append(cmd)
             if Path(cmd[0]).name == "uv":
                 raise PermissionError(13, "Permission denied", cmd[0])
-            if cmd[1:3] == ["-m", "venv"]:
+            if cmd[1:4] == ["-P", "-m", "venv"]:
                 b = prov.venv_bin(co)
                 b.parent.mkdir(parents=True, exist_ok=True)
                 b.write_text("#!/bin/sh\n")
@@ -136,7 +138,7 @@ class TestProvisionBuildPaths:
         monkeypatch.setattr(prov, "_run", fake_run)
         assert prov.ensure_venv(co) is True
         assert Path(calls[0][0]).name == "uv", "uv was attempted first"
-        assert calls[1][1:3] == ["-m", "venv"], "pip path ran after the spawn failure"
+        assert calls[1][1:4] == ["-P", "-m", "venv"], "pip path ran after the spawn failure"
 
     def test_ensure_venv_prefers_uv_with_shared_cache_flags(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -204,7 +206,7 @@ class TestProvisionBuildPaths:
             if cmd[:2] == ["/opt/bin/uv", "pip"]:
                 seen.append(("uv-pip", marker.exists()))
                 return 1  # e.g. resolver failure
-            if cmd[1:3] == ["-m", "venv"]:
+            if cmd[1:4] == ["-P", "-m", "venv"]:
                 seen.append(("py-venv", marker.exists()))
                 b = prov.venv_bin(co)
                 b.parent.mkdir(parents=True, exist_ok=True)
@@ -697,7 +699,7 @@ class TestProvisionDependencyInstall:
 
         def fake_run(cmd: list[str], cwd: Path, env: dict | None = None) -> int:
             calls.append(cmd)
-            if cmd[1:3] == ["-m", "venv"]:
+            if cmd[1:4] == ["-P", "-m", "venv"]:
                 # Materialize the venv entry point at the layout THIS platform
                 # actually uses, so has_venv() and the pod runtime agree.
                 b = prov.venv_bin(co)
@@ -796,8 +798,64 @@ class TestProvisionDependencyInstall:
         monkeypatch.setattr(prov, "_run", self._venv_seeding_run(co, calls, group_fails=True))
         assert prov.ensure_venv(co) is True
         assert any("--group" in c for c in calls)  # attempted --group dev
-        pip = str(prov.venv_bin_dir(co) / ("pip.exe" if platform_compat.IS_WINDOWS else "pip"))
-        assert [pip, "install", "--editable", str(co)] in calls  # then fell back
+        pip = [str(prov._venv_python(co)), "-P", "-m", "pip"]
+        assert [*pip, "install", "--editable", str(co)] in calls  # then fell back
+
+    def test_windows_upgrades_pip_through_the_venv_python(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        co = tmp_path / "wt"
+        co.mkdir()
+        monkeypatch.delenv(prov.USE_UV_ENV, raising=False)
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(prov, "_find_python", lambda version="3.12": "/usr/bin/python3.12")
+        calls: list[list[str]] = []
+        monkeypatch.setattr(prov, "_run", self._venv_seeding_run(co, calls))
+        assert prov.ensure_venv(co) is True
+        python = str(co / ".venv" / "Scripts" / "python.exe")
+        pip_calls = [c for c in calls if c[1:4] != ["-P", "-m", "venv"]]
+        assert pip_calls[0] == [python, "-P", "-m", "pip", "install", "--quiet", "--upgrade", "pip"]
+        assert all(c[:4] == [python, "-P", "-m", "pip"] for c in pip_calls), pip_calls
+
+    def test_a_module_in_the_checkout_does_not_shadow_venv_or_pip(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        co = tmp_path / "wt"
+        co.mkdir()
+        for name in ("venv", "pip"):
+            marker = tmp_path / f"shadowed-{name}"
+            (co / f"{name}.py").write_text(
+                f"open({str(marker)!r}, 'w').close()\n", encoding="utf-8"
+            )
+        monkeypatch.delenv(prov.USE_UV_ENV, raising=False)
+        monkeypatch.delenv("PYTHONSAFEPATH", raising=False)
+        monkeypatch.delenv("PYTHONPATH", raising=False)
+        monkeypatch.setattr(prov, "_find_uv", lambda: None)
+        monkeypatch.setattr(prov, "_find_python", lambda version="3.12": "/usr/bin/python3.12")
+        ran: list[tuple[str, int]] = []
+
+        def run(cmd: list[str], cwd: Path, env: dict | None = None) -> int:
+            module = cmd[cmd.index("-m") + 1]
+            if module == "venv":
+                b = prov.venv_bin(co)
+                b.parent.mkdir(parents=True, exist_ok=True)
+                b.write_text("#!/bin/sh\n")
+                b.chmod(0o755)
+            child = subprocess.run(
+                [sys.executable, *cmd[1 : cmd.index(module) + 1], "--help"],
+                cwd=cwd,
+                capture_output=True,
+                timeout=FALLBACK_TIMEOUT_SECS,
+                check=False,
+            )
+            ran.append((module, child.returncode))
+            return 0
+
+        monkeypatch.setattr(prov, "_run", run)
+        assert prov.ensure_venv(co) is True
+        assert {"venv", "pip"} <= {module for module, _ in ran}, ran
+        assert ("venv", 0) in ran, ran
+        assert sorted(p.name for p in tmp_path.glob("shadowed-*")) == []
 
 
 @pytest.mark.skipif(
@@ -1073,7 +1131,7 @@ class TestProvisionProvenance:
         co = self._repo(tmp_path)
 
         def fake_run(cmd: list[str], cwd: Path, env: dict | None = None) -> int:
-            if cmd[1:3] == ["-m", "venv"]:
+            if cmd[1:4] == ["-P", "-m", "venv"]:
                 self._mk_venv(co)
             return 0
 

@@ -34,7 +34,7 @@ def test_only_the_optional_pip_steps_are_bounded(tmp_path: Path, monkeypatch) ->
 
     def _run(cmd: list, cwd: Path, env: dict | None = None) -> int:
         seen.append((cmd[1:], prov._step_limit.get()))
-        if cmd[1:3] == ["-m", "venv"]:
+        if cmd[1:4] == ["-P", "-m", "venv"]:
             bin_ = prov.venv_bin(co)
             bin_.parent.mkdir(parents=True, exist_ok=True)
             bin_.write_text("#!/bin/sh\n")

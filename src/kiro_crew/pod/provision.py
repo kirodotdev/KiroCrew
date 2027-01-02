@@ -1085,27 +1085,27 @@ def ensure_venv(checkout: Path) -> bool:
             return has_venv(checkout)
         _say("[provision] uv provisioning failed — falling back to python -m venv + pip")
     _say(f"[provision] creating venv for {checkout.name} (one-time, ~1 min)…")
-    if _run([py, "-m", "venv", str(venv_dir)], checkout) != 0:
+    if _run([py, "-P", "-m", "venv", str(venv_dir)], checkout) != 0:
         return _fail()
-    pip = venv_bin_dir(checkout) / ("pip.exe" if platform_compat.IS_WINDOWS else "pip")
+    pip_cmd = [str(_venv_python(checkout)), "-P", "-m", "pip"]
     # Upgrade pip first — `pip install --group` (PEP 735) needs pip >= 25.1, and a
     # fresh `python -m venv` ships an older pip on many hosts.
     with _optional_step():
-        _run([str(pip), "install", "--quiet", "--upgrade", "pip"], checkout)
+        _run([*pip_cmd, "install", "--quiet", "--upgrade", "pip"], checkout)
     # Install runtime deps AND the PEP 735 `dev` dependency-group (pytest, flake8,
     # isort, mypy, …) so the documented build gate can run inside the pod venv.
     # If `--group` is unsupported (pip < 25.1) the command exits
     # nonzero, as it does past OPTIONAL_STEP_SECS, so fall back to a runtime-only editable install and warn — never
     # hard-fail provisioning just because the dev extras could not be installed.
     with _optional_step():
-        dev = _run([str(pip), "install", "--editable", str(checkout), "--group", "dev"], checkout)
+        dev = _run([*pip_cmd, "install", "--editable", str(checkout), "--group", "dev"], checkout)
     if dev != 0:
         _say(
             "[provision] `pip install --group dev` failed (pip < 25.1?) — falling "
             "back to a runtime-only editable install; dev tools (pytest/flake8) "
             "were skipped, so the build gate can't run in this venv"
         )
-        if _run([str(pip), "install", "--editable", str(checkout)], checkout) != 0:
+        if _run([*pip_cmd, "install", "--editable", str(checkout)], checkout) != 0:
             return _fail()
     _stamp_artifact(checkout, _ART_VENV, venv_input)
     return has_venv(checkout)
