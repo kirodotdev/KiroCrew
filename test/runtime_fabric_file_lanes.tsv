@@ -572,3 +572,9 @@ src/kiro_crew/crew_log/projection_session_memo.py	L7a
 src/kiro_crew/crew_log/tree_checkpoint_fabric.py	L7a
 src/kiro_crew/crew_log/session_tree_projection_checkpoint.py	L8b
 src/kiro_crew/crew_log/emit_runtime.py	L7a
+src/kiro_crew/dashboard/cautious_boot_fabric.py	L8b
+src/kiro_crew/mcp_discovery.py	L8a
+src/kiro_crew/dashboard/handlers/mcp_probe.py	L8b
+src/kiro_crew/slack/gateway_runtime/service_boot.py	L5a
+src/kiro_crew/dashboard/server_runtime/start_around_tabs.py	L7b
+src/kiro_crew/acp/fabric_kas_hook_coverage.py	L6a

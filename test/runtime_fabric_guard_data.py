@@ -1070,6 +1070,16 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.handlers.crew_log", "CrewLogPublisher._watched_boards"),
         ("kiro_crew.dashboard.handlers.crew_log", "CrewLogPublisher.sync_slot_subscriptions"),
         ("kiro_crew.projection.registry", "ProjectionRegistry._fold_tail_resumed"),
+        ("kiro_crew.acp.runtime_spawn_launch", "_known_server_tool_names"),
+        ("kiro_crew.dashboard.handlers.mcp_probe", "_bg_mcp_probe"),
+        ("kiro_crew.dashboard.handlers.mcp_probe", "api_mcp_servers"),
+        (
+            "kiro_crew.dashboard.server_runtime.start_around_tabs",
+            "_start_after_tabs._probe_mcp_servers",
+        ),
+        ("kiro_crew.mcp_discovery", "probe_all._guarded"),
+        ("kiro_crew.slack.gateway_runtime.service_boot", "run._probe_before_sessions"),
+        ("kiro_crew.slack.gateway_runtime.service_boot", "run._start_bg_session"),
     }
 )
 
