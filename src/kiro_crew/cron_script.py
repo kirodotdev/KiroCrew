@@ -1456,7 +1456,10 @@ def run_command_sandboxed(
                 # Locale decoding, on purpose: an arbitrary command writes in
                 # the host's encoding, and forcing UTF-8 with errors="replace"
                 # would turn every other byte into U+FFFD before delivery.
+                # A byte that encoding cannot read is replaced: raising on it
+                # would lose the command's exit code.
                 text=True,  # subprocess-encoding: locale
+                errors="replace",
             )
         except Exception:
             # See the script path: no child exists, so clear any recorded cancel
