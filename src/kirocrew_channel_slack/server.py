@@ -490,18 +490,29 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     #: goes to; None elsewhere.
     router = _router(json_env(env, "CHANNEL_CONVERSATIONS"), rules) if rules else None
 
+    def settle(data: dict[str, Any]) -> dict[str, Any]:
+        """*data* with the conversation kind it will be read by everywhere: its own, or
+        for a row that named none (an ``app_mention`` first in a conversation) what
+        this feed has learned of it since, from the typed copy. The queue keeps the
+        result (the Inbox's *fill*), so the routing here, the follow marks and the
+        gateway's delivery and Stop gates all read one kind.
+
+        shortcut: a mention that reaches the queue before its typed copy in a
+        conversation never seen reads as no kind (``listening.decide``: heard where the
+        rules name the id, else a knock), and the typed copy, a duplicate, is not taken
+        again; a later mention is typed."""
+        learned = getattr(feed, "conv_types", None)
+        if data.get("channel_kind") or not isinstance(learned, dict):
+            return data
+        return {**data, "channel_kind": learned.get(data.get("conversation_id"), "")}
+
     def hears(bot: str, data: dict[str, Any]) -> bool:
         """The one answer to whether *bot* hears *data* (``listening.hears``): on a
         shared server only a bot the conversation goes to, so the queue, the reply-only
         grants and the follow marks never see another bot's conversation."""
-        learned = getattr(feed, "conv_types", None)
-        if not data.get("channel_kind") and isinstance(learned, dict):
-            # A row that named no kind (an ``app_mention`` first in a conversation):
-            # what this feed has learned of it since, from a typed message event.
-            # shortcut: a mention that reaches the queue before its typed copy in a
-            # conversation never seen reads as no kind (``listening.decide``: heard
-            # where the rules name the id, else a knock); a later mention is typed.
-            data = {**data, "channel_kind": learned.get(data.get("conversation_id"), "")}
+        # The kind the queue settled and kept (``settle``, the Inbox's *fill*), even an
+        # empty one: looked up again here, a typed copy learned since would let a poll
+        # judge a kept event by another kind than its admission did.
         if router is not None and bot not in router(data):
             return False
         return (
@@ -578,6 +589,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         ),
         bot_hears=hears if rules else None,
         route=router,
+        fill=settle if rules else None,
     )
     if relay:
         from kirocrew_channel_slack.relay_feed import RelayFeed

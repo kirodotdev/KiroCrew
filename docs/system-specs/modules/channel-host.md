@@ -2625,8 +2625,11 @@ the Python server while rules are set (the Rust build reads sender lists only).
 - **Places.** A one-to-one DM is its `D` id. A group DM is Slack's `mpim`
   `channel_type`, which the socket feed puts on each journaled row of every kind
   (filled from what it learned for an `app_mention`, a button, a Stop or a reaction)
-  and the Inbox keeps as `channel_kind`; the server also looks up what the feed has
-  learned since for a row that named none. Under rules a group DM follows the DM rule
+  and the Inbox keeps as `channel_kind`; for a row that named none (an `app_mention` ahead of its
+  typed copy, which is then dropped as the same key) the server settles the kind from
+  what the feed has learned since, once, as the Inbox takes the event (its `fill`), and
+  the queue keeps it, an empty one included: its admission and every later poll, the
+  routing, follow marks and the gateway's delivery and Stop gates read that one kind. Under rules a group DM follows the DM rule
   by speaker (mention or followed thread), `all` never reaches it, and on a shared
   connection it goes to the DM taker. A message with no kind (an `app_mention` in a
   private channel, where the app hears no `message.groups`; from Slack's docs, not
