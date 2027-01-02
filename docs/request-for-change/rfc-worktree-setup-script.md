@@ -1,6 +1,6 @@
 ---
 title: Worktree setup script -- run a repository's own setup step when Kiro Crew makes a worktree, with consent, off the first turn
-summary: "Nothing built; it changes no code. Acceptance requested from a maintainer. Verified at `4ecc3158e0`, the four paths that make a person's worktree run git with `core.hooksPath` at `os.devnull`, so no repository step runs after create. Proposes a repository-declared `.kiro/worktree-setup.json` script, run in the background from a gateway-owned copy of the checked bytes at the operator's sandbox tier (never looser than `standard`) with the credential folders hidden, only after the owner approves its digest for that repository, with a failure notice carrying exit code and output."
+summary: "Nothing built; it changes no code. Acceptance requested from a maintainer. Verified at `4ecc3158e0` (section 4.5 again at `19cb1d73af`), the four paths that make a person's worktree run git with `core.hooksPath` at `os.devnull`, so no repository step runs after create. Proposes a repository-declared `.kiro/worktree-setup.json` script, run in the background from a gateway-owned copy of the checked bytes at the operator's sandbox tier (never looser than `standard`) with the credential folders hidden, only after the owner approves its digest for that repository, with a failure notice carrying exit code and output."
 status: draft
 author: CTTY, with Kiro Crew
 created: 2026-12-23
@@ -16,7 +16,8 @@ superseded-by: []
 # RFC: Worktree setup script
 
 **Status:** draft. Nothing is built; this document changes no code. Every code
-citation was checked on main at `4ecc3158e0` (2026-12-23). Acceptance is requested
+citation was checked on main at `4ecc3158e0` (2026-12-23), and those of section 4.5
+again at `19cb1d73af` (2027-01-02). Acceptance is requested
 from a maintainer, in particular on the consent rule in section 5, the sandbox rule
 in section 4.5 and the defaults in section 11. Where this document and the code
 differ, the code wins.
@@ -133,7 +134,7 @@ Non-goals:
   make those for a person.
 - A task run's worktree (section 1), for now; see open question 6.
 - Passing credentials to the script. It gets the scrubbed environment and cannot
-  read the credential folders (section 4.5).
+  read the credentials section 4.5 hides.
 - Pods. Issue [#23414](https://github.com/kirodotdev/KiroCrew/issues/23414) asks for
   an operator-owned pod bootstrap and rules out worktree-provided code there.
 - Session folders. Issue [#49170](https://github.com/kirodotdev/KiroCrew/issues/49170)
@@ -257,23 +258,32 @@ refused when the worktree path or the copy's path holds `&`, `^`, `%`, `|`, `<` 
   `src/kiro_crew/hook_runtime/script_hooks.py`), and so do a task run's git spawns
   (`operator_spawn_tier` in `src/kiro_crew/git_coord.py`). The reason is the same
   here: the agent can write the files the script loads, so `strict` and `cc` must
-  hide from the script what they hide from the agent. `_spawn_tier()` reads config
+  hide from the script what they hide from the agent. The tier is the same as a
+  hook's; what is hidden is more, because a hook passes no extra paths to hide and
+  setup does (next bullet). `_spawn_tier()` reads config
   and the floor, not a session, and none of the four create functions carries one.
   The floor is read in the caller's platform context, so `schedule` captures that
   context (`contextvars.copy_context`, as `run_script_hook` does), and the executor
   reads the tier and runs the spawn in it, when the run starts. (Checked on main at
   `19cb1d73af`.)
-- **Credential folders are hidden.** `standard` leaves `~/.aws`, `~/.ssh` and
-  `~/.kube` readable on purpose (the top of `src/kiro_crew/sandbox.py`), and
-  `~/.config/gh` too: it is in `_STRICT_DIRS` and not in `_STANDARD_DIRS`
-  (`src/kiro_crew/sandbox_tiers.py`). A setup script has no need for them, so the
-  spawn passes the ones its tier leaves visible as `extra_hidden_dirs`, the
-  parameter of `sandboxed_spawn_argv` a channel server's spawn already uses to hide
-  the gateway's secret files (`mcp_stdio.py`). Both backends apply it, the Linux
-  namespace and the macOS Seatbelt profile. `strict` already hides all four, and
-  `cc` hides `~/.aws` (but for a read-only `~/.aws/config`) and `~/.kube`. The cost:
-  a setup that needs one of them, such as a private git dependency over SSH, fails
-  there, and the failure notice shows the error. Section 7 lists what stays readable.
+- **Credential folders and token files are hidden.** `standard` leaves `~/.aws`,
+  `~/.ssh` and `~/.kube` readable on purpose (the top of `src/kiro_crew/sandbox.py`),
+  and `~/.config/gh` too: it is in `_STRICT_DIRS` and not in `_STANDARD_DIRS`
+  (`src/kiro_crew/sandbox_tiers.py`). It also leaves the home token files readable
+  that only `cc` and `strict` hide (`_CC_FILES`): `~/.netrc`, `~/.git-credentials`,
+  `~/.pypirc` and `~/.npmrc`. So the spawn passes the four folders and the first
+  three files, each where its tier leaves it visible, as `extra_hidden_dirs`. That
+  parameter of `sandboxed_spawn_argv` takes a file as well as a folder
+  (`sensitive_files` in `src/kiro_crew/sandbox_plan.py`), and a channel server's
+  spawn already uses it to hide the gateway's secret files (`mcp_stdio.py`). Both
+  backends apply it, the Linux namespace and the macOS Seatbelt profile, and a path
+  that does not exist is skipped. `~/.npmrc` stays readable at `standard`, because
+  an install from a private registry reads it (open question 3).
+  - `strict` already hides all of these, but for `~/.ssh/known_hosts`.
+  - `cc` already hides `~/.aws` (but for a read-only copy of `~/.aws/config`),
+    `~/.kube` and the four files. Setup adds `~/.ssh` and `~/.config/gh` there.
+  - The cost: a setup that needs one of them, such as a private git dependency over
+    SSH, fails there, and the failure notice shows the error.
 - **Network.** The script can use the network at every tier. The Linux launcher
   makes a user and a mount namespace and no network namespace (`sandbox.py`), and
   the Seatbelt profile denies only named unix sockets. The Review card says so
@@ -282,7 +292,7 @@ refused when the worktree path or the copy's path holds `&`, `^`, `%`, `|`, `<` 
   Windows host today, setup is skipped with "skipped: no sandbox" unless the owner
   set `agent.sandbox_allow_unsandboxed_exec`, the same opt-in `_run_git` honours.
   The opt-in does not apply under a policy floor that mandates a sandbox. Under the
-  opt-in the spawn is not wrapped, so no folder is hidden (`credential_mask_applies`
+  opt-in the spawn is not wrapped, so nothing is hidden (`credential_mask_applies`
   in `src/kiro_crew/sandbox_spawn.py`); the Review card says that too.
 - **Environment.** The allowlisted environment script hooks get
   (`_HOOK_BASE_ENV_KEYS` in `src/kiro_crew/hooks.py`), so what `npm` or `uv` finds
@@ -373,10 +383,12 @@ Above the answers the card says, in plain words:
   repository, such as the scripts in `package.json`. Those can change on any branch,
   and a change to them does not ask again.
 - The script can use the network.
-- The script cannot read `~/.aws`, `~/.ssh`, `~/.kube` or `~/.config/gh`. It can
-  read your other files as far as this computer's sandbox level allows. At
-  `standard` the card names `~/.npmrc`, `~/.pypirc`, `~/.netrc` and
-  `~/.git-credentials`.
+- The script cannot read the credentials in `~/.aws`, `~/.ssh`, `~/.kube` or
+  `~/.config/gh`, or the files `~/.netrc`, `~/.git-credentials` and `~/.pypirc`.
+  Two files stay readable at some sandbox levels: `~/.aws/config` at `cc`, and
+  `~/.ssh/known_hosts` at `strict`.
+- The script can read your other files as far as this computer's sandbox level
+  allows. At `standard` the card names `~/.npmrc`, which can hold a registry token.
 - Where the owner turned on running without a sandbox: nothing is hidden from the
   script on this computer.
 
@@ -403,15 +415,15 @@ defence, and the card shows the bytes in full for that reason.
 | The script is swapped between the check and the run | The checked bytes are copied to a gateway-owned file and that copy runs (section 4.2) |
 | A link points the manifest or script outside the worktree | The no-follow walk refuses a link at any level |
 | Text past what the card shows | Files over the cap are refused, so the card shows every byte |
-| A branch edits a file the script calls (`package.json`) | Not in the digest, and no new question. It runs at the operator's `agent.sandbox` tier with the policy floor, never looser than `standard` (section 4.5), with a scrubbed environment. That is the tier a consented `.kiro/hooks` command runs at (`_prepare_at_hook_tier`), with four more folders hidden. Skipped where there is no sandbox. The card says so |
-| That edited file reads the owner's credentials and sends them out | At `standard` the tier leaves `~/.aws`, `~/.ssh`, `~/.kube` and `~/.config/gh` readable, and no tier blocks the network. So setup hides whichever of those four folders its tier leaves visible, and passes no `SSH_AUTH_SOCK` (section 4.5). Still readable at `standard`: the home token files that only `cc` and `strict` hide (`~/.npmrc`, `~/.pypirc`, `~/.netrc` and `~/.git-credentials`, in `_CC_FILES`), and the person's other files. An install from a private registry reads `~/.npmrc`, so hiding it is left to open question 3. The card names the network, the hidden folders and these files (section 5) |
+| A branch edits a file the script calls (`package.json`) | Not in the digest, and no new question. It runs at the operator's `agent.sandbox` tier with the policy floor, never looser than `standard` (section 4.5), with a scrubbed environment. That is the tier a consented `.kiro/hooks` command runs at (`_prepare_at_hook_tier`), with more hidden: four folders and three token files. Skipped where there is no sandbox. The card says so |
+| That edited file reads the owner's credentials and sends them out | At `standard` the tier leaves `~/.aws`, `~/.ssh`, `~/.kube`, `~/.config/gh` and the home token files readable, and no tier blocks the network. So setup hides the four folders and `~/.netrc`, `~/.git-credentials` and `~/.pypirc`, each where its tier leaves it visible, and passes no `SSH_AUTH_SOCK` (section 4.5). The script cannot read the credentials in them. Two exceptions the tiers make stay: a read-only `~/.aws/config` at `cc`, and `~/.ssh/known_hosts` at `strict`. Still readable at `standard`: `~/.npmrc`, which an install from a private registry reads (open question 3), and the person's other files. The card says each of these (section 5) |
 | The host is set to `strict` or `cc` and the script runs looser | It does not: the tier is the operator's, never looser than `standard`, so the script sees no more than an agent's shell at that tier (section 4.5) |
 | The agent approves its own script | The store is on a floor the agent cannot write, and the route needs the owner gate and a live card's nonce. The owner gate is an identity check (section 5) |
 | The agent forges the log the owner reads | The log is under the data home, not the worktree |
 | A non-owner causes a worktree (code channel) | The notice and card go to the owner's dashboard, never the channel |
 | A script that never ends, or floods output | Timeout, then the process tree is killed; 1 MiB cap |
 | `post-checkout` sneaks back in | Unchanged: every add still passes `_git_no_repo_code()` |
-| The script plants a hook in the repository's shared `.git/hooks` | In that worktree it can do what a shell at the operator's tier can do, no more; outside it, less, as four folders are hidden. A planted hook would run on the person's own later git commands outside Kiro Crew; an agent's shell at that tier can do the same today. The card says the script can change files in the repository |
+| The script plants a hook in the repository's shared `.git/hooks` | In that worktree it can do what a shell at the operator's tier can do, no more; outside it, less, as the credential folders and token files are hidden. A planted hook would run on the person's own later git commands outside Kiro Crew; an agent's shell at that tier can do the same today. The card says the script can change files in the repository |
 
 ## 8. Invariants and tests
 
@@ -432,8 +444,11 @@ defence, and the card shows the bytes in full for that reason.
   gives `cc`; `auto`, `standard` and `off` give `standard`; a policy floor of
   `strict` over `auto` gives `strict` (the cases of
   `test/test_script_hooks_sandbox_tier.py`).
-- At `standard` the spawn names `~/.aws`, `~/.ssh`, `~/.kube` and `~/.config/gh` as
-  hidden, and a script run there cannot read a file in them.
+- At `standard` the spawn names `~/.aws`, `~/.ssh`, `~/.kube`, `~/.config/gh`,
+  `~/.netrc`, `~/.git-credentials` and `~/.pypirc` as hidden, and not `~/.npmrc`. A
+  script run there cannot read a file in the folders, or one of the three files.
+- At `cc` the spawn names only `~/.ssh` and `~/.config/gh`, so `~/.aws/config` stays
+  readable; at `strict` it names none.
 - The script's environment has no `SSH_AUTH_SOCK`.
 - A card answer without a live nonce is refused.
 - A sandboxed process cannot write under `<data_home>/worktree-setup/`.
@@ -449,7 +464,7 @@ defence, and the card shows the bytes in full for that reason.
 | Run before the first turn | Puts a slow install on the first-message path. Kept as open question 1 |
 | Take the tier from the asking session | The create functions carry no session, and a run's session does not exist yet. The operator's tier needs none (section 4.5) |
 | Always run at `standard` | On a host set to `strict` or `cc`, files the agent can edit would run with more access than the agent has |
-| Ask again when a file the script calls changes | The gateway cannot know which files a script will load: `npm ci` alone reads `package.json`, the lock file and every install script of a dependency. A digest over a guessed list asks on most branches and still misses files. Hiding the credential folders bounds every called file at once |
+| Ask again when a file the script calls changes | The gateway cannot know which files a script will load: `npm ci` alone reads `package.json`, the lock file and every install script of a dependency. A digest over a guessed list asks on most branches and still misses files. Hiding the credential folders and token files bounds every called file at once |
 
 ## 10. Rollout and back-out
 
@@ -464,10 +479,9 @@ under the data home, which nothing reads after that.
 2. Should the owner also be able to name a setup script per repository in Crew's own
    settings, with no repository file and no card? Default: not in this RFC.
 3. Should a private registry token reach the script? Default: none is passed in.
-   The script reads what its tier lets it read, less the folders section 4.5 hides.
-   At `standard` that includes `~/.npmrc` and the other home token files in
-   `_CC_FILES`; hiding those too would break an install from a private registry on
-   a `standard` host.
+   The script reads what its tier lets it read, less what section 4.5 hides. At
+   `standard` that includes `~/.npmrc`; hiding it too would break an install from a
+   private registry on a `standard` host. `cc` and `strict` already hide it.
 4. Limits, one place: timeout 300 s (cap 1800 s), manifest 4 KiB, script 64 KiB, log
    1 MiB, 2 setups at once, 30-day retention. Default: as stated.
 5. Should the record keep a small set of approved digests per repository (say the
@@ -487,7 +501,7 @@ Each PR stays under about 300 lines of code; tests are extra.
 | PR | Content |
 |---|---|
 | 1 | Manifest parse, size caps, no-follow reader, digest. No caller |
-| 2 | Runner core: gateway-owned copy, `worktree-setup` in `_CREW_READONLY_LEAVES`, spawn through `sandboxed_spawn_argv` at `_spawn_tier()` with the captured context and the credential folders hidden, governance checks, timeout, log drain, status record. No caller |
+| 2 | Runner core: gateway-owned copy, `worktree-setup` in `_CREW_READONLY_LEAVES`, spawn through `sandboxed_spawn_argv` at `_spawn_tier()` with the captured context and the credential folders and token files hidden, governance checks, timeout, log drain, status record. No caller |
 | 3 | Runner edges: executor, Windows mapping and refusals, startup reconcile, pruning |
 | 4 | Consent record kind keyed by common dir, one-shot grant, owner-gated route with card nonce |
 | 5 | `schedule` at the four success points and the status in `spawn_status`, plus the agent context line |
