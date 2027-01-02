@@ -2375,6 +2375,9 @@ the account the newest caller read.
   privacy-safe WARNING (`Turn-end contract violation`, counts and the directive
   kind only); it does not fail the turn and does not re-arm recovery, because
   re-arming would turn the quiet end the model asked for into a notice card.
+  A turn that ends by itself with a tool row after its quiet end marks the newest
+  one `meta.quiet_end_settled`, which `is_turn_interrupted` reads as a finished
+  turn. A turn cut in that later work has no mark, so the chat still offers Resume.
   Late TEXT is dropped at arrival: not accumulated, not streamed as a
   `chat_chunk`, not persisted as an assistant row, so a quiet end renders no
   assistant bubble whatever the model goes on to say.

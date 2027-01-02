@@ -125,7 +125,8 @@ _TAIL_CLS_BOUND = 1024
 #: The one-word markers the summary reads off a tail row's ``meta``: a notice's
 #: ``kind`` and ``notice`` (``is_system_notice``), a dispatching inject's
 #: ``injectKind`` (``_is_turn_inject``), and the applied quiet end's trusted tool
-#: identity and flag (``is_quiet_end_row``), without which a turn that ended
+#: identity and flag (``is_quiet_end_row``) or the mark of one that settled after
+#: later tool work (``quiet_end_settled``), without which a turn that ended
 #: through ``nothing_to_do`` reads as interrupted until the window loads, and a
 #: boot's Trust row's ``approval_mode``, by which ``is_restart_notice`` knows a kept
 #: row an earlier release wrote with no ``kind``, and a note chip's
@@ -146,6 +147,7 @@ _TAIL_META_KEYS = (
     "tool_name",
     "mcp_server",
     "ends_turn",
+    "quiet_end_settled",
     "approval_mode",
     "optionAction",
     "human",

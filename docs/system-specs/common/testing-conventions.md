@@ -1991,15 +1991,19 @@ download, and the agent-state sidecar.
 
 It also hides the `KIROCREW_*` names that a developer's shell, or a shell a gateway or
 agent started, exports and that change what a test reads, such as
-`KIROCREW_KAS_VERSION`, which outranks the host's KAS pin. `_SHELL_OVERRIDES` in
-`test/conftest_floor_home.py` lists them, and `_isolate_kirocrew_home` clears each one
-for the test; a test of one sets it itself with `monkeypatch`. They are also dropped
-once when the rootdir conftest loads that part: a module- or session-scoped fixture is
-set up before that clear, a gateway it starts copies the environment, and some of the
-names are read at import. A name that another process reads from a process's
-environment to find it stays off the list, such as `KIROCREW_POD_RUN_ID`, by which
-`pod down` finds a pod run's processes; a test it changes clears it itself. The legacy
-SSO probe name is cleared beside the profile pin in `_reset_platform_context` instead.
+`KIROCREW_KAS_VERSION`, which outranks the host's KAS pin, and `KIROCREW_BIND`, which
+turns a staged start off. `_SHELL_OVERRIDES` in `test/conftest_floor_home.py` lists
+them, and `_isolate_kirocrew_home` clears each one for the test; a test of one sets it
+itself with `monkeypatch`. They are also dropped once when the rootdir conftest loads
+that part: a module- or session-scoped fixture is set up before that clear, a gateway
+it starts copies the environment, and some of the names are read at import. A name
+that another process reads from a process's environment to find it stays off the
+list: `KIROCREW_POD_RUN_ID`, by which `pod down` finds a pod run's processes, and
+`KIROCREW_SPAWNED`, `KIROCREW_SPAWN_HOME` and `KIROCREW_SPAWN_INSTANCE`, by which the
+gateway's orphan sweep finds a session's leftover processes. A test one of them changes
+clears it itself. `KIROCREW_SCRATCH` stays off too, because the floor reads it when it
+loads. The legacy SSO probe name is cleared beside the profile pin in
+`_reset_platform_context` instead.
 
 The floor holds only in a run that loads that `conftest.py`. A shared helper can also be
 imported by a file outside the checkout, a `--noconftest` run or a plain script, where

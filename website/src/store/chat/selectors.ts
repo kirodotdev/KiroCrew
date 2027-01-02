@@ -452,8 +452,12 @@ const lastTurnInterrupted = (msgs: readonly ChatMessage[]): boolean => {
     // A quiet end (`nothing_to_do`) is the turn's deliberate ending too, when it
     // is the turn's last tool row (a later tool row means the model kept working
     // past it; mirrors `saw_later_tool` in state_parts/transcript_rows.py).
+    // A turn that settled after such work says so on its newest tool row.
     if (isQuietEndRow(m)) { if (!sawLaterTool) return false }
-    else if (m.role === 'tool') sawLaterTool = true
+    else if (m.role === 'tool') {
+      if (m.meta?.quiet_end_settled === true && !sawLaterTool && !sawLaterOpener && !sawTrailingError) return false
+      sawLaterTool = true
+    }
     // The card a refused model's spent ladder ends on settles the turn, like a
     // Stop: Resume would send it to the same refused model again. Mirrors
     // `is_model_unavailable_row` in state_parts/transcript_rows.py.

@@ -443,10 +443,13 @@ _SHELL_OVERRIDES: tuple[str, ...] = (
     "KIROCREW_MCP_BACKEND_WORK_DIR",
     "KIROCREW_SANDBOX_MOUNT_REPORT",
     "KIROCREW_SPEC_CHECK_REEXEC",
-    # Not KIROCREW_POD_RUN_ID: ``pod down`` finds a pod run's processes by it in each
-    # one's exec-time environment, so a suite's workers and gateways keep it, and a
-    # test it changes clears it itself.
+    # Not KIROCREW_POD_RUN_ID, KIROCREW_SPAWNED, KIROCREW_SPAWN_HOME or
+    # KIROCREW_SPAWN_INSTANCE: ``pod down`` and the gateway's orphan sweep find a run's
+    # processes by them in each one's exec-time environment, so a suite's workers and
+    # gateways keep them, and a test one changes clears it itself. Nor
+    # KIROCREW_SCRATCH, which this part reads when it loads.
     # Settings and switches an operator exports.
+    "KIROCREW_BIND",
     "KIROCREW_KAS_VERSION",
     "KIROCREW_SECURITY_POLICY",
     "KIROCREW_SHARED_CREW_PREVIEW",

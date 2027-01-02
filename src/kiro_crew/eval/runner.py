@@ -14,6 +14,7 @@ import os
 import tempfile
 import time
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -555,6 +556,7 @@ class EvalRunner:
         """Run scenario inside *ws*, wiring the memory loop between sessions."""
         from kiro_crew.config.loader import KiroCrewConfig
         from kiro_crew.context import ContextBuilder
+        from kiro_crew.eval.bench.lesson_budget import _reads_in_process
         from kiro_crew.history import ConversationLog, HistoryConsolidator
         from kiro_crew.history_consolidation import _cursor_moved
         from kiro_crew.learn import LessonStore
@@ -576,6 +578,7 @@ class EvalRunner:
         session_mgr = None
         vector_store = None
         skills = None
+        in_process = ExitStack()
         try:
             # Memory-loop components
             conv_log = ConversationLog(base_dir=ws)
@@ -588,6 +591,12 @@ class EvalRunner:
             # This runs once per scenario, so a synchronous call would stall
             # the loop on every one.
             await asyncio.to_thread(vector_store.init)
+            if not (scenario.seed and scenario.seed.lessons):
+                # A later session reads the lessons and preference records of this store, in
+                # this process only. A scenario that seeds lessons in the file keeps reading
+                # the file: the lessons block has one source, and a stored lesson would hide it.
+                in_process.enter_context(_reads_in_process())
+                memory.vector_store = vector_store
 
             # Wrap provider factory so all sessions share the same workspace root
             # (default factory creates per-session subdirs, which isolates memory)
@@ -729,6 +738,7 @@ class EvalRunner:
                 os.environ.pop("KIROCREW_WORKSPACE", None)
             else:
                 os.environ["KIROCREW_WORKSPACE"] = old_ws
+            in_process.close()
 
         result.elapsed_secs = time.monotonic() - t0
         return result
