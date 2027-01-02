@@ -86,7 +86,10 @@ from kiro_crew.constants import (  # noqa: F401
 from kiro_crew.identity_stores import AUTH_SQLITE_DB, AUTH_SQLITE_SIDECAR_SUFFIXES  # noqa: F401
 from kiro_crew.pinned_fs import fd_real_path  # noqa: F401
 from kiro_crew.platform import current_context  # noqa: F401
-from kiro_crew.security.paths_lists import _DESKTOP_COOKIE_DIRS  # noqa: F401
+from kiro_crew.security.paths_lists import (  # noqa: F401
+    _DESKTOP_COOKIE_DIRS,
+    _DESKTOP_PROFILE_COOKIE_FILES,
+)
 from kiro_crew.terminal_safe import safe_terminal_line  # noqa: F401
 
 try:

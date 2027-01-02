@@ -784,6 +784,7 @@ class TestThirdPartyCredentialsKeepTheirExistingTiering:
             if d not in sandbox._UNLINK_EXEMPT_DIRS
             and not any(d == p or d.startswith(p + "/") for p in sandbox._CREW_HOME_PREFIXES)
             and d not in sandbox._DESKTOP_COOKIE_DIRS
+            and d not in sandbox._DESKTOP_PROFILE_COOKIE_FILES
         ]
         assert held
         expected = [os.path.join(_home(), rel) for rel in held]

@@ -34,7 +34,7 @@ from kiro_crew.sandbox_leaves import (
     _RELOCATED_CREW_HIDDEN_LEAVES,
     _crew_home_entries,
 )
-from kiro_crew.security.paths_lists import _DESKTOP_COOKIE_DIRS
+from kiro_crew.security.paths_lists import _DESKTOP_COOKIE_DIRS, _DESKTOP_PROFILE_COOKIE_FILES
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -893,10 +893,11 @@ _STRICT_DIRS: list[str] = [
     ".kirocrew/run/voice-runtime",
 ]
 _STRICT_DIRS += _CREW_HIDDEN_DIRS
-# The desktop app's cookie jar, which holds the owner's dashboard session cookie.
+# The desktop app's cookie jar, which holds the owner's dashboard session cookie: its
+# folder, and its files directly in the profile until the app has moved them there.
 # Hidden in every mode for the reason the vault is: the file-tool floor fences it
 # (``security.paths_lists``), and a spawned ``open()`` never routes through that gate.
-_STRICT_DIRS += _DESKTOP_COOKIE_DIRS
+_STRICT_DIRS += [*_DESKTOP_COOKIE_DIRS, *_DESKTOP_PROFILE_COOKIE_FILES]
 _STRICT_DIRS += [".midway"]
 
 _STANDARD_DIRS: list[str] = [
@@ -925,7 +926,7 @@ _STANDARD_DIRS: list[str] = [
 ]
 _STANDARD_DIRS += _CREW_HIDDEN_DIRS
 # The desktop app's cookie jar — hidden in every mode (see _STRICT_DIRS note above).
-_STANDARD_DIRS += _DESKTOP_COOKIE_DIRS
+_STANDARD_DIRS += [*_DESKTOP_COOKIE_DIRS, *_DESKTOP_PROFILE_COOKIE_FILES]
 
 # CC mode: hides all credential dirs including .aws, but selectively exposes
 # .aws/config (needed for credential_process → Bedrock auth). All other .aws
@@ -958,7 +959,7 @@ _CC_DIRS: list[str] = [
 ]
 _CC_DIRS += _CREW_HIDDEN_DIRS
 # The desktop app's cookie jar — hidden in every mode (see _STRICT_DIRS note above).
-_CC_DIRS += _DESKTOP_COOKIE_DIRS
+_CC_DIRS += [*_DESKTOP_COOKIE_DIRS, *_DESKTOP_PROFILE_COOKIE_FILES]
 _CC_DIRS += [".midway"]
 
 

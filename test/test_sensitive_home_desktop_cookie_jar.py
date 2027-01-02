@@ -3,10 +3,9 @@
 The desktop app keeps the dashboard session cookie (``mc_token_<port>``) in Chromium's
 ``Network`` folder under its ``userData``, named after the npm package name of each
 channel. The read gate, the credential mask of an enforced harness's child and every OS
-sandbox tier cover that folder. The read gate and that mask also cover the cookie store
-directly in a Linux or macOS ``userData``, where Chromium has it until the app's launch
-moves it; the
-sibling ``logs`` folder stays readable. Where the real app puts the store is checked by
+sandbox tier cover that folder, and the cookie store directly in a Linux or macOS
+``userData``, where Chromium has it until the app's launch moves it; the sibling ``logs``
+folder stays readable. Where the real app puts the store is checked by
 ``website/electron/test/real-electron/network-folder.test.js``.
 """
 
@@ -69,11 +68,12 @@ def test_every_sandbox_tier_hides_the_desktop_cookie_jar(mode: str) -> None:
     home = os.path.expanduser("~")
     masked = set(sandbox._spawn_plan(sandbox_plan.BACKEND_NAMESPACE, mode).sensitive_dirs)
     profile = sandbox._build_seatbelt_profile(mode)
-    for rel in paths_lists._DESKTOP_COOKIE_DIRS:
-        network = os.path.join(home, rel)
-        assert network in masked, network
-        assert f'(deny file-read* (subpath "{network}"))' in profile, network
-        assert f'(deny file-write* (subpath "{network}"))' in profile, network
+    for rel in paths_lists._DESKTOP_COOKIE_DIRS + paths_lists._DESKTOP_PROFILE_COOKIE_FILES:
+        target = os.path.join(home, rel)
+        assert target in masked, target
+        for operation in ("file-read*", "file-write*", "file-link"):
+            for shape in ("subpath", "literal"):
+                assert f'(deny {operation} ({shape} "{target}"))' in profile, target
     for parent in paths_lists._DESKTOP_USER_DATA_PARENTS:
         for name in cli_desktop.PACKAGE_NAMES:
             user_data = os.path.join(home, f"{parent}/{name}")
