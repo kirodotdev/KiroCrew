@@ -19,6 +19,7 @@ import { i18nT } from '../i18n/t'
 import { findReport } from '../utils/errorReport'
 import AppDetailBotGrants from './AppDetailBotGrants'
 import AppDetailUnattendedTools from './AppDetailUnattendedTools'
+import AppDetailCrewApiNotGiven, { CrewApiGivenBox, permissionsCardHasRows } from './AppDetailCrewApiNotGiven'
 import AppDetailOwnerCeilings from './AppDetailOwnerCeilings'
 import AppDetailOwnerActionGrants from './AppDetailOwnerActionGrants'
 import AppDetailBrowserSites from './AppDetailBrowserSites'
@@ -153,6 +154,11 @@ interface AppDetailContentProps {
     stagedBrowser: BrowserVerb[]
   }
   onGrantsChanged: () => void
+  /** The gateway's words for an approval it stored that is not in effect yet, shown by
+   * the page above its cards ('' clears them). */
+  onApprovalHeld?: (held: string) => void
+  /** The page's notice for the rest of an enable reply ('' clears it). */
+  onActionNotice?: (notice: string) => void
   screenshots: ReactNode
   mcpServers: ReactNode
   originDetails: ReactNode
@@ -163,7 +169,7 @@ interface AppDetailContentProps {
 }
 
 export default function AppDetailContent({
-  app, state, canUpdate, staged, onGrantsChanged, screenshots, mcpServers, originDetails, offInLibrary, unreadableSaidAbove,
+  app, state, canUpdate, staged, onGrantsChanged, onApprovalHeld, onActionNotice, screenshots, mcpServers, originDetails, offInLibrary, unreadableSaidAbove,
 }: AppDetailContentProps) {
   const { repoUrl, contributors, contribLoading, contribError, retryContributors } = state
   const { stagedApi, stagedEvents, stagedWorkerAutoApprove, stagedUserSessionReach, stagedDesktopCapabilities, stagedBrowser } = staged
@@ -250,10 +256,11 @@ export default function AppDetailContent({
       {/* Info grid */}
       <div className="grid grid-cols-[repeat(auto-fit,minmax(280px,1fr))] gap-4 mt-4">
         {/* Permissions (transparency) */}
-        {app.manifest?.permissions && (
+        {app.manifest?.permissions && permissionsCardHasRows(app.manifest.permissions, app.crewApiGrant?.approved) && (
           <Card>
             <CardTitle>{i18nT('pages.appDetailPage.permissions')}</CardTitle>
             <div className="grid gap-2 mt-2 text-[13px]">
+              <CrewApiGivenBox approved={app.crewApiGrant?.approved} />
               {(app.manifest.permissions.api || []).length > 0 && (
                 <div>
                   <div className="text-muted text-[11px] uppercase tracking-wider mb-1">{permissionTitle('api', app.manifest.permissions.api)}</div>
@@ -344,7 +351,7 @@ export default function AppDetailContent({
           </Card>
         )}
 
-        {app.installed && <><AppDetailBotGrants appName={app.name} declared={app.manifest?.permissions?.bots} crewApi={app.manifest?.permissions?.crewApi} /><AppDetailBrowserSites appName={app.name} onChanged={onGrantsChanged} /><AppDetailOwnerCeilings appName={app.name} declared={app.manifest?.ownerCeilings} /><AppDetailUnattendedTools label={appDisplayName(app)} enabled={!!app.enabled} approved={app.crewApiGrant?.approved} unknown={app.crewApiGrant?.unknown} declared={app.manifest?.permissions} ownBots={app.crewApiGrant?.ownBots} offInLibrary={offInLibrary} unreadableSaidAbove={unreadableSaidAbove} /><AppDetailOwnerActionGrants appName={app.name} declared={!!app.ownerActionsGrant} /><AppDetailAgentTools appName={app.name} enabled={!!app.enabled} grant={app.agentToolsGrant} onChanged={onGrantsChanged} /></>}
+        {app.installed && <><AppDetailCrewApiNotGiven appName={app.name} label={appDisplayName(app)} enabled={!!app.enabled} declined={app.crewApiGrant?.declined} approved={app.crewApiGrant?.approved} onChanged={onGrantsChanged} onApprovalHeld={onApprovalHeld} onActionNotice={onActionNotice} /><AppDetailBotGrants appName={app.name} declared={app.manifest?.permissions?.bots} crewApi={app.manifest?.permissions?.crewApi} /><AppDetailBrowserSites appName={app.name} onChanged={onGrantsChanged} /><AppDetailOwnerCeilings appName={app.name} declared={app.manifest?.ownerCeilings} /><AppDetailUnattendedTools label={appDisplayName(app)} enabled={!!app.enabled} approved={app.crewApiGrant?.approved} unknown={app.crewApiGrant?.unknown} declared={app.manifest?.permissions} ownBots={app.crewApiGrant?.ownBots} offInLibrary={offInLibrary} unreadableSaidAbove={unreadableSaidAbove} /><AppDetailOwnerActionGrants appName={app.name} declared={!!app.ownerActionsGrant} /><AppDetailAgentTools appName={app.name} enabled={!!app.enabled} grant={app.agentToolsGrant} onChanged={onGrantsChanged} /></>}
 
         {mcpServers}
 

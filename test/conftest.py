@@ -384,6 +384,7 @@ from conftest_resets_agent_turn_pool import (  # noqa: E402,F401 -- bound for py
     _fresh_app_agent_bindings,
 )
 from conftest_resets_app_agent_tools import _forget_third_party_agent_tools  # noqa: E402,F401
+from conftest_resets_app_chat_labels import _forget_app_chat_labels  # noqa: E402,F401
 from conftest_resets_app_present import _reset_app_present  # noqa: E402,F401
 from conftest_resets_app_registry import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_registry_prewarm_window,

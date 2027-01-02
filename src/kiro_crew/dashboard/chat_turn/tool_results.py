@@ -1091,15 +1091,18 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
                 # whose output this process did see. Absent stays absent, so
                 # a first terminal frame with no output still reads as one.
                 if _of_this_call and (_out or "output" not in _meta):
-                    _meta["output"] = _out
-                    if getattr(slot, "_app_rows_end", False):
-                        # An output that lands once the app's part of the turn ended (an
-                        # answer the owner gave after a steer) is no app's either.
-                        from kiro_crew.dashboard.crew_api_app_chats import (
-                            OUTPUT_AFTER_STEER_META_KEY,
-                        )
+                    from kiro_crew.dashboard.crew_api_app_chats import (
+                        OUTPUT_AFTER_STEER_META_KEY,
+                        past_app_part,
+                    )
 
-                        _meta[OUTPUT_AFTER_STEER_META_KEY] = True
+                    # An output that lands past the app's part of the turn (an answer
+                    # the owner gave while a steer is sent or after it joined) is no
+                    # app's either. One update: a reader never sees the output unmarked.
+                    _past = past_app_part(state, slot, (_tcid, event.tool_call_id or ""))
+                    _meta.update(
+                        {"output": _out, **({OUTPUT_AFTER_STEER_META_KEY: True} if _past else {})}
+                    )
         # Tell open clients about the app flag as well as storing it.
         # `chat.mcpApps` is a BOUNDED cache, so a session that opens
         # many apps evicts the oldest payload while its row is still

@@ -16,6 +16,7 @@ import { appDisplayName } from '../components/appstore/appManifest'
 import { appActionNotice } from '../components/appstore/backendRefused'
 import type { TrustAppTarget } from '../components/appstore/TrustAppModal'
 import { trustGrants } from '../components/appstore/trustGrants'
+import { crewApiGivenOf } from '../components/appstore/crewApiScopes'
 import { withUpdateAsk, type UpdateAsk } from '../components/appstore/updateAsk'
 import type { AppInfo } from './appDetailPageTypes'
 
@@ -43,7 +44,7 @@ export function openLocalSourceSwitch(app: AppInfo, repository: string, handlers
       // the repository's copy as a registry install.
       origin: 'registry',
       _registry: app._registry,
-      ...trustGrants(app.manifest?.permissions),
+      ...trustGrants(app.manifest?.permissions), crewApiGiven: crewApiGivenOf(app.crewApiGrant),
       retryInstalls: true,
       replacesInstalled: true,
       switchesLocalSource: true,
