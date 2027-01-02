@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from kiro_crew.dashboard.handlers import files
+from kiro_crew.sel import _redact_and_clip
 from kiro_crew.testing.links import make_dir_link
 
 #: What a volume with no such link (exFAT, FAT32, some shares) answers.
@@ -125,6 +126,54 @@ def test_a_missing_file_is_a_4xx_with_an_audit_row(roots):
     response, _resolved, raw = _gate(outbox / "gone.txt")
     assert response is not None and 400 <= response.status < 500
     assert raw is None and denials
+
+
+def test_a_path_with_a_null_character_is_a_4xx_with_an_audit_row(roots):
+    outbox, _workspace, _hidden, denials = roots
+    response, resolved, raw = _gate(outbox / "report\0.txt")
+    assert response is not None and 400 <= response.status < 500
+    assert resolved is None and raw is None
+    assert len(denials) == 1
+
+
+def test_an_unresolvable_path_keeps_credentials_out_of_the_audit_row(roots):
+    outbox, _workspace, _hidden, denials = roots
+    token = "FAKE-TOKEN-FOR-TEST-ONLY-" + "0" * 10
+    response, _resolved, _raw = _gate(outbox / f"report\0Authorization:\tBearer {token}")
+    assert response is not None and response.status == 403
+    stored = [_redact_and_clip(error) for error in denials]
+    assert not any(token in error for error in stored)
+    assert stored == ["path_unresolvable"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="resolve() can return a link loop there unrefused")
+def test_a_link_that_points_at_itself_is_a_403_with_an_audit_row(roots):
+    _outbox, workspace, _hidden, denials = roots
+    loop = workspace / "loop.txt"
+    _link_or_skip(Path.symlink_to, loop, loop)
+    response, resolved, raw = _gate(loop)
+    assert response is not None and response.status == 403
+    assert resolved is None and raw is None
+    assert denials == ["path_unresolvable"]
+
+
+@pytest.mark.parametrize("error", [OSError, RuntimeError, ValueError])
+def test_a_path_that_cannot_be_resolved_is_a_403_with_an_audit_row(roots, monkeypatch, error):
+    outbox, _workspace, _hidden, denials = roots
+    report = outbox / "report.txt"
+    report.write_bytes(b"weekly numbers\n")
+    real_resolve = Path.resolve
+
+    def resolve(self, strict=False):
+        if self == report:
+            raise error("cannot resolve")
+        return real_resolve(self, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    response, resolved, raw = _gate(report)
+    assert response is not None and response.status == 403
+    assert resolved is None and raw is None
+    assert denials == ["path_unresolvable"]
 
 
 def test_a_link_out_of_both_roots_is_still_refused(roots):
