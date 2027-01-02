@@ -4647,6 +4647,21 @@ what is below it through the `GIT_CONFIG_*` variables of the harness's own
 environment (`trust_project_for_git`). No git config file is written, and `git` in
 any other folder keeps its check.
 
+**Tool caches.** npm, pip and uv keep their caches in the user folder by default,
+which the harness cannot write. `mask_argv` adds `npm_config_cache`, `PIP_CACHE_DIR`
+and `UV_CACHE_DIR` to the plan's `set_env`, each naming a folder in the first
+folder of its `grant`: the session's scratch, or the Strands probe child's own
+folder. A child with no `grant` (the version and read-back children of Codex,
+OpenCode and Pi) gets none of them. A variable the gateway's environment or
+`agent.env` already names, in any letter case, is left out, so the launcher's
+case-blind override has nothing to replace. `agent.env` is read by `mask_argv` and
+again by the launch tail. A cache variable added between the two reads is replaced
+for that one spawn, and one removed between them is missing for that spawn. That
+tool then uses the cache folder from its own config or its default, which the
+harness may not be able to write.
+`XDG_CACHE_HOME` is not set: OpenCode's state recipe reads it, and the launcher
+resolves the recipes after `set_env`.
+
 **What it does not do.** These are accepted limits:
 
 - A label is not a mount. A credential file that appears at a hidden path while

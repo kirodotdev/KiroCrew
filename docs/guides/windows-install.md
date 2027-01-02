@@ -527,6 +527,15 @@ mechanism, the Windows harness mask:
   is told this when its session starts, and the chat says it once, before the first
   approval card for a call that can write. To put a file elsewhere, move it there
   yourself or pick another project folder.
+- npm, pip and uv keep their caches in the session scratch (`npm_config_cache`,
+  `PIP_CACHE_DIR`, `UV_CACHE_DIR`), since their default folders sit in your user
+  folder. The caches start empty in each session. A cache variable you set
+  yourself, in your environment or in `agent.env`, is left as you set it, and it
+  works only if it names a folder the harness can write. A cache folder named only
+  in a tool's own config file (`cache` in `.npmrc`, `cache-dir` in `pip.ini` or
+  `uv.toml`) is overridden by these variables. Set the matching cache variable to
+  that folder in `agent.env` instead. Other tools' caches outside the folders the
+  harness can write still fail to write.
 
 What to know before you rely on it:
 
