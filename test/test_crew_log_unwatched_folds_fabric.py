@@ -414,6 +414,34 @@ def test_a_worker_let_go_is_read_whole_so_each_of_its_entries_is_folded(
     assert folded[WORKER, "worker"] == 2
 
 
+@pytest.mark.parametrize("slot", [LEAD, WORKER])
+@pytest.mark.parametrize("records", [5, K // 2 + 20, K + 20])
+def test_a_session_that_closed_leaves_no_board_held(nobody_subscribes, folded, slot, records):
+    log = _slot_log("s-done", slot)
+    _turns(log, records)
+    before = folded[slot, "workstreams"]
+    _wake(log, "session/closed", {"reason": "retired"})
+    assert folded[slot, "workstreams"] == before
+    assert (slot, "workstreams") not in _memo_keys()
+
+
+def test_an_entry_after_the_closer_asks_for_the_fold_again(nobody_subscribes, folded):
+    """An append after a closer is accepted, and the two can wake the folder together."""
+    log = _slot_log("s-goes-on", WORKER)
+    _turns(log, K // 2)
+    assert folded[WORKER, "workstreams"] == 1
+    closer = log.append("session/closed", {"reason": "reset"}, src="gateway").seq
+    after = log.append("step/started", {"turn": 2, "step": 1}, src="gateway").seq
+    eager._fold_batch(
+        {
+            (log.id, "", entry_type): eager._Wake(log.id, entry_type, seq)
+            for entry_type, seq in (("session/closed", closer), ("step/started", after))
+        },
+        {log.id: closer},
+    )
+    assert folded[WORKER, "workstreams"] == 2
+
+
 @pytest.mark.parametrize(
     ("page", "handler", "card"),
     [

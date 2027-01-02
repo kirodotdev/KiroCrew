@@ -51,13 +51,14 @@ def set_unwatched(unwatched: bool) -> None:
 
 
 def owed(
-    cells: "Collection[tuple[str, str]]", newest: "Mapping[str, int]"
+    cells: "Collection[tuple[str, str]]", newest: "Mapping[str, int]", closed: "Mapping[str, int]"
 ) -> "list[tuple[str, str]]":
     """The cells one batch has folded although nobody subscribes to them.
 
-    *cells* are those its entries move, *newest* is each woken unit's newest seq. A worker's
-    own cell is owed for itself, not as a part of its creator's board: a cold part costs the
-    board a child process by the length of the creator's log.
+    *cells* are those its entries move, *newest* is each woken unit's newest seq and *closed*
+    the seq of each closer. A worker's own cell is owed for itself, not as a part of its
+    creator's board: a cold part costs the board a child process by the length of the
+    creator's log.
     """
     if not _unwatched:
         return []
@@ -73,7 +74,8 @@ def owed(
         # Any entry asks for the first fold of what the opener moved, not only one that
         # moves it again: that can be a whole turn away, and the log long by then.
         due = _SHORT <= seq < K
-        if slot and due:
+        # A closer with nothing after it has just had the slot's boards dropped.
+        if slot and due and closed.get(unit, 0) < seq:
             asked.setdefault((slot, WORKSTREAMS_FOLD_NAME))
         creator = eager._creator_slot(slot)
         if creator and (due or (creator, WORKERS_FOLD_NAME) in asked):

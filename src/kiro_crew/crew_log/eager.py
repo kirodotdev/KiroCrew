@@ -913,7 +913,7 @@ def _fold_batch(
 
         # While no open tab watches a board, some of the cells skipped above are folded all
         # the same, so that no reader finds one more than a read's budget behind.
-        for slot, name in unwatched_folds_fabric.owed(work, newest):
+        for slot, name in unwatched_folds_fabric.owed(work, newest, closed):
             _advance(slot, name)
     # Every woken unit, once: its session folds share one pass over its one file, and
     # ``status`` and ``class`` read every type, so any wake moves at least one of them.
