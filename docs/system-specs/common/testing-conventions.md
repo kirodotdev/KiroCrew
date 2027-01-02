@@ -6422,6 +6422,13 @@ while pending := [t for t in tasks if not t.done()]:
 The second form leaves out a task that failed before the wait started, so its exception
 never reaches the test. Prefer the first.
 
+A `drain()` that lives in `src/` and that tests await follows the same rule.
+`change_card_channel_posts.drain` had the WRONG form, so
+`test_change_card_channel_slack.py` and `test_change_card_channel_discord.py` each hung
+on macOS shards, inside an `asyncio.wait_for(posts.drain(), 30)` that never fired (#63912,
+fixed in #64038). A task that leaves the set in its own `finally`, before it is done, needs
+no extra yield.
+
 `kiro_crew.testing.wait.await_until(asyncio.gather(*tasks))` also yields: it waits
 through `asyncio.wait`.
 
