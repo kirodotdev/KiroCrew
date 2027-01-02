@@ -523,23 +523,37 @@ def snapshot_tree(dest: str) -> list[SnapshotRow] | None:
     """Every entry under ``dest`` as :data:`SnapshotRow` rows, or None.
 
     Read with ``lstat``, nothing followed, nothing opened. None when the root
-    cannot be listed or the tree is past :data:`SNAPSHOT_MAX_ENTRIES`. On Windows
+    cannot be listed or the tree is past :data:`SNAPSHOT_MAX_ENTRIES`, counted while
+    each folder is read, so no more than that many entries are ever held. On Windows
     each entry is read with ``os.lstat`` itself, since ``DirEntry.stat`` reports
     ``st_ino`` as 0 there and the by-name removal compares the real file ID.
     """
 
-    def listing(path: str) -> list[os.DirEntry[str]]:
-        with os.scandir(path) as it:
-            return list(it)
-
     rows: list[SnapshotRow] = []
+    queued = 0  # entries listed and not yet a row: each becomes exactly one
+
+    def listing(path: str) -> list[os.DirEntry[str]] | None:
+        """*path*'s entries, or None once they would hold more than the limit."""
+        found: list[os.DirEntry[str]] = []
+        with os.scandir(path) as it:
+            for entry in it:
+                found.append(entry)
+                if len(rows) + queued + len(found) > SNAPSHOT_MAX_ENTRIES:
+                    return None
+        return found
+
     try:
-        stack = [("", listing(dest))]
+        top = listing(dest)
     except OSError:
         return None
+    if top is None:
+        return None
+    stack = [("", top)]
+    queued = len(top)
     while stack:
         rel, entries = stack.pop()
         for entry in entries:
+            queued -= 1
             try:
                 info = (
                     os.lstat(entry.path)
@@ -557,8 +571,11 @@ def snapshot_tree(dest: str) -> list[SnapshotRow] | None:
                     continue
                 except OSError:
                     return None
+                if children is None:
+                    return None
                 rows.append([path, "d", 0, info.st_mtime_ns, info.st_ino])
                 stack.append((path, children))
+                queued += len(children)
             else:
                 kind = (
                     "f"

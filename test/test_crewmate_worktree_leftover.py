@@ -123,3 +123,44 @@ def test_rmdir_if_same_answers_for_each_state(tmp_path):
     assert left._rmdir_if_same(str(full), leftovers.dir_identity(str(full))) == left.PARTLY_REMOVED
     assert left._rmdir_if_same(str(empty), identity) == ""
     assert not empty.exists()
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_folder_entries_stops_reading_a_folder_once_past_the_limit(tmp_path, monkeypatch, nested):
+    """A folder with more entries than the limit is not read whole before it is refused."""
+    import os
+
+    big = tmp_path / "sub" if nested else tmp_path
+    big.mkdir(exist_ok=True)
+    for n in range(40):
+        (big / f"f{n}").write_text("", encoding="utf-8")
+    monkeypatch.setattr(leftovers, "SNAPSHOT_MAX_ENTRIES", 5)
+    real_scandir = os.scandir
+    read = []
+
+    class Counting:
+        def __init__(self, path):
+            self._it = real_scandir(path)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self._it.close()
+
+        def __iter__(self):
+            for entry in self._it:
+                read.append(entry.name)
+                yield entry
+
+    class OsWithCountingScandir(types.ModuleType):
+        """``os`` for the snapshot module alone, so nothing else reads through Counting."""
+
+        scandir = Counting
+
+        def __getattr__(self, name):
+            return getattr(os, name)
+
+    monkeypatch.setattr(leftovers, "os", OsWithCountingScandir("os"))
+    assert left.folder_entries(str(tmp_path)) is None
+    assert len(read) <= 7
