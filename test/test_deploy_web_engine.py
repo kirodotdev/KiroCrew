@@ -37,6 +37,8 @@ class FakeAWS:
             return 0, json.dumps({"Account": self.account}), ""
         if sub == "s3api" and args[1] == "create-bucket":
             return 0, "", ""
+        if sub == "s3api" and args[1] == "get-bucket-policy":
+            return 254, "", "An error occurred (NoSuchBucketPolicy)"
         if sub == "cloudfront" and args[1] == "create-origin-access-control":
             return 0, json.dumps({"OriginAccessControl": {"Id": "OAC123"}}), ""
         if sub == "cloudfront" and args[1] == "create-distribution-with-tags":

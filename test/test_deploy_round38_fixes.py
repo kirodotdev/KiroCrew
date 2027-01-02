@@ -17,7 +17,7 @@ def _resp(arns):
 
 
 def _find(arns):
-    with patch.object(engine, "_checked", return_value=_resp(arns)) as m:
+    with patch.object(engine, "_checked", return_value=_resp(arns)) as m, patch.object(engine, "_authorized_distribution", return_value=""):
         result = engine.find_site_by_tag("mysite", "prof", "us-west-2")
     return result, m
 
