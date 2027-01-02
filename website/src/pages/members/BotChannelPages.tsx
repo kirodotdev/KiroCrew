@@ -37,6 +37,7 @@ import {
   senderList,
   statusLine,
   waitsForRestart,
+  ListenRulesNote,
 } from './BotChannelsSection'
 import BotChannelWecomNotes from './BotChannelWecomNotes'
 import { Section } from './CrewGoals'
@@ -66,7 +67,8 @@ function errorText(e: unknown, t: TFn, name: string, kind: string): string {
  *  says so: with this tab's save rule a new one starts that way. */
 export function connectionStatus(c: BotChannelConnection, read: BotChannelsRead, t: TFn, previewOn: (kind: string) => boolean): string {
   const line = statusLine(c, read.slack_transport === 'relay', t, read.live === true, previewOn)
-  if (c.channel_type === 'slack' && c.allow_senders.length === 0 && line === t('pages.membersPage.bot_channels_status_connected')) {
+  // Under listening rules the sender list stays empty whoever the rules let in.
+  if (c.channel_type === 'slack' && c.allow_senders.length === 0 && c.listen_state !== 'active' && line === t('pages.membersPage.bot_channels_status_connected')) {
     return t('pages.membersPage.bot_channels_hears_nobody')
   }
   return line
@@ -233,7 +235,9 @@ export function ConnectionPage({ ctx, connection: c, previewOn, onOpenSettings }
     if (yes) quick.mutate({ allow_conversations: [] })
   }
   // The connection's own restart, right under the status that asks for it.
+  // Stored rules not read now wait for the switch or a gateway restart, not this one.
   const restartHere = c.restart_needed && ctx.read.live === true && c.valid && !c.refused && !c.held && !c.bot_id_changed && !needsTokens(c, relay)
+    && (!c.listen_rules || c.listen_state === 'active')
   return (
     <div className="flex flex-col gap-3" data-testid="bot-channel-page">
       <RowGroup>
@@ -250,6 +254,15 @@ export function ConnectionPage({ ctx, connection: c, previewOn, onOpenSettings }
       </RowGroup>
       {restartHere && <BotChannelRestartConnection slug={ctx.slug} member={ctx.member} connection={c} channel={form?.label(t) ?? c.channel_type} />}
       <ErrorNotice message={error(quick)} askAgent onDismiss={() => quick.reset()} testId="bot-channel-page-error" />
+      {/* Under listening rules the lists below are the stored stand-in an older build
+          reads as nobody, not who the Bot hears: this page does not edit the rules. */}
+      {/* Stored rules, read or not: a list edit here would replace them, so none is offered. */}
+      {c.listen_rules && (
+        <Section flush title={t('pages.membersPage.bot_channels_listen_rules_title')} icon={Users} tone="accent" testId="bot-channel-listen-rules">
+          <p className="m-0 px-3.5 py-3 text-[13px] text-muted"><ListenRulesNote c={c} /></p>
+        </Section>
+      )}
+      {!c.listen_rules && (
       <Section flush title={t('pages.membersPage.bot_channels_reach_title')} icon={Users} tone="accent" testId="bot-channel-people">
         {c.allow_senders.map((id) => {
           const sender = named.get(id)
@@ -278,7 +291,8 @@ export function ConnectionPage({ ctx, connection: c, previewOn, onOpenSettings }
         <Row icon={<Plus size={16} />} label={t('pages.membersPage.bot_channels_add_person')} onClick={() => setDialog('person')} disabled={held} testId="bot-channel-add-person" />
         {c.channel_type === 'wecom' && <BotChannelWecomNotes slug={ctx.slug} member={ctx.member} name={ctx.name} connection={c} provesLive={provesLive} previewOnNow={previewOnNow} />}
       </Section>
-      {form?.slackRules && (
+      )}
+      {form?.slackRules && !c.listen_rules && (
         <Section flush title={t('pages.membersPage.bot_channels_title')} icon={Hash} tone="info" testId="bot-channel-channels">
           {/* Over the relay a Bot hears only the channels it lists: no "All". */}
           {!relay && (

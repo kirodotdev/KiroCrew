@@ -69,7 +69,9 @@ def _dropped(kit: Any) -> list[int]:
 
 
 async def _applied(kit: Any) -> None:
-    await async_wait_until(lambda: remote_woken._woken == {} and woken._stored() == {})
+    await async_wait_until(
+        lambda: remote_woken._woken == {} and woken._stored() == {}, ignoring=(PermissionError,)
+    )
 
 
 # ── a restart ────────────────────────────────────────────────────────────────
@@ -162,7 +164,7 @@ async def test_an_end_told_during_the_restore_outlasts_a_restart(kit, monkeypatc
     await woken._run(kit)
     before = woken._stored()
     remote_woken.grant_ended(kit.state, GRANT)
-    await async_wait_until(lambda: woken._stored() != before)
+    await async_wait_until(lambda: woken._stored() != before, ignoring=(PermissionError,))
     await woken._stop(kit)
     woken._again(monkeypatch)
     assert await remote_woken.mark(kit.state, BOT, GRANT, 0) is False

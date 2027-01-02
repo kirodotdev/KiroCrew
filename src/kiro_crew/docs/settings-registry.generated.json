@@ -2425,6 +2425,15 @@
       "guidable": true
     },
     {
+      "id": "developer.slack-listening-rules",
+      "label": "Slack listening rules",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=key%3Achannel_servers.slack_listen_rules",
+      "configKey": "channel_servers.slack_listen_rules",
+      "searchWords": "slack listen rules, who a bot hears, bot direct messages allowlist, mentions only or all messages, followed threads",
+      "guidable": true
+    },
+    {
       "id": "developer.tell-a-chat-when-a-file-or-page-it-follows-changes",
       "label": "Tell a chat when a file or page it follows changes",
       "tab": "developer",

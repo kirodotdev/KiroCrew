@@ -218,6 +218,7 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     "mcp_gateway.resource_subscriptions.event_service": {"type": "bool", "resettable": True},
     "channel_servers.webhook_inbox": {"type": "bool", "resettable": True},
     "channel_servers.loops_on_schedule": {"type": "bool", "resettable": True},
+    "channel_servers.slack_listen_rules": {"type": "bool", "resettable": True},
     "channel_servers.wake_policy_at_claim": {"type": "bool", "resettable": True},
     "channel_servers.webhook_wake_inbox": {"type": "bool", "resettable": True},
     "channel_servers.missed_minute_at_start": {"type": "bool", "resettable": True},

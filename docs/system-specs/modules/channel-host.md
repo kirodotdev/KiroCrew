@@ -2585,6 +2585,86 @@ broker stops, cancels the host, which stops every server
 registers that stop with `pre_exec_stops` (`channel-host`), so the in-place restart's
 exec, which skips `_shutdown`, does not leave a server holding its state lock.
 
+## Slack listening rules (`listen`)
+
+A Slack bot entry says what gets in one of two ways. The legacy shape is
+`allow_senders` and `allow_conversations`. The rules shape is RFC
+`rfc-bot-owned-mcp-subscriptions.md` §5.2 under the key `listen`:
+`{"v": 1, "direct_messages": "everyone" | "nobody" | [ids], "channels": "none" |
+[{"channel": id | "all", "hear": "mentions" | "all_messages"}]}`. It is read only
+while `channel_servers.slack_listen_rules` is on (default off, read at start), on a
+Slack entry of the Bot's own app, direct or shared; over the relay it is not read
+(`unsupported_filter`). The switch is read from the start snapshot
+(`dev_switches_at_start.started_on`), and an entry with `SLACK_RUST_SERVER=1` runs
+the Python server while rules are set (the Rust build reads sender lists only).
+
+- **Storage that old builds read as nobody.** A rules entry also stores
+  `allow_senders: []` and `allow_conversations: ["listen:<bot>"]`, an id no chat app
+  has (`listening.placeholder`). A build that ignores `listen`, or this one with the
+  switch off, reads an entry that hears nobody and claims no real conversation, so on
+  a shared connection it neither takes nor blocks another Bot's traffic. The parser
+  (`settings._with_listen`) reads an entry with `listen` beside any other list, an
+  unreadable `listen` (strict: unknown keys, `expires_at` included, and any value
+  outside §5.2 are refused, never read as `all`) or `listen` on another chat app as
+  hearing nobody, with the reason on `BotSpec.listen_refused`. The switch is applied
+  after parsing (`listen_rights.switched`), the relay strips it
+  (`listen_rights.off_relay`).
+- **One answer.** `channel_host/listening.py` holds the model and the evaluator.
+  `hears(allowed, rules, data, followed, participant)` is deliver, knock or drop for
+  one event in either shape; the legacy branch is the old sender check
+  (`kirocrew_channel_kit.inbox._hears` is the same function). The Slack server asks it
+  for its queue, `visible`, `stops` and reply-only grants (the Inbox's `hears` seam).
+  This build treats knock as drop. `claims`, `route` and `conflict` answer which
+  conversations each bot takes on a shared connection, each bot read in its own shape:
+  `ServerSpec.takes`, `direct_message_bot`, `claim_conflict`, the server queue's
+  takers and grouping all ask them. A legacy empty list takes the rest and DMs;
+  rules take the rest with `all` and DMs with a `direct_messages` other than
+  `nobody`, and `channels: "none"` claims nothing. Two bots that take the rest
+  (`shared_no_list` for two legacy bots, else `shared_all`), DMs
+  (`shared_direct_messages`) or one conversation (`shared_conversation`) are refused
+  at save and the group is not started.
+- **Places.** A one-to-one DM is its `D` id. A group DM is Slack's `mpim`
+  `channel_type`, which the socket feed puts on each journaled row of every kind
+  (filled from what it learned for an `app_mention`, a button, a Stop or a reaction)
+  and the Inbox keeps as `channel_kind`; the server also looks up what the feed has
+  learned since for a row that named none. Under rules a group DM follows the DM rule
+  by speaker (mention or followed thread), `all` never reaches it, and on a shared
+  connection it goes to the DM taker. A message with no kind (an `app_mention` in a
+  private channel, where the app hears no `message.groups`; from Slack's docs, not
+  tried on real Slack) is never opened by `all`: a mention there is delivered when the
+  rules name that exact id, a person's mention elsewhere knocks, anything else drops.
+  Legacy groups keep group DMs with the rest.
+- **Shared servers.** On a shared server the server's hearing answer for a rules bot
+  includes the route (`_router`), so its queue page, reply-only grants and follow
+  marks never see another bot's conversation.
+- **Followed threads.** `kirocrew_channel_slack/follows.py`, one `follows.json` beside
+  the inbox, per bot: a delivered mention or DM, or the Bot's own post, marks its
+  thread; it stays followed 7 days after the last mark, judged at the event's own
+  time, and is written (synced) before the inbox saves the event; the Bot's own post
+  marks from the Slack `ts` of each part and of a file share. Apart from that window it
+  records who wrote in each thread in a delivered message, followed or not, so a
+  participant's Stop still passes after the channel left the list.
+  Stop, button and title events pass where the Bot listens or from a participant.
+- **Rights** (`listen_rights`). A plain message the rules delivered carries the reply
+  mark (`replies_to`) with no list asked again; nothing else changes in
+  `reply_grant.allows`. No Trust and no owner label; the bot turn limit counts every
+  other bot. A legacy entry keeps today's answers.
+- **Save carry.** `bot_channels.build_entry` keeps `listen` on a save that changes no
+  sender or conversation list (a token or owner id save) and refuses one whose stored
+  `listen` would read as refused. A sender or conversation edit of an entry that
+  stores `listen` is refused (`listen_rules_kept`), the switch on or off, and writes
+  nothing. An entry without `listen` saves as before.
+- **The Bots page.** The read marks an entry that stores `listen` with `listen_rules`
+  and `listen_state`: `active` (the host reads the rules), `off`, `waiting` (the
+  switch saved on, the gateway not restarted), `relay` (a real Slack entry over the
+  relay, where they never run) or `unreadable`. It never shows the `listen:<bot>`
+  stand-in as a conversation. On such an entry the Slack page and the Profile's
+  connection dialog offer no sender or channel field, only one short note for the
+  state (`ListenRulesNote`, naming the one step that helps, or none over the relay,
+  and linking `configuration.md#slack-listening-rules`, which says how to write them);
+  a token or owner id still saves. The row says it hears nobody, and the Slack page
+  offers no connection restart, unless `listen_state` is `active`.
+
 ## One connection per chat app
 
 Slack hands each event to one of an app's open connections, never to all of
@@ -2641,11 +2721,18 @@ flowchart LR
   messages included. A direct message that no bot takes is dropped with one log
   line; an explicitly listed direct message reaches its bot without a drop log.
   A server of one entry is unchanged: the bot's own
-  list, and a direct message always passes.
+  list, and a direct message always passes. The exception is one entry of two or
+  more bots one of which listening rules read (`ServerSpec.routes`): it routes as a
+  shared server (`CHANNEL_CONVERSATIONS` included) and keeps its own name, and a
+  clash between its bots is refused below, its row naming each Bot's mate
+  (`others`). One entry whose bots all use sender lists keeps each bot's own list,
+  so two of them may both hear one conversation, as before these rules.
 - **Refused.** Two bots that list the same conversation, or two with no list,
-  would both take one conversation. The group is not started, the log says which
-  bots, and each Bot's card says why (`refused`: `shared_conversation` or
-  `shared_no_list`). The save route refuses the same two cases with those codes
+  would both take one conversation; under listening rules, also two that take what
+  nobody names or two that take direct messages. The group is not started, the log
+  says which bots, and each Bot's card says why and names the other Bot (`refused`:
+  `shared_conversation`, `shared_no_list`, `shared_all` or `shared_direct_messages`).
+  The save route refuses the same cases with those codes
   when the entry is in a group the host already runs and its tokens are unchanged;
   the host's own check is the one that holds, since a hand edit skips the route.
   A bot that lists the same conversation more than once does not clash with itself.
@@ -3084,8 +3171,9 @@ the base on.
 
 ## Settings
 
-The on/off switch is the Feature Preview above (default off); the section has no
-switch of its own. Inside it, `channel_servers.join_waiting_messages` (off) and
+The on/off switch is the Feature Preview above (default off).
+`channel_servers.slack_listen_rules` (off, restart) turns on the Slack listening
+rules above. Inside it, `channel_servers.join_waiting_messages` (off) and
 `channel_servers.join_waiting_max_messages` (5, 1 to 50) join waiting Slack messages
 into one turn (Shim, above); both are read live. The config section keeps the name
 `channel_servers`: it predates the preview's rename to `slack_v2`, and live configs
@@ -3130,6 +3218,11 @@ turn runs and for its own session, the title redacted and cut, the cap, a host-e
 grant card, a question, a `request_approval` card that tells nothing),
 `test/test_bot_channels.py` (the Bots page
 catalog, the grant and the routes),
+`test/test_channel_listen_rules.py` (the listening rules: parse, the evaluator, how
+an entry is read with the switch on and off, shared routing and conflicts, rights,
+the save carry, the host env), `test/channel_slack/test_channel_slack_listen.py` (the
+real Slack server on the fake: DMs, channels, group DMs, followed threads across a
+restart, Stop, switch off),
 `test/test_channel_host_shared_connection.py` (two Bots on one Slack app: each
 gets its own channel's messages, who takes a direct message, whose sender list
 decides trust, starting from now), `test/test_channel_host_grouping.py` (which

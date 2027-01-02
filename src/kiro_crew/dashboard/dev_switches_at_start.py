@@ -5,7 +5,8 @@ switch whose saved value differs from the one the running gateway started with.
 :func:`record` runs on the orchestrator's boot config, and ``GET /api/status``
 reports :func:`at_start`. Only a switch that waits for a gateway restart
 (``config.schema.requires_restart``: ``channel_servers.webhook_inbox``,
-``channel_servers.loops_on_schedule``, ``channel_servers.wake_policy_at_claim``,
+``channel_servers.loops_on_schedule``, ``channel_servers.slack_listen_rules``,
+``channel_servers.wake_policy_at_claim``,
 ``channel_servers.webhook_wake_inbox``, ``channel_servers.missed_minute_at_start`` and
 ``channel_servers.patrol_wake_outbox``) is
 reported;
@@ -30,6 +31,7 @@ DEV_SWITCH_KEYS: tuple[str, ...] = (
     "mcp_gateway.resource_subscriptions.event_service",
     "channel_servers.webhook_inbox",
     "channel_servers.loops_on_schedule",
+    "channel_servers.slack_listen_rules",
     "channel_servers.wake_policy_at_claim",
     "channel_servers.webhook_wake_inbox",
     "channel_servers.missed_minute_at_start",

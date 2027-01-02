@@ -586,6 +586,8 @@ describe('BotChannelsSection', () => {
   it.each([
     ['shared_conversation', 'Not connected: Nana and Pipi both listen in C0BOTH. Remove it from one of them.'],
     ['shared_no_list', 'Not connected: Nana and Pipi both have no channel list. Add a channel ID to one of them.'],
+    ['shared_all', 'Not connected: the Slack connection this Bot shares with Nana and Pipi was not started. Both listen in all channels. Turn that off for one of them.'],
+    ['shared_direct_messages', 'Not connected: the Slack connection this Bot shares with Nana and Pipi was not started. Both take direct messages. Turn that off for one of them.'],
   ] as const)('names the conflicting pair on an uninvolved Bot (%s)', async (refused, text) => {
     setPreviewFlag(PREVIEW_SLACK_V2, true)
     const connection = {
@@ -643,6 +645,9 @@ describe('BotChannelsSection', () => {
     [{ code: 'shared_no_list', refused_bot: 'Nana' }, 'Nana also has no channel list. Add a channel ID.'],
     [{ code: 'shared_conversation' }, i18nT('pages.membersPage.bot_channels_err_shared_conversation_unnamed')],
     [{ code: 'shared_no_list' }, i18nT('pages.membersPage.bot_channels_err_shared_no_list_unnamed')],
+    [{ code: 'shared_all', refused_bot: 'Nana' }, 'Nana already listens in all channels on this Slack app. Only one Bot can.'],
+    [{ code: 'shared_direct_messages', refused_bot: 'Nana' }, 'Nana already takes direct messages on this Slack app. Only one Bot can.'],
+    [{ code: 'listen_rules_kept' }, 'This Bot uses listening rules. Change them in config.json, not here.'],
   ])('names the Bot and channel a refused save clashes with (%o)', async (refusal, text) => {
     setPreviewFlag(PREVIEW_SLACK_V2, true)
     vi.mocked(api.botChannels).mockResolvedValue(SAVED)
@@ -1080,5 +1085,41 @@ describe('BotChannelsSection', () => {
     expect(save.disabled).toBe(true)
     fireEvent.change(screen.getByTestId('bot-channel-app_token'), { target: { value: 'xapp-1' } })
     expect(save.disabled).toBe(false)
+  })
+})
+
+
+describe('BotChannelsSection under listening rules', () => {
+  it.each([
+    ['shared_all', 'Not connected: Nana also listens in all channels. Turn that off for one of the two Bots.'],
+    ['shared_direct_messages', 'Not connected: Nana also takes direct messages. Turn that off for one of the two Bots.'],
+  ] as const)('names the other Bot on a refused row, never the shared line (%s)', async (refused, text) => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    const connection = { ...SAVED.connections[0], restart_needed: false, refused, refused_bot: 'Nana', shared_with: ['Nana'] }
+    vi.mocked(api.botChannels).mockResolvedValue({ ...SAVED, connections: [connection] })
+    renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+    const row = await screen.findByTestId('bot-channel-slack')
+    expect(row.textContent).toContain(text)
+  })
+
+  it.each([false, true])('offers no sender or channel field on an entry that stores rules, and saves its token or owner id (relay %s)', async (relay) => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    const connection = { ...SAVED.connections[0], allow_senders: [], allow_conversations: [], listen_rules: true, listen_state: 'off' as const }
+    vi.mocked(api.botChannels).mockResolvedValue({ ...SAVED, ...(relay ? { slack_transport: 'relay' as const } : {}), connections: [connection] })
+    renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+    fireEvent.click(await screen.findByTestId('bot-channel-slack'))
+    expect(screen.queryByTestId('bot-channel-allow_senders')).toBeNull()
+    expect(screen.queryByTestId('bot-channel-allow_conversations')).toBeNull()
+    expect(screen.getByTestId('bot-channel-listen-rules')).toBeTruthy()
+    expect((screen.getByTestId('bot-channel-save') as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('keeps asking for a sender on a legacy entry with none', async () => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    const connection = { ...SAVED.connections[0], allow_senders: [] }
+    vi.mocked(api.botChannels).mockResolvedValue({ ...SAVED, connections: [connection] })
+    renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+    fireEvent.click(await screen.findByTestId('bot-channel-slack'))
+    expect((screen.getByTestId('bot-channel-save') as HTMLButtonElement).disabled).toBe(true)
   })
 })

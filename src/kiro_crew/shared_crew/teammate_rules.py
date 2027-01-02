@@ -243,6 +243,8 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
             "skills.approval_required",
             # Which engine new loops arm on, and so which rights their wakes run with.
             "channel_servers.loops_on_schedule",
+            # Whom a Bot's own Slack connection hears, and whether its replies ask first.
+            "channel_servers.slack_listen_rules",
             # When a schedule's wake is judged against policy.
             "channel_servers.wake_policy_at_claim",
             # Whether other programs' messages wait on disk and run unattended later.
