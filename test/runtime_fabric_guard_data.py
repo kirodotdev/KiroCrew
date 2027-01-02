@@ -786,7 +786,6 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.work_ledger_records", "max_items_per_conductor"),
         ("kiro_crew.work_ledger_store", "_append_event_locked"),
         ("kiro_crew.work_ledger_writes", "_admit_create_locked"),
-        ("kiro_crew.work_ledger_writes", "_create_item"),
         ("kiro_crew.work_ledger_writes", "_write_goal"),
         ("kiro_crew.work_ledger_writes", "_write_item_action"),
         ("kiro_crew.work_vocab", "work_stored_item_limit"),
@@ -1081,6 +1080,10 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.slack.gateway_runtime.service_boot", "run._probe_before_sessions"),
         ("kiro_crew.slack.gateway_runtime.service_boot", "run._start_bg_session"),
         ("kiro_crew.autonudge_service.timers", "_arm_and_announce_deadline"),
+        (
+            "kiro_crew.dashboard.session_control_parts.turn_control",
+            "close_target._reassert_closeable",
+        ),
     }
 )
 
@@ -1157,7 +1160,6 @@ OFF_PINNED: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.metrics.chat_runtime_share", "record_turn_ended"),
         ("kiro_crew.metrics.chat_runtime_share", "record_turn_started"),
         ("kiro_crew.work_ledger_records", "_stored_concurrency_cap"),
-        ("kiro_crew.work_ledger_writes", "_admit_create_on"),
         ("kiro_crew.workflows.agent_pool", "_run_step"),
     }
 )

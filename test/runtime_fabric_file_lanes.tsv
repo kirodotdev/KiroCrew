@@ -579,3 +579,9 @@ src/kiro_crew/slack/gateway_runtime/service_boot.py	L5a
 src/kiro_crew/dashboard/server_runtime/start_around_tabs.py	L7b
 src/kiro_crew/acp/fabric_kas_hook_coverage.py	L6a
 src/kiro_crew/autonudge_service/timers.py	L8a
+src/kiro_crew/dashboard/session_control_parts/turn_control.py	L8b
+src/kiro_crew/crew_log/work_entries_fabric.py	L8a
+src/kiro_crew/dashboard/worker_closes_fabric.py	L8a
+src/kiro_crew/dashboard/board_notes_fabric.py	L8a
+src/kiro_crew/dashboard/handlers/work_unrecorded_fabric.py	L8a
+src/kiro_crew/dashboard/handlers/work_batch_create_fabric.py	L8a
