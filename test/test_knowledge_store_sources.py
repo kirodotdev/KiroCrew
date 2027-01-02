@@ -191,7 +191,9 @@ class TestKnowledgeStoreExtended:
         'pending_confirmation' over it. Binding the blob as read refuses every
         write for that row, and the next open converges it.
         """
-        import sqlite3
+        # The store's own driver: a second SQLite library in this process drops the store's
+        # file locks, and its close then deletes the log.
+        from kiro_crew._sqlite_compat import sqlite3
 
         db_path = str(tmp_path / "test.db")
         sid = str(uuid4())

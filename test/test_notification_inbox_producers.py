@@ -595,12 +595,39 @@ class TestWorkThatStaysStopped:
     def test_a_knowledge_library_that_was_reset_waits_for_its_sources(self, home, smart):
         smart(True)
         state = _state()
-        damaged = SimpleNamespace(kept_as="knowledge.db.bad", warnings=["Add your sources again."])
+        damaged = SimpleNamespace(
+            kept_as="knowledge.db.bad",
+            warnings=["Add your sources again."],
+            side_files=[],
+            tell_when_log_is_lost=lambda tell: None,
+        )
         with patch(
             "kiro_crew.dashboard.state_parts.dashboard_state.KnowledgeStore.open_recovering",
             return_value=damaged,
         ):
             assert state.knowledge_store is damaged
+        assert _last(state)["inbox"] == "waiting"
+
+    def test_a_knowledge_library_that_lost_its_log_waits_for_the_restart(self, home, smart):
+        smart(True)
+        state = _state()
+        told = []
+        library = SimpleNamespace(
+            kept_as="",
+            warnings=[],
+            side_files=[home / "knowledge.db.unsaved-1"],
+            tell_when_log_is_lost=told.append,
+        )
+        with patch(
+            "kiro_crew.dashboard.state_parts.dashboard_state.KnowledgeStore.open_recovering",
+            return_value=library,
+        ):
+            assert state.knowledge_store is library
+        assert "knowledge.db.unsaved-1" in _last(state)["body"]
+        assert (home / "knowledge.db.unsaved-1.told").exists()
+        assert _last(state)["inbox"] == "waiting"
+        told[0]("Restart Kiro Crew.")
+        assert _last(state)["body"] == "Restart Kiro Crew."
         assert _last(state)["inbox"] == "waiting"
 
 

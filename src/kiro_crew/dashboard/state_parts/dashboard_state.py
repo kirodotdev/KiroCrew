@@ -46,7 +46,7 @@ from kiro_crew.dashboard.state_parts.notification_log import _load_notifications
 from kiro_crew.dashboard.state_parts.service_wiring import _while_alive
 from kiro_crew.dashboard.state_parts.session_events import _record_crew_log_class
 from kiro_crew.dashboard.state_parts.slots_frame import _SLOTS_BROADCAST_INTERVAL_S
-from kiro_crew.knowledge.store import KnowledgeStore
+from kiro_crew.knowledge.store import KnowledgeStore, mark_told
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.messaging import turn_ceiling
 from kiro_crew.notifications.bot_rules import BotNoteRules
@@ -1213,6 +1213,25 @@ class DashboardState:
                     i18n={"id": "knowledge_reset", "params": {"file": kept_as}},
                     waits_on_person=True,  # it stays empty until they add the sources again
                 )
+            self._knowledge_store.tell_when_log_is_lost(
+                lambda text: self.notify(
+                    "agent",
+                    "Knowledge library stopped saving",
+                    text,
+                    url="/knowledge",
+                    waits_on_person=True,
+                )
+            )
+            for file in self._knowledge_store.side_files:
+                self.notify(
+                    "agent",
+                    "Newest knowledge items are in a separate file",
+                    "The knowledge library's log file was deleted while Kiro Crew was running. "
+                    f"Items you added last may only be in {file.name}, in {file.parent}.",
+                    url="/knowledge",
+                    waits_on_person=True,
+                )
+                mark_told(file)  # only now: a start that ends before this names it again
         return self._knowledge_store
 
     @property
