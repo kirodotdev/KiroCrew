@@ -171,6 +171,16 @@ def test_no_login_and_no_sign_in_id_confirm_nothing(svc, tmp_path, row_ids):
     assert svc.ops()[-1] == "DeleteSandbox" and not _marked(client, sid)
 
 
+@pytest.mark.parametrize("stored", [5, True, ["x"], {"a": 1}], ids=repr)
+def test_a_stored_nonce_that_is_not_a_string_is_no_login(client, svc, vault, stored):
+    token = _token("refresh-a1")
+    token.extra[NONCE] = stored
+    vault["token"] = token
+    assert core_signin.vault_credential().login == ""
+    client.create_sandbox("crew-a")
+    assert "login" not in client._guard.ledger()[0]
+
+
 def test_a_rotation_still_ends_the_backoff(client, svc, vault):
     """The backoff reads the sign-in id, as on main: a rotated token is a new sign-in id."""
     svc.answer("ListSandboxes", 503, {})
