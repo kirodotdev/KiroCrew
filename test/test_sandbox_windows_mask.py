@@ -677,7 +677,7 @@ def test_exposure_is_read_from_the_plans_never_from_a_label(tmp_path) -> None:
         )
     (run / f"{launcher.PLAN_PREFIX}4_d{launcher.PLAN_SUFFIX}").write_text("{", encoding="utf-8")
     (run / "other.json").write_text(json.dumps({"expose": [str(tmp_path / "x")]}), "utf-8")
-    assert launcher.exposed_by_plans(str(run)) == {os.path.normcase(mine), os.path.normcase(theirs)}
+    assert launcher.exposed_by_plans(str(run)) == {mine, theirs}
     assert launcher.exposed_by_plans(str(tmp_path / "absent")) == set()
     assert launcher.PLAN_PREFIX == sandbox_run_dir._SANDBOX_ARTIFACT_PREFIX
     assert launcher.PLAN_SUFFIX == sandbox_run_dir._WINDOWS_MASK_PLAN_SUFFIX
@@ -855,6 +855,27 @@ def test_a_write_folder_on_the_mask_is_refused(monkeypatch, tmp_path) -> None:
     mask, written, home = _keeper(monkeypatch, tmp_path, refuse=set())
     with pytest.raises(OSError, match="credential mask"):
         mask.label_writable(str(home / ".aws" / "sso"))
+    assert written == []
+
+
+def test_a_write_folder_swapped_for_a_link_to_a_kiro_folder_is_refused(
+    monkeypatch, tmp_path
+) -> None:
+    """A write folder passed the rules, then became a link to the folder Kiro loads
+    agents from before it was labelled. The folder the label walk holds is judged
+    again, so the agents folder is not made writable."""
+    agents = tmp_path / "home" / ".kiro" / "agents"
+    agents.mkdir(parents=True)
+    (agents / "default.json").write_text("{}", encoding="utf-8")
+    project = tmp_path / "home" / "project"
+    project.mkdir()
+    mask, written, _home = _keeper(
+        monkeypatch, tmp_path, refuse=set(), write=[str(project)], kiro_cli=[str(agents)]
+    )
+    project.rmdir()
+    make_dir_link(project, agents)
+    with pytest.raises(OSError, match="Kiro loads"):
+        mask.label_writable(str(project))
     assert written == []
 
 

@@ -4383,6 +4383,10 @@ stdlib-only and does four things:
    "Medium, no write up". Which files are exposed is
    read from the plans of every live masked spawn in the run folder
    (`exposed_by_plans`), so one session does not hide another's hand-off file;
+   Windows can make one folder case-sensitive, so a name that only folds to an
+   exposed file's is another file and stays hidden (`is_entry`), also while the
+   exposed file does not exist. The other checks that leave an entry off the mask
+   tell two such entries apart too, and a check that hides or refuses more may fold;
    a label already on a file exempts nothing, because an ordinary Medium label is
    one any tool can leave on a credential. The gateway's run-folder sweep removes
    a file an hour old whoever uses it, so a live launcher stamps its own plan
