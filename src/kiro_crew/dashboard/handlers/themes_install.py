@@ -673,6 +673,11 @@ def _do_install(
             if _recover_stashed_record_locked(target_slug) == "inconclusive":
                 shutil.rmtree(stage, ignore_errors=True)
                 return _THEME_SOURCE_RECORD_STUCK, 503
+            # A card's approval is judged on the slot recovery just settled: a
+            # pack it put back is not the empty slot an Install card was shown.
+            if not _approved(target_slug):
+                shutil.rmtree(stage, ignore_errors=True)
+                return _THEME_CHANGED_SINCE_PREVIEW, 409
             dest_state, dest_id = _dir_identity(_installed_theme_dir(target_slug))
             if dest_state == "error":
                 shutil.rmtree(stage, ignore_errors=True)
@@ -794,9 +799,6 @@ def _do_install(
                     if refusal is not None:
                         shutil.rmtree(stage, ignore_errors=True)
                         return None, refusal, 409
-                    if not _approved(_THEME_LEGACY_SLUG):
-                        shutil.rmtree(stage, ignore_errors=True)
-                        return None, _THEME_CHANGED_SINCE_PREVIEW, 409
                     err_promote, status_promote = _promote(_THEME_LEGACY_SLUG)
                     if err_promote is not None:
                         return None, err_promote, status_promote
@@ -848,9 +850,6 @@ def _do_install(
                 if (_themes_dir() / f"{slug}.json").exists():
                     shutil.rmtree(stage, ignore_errors=True)
                     return None, f"a custom theme named '{slug}' already exists", 409
-                if not _approved(slug):
-                    shutil.rmtree(stage, ignore_errors=True)
-                    return None, _THEME_CHANGED_SINCE_PREVIEW, 409
                 err_promote, status_promote = _promote(slug)
                 if err_promote is not None:
                     return None, err_promote, status_promote

@@ -599,6 +599,41 @@ def test_press_refuses_an_update_after_a_settings_reinstall(tmp_path, monkeypatc
     _run(state, go, monkeypatch, tmp_path)
 
 
+def test_press_refuses_an_install_onto_a_pack_the_promotion_restores(tmp_path, monkeypatch):
+    # A Settings update stopped between its two renames: the slot is empty and
+    # the pack waits in its journaled backup, so the card previews an Install.
+    # The press restores that pack before it swaps, and must refuse then.
+    original = _make_theme(tmp_path / "original", name="Original")
+    pack = _make_theme(tmp_path / "source", name="Card Pack")
+    state = _State()
+
+    async def go(client: TestClient):
+        installed = await client.post(
+            "/api/themes/install", json={"source": _source(original)}, headers=OWNER
+        )
+        assert installed.status == 200, await installed.text()
+        themes = tmp_path / "themes"
+        before = (themes / "lcars" / "theme.json").read_bytes()
+        backup = theme_sources.backup_name("lcars", "0123456789ab")
+        assert theme_sources.write_swap_journal(
+            "lcars", backup, theme_handlers._dir_identity(themes / "lcars")[1]
+        )
+        (themes / "lcars").rename(themes / backup)
+
+        card = await (await _propose(client, pack)).json()
+        assert card["title"] == "Install theme “Card Pack”"
+        pressed = await client.post(
+            "/api/themes/install", json={"source": _source(pack)}, headers=_step(card)
+        )
+        assert pressed.status == 409, await pressed.text()
+        assert (await pressed.json())["code"] == "changed_since_preview"
+        assert (themes / "lcars" / "theme.json").read_bytes() == before
+        assert not (themes / backup).exists()
+        assert not [p for p in themes.iterdir() if p.name.startswith(".install-staging-")]
+
+    _run(state, go, monkeypatch, tmp_path)
+
+
 @pytest.mark.parametrize("slug", theme_validate._OFFICIAL_THEME_SLUGS)
 def test_preview_refuses_the_slug_of_a_theme_that_ships_with_kiro_crew(tmp_path, monkeypatch, slug):
     pack = _make_theme(tmp_path / "source", name="Card Pack")
