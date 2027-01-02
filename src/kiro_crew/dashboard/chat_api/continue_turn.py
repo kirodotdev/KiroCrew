@@ -564,6 +564,10 @@ async def continue_slot_turn(
             resume = _MANUAL_RESUME_MSG if asked else _AUTO_RESUME_MSG
         resume_payload = ""
         resend_meta: dict[str, Any] = {}
+        # A restart's cut turn whose message never reached the agent gets that message.
+        from kiro_crew.dashboard import restart_unsent
+
+        restarted = restart_unsent.bind(state, slot) if interrupted else None
         unsent = unsent_resend(turn_rows, slot._unsent_resends) if interrupted else None
         if unsent is not None:
             # Function-local: this owner runs on chat_handlers' globals, which do
@@ -667,6 +671,9 @@ async def continue_slot_turn(
                     ),
                     directive_channel_origin=directive_channel_origin,
                 )
+                if restarted is not None and unsent is not None:
+                    # A restart that cuts this resend too records it again.
+                    restart_unsent.note_sent(state, slot, _queue_id, restarted)
                 if _is_senders:
                     from kiro_crew.dashboard.slot_queue_repository import stamp_outside_sender
 
@@ -775,7 +782,10 @@ def unsent_resend(
     The resend is that record's text, never a row's: a row can be rewritten in
     place or rebuilt from disk under the same ``mid``. It is offered only while
     the newest turn-anchor row IS the recorded error row object, so a rebuilt
-    window, a later turn or a restart keeps Resume's usual body.
+    window or a later turn keeps Resume's usual body. A restart that cut such a
+    turn before its prompt went out leaves a signed record the next start binds
+    to its interruption row (``restart_unsent.bind``); any other restart keeps
+    the usual body.
     """
     if record is None:
         return None

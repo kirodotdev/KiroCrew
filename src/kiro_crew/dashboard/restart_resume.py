@@ -9,7 +9,9 @@ Resume-all run (``chat_resume_all.start_resume_all``), so its bound on
 concurrent turns and every refusal it makes still apply. A Bot thread resumes
 with them, though the Resume-all button counts only the chat page's sessions.
 No resumed turn counts as one the person sent, so an operation only a person's
-turn may run refuses inside it, as in a loop wake. A crash writes no record:
+turn may run refuses inside it, as in a loop wake. A chat whose cut turn had not
+handed the person's message to the agent yet resumes with that message
+(:mod:`kiro_crew.dashboard.restart_unsent`), with the same rights. A crash writes no record:
 with a dashboard its chats keep the Resume button and wait for the owner.
 Without a valid record, this startup recovery path resumes no chats.
 
@@ -52,7 +54,7 @@ from kiro_crew import remote_turn
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.bounded_read import bounded_read
 from kiro_crew.config.paths import config_dir
-from kiro_crew.dashboard import owed_tabs
+from kiro_crew.dashboard import owed_tabs, restart_unsent
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState
@@ -325,6 +327,8 @@ async def _record_cut_work(state: DashboardState, *, stop: bool) -> None:
         from kiro_crew.dashboard import interrupted_job_turns  # it imports this module
 
         names = [n for n, _s in cut_slots(state)[0]]
+        # Read on the loop, before the close: the turns run until ``close_all()``.
+        unsent = restart_unsent.cut_before_handoff(state, names)
         names += removed_install_slots(state, set(names))
         # Chats this boot took from the records and has not handed to a resume run
         # yet (held for the boot's MCP apply, or refused by a run already going).
@@ -350,6 +354,9 @@ async def _record_cut_work(state: DashboardState, *, stop: bool) -> None:
             resumed = [n for n in names if n not in woken]
             write = functools.partial(_write_over_owed if owed else write_intent, resumed)
         await asyncio.wait_for(asyncio.to_thread(write), 5.0)
+        keep = restart_unsent.carried(state, frozenset(held))
+        save = functools.partial(restart_unsent.save, unsent, keep=keep, owed=owed)
+        await asyncio.wait_for(asyncio.to_thread(save), 5.0)
     except Exception:
         logger.warning("Resume record (%s) failed", "stop" if stop else "restart", exc_info=True)
     try:
@@ -747,6 +754,7 @@ async def resume_after_restart(state: DashboardState) -> None:
         ordered = await asyncio.to_thread(take_intent_ordered)
         state._boot_resume_held = list(ordered)
         cut_by_update = await asyncio.to_thread(take_stop_cut_by_update_ordered)
+        unsent = await asyncio.to_thread(restart_unsent.take)
         from kiro_crew.dashboard import crash_marks  # taken: no later start acts on them
 
         crash_marks.restore_step_ended("chats")
@@ -758,6 +766,8 @@ async def resume_after_restart(state: DashboardState) -> None:
         # remote credential's turn starts by a request alone, which checks the credential.
         ordered = [name for name in ordered if not remote_turn.is_turn(name)]
         state._boot_resume_held = list(ordered)
+        # The messages the cut turns had not handed over, sent again by their resume.
+        restart_unsent.hold(state, unsent)
         setattr(state, _TAKEN_ATTR, True)
         if not cut_by_update:
             await asyncio.to_thread(log_last_stop, frozenset(ordered))
