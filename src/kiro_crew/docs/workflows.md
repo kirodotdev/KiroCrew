@@ -48,16 +48,18 @@ from **Customize → Workflows** takes YOLO only when it is on for the whole gat
 every mode a cloud
 command that cannot be undone runs without asking and is recorded in the security log
 ([Cloud commands that ask once](blocked-commands.md#cloud-commands-that-ask-once)).
-On the Kiro CLI and KAS, under the default `auto` approval mode, a chat on the
-default agent starts a workflow without asking too: `workflow_run` is one of Kiro Crew's own pre-approved
-tools. To make a Normal or Reads chat ask before the agent starts one, name a
-`@kirocrew-core` tool in
-`hooks.confirm_tools`; an open chat takes it at its next message
-([Interactive approval](security-model.md#interactive-approval)).
 
-When the gateway's approval mode is `interactive` or `reads` (`kirocrew gateway
---approval`, else `agent.approval_mode`), a workflow the agent starts asks first.
-That covers `workflow_run` with a script, a
+In a dashboard chat on Normal or Reads, a workflow the agent starts asks first, as a
+sub-agent does, and so does one that a sub-agent of that chat starts when the sub-agent's
+own commands ask. When the gateway's approval mode is
+`interactive` or `reads` (`kirocrew gateway --approval`, else `agent.approval_mode`),
+so does one the agent starts anywhere else: a scheduled job, a messaging channel, a
+step of a running workflow. Under the default `auto` those three do not ask, and nor do
+a channel's sub-agents, the sub-agents a job's own work starts, a chat on Approve for me or one whose
+`hooks.auto_approve_tools` is `*`. A sub-agent you open from a job's tab asks when its
+own commands ask, and so does a job's sub-agent that was still queued when the gateway
+restarted.
+Asking covers `workflow_run` with a script, a
 request or a saved workflow, and `workflow_rerun_subtree`. The start goes ahead
 without asking under YOLO, from a chat you trust, from a cron job set to `auto` (or a
 job a Bot on Trust made), or with `hooks.auto_approve_subagent_spawn` on. On Telegram, Discord, Webex and
@@ -68,14 +70,17 @@ what would run (the script or request, the `/workflow` command of a saved one, o
 the run to rerun, then any arguments the agent passed) where that chat's cards
 show; on Telegram and Discord it asks "Approve workflow start?". As on a sub-agent's card, it shows at most the first 80 characters of that
 text and says how many it leaves out. On the dashboard you can open the whole
-text on the card, with the arguments at its end. A step of a running workflow asks in the chat that started the
+text on the card, up to 32,000 characters, the arguments included. For a saved workflow
+or a rerun it opens the script that would run, and if that script changes while the card waits,
+your yes starts nothing and the agent is told to ask again. A card in your Slack DM shows the text up
+to Slack's own limit. A step of a running workflow asks in the chat that started the
 run, and goes ahead without asking if that chat is on Trust or YOLO. Approve
 and it runs; its steps then run with automatic approval as above. Deny it, or let
 the card expire as a sub-agent's card does, and the workflow does not start. If the
 agent's call ends first, the card is taken down and nothing starts. With nowhere to
 show the card, it does not start either. With 64 workflow starts already waiting
 on their cards, a new one that needs a card does not start and the agent is told to
-try again once some are answered. Under the default `auto` mode nothing asks, and a
+try again once some are answered. A
 workflow you start yourself, from the dashboard, the Run button or `/workflow`,
 never asks.
 

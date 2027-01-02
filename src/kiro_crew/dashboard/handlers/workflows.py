@@ -37,6 +37,7 @@ from typing import Any, Awaitable, Callable, Optional
 
 from aiohttp import web
 
+from kiro_crew.dashboard.handlers import workflow_start_ask as start_ask
 from kiro_crew.dashboard.handlers._shared import internal_memory_scope, read_bounded_json
 from kiro_crew.dashboard.handlers.workflow_start_ask import model_start_refusal, read_arrival
 from kiro_crew.dashboard.request_priority import owner_start_priority
@@ -773,7 +774,11 @@ async def api_workflow_definition_run(request: web.Request) -> web.Response:
         return folder_refusal
     ref = request.match_info.get("workflow_ref", "")
     unapproved = await model_start_refusal(
-        request, f"/workflow {ref} {input_text}".rstrip(), body, arrival
+        request,
+        f"/workflow {ref} {input_text}".rstrip(),
+        body,
+        arrival,
+        saved_script=lambda: svc.get_definition(ref),
     )
     if unapproved is not None:
         return unapproved
@@ -793,8 +798,11 @@ async def api_workflow_definition_run(request: web.Request) -> web.Response:
                 timeout_secs=_opt_int(body.get("timeout_secs")),
                 fallback_title=_opt_title(body.get("title")),
                 fallback_folder_id=folder_id,
+                check_definition=start_ask.start_check(request),
             ),
         )
+    except start_ask.ScriptChanged as changed:
+        return changed.response()
     except Exception:
         logger.exception("saved workflow start failed")
         return _error("could not start saved workflow", "workflow_definition_start_failed", 500)
@@ -1543,14 +1551,19 @@ async def api_workflow_run_rerun(request: web.Request) -> web.Response:
     from_index = _rerun_from_index(body.get("from_index", 0))
     # Optional edited script: review → tweak → rerun with the edited source.
     edited_source = body.get("source")
-    if not isinstance(edited_source, str):
+    if not isinstance(edited_source, str) or not edited_source.strip():
         edited_source = None
     refusal = await _run_scope_refusal(request, run_id)
     if refusal is not None:
         return refusal
     asked = f"{run_id} from call {from_index}" + (f": {edited_source}" if edited_source else "")
     unapproved = await model_start_refusal(
-        request, asked, body, arrival, tool="workflow_rerun_subtree"
+        request,
+        asked,
+        body,
+        arrival,
+        tool="workflow_rerun_subtree",
+        saved_script=None if edited_source else start_ask.run_script(svc, run_id),
     )
     if unapproved is not None:
         return unapproved
@@ -1562,7 +1575,7 @@ async def api_workflow_run_rerun(request: web.Request) -> web.Response:
             lambda: svc.rerun_subtree(
                 run_id,
                 from_index,
-                source=edited_source,
+                source=edited_source or start_ask.shown_script(request) or None,
                 caller_session=request.headers.get("X-Session-Key", ""),
                 owner=request.get("app") == "" and request.get("internal_auth") is not True,
             ),

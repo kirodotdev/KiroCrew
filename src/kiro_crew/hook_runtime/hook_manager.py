@@ -256,6 +256,17 @@ class HookManager:
     def auto_approve_subagent_tools(self) -> bool:
         return self._config.auto_approve_subagent_tools
 
+    def approves_every_tool(self) -> bool:
+        """Whether ``auto_approve_tools`` names every tool and no ``confirm_tools`` outranks it.
+
+        Blocking: as the gate does, it asks whether the confirm list can be read now."""
+        from kiro_crew.platform.governance import confirm_tools_unknown_now
+
+        cfg = self._config
+        if "*" not in cfg.auto_approve_tools or cfg.confirm_tools or cfg.confirm_tools_unknown:
+            return False
+        return not confirm_tools_unknown_now()
+
     # ── Message hooks ──
 
     def on_message(self, text: str) -> HookResult:

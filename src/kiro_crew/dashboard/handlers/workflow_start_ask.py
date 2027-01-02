@@ -1,9 +1,10 @@
-"""Ask a person before a workflow the model starts runs, in the modes that ask.
+"""Ask a person before a workflow the model starts runs, where the chat or the gateway asks.
 
-Under the gateway's ``interactive`` and ``reads`` approval modes (``--approval``, else
-the live ``agent.approval_mode``), a sub-agent the model spawns starts only on a rung of the
-spawn ladder or on a person's answer. A dynamic workflow the model starts is held to
-the same ladder: its ``workflow_run`` call (``source``, ``intent`` or ``workflow``) and
+A sub-agent the model spawns starts only on a rung of the spawn ladder or on a person's
+answer. A dynamic workflow the model starts is held to the same ladder when the session
+that asks for it asks before a command (:func:`_chat_asks`), and for every session under the
+gateway's ``interactive`` and ``reads`` approval modes (``--approval``, else the live
+``agent.approval_mode``): its ``workflow_run`` call (``source``, ``intent`` or ``workflow``) and
 its ``workflow_rerun_subtree`` call reach the launch routes with the internal secret,
 and :func:`model_start_refusal` answers before the run is admitted. The rungs are
 ``subagent_manager.admission.start_rungs.admitting_rung``; past them, ONE prompt goes
@@ -36,7 +37,8 @@ withdrawable.
 The owner's own starts carry no internal secret and never reach the prompt: a
 dashboard request, ``/workflow`` typed in a chat (``chat_turn/slash_commands.py``
 starts it on the service), the Run button. Nor does a Crew API app's start. Under
-``auto`` (the default) and ``yolo`` nothing here asks.
+``auto`` (the default) a scheduled job, a messaging channel's turn and its sub-agents, and a
+step of a running workflow do not ask.
 """
 
 from __future__ import annotations
@@ -46,6 +48,7 @@ import hashlib
 import json
 import logging
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -58,7 +61,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-#: The gateway approval modes under which a workflow the model starts asks first.
+#: The gateway approval modes under which a workflow any session's model starts asks first.
 ASKING_MODES = frozenset({"interactive", "reads"})
 
 #: Seconds a decided start stays collectable when its tool has not come back for it.
@@ -86,6 +89,18 @@ _UNKNOWN = (
     "the workflow was not started: its approval prompt is no longer open here (the "
     "gateway restarted or the prompt was withdrawn). Start it again if you still need it."
 )
+_ASKS_NOBODY = (
+    "the workflow was not started: this chat asks a person first, and a turn that a "
+    "background job started here asks nobody. A person can ask for the workflow in the chat."
+)
+_NO_SCRIPT = (
+    "the workflow was not started: there is no script to show for it. No workflow is saved "
+    "under that name, or the run to rerun has no script yet."
+)
+_CHANGED = (
+    "the workflow was not started: its script changed while the approval prompt was open. "
+    "Start it again to ask about the script as it is now."
+)
 
 
 @dataclass
@@ -96,6 +111,8 @@ class _ParkedStart:
     tool: str
     fingerprint: str
     decision: asyncio.Task[str]
+    #: The saved script the card showed (:func:`_read_script`'s digest), ``""`` when the body holds what runs.
+    script: str
 
 
 #: Parked starts by prompt request id (``workflow:<hex>``), for this gateway process.
@@ -162,6 +179,67 @@ def _fingerprint(request: web.Request, body: Any) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+#: The ``request`` key an answered start's shown script is kept under (:func:`start_check`).
+_SHOWN_SCRIPT = "workflow_start_shown_script"
+
+#: Reads the record of a start whose body only names its script: a saved workflow's
+#: definition, or a past run's ``source``.
+SavedScript = Callable[[], "dict[str, Any] | None"]
+
+
+def run_script(svc: Any, run_id: str) -> SavedScript:
+    """Reads the script run *run_id* ran, for its rerun."""
+    return lambda: {"source": getattr(svc.registry.get(run_id), "source", "")}
+
+
+async def _read_script(saved_script: SavedScript | None) -> tuple[str, str]:
+    """Read the current script off the event loop."""
+    record = await asyncio.to_thread(saved_script) if saved_script is not None else None
+    return _script_of(record)
+
+
+def _script_of(record: dict[str, Any] | None) -> tuple[str, str]:
+    """The shown text and the digest of the executable revision that supplied it."""
+    script = str((record or {}).get("source") or "")
+    if not record or not script:
+        return "", ""
+    text = json.dumps(
+        [record.get("id"), record.get("revision"), record.get("format"), script], default=str
+    )
+    return script, hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+class ScriptChanged(Exception):
+    """The saved script differs from the one a person said yes to; nothing was started."""
+
+    def response(self) -> web.Response:
+        return _refusal(_CHANGED, "workflow_start_not_approved")
+
+
+def start_check(request: web.Request) -> Callable[[dict[str, Any]], None] | None:
+    """Check the very definition the service will start against the one the card showed."""
+    shown, _script = request.get(_SHOWN_SCRIPT, ("", ""))
+    if not shown:
+        return None
+
+    def _check(record: dict[str, Any]) -> None:
+        if _script_of(record)[1] != shown:
+            raise ScriptChanged
+
+    return _check
+
+
+def shown_script(request: web.Request) -> str:
+    """The saved script a person said yes to for this start, ``""`` when no card showed one."""
+    return request.get(_SHOWN_SCRIPT, ("", ""))[1]
+
+
+def _running_slots(state: Any, session_key: str) -> list[Any]:
+    """The dashboard tabs whose turn runs on *session_key* now."""
+    slots = (getattr(state, "_slots", None) or {}).values()
+    return [s for s in slots if getattr(s, "_active_turn_session_key", "") == session_key != ""]
+
+
 @dataclass(frozen=True)
 class Arrival:
     """What the asking turn lends the rungs, read when the request arrives (:func:`read_arrival`)."""
@@ -170,6 +248,75 @@ class Arrival:
     launch: RunLaunch
     #: The turn's sender is denied the owner's grants (``messaging.owner_grants``).
     withheld: bool
+    #: The session that asks for the start asks before a command (:func:`_chat_asks`).
+    chat_asks: bool = False
+    #: The asking turn is a job's wake whose cards are declined unasked
+    #: (``background_tasks.running_asks_nobody``).
+    asks_nobody: bool = False
+
+
+def _chat_asks(request: web.Request, state: Any, run: Any) -> bool:
+    """Whether the session that asks for this start asks a person before a command, whatever
+    the gateway's mode.
+
+    A dashboard chat's turn does, and so does a tab's turn on a channel's or a job's session.
+    Its Trust and YOLO are the ladder's to answer. A sub-agent (*run*) of either does when
+    its own commands ask (:func:`_sub_agent_asks`). None does while
+    Approve for me answers it, as for a sub-agent it starts. A workflow's step never does:
+    its run was started or approved already. Nor does the turn of a messaging channel that
+    resumed a dashboard chat: the channel's own runner answers it.
+    """
+    from kiro_crew.dashboard import approve_for_me
+    from kiro_crew.messaging.link import channel_driver
+
+    session_key = request.headers.get("X-Session-Key", "")
+    if session_key.startswith("subagent:"):
+        asks = _sub_agent_asks(state, run)
+    elif session_key.startswith("dashboard:"):
+        asks = not channel_driver(session_key)
+    else:
+        asks = bool(_running_slots(state, session_key))
+    if not asks or approve_for_me.reads_on(state, session_key):
+        return False
+    return run is None or not approve_for_me.reaches_start(state, session_key)
+
+
+def _hooks(state: Any) -> Any:
+    """The gateway's hook manager, or ``None``."""
+    return getattr(getattr(getattr(state, "subagents", None), "_ctx_builder", None), "hooks", None)
+
+
+def _sub_agent_asks(state: Any, run: Any) -> bool:
+    """Whether the sub-agent *run* was opened from a dashboard chat, or from a job's tab, and
+    its own commands ask a person (``turn_session.resolve_parent_policy``).
+
+    One of a messaging channel's conversation does not, whoever opened it: nothing on the
+    run tells a tab's turn on that session from the channel's own.
+    One with an ``"auto"`` of its parent's or the owner's asks too where the ladder finds
+    that grant ended, and one with the config's where a policy denies Trust now. A job's
+    own work is exempt while its origin is known, directly or through a workflow's step.
+    A person's turn in the job's tab is not the job's work.
+    """
+    from kiro_crew.approval_mode_policy import stored_auto_permitted
+    from kiro_crew.dashboard.workflow_step_mode import step_launch
+    from kiro_crew.session_surface import is_task_review_session_key
+
+    root = getattr(run, "root_session_key", "") or getattr(run, "parent_session_key", "") or ""
+    launch = step_launch(root, state)
+    jobs_own = getattr(run, "_jobs_own", False) is True
+    if launch is not None:
+        root, jobs_own = launch.session_key, launch.follows_now
+    if root.startswith("cron:"):
+        if jobs_own:
+            return False
+    elif root and not (root.startswith("dashboard:") or is_task_review_session_key(root)):
+        return False
+    if getattr(run, "_approval_lineage", None) != ():
+        return True
+    if getattr(_hooks(state), "auto_approve_subagent_tools", False) is True:
+        return False  # the operator's setting is no Trust (``ParentPolicyAuto``)
+    rests_on_owner = getattr(run, "_auto_rests_on_owner_grant", False) is True
+    return rests_on_owner or not stored_auto_permitted()
 
 
 def read_arrival(request: web.Request) -> Arrival:
@@ -178,6 +325,8 @@ def read_arrival(request: web.Request) -> Arrival:
     Read before the route's first await: a turn that ends meanwhile must not lend its
     successor's answer.
     """
+    from kiro_crew.dashboard.background_tasks import running_asks_nobody
+    from kiro_crew.dashboard.deny_override import live_run_on
     from kiro_crew.dashboard.handlers._shared import _run_of_key
     from kiro_crew.dashboard.workflow_step_mode import RunLaunch, launch_read
     from kiro_crew.messaging import owner_grants
@@ -187,9 +336,12 @@ def read_arrival(request: web.Request) -> Arrival:
         # It never asks (model_start_refusal).
         return Arrival(launch=RunLaunch(None, session_key), withheld=False)
     state = request.app["state"]
+    run = live_run_on(state, session_key) if session_key.startswith("subagent:") else None
     return Arrival(
         launch=launch_read(state, session_key),
         withheld=owner_grants.dispatch_withheld(state, session_key, run_of_key=_run_of_key),
+        chat_asks=_chat_asks(request, state, run),
+        asks_nobody=any(map(running_asks_nobody, _running_slots(state, session_key))),
     )
 
 
@@ -268,11 +420,13 @@ def _forget(request_id: str, parked: _ParkedStart) -> None:
 
 
 async def _collect(
+    request: web.Request,
     request_id: Any,
     session_key: str,
     tool: str,
     fingerprint: str,
     body: Any,
+    saved_script: SavedScript | None,
     *,
     first: bool = False,
 ) -> web.Response | None:
@@ -311,6 +465,11 @@ async def _collect(
         "workflow_start_not_approved" if parked.decision.cancelled() else parked.decision.result()
     )
     if code == "":
+        # Read after the answer: the script may have changed while this collect waited.
+        script, digest = await _read_script(saved_script)
+        if digest != parked.script:
+            return ScriptChanged().response()
+        request[_SHOWN_SCRIPT] = (digest, script)
         return None
     return _refusal(_NO_SURFACE if code == "workflow_start_unanswerable" else _NOT_APPROVED, code)
 
@@ -321,6 +480,7 @@ async def model_start_refusal(
     body: Any,
     arrival: Arrival,
     tool: str = "workflow_run",
+    saved_script: SavedScript | None = None,
 ) -> web.Response | None:
     """``None`` when this start may run now, else the reply to return for it.
 
@@ -331,7 +491,10 @@ async def model_start_refusal(
     screens and clips the whole text, each CRLF read as a line break first (a lone
     carriage return still hides the text). *body* is the request's JSON object,
     *arrival* is :func:`read_arrival` read when the request arrived, and *tool*
-    is the call it names. A body carrying ``approval`` or ``withdraw`` is answered from
+    is the call it names. *saved_script* reads, off the loop, the script of a start whose
+    body only names it: the prompt's text goes on with it, and a yes starts nothing once
+    it has changed (the route hands :func:`start_check` to the start). A body carrying
+    ``approval`` or ``withdraw`` is answered from
     its parked start under every mode. The reply is a refusal (403), a busy refusal (429)
     past ``MAX_PARKED_STARTS``, ``200 {"withdrawn": true}`` for a withdrawal, or, while
     the prompt is open, ``202 workflow_start_pending`` naming the id to collect it with.
@@ -341,16 +504,25 @@ async def model_start_refusal(
     session_key = request.headers.get("X-Session-Key", "")
     if "approval" in body or "withdraw" in body:
         fingerprint = _fingerprint(request, body)
-        return await _collect(body.get("approval"), session_key, tool, fingerprint, body)
+        return await _collect(
+            request, body.get("approval"), session_key, tool, fingerprint, body, saved_script
+        )
     state = request.app["state"]
     from kiro_crew.approval_mode_live import configured_approval_mode
 
     # The boot copy is the fallback, as for every reader: while the ``agent`` section
-    # is degraded the live document holds the default ``auto``, which never asks.
+    # is degraded the live document holds the default ``auto``, which asks for chats alone.
     mode = configured_approval_mode(
         getattr(state, "boot_config", None), getattr(state, "gateway_approval_mode", "")
     )
-    if mode not in ASKING_MODES:
+    # A chat that asks goes on to the ladder under ``--approval yolo`` too: the approver
+    # knows that launch, and a YOLO that ended or was refused is read live there.
+    if mode not in ASKING_MODES and not arrival.chat_asks:
+        return None
+    # Nor does a chat ask where the operator's hooks approve every call. Off the loop: a
+    # config file the watcher cannot read is read from disk.
+    approves_all = getattr(_hooks(state), "approves_every_tool", None)
+    if mode not in ASKING_MODES and approves_all and await asyncio.to_thread(approves_all):
         return None
     from kiro_crew.subagent_manager.admission.spawn_preview import (
         openable_text,
@@ -366,10 +538,26 @@ async def model_start_refusal(
     if rung:
         await _audit(session_key, tool, "auto_approved_workflow_start", rung)
         return None
+    if arrival.asks_nobody and mode not in ASKING_MODES:
+        from kiro_crew.mate_held_rules import held_spawn_limits
+
+        sources = getattr(getattr(_hooks(state), "_config", None), "auto_approve_sources", ())
+        # Held as a sub-agent's start is; the tool call itself is the chat's own gate's to judge.
+        if not arrival.withheld and "subagent" in sources:
+            if not await asyncio.to_thread(held_spawn_limits, session_key):
+                await _audit(session_key, tool, "auto_approved_workflow_start", "source_grant")
+                return None
+        await _audit(session_key, tool, "rejected_workflow_start", "asks_nobody")
+        return _refusal(_ASKS_NOBODY, "workflow_start_not_approved")
     ask = getattr(manager, "_on_spawn_approval", None)
     if ask is None:
         await _audit(session_key, tool, "rejected_workflow_start", "no_approval_mechanism")
         return _refusal(_NOT_APPROVED, "workflow_start_not_approved")
+    script, digest = await _read_script(saved_script)
+    if saved_script is not None and not script:
+        return web.json_response(
+            {"error": _NO_SCRIPT, "code": "workflow_start_no_script"}, status=404
+        )
     await _warm_log()
     # No await from here to the insert below, so concurrent starts cannot pass the limit.
     if len(_PARKED) >= MAX_PARKED_STARTS:
@@ -387,6 +575,8 @@ async def model_start_refusal(
     if isinstance(run_args, dict) and run_args:
         with_args = json.dumps(run_args, sort_keys=True, default=str, ensure_ascii=False)
         preview = f"{preview} args={with_args}"
+    if script:
+        preview = f"{preview}\n\n{script}"
     preview = preview.replace("\r\n", "\n")
     reason, opened = spawn_approval_reason(preview, tool=tool), openable_text(preview)
     logger.info(
@@ -401,7 +591,10 @@ async def model_start_refusal(
         decision=asyncio.ensure_future(
             _decide(ask, request_id, reason, opened, session_key, tool, state, arrival)
         ),
+        script=digest,
     )
     _PARKED[request_id] = parked
     _forget(request_id, parked)
-    return await _collect(request_id, session_key, tool, fingerprint, body, first=True)
+    return await _collect(
+        request, request_id, session_key, tool, fingerprint, body, saved_script, first=True
+    )

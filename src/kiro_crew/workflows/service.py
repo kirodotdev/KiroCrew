@@ -1666,13 +1666,10 @@ class WorkflowService:
         fallback_folder_id: str = "",
         apps_only: bool = False,
         before_start: Callable[[str], Awaitable[None]] | None = None,
+        check_definition: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
-        """Run the exact current revision of a named saved workflow.
-
-        With *apps_only* (a Crew API app's start) the run starts only when the owner
-        allowed apps to run this very revision (:func:`apps_may_run`), judged on the
-        same read that supplies the source, and any other workflow is not found.
-        *before_start* is :meth:`start`'s.
+        """Run the current saved revision. Both *apps_only* and *check_definition* judge
+        the same definition the executor receives. *before_start* is :meth:`start`'s.
         """
         launch = self._launch_of(session_key)
         from kiro_crew.workflow_memory import capture_admission_execution
@@ -1683,6 +1680,8 @@ class WorkflowService:
         definition = await asyncio.to_thread(self.get_definition, workflow_ref)
         if definition is None or (apps_only and not apps_may_run(definition)):
             return {"error": f"no such saved workflow: {workflow_ref}", "not_found": True}
+        if check_definition is not None:
+            check_definition(definition)
         run_args = dict(args or {})
         effective_input = input_text or str(run_args.get("input", ""))
         if definition.get("format") == SOURCE_FORMAT_TASK_PLAN:

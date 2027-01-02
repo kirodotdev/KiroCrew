@@ -793,6 +793,8 @@ def _interactive_approval(
                 if not channel:
                     channel = await self.slack.open_dm(self._owner_id)
                     thread_ts = None
+                from dataclasses import replace
+
                 from kiro_crew.late_approvals import card_secs
                 from kiro_crew.slack.handler import (
                     _build_approval_blocks,
@@ -807,8 +809,20 @@ def _interactive_approval(
                 # A start held for a backend guard, or a card whose yes covers the
                 # session, which no other grant's press may stand for: no Trust button.
                 _no_trust = _guard_held or bool(_kinds)
+                opens = "" if event.tool_input else whole_text()
+                if opens and not is_dm:
+                    # A session in the owner's own DM keeps that channel's id.
+                    try:
+                        in_dm = channel.startswith("D") and channel == await self.slack.open_dm(
+                            self._owner_id
+                        )
+                    except Exception:  # noqa: BLE001 -- the short card still goes out
+                        logger.debug("Could not look up the owner's DM", exc_info=True)
+                        in_dm = False
+                    opens = opens if in_dm else ""
                 blocks = _build_approval_blocks(
-                    event,
+                    # In the owner's DM a start's card shows the whole of what starts.
+                    replace(event, tool_input=opens) if opens else event,
                     is_dm=is_dm and not _no_trust,
                     source=source,
                     notice="\n".join(filter(None, [_risk, _flag, _scope and f"{_scope}."])),

@@ -1,8 +1,8 @@
 """The rungs that start a run the model asked for with no prompt, first match wins.
 
 One ladder for two kinds of start: a sub-agent spawn (``gate.py``) and a dynamic
-workflow the model starts while the gateway's approval mode is ``interactive`` or
-``reads`` (``dashboard/handlers/workflow_start_ask.py``). Past every rung the start
+workflow the model starts where the chat or the gateway's approval mode asks
+(``dashboard/handlers/workflow_start_ask.py``). Past every rung the start
 asks a person through the manager's spawn approval callback, or is refused when
 there is none. :func:`starts_unasked` reads the same ladder before a turn nobody reads
 is told to split its request.

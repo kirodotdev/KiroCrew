@@ -325,6 +325,7 @@ async def test_definition_update_returns_conflict_and_run_maps_input() -> None:
         {
             "input_text": "failing login",
             "args": {"level": "deep"},
+            "check_definition": None,
             "author": "slot:main",
             "session_key": "slot:main",
             "expected_store": None,

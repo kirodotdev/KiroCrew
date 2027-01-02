@@ -1259,6 +1259,29 @@ class TestPerThreadAgent:
         assert "thread" not in switched[0][1]["text"].lower()
 
     @pytest.mark.asyncio
+    async def test_native_slack_drives_the_closed_tabs_turn_only_while_it_runs(self, monkeypatch):
+        from kiro_crew.messaging.link import channel_driver
+
+        key = "dashboard:chat-7"
+        thread = "1775113012.860459"
+        seen = []
+
+        class Provider(FakeProvider):
+            async def stream(self, message, timeout=120.0):
+                seen.append(channel_driver(key))
+                async for event in super().stream(message, timeout):
+                    yield event
+
+        sessions = FakeSessionManager(Provider())
+        monkeypatch.setattr(sessions, "get_session_for_thread", lambda _ts: key)
+        await finished(
+            handle_message(MockSlackClient(), sessions, "C1", "hello", thread, "msg1", "U_OWNER"),
+            "the linked turn",
+        )
+        assert seen == [f"slack:{thread}"]
+        assert channel_driver(key) == ""
+
+    @pytest.mark.asyncio
     async def test_reroute_to_a_linked_session_keeps_its_agent(self):
         """A reroute must carry the new owner's persisted agent, not the default.
 

@@ -83,11 +83,15 @@ async def test_internal_secret_rerun_from_other_session_is_rebound(
     """The reviewer's handler path: internal secret + another X-Session-Key + source."""
     from types import SimpleNamespace
 
+    from test_workflow_start_ask_routes import _manager
+
     from kiro_crew.dashboard.handlers.workflows import api_workflow_run_rerun
 
     svc, prior = await _origin_run()
     app = web.Application()
-    app["state"] = SimpleNamespace(workflow_service=svc, owner_id=OWNER)
+    app["state"] = SimpleNamespace(
+        workflow_service=svc, owner_id=OWNER, subagents=_manager(answer=True)
+    )
     app.router.add_post("/api/workflows/runs/{run_id}/rerun", api_workflow_run_rerun)
     async with _client(app, _internal_claims()) as client:
         response = await client.post(

@@ -92,6 +92,47 @@ class TestApprovalThreading:
         assert result is True
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("channel", ["", "D_OWNER", "D_OTHER", "C_PARENT"])
+    async def test_a_starts_card_shows_the_whole_of_what_starts_in_a_dm_only(
+        self, channel: str
+    ) -> None:
+        from kiro_crew.subagent_manager.admission.spawn_preview import card_opens
+
+        gateway = _make_gateway()
+        gateway.sessions.get_channel = MagicMock(return_value=channel)
+        gateway.sessions.get_thread = MagicMock(return_value=None)
+        gateway.slack.open_dm = AsyncMock(return_value="D_OWNER")
+        gateway.slack.post_blocks = AsyncMock(return_value="approval_ts")
+        gateway.slack.update_message = AsyncMock()
+
+        with patch("kiro_crew.slack.handler.is_yolo_mode", return_value=False), patch(
+            "kiro_crew.slack.handler._PendingApproval", return_value=_pre_approved_pending()
+        ), card_opens("the script\n" * 20 + "LAST_LINE"):
+            await gateway._interactive_approval("subagent")(_make_event(), "1775113012.860459")
+
+        blocks = gateway.slack.post_blocks.call_args.args[1]
+        shown = any("LAST_LINE" in block.get("text", {}).get("text", "") for block in blocks)
+        assert shown is (channel in ("", "D_OWNER"))
+
+    @pytest.mark.asyncio
+    async def test_a_failed_dm_lookup_still_posts_the_short_card(self) -> None:
+        from kiro_crew.subagent_manager.admission.spawn_preview import card_opens
+
+        gateway = _make_gateway()
+        gateway.sessions.get_channel = MagicMock(return_value="D_OWNER")
+        gateway.sessions.get_thread = MagicMock(return_value=None)
+        gateway.slack.open_dm = AsyncMock(side_effect=RuntimeError("rate limited"))
+        gateway.slack.post_blocks = AsyncMock(return_value="approval_ts")
+        gateway.slack.update_message = AsyncMock()
+
+        with patch("kiro_crew.slack.handler.is_yolo_mode", return_value=False), patch(
+            "kiro_crew.slack.handler._PendingApproval", return_value=_pre_approved_pending()
+        ), card_opens("the script"):
+            await gateway._interactive_approval("subagent")(_make_event(), "1775113012.860459")
+
+        gateway.slack.post_blocks.assert_awaited_once()
+
+    @pytest.mark.asyncio
     async def test_uses_session_key_as_thread_ts_when_no_stored_thread(self) -> None:
         """When parent has channel but no stored thread, timestamp-shaped key is used."""
         gateway = _make_gateway()

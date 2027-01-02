@@ -67,7 +67,7 @@ def _post_start(
 ) -> "str | DeferredTool":
     """Post a start, and collect one that waits on a person's approval from a parked step.
 
-    Under the ``interactive`` and ``reads`` approval modes the gateway parks a start
+    Where the chat or the gateway's approval mode asks, the gateway parks a start
     the model asked for on a prompt (``dashboard/handlers/workflow_start_ask.py``) and
     answers ``workflow_start_pending`` at once; *finish* turns the route's final answer
     into the tool's text and outcome. A start that needs no prompt writes the tool's
