@@ -190,8 +190,8 @@ class _Tab:
         return out["result"].get("value")
 
     async def helper(self, name: str, **kw: Any) -> Any:
-        if name in ("js", "js_isolated"):
-            return await self.js(kw["expression"], world=name == "js_isolated")
+        if name == "js":
+            return await self.js(kw["expression"], world=False)
         if name == "current_tab":
             return {"url": await self.js("location.href", world=False)}
         if name in ("closed_secret_count", "frame_owner_count"):

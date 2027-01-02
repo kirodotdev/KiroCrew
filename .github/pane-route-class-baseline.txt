@@ -556,6 +556,7 @@ POST /api/security/bots-missing/put-back
 POST /api/security/bots-missing/undo
 POST /api/security/config-pending/{leaf}/apply
 POST /api/security/config-pending/{leaf}/discard
+POST /api/security/tool-grants/later
 POST /api/security/tool-grants/remove
 POST /api/send-message
 POST /api/session-control/adopt

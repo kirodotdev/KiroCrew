@@ -1338,6 +1338,7 @@ class TestPersistenceIsOffLoopAndOrdered:
         finally:
             svc.stop()
 
+    @pytest.mark.usefixtures("no_disk_sync")
     @pytest.mark.asyncio
     @pytest.mark.parametrize("delay_start", [False, True])
     async def test_cancelled_removal_holds_the_lock_until_the_write_settles(

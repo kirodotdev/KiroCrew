@@ -366,6 +366,37 @@ def _classify_turn_banner(turn: _ChatTurn) -> int:
     return len(raw_assistant_text)
 
 
+def _mark_quiet_end_settled(turn: _ChatTurn) -> None:
+    """Record on the turn's newest tool row that a quiet end settled the turn.
+
+    Needed only when that row is not the quiet end itself: the model kept working, or
+    sent both calls at once. ``is_turn_interrupted`` and its page twin then cannot tell
+    the turn from one cut in that later work. ``meta.turn_end`` cannot tell them either,
+    since a turn cut by closing its chat gets it too. So only an engine's own
+    ``end_turn``, or the end the runner makes of a repeated quiet end, writes the mark.
+    A person who stepped in is owed a reply the quiet end does not give, so their turn
+    gets none. The mark is saved with the turn; an open page reads it in the refresh
+    that ``chat_done`` starts.
+    """
+    if not turn._terminal_directive_applied:
+        return
+    if turn._person_steered_turn or person_pending_steers(turn.slot):
+        return
+    ended = turn._stop_reason == STOP_REASON_END_TURN and not turn._terminal_synthetic
+    # A repeat's cancel can be answered by an end that was already on its way (max_tokens).
+    repeated = turn._quiet_repeat and turn._stop_reason == STOP_REASON_CANCELLED
+    if not (ended or repeated):
+        return
+    from kiro_crew.dashboard.state import is_quiet_end_row
+
+    slot = turn.slot
+    row = next((m for m in reversed(slot.messages) if m.get("role") == "tool"), None)
+    if row is None or is_quiet_end_row(row) or str(row.get("ts") or "") in turn._rows_before_turn:
+        return
+    row["meta"] = {**(row.get("meta") or {}), "quiet_end_settled": True}
+    slot._dirty = True
+
+
 def _settle_provider_budget_banner(turn: _ChatTurn) -> None:
     """The banner-only turn's recovery: one continuation, then a notice.
 
@@ -551,6 +582,7 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
             _activity_after_terminal,
             turn._terminal_directive_kind,
         )
+    _mark_quiet_end_settled(turn)
 
     if _branch_answer_text:
         _flush_text_stream(turn)

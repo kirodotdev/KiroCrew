@@ -251,6 +251,16 @@ describe('ActivityDock hide', () => {
     expect(store.getState().chat.activityOpen).toBe(true)
   })
 
+  it('offers no Show in chat on a page whose chat draws no bar', async () => {
+    localStorage.setItem(dockHiddenKey(SLOT), JSON.stringify(['toolu_1']))
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec()]))
+    const store = configureStore({ reducer: { chat: chatReducer, dashboard: dashboardReducer, notifications: notificationsReducer }, preloadedState: { chat: chatReducer(undefined, setActiveSlot(SLOT)) } })
+    render(<QueryClientProvider client={new QueryClient()}><Provider store={store}><BackgroundTasksPanel slot={SLOT} hasBar={false} /></Provider></QueryClientProvider>)
+    await flush()
+    expect(screen.getByTestId('background-task-card')).toBeTruthy()
+    expect(screen.queryByTestId('background-tasks-show-in-chat')).toBeNull()
+  })
+
   it('offers no Show in chat in Focus mode, where it could not bring the bar back, and offers it again after', async () => {
     localStorage.setItem(dockHiddenKey(SLOT), JSON.stringify(['toolu_1']))
     vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec()]))

@@ -116,11 +116,6 @@ export interface ChatPaneProps {
   /** A Bot's chat: an unpin from the host's Pins tab that failed, shown with
    *  this pane's own pin notices. */
   hostPinError?: { error: 'pin' | 'pin_limit' | 'unpin' | null; onDismiss: () => void }
-  /** A Bot's chat: show the Background tasks bar, whose Stop acts on `slotKey`'s
-   *  jobs. A host passes `false` while the gateway has not confirmed the slot;
-   *  the bar is then hidden but stays mounted.
-   *  Only meaningful with `crewmate`. */
-  backgroundTasks?: boolean
   /** Open a file in the host's file viewer, the way the main chat does.
    *  Without it an attachment card / @mention chip renders without an opener:
    *  the pane shows every attachment but cannot open one. Capability by

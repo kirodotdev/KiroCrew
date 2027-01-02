@@ -65,7 +65,6 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
-import sys
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -95,6 +94,7 @@ from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_event_records import (
     DECISION_CARD_REQUESTED,
     DECISION_CARD_RESOLVED,
+    SCANNED,
     EventLog,
     Resync,
 )
@@ -107,7 +107,6 @@ from kiro_crew.dashboard.crew_api_instance_events import (
     CHAT_UPDATED,
     OWNER_STREAM,
     RESPONSE_ENDS,
-    TYPES,
     is_stream_key,
 )
 from kiro_crew.dashboard.crew_api_owner import owner_route
@@ -212,24 +211,13 @@ def _held_types(scopes: Collection[str]) -> frozenset[str]:
     return frozenset(kind for kind, scope in INSTANCE_EVENT_SCOPES.items() if scope in scopes)
 
 
-def _sent(log: EventLog, key: str, since: int, limit: int, types: frozenset[str]) -> dict[str, Any]:
-    """The page after *since* of the events of *types* alone, at most *limit* of them.
-
-    The bound of the scan: one ``events_after`` call, which reads the stream file once
-    (at most ``MAX_FILE_BYTES``) and looks at every event after *since*. The page holds
-    the last ``seq`` it looked at as :data:`~crew_api_event_sse.SCANNED`: the newest
-    ``seq`` when ``has_more`` is false, else the last event it holds. A read that starts
-    there looks at none of the events of other types before it again. Blocks.
-    """
-    page = log.events_after(key, since, sys.maxsize)
-    kept = [event for event in page["events"] if event["type"] in types]
-    more = len(kept) > limit
-    return {
-        **page,
-        "events": kept[:limit],
-        "has_more": more,
-        event_sse.SCANNED: kept[limit - 1]["seq"] if more else page["latest_seq"],
-    }
+def _owner_sent() -> Callable[[str], bool]:
+    """Whether the owner is sent an event of a type, for one read: every type, but no
+    decision card's while that preview is off. The preview is read once, at the first
+    card's event the page or its ``has_more`` comes to, so a switch holds for an open
+    stream too."""
+    on = functools.cache(decision_cards_gate.enabled)
+    return lambda kind: kind not in _CARD_TYPES or on()
 
 
 def _instance_stream(store: ConversationStore, key: str, scopes: Collection[str] | None) -> _Stream:
@@ -251,17 +239,9 @@ def _instance_stream(store: ConversationStore, key: str, scopes: Collection[str]
         # that ended while the grant record was unreadable skipped the grants, so
         # their readers must be told to resync first.
         lose_missed_grant_lines()
-        if types is None or since is None or not limit:
-            page = log.events_after(stream_key, since, limit)
-            if types is None:
-                # A page with no cursor holds no event. The preview is read at each page
-                # with a card's event, so a switch holds for an open stream too.
-                held = any(e["type"] in _CARD_TYPES for e in page["events"])
-                if since is None or not held or decision_cards_gate.enabled():
-                    return page
-                return _sent(log, stream_key, since, limit, frozenset(TYPES) - _CARD_TYPES)
-            return {**page, "events": [e for e in page["events"] if e["type"] in types]}
-        return _sent(log, stream_key, since, limit, types)
+        # One read of the file, whatever it leaves out (``EventLog.events_after``).
+        sent = _owner_sent() if types is None else types.__contains__
+        return log.events_after(stream_key, since, limit, sent)
 
     return _Stream(log, key, read, "stream=instance", needs)
 
@@ -507,7 +487,7 @@ async def _page(
                 return _too_many(request), found
             # A request with no cursor waits for what comes after this moment, and a
             # filtered read for what comes after the events it looked at.
-            cursor = page["latest_seq"] if since is None else page.get(event_sse.SCANNED, since)
+            cursor = page["latest_seq"] if since is None else page.get(SCANNED, since)
             _hold(counter, who)
             try:
                 await asyncio.wait_for(asyncio.shield(heard), wait)
@@ -527,7 +507,7 @@ async def _page(
     finally:
         log.unlisten(key, heard)
     # Where a filtered read stopped looking is no field of the page.
-    page.pop(event_sse.SCANNED, None)
+    page.pop(SCANNED, None)
     return web.json_response(page), found
 
 

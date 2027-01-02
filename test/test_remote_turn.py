@@ -88,9 +88,11 @@ def _built_in_tools() -> set[str]:
     return names
 
 
-def test_every_built_in_tool_is_in_the_table_or_is_known_to_start_nothing() -> None:
+def test_every_built_in_tool_is_in_the_table_or_is_known_to_start_nothing(monkeypatch) -> None:
     """A new tool: does work go on after its call, or does another session wake? Then it
     goes in ``remote_turn.LEAVES_WORK``. If neither, it goes in the list above."""
+    # Listed only while its own setting is on.
+    monkeypatch.setattr("kiro_crew.mcp_tools.automation_subscribe._switch_on", lambda: True)
     tools = _built_in_tools()
     assert not remote_turn.LEAVES_WORK & STARTS_NOTHING
     assert tools - remote_turn.LEAVES_WORK - STARTS_NOTHING == set(), "say which kind these are"
@@ -107,6 +109,7 @@ def test_what_a_channel_agent_may_not_start_is_refused_to_the_turn_too(name) -> 
 
 #: The real question. ``conftest.gateway_posts`` answers it for every test with a "no".
 ASK = remote_turn._gateway_holds_a_record
+ASK_LIMITED = remote_turn._gateway_limits
 #: What the gateway may answer when it is asked whether it holds a record of a remote
 #: credential, and whether a call that names no session then goes through.
 ANSWERS = [
@@ -192,8 +195,91 @@ def test_a_tool_that_leaves_work_asks_for_a_call_that_names_no_session(name, ask
     assert (ran, len(questions)) == ([name], 3)
 
 
+#: What it may answer for a call that names its session, and whether the call goes through.
+LIMITS = [
+    ({"limited": False, "bot": True}, True),
+    ({"limited": True, "bot": True}, False),
+    ({"held": True}, True),  # a gateway older than the question runs no such session
+    ({"error": "connection refused", "refused": True}, False),  # a Bot outlives a restart
+    ({"error": "timed out"}, False),
+    ({}, False),
+    ({"limited": None}, False),
+    ([], False),
+    (OSError("reset"), False),
+]
+
+
+@pytest.mark.parametrize(("answer", "kept"), LIMITS)
+def test_what_outlasts_a_bots_credential_is_refused_on_any_doubt(
+    monkeypatch, asked, answer, kept
+) -> None:
+    """A hook is written by the tool server itself, so the gateway's routes cannot refuse it."""
+    asked("dashboard:member-ada", {})
+    monkeypatch.setattr(remote_turn, "_gateway_limits", ASK_LIMITED)
+    monkeypatch.setattr(remote_turn, "_no_bot", set())
+    sent: list[str] = []
+
+    def _get(path, session_key=None, **_kw):
+        sent.append(session_key)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(mcp_core, "_get", _get)
+    said = mcp_core._call_tool("register_hook", {"hook_id": "h", "context_summary": "x"})
+    assert said.endswith(f"[{remote_turn.CODE}]") is not kept
+    assert (mcp_core.config_dir() / "hooks.json").exists() is kept
+    assert sent == ["dashboard:member-ada"]
+
+
+@pytest.mark.parametrize(
+    ("bot", "limited"), [(None, False), (True, False), (False, False), (False, True)]
+)
+def test_with_no_gateway_only_a_chat_it_knew_as_no_bots_keeps_a_hook(
+    monkeypatch, asked, bot, limited
+) -> None:
+    """*bot*: what it said before it stopped, ``None`` when it was not asked. It sees no Bot over
+    a *limited* worker whose Bot's chat is closed."""
+    asked("dashboard:chat-1", {})
+    monkeypatch.setattr(remote_turn, "_gateway_limits", ASK_LIMITED)
+    monkeypatch.setattr(remote_turn, "_no_bot", set())
+    answer: dict[str, object] = {"limited": limited, "bot": bot}
+    monkeypatch.setattr(mcp_core, "_get", lambda *_a, **_k: dict(answer))
+
+    def keep(name: str) -> tuple[str, bool]:
+        said = mcp_core._call_tool("register_hook", {"hook_id": name, "context_summary": "x"})
+        path = mcp_core.config_dir() / "hooks.json"
+        return said, path.exists() and name in path.read_text()
+
+    if bot is not None:
+        assert keep("before")[1] is not limited
+    back = dict(answer)
+    answer.clear()
+    answer.update(error="connection refused", refused=True)
+    said, kept = keep("down")
+    assert kept is (bot is False and not limited)
+    if not kept:
+        assert "nothing was saved" in said and "Try again in a minute, in this same chat" in said
+    answer.clear()
+    answer.update(back)
+    assert keep("after")[1] is not limited  # the same chat, once the gateway is back
+
+
 @pytest.mark.parametrize("name", sorted(remote_turn.LEAVES_WORK))
-def test_a_call_that_names_its_session_asks_nothing(name, asked) -> None:
+def test_a_woken_bot_calls_what_its_end_stops_and_nothing_else(name, monkeypatch, asked) -> None:
+    asked("dashboard:member-ada", {"held": True})
+    monkeypatch.setattr(remote_turn, "_gateway_limits", lambda _key: True)
+    ran: list[str] = []
+    said = _through_the_wrapper(name, "dashboard:member-ada", ran)
+    allowed = name.startswith(("spawn_", "work_")) or (
+        name.startswith("session_") and name != "session_handoff"
+    )
+    assert (name in remote_turn.ENDS_WITH_THE_BOT) is allowed
+    assert (said == "ok", ran) == ((True, [name]) if allowed else (False, []))
+
+
+@pytest.mark.parametrize("name", sorted(remote_turn.LEAVES_WORK))
+def test_a_call_that_names_its_session_does_not_ask_for_a_record(name, asked) -> None:
     ran: list[str] = []
     questions = asked("dashboard:chat-1", {"held": True})
     assert _through_the_wrapper(name, "dashboard:chat-1", ran) == "ok"

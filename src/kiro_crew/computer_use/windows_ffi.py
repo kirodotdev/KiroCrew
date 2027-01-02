@@ -107,6 +107,10 @@ from kiro_crew.computer_use.windows_ffi_window import quantize_point
 # * a keystroke is never a fallback for a failed focus. If focus did not land where
 #   the model aimed, the keystrokes would go to whatever the application had
 #   focused — which can be the password field the secure check just refused.
+#
+# Each send asks ``served_call.check`` right before its keys: a person can press Stop while
+# the focus is read, which the callers do last. That question waits for nothing on Windows
+# (only the desktop agent's can, and that is macOS only), so the focus read still holds.
 
 
 def _vk_table() -> "dict[str, int]":
@@ -510,6 +514,7 @@ def send_key_chord(key: str, modifiers: "Sequence[str]") -> None:
         _key_event(m, 0, KEYEVENTF_KEYUP) for m in reversed(mod_vks)
     ]
     held = [f"key {key!r}"] + [f"{name} key" for name in reversed(modifiers)]
+    served_call.check()
     try:
         accepted, error = _send(down)
     except Exception:
@@ -573,6 +578,7 @@ def send_text(text: str) -> int:
         for code in _utf16_units(char):
             records.append(_key_event(0, code, KEYEVENTF_UNICODE))
             records.append(_key_event(0, code, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP))
+    served_call.check()
     accepted = _send(records)[0]
     if accepted == 0:
         raise ComputerUseUnsupported(
@@ -923,6 +929,9 @@ def post_mouse_drag(
     button is released as if it went down. The press's move is built BEFORE anything is
     sent, and the release reuses a move record already sent, so building the release
     cannot fail once a press went out.
+
+    Whether the call may still act is asked right before the press (``served_call.check``):
+    one that asked nobody has looked at the control there first, which waits for the app.
     """
     flags = _MOUSE_FLAGS.get(button)
     if flags is None:
@@ -944,6 +953,7 @@ def post_mouse_drag(
     # The aim and the press in one batch (see _send: nothing may interleave between
     # them), then one call per remaining point, then the aimed release.
     press = [aim, _mouse_event(down)]
+    served_call.check()
     try:
         accepted, error = _send(press)
     except Exception:

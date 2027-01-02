@@ -1,3 +1,4 @@
+import { slotDraftByKey } from './slotIndex'
 import type { ChatSlot } from '../types'
 import type { RootState } from './index'
 
@@ -46,7 +47,7 @@ export const slotLastTsOf = (
   dashboard: { slots?: ChatSlot[]; slotLastTs?: Record<string, string> } | undefined,
   key: string,
 ): string | undefined => {
-  const row = dashboard?.slots?.find(s => s.key === key) // row-read: returns a timestamp
+  const row = slotDraftByKey(dashboard?.slots ?? [], key) // row-read: returns a timestamp
   const overlay = dashboard?.slotLastTs?.[slotLastTsKey(key)]
   return row ? slotLastTsWith(row, dashboard?.slotLastTs) : overlay
 }

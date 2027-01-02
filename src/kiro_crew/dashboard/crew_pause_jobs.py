@@ -48,6 +48,11 @@ def _running_jobs(provider: Any) -> list[bt.BackgroundTask]:
     return bt.STORE.running(session_id)
 
 
+def any_job_runs(state: Any, slot: Any) -> bool:
+    """Whether *slot* has a running job, one of a Bot's job turn too."""
+    return bool(_running_jobs(_provider(state, slot)))
+
+
 def jobs_run(state: Any, slot: Any) -> bool:
     """Whether *slot* has a running job that Pause all stops.
 
@@ -56,7 +61,7 @@ def jobs_run(state: Any, slot: Any) -> bool:
     """
     from kiro_crew.dashboard.background_tasks import slot_asks_nobody
 
-    if slot is None or not _running_jobs(_provider(state, slot)):
+    if slot is None or not any_job_runs(state, slot):
         return False
     return not slot_asks_nobody(slot)
 
@@ -94,3 +99,16 @@ async def stop_jobs(state: Any, slot: Any) -> tuple[bool, bool]:
     # Asked again: a job that ended on its own before the stop reached it runs no more, and
     # one whose end the engine could not confirm may still run.
     return bool(taken), any(results.get(task.id) != "confirmed" for task in _running_jobs(provider))
+
+
+async def stop_every_job(state: Any, slot: Any) -> bool:
+    """Stop every running job of *slot*, one of a Bot's job turn too, and say whether one
+    still runs. For the end of a remote credential (``dashboard.remote_woken``), which leaves
+    nothing at work."""
+    provider = _provider(state, slot)
+    if not _running_jobs(provider):
+        return False
+    await background_settle.stop_running(
+        provider, "", reason=None, timeout=stop_notices.PERSON_STOP_SECS
+    )
+    return bool(_running_jobs(provider))

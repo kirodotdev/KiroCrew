@@ -30,7 +30,7 @@ from test_kept_pause import (  # noqa: F401
 
 from kiro_crew import mcp_cron, member_memory_auth
 from kiro_crew.cron import CronService
-from kiro_crew.dashboard import cron_creator_agents, session_control
+from kiro_crew.dashboard import cron_creator_agents, remote_woken, session_control
 from kiro_crew.dashboard.handlers import cron as cron_handlers
 from kiro_crew.platform import governance_profiles as gp
 from kiro_crew.scheduling import chat_wakes
@@ -46,6 +46,7 @@ def _gateway(_floor_monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
 
     _floor_monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
     _floor_monkeypatch.setattr(cron_handlers, "resolve_lesson_memory_store", _store)
+    _floor_monkeypatch.setattr(remote_woken, "_woken", {})  # read, and no Bot is in it
     _floor_monkeypatch.setattr(session_control, "is_person_tab", lambda state, key: False)
     _floor_monkeypatch.setattr(
         member_memory_auth,

@@ -16,6 +16,7 @@ from decision_cards_helpers import (
     _add_routes,
     _answer,
     _decision_rows,
+    _fields,
     _locked,
     _open,
     _store,
@@ -36,6 +37,7 @@ from kiro_crew.dashboard import (
 from kiro_crew.dashboard import crew_api_chat_turn_events as turn_events
 from kiro_crew.dashboard import (
     crew_api_decision_card_events,
+    crew_api_decision_cards,
 )
 from kiro_crew.dashboard import crew_api_instance_events as instance_events
 from kiro_crew.dashboard import (
@@ -43,6 +45,7 @@ from kiro_crew.dashboard import (
     decision_card_images,
     decision_cards,
     decision_cards_gate,
+    goal_reminder,
 )
 from kiro_crew.dashboard.chat_utils_slots import slot_history_key
 from kiro_crew.dashboard.crew_api_conversations import CONVERSATIONS_KEY
@@ -738,3 +741,271 @@ async def test_a_stream_gives_every_event_while_the_preview_is_on(api):
     got = [(e["seq"], e["type"]) for e in await stream.events(3)]
     assert got == [(1, REQUESTED), (2, CLOSED), (3, RESOLVED)]
     stream.response.close()
+
+
+@pytest.mark.asyncio
+async def test_has_more_counts_no_card_event_while_the_preview_is_off(api, monkeypatch):
+    """Nothing but hidden card events after a page: the page is the last one."""
+    on = False
+    monkeypatch.setattr(decision_cards_gate, "enabled", lambda cfg=None: on)
+    await _write(api, CLOSED, CLOSED, REQUESTED, RESOLVED)
+    got, page = await _events(api, since="0", limit="2")
+    assert got == [(1, CLOSED), (2, CLOSED)] and page["has_more"] is False
+    assert (await _events(api, since="0", limit="1"))[1]["has_more"] is True
+    assert (await _events(api, since="2", limit="0"))[1]["has_more"] is False
+    on = True
+    assert (await _events(api, since="0", limit="2"))[1]["has_more"] is True
+    assert (await _events(api, since="2", limit="0"))[1]["has_more"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_page_reads_the_stream_file_once_whatever_it_leaves_out(api, monkeypatch):
+    monkeypatch.setattr(decision_cards_gate, "enabled", lambda cfg=None: False)
+    await _write(api, REQUESTED, CLOSED, RESOLVED, CLOSED)
+    log = api.client.app[CONVERSATIONS_KEY].instance
+    real, reads = log._lines, []
+    monkeypatch.setattr(log, "_lines", lambda key: reads.append(key) or real(key))
+    got, page = await _events(api, since="0", limit="1")
+    assert got == [(2, CLOSED)] and page["has_more"] is True
+    assert reads == [OWNER_STREAM]
+
+
+@pytest.mark.asyncio
+async def test_a_card_whose_time_runs_out_during_a_write_is_told_as_expired(
+    api, stream, monkeypatch
+):
+    store = decision_cards.store_for(api.state)
+    recs = [await _open(api.state, api.slot, title=f"{n}?") for n in range(2)]
+    await decision_cards.publish(api.state)
+    real = store.flush
+
+    async def slow(**kwargs):
+        done = await real(**kwargs)
+        for rec in recs:
+            rec["expires"] = 0  # after the sweep, before the readers are told
+        return done
+
+    monkeypatch.setattr(store, "flush", slow)
+    await decision_cards.publish(api.state, lambda: store.reserve(recs[1]["card_id"]))
+    told = {d["card_id"]: d.get("state") for _kind, d in await _told(api, stream)}
+    assert told == {recs[0]["card_id"]: "expired", recs[1]["card_id"]: "answered"}
+
+
+# -- what an answer leaves beside it --------------------------------------------------------
+
+
+def _failing_write(monkeypatch, store: Any) -> tuple[asyncio.Event, asyncio.Event]:
+    """The next write of *store* stops, then fails: ``(it began, let it fail)``."""
+    began, go = asyncio.Event(), asyncio.Event()
+    real = store.flush
+
+    async def fails(**kwargs):
+        monkeypatch.setattr(store, "flush", real)
+        began.set()
+        await go.wait()
+        raise decision_cards.CardError(503, "checkpoint_failed", "no room")
+
+    monkeypatch.setattr(store, "flush", fails)
+    return began, go
+
+
+async def _opened_again(api: Any, rec: dict[str, Any]) -> dict[str, Any]:
+    """The card of *rec* as its Bot opens it again under the same id."""
+    store = decision_cards.store_for(api.state)
+    again, created = await store.open_saved(
+        slot_key=api.slot.key,
+        owner_kind="bot",
+        owner_name=api.slot.agent,
+        session_key=rec["session_key"],
+        fields=_fields(),
+        card_id=rec["card_id"],
+    )
+    assert created and again["open_id"] != rec["open_id"]
+    return again
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("now", ["open", "taken"])
+async def test_a_retry_for_an_earlier_open_is_told_what_that_open_got(api, now):
+    store = decision_cards.store_for(api.state)
+    rec = dict(await _open(api.state, api.slot))
+    assert (await _post(api, rec, _body(api, rec)))[0] == 200
+    await _locked(store, store.finish, rec["card_id"])
+    again = dict(await _opened_again(api, rec))
+    if now == "taken":
+        await _locked(store, store.reserve, rec["card_id"])
+        assert await store.flush()
+    status, said = await _post(api, rec, _body(api, rec))
+    assert (status, said.get("already")) == (200, True)
+    status, said = await _post(api, rec, _body(api, rec, "a"))
+    assert (status, _code(said)) == (409, "decision_card_answered")
+    assert len(_decision_rows(api.slot)) == 1
+    if now == "open":
+        assert (await _post(api, again, _body(api, again, open_id="0" * 32)))[0] == 404
+        status, said = await _post(api, again, _body(api, again))
+        assert (status, said["already"]) == (200, False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("now", ["open", "taken", "answered", "withdrawn"])
+@pytest.mark.parametrize("state", ["written", "requeued"])
+async def test_an_earlier_opens_answer_no_turn_read_is_no_answer(api, now, state):
+    """A stop dropped the steered answer and the card opened again: its row stays."""
+    store = decision_cards.store_for(api.state)
+    rec = dict(await _open(api.state, api.slot))
+    assert (await _post(api, rec, _body(api, rec)))[0] == 200
+    _decision_rows(api.slot)[0]["meta"].update(steer=True, steerState=state)
+    await _locked(store, store.finish, rec["card_id"])
+    again = dict(await _opened_again(api, rec))
+    if now == "answered":
+        assert (await _post(api, again, _body(api, again)))[0] == 200
+    if now == "taken":
+        await _locked(store, store.reserve, rec["card_id"])
+        assert await store.flush()
+    elif now != "open":
+        await _locked(store, store.finish, rec["card_id"])
+    for answer in ("b", "a"):
+        status, said = await _post(api, rec, _body(api, rec, answer))
+        assert (status, _code(said)) == (404, "decision_card_not_found")
+    # A turn that took it makes it the answer, and so does one that still waits.
+    _decision_rows(api.slot)[0]["meta"]["steerState"] = "consumed"
+    status, said = await _post(api, rec, _body(api, rec))
+    assert (status, said.get("already")) == (200, True)
+
+
+@pytest.mark.asyncio
+async def test_only_the_open_being_answered_is_told_so(api):
+    """The Bot took the card back unanswered and opened it again: the old open is over."""
+    store = decision_cards.store_for(api.state)
+    rec = dict(await _open(api.state, api.slot))
+    assert await store.withdraw_saved(rec["card_id"], api.slot.key)
+    again = dict(await _opened_again(api, rec))
+    await _locked(store, store.reserve, rec["card_id"])
+    assert await store.flush()
+    status, said = await _post(api, rec, _body(api, rec))
+    assert (status, _code(said)) == (404, "decision_card_not_found")
+    status, said = await _post(api, again, _body(api, again))
+    assert (status, _code(said)) == (409, "decision_card_answering")
+
+
+@pytest.mark.asyncio
+async def test_an_earlier_opens_answer_still_on_its_way_is_not_a_yes(api):
+    store = decision_cards.store_for(api.state)
+    rec = dict(await _open(api.state, api.slot))
+    assert (await _post(api, rec, _body(api, rec)))[0] == 200
+    await _locked(store, store.finish, rec["card_id"])
+    await _opened_again(api, rec)
+    store.answering.add((rec["card_id"], rec["open_id"]))
+    status, said = await _post(api, rec, _body(api, rec))
+    assert (status, _code(said)) == (409, "decision_card_answering")
+
+
+@pytest.mark.asyncio
+async def test_a_final_answer_to_a_taken_card_asks_for_no_confirmation(api):
+    store = decision_cards.store_for(api.state)
+    rec = dict(await _open(api.state, api.slot, answers=FINAL))
+    await _locked(store, store.reserve, rec["card_id"])
+    assert await store.flush()
+    status, body = await _post(api, rec, _body(api, rec, "drop"))
+    assert (status, _code(body)) == (409, "decision_card_answering")
+    await _locked(store, store.release, rec["card_id"])
+    assert (await _post(api, rec, _body(api, rec, "keep")))[0] == 200
+    status, body = await _post(api, rec, _body(api, rec, "drop"))
+    assert (status, _code(body)) == (409, "decision_card_answered")
+
+
+@pytest.mark.asyncio
+async def test_no_unconfirmed_final_answer_is_sent_when_the_others_write_fails(api, monkeypatch):
+    """The card was taken when the request came, and is open again by the time it is judged."""
+    store = decision_cards.store_for(api.state)
+    rec = dict(await _open(api.state, api.slot, answers=FINAL))
+    assert await store.flush()
+    began, go = _failing_write(monkeypatch, store)
+    first = asyncio.ensure_future(_post(api, rec, _body(api, rec, "keep")))
+    await await_until(began, what="the first answer's write")
+    second = asyncio.ensure_future(_post(api, rec, _body(api, rec, "drop")))
+    await async_wait_until(lambda: bool(store.open_lock._waiters))
+    go.set()
+    assert (await await_until(first, what="the first answer"))[0] == 503
+    status, body = await await_until(second, what="the second answer")
+    assert (status, _code(body)) == (400, "decision_final_unconfirmed")
+    assert not _decision_rows(api.slot) and store.get_open(rec["card_id"]) is not None
+
+
+@pytest.mark.asyncio
+async def test_the_send_itself_refuses_an_unconfirmed_final_answer(api, monkeypatch):
+    """Past the route's own look: another answer may take the card, and fail, after it."""
+    rec = await _open(api.state, api.slot, answers=FINAL)
+    store = decision_cards.store_for(api.state)
+    monkeypatch.setattr(crew_api_decision_cards, "_unconfirmed", lambda *a: False)
+    status, body = await _post(api, rec, _body(api, rec, "drop"))
+    assert (status, _code(body)) == (400, "decision_final_unconfirmed")
+    assert not _decision_rows(api.slot) and store.get_open(rec["card_id"]) is not None
+
+
+async def _bound_card(api: Any, monkeypatch: Any) -> dict[str, Any]:
+    """A card of *ada*'s chat, which is on disk and is not open."""
+    binding = {"member": "ada", "slot_key": api.slot.key, "memory_store": ""}
+    monkeypatch.setattr(members_thread.members_mod, "read_dm_binding", lambda slug: binding)
+    api.slot.append("assistant", "On it.")
+    assert api.state.flush_slot_now(api.slot)
+    rec = await _open(api.state, api.slot)
+    key = str(slot_history_key(api.slot))
+    rec["transcript"] = await decision_cards.transcript_of(api.state, key)
+    assert rec["transcript"]
+    api.state._slots.pop(api.slot.key)
+    return rec
+
+
+@pytest.mark.asyncio
+async def test_a_closed_chat_comes_back_with_its_messages_for_an_answer(api, monkeypatch):
+    rec = await _bound_card(api, monkeypatch)
+    assert (await _post(api, rec, _body(api, rec)))[0] == 200
+    back = api.state._slots[api.slot.key]
+    assert back.messages[0]["content"] == "On it." and len(_decision_rows(back)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_card_of_a_deleted_chat_makes_no_chat_and_goes(api, stream, monkeypatch):
+    rec = await _bound_card(api, monkeypatch)
+    await decision_cards.publish(api.state)
+    key = str(slot_history_key(api.slot))
+    assert await asyncio.to_thread(api.state.conversation_log.delete_session, key)
+    status, body = await _post(api, rec, _body(api, rec))
+    assert (status, _code(body)) == (404, "decision_card_not_found")
+    assert api.slot.key not in api.state._slots
+    assert not await asyncio.to_thread(api.state.conversation_log.has_log, key)
+    assert (await _get(api))[1]["data"] == []
+    assert [d.get("state") for _kind, d in await _told(api, stream)] == [None, "withdrawn"]
+
+
+@pytest.mark.asyncio
+async def test_a_chat_that_cannot_be_loaded_keeps_its_card_and_makes_no_chat(api, monkeypatch):
+    rec = await _bound_card(api, monkeypatch)
+
+    async def no_load(state, slot_key):
+        return "load failed"
+
+    monkeypatch.setattr(goal_reminder, "_load_thread", no_load)
+    status, body = await _post(api, rec, _body(api, rec))
+    assert (status, _code(body)) == (503, "instance_unavailable")
+    assert api.slot.key not in api.state._slots
+    assert decision_cards.store_for(api.state).get_open(rec["card_id"]) is not None
+
+
+@pytest.mark.asyncio
+async def test_a_closed_chat_is_opened_when_the_cards_withdrawal_fails(api, monkeypatch):
+    rec = await _bound_card(api, monkeypatch)
+    store = decision_cards.store_for(api.state)
+    assert await store.flush()
+    began, go = _failing_write(monkeypatch, store)
+    out = asyncio.ensure_future(
+        store.withdraw_saved(rec["card_id"], rec["slot"], rec["transcript"])
+    )
+    await await_until(began, what="the withdrawal's write")
+    asked = asyncio.ensure_future(_post(api, rec, _body(api, rec)))
+    await async_wait_until(lambda: bool(store.open_lock._waiters))
+    go.set()
+    with pytest.raises(decision_cards.CardError):
+        await await_until(out, what="the withdrawal")
+    assert (await await_until(asked, what="the answer"))[0] == 200

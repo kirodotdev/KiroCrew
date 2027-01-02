@@ -105,16 +105,15 @@ UIA_SelectionItemIsSelectedPropertyId = 30079
 #: ``ExpandCollapse.ExpandCollapseState`` — what ``types.TRAIT_EXPANDED`` means, and
 #: the parity counterpart of the macOS walk's ``AXDisclosing`` read. Without it a
 #: model cannot tell an open tree node from a closed one and spends a turn expanding
-#: something already open. Read TRI-STATE: a provider without the pattern answers the
-#: reserved not-supported sentinel rather than ``Collapsed``, so only an explicit
-#: ``Expanded`` publishes the trait — verified on a real ``TreeView`` where two nodes
-#: read ``Collapsed`` and ``Expanded`` while every non-expandable element in the same
-#: window answered ``VT_UNKNOWN``.
+#: something already open. Read TRI-STATE: for an element without the pattern the cache
+#: has the default, ``LeafNode``, so only an explicit ``Expanded`` publishes the trait.
+#: Verified on a real ``TreeView``, where two nodes read ``Collapsed`` and ``Expanded``.
 UIA_ExpandCollapseExpandCollapseStatePropertyId = 30070
 #: ``Toggle.ToggleState``: whether a check box or toggle switch is on. Rendered as
 #: the row's value, ``1`` or ``0`` as the macOS walk shows ``AXValue`` on a check
 #: box, so a model reads the state before it toggles rather than after. Read
-#: TRI-STATE: ``Indeterminate`` and the not-supported sentinel render nothing.
+#: TRI-STATE, and only of an element that offers the toggle: for any other one the cache
+#: has the default, which is ``Indeterminate``.
 UIA_ToggleToggleStatePropertyId = 30086
 #: ``Is<Pattern>PatternAvailable`` — which control patterns an element implements,
 #: readable as ordinary CACHED properties. This is what makes ``ElementRec.actions``

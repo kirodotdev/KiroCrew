@@ -16,7 +16,7 @@ import { i18nT } from '../i18n/t'
  * confirmation.
  */
 export default function RunInTerminalConfirm(
-  { open, command, workspaceLabel, usesDefaultDirectory = false, warnReason, willCopy, lang, onConfirm, onCancel }: {
+  { open, command, workspaceLabel, usesDefaultDirectory = false, elsewhere = false, warnReason, willCopy, lang, onConfirm, onCancel }: {
     open: boolean
     /** The exact string that will be sent to the terminal (prompt chars already stripped). */
     command: string
@@ -24,6 +24,8 @@ export default function RunInTerminalConfirm(
     workspaceLabel?: string
     /** Use starting-directory copy when the composer has no captured project. */
     usesDefaultDirectory?: boolean
+    /** Opened outside the command's own chat, which is then not called "this chat". */
+    elsewhere?: boolean
     /** Non-empty when the command tripped a sensitive-command pattern. */
     warnReason?: string
     /**
@@ -101,8 +103,8 @@ export default function RunInTerminalConfirm(
                 ? i18nT('components.runInTerminalConfirm.body_default_multi', { lines: lines.length })
                 : i18nT('components.runInTerminalConfirm.body_default_single'))
             : (lines.length > 1
-                ? i18nT('components.runInTerminalConfirm.body_multi', { lines: lines.length })
-                : i18nT('components.runInTerminalConfirm.body_single'))}
+                ? i18nT(elsewhere ? 'components.runInTerminalConfirm.body_multi_elsewhere' : 'components.runInTerminalConfirm.body_multi', { lines: lines.length })
+                : i18nT(elsewhere ? 'components.runInTerminalConfirm.body_single_elsewhere' : 'components.runInTerminalConfirm.body_single'))}
       </p>
       {workspaceLabel && <p className="text-[12px] text-muted mb-2.5 whitespace-pre-wrap [overflow-wrap:anywhere]">{workspaceLabel}</p>}
 

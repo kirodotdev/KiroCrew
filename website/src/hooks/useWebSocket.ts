@@ -111,6 +111,7 @@ import { ackRead } from '../lib/readOutbox'
 import { noteShownHere } from '../lib/slotReadRelay'
 import { noteCrewSteerReceipt } from '../lib/crewSteerNotice'
 import { noteSocketSettled } from '../lib/firstScreen'
+import { attachSkillListRefresh } from '../lib/skillsCache'
 
 /* The dashboard's single multiplexed WebSocket. `useWebSocket` composes the
    owners under ./websocket — connection, stream buffers, voice, approvals,
@@ -934,17 +935,6 @@ export function useWebSocket() {
               window.dispatchEvent(new CustomEvent(APP_STATE_EVENT, { detail: { app: d.app, enabled: d.enabled, seq: d.seq, boot: d.boot } }))
             }
             window.dispatchEvent(new Event('mc:apps-changed'))
-            // The app's skills come and go with it, and an open chat keeps its `$` list for minutes.
-            // A read in flight may bring the list from before this frame, so the lists turn stale again
-            // when it lands. It is not cancelled: that would fail a palette search waiting for it.
-            // Only the page's copy is handled here. The gateway lets simultaneous reads share one scan,
-            // so an answer may still come from a scan begun before the switch: that is left as it is,
-            // because the gateway's own list is not part of this.
-            const staleSkills = () => queryClient.invalidateQueries({ queryKey: ['skills'] }, { cancelRefetch: false })
-            for (const read of queryClient.getQueryCache().findAll({ queryKey: ['skills'], fetchStatus: 'fetching' })) {
-              void read.promise?.then(staleSkills, staleSkills)
-            }
-            void staleSkills()
             break
           }
           case 'subagent_computer_use':
@@ -1502,6 +1492,7 @@ export function useWebSocket() {
     // A page that comes back may hold a socket that died while it was frozen;
     // re-read what is on screen over HTTP rather than wait for the watchdog.
     const detachReturnResync = attachReturnResync(dispatch, queryClient)
+    const detachSkillLists = attachSkillListRefresh(queryClient)
     connect()
     const detachQuestionRetirements = store.subscribe(cards.onQuestionStateChange)
     const detachVoice = voice.attachWindowEvents()
@@ -1527,6 +1518,7 @@ export function useWebSocket() {
       document.removeEventListener('visibilitychange', chunkWatch.sync)
       chunkWatch.dispose()
       detachReturnResync()
+      detachSkillLists()
       if (chunkWatchRef.current === chunkWatch) chunkWatchRef.current = null
     }
   }, [socket, connect, voice, buffers, cards, queryClient, reconnectSnapshot, dispatch, slotList])

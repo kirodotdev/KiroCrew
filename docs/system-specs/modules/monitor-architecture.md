@@ -334,6 +334,37 @@ then gives one plain fallback turn. A kill after the turn started and before the
 gives one turn more there, as a kill between a turn and its settlement does today. The
 clock, holds and gate moving to the Event side is a later step. Tests: `test/test_patrol_keep.py`.
 
+**The patrol's own clock** (`events/ledger_patrol.py`, `PatrolRunner`; part of #59689). Nothing
+starts it yet: a later step gives a gateway a runner behind an owner-only switch and makes the
+old clock's callers forward a claimed patrol's arms, deadline arms, cancels and boot replay to
+it. The runner owns only the clock, one timer task per patrol in its own table. Each rule of a
+tick is the old engine's own code, called by the runner instead of by
+`firing._run_timer_callback`: the wait and the admission (`firing._wait_for_tick`,
+`firing._run_admitted`), the tick (`firing._tick_prologue`, `firing._left_to_a_loop_job`,
+`firing._tick_rules`, so the memory hold, the bounds and holds, the gate and the fire with its
+settlement) and the arming rules (`timers._arms_refused`, `timers._arm_toward_deadline`,
+`timers._retire_timer`) with the runner's table in place of `svc._timers`. The runner imports
+none of them: it is handed `autonudge_service/runner_steps.py`, which reads each from its owner at
+call time (typed by the `TickSteps` Protocol), so `events/` imports only the names
+`test/test_event_imports_of_the_service.py` lists. The runner still depends on these old-engine
+steps: the step that deletes the old engine must move them first.
+The push marks, boot replays, fire window and boot pacer stay the service's own sets. Who recovers
+a patrol:
+- A tick that raises is caught and counted failed. The runner arms it again with the refused-fire
+  backoff only when the tick left no other live timer and delivered no turn; a push its fire
+  window deferred, or the re-arm a delivered turn's end makes, stays as the tick left it.
+- A patrol a tick leaves with no timer on purpose (a refused store, a claim that could not be
+  saved, a turn that ended without its stop hook) is the old engine's reconciler's to rescue: with
+  the readers forwarded it sees the runner's timers, and its rescue arms through the forwarded
+  arm, onto the runner.
+- The runner has no stop of its own: the service's `stop` and `shutdown` retire its timers
+  through the forwarded `_cancel_timer`, and shutdown drains a tick inside its bookkeeping.
+
+Tests: `test/test_patrol_runner_parity.py` (a scripted day armed the same on both clocks; a tick
+that raises before delivery backs off 15 s then 30 s, one whose fire window took a push still
+ticks at once as a pushed tick, one whose write failed after delivery adds no tick) and
+`test/test_patrol_tick_characterization.py` (each tick rule through both engines).
+
 Every full patrol turn of a `work-ledger` watch on a dashboard thread, wake or floor, carries the
 `[needs you]` list, under the cycle header (`ledger_attention.block_for`,
 inserted by `nudge_dashboard_fire._work_ledger_needs_you`): each open item that is `stale`

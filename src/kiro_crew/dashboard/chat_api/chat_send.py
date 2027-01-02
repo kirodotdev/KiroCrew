@@ -1747,7 +1747,9 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             held = _answer_row_written and crew_pause.holds_slot(slot)
             if held and slot._stop_generation == _stop_gen_before_hold:
                 try:
-                    held = await asyncio.to_thread(crew_pause.owe_turn, slot.key)
+                    held = await asyncio.to_thread(
+                        crew_pause.owe_turn, slot.key, owner=_host_owner_sent and not card_origin
+                    )
                 except Exception:
                     # As at the dispatch gate: end it, as the hold says.
                     logger.warning("crew pause: could not record the turn owed to %s", slot.key)

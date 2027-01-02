@@ -300,7 +300,8 @@ async def test_a_code_sign_in_is_never_revoked(
         await _code_sign_in(service)
         if renewed:
             await _renew(store)
-        assert store.load("social").extra == {}  # no mark left from the older one
+        # no mark left from the older one; the sign-in's own login nonce is all it keeps
+        assert set(store.load("social").extra) == {"login_nonce"}
         await service.logout("social")
     finally:
         await service.close()

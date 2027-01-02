@@ -299,13 +299,13 @@ class TestUnswappedRemovalStillHappens:
         real_remove = pinned_fs.remove_dir_verified
 
         def _refuse_the_batch(
-            parent_fd: int, name: str, *, expect: tuple[int, int]
+            parent_fd: int, name: str, *, expect: tuple[int, int], held_fd: int | None = None
         ) -> pinned_fs.StagedRemoval:
             if name == _BATCH:
                 return pinned_fs.StagedRemoval(
                     removed=False, reason=pinned_fs.REMOVAL_FAILED, error=OSError("held open")
                 )
-            return real_remove(parent_fd, name, expect=expect)
+            return real_remove(parent_fd, name, expect=expect, held_fd=held_fd)
 
         def _no_writes_here(*args: object, **kwargs: object) -> None:
             raise AssertionError(f"the cleanup wrote by path: {args!r}")
@@ -440,7 +440,7 @@ class TestTheManifestGoesLast:
         real_remove = pinned_fs.remove_dir_verified
 
         def _refuse_the_batch(
-            parent_fd: int, name: str, *, expect: tuple[int, int]
+            parent_fd: int, name: str, *, expect: tuple[int, int], held_fd: int | None = None
         ) -> pinned_fs.StagedRemoval:
             if name == _BATCH:
                 return pinned_fs.StagedRemoval(
@@ -448,7 +448,7 @@ class TestTheManifestGoesLast:
                     reason=pinned_fs.REMOVAL_FAILED,
                     error=OSError("held open"),
                 )
-            return real_remove(parent_fd, name, expect=expect)
+            return real_remove(parent_fd, name, expect=expect, held_fd=held_fd)
 
         monkeypatch.setattr(pinned_fs, "remove_dir_verified", _refuse_the_batch)
         session_storage._remove_emptied_batch(batch, "the empty batch", expect=_identity(batch))
@@ -596,13 +596,13 @@ class TestPutBackNoClobber:
         real_remove = pinned_fs.remove_dir_verified
 
         def _refuse_the_batch(
-            parent_fd: int, name: str, *, expect: tuple[int, int]
+            parent_fd: int, name: str, *, expect: tuple[int, int], held_fd: int | None = None
         ) -> pinned_fs.StagedRemoval:
             if name == _BATCH:
                 return pinned_fs.StagedRemoval(
                     removed=False, reason=pinned_fs.REMOVAL_FAILED, error=OSError("held open")
                 )
-            return real_remove(parent_fd, name, expect=expect)
+            return real_remove(parent_fd, name, expect=expect, held_fd=held_fd)
 
         monkeypatch.setattr(os, "link", _no_links)
         monkeypatch.setattr(pinned_fs, "remove_dir_verified", _refuse_the_batch)

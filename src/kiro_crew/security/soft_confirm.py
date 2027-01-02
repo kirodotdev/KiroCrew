@@ -561,7 +561,8 @@ def _hits_of(cat: _Catalog, words: list[str], names: LineNames, depth: int) -> l
 
 
 def matching_hits(command: str) -> tuple[Hit, ...]:
-    """Every catalog hit *command* runs, in order. Fails toward none on a read error.
+    """Every catalog hit *command* runs, in order, then those behind a filled-in word. Fails
+    toward none on a read error.
 
     Only a command up to :data:`_CACHED_COMMAND_LEN` characters is kept in the
     cache, so the cache holds at most 512 entries of that size; a longer one is
@@ -590,11 +591,28 @@ def _read_rows(command: str) -> tuple[Hit, ...]:
     cat = catalog()
     if cat.prefilter is None or not cat.prefilter.search(command):
         return ()
+    hits: list[Hit] = []
     try:
-        return tuple(_match(command, 0))
+        hits = _match(command, 0)
+        hits += _behind_filled_words(command, {(hit.row.id, hit.root) for hit in hits})
     except Exception:  # noqa: BLE001 -- a soft card, never a refusal: run as before
-        logger.warning("soft confirm: a command could not be read; it is not held")
-        return ()
+        logger.warning("soft confirm: a command could not be read in full")
+    return tuple(hits)
+
+
+def _behind_filled_words(command: str, known: "set[tuple[str, tuple[str, ...]]]") -> list[Hit]:
+    """The hits that only show with each word the shell fills in kept in its command: a row and
+    service not in *known*, each once. The words read are not all that runs, so they pin no exact
+    allow, and a filled-in word names no service and no verb."""
+    from .shell_outer_words import SPAN, other_lines
+
+    found: list[Hit] = []
+    for line in other_lines(command):
+        for hit in _match(line, 0):
+            if (hit.row.id, hit.root) not in known and not any(SPAN in w for w in hit.root):
+                known.add((hit.row.id, hit.root))
+                found.append(Hit(hit.row, hit.root, ()))
+    return found
 
 
 def matching_row(command: str) -> Row | None:

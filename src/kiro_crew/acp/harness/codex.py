@@ -177,6 +177,7 @@ from kiro_crew.acp.harness.base import (
 )
 from kiro_crew.acp.mcp_relay_launch import entry_env
 from kiro_crew.acp.mcp_tool_relay import RELAY_MODULE
+from kiro_crew.acp.npm_windows_shim import shim_script
 from kiro_crew.acp.types import (
     ACP_BACKEND_CODEX,
     METHOD_PROMPT,
@@ -570,20 +571,17 @@ CODEX_NPM_PKG = "@openai/codex"
 #: Suffixes of the batch shims npm writes on Windows, compared case-folded.
 _WINDOWS_BATCH_SUFFIXES = frozenset({".cmd", ".bat"})
 
-#: Where an npm-installed Codex keeps the native Windows program its ``codex.js``
-#: starts, under ``node_modules``: nested in the package (``npm i -g``), which wins as it
-#: does for Node, or hoisted beside it (a local install). npm installs the one platform
-#: package that matches its Node; x64 first. ``bin`` is the layout since 0.137.0 at the
-#: latest, ``codex`` that of 0.130.0, which only a codex-acp before 1.0.0 accepts.
+#: The native Windows program Codex's ``codex.js`` starts, under the ``node_modules``
+#: that holds its platform package: x64, then arm64. ``bin`` is the layout since 0.137.0
+#: at the latest, ``codex`` that of 0.130.0, which only a codex-acp before 1.0.0 accepts.
 _CODEX_NPM_EXES = tuple(
-    Path(*parents, f"{CODEX_NPM_PKG}-win32-{arch}")
-    / "vendor"
-    / f"{triple}-pc-windows-msvc"
-    / folder
-    / "codex.exe"
-    for parents in ((CODEX_NPM_PKG, "node_modules"), ())
+    tuple(
+        Path(f"{CODEX_NPM_PKG}-win32-{arch}", "vendor", f"{triple}-pc-windows-msvc")
+        / folder
+        / "codex.exe"
+        for folder in ("bin", "codex")
+    )
     for arch, triple in (("x64", "x86_64"), ("arm64", "aarch64"))
-    for folder in ("bin", "codex")
 )
 
 #: The first version whose ``codex.js`` leaves ``PATH`` alone. An older one puts the
@@ -690,8 +688,8 @@ def _native_host_codex(found: str | None) -> str | None:
     An npm ``codex.cmd`` with no ``node.exe`` beside it runs a bare ``node``, which
     ``cmd.exe`` looks up in the working directory first. Both the version child and the
     adapter run in the project folder, so a ``node.cmd`` there would run instead of
-    Node. A batch file with no native program where npm puts it answers ``None``, and
-    the adapter keeps its bundled Codex.
+    Node. Any other batch file, and an npm one with no native program, answers ``None``,
+    and the adapter keeps its bundled Codex.
     """
     if (
         not found
@@ -699,26 +697,65 @@ def _native_host_codex(found: str | None) -> str | None:
         or Path(found).suffix.casefold() not in _WINDOWS_BATCH_SUFFIXES
     ):
         return found
-    bin_dir = Path(found).parent
-    for exe in _CODEX_NPM_EXES:
-        # A folder this user may not read holds no program to hand over.
-        with contextlib.suppress(OSError):
-            target = launch_mod._npm_windows_shim_target(found, CODEX_CLI_BIN, exe)
-            if target:
-                return target
-            # A local install keeps its shims in ``node_modules/.bin``, beside the
-            # packages. ``node_modules`` may be a junction to a folder of another name.
-            local = bin_dir.parent / exe
-            if bin_dir.name.casefold() == ".bin" and local.is_file():
-                return str(local)
+    native = _npm_native_codex(found)
+    if native:
+        return native
     logger.warning(
-        "%s at %r is a batch file with no npm-installed codex.exe beside it, so "
+        "%s at %r is a batch file that leads to no npm-installed codex.exe, so "
         "codex-acp is left on its bundled Codex. Set %s to the codex.exe to use.",
         CODEX_CLI_BIN,
         found,
         CODEX_PATH_ENV,
     )
     return None
+
+
+def _npm_native_codex(shim: str) -> str | None:
+    """The ``codex.exe`` npm's ``codex.cmd`` *shim* ends up starting, or ``None``.
+
+    The steps of the shim and of the ``codex.js`` it runs: the script the shim names,
+    its real path (npm links a workspace's package), then the nearest ``node_modules``
+    with a platform package. An alias changes the folder's name, not the manifest's, so
+    the manifest says whether the script is Codex's.
+    """
+    script = shim_script(shim)
+    if script is None:
+        return None
+    # Function-local: the dashboard package is not loaded for a launch that needs no shim.
+    from kiro_crew.dashboard.system_windows_probes import windows_host_machine
+
+    entry = Path(os.path.realpath(script))
+    package = entry.parent.parent
+    if _codex_manifest(package / "package.json") is None:
+        return None
+    folders = [*launch_mod._node_module_search_dirs(entry.parent)]
+    beside = Path(shim).parent
+    local = Path(os.path.realpath(beside.parent))
+    if beside.name.casefold() == ".bin" and local in entry.parents:
+        # A local install whose ``node_modules`` is a junction to a folder of another name.
+        folders.append(local)
+    # Like ``codex.js``, one architecture in every folder before the other: the host's
+    # own first, which runs without emulation.
+    for exes in _CODEX_NPM_EXES[:: -1 if windows_host_machine() == "ARM64" else 1]:
+        # With no platform package, ``codex.js`` runs what the package's own folder holds.
+        own = [package.joinpath(*exe.parts[2:]) for exe in exes]
+        for native in [*(folder / exe for folder in folders for exe in exes), *own]:
+            # A folder this user may not read holds no program to hand over.
+            with contextlib.suppress(OSError):
+                if native.is_file():
+                    return str(native)
+    return None
+
+
+def _codex_manifest(path: Path) -> dict | None:
+    """The ``package.json`` at *path* when it is :data:`CODEX_NPM_PKG`'s, else ``None``."""
+    try:
+        if path.stat().st_size > _MANIFEST_MAX_BYTES:
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    return data if isinstance(data, dict) and data.get("name") == CODEX_NPM_PKG else None
 
 
 def _parse_codex_version(text: str) -> tuple[int, int, int] | None:
@@ -762,14 +799,8 @@ def _bundled_codex_version(argv: list[str]) -> tuple[int, int, int] | None:
     for directory in [start, *start.parents][:_BUNDLED_CODEX_MAX_LEVELS]:
         if directory.name == "node_modules":
             continue
-        manifest = directory / "node_modules" / CODEX_NPM_PKG / "package.json"
-        try:
-            if manifest.stat().st_size > _MANIFEST_MAX_BYTES:
-                continue
-            data = json.loads(manifest.read_text(encoding="utf-8"))
-        except (OSError, ValueError, RecursionError):
-            continue
-        if not isinstance(data, dict) or data.get("name") != CODEX_NPM_PKG:
+        data = _codex_manifest(directory / "node_modules" / CODEX_NPM_PKG / "package.json")
+        if data is None:
             continue
         version = data.get("version")
         return _parse_codex_version(version) if isinstance(version, str) else None

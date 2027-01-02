@@ -34,7 +34,7 @@ from kiro_crew.auth.login.endpoints import (
 )
 from kiro_crew.auth.login.external_idp import granted_scope, with_offline_access
 from kiro_crew.auth.organization_block import ORGANIZATION_BLOCKED_TEXT, blocked_by_organization
-from kiro_crew.auth.store import KasToken, TokenStore
+from kiro_crew.auth.store import LOGIN_NONCE_EXTRA_KEY, KasToken, TokenStore, new_login_nonce
 from kiro_crew.http_proxy import resolve_proxy
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.platform_compat import acquire_lock, release_lock
@@ -456,6 +456,10 @@ async def ensure_fresh(
                         # A stale marker would keep this kept slot reading as signed out.
                         await asyncio.to_thread(store.clear_refresh_rejected, token.identity)
                     raise
+                # A token stored before sign-ins made a login nonce gets one here, in the
+                # save this refresh makes anyway; one that has it keeps it.
+                if not refreshed.extra.get(LOGIN_NONCE_EXTRA_KEY):
+                    refreshed.extra[LOGIN_NONCE_EXTRA_KEY] = new_login_nonce()
                 # store.save does blocking file IO (owner-only lockdown included) — off-loop.
                 # This coroutine already holds the identity's refresh lock on `fd`;
                 # a second acquire on another descriptor would deadlock against it.

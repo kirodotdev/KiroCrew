@@ -838,6 +838,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_turn_contributors": ("value", "()"),
     "_row_senders": ("value", "{}"),
     "_sender_rows": ("value", "{}"),
+    "_run_yourself_ts": ("value", "None"),
     "_turn_steer_holds": ("value", "{}"),
     "_turn_pre_steer": ("value", "None"),
     "_turn_goal_checkin": ("value", "False"),

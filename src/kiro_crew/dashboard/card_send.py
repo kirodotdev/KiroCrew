@@ -48,7 +48,7 @@ import yarl
 from aiohttp import web
 
 from kiro_crew import remote_turn
-from kiro_crew.dashboard import crew_api_app_turn
+from kiro_crew.dashboard import crew_api_app_turn, remote_woken
 from kiro_crew.dashboard.prompt_above import PROMPT_ABOVE_SCAN_ROWS, newest_durable_prompt_before
 
 if TYPE_CHECKING:
@@ -254,6 +254,12 @@ async def card_turn_delegation_middleware(request: web.Request, handler: Any) ->
     return await handler(request)
 
 
+def _stays_in_the_tree(path: str) -> bool:
+    """Whether what *path* starts ends with a woken Bot's credential: a session it controls,
+    which ``authorize_target`` holds to its own workers, or a sub-agent."""
+    return (_api_segments(path) or ("",))[0] in ("session-control", "spawn")
+
+
 def _delegation_refusal(request: web.Request, session_key: str) -> web.Response | None:
     """The audited 403 when *session_key* runs a card's turn, is a remote credential's
     (:mod:`kiro_crew.remote_turn`) or belongs to an app's grant
@@ -262,6 +268,10 @@ def _delegation_refusal(request: web.Request, session_key: str) -> web.Response 
         code, who = "card_turn_delegation_refused", "a turn started by a Dashboard card"
     elif remote_turn.is_turn(session_key):
         code, who = remote_turn.CODE, "a remote credential's turn"
+    elif not _stays_in_the_tree(request.path) and remote_woken.limited(
+        request.app["state"], session_key
+    ):
+        code, who = remote_turn.CODE, "a Bot that a remote credential woke"
     elif crew_api_app_turn.grant_of_request(request):
         code, who = "app_turn_delegation_refused", "a turn started by an app"
     else:

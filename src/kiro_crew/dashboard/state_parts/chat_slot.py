@@ -524,6 +524,9 @@ class _ChatSlot:
         "_row_redacted_memo",
         "_row_links_memo",
         "_slot_links_memo",
+        # When its last reply came, if that may hand the owner a command
+        # (``dashboard/run_yourself_fence.py``).
+        "_run_yourself_ts",
         # The pictures its Bot drew for commands (``dashboard/command_pictures.py``).
         "_command_pictures",
         # A per-slot record kept outside the slot (the code-channel sender record)
@@ -546,6 +549,7 @@ class _ChatSlot:
     _row_redacted_memo: tuple[Any, ...] | None
     _row_links_memo: tuple[list[dict], list[dict]] | None
     _slot_links_memo: tuple[Any, ...] | None
+    _run_yourself_ts: str | None
     _command_pictures: dict[str, Any]
 
     # Initialised by state_parts/slot_sidebar.py.

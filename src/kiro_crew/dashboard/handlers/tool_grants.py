@@ -10,7 +10,7 @@ under it with no restart.
 A server's tools can also run without asking because the default agent grants them (a
 server added on the page does) or an operator pattern names them. GET says which, and
 ``/remove`` takes the page's own grant away too (``dashboard.agent_spec_grants``), so Ask
-means the tool asks.
+means the tool asks. ``/later`` saves whether a tool the server gains later asks first.
 """
 
 from __future__ import annotations
@@ -41,6 +41,9 @@ def _snapshot(server: str, tool: str = "") -> dict:
     runs without asking for another reason than those grants (``*`` is every tool),
     ``askLocked`` the ones of them that cannot be set to Ask, ``askLockedBy`` the files or
     settings to change for that, and ``askRefusal`` a code when that is all of them.
+    ``askLater`` is whether a tool the server gains later asks first, ``None`` where the page
+    does not decide it, ``laterAllowedBy`` the patterns outside the page that approve one
+    all the same while it is on, ``laterAllowedIn`` the files or settings that hold them, and ``choicesUnreadable`` whether its saved tool lists are damaged.
     """
     out: dict = {"grants": [{"ref": ref} for ref in always_allow_tool.list_grants()]}
     if server:
@@ -52,6 +55,9 @@ def _snapshot(server: str, tool: str = "") -> dict:
         out["askLockedBy"] = held.locked_by
         locked = bool(held.tools) and held.locked == held.tools
         out["askRefusal"] = agent_spec_grants.ASK_REFUSAL_ALLOWED_ELSEWHERE if locked else ""
+        out["askLater"], out["choicesUnreadable"] = agent_spec_grants.later_tools(server)
+        by, where = agent_spec_grants.later_exceptions(server) if out["askLater"] else ([], [])
+        out["laterAllowedBy"], out["laterAllowedIn"] = by, where
     return out
 
 
@@ -72,8 +78,7 @@ async def _grants_response(server: str = "", tool: str = "") -> web.Response:
 async def api_tool_grants_list(request: web.Request) -> web.Response:
     """GET /api/security/tool-grants[?server=<name>] -- the per-tool grants (read).
 
-    With ``server``, also the five answers :func:`_snapshot` names: ``refusal``,
-    ``agentAllows``, ``askLocked``, ``askLockedBy`` and ``askRefusal``.
+    With ``server``, also the answers :func:`_snapshot` names.
     """
     from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
 
@@ -195,6 +200,81 @@ async def api_tool_grant_remove(request: web.Request) -> web.Response:
         if refused is not None:
             return refused
     return _spec_unreadable() if held is None else await _grants_response(server, tool)
+
+
+async def api_tool_grants_later(request: web.Request) -> web.Response:
+    """POST /api/security/tool-grants/later -- body ``{"server": "<name>", "ask": bool}``.
+
+    Whether a tool the server gains later asks first. Idempotent; the tools it has now keep
+    running or asking as they do. The owner's and an admitted Shared Crew teammate's, as
+    Ask is. Refused with 409 ``allowed_elsewhere`` where the page does not decide it (a server
+    it did not add, one that is off, another setting that allows every tool) and
+    ``no_tool_list`` when no check has listed the tools.
+    """
+    op = "security.tool_grants.later"
+    from kiro_crew.dashboard.deny_override import teammate_access_ended, teammate_still_acting
+    from kiro_crew.dashboard.handlers import mcp as _mcp
+    from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
+
+    denied = await require_owner_dashboard_request(request, op)
+    if denied is not None:
+        return denied
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    server = body.get("server") if isinstance(body, dict) else None
+    ask = body.get("ask") if isinstance(body, dict) else None
+    if not isinstance(server, str) or not always_allow_tool.tool_ref(server, "x"):
+        return always_allow_tool.refuse(request, op, "invalid_server", "invalid server", 400)
+    if not isinstance(ask, bool):
+        return always_allow_tool.refuse(
+            request, op, "invalid_ask", "ask must be a boolean", 400, ref=server
+        )
+    not_owned = await asyncio.to_thread(_mcp._agent_home_not_owned, server)
+    if not_owned is not None:
+        return not_owned
+    elsewhere = agent_spec_grants.ASK_REFUSAL_ALLOWED_ELSEWHERE
+    try:
+        later, _ = await asyncio.to_thread(agent_spec_grants.later_tools, server)
+    except OSError:
+        return _spec_unreadable()
+    if later is None:
+        return always_allow_tool.refuse(
+            request, op, elsewhere, "another setting decides this", 409, ref=server
+        )
+    try:
+        async with _mcp._get_mcp_lock():
+            await _mcp._offload_config_write(
+                agent_spec_grants.set_later, server, ask, lambda: teammate_still_acting(request)
+            )
+        holds = await asyncio.to_thread(agent_spec_grants.later_holds, server, ask)
+    except always_allow_tool.AccessEnded:
+        return teammate_access_ended()
+    except agent_spec_grants.NotOffered:
+        return always_allow_tool.refuse(
+            request, op, elsewhere, "the server is off or not the page's own", 409, ref=server
+        )
+    except agent_spec_grants.NoToolList:
+        return always_allow_tool.refuse(
+            request,
+            op,
+            agent_spec_grants.ASK_REFUSAL_NO_TOOL_LIST,
+            "no check has listed this server's tools yet",
+            409,
+            ref=server,
+        )
+    except (OSError, ValueError):
+        logger.warning("could not save the tool choices of %s", server, exc_info=True)
+        holds = False
+    # Told either way: a write that stopped half way may still have changed the spec.
+    _mcp._mark_live_sessions(request)
+    if not holds:
+        return always_allow_tool.refuse(
+            request, op, "write_failed", "the choice could not be saved", 500, ref=server
+        )
+    always_allow_tool.audit(request, op, "success", resources=f"{server} ask={ask}")
+    return await _grants_response(server)
 
 
 async def _ask_first(request: web.Request, op: str, ref: str) -> web.Response | None:

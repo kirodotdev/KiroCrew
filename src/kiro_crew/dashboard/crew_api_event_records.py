@@ -54,6 +54,7 @@ event (:meth:`EventLog.listen` and the ones after it) are event-loop only.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import logging
 import os
@@ -112,6 +113,9 @@ _FIELDS: Final = frozenset(
 )
 #: The one key of a gap line: the number an event after it would have had.
 _GAP: Final = "gap"
+#: The page key of the last ``seq`` a filtered read looked at, which may be past the last
+#: event the page holds. Never sent as a field.
+SCANNED: Final = "scanned_seq"
 
 
 class Resync(Exception):
@@ -510,8 +514,19 @@ class EventLog:
             self._break(conversation_id)
         self._wake(conversation_id)
 
-    def events_after(self, conversation_id: str, since: int | None, limit: int) -> dict[str, Any]:
+    def events_after(
+        self,
+        conversation_id: str,
+        since: int | None,
+        limit: int,
+        sent: Callable[[str], bool] | None = None,
+    ) -> dict[str, Any]:
         """The ``EventPage`` after *since*; with no *since*, the newest ``seq`` alone.
+
+        *sent* says of an event's type whether this reader is sent it: the page, its
+        ``limit`` and its ``has_more`` count those alone, in the one read of the file, and
+        no event past the next one sent is looked at. Such a page also holds
+        :data:`SCANNED`.
 
         Raises :class:`Resync` for a cursor past the newest line, for one below a
         gap or below the number before the first line, and for any cursor while the
@@ -542,13 +557,13 @@ class EventLog:
             return {"events": [], "latest_seq": latest, "oldest_seq": oldest, "has_more": False}
         if broken or since > latest or since < floor:
             raise Resync(oldest, latest)
-        after = [event for event in kept if event["seq"] > since]
-        return {
-            "events": after[:limit],
-            "latest_seq": latest,
-            "oldest_seq": oldest,
-            "has_more": len(after) > limit,
-        }
+        after = (e for e in kept if e["seq"] > since and (sent is None or sent(e["type"])))
+        page = list(itertools.islice(after, limit))
+        more = next(after, None) is not None
+        answer = {"events": page, "latest_seq": latest, "oldest_seq": oldest, "has_more": more}
+        if sent is not None:
+            answer[SCANNED] = latest if not more else page[-1]["seq"] if page else since
+        return answer
 
     def remove(self, conversation_id: str) -> None:
         """Remove the conversation's stream and its marker, then wake its readers.

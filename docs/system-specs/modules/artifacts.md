@@ -2820,9 +2820,13 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   the origin model and `connect-src 'none'` are unchanged. A published widget
   (`publish_sync.wrap_widget_html`) gets neither the kit nor the chart libraries
   yet: it draws a kit fragment with Tailwind only, and a chart stays empty.
-  The `widgets` skill (`builtin_skills/widgets/SKILL.md` and its `references/`)
-  teaches the kit: every widget it writes opens with the `kc` root, and it says
-  the kit draws in the chat frame only. Its lint (`scripts/lint.py`) draws a kit
+  The `widgets` skill (`builtin_skills/widgets/SKILL.md`) does not teach the kit:
+  a chat widget is also saved as an artifact, and the artifact page, its
+  thumbnails and a published page draw a kit fragment unstyled. New charts use
+  only inline SVG, with theme variables and no CDN library. The skill keeps the
+  lint's fault table and screenshot check. The `living-ui` preview loads neither
+  Tailwind nor the kit; when editing an existing widget with a `kc` root, it
+  points to the widgets lint instead. Its lint (`scripts/lint.py`) draws a kit
   fragment with the kit, the `KC` runtime, d3 and Plot when it charts, and its
   Lucide icons inlined, at 800 px light and dark and 390 px, with reduced
   motion, and saves the three drawings with `--shots`. Besides the geometry and
@@ -3585,7 +3589,8 @@ navigation's own commit (`takeDeferredPendingInput`). A window that shows no cha
 without it over the file pop-out's channel, which has the same handler, and with
 `leaveSplit`: the main window leaves Split View for that session. A Remote Crew
 in front makes way for the page that a forwarded navigation opens, once the page on screen
-may be left. When no main window claims
+may be left. It makes way for the open session that takes an artifact's reference as well, as does one
+still connecting; the window of a Remote Crew's session over it closes then too. When no main window claims
 an intent within `NAV_CLAIM_MS`, the engine's fallback (`navFallbackUrl` in
 `utils/popoutController.ts`) opens the destination in a new tab under the build
 base, with the session as `?sid=` and the first prompt in a one-time localStorage
