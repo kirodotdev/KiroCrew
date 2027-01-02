@@ -889,3 +889,28 @@ def test_a_malformed_record_grants_nothing() -> None:
     out, _ = _project(toolsSettings=_SHELL_SETTINGS)
     out[CREW_SPEC_DENIES_KEY]["deniedCommands"] = "npm publish.*"
     assert projected_spec_denies([out], "a", "") is None
+
+
+@_windows_only
+def test_a_write_that_resolves_into_a_denied_mapped_share_is_refused_on_windows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A deny on a mapped drive folder resolves to its share (``\\\\srv\\share``); a write
+    whose target resolves into that share through a link elsewhere is refused."""
+    from kiro_crew import security
+    from kiro_crew.platform import spec_denied_gate
+
+    link, share = "C:\\work\\link\\x.txt", "\\\\srv\\share\\secret"
+    reals = {"z:/share/secret": {share}, link: {share + "\\x.txt"}}
+
+    def resolve(path: str, **_kwargs: bool) -> set[str]:
+        return reals.get(path, {path})
+
+    spec = _write_spec(tmp_path)
+    spec["toolsSettings"]["write"]["deniedPaths"].append("Z:/share/secret/**")
+    _, grant = _project(str(tmp_path), **spec)
+    assert grant is not None
+    monkeypatch.setattr(security, "_resolved_forms_bounded", resolve)
+    assert spec_denied_gate._path_denied(link, grant.denied_write_paths, str(tmp_path)) is True
+    other = "C:\\work\\other\\x.txt"
+    assert spec_denied_gate._path_denied(other, grant.denied_write_paths, str(tmp_path)) is False
