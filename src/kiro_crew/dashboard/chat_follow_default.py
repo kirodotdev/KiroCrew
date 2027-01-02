@@ -348,7 +348,7 @@ def _closed_lines(
         if not readable:
             continue
         model = _line_model(meta, pinned)
-        if model or (routed and not meta.get("model") and _line_follows(meta, pinned)):
+        if model or (routed and meta and not meta.get("model") and _line_follows(meta, pinned)):
             title = _line_title(meta, stem)
             found.append((stem, model, _shown_close(meta), title, _line_candidate(meta, stem)))
     return found, withheld
@@ -541,21 +541,28 @@ async def _clear_loaded(
     return CHANGED if saved else SKIPPED
 
 
-def _unwritten(conversation_log: Any, kept: _Kept, close: float | None) -> str:
+def _unwritten(
+    conversation_log: Any, kept: _Kept, close: float | None, candidate: _Candidate
+) -> str:
     """Why a counted line was not rewritten: :data:`SKIPPED` or :data:`FAILED`.
 
-    The guard turns away a line that changed since the count (a pick, a deletion)
-    and one whose close save is still on its way: a skip, left for the next press. A
-    line that still keeps the counted model, or cannot be read, was left as it was
-    for another reason (a read that fails under the write lock defers the write), so
-    that chat still keeps its model: a failure. Blocking: run off the loop.
+    The guard turns away a line that changed since the count (a pick, a deletion,
+    a switch away from *candidate*) and one whose close save is still on its way: a
+    skip, left for the next press. A line that still keeps the counted model, or
+    cannot be read, was left as it was for another reason (a read that fails under
+    the write lock defers the write), so that chat still keeps its model: a failure.
+    Blocking: run off the loop.
     """
     try:
         meta, readable = conversation_log.get_metadata_status(kept.stem)
     except Exception:
         logger.warning("Follow default: could not re-read %s", kept.stem, exc_info=True)
         return FAILED
-    if readable and _archive_pending(close, _shown_close(meta)):
+    if readable and (
+        not meta
+        or _archive_pending(close, _shown_close(meta))
+        or _line_candidate(meta, kept.stem) != candidate
+    ):
         return SKIPPED
     if not readable or (
         _line_model(meta, kept.pinned) == kept.model and _line_follows(meta, kept.pinned)
@@ -599,7 +606,9 @@ async def _clear(
     # before its slot leaves ``_slots``, so a slot already gone has one here.
     close = slot_close_instant(state, name)
     try:
-        seen, _readable = await asyncio.to_thread(conversation_log.get_metadata_status, kept.stem)
+        seen, readable = await asyncio.to_thread(conversation_log.get_metadata_status, kept.stem)
+        if not readable:
+            return FAILED
         seen = seen or {}
         candidate = _line_candidate(seen, kept.stem)
         [target] = await asyncio.to_thread(_follow_targets, [candidate])
@@ -620,7 +629,7 @@ async def _clear(
         logger.warning("Follow default: could not update %s", kept.stem, exc_info=True)
         return FAILED
     if not written:
-        return await asyncio.to_thread(_unwritten, conversation_log, kept, close)
+        return await asyncio.to_thread(_unwritten, conversation_log, kept, close, candidate)
     if _constructing(state, name) or slot_close_instant(state, name) != close:
         return SKIPPED
     # Opened while the line was rewritten: a resume that read the line first holds

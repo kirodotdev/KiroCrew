@@ -831,3 +831,131 @@ def test_auto_and_empty_inherit_alike_on_the_harness_seams():
     assert (
         is_opencode_hosted_fallback("opencode/big-pickle", [*hosted, "openrouter/x"], "") is False
     )
+
+
+@pytest.mark.asyncio
+async def test_a_routed_new_chat_saves_its_model_before_the_create_answers(
+    tmp_path, monkeypatch, keystone
+):
+    from kiro_crew.dashboard.chat_utils import slot_history_key
+    from kiro_crew.history import ConversationLog
+
+    state = _make_state(tmp_path)
+    state.conversation_log = ConversationLog()
+    status, slot = await _create(state, monkeypatch)
+    assert status < 300
+    line = ConversationLog().get_metadata(slot_history_key(slot))
+    assert (line.get("_type"), line.get("model")) == ("metadata", "auto")
+    assert "jev_route" not in line
+    assert (slot.model, slot.jev_route) == ("auto", True)
+
+
+@pytest.mark.asyncio
+async def test_a_routed_new_chat_whose_model_save_fails_starts_unrouted(
+    tmp_path, monkeypatch, keystone
+):
+    calls: list[bool] = []
+
+    async def refuse(*_a: Any, **_kw: Any) -> bool:
+        calls.append(True)
+        raise OSError("disk full")
+
+    monkeypatch.setattr(chat_handlers, "save_slot_off_loop", refuse)
+    state = _make_state(tmp_path)
+    status, slot = await _create(state, monkeypatch)
+    assert status < 300
+    assert calls
+    assert (slot.model, slot.jev_route) == ("", False)
+
+
+@pytest.mark.asyncio
+async def test_a_closed_chat_with_no_metadata_line_is_not_counted(tmp_path):
+    line = tmp_path / "dashboard_chat-2-100.jsonl"
+    rows = [{"role": "user", "content": "hi", "ts": "2026-08-01T00:00:01"}]
+    line.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    count, _ = await _follow_default(
+        _make_state(tmp_path), routed_default=True, open_created_by="dashboard:chat-0-1"
+    )
+    assert count["count"] == 0
+    assert json.loads(line.read_text(encoding="utf-8").splitlines()[0]) == rows[0]
+
+
+def _routed_line_patches(follow: Any) -> Any:
+    import contextlib
+
+    real_load = follow.KiroCrewConfig.load
+
+    def load(*a: Any, **kw: Any) -> Any:
+        cfg = real_load(*a, **kw)
+        cfg.agent.model = "auto"
+        cfg.agent.model_jev_route = True
+        return cfg
+
+    stack = contextlib.ExitStack()
+    stack.enter_context(patch.object(follow.KiroCrewConfig, "load", load))
+    stack.enter_context(patch("kiro_crew.config.loader.overlay_pins", lambda *_k: False))
+    stack.enter_context(
+        patch("kiro_crew.config.loader.resolve_agent_tier_model", lambda *_a, **_kw: "")
+    )
+    stack.enter_context(patch.object(gate_mod, "is_enabled", lambda *_a, **_kw: True))
+    return stack
+
+
+@pytest.mark.asyncio
+async def test_a_closed_chat_switched_to_another_agent_mid_write_is_skipped(tmp_path):
+    from kiro_crew.dashboard import chat_follow_default as follow
+
+    line = tmp_path / "dashboard_chat-2-100.jsonl"
+    head = {"_type": "metadata", "created_at": "2026-08-01T00:00:00", "origin": "user"}
+    rows = [
+        {**head, "model": "model-a", "agent": "agent-a"},
+        {"role": "user", "content": "hi", "ts": "2026-08-01T00:00:01"},
+    ]
+    line.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    state = _make_state(tmp_path)
+    real_update = state.conversation_log.update_metadata_if
+
+    def switch_then_update(key: str, *a: Any, **kw: Any) -> Any:
+        state.conversation_log.update_metadata(key, {"agent": "agent-b"})
+        return real_update(key, *a, **kw)
+
+    with (
+        _routed_line_patches(follow),
+        patch.object(state.conversation_log, "update_metadata_if", switch_then_update),
+    ):
+        outcome = await follow._clear(
+            state,
+            "chat-2-100",
+            follow._Kept("model-a", "dashboard_chat-2-100", routed_default=True),
+        )
+    assert outcome == follow.SKIPPED
+    first = json.loads(line.read_text(encoding="utf-8").splitlines()[0])
+    assert (first["model"], first["agent"]) == ("model-a", "agent-b")
+
+
+@pytest.mark.asyncio
+async def test_a_closed_chat_that_cannot_be_read_at_the_confirm_fails(tmp_path):
+    from kiro_crew.dashboard import chat_follow_default as follow
+
+    state = _make_state(tmp_path)
+    with (
+        _routed_line_patches(follow),
+        patch.object(state.conversation_log, "get_metadata_status", lambda *_a, **_kw: ({}, False)),
+    ):
+        outcome = await follow._clear(
+            state, "chat-2-100", follow._Kept("model-a", "dashboard_chat-2-100")
+        )
+    assert outcome == follow.FAILED
+
+
+@pytest.mark.asyncio
+async def test_a_counted_chat_with_no_model_deleted_before_its_write_is_skipped(tmp_path):
+    from kiro_crew.dashboard import chat_follow_default as follow
+
+    state = _make_state(tmp_path)
+    with _routed_line_patches(follow):
+        outcome = await follow._clear(
+            state, "chat-2-100", follow._Kept("", "dashboard_chat-2-100", routed_default=True)
+        )
+    assert outcome == follow.SKIPPED
+    assert not (tmp_path / "dashboard_chat-2-100.jsonl").exists()

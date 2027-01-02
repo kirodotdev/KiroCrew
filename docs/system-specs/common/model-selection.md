@@ -885,7 +885,9 @@ its own once the cache refreshes with a list that carries it.
   with conductor mode**), or `default` while `dashboard.new_chat_crew_mode` is on
   (`chat_api/slot_create._default_routes_new_chat`). Anything else starts it on
   plain inherit, so with consent off, no decision model, a governance denial or
-  a session outside the sample nothing changes. The Background and Subagent role
+  a session outside the sample nothing changes. The create saves `auto` to the
+  chat's record before it answers, and a chat whose save fails starts on plain
+  inherit. The Background and Subagent role
   rows do not offer it: `model.route` never routes their turns. A chat
   that starts routed is from then on the same as one where the owner picked the
   entry: if it later moves onto an agent that pins a model, such as the Crew Mode
@@ -1164,12 +1166,16 @@ its own once the cache refreshes with a list that carries it.
   `auto` (open or closed) whose target is `auto` already follows it and is not
   counted; one whose target is `""` is counted and cleared, so it is not routed
   when the gate admits it again. A chat that keeps no model (`""`) is counted
-  too when its target is `auto`, and its kept model is listed as `auto`. The
+  too when its target is `auto`, and its kept model is listed as `auto`. A closed
+  one counts only when its transcript starts with a metadata line: a legacy file
+  that starts with a message cannot be rewritten. The
   count answers `routed_default`, true when any counted chat lands on `auto`, so
   the confirm names the decision model only then.
   The digest covers each chat's answer, so a confirm that would now land a chat
   elsewhere is refused `409 chats_changed`. A chat whose answer moves after that
-  check, before its own write, is left for the next press. A slot kind a person
+  check, before its own write, is left for the next press, and so is a closed
+  chat switched to another agent or deleted before its line is written. A closed
+  chat whose line cannot be read at the confirm fails it. A slot kind a person
   does not start must set a
   non-person origin or a `created_by`: the origin check is the guard that keeps it
   out. Config pins are read, never written. An open chat's clear is saved at once

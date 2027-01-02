@@ -1338,9 +1338,27 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                 _default_routes_new_chat, cfg, slot, slot.agent_kind, body.get("crew_mode")
             )
         ):
+            unrouted = (slot.model, slot.jev_route)
             slot.model = "auto"
             slot.jev_route = True
             slot._dirty = True
+            try:
+                routed_saved = await save_slot_off_loop(
+                    state,
+                    slot,
+                    force=True,
+                    best_effort=False,
+                    expected_history_key=slot_history_key(slot),
+                )
+            except Exception:
+                logger.warning(
+                    "chat_slot_create: could not save the routed model for slot=%s",
+                    slot.key,
+                    exc_info=True,
+                )
+                routed_saved = False
+            if not routed_saved:
+                slot.model, slot.jev_route = unrouted
         _sync_dashboard_slots(state)
         # Persist INSIDE the suspension, ahead of the coalesced broadcast, the
         # same ordering `session_control_parts/session_create.py`'s create span uses ("the whole
