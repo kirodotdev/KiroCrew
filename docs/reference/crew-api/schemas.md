@@ -1954,6 +1954,12 @@ The POST /api/agents fields a register may set. The path names the Bot, a new Bo
 | `replaced` | boolean | yes | Whether the chat's old engine was ended, or left when other chats share it. The next one starts at once or with the chat's next turn. Always true on 200. |
 | `queued` | integer | yes | Messages waiting in the chat's queue; they run in order once the restart ends. |
 
+## OwnerBotRestartRequest
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `conversation` | string: `keep`, `new` (default `keep`) | no | Whether the next engine goes on with the Bot's conversation or starts an empty one in the same chat. |
+
 ## OwnerBotWake
 
 | Field | Type | Required | Description |

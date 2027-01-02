@@ -163,6 +163,11 @@ TABLE: dict[tuple[str, str], dict[str, list[tuple[Any, tuple[int, str | None]]]]
         "": [(None, (409, "no_chat"))],
         "member": [(remote_tests.NEW, (409, "no_chat")), ("nobody", (404, "not_found"))],
         "Idempotency-Key": [("night-1", (409, "no_chat"))],
+        "conversation": [
+            ("keep", (409, "no_chat")),
+            ("new", (409, "no_chat")),
+            ("old", MALFORMED),
+        ],
     },
 }
 SETS = remote_tests.SETS

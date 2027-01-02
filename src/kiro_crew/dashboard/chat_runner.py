@@ -323,6 +323,7 @@ from kiro_crew.dashboard.chat_turn.request_limit_notice import (
 )
 from kiro_crew.dashboard.chat_turn.segment_flush import (  # noqa: F401
     _TOOL_GROUP_ROLES,
+    _append_command_reply,
     _commit_reveals,
     _flush_segment,
     _redact_segment_text,
@@ -350,6 +351,7 @@ from kiro_crew.dashboard.chat_turn.session_reset import (
     _wake_pending_reset_retry,
 )
 from kiro_crew.dashboard.chat_turn.slash_commands import (  # noqa: F401
+    CONVERSATION_CLEARED,
     _answer_slash_without_channel,
     _begin_compact_command,
     _forwards_harness_command,
@@ -357,6 +359,7 @@ from kiro_crew.dashboard.chat_turn.slash_commands import (  # noqa: F401
     _slash_command_backend,
     _turn_compact_command,
     _turn_slash_gate,
+    clear_conversation,
     compact_command_stop_wait,
 )
 from kiro_crew.dashboard.chat_turn.steer_queue import (  # noqa: F401

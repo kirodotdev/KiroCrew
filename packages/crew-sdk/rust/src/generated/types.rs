@@ -10800,6 +10800,77 @@ pub struct OwnerBotRestart {
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
 }
+#[doc = "`OwnerBotRestartRequest`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerBotRestartRequest {
+    #[doc = "Whether the next engine goes on with the Bot's conversation or starts an empty one in the same chat."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub conversation: ::std::option::Option<OwnerBotRestartRequestConversation>,
+}
+#[doc = "Whether the next engine goes on with the Bot's conversation or starts an empty one in the same chat."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub enum OwnerBotRestartRequestConversation {
+    #[serde(rename = "keep")]
+    Keep,
+    #[serde(rename = "new")]
+    New,
+}
+impl ::std::convert::TryFrom<&str> for OwnerBotRestartRequestConversation {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for OwnerBotRestartRequestConversation {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::fmt::Display for OwnerBotRestartRequestConversation {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Keep => f.write_str("keep"),
+            Self::New => f.write_str("new"),
+        }
+    }
+}
+impl ::std::str::FromStr for OwnerBotRestartRequestConversation {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "keep" => Ok(Self::Keep),
+            "new" => Ok(Self::New),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
 #[doc = "`OwnerBotWake`"]
 #[derive(
     :: serde :: Deserialize,

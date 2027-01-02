@@ -295,6 +295,24 @@ class TestConsumePendingReset:
         assert slot._pending_discard_conversation_key is None
 
     @pytest.mark.asyncio
+    async def test_a_discard_waits_for_a_start_that_loads_the_old_conversation(self, tmp_path):
+        """A hard Stop's successor has no session to pop yet and would register after it."""
+        state, slot = _state(tmp_path), _slot()
+        slot._pending_discard_conversation_key = "dashboard:chat-cov-1"
+        state.sessions.discard_conversation.side_effect = (
+            lambda _key, *, refuse_if, **_kwargs: not refuse_if()
+        )
+        state.sessions.restoring_start_in_flight = lambda _key: True
+
+        consume = chat_runner._consume_pending_reset
+        assert not await consume(state, slot, allow_discard=True, own_turn=True)
+        assert slot._pending_discard_conversation_key == "dashboard:chat-cov-1"
+
+        state.sessions.restoring_start_in_flight = lambda _key: False
+        assert await consume(state, slot, allow_discard=True, own_turn=True)
+        assert slot._pending_discard_conversation_key is None
+
+    @pytest.mark.asyncio
     async def test_a_wake_discard_waits_while_a_question_is_pending(self, tmp_path):
         """A patrol wake's reset is refused at queue time while someone is being
         asked something; it must not land later into that state either."""

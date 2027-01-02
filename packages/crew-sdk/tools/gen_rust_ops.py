@@ -27,7 +27,7 @@ from gen_python_ops import FORM, JSON, METHODS, MULTIPART, SSE, _auth, _deref, _
 # Rust keywords a parameter name could hit; such a name gets a trailing _.
 #: Operations that took no body at first. Each keeps the function its callers have, and the
 #: body has a function of its own.
-BODY_CAME_LATER = frozenset({"create_chat"})
+BODY_CAME_LATER = frozenset({"create_chat", "create_owner_bot_restart"})
 KEYWORDS = frozenset(
     "as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod "
     "move mut pub ref return self static struct super trait true type unsafe use where while abstract become box "

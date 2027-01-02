@@ -774,6 +774,12 @@ paths:
           slug (slugs are lossy).
         schema:
           type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OwnerBotRestartRequest'
       responses:
         '200':
           description: The turn, if one ran, was stopped and the chat's old engine was ended or left
@@ -847,7 +853,16 @@ paths:
         authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers
         receive 403 owner_only.
         Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63634#issuecomment-8286368525: a remote owner credential (RFC, "Remote owner credential") is served
-        too, with bots:restart, for a Bot it made. Any other Bot is 403 insufficient_scope.'
+        too, with bots:restart, for a Bot it made. Any other Bot is 403 insufficient_scope.
+        Amendment, 2027-01-02, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-02, as recorded in https://github.com/kirodotdev/KiroCrew/pull/64075#issuecomment-8310655641: the body may hold conversation. keep, the default, is the restart
+        described above. new starts an empty conversation in the same chat: the Bot no longer has what was said,
+        while its memory, its settings, its chat and the earlier messages the owner reads there stay. The report
+        of a sub-agent of the old conversation, stopped by this restart or ended before it, is kept and is not
+        given to the new one. A message that already waits in the chat''s queue belongs to the old conversation:
+        the answer is then 409 slot_queue_pending, and nothing is stopped. A message that arrives during the
+        restart runs after it in the new conversation, or in the old one when the answer has replaced false: the
+        old conversation is then kept. With new, a new engine that cannot start is no error: the answer is 200
+        with replaced true, and health shows it. Any other field or value is 400 invalid_request.'
   /v1/crew/owner/bots/{slug}/mcp-servers:
     get:
       operationId: get_v1_crew_owner_bots_slug_mcp_servers
@@ -6467,6 +6482,18 @@ components:
         waiting:
           type: integer
           description: How many refs wait for this Bot, this one included; 0 when status is started.
+    OwnerBotRestartRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        conversation:
+          type: string
+          enum:
+          - keep
+          - new
+          default: keep
+          description: Whether the next engine goes on with the Bot's conversation or starts an empty one in the
+            same chat.
     OwnerBotRestart:
       type: object
       required:

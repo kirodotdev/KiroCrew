@@ -641,6 +641,9 @@ async def _consume_pending_reset(
             #
             # ``refuse_if`` re-asks under that lock: acquiring it can wait behind
             # another key's ``record_session_ended``, and a turn can reserve meanwhile.
+            # So does a start that still loads the saved conversation (a hard Stop's
+            # successor): it has nothing registered to pop, and would register the old
+            # conversation after the discard. ``is True``: a double answers a mock.
             #
             # ``replay=False`` is the only value this path ever wants: replaying
             # the transcript into the fresh conversation returns most of what the
@@ -651,7 +654,10 @@ async def _consume_pending_reset(
                 discard_key,
                 replay=False,
                 skip_if_busy=True,
-                refuse_if=lambda: _a_foreign_turn_owns_the_slot(slot, own_turn=own_turn),
+                refuse_if=lambda: (
+                    _a_foreign_turn_owns_the_slot(slot, own_turn=own_turn)
+                    or state.sessions.restoring_start_in_flight(discard_key) is True
+                ),
                 on_discarded=mark.stage,
             )
             if not discarded:

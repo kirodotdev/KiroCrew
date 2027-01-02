@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_KAS,
@@ -265,6 +265,42 @@ async def _is_advertised_prompt(
     return advertises_prompt(provider.advertised_commands(), first_word[1:])
 
 
+#: The line a cleared chat shows above its empty conversation.
+CONVERSATION_CLEARED = (
+    "Conversation cleared. Earlier messages stay visible, but the agent no longer remembers them."
+)
+
+
+async def clear_conversation(
+    state: DashboardState,
+    slot: _ChatSlot,
+    session_key: str,
+    *,
+    own_turn: bool = True,
+    on_respawn_ended: Callable[[Exception | None], None] | None = None,
+) -> bool:
+    """Drop *slot*'s conversation and its plan now, and start the next engine early.
+
+    False when the session refuses it (busy, sub-agents attached): the discard then stays
+    queued for a later turn boundary, and a caller that answers "kept" takes it back.
+    *own_turn* is False for a caller outside the chat's turns: a turn that runs then
+    refuses the clear, one whose engine is still starting included.
+    *on_respawn_ended* is ``schedule_eager_spawn``'s ``on_ended``.
+    """
+    await _reset_conversation(slot, session_key, {})
+    torn_down = await _consume_pending_reset(state, slot, allow_discard=True, own_turn=own_turn)
+    # The consumer's True also covers a queued project reset; only a spent
+    # discard flag means THIS conversation was dropped.
+    cleared = torn_down and not slot._pending_discard_conversation_key
+    if torn_down:
+        schedule_eager_spawn(state, slot, on_ended=on_respawn_ended)
+    # The plan goes with the conversation, as on kiro's native /clear: a kept pill
+    # would be rebuilt into the fresh one at its cold start.
+    if cleared and slot.set_todo(None):
+        state.broadcast_ws("todo_update", {"slot": slot.key, "todo": None})
+    return cleared
+
+
 async def _answer_slash_without_channel(
     state: DashboardState, slot: _ChatSlot, session_key: str, command: str, message: str = ""
 ) -> str:
@@ -311,23 +347,10 @@ async def _answer_slash_for_harness(
             state, slot, session_key, message or command
         )
     elif command.lower() == "/clear":
-        await _reset_conversation(slot, session_key, {})
-        torn_down = await _consume_pending_reset(state, slot, allow_discard=True, own_turn=True)
-        # The consumer's True also covers a queued project reset; only a spent
-        # discard flag means THIS conversation was dropped.
-        cleared = torn_down and not slot._pending_discard_conversation_key
+        cleared = await clear_conversation(state, slot, session_key)
         outcome = "discarded" if cleared else "queued"
-        if torn_down:
-            schedule_eager_spawn(state, slot)
         if cleared:
-            # The plan goes with the conversation, as on kiro's native /clear:
-            # a kept pill would be rebuilt into the fresh one at its cold start.
-            if slot.set_todo(None):
-                state.broadcast_ws("todo_update", {"slot": slot.key, "todo": None})
-            text = (
-                "Conversation cleared. Earlier messages stay visible, but the agent "
-                "no longer remembers them."
-            )
+            text = CONVERSATION_CLEARED
         else:
             discard_key = slot._pending_discard_conversation_key
             if (
