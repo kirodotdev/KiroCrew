@@ -1195,6 +1195,7 @@ OFF_PROCESS_ENTRIES: tuple[str, ...] = (
 #: Main's names stay, in main's order, and each added name resolves.
 #: ``test_off_all_is_mains_plus_the_written_additions`` pins this exactly.
 OFF_ALL_ADDED: dict[str, frozenset[str]] = {
+    "kiro_crew.agent_sdk.kas_bundle": frozenset({"engine_edits_line"}),
     "kiro_crew.agent_sdk.kas_subagent_runs": frozenset(
         {"own_agents_keep_their_servers", "parent_places_capped", "settled_unconfirmed_teardowns"}
     ),
