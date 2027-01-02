@@ -1358,7 +1358,7 @@ async def resolve_chat_share(
         # The agent budget's lean price reads this answer (``last_kas_ready``).
         note_kas_ready(pin, kas_ready)
     _keep_facts(provider, facts)
-    if inputs is None:
+    if inputs is None or facts is None:
         _refuse(provider, refusal, backend, session_key)
         return None
     (
