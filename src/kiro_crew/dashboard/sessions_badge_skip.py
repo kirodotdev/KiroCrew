@@ -1,14 +1,18 @@
 from __future__ import annotations
 
+import logging
 import weakref
 from typing import TYPE_CHECKING, Any, Callable
 
 from aiohttp import web
 
 from kiro_crew.sel import sel
+from kiro_crew.sel_off_loop import write_off_loop
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState
+
+logger = logging.getLogger(__name__)
 
 FOLDER_KEY = "skip_sessions_badge"
 ROW_KEY = "sessions_badge_skipped"
@@ -107,18 +111,29 @@ def badge_skip_stamper(state: DashboardState) -> Callable[[Any, dict[str, Any]],
     return stamp
 
 
+def _audit_refusal(caller: str, source: str, fid: str) -> None:
+    try:
+        sel().log_api_access(
+            caller=caller,
+            operation=OPERATION,
+            outcome="denied",
+            source=source,
+            resources=f"folder={fid}",
+            error="skip_sessions_badge may be set only by the person",
+        )
+    except Exception:
+        logger.warning("Could not audit a refused %s change", FOLDER_KEY, exc_info=True)
+
+
 def refuse_badge_flag(
     request_app: str, origin: tuple[str, str], fid: str, value: object
 ) -> web.Response | None:
     source, caller = origin
     if request_app or source != "dashboard":
-        sel().log_api_access(
-            caller=request_app or caller,
-            operation=OPERATION,
-            outcome="denied",
-            source="app_isolation" if request_app else source,
-            resources=f"folder={fid}",
-            error="skip_sessions_badge may be set only by the person",
+        write_off_loop(
+            lambda: _audit_refusal(
+                request_app or caller, "app_isolation" if request_app else source, fid
+            )
         )
         return web.json_response(
             {

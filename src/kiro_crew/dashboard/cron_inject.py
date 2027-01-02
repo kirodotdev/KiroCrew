@@ -538,6 +538,13 @@ async def _commit_cron_tab_placement(
     """
     from kiro_crew.dashboard.chat_folders import _slot_meta_txn_lock
     from kiro_crew.dashboard.chat_utils import slot_history_key
+    from kiro_crew.dashboard.sessions_badge_skip import (
+        OwedFolder,
+        PendingFolder,
+        committed_folder_of,
+        pending_moves,
+        settle_hold,
+    )
 
     # A mate's home holds only that mate's sessions: a job's tab runs on the
     # job's store, so it is filed there only when that store is the mate's.
@@ -557,8 +564,14 @@ async def _commit_cron_tab_placement(
         return False
 
     async with _slot_meta_txn_lock(state):
-        slot.folder_id = placed
+        moves = pending_moves(state)
+        move_key = slot.key
+        on_disk = committed_folder_of(slot, moves)
+        pending = PendingFolder(on_disk)
+        owed = OwedFolder(on_disk, slot)
         authorized_history_key = slot_history_key(slot)
+        moves[move_key] = pending
+        slot.folder_id = placed
         committed = False
         try:
             from kiro_crew.dashboard.chat_persistence import save_slot_off_loop
@@ -576,6 +589,14 @@ async def _commit_cron_tab_placement(
         except Exception:
             logger.warning(
                 "Cron '%s': persisting %s's folder failed", job.name, slot.key, exc_info=True
+            )
+        finally:
+            settle_hold(
+                moves,
+                move_key,
+                pending,
+                owed,
+                owe=not committed,
             )
         if not committed:
             if getattr(slot, "folder_id", "") == placed:

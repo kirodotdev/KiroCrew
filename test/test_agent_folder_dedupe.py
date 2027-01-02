@@ -526,7 +526,9 @@ async def test_a_member_sees_its_home_folder_chain_and_nothing_else() -> None:
     """The list adds the folder the member's session sits in and its ancestors."""
     folders = [dict(_OPS), dict(_OTHER), dict(_SUB)]
     state = _home_state(folders, filed_in=_SUB["id"])
-    with patch.object(chat_folders, "_folders_with_history_counts", lambda _s: list(folders)):
+    with patch.object(
+        chat_folders, "_folders_with_history_counts", lambda _s, _rows: list(folders)
+    ):
         async with TestClient(TestServer(_member_app(state))) as client:
             resp = await client.get("/api/chat/folders", headers=_INTERNAL)
             seen = {f["id"] for f in await resp.json()}

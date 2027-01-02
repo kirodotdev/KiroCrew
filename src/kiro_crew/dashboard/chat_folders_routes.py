@@ -128,13 +128,14 @@ async def api_chat_folders(request: web.Request) -> web.Response:
         async with state._folders_lock:
             with contextlib.suppress(OSError):
                 await asyncio.to_thread(state._reload_folders_if_unknown)
+    committed = await state.read_folders(lambda rows: [dict(f) for f in rows])
     # _folders_with_history_counts reads the session listing index, which can stat
     # the store or build the index, so it runs off the loop. On the chat list pool,
     # not discovery_executor: the catalog scans there can hold every worker for
     # seconds to minutes, and this read of tens of milliseconds waited behind them.
     loop = asyncio.get_running_loop()
     folders = await loop.run_in_executor(
-        await chat_list_pool_off_loop(), _folders_with_history_counts, state
+        await chat_list_pool_off_loop(), _folders_with_history_counts, state, committed
     )
     member_principal = str(request.get(MEMBER_CHAT_PRINCIPAL_KEY) or "")
     if member_principal.startswith("member:"):

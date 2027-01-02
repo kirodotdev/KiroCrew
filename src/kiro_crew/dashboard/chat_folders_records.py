@@ -199,10 +199,10 @@ def archived_folder_counts(state: DashboardState) -> tuple[dict[str, int], bool]
     return dict(Counter(row["folder_id"] for row in rows if row.get("folder_id"))), complete
 
 
-def _folders_with_history_counts(state: DashboardState) -> list[dict]:
-    """Folders enriched with a computed, non-persisted `history_count` field."""
+def _folders_with_history_counts(state: DashboardState, folders: list[dict]) -> list[dict]:
+    """*folders* enriched with a computed, non-persisted `history_count` field."""
     counts = _folder_history_counts(state)
-    return [{**f, "history_count": counts.get(f["id"], 0)} for f in state._folders]
+    return [{**f, "history_count": counts.get(f["id"], 0)} for f in folders]
 
 
 def chat_folder_subtree_ids(state: DashboardState, folder_id: str) -> frozenset[str]:

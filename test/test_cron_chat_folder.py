@@ -1118,6 +1118,45 @@ class TestMovingTheTabAtTheSave:
         state.push_slots_update.assert_called_once_with()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("lands", [True, False])
+    async def test_the_badge_stamp_waits_for_the_move_to_commit(self, monkeypatch, lands) -> None:
+        import kiro_crew.dashboard.chat_persistence as persistence
+        from kiro_crew.dashboard.sessions_badge_skip import badge_skip_stamper
+
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def _save(state, slot, *a, **kw):
+            started.set()
+            await await_until(release, what="the test releases the held save")
+            return lands
+
+        state = _make_state(folders=(FOLDER, OTHER_FOLDER))
+        state._badge_pending_moves = {}
+        state._folders[1]["skip_sessions_badge"] = True
+        slot = await self._filed_tab(state, _job(chat_folder_id=FOLDER))
+        monkeypatch.setattr(persistence, "save_slot_off_loop", _save)
+
+        def stamped() -> bool:
+            row: dict = {}
+            stamp = badge_skip_stamper(state)
+            assert stamp is not None
+            stamp(slot, row)
+            return row.get("sessions_badge_skipped") is True
+
+        move = asyncio.create_task(
+            move_cron_job_tab(state, _job(chat_folder_id=OTHER_FOLDER), FOLDER, OTHER_FOLDER)
+        )
+        try:
+            await await_until(started, what="the held save starts")
+            assert slot.folder_id == OTHER_FOLDER
+            assert not stamped()
+        finally:
+            release.set()
+            await await_until(move, what="the move finishes")
+        assert stamped() is lands
+
+    @pytest.mark.asyncio
     async def test_the_move_asks_for_a_confirmed_write(self, monkeypatch) -> None:
         import kiro_crew.dashboard.chat_persistence as persistence
 

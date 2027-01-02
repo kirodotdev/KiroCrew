@@ -88,6 +88,7 @@ async def test_a_non_boolean_is_a_400(state, raw) -> None:
 async def test_an_app_or_crew_member_is_refused_and_audited(monkeypatch, principal) -> None:
     audit = MagicMock()
     monkeypatch.setattr("kiro_crew.dashboard.sessions_badge_skip.sel", lambda: audit)
+    monkeypatch.setattr("kiro_crew.sel.sel_is_warm", lambda: True)
     st = DashboardState.__new__(DashboardState)
     st._folders = [
         {"id": "f1", "name": "Radar", "parent_id": None, "order": 0, "owner_app": principal}
@@ -132,6 +133,7 @@ async def test_an_app_or_crew_member_is_refused_and_audited(monkeypatch, princip
 async def test_an_internal_caller_is_refused_and_audited(state, monkeypatch) -> None:
     audit = MagicMock()
     monkeypatch.setattr("kiro_crew.dashboard.sessions_badge_skip.sel", lambda: audit)
+    monkeypatch.setattr("kiro_crew.sel.sel_is_warm", lambda: True)
     internal = {"on": False}
 
     @web.middleware
@@ -159,6 +161,103 @@ async def test_an_internal_caller_is_refused_and_audited(state, monkeypatch) -> 
     assert kwargs["outcome"] == "denied"
     assert kwargs["caller"] == caller
     assert kwargs["source"] == "mcp"
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_audits_off_the_loop_while_the_log_is_cold(state, monkeypatch) -> None:
+    threads: list[int] = []
+    audit = MagicMock()
+    audit.log_api_access.side_effect = lambda **_row: threads.append(threading.get_ident())
+
+    def _cold_sel() -> Any:
+        threads.append(threading.get_ident())
+        return audit
+
+    monkeypatch.setattr("kiro_crew.dashboard.sessions_badge_skip.sel", _cold_sel)
+    monkeypatch.setattr("kiro_crew.sel.sel_is_warm", lambda: False)
+    loop_thread = threading.get_ident()
+
+    @web.middleware
+    async def _as_app(request, handler):
+        request["app"] = "acme" if request.method == "PATCH" else ""
+        return await handler(request)
+
+    app = _make_folder_app(state)
+    app.middlewares.append(_as_app)
+    async with TestClient(TestServer(app)) as client:
+        folder = await _create(client, "cron")
+        resp = await client.patch(
+            f"/api/chat/folders/{folder['id']}", json={"skip_sessions_badge": True}
+        )
+        assert resp.status == 403, await resp.text()
+        await async_wait_until(lambda: len(threads) == 2, describe=lambda: threads)
+    assert loop_thread not in threads
+    assert audit.log_api_access.call_args.kwargs["caller"] == "acme"
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_is_still_a_403_when_the_audit_write_fails(state, monkeypatch) -> None:
+    audit = MagicMock()
+    audit.log_api_access.side_effect = OSError("disk full")
+    monkeypatch.setattr("kiro_crew.dashboard.sessions_badge_skip.sel", lambda: audit)
+    monkeypatch.setattr("kiro_crew.sel.sel_is_warm", lambda: True)
+
+    @web.middleware
+    async def _as_app(request, handler):
+        request["app"] = "acme" if request.method == "PATCH" else ""
+        return await handler(request)
+
+    app = _make_folder_app(state)
+    app.middlewares.append(_as_app)
+    async with TestClient(TestServer(app)) as client:
+        folder = await _create(client, "cron")
+        resp = await client.patch(
+            f"/api/chat/folders/{folder['id']}", json={"skip_sessions_badge": True}
+        )
+        assert resp.status == 403, await resp.text()
+    audit.log_api_access.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_the_folder_list_never_shows_a_flag_whose_write_fails(state, monkeypatch) -> None:
+    writing = threading.Event()
+    release = threading.Event()
+
+    async with TestClient(TestServer(_make_folder_app(state))) as client:
+        folder = await _create(client, "cron")
+
+        def _held_write(path, snapshot) -> None:
+            writing.set()
+            release.wait(10)
+            raise OSError("disk full")
+
+        monkeypatch.setattr(state, "_write_folders_confirmed", _held_write)
+        entered = asyncio.Event()
+        read_folders = state.read_folders
+
+        async def _read(*args, **kwargs):
+            entered.set()
+            return await read_folders(*args, **kwargs)
+
+        monkeypatch.setattr(state, "read_folders", _read)
+        update = asyncio.ensure_future(
+            client.patch(f"/api/chat/folders/{folder['id']}", json={"skip_sessions_badge": True})
+        )
+        listing = None
+        try:
+            await async_wait_until(writing.is_set, describe=lambda: "write started")
+            listing = asyncio.ensure_future(client.get("/api/chat/folders"))
+            await async_wait_until(
+                lambda: listing.done() or entered.is_set(),
+                describe=lambda: "the list answered or reached the folder lock",
+            )
+        finally:
+            release.set()
+        resp = await update
+        assert resp.status == 500, await resp.text()
+        assert listing is not None
+        rows = await (await listing).json()
+    assert "skip_sessions_badge" not in next(f for f in rows if f["id"] == folder["id"])
 
 
 @pytest.mark.asyncio
