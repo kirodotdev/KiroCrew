@@ -7,10 +7,11 @@ import type { ChatMessage } from '../../types'
 import { mergePreservedPastes } from '../../utils/pasteTokens'
 import type { ChatState } from './state'
 import { asBackgroundRead } from '../../api/readGate'
+import { withDeadline } from '../../lib/withDeadline'
 import { fetchSlotDetail, isUnsafeKey, safeKey, type SlotQueueItem } from './wire'
 import { publishCrewItems } from './crewApiItems'
 import { deduplicateByMid, endsInRunningCall, finalizeAllStreaming, finalizeTrailingStreaming, floorForGen, hasUnidentifiedDurableRow, idAnchorsOneRow, isDurableRow, mergePreservedClientTs, midOccurrences, olderHeadAbovePage, pageRegressesSupersededSteer, preserveSettledMcpOauth, preserveSettledStopState, preserveSettledUpsertRows, queueAfterSupersededDrain, raiseChunkSeq, reuseUnchangedRows, rowIdentities, serverRowCount, snapshotChunkGen, snapshotChunkSeq, tailNotInPage, transcriptTsMs, tsEpoch, withoutFinalizedFold } from './transcript'
-import { PANE_HYDRATE_LIMIT, REFRESH_LIMIT_CEILING, SLOT_DETAIL_MAX_LIMIT, countMatchedFetchLimit, pagingCursorAfterKeptHead, slotCoverageShortfall } from './paging'
+import { OLDER_PAGE_DEADLINE_MS, PANE_HYDRATE_LIMIT, REFRESH_LIMIT_CEILING, SLOT_DETAIL_MAX_LIMIT, countMatchedFetchLimit, pagingCursorAfterKeptHead, slotCoverageShortfall } from './paging'
 import { mergePreservedThinking, reinsertThinkingOrphans } from './thinking'
 import {
   applyWarmRunState,
@@ -153,13 +154,24 @@ function turnSegments(rows: readonly ChatMessage[]): ChatMessage[] {
   return rows.slice(turnStart + 1).filter(m => m.role === 'assistant' && rowIdentities(m).length > 0)
 }
 
+/** What both re-reads of a chat take. `endsLate`: every page ends at `OLDER_PAGE_DEADLINE_MS`,
+ *  and one that has not come by then rejects with a `TimeoutError`. Only for a caller that asks
+ *  again itself: for any other, a late answer is better than none. */
+interface RereadArg { key: string; reachTs?: string; endsLate?: boolean }
+
+function readPage(key: string, limit: number, opts: { crewApi?: boolean }, endsLate: boolean | undefined): ReturnType<typeof fetchSlotDetail> {
+  return endsLate
+    ? withDeadline(OLDER_PAGE_DEADLINE_MS, undefined, signal => fetchSlotDetail(key, limit, { ...opts, signal }))
+    : fetchSlotDetail(key, limit, opts)
+}
+
 /** Re-fetch messages for a slot without changing activeSlot. Only applies if still active. */
 let refreshSeqCounter = 0
 const nextRefreshSeq = (): number => ++refreshSeqCounter
 
 export const refreshSlot = createAsyncThunk<
   (Awaited<ReturnType<typeof fetchSlotDetail>> & { refreshSeq: number; liveFrameSeqAtDispatch: number; idsAtDispatch: string[]; pageWarned?: string[] }) | null,
-  string | { key: string; onlyIfUnchanged?: boolean; reachTs?: string },
+  string | RereadArg & { onlyIfUnchanged?: boolean },
   { fulfilledMeta: { recoveryRevision?: number } }
 >(
   'chat/refreshSlot',
@@ -167,6 +179,7 @@ export const refreshSlot = createAsyncThunk<
     const key = typeof arg === 'string' ? arg : arg.key
     const onlyIfUnchanged = typeof arg !== 'string' && arg.onlyIfUnchanged
     const reachTs = typeof arg !== 'string' ? arg.reachTs : undefined
+    const endsLate = typeof arg !== 'string' && arg.endsLate
     const state = (getState() as { chat: ChatState }).chat
     if (state.activeSlot !== key) return fulfillWithValue(null, {})
     // Sampled before the first await: the walk below declines when a live frame
@@ -228,7 +241,7 @@ export const refreshSlot = createAsyncThunk<
     const want = matched ?? Math.min(Math.max(held, PANE_HYDRATE_LIMIT), REFRESH_LIMIT_CEILING)
     const spanIsTrustworthy = !(want > held && hasUnidentifiedDurableRow(view))
     recordSlotRead(key)
-    const page = await fetchSlotDetail(key, want, { crewApi: true })
+    const page = await readPage(key, want, { crewApi: true }, endsLate)
     /* Is this page safe to hand a reducer that REPLACES the transcript with it?
      * It is, on any one of three counts -- and each is a different relationship
      * between the page's range and the view's, not a restatement:
@@ -294,7 +307,7 @@ export const refreshSlot = createAsyncThunk<
     const countAs = import.meta.env.DEV
       ? `refresh:${refreshWalkReason({ overlapsView, pageHoldsReach, spanIsTrustworthy, viewNow, serverRowsNow, page: page.messages, viewCounts, pageCounts })}`
       : undefined
-    const walked = await walkWindowBackTo(key, page, viewNow, reachMid, countAs)
+    const walked = await walkWindowBackTo(key, page, viewNow, reachMid, countAs, undefined, endsLate)
     /* The walk adds up to `WINDOW_WALK_MAX_PAGES` more awaits, and every row it
      * returns is no newer than the FIRST page. A live chunk or a new row that
      * reduces in that window is in the view but not in the walked payload, and
@@ -368,9 +381,10 @@ const nextWarmSeq = (): number => ++warmSeqCounter
  *  reconcileSlot thunk, which did the same job). */
 export const warmSlotCache = createAsyncThunk(
   'chat/warmSlotCache',
-  async (arg: string | { key: string; reachTs?: string }, { getState }) => {
+  async (arg: string | RereadArg, { getState }) => {
     const key = typeof arg === 'string' ? arg : arg.key
     const reachTs = typeof arg === 'string' ? undefined : arg.reachTs
+    const endsLate = typeof arg !== 'string' && arg.endsLate
     const state = (getState() as { chat: ChatState }).chat
     if (state.activeSlot === key) return null
     // Captured BEFORE the fetch: two warms for one slot resolve in any order,
@@ -457,7 +471,7 @@ export const warmSlotCache = createAsyncThunk(
     const pageLimit = limit ?? SLOT_DETAIL_MAX_LIMIT
     recordSlotRead(key)
     // Nobody opens a chat through this read, so a page load's first screen does not wait on it.
-    const first = await asBackgroundRead(() => fetchSlotDetail(key, pageLimit))
+    const first = await asBackgroundRead(() => readPage(key, pageLimit, {}, endsLate))
     /* Coverage, MEASURED against the rows this pane holds -- the same check
      * `switchSlot` runs after its bounded read, for the same reason: the window
      * extends BACKWARD from the newest row, so a pane parked on a head it paged into
@@ -482,7 +496,7 @@ export const warmSlotCache = createAsyncThunk(
             ? cache.some(m => isDurableRow(m) && typeof m.meta?.mid === 'string' && m.meta.mid.length > 0) ? 'unidentified-floor' : 'no-identity'
             : missesReach ? 'reach-missing' : 'shortfall'}`
         : undefined
-      const walked = await walkWindowBackTo(key, first, cache, reachMid, countAs)
+      const walked = await walkWindowBackTo(key, first, cache, reachMid, countAs, undefined, endsLate)
       /* A hole the walk cannot close: the window anchors the cache, yet the cache
        * holds a row at or after that anchor which the window lacks. Walking older
        * cannot reach a row that is NEWER than the window's start -- either a
@@ -497,7 +511,7 @@ export const warmSlotCache = createAsyncThunk(
         const prior = cache.filter(m => m.role !== 'thinking')
         const { cutIdx } = olderHeadAbovePage(prior, first.messages)
         if (cutIdx >= 0 && slotCoverageShortfall({ cached: prior.slice(cutIdx), window: first.messages }) > 0) {
-          const fresh = await fetchSlotDetail(key, pageLimit)
+          const fresh = await readPage(key, pageLimit, {}, endsLate)
           return { ...fresh, warmSeq, runTickAtDispatch }
         }
       }

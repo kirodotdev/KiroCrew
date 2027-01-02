@@ -69,7 +69,8 @@ export function useMembersPageRoster() {
   const loadError = rosterQuery.data === undefined && readFailed
   // The rows are the gateway's last ones and the read that was to replace them failed: they
   // stay, and so does the open chat, with the failure said above them.
-  const rowsUnconfirmed = rosterQuery.data !== undefined && readFailed && rosterIsLast(queryClient)
+  const rowsAreLast = rosterIsLast(queryClient)
+  const rowsUnconfirmed = rosterQuery.data !== undefined && readFailed && rowsAreLast
   // ONE source of truth for the roster fields the page derives from (starred
   // count, the Starred filter, search, sort, source chips): the react-query
   // rows merged with each member's pushed `roster` projection, projection
@@ -160,7 +161,7 @@ export function useMembersPageRoster() {
   )
 
   return {
-    rosterQuery, rows, existingNames, loaded, loadError, rowsUnconfirmed, collidingSlugs, projectionSlug, members,
+    rosterQuery, rows, existingNames, loaded, loadError, rowsAreLast, rowsUnconfirmed, collidingSlugs, projectionSlug, members,
   }
 }
 

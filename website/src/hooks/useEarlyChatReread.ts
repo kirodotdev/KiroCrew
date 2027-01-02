@@ -4,8 +4,8 @@
  * That page is older than this page's socket, and a row written in between reached nobody
  * here. So the chat is asked for once more, after its first paint, and put on screen again
  * only when it has moved: an answer that says the same would take away a row the socket
- * brought meanwhile. A check that fails is tried again while the chat stays open and
- * connected, after a pause that doubles each time.
+ * brought meanwhile. A check that fails, or has not ended within `OLDER_PAGE_DEADLINE_MS`, is
+ * tried again while the chat stays open and connected, after a pause that doubles each time.
  */
 import { useEffect } from 'react'
 import { api } from '../api/client'
@@ -13,6 +13,8 @@ import { showsEarlyChat, spendEarlyChat } from '../api/earlyChat'
 import { asFrontRead } from '../api/readGate'
 import { useFirstScreenOver } from '../lib/firstScreen'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
+import { withDeadline } from '../lib/withDeadline'
+import { OLDER_PAGE_DEADLINE_MS } from '../store/chatSlice'
 
 export const EARLY_REREAD_FIRST_PAUSE_MS = 2_000
 export const EARLY_REREAD_MAX_PAUSE_MS = 30_000
@@ -27,7 +29,7 @@ registerModuleStateReset(() => { running.clear(); behind.clear() })
 /** One check of *slot*: true when it is done, because the chat has not moved or
  *  *reRead* put the newer page on screen. */
 function checkOnce(slot: string, reRead: (slot: string) => Promise<boolean>): Promise<boolean> {
-  const moved = behind.has(slot) ? Promise.resolve(true) : asFrontRead(() => api.chatSlotMoved(slot))
+  const moved = behind.has(slot) ? Promise.resolve(true) : asFrontRead(() => withDeadline(OLDER_PAGE_DEADLINE_MS, undefined, signal => api.chatSlotMoved(slot, signal)))
   const check = moved
     .then(isBehind => {
       if (!isBehind) return true

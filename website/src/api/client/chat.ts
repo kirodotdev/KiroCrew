@@ -319,7 +319,7 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
           const asked = first ?? again()
           first = null
           return read(asked)
-        })
+        }, { signal })
       } finally {
         signal?.removeEventListener('abort', stopEarly)
       }
@@ -525,10 +525,10 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
     },
     /** Whether the newest page of *slot* says anything else by now than the one this page
      *  holds of it. A page it holds nothing of counts as another. */
-    chatSlotMoved: async (slot: string): Promise<boolean> => {
+    chatSlotMoved: async (slot: string, signal?: AbortSignal): Promise<boolean> => {
       const held = heldPages.get(slot)
       if (!held) return true
-      return !sameAnswer(await newestSlotDetail(slot, held.limit), held.page)
+      return !sameAnswer(await newestSlotDetail(slot, held.limit, signal), held.page)
     },
     /** A slot-detail page read past the held newest page, so a one-off scan cannot
      *  change how the transcript's own refreshes read. */

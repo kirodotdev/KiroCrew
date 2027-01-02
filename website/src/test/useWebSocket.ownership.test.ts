@@ -164,7 +164,7 @@ describe('dependency direction', () => {
     'connection.ts': ['gatewayConnectivity.ts', 'relayClose.ts'],
     'foldWatch.ts': ['serverState.ts'],
     'paneResync.ts': ['attention.ts'],
-    'reconnectCatchUp.ts': ['bundleReload.ts', 'gatewayConnectivity.ts', 'serverState.ts'],
+    'reconnectCatchUp.ts': ['bundleReload.ts', 'gatewayConnectivity.ts', 'paneResync.ts', 'serverState.ts'],
     'serverState.ts': ['browserEvents.ts'],
     'serverReads.ts': ['attention.ts'],
     'slotList.ts': ['idleRowRefresh.ts', 'paneResync.ts', 'serverReads.ts'],

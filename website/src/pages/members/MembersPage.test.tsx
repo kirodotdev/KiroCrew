@@ -629,6 +629,84 @@ describe('MembersPage roster', () => {
     expect(screen.getByTestId('chat-pane-stub')).toBe(pane)
   })
 
+  describe('the order once the new list replaces the last one', () => {
+    const rows = (...recency: [string, number][]) =>
+      recency.map(([name, last_active_ts]) => row({ name, slug: name, bound: true, slot_key: `member-${name}`, last_active_ts }))
+    const names = () => roster().getAllByRole('listitem')
+      .map((li) => within(li).queryByText(/^(alpha|beta|gamma)$/)?.textContent).filter(Boolean)
+    /** The page on the last list, with the new one on its way; *land* answers it. */
+    const onLastList = async (early?: Promise<Response>, before?: (list: Response) => Promise<void>) => {
+      const list = new Response(JSON.stringify({ members: rows(['alpha', 300], ['beta', 200], ['gamma', 100]), last: true }))
+      ;(window as Window & { __mcEarlyBots?: Promise<Response> }).__mcEarlyBots = early ?? Promise.resolve(list)
+      ;(api.memberThread as ReturnType<typeof vi.fn>).mockImplementation(echoThread)
+      let answer!: (list: unknown) => void
+      ;(api.members as ReturnType<typeof vi.fn>).mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
+      const { queryClient } = renderWithProviders(<MembersPage />, { route: '/members?member=alpha' })
+      await before?.(list)
+      await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
+      await waitFor(() => expect(api.members).toHaveBeenCalled())
+      expect(names()).toEqual(['alpha', 'beta', 'gamma'])
+      const land = async () => {
+        await act(async () => { answer({ members: rows(['alpha', 300], ['beta', 900], ['gamma', 950]) }) })
+        await waitFor(() => expect(queryClient.getQueryData<{ last_active_ts: number }[]>(MEMBERS_ROSTER_QUERY_KEY)?.[1].last_active_ts).toBe(900))
+      }
+      return { queryClient, land }
+    }
+
+    it('is the new one, once', async () => {
+      const { queryClient, land } = await onLastList()
+      await land()
+      expect(names()).toEqual(['gamma', 'beta', 'alpha'])
+      ;(api.members as ReturnType<typeof vi.fn>).mockResolvedValue({ members: rows(['alpha', 300], ['beta', 999], ['gamma', 950]) })
+      await act(async () => { await queryClient.invalidateQueries({ queryKey: MEMBERS_ROSTER_QUERY_KEY }) })
+      expect(names()).toEqual(['gamma', 'beta', 'alpha'])
+    })
+
+    it.each(['pointerDown', 'keyDown', 'input', 'wheel'] as const)('stays after a %s, so no row moves under a hand', async (gesture) => {
+      const { land } = await onLastList()
+      fireEvent[gesture](document.body)
+      await land()
+      expect(names()).toEqual(['alpha', 'beta', 'gamma'])
+    })
+
+    it('stays after typing in the search before the last list is there', async () => {
+      let show!: (list: Response) => void
+      const { land } = await onLastList(new Promise((resolve) => { show = resolve }), async (list) => {
+        fireEvent.input(await screen.findByTestId('member-search'), { target: { value: 'a' } })
+        fireEvent.input(screen.getByTestId('member-search'), { target: { value: '' } })
+        await act(async () => { show(list) })
+      })
+      await land()
+      expect(names()).toEqual(['alpha', 'beta', 'gamma'])
+    })
+
+    it.each(['member-roster', 'crewmate-switcher'])('stays while the pointer is on %s', async (place) => {
+      const { land } = await onLastList()
+      const matches = Element.prototype.matches
+      const over = vi.spyOn(Element.prototype, 'matches').mockImplementation(function (this: Element, selector: string) {
+        return selector === ':hover' ? this.contains(screen.getByTestId(place)) : matches.call(this, selector)
+      })
+      await land()
+      over.mockRestore()
+      expect(names()).toEqual(['alpha', 'beta', 'gamma'])
+    })
+  })
+
+  it('remembers the chat of the Bot on screen for the next load, whichever open answers last', async () => {
+    await renderPage([row(), row({ name: 'research', slug: 'research' })])
+    const answers: Record<string, () => void> = {}
+    ;(api.memberThread as ReturnType<typeof vi.fn>).mockImplementation((slug: string) =>
+      new Promise((resolve) => { answers[slug] = () => resolve({ slot_key: `member-${slug}`, member: slug, created: false }) }))
+    fireEvent.click(await rosterRow('oncall'))
+    fireEvent.click(await rosterRow('research'))
+    await waitFor(() => expect(Object.keys(answers)).toEqual(expect.arrayContaining(['oncall', 'research'])))
+    const stored = () => JSON.parse(localStorage.getItem('mc-members-last-thread') ?? 'null')
+    await act(async () => { answers.research() })
+    await waitFor(() => expect(stored()).toEqual({ member: 'research', slot: 'member-research' }))
+    await act(async () => { answers.oncall() })
+    expect(stored()).toEqual({ member: 'research', slot: 'member-research' })
+  })
+
   it.each(['member-roster-retry', 'member-column-load-retry'])(
     'keeps the load-failure notices and a focused, inert %s up while the retry runs',
     async (retryId) => {
@@ -640,6 +718,10 @@ describe('MembersPage roster', () => {
       retry.focus()
       fireEvent.click(retry)
       await waitFor(() => expect(screen.getByTestId(retryId)).toHaveAttribute('aria-disabled', 'true'))
+      // It looks at work, with no other words on it.
+      expect(retry).toHaveAttribute('aria-busy', 'true')
+      expect(retry.querySelector('.animate-spin')).not.toBeNull()
+      expect(retry).toHaveTextContent(/^Try again$/)
       // The same node, still focused: the notice did not unmount for the retry.
       expect(screen.getByTestId(retryId)).toBe(retry)
       expect(retry).toHaveFocus()

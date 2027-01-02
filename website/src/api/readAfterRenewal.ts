@@ -22,11 +22,12 @@ import { registerModuleStateReset } from '../lib/moduleStateReset'
  * renewal with no answer within `RENEWAL_WAIT_MS`: the refusal is handed back
  * while the renewal goes on, so the read does not hang on it. If that renewal
  * rotates the session later, `onLateRenewal` is called once for each `lateKey`
- * (by default the function itself), however many reads gave up on it.
+ * (by default the function itself), however many reads gave up on it. A read whose
+ * *signal* aborts stops waiting for the renewal and is not sent again.
  */
 export async function readAfterRenewal<T>(
   read: () => Promise<T>,
-  { onLateRenewal, lateKey }: { onLateRenewal?: () => void; lateKey?: unknown } = {},
+  { onLateRenewal, lateKey, signal }: { onLateRenewal?: () => void; lateKey?: unknown; signal?: AbortSignal } = {},
 ): Promise<T> {
   const rotationsBefore = sessionRotations()
   try {
@@ -36,7 +37,7 @@ export async function readAfterRenewal<T>(
     if (!(e instanceof ApiError && e.authRequired && !e.edgeChallenge)) throw e
     if (sessionRotations() !== rotationsBefore) return read()
     const renewal = pendingRefresh()
-    if (!renewal || (await waitForRefresh(renewal, onLateRenewal, lateKey ?? onLateRenewal)) === null) throw e
+    if (!renewal || (await waitForRefresh(renewal, onLateRenewal, lateKey ?? onLateRenewal, signal)) === null) throw e
     if (sessionRotations() === rotationsBefore) throw e
     return read()
   }

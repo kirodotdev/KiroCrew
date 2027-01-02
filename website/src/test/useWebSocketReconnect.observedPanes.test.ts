@@ -184,7 +184,7 @@ describe('useWebSocket reconnect hydrates every mounted ChatPane (observed hydra
 
     expect(warmedSlots()).toEqual([MEMBER])
     // The active slot keeps its own refresh, untouched by the pane warm.
-    expect(api.chatSlotDetail).toHaveBeenCalledWith(ACTIVE, PANE_HYDRATE_LIMIT)
+    expect(api.chatSlotDetail).toHaveBeenCalledWith(ACTIVE, PANE_HYDRATE_LIMIT, undefined, expect.any(AbortSignal))
 
     unmount()
     vi.useRealTimers()

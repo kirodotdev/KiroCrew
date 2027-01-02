@@ -62,6 +62,12 @@ vi.mock('../api/client', () => ({
   },
 }))
 
+// A test below holds this read back; no other test may inherit that.
+beforeEach(() => {
+  vi.mocked(api.chatSlotDetail).mockReset()
+  vi.mocked(api.chatSlotDetail).mockResolvedValue({ messages: [], running: false, has_more: false, total: 0, queue: [] })
+})
+
 describe('useWebSocket exported reconcile helpers', () => {
   it('collects only ask_ids, skipping legacy cards and an absent map', () => {
     expect(askIdsOf(undefined)).toEqual([])
@@ -1055,6 +1061,8 @@ describe('useWebSocket frame router', () => {
       ;(api.approvals as ReturnType<typeof vi.fn>).mockResolvedValueOnce([
         { id, instance: 'inst-b', slot: ACTIVE, source: 'agent', tool: 'second_tool', ts: 81 },
       ] as ApprovalSnapshot)
+      // The transcript read of the reconnect is still out: this is about the approvals read alone.
+      ;(api.chatSlotDetail as ReturnType<typeof vi.fn>).mockReturnValueOnce(new Promise(() => {}))
       vi.useFakeTimers()
       act(() => { ws.onclose?.(new CloseEvent('close')) })
       act(() => { vi.advanceTimersByTime(1000) })
@@ -1122,6 +1130,8 @@ describe('useWebSocket frame router', () => {
       ;(api.approvals as ReturnType<typeof vi.fn>).mockResolvedValueOnce([
         { id, instance: listed, slot: ACTIVE, source: 'agent', tool: 'second_tool', ts: Number(ts[1]) },
       ] as ApprovalSnapshot)
+      // The transcript read of the reconnect is still out: this is about the approvals read alone.
+      ;(api.chatSlotDetail as ReturnType<typeof vi.fn>).mockReturnValueOnce(new Promise(() => {}))
       vi.useFakeTimers()
       act(() => { ws.onclose?.(new CloseEvent('close')) })
       act(() => { vi.advanceTimersByTime(1000) })

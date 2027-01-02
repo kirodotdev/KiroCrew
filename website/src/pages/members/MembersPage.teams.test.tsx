@@ -800,6 +800,27 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     expect(screen.queryByTestId('team-subtitle')).toBeNull()
   })
 
+  it('a last list that could not be replaced is said in the open team pane too, with its retry', async () => {
+    (window as Window & { __mcEarlyBots?: Promise<Response> }).__mcEarlyBots = Promise.resolve(
+      new Response(JSON.stringify({ members: [row()], last: true })),
+    )
+    vi.mocked(api.members).mockRejectedValue(new Error('boom'))
+    vi.mocked(api.teams.list).mockResolvedValue({ teams: [{ id: 'abc123abc123', name: 'Triage', members: ['oncall'] }] })
+    renderWithProviders(
+      <NavigationLeaveGuardProvider><MembersPage /></NavigationLeaveGuardProvider>,
+      { route: '/members?team=abc123abc123', queryDefaults: { retryDelay: 0 } },
+    )
+    const notice = await screen.findByTestId('team-view-roster-refresh-error')
+    expect(notice).toHaveTextContent("Couldn't refresh your bots. This is the last list loaded.")
+    // No draft is open here, so the agent hand-off loses nothing.
+    expect(within(notice).getByRole('button')).toBeInTheDocument()
+    // From md up the roster column beside the team says it.
+    expect(notice.closest('.md\\:hidden')).not.toBeNull()
+    vi.mocked(api.members).mockResolvedValue({ members: [row()], default_agent: 'kirocrew' } as never)
+    fireEvent.click(screen.getByTestId('team-view-roster-retry'))
+    await waitFor(() => expect(screen.queryByTestId('team-view-roster-refresh-error')).toBeNull())
+  })
+
   it('a failed team read is said in the open team pane too, where the roster that carries the notice is hidden below md', async () => {
     const triage = { id: 'aaaaaaaaaaaa', name: 'Triage', members: ['oncall'] }
     // First read answers; the refetch the rename starts fails. Below md the

@@ -8,7 +8,8 @@ import type { EarlyChat } from '../api/earlyChat'
 import { membersRosterQuery, rosterIsLast } from '../api/membersQuery'
 import { asBackgroundRead } from '../api/readGate'
 import { teamsQuery } from '../api/teamsQuery'
-import { beginFirstScreen, FIRST_CHAT_WAIT_MS, firstScreenOver, noteFirstScreenPath } from '../lib/firstScreen'
+import { captureSafeReload } from '../lib/safeReload'
+import { beginFirstScreen, FIRST_CHAT_WAIT_MS, firstScreenOver, noteFirstChatSettled, noteFirstScreenPath } from '../lib/firstScreen'
 import { PANE_HYDRATE_LIMIT } from '../store/chatSlice'
 import { __setFeaturePreviewLockKnownForTests } from '../utils/editionLocks'
 import { SETUP_COMPLETE_KEY } from '../utils/setupComplete'
@@ -50,6 +51,7 @@ describe('index.html on the Bots page', () => {
   it.each([
     ['the Bot in the address', '/members?member=oncall', undefined],
     ['the Bot shown last', '/members', 'oncall'],
+    ['the Bot in an address that ends in a slash', '/members/?member=oncall', undefined],
   ])('asks for the last list and the chat of %s', (_which, address, shownLast) => {
     rememberBotChat('oncall', 'member-oncall')
     if (shownLast) localStorage.setItem('mc-members-last-member', shownLast)
@@ -175,9 +177,9 @@ describe('the roster query taking the early list', () => {
 })
 
 describe('the first screen of the Bots page', () => {
-  const begin = (list: Promise<Response> = new Promise(() => undefined)) => {
+  const begin = (list: Promise<Response> = new Promise(() => undefined), knowsChat = true) => {
     page.__mcEarlyBots = list
-    page.__mcFirstChat = { key: 'member-oncall', query: '', answer: new Promise(() => undefined) }
+    if (knowsChat) page.__mcFirstChat = { key: 'member-oncall', query: '', answer: new Promise(() => undefined) }
     localStorage.setItem(SETUP_COMPLETE_KEY, '1')
     __setFeaturePreviewLockKnownForTests(true)
     vi.useFakeTimers()
@@ -230,6 +232,38 @@ describe('the first screen of the Bots page', () => {
     void api.chatSlotDetail('member-reviewer', PANE_HYDRATE_LIMIT)
     await settle()
     expect(asked().map(url => url.split('?')[0])).toEqual(['/api/chat/slots/member-reviewer'])
+  })
+
+  it.each(['/members?member=reviewer', '/members/?member=reviewer', '/members'])(
+    'keeps the other reads back at %s, for the chat this browser does not know yet', async (address) => {
+      window.history.replaceState(null, '', address)
+      begin(Promise.resolve(answer(bots('reviewer'))), false)
+      void api.crons()
+      await settle()
+      expect(asked()).toEqual([])
+      void api.chatSlotDetail('member-reviewer', PANE_HYDRATE_LIMIT)
+      await settle()
+      expect(asked().map(url => url.split('?')[0])).toEqual(['/api/chat/slots/member-reviewer'])
+      noteFirstChatSettled()
+      await settle()
+      expect(asked().slice(1)).toEqual(['/api/crons'])
+    })
+
+  it('waits for the list alone at a team, which opens no chat', async () => {
+    window.history.replaceState(null, '', '/members?team=t1')
+    begin(Promise.resolve(answer(bots('oncall'))), false)
+    expect(firstScreenOver()).toBe(false)
+    await settle()
+    expect(firstScreenOver()).toBe(true)
+  })
+
+  it('waits for the list alone after a crash, when the address no longer says so', async () => {
+    window.history.replaceState(null, '', '/members?safe=1&member=oncall')
+    captureSafeReload()
+    expect(window.location.search).toBe('?member=oncall')
+    begin(Promise.resolve(answer(bots('oncall'))), false)
+    await settle()
+    expect(firstScreenOver()).toBe(true)
   })
 
   it('is over when the page goes elsewhere, and not when it stays', () => {

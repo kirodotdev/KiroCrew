@@ -37,6 +37,7 @@ import { observedPaneSlots } from '../../api/slotMessagesQuery'
 import type { ChatSlot } from '../../types'
 import { registerModuleStateReset } from '../../lib/moduleStateReset'
 import { newestServerRowTs } from '../../lib/slotReadRelay'
+import { anchorForSlot, loadLayout, sessionSlots } from '../splitLayoutStore'
 import { recordShown } from './attention'
 
 /** A hide shorter than this re-reads nothing on the return: the gateway's
@@ -59,17 +60,19 @@ export function relayLandedRead(slot: string): void {
  *  declined (the slot switched, or a live frame raced a long walk). The
  *  active slot takes the plain refresh the reconnect catch-up takes: an
  *  `onlyIfUnchanged` read would also be dropped when older history pages in
- *  meanwhile, which says nothing about whether the socket delivers. */
-export async function reReadPane(dispatch: AppDispatch, slot: string): Promise<boolean> {
+ *  meanwhile, which says nothing about whether the socket delivers.
+ *  *endsLate* is for a caller that asks again on false (`RereadArg`). */
+export async function reReadPane(dispatch: AppDispatch, slot: string, endsLate = false): Promise<boolean> {
   // Land chunks held while hidden before a finished page can replace them.
   drainPendingChunks()
+  const wanted = endsLate ? { key: slot, endsLate } : slot
   if (slot === store.getState().chat.activeSlot) {
-    const result = await dispatch(refreshSlot(slot))
+    const result = await dispatch(refreshSlot(wanted))
     const applied = refreshSlot.fulfilled.match(result) && result.payload !== null
     if (applied) relayLandedRead(slot)
     return applied
   }
-  const result = await dispatch(warmSlotCache(slot))
+  const result = await dispatch(warmSlotCache(wanted))
   return warmSlotCache.fulfilled.match(result) && result.payload !== null
 }
 
@@ -79,6 +82,44 @@ export function resyncOnScreenPanes(dispatch: AppDispatch, queryClient: QueryCli
   const slots = new Set<string>(observedPaneSlots(queryClient))
   if (active) slots.add(active)
   for (const slot of slots) void reReadPane(dispatch, slot)
+}
+
+export const LATE_READ_FIRST_PAUSE_MS = 5_000
+export const LATE_READ_MAX_PAUSE_MS = 60_000
+
+/** The newest reconnect read of each chat, with the wait for its next try. */
+const reconnectReads = new Map<string, { timer?: ReturnType<typeof setTimeout> }>()
+
+/** The socket went away: the next connection reads the chats anyway. */
+export function stopReconnectReads(): void {
+  for (const { timer } of reconnectReads.values()) clearTimeout(timer)
+  reconnectReads.clear()
+}
+registerModuleStateReset(stopReconnectReads)
+
+/** Read *slot* after a reconnect, which is the only way a queue edit missed while the socket
+ *  was down gets here: no later frame repeats it. So a read that ends at its deadline is asked
+ *  again, after a pause that doubles, for as long as the chat is open (the active slot, a pane,
+ *  a member of the active slot's split). Resolves with the first read. */
+export function readAfterReconnect(dispatch: AppDispatch, queryClient: QueryClient, slot: string, pause = LATE_READ_FIRST_PAUSE_MS) {
+  clearTimeout(reconnectReads.get(slot)?.timer)
+  const own: { timer?: ReturnType<typeof setTimeout> } = {}
+  reconnectReads.set(slot, own)
+  const wanted = { key: slot, endsLate: true }
+  const read = slot === store.getState().chat.activeSlot ? dispatch(refreshSlot(wanted)) : dispatch(warmSlotCache(wanted))
+  void read.then(result => {
+    if (reconnectReads.get(slot) !== own) return
+    if (pause > LATE_READ_FIRST_PAUSE_MS && refreshSlot.fulfilled.match(result) && result.payload !== null) relayLandedRead(slot)
+    if (!('error' in result) || result.error.name !== 'TimeoutError') { reconnectReads.delete(slot); return }
+    own.timer = setTimeout(() => {
+      reconnectReads.delete(slot)
+      const active = store.getState().chat.activeSlot
+      const open = slot === active || observedPaneSlots(queryClient).includes(slot)
+        || sessionSlots(loadLayout(anchorForSlot(active))).includes(slot)
+      if (open) void readAfterReconnect(dispatch, queryClient, slot, Math.min(pause * 2, LATE_READ_MAX_PAUSE_MS))
+    }, pause)
+  })
+  return read
 }
 
 /** Listen for the page coming back and re-read what is on screen then.

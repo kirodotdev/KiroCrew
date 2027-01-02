@@ -115,7 +115,7 @@
     try {
       (function () {
         var base = '%BASE_URL%'
-        if (window.self !== window.top || location.pathname !== base + 'members') return
+        if (window.self !== window.top || location.pathname.replace(/\/$/, '') !== base + 'members') return
         window.__mcEarlyBots = fetch(base + 'api/members?last=1')
         window.__mcEarlyBots.catch(function () {})
         var asked = new URLSearchParams(location.search)

@@ -1356,7 +1356,7 @@ export function useChatPageSessionController({
   // The chat's page can be the one `index.html` asked for (api/earlyChat), older than this
   // page's socket. A refresh that a newer one overtook still counts: that one lands.
   const reReadEarlyChat = useCallback(async (slot: string) => {
-    const result = await dispatch(refreshSlot(slot))
+    const result = await dispatch(refreshSlot({ key: slot, endsLate: true }))
     return refreshSlot.fulfilled.match(result) && result.payload !== null
   }, [dispatch])
   useEarlyChatReread(activeSlot, connected && !slotLoading, reReadEarlyChat)

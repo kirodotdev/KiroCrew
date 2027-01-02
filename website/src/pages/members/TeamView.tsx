@@ -337,7 +337,7 @@ export default function TeamView({
         </button>
       </header>
       <div className="flex-1 min-h-0 overflow-y-auto px-4 pb-4">
-        <div className="space-y-4">
+        <div className="space-y-4" data-bot-order>
           {rosterFailed ? null : members.length === 0 ? (
             <p className="m-0 py-6 text-center text-[13px] text-muted" data-testid="team-empty">
               {t('pages.membersPage.team_empty')}

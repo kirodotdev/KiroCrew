@@ -153,24 +153,30 @@ function watchOf(renewal: Promise<RefreshResult>): RenewalWatch {
  * `mc-auth-renewed`, and runs `recover` once for each `key` whose wait ran out:
  * a read that gave up on the renewal and that nothing reads again on its own
  * reads again from it, however many of its attempts gave up on that renewal.
+ * A read that is given up on (*signal*) stops waiting then, with null too.
  */
 export function waitForRefresh(
   renewal: Promise<RefreshResult>,
   recover?: () => void,
   key: unknown = recover,
+  signal?: AbortSignal,
 ): Promise<RefreshResult | null> {
+  if (signal?.aborted) return Promise.resolve(null)
   const watch = watchOf(renewal)
   const wait = new Promise<RefreshResult | null>(resolve => {
-    const answer = (result: RefreshResult): void => {
+    const end = (result: RefreshResult | null): void => {
       clearTimeout(timer)
+      signal?.removeEventListener('abort', giveUp)
+      watch.waiting.delete(end)
       resolve(result)
     }
+    const giveUp = (): void => end(null)
     const timer = setTimeout(() => {
-      watch.waiting.delete(answer)
       if (recover) watch.late.set(key, recover)
-      resolve(null)
+      end(null)
     }, RENEWAL_WAIT_MS)
-    watch.waiting.add(answer)
+    signal?.addEventListener('abort', giveUp, { once: true })
+    watch.waiting.add(end)
   })
   // Fenced, so a wait an earlier test left running settles nothing in the next one.
   return settleInThisTest(wait)

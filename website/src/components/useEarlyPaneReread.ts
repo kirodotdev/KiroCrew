@@ -6,6 +6,6 @@ import { useAppDispatch } from '../store'
 
 export function useEarlyPaneReread(slotKey: string, connected: boolean, loaded: boolean): void {
   const dispatch = useAppDispatch()
-  const reRead = useCallback((slot: string) => reReadPane(dispatch, slot), [dispatch])
+  const reRead = useCallback((slot: string) => reReadPane(dispatch, slot, true), [dispatch])
   useEarlyChatReread(slotKey, connected && loaded, reRead)
 }
