@@ -82,6 +82,7 @@ from kiro_crew.session_directive import strip_quoted_markers
 from kiro_crew.shared_crew.admission_gate import actor_budget
 from kiro_crew.shared_crew.turn_gate import capacity_note, initiated_by, run_admitted
 from kiro_crew.start_priority import StartPriority
+from kiro_crew.subagent import _TRANSIENT_CONTINUE_MSG
 
 logger = logging.getLogger(__name__)
 
@@ -1307,6 +1308,7 @@ async def _thread_turn_body(
                 on_event=_on_event,
                 # The spec PreToolUse hooks, asked first as on a Side Chat turn.
                 spec_hooks=SessionSpecGate(provider, session_key),
+                request_limit_continue=_TRANSIENT_CONTINUE_MSG,
             )
             # Billed before the answer is stored, so a cancel during the write is an interruption.
             await persist_side_turn_usage(provider, session_key, slot, kiro_agent, turn_t0)

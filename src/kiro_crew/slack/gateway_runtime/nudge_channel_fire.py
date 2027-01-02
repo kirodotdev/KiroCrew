@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     import time
 
     from kiro_crew.slack.gateway import (
+        _TRANSIENT_CONTINUE_MSG,
         APPROVAL_INTERACTIVE,
         STRUCTURAL_TERMINAL_REASON,
         TRIGGER_MONITOR,
@@ -425,6 +426,7 @@ async def _fire_slack_inner_nudge(
                     restart_reply=_directives.restarts_reply,
                     # The spec PreToolUse hooks of the agent the live session runs, asked first.
                     spec_hooks=SessionSpecGate(client, key),
+                    request_limit_continue=_TRANSIENT_CONTINUE_MSG,
                 ),
                 timeout=_NUDGE_TURN_TIMEOUT,
             )

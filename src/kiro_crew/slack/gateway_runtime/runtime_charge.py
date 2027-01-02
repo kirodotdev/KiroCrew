@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from kiro_crew.slack.gateway import (
         _AUTO_PAUSE_THRESHOLD,
         _CRON_FAILURE_DETAIL_CAP,
+        _TRANSIENT_CONTINUE_MSG,
         SESSION_NOT_FOUND_GIVE_UP_TEXT,
         SESSION_NOT_FOUND_NOT_REPLAYED_TEXT,
         AcpError,
@@ -397,6 +398,7 @@ async def _inject_with_retry(
                         client,
                         SegmentedPrompt([(SOURCE_INJECTED, msg)]),
                         retry_transient=False,
+                        request_limit_continue=_TRANSIENT_CONTINUE_MSG,
                         on_complete=_note_complete,
                         on_event=_refuse_person_only,
                         # The parent agent's own spec PreToolUse hooks, read from this

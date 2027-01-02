@@ -530,7 +530,9 @@ without a restart.
    continued. A cron run follows the same
    rule, and ends when more than `TRANSIENT_RETRIES` refusals in a row brought no
    output. A workflow step does so too, for this limit alone: it has no continue for
-   another error. A Slack job-end turn continues up to `TRANSIENT_RETRIES` times.
+   another error. So do a workflow script's author, an app's agent turn, a plain channel
+   nudge wake, a parent's turn on a sub-agent report, a side chat and a reply thread.
+   A Slack job-end turn continues up to `TRANSIENT_RETRIES` times.
 8. Sub-agents. A per-user throttle takes one dependency scope,
    `provider:kiro-user`, whatever model it names (`scope_for` in
    `taskq/adapters/acp_provider.py`). Its `retry_at` is never earlier than the

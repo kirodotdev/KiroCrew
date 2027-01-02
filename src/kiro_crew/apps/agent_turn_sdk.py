@@ -1066,6 +1066,7 @@ class AgentTurnSDK:
             from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
             from kiro_crew.llm_helpers import ToolApprovalPolicy, stream_and_collect
             from kiro_crew.session_directive import strip_quoted_markers
+            from kiro_crew.subagent import _TRANSIENT_CONTINUE_MSG
 
             # An app turn is not a person's, and no session applier reads its
             # stream: a person-only directive it calls is refused out loud.
@@ -1094,6 +1095,7 @@ class AgentTurnSDK:
                     on_event=_on_event,
                     # The session agent's own spec PreToolUse hooks, asked first.
                     spec_hooks=SessionSpecGate(provider, key),
+                    request_limit_continue=_TRANSIENT_CONTINUE_MSG,
                     **(controls.stream_options() if controls is not None else {}),
                     **unattended_options,
                 )

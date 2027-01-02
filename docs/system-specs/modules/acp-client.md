@@ -6691,6 +6691,12 @@ flight. The rules below apply while it is on.
   taken out of the engine's history before the next one. The
   throttle row does not count toward the poisoned-conversation streak
   (`_on_acp_error_card`), because the limit is the account's, not the conversation's.
+  The workflow script author, an app's agent turn, a plain channel nudge wake, the parent's
+  turn on a sub-agent report, a side chat and a reply thread continue as a workflow step
+  does. A turn's own time limit covers the wait, a nudge wake is not continued in a thread
+  that turned private, and a report whose continues are spent is sent again. A turn cut
+  after a tool call goes on in a new paragraph, streamed and returned alike; one cut inside
+  text goes on with nothing between, even when its continue calls a tool first.
 - **Waits.** A wait at the gate is the gateway's own, and the clocks that time a sent
   prompt skip it. A chat turn's 60 s first-event notice is disarmed while its prompt
   waits, then armed again with `first_event_ms` restarted when the gate admits it. The
