@@ -71,6 +71,7 @@ from kiro_crew.embeddings_settings import (
     EmbeddingQueueBusy,
     EmbeddingWork,
     _embed_threads,
+    _priority_label,
     _work_for_priority,
     bulk_embed_threads,
     bulk_pace_delay,
@@ -346,12 +347,15 @@ def _emit_embed_timing(
     )
     try:
         recorder = get_recorder()
-        recorder.histogram("kirocrew.embed.queue_wait", wait_ms, unit="ms")
+        label = _priority_label(priority)
+        recorder.histogram(
+            "kirocrew.embed.queue_wait", wait_ms, unit="ms", attrs={"priority": label}
+        )
         recorder.histogram(
             "kirocrew.embed.inference",
             infer_ms,
             unit="ms",
-            attrs={"chars_bucket": _chars_bucket(chars)},
+            attrs={"chars_bucket": _chars_bucket(chars), "priority": label},
         )
     except Exception:
         logger.debug("Embed timing metric emission failed", exc_info=True)

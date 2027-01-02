@@ -30,3 +30,17 @@ class McpEventSubscriptionsConfig:
             "Default False -- opt-in.",
         ),
     )
+    bot_bindings: bool = field(
+        default=False,
+        metadata=_meta(
+            "Bot event source approvals",
+            "While on, a subscription a Bot owns is made only from its owner's own turn "
+            "with the owner's approval of that server as the Bot's event source, which "
+            "that subscribe call gives: the subscription pins the server's command and env "
+            "(as fingerprints, never env values) and its event type's events/list schema, "
+            "and a change of any of them pauses it with zero wakes. It protects only "
+            "subscriptions made or renewed while it is on. "
+            "The approval gives the Bot no tool of the server. Off (the default), a Bot's "
+            "subscriptions behave as before. Read at each use, so no restart.",
+        ),
+    )

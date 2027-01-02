@@ -19,6 +19,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { api } from '../api/client'
 import { ApiError } from '../api/apiError'
 import { useTurnRecovery } from '../pages/chat/page/turnRecovery'
+import { STEP_REPLY_BOX } from '../components/otherConversationBox'
 import { settingsPath } from '../components/settingsPath'
 import { SETTINGS_DEFAULT_MODEL_ID } from '../hooks/useSettingHighlight'
 import { KIRO_SIGN_IN_PATH } from '../pages/developer/kiroSignInLink'
@@ -62,6 +63,18 @@ describe('error-row fixes', () => {
     expect(opts.anchorModelBtn).toHaveBeenCalledWith(rect, chip)
     expect(opts.modelPickerReturnsFocusRef.current).toBe(false)
     expect(opts.setModelDropdown).toHaveBeenCalledWith(true)
+  })
+
+  it("passes over the chip of a workflow step's box, which comes first in the page", () => {
+    const step = document.createElement('div')
+    step.setAttribute(STEP_REPLY_BOX, '')
+    const [other, chip] = ['', ''].map(() => Object.assign(document.createElement('button'), { type: 'button' }))
+    other.dataset.testid = chip.dataset.testid = 'composer-model-chip'
+    step.append(other)
+    document.body.append(step, chip)
+    const { opts, hook } = harness()
+    act(() => { hook.result.current.openModelPickerFromError() })
+    expect((opts.anchorModelBtn as ReturnType<typeof vi.fn>).mock.calls[0][1]).toBe(chip)
   })
 
   it('anchors the picker to the composer edge when the chip is not on screen', () => {

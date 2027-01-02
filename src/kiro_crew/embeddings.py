@@ -291,6 +291,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _backlog_boost,
         _backlog_boost_allowed,
         _embed_threads,
+        _priority_label,
         _read_memory_config,
         _small_host_cache,
         _work_for_priority,

@@ -336,6 +336,8 @@ async def start_mcp_events(
     texts = _held_texts(home, events)
     # A marked (remote) row's wake text stays hidden; the inbox gets a reference.
     send = holding_sender(inbox, signed_event, texts, events)
+    specs = HolderSpecStore(store_path(home).parent / HOLDERS_FILENAME)
+    held: dict[str, Any] = {}
     source = McpSource(
         events,
         build_event=signed_event,
@@ -349,10 +351,11 @@ async def start_mcp_events(
         turn_running=mcp_watch_turns.holds,
         on_watch_ended=mcp_watch_turns.watch_ended,
         owner_now=owner_at,
+        bindings=_bot_bindings(orch, specs, held),
     )
     holders: Any = EventHolders(
         socket_path,
-        HolderSpecStore(store_path(home).parent / HOLDERS_FILENAME),
+        specs,
         source,
         servers=servers,
         shared=lambda: bool(orch._cfg.mcp_gateway.enabled),
@@ -360,6 +363,7 @@ async def start_mcp_events(
             spec, resolve_overlay_dir(orch._cfg.mcp_gateway.overlay_dir)
         ),
     )
+    held["local"] = holders
     remote = _remote_holders(orch, source, home, texts)
     holders = RoutedHolders(holders, remote)
     source.bind(holders)
@@ -382,6 +386,33 @@ async def start_mcp_events(
         raise
     state._mcp_events = found
     return found
+
+
+def _bot_bindings(orch: Any, specs: Any, held: dict[str, Any]) -> Any:
+    """How a Bot's pinned source is read now (``events.bot_bindings``), behind its switch,
+    read at each call. A launch is read from the Register the row's holder runs, or the
+    one it saved, and the overlay the server has now."""
+    from kiro_crew.dashboard.mcp_subscription_switches import config_in_force
+    from kiro_crew.events.bot_bindings import BotBindings
+    from kiro_crew.mcp_gateway.holder_launch import pin_now
+    from kiro_crew.mcp_gateway.rewriter import resolve_overlay_dir
+
+    def read(session_key: str, server: str) -> Optional[dict[str, str]]:
+        local = held.get("local")
+        holder = local.holder(session_key, server) if local is not None else None
+        conditions = {"shared": bool(orch._cfg.mcp_gateway.enabled)}
+        spec = holder.spec if holder is not None else specs.load(session_key, server, conditions)
+        if spec is None:
+            return None
+        return pin_now(spec, resolve_overlay_dir(orch._cfg.mcp_gateway.overlay_dir))
+
+    async def launch_of(session_key: str, server: str) -> Optional[dict[str, str]]:
+        return await asyncio.to_thread(read, session_key, server)
+
+    def on() -> bool:
+        return config_in_force(orch).mcp_gateway.event_subscriptions.bot_bindings is True
+
+    return BotBindings(launch_of, on)
 
 
 def _events_switch(orch: Any) -> bool:
@@ -635,7 +666,7 @@ async def _subscribe(
         )
     since = (
         "once its pause ends"
-        if held.get("paused")
+        if held.get("paused") or held.get("pin_paused")
         else (
             "from now on"
             if held["started"]
@@ -647,8 +678,16 @@ async def _subscribe(
         f"Subscribed. Each {event!r} event of {server!r} wakes {whom} once, {since}, as "
         f"an untrusted turn that repeats your text. id: {held['id']}"
     )
+    if held.get("approved"):
+        text += (
+            f" The owner approved {server!r} as this Bot's source of {event!r} events, as the "
+            "server runs now; a change of its command, env or event schema pauses it. The "
+            "approval gives this Bot no tool of that server."
+        )
     if held.get("paused"):
         text += f" It is paused {held['paused']}."
+    if held.get("pin_paused"):
+        text += f" {held['pin_paused']}."
     if held.get("server_said"):
         text += " It is tried again; the server said:\n" + _answer(
             held["server_said"], outside=True

@@ -13,10 +13,12 @@ are stdlib, pytest and the floor parts loaded before this one, and nothing here 
 from __future__ import annotations
 
 import contextlib
+import errno
 import functools
 import importlib
 import os
 import pathlib
+import stat
 import sys
 
 import pytest
@@ -732,3 +734,67 @@ def _reset_member_eventlog_service() -> None:
     service = sys.modules.get("kiro_crew.eventlog.service")
     if service is not None:
         service.set_service(None)
+
+
+#: Everything the stand-in calls is bound at import: a test may patch any of these on
+#: its module to fail or observe the code under test, and the stand-in must not see it.
+_REAL_GETPID = os.getpid
+_REAL_FSTAT = os.fstat
+_REAL_STRERROR = os.strerror
+_IS_REG, _IS_DIR, _IS_BLK = stat.S_ISREG, stat.S_ISDIR, stat.S_ISBLK
+#: 0 where there is no path-only open, which is also where ``fcntl`` may be missing.
+_PATH_ONLY = getattr(os, "O_PATH", 0)
+if _PATH_ONLY:
+    from fcntl import F_GETFL as _F_GETFL
+    from fcntl import fcntl as _REAL_FCNTL
+
+#: The process that installed the stand-in and the ``os.fsync`` it stands in for.
+_STOOD_IN_FOR = (_REAL_GETPID(), os.fsync)
+
+
+def checked_noop_fsync(fd) -> None:
+    """``os.fsync`` without the disk: refuse what the real call refuses, flush nothing.
+
+    A forked child inherits this patch and is another process: it gets the real call.
+    """
+    owner, real = _STOOD_IN_FOR
+    if _REAL_GETPID() != owner:
+        return real(fd)
+    if not isinstance(fd, int):
+        fileno = getattr(fd, "fileno", None)
+        if fileno is None:
+            raise TypeError("argument must be an int, or have a fileno() method.")
+        fd = fileno()
+        if not isinstance(fd, int):
+            raise TypeError("fileno() returned a non-integer")
+    if fd < 0:
+        raise ValueError(f"file descriptor cannot be a negative integer ({fd})")
+    mode = _REAL_FSTAT(fd).st_mode  # EBADF on a closed descriptor
+    if not (_IS_REG(mode) or _IS_DIR(mode) or _IS_BLK(mode)):
+        raise OSError(errno.EINVAL, _REAL_STRERROR(errno.EINVAL))
+    # A path-only descriptor stats like any other and cannot be synced.
+    if _PATH_ONLY and _REAL_FCNTL(fd, _F_GETFL) & _PATH_ONLY:
+        raise OSError(errno.EBADF, _REAL_STRERROR(errno.EBADF))
+
+
+@floor_guard
+def _disk_sync_is_checked_not_done(request, _floor_monkeypatch):
+    """Keep a stalled runner disk from failing a test that waits with a deadline.
+
+    ``os.fsync`` checks its descriptor and returns. SQLite commits and child
+    processes, forked or started fresh, still sync. A test about the real call takes
+    ``@pytest.mark.real_disk_sync(reason=...)``. Windows keeps the real call,
+    which refuses a read-only handle that ``fstat`` cannot tell apart, so a test
+    that holds a deadline across a sync there asks for ``no_disk_sync``.
+    """
+    global _STOOD_IN_FOR
+    marker = request.node.get_closest_marker("real_disk_sync")
+    if marker is not None:
+        reason = marker.kwargs.get("reason")
+        if marker.args or not isinstance(reason, str) or not reason.strip():
+            pytest.fail("real_disk_sync takes reason=<why the disk is needed>", pytrace=False)
+        return
+    if sys.platform != "win32":
+        if os.fsync is not checked_noop_fsync:
+            _STOOD_IN_FOR = (_REAL_GETPID(), os.fsync)
+        _floor_monkeypatch.setattr(os, "fsync", checked_noop_fsync)

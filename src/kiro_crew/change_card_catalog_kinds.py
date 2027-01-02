@@ -303,6 +303,7 @@ _SETTING_ORDER: dict[str, tuple[Any, ...]] = {
     "channel_servers.missed_minute_at_start": (False, True),
     # On, a conductor's patrol wake waits on disk and is sent again after a restart.
     "channel_servers.patrol_wake_outbox": (False, True),
+    "mcp_gateway.event_subscriptions.bot_bindings": (True, False),
     # How many live sessions one creator may hold: a higher number lets an agent
     # that opens sessions hold more of them without asking.
     "session.max_per_creator": tuple(range(MAX_PER_CREATOR_MIN, MAX_PER_CREATOR_MAX + 1)),

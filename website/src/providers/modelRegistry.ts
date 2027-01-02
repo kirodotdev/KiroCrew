@@ -67,7 +67,7 @@ const PROVIDER_ORDER = ['acp', 'claude_code'] as const
 // canonical id is NOT itself a registry key/alias, so `canonicalKey` peels the
 // prefix and retries the lookup — the "fold a provider/partition prefix" half of
 // #5339. Exported as the ONE spelling of this pattern: `fmtTurnModel`
-// (chat/AssistantMessage.tsx) trims the same prefix for the footer label, and
+// (chat/TurnStatsLine.tsx) trims the same prefix for the footer label, and
 // the backend mirrors it in `model_registry._ROUTING_PREFIX_RE`.
 export const ROUTING_PREFIX_RE = /^(?:(?:us|eu|apac|global)\.)?(?:anthropic|amazon|openai|bedrock)\./
 

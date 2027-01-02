@@ -253,6 +253,8 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
             "channel_servers.missed_minute_at_start",
             # Whether a conductor's patrol wake waits on disk and is sent after a restart.
             "channel_servers.patrol_wake_outbox",
+            # Whether a Bot's event source needs the owner's pinned approval.
+            "mcp_gateway.event_subscriptions.bot_bindings",
         ),
     ),
     OwnerRule(

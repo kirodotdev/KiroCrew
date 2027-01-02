@@ -289,6 +289,7 @@ def test_a_tree_larger_than_one_batch_is_synced_whole_and_never_queued_whole(
     assert max(ahead) <= 4
 
 
+@pytest.mark.real_disk_sync(reason="the platform must accept a sync of a read-only file")
 def test_a_read_only_file_is_synced_and_stays_read_only(
     tmp_path: Path, synced: set[Identity]
 ) -> None:

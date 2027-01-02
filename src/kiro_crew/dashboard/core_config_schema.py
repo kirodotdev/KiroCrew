@@ -214,6 +214,8 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # Resettable: the schema-derived rule they had before took ``unset``, and no
     # guard here needs stepping around.
     "mcp_gateway.event_subscriptions.enabled": {"type": "bool", "resettable": True},
+    # Read at each use of a Bot's row (``events.bot_bindings``), so no restart.
+    "mcp_gateway.event_subscriptions.bot_bindings": {"type": "bool"},
     "mcp_gateway.resource_subscriptions.enabled": {"type": "bool", "resettable": True},
     "mcp_gateway.resource_subscriptions.event_service": {"type": "bool", "resettable": True},
     "channel_servers.webhook_inbox": {"type": "bool", "resettable": True},

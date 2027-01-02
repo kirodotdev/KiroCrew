@@ -13,6 +13,7 @@ import contextvars
 import json
 import math
 import os
+import sys
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -46,6 +47,19 @@ from kiro_crew.testing.wait import (
 A, B, C = "chat-1-1700000001", "chat-2-1700000002", "chat-3-1700000003"
 #: A chat filed while it was in Older Sessions: open at the next start, in no registry.
 FILED = "chat-7-1700000007"
+
+
+#: The :class:`LimitClock` of this test, whose held reads :func:`next_start` looks at. Set
+#: through the test's monkeypatch, which takes it back.
+_clock: LimitClock | None = None
+
+
+def _no_read_goes_on() -> bool:
+    return not history_patience._readers and not history_patience._first
+
+
+def _reads_under_way() -> list[object]:
+    return [*history_patience._readers.values(), *history_patience._first]
 
 
 def restore_cfg(**over) -> SimpleNamespace:
@@ -151,7 +165,17 @@ def next_start(home: Path):
     """The dashboard state of a new process on *home*, before its restore.
 
     It builds :data:`A`, then :data:`B`, then :data:`C`.
+
+    A new process has no thread of the one before. One that still reads a transcript holds
+    it open, and Windows refuses to delete an open file, so this start could not retire it.
+    With a :class:`LimitClock` in use, the test ends the reads it held first
+    (:meth:`LimitClock.all_read`). Only those are looked at: a thread of another test's start
+    is none of this one's.
     """
+    if _clock is not None:
+        going = _clock.held_reads_going_on()
+        told = "await silent.all_read() before the next start"
+        assert not going, f"reads this test held go on: {going}; {told}"
     kept_grants._reset_for_tests()
     chat_trust_restart._reset_for_tests()
     state = _make_state(home / "sessions")
@@ -347,6 +371,9 @@ class LimitClock:
         monkeypatch.setattr(history_patience, "time", SimpleNamespace(monotonic=lambda: self.now))
         monkeypatch.setattr(history_patience, "_wait", self._wait)
         monkeypatch.setattr(restore_files, "_wait", self._wait_for_a_read)
+        #: The threads that have been held here.
+        self._held_threads: set[threading.Thread] = set()
+        monkeypatch.setattr(sys.modules[__name__], "_clock", self)
 
     @property
     def stuck(self) -> int:
@@ -356,6 +383,7 @@ class LimitClock:
     def hold(self, takes: float = math.inf) -> None:
         """The read on this thread is stuck here, for *takes* seconds of the clock."""
         me = _WAITER.get()
+        self._held_threads.add(threading.current_thread())
         with self._moved:
             ends = self.now + takes
             self._stuck[me] = ends, history_patience._readers.get(threading.get_ident())
@@ -371,10 +399,20 @@ class LimitClock:
         """Everything answers, and every read is over: none goes on in the next test, whose
         clock it would look at."""
         self.answer()
-        wait_until(
-            lambda: not history_patience._readers and not history_patience._first,
-            describe=lambda: [*history_patience._readers.values(), *history_patience._first],
-        )
+        wait_until(_no_read_goes_on, describe=_reads_under_way)
+
+    async def all_read(self) -> None:
+        """Everything answers, and every read on a thread held here is over, as before the next
+        start: a thread still reading holds its file open, and Windows refuses to delete it."""
+        self.answer()
+        await async_wait_until(lambda: not self.held_reads_going_on(), describe=_reads_under_way)
+
+    def held_reads_going_on(self) -> list[history_patience.Reader]:
+        """The reads under way on a thread this clock has held."""
+        # A thread that has ended gave its id back, so only a live one is still this read.
+        held = {thread.ident for thread in list(self._held_threads) if thread.is_alive()}
+        readers = list(history_patience._readers.items())
+        return [reader for ident, reader in readers if ident in held]
 
     def _go_on(self, due: float, ends: float) -> bool:
         """The clock goes on to *due*, or to the end of what is waited for when it *ends*
