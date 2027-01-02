@@ -23,18 +23,53 @@ PEER_KEY = "ab" * 32
 INSTANCE = SimpleNamespace(ssh_host="remote", remote_bin="", remote_port=0)
 
 
-class _Proc:
-    def __init__(self, returncode: int, stdout: bytes, *, raise_on_wait=None) -> None:
-        self.returncode = returncode
-        self.stdout = stdout
-        self.raise_on_wait = raise_on_wait
-        self.sent: list[bytes] = []
+class _FakeStdin:
+    def __init__(self, sent: list[bytes]) -> None:
+        self._sent = sent
+        self.closed = False
 
-    async def communicate(self, data):
-        self.sent.append(data)
+    def write(self, data: bytes) -> None:
+        self._sent.append(data)
+
+    async def drain(self) -> None:
+        return None
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _FakeReader:
+    def __init__(self, data: bytes, *, raise_on_read=None) -> None:
+        self._data = data
+        self._offset = 0
+        self._raise_on_read = raise_on_read
+
+    async def read(self, n: int = -1) -> bytes:
+        if self._raise_on_read is not None:
+            raise self._raise_on_read
+        if self._offset >= len(self._data):
+            return b""
+        if n < 0:
+            chunk = self._data[self._offset :]
+        else:
+            chunk = self._data[self._offset : self._offset + n]
+        self._offset += len(chunk)
+        return chunk
+
+
+class _Proc:
+    def __init__(self, returncode: int, stdout: bytes, *, stderr: bytes = b"", raise_on_wait=None) -> None:
+        self.returncode = returncode
+        self.sent: list[bytes] = []
+        self.stdin = _FakeStdin(self.sent)
+        self.stdout = _FakeReader(stdout)
+        self.stderr = _FakeReader(stderr)
+        self.raise_on_wait = raise_on_wait
+
+    async def wait(self) -> int:
         if self.raise_on_wait is not None:
             raise self.raise_on_wait
-        return self.stdout, b""
+        return self.returncode
 
 
 @pytest.fixture
@@ -155,6 +190,42 @@ class TestRunRemote:
         with pytest.raises(asyncio.CancelledError):
             await _call()
         assert ssh.reaped == [ssh.proc]
+
+    async def test_communicate_capped_bounds_stdout_and_stderr_from_real_process(self):
+        import sys
+
+        script = (
+            "import sys;"
+            "data = sys.stdin.buffer.read();"
+            "sys.stdout.buffer.write(b'H' * 1024 + b'X' * (1024 * 1024) + b'\\n{\"ok\":true}\\n');"
+            "sys.stdout.buffer.flush();"
+            "sys.stderr.buffer.write(b'E' * (1024 * 1024));"
+            "sys.stderr.buffer.flush();"
+            "assert data == b'req\\n'"
+        )
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            script,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        out, err = await enroll._communicate_capped(proc, b"req\n", cap=4096)
+        assert proc.returncode == 0
+        assert len(out) == 8192
+        assert out.startswith(b"H" * 1024)
+        assert out.endswith(b'\n{"ok":true}\n')
+        assert enroll._answer(out) == {"ok": True}
+        assert len(err) == 8192
+        assert err == b"E" * 8192
+
+    async def test_run_remote_handles_huge_banner_before_answer(self, ssh):
+        banner = b"motd line\n" * 100_000  # ~1 MiB, well past the 256 KiB head+tail cap
+        answer = {"ok": True, "device_id": "laptop"}
+        ssh.proc = _Proc(0, banner + _line(answer), stderr=b"E" * 1_000_000)
+        assert await _call() == answer
+        assert ssh.proc.stdin.closed is True
 
 
 def _enrolled_answer(**overrides):
