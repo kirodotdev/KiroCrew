@@ -702,6 +702,8 @@ def test_an_engine_install_is_counted_with_its_outcome(rec, raised, outcome):
     with (
         patch.object(kas_bundle, "installed_bundle", return_value=None),
         patch.object(kas_bundle, "pinned_version", return_value=kas_bundle.KAS_PIN_VERSION),
+        # The host's pin depends on its glibc; unread, it is the normal pin selected above.
+        patch("kiro_crew.constants._host_glibc_version", return_value=None),
         patch.object(kas_bundle, "install_pinned", side_effect=install),
         patch.object(kas_engine_install, "_inside_agent_sandbox", return_value=False),
     ):

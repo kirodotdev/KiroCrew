@@ -140,6 +140,9 @@ def test_the_preload_keeps_the_key_in_the_engine_and_out_of_every_child(monkeypa
     argv = kas_key_preload.with_preload(
         [_NODE, str(engine), str(child)], kas_key_preload.ensure_preload()
     )
+    # This node's folder first, then the rest of PATH: a node that is a launcher
+    # script runs tools from PATH before it starts the real binary.
+    path = os.pathsep.join(p for p in (str(Path(_NODE).parent), os.environ.get("PATH")) if p)
     done = subprocess.run(
         argv,
         capture_output=True,
@@ -151,7 +154,7 @@ def test_the_preload_keeps_the_key_in_the_engine_and_out_of_every_child(monkeypa
             **_windows_startup_env(os.environ),
             # Windows: execSync/exec need an absolute cmd.exe; only its path is carried.
             **{k: v for k, v in os.environ.items() if k.upper() == "COMSPEC"},
-            "PATH": str(Path(_NODE).parent),
+            "PATH": path,
             "KIRO_API_KEY": _KEY,
         },
         check=True,

@@ -75,6 +75,14 @@ def _engine_tree(
     return home
 
 
+@pytest.fixture(autouse=True)
+def _unread_glibc(_floor_monkeypatch):
+    """The host's pin depends on its glibc, so no test here reads the runner's own:
+    unreadable glibc means the normal pin, the version ``_engine_tree`` lays down. A
+    test that needs a glibc sets one."""
+    _floor_monkeypatch.setattr("kiro_crew.constants._host_glibc_version", lambda: None)
+
+
 @pytest.fixture
 def roots(tmp_path, monkeypatch):
     packaged = tmp_path / "pkg"

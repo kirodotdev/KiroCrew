@@ -474,6 +474,8 @@ class TestDiagnosticsKiroCliPin:
         from kiro_crew.agent_sdk import kas_bundle
 
         self._route(monkeypatch, backend="kas", bundle=True)
+        # The pin the line names depends on the host's glibc; unread, it is the normal pin.
+        monkeypatch.setattr("kiro_crew.constants._host_glibc_version", lambda: None)
         monkeypatch.setattr(
             kas_bundle,
             "installed_bundle",

@@ -54,8 +54,10 @@ def cfg(monkeypatch):
     )
     monkeypatch.setattr(handler, "sel", lambda: SimpleNamespace(log_api_access=lambda **k: None))
     # The machine running the tests is not the host under test: a CI runner or a
-    # dev box on an old glibc must not change what status reports.
+    # dev box on an old glibc must not change what status reports, nor which pin
+    # it names (unread glibc is the normal pin).
     monkeypatch.setattr(kas_bundle, "require_loadable_host", lambda: None)
+    monkeypatch.setattr("kiro_crew.constants._host_glibc_version", lambda: None)
     # This host's own Kiro CLI history must not decide the reply either.
     monkeypatch.setattr(handler.kiro_cli_removed_notice, "should_show", lambda: False)
     return agent

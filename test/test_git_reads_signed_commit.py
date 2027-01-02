@@ -13,13 +13,13 @@ to ask git for the commit without that check:
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from git_maintenance_helpers import git_maintenance_off_entries
+from signing_helpers import STAND_IN_OPENPGP_SIGNING
 
 from conftest import requires_git
 from kiro_crew import code_fingerprint, git_coord
@@ -79,24 +79,14 @@ def _signed_commit(repo: Path, home: Path, subject: str) -> None:
 
 @pytest.fixture
 def signed_repo(tmp_path: Path) -> tuple[Path, Path]:
-    """A throwaway repository whose only commit is signed with a key made here."""
-    ssh_keygen = shutil.which("ssh-keygen")
-    if ssh_keygen is None:
-        pytest.skip("ssh-keygen is not installed, so no commit can be signed")
+    """A throwaway repository whose only commit is signed by a stand-in signer."""
     home = tmp_path / "home"
     home.mkdir()
     repo = tmp_path / "repo"
     repo.mkdir()
-    key = home / "signing-key"
-    subprocess.run(
-        [ssh_keygen, "-q", "-t", "ed25519", "-N", "", "-f", str(key)],
-        check=True,
-        capture_output=True,
-        timeout=FALLBACK_TIMEOUT_SECS,  # flake-ok: backstop for a hung binary
-    )
     _git(repo, home, "init", "-q", "-b", tasks.TASK_BRANCH)
-    _git(repo, home, "config", "gpg.format", "ssh")
-    _git(repo, home, "config", "user.signingkey", str(key))
+    for key, value in STAND_IN_OPENPGP_SIGNING:
+        _git(repo, home, "config", key, value)
     _signed_commit(repo, home, "signed")
     return repo, home
 
