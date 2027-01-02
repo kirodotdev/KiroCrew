@@ -15,6 +15,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -283,6 +284,26 @@ async def test_chats_that_ask_before_the_list_get_their_servers_from_it(boot, mo
 
 
 @pytest.mark.asyncio
+async def test_a_chat_that_asks_while_the_front_still_starts_waits_for_the_list(boot, monkeypatch):
+    """Connections are taken meanwhile, so the daemon has noted by then that its list comes
+    later."""
+    go = threading.Event()
+    monkeypatch.setattr(
+        http_listener, "adopt_handed", lambda _fd: go.wait(FALLBACK_TIMEOUT_SECS) and None
+    )
+    boot.rewrite("alpha")
+    try:
+        async with boot.up(monkeypatch):
+            chat = await boot.ask("alpha")
+            await boot.waits(1)
+            go.set()
+            assert await boot.send_list()
+            assert (await _answer(chat))["type"] == "ready"
+    finally:
+        go.set()
+
+
+@pytest.mark.asyncio
 async def test_a_chats_start_that_asks_before_the_list_is_served_by_this_daemon(boot, monkeypatch):
     """Kiro Crew's own server is known by its launch, which only the list can name: a start
     answered ahead of it would keep its stub for the whole session."""
@@ -411,6 +432,19 @@ async def test_what_the_first_grant_imports_is_loaded_with_the_daemon_and_its_li
     assert daemon.returncode == 0, err.decode()
     served, imported = json.loads(out)
     assert "kirocrew-core" in served and imported == []
+
+
+@pytest.mark.asyncio
+async def test_what_the_first_grant_imports_takes_no_time_of_the_loop(boot, monkeypatch):
+    threads: list[threading.Thread] = []
+    monkeypatch.setattr(
+        gatewayd_fabric,
+        "_import_for_first_grant",
+        lambda: threads.append(threading.current_thread()),
+    )
+    async with boot.front_up(monkeypatch):
+        await async_wait_until(lambda: threads)
+    assert threads[0] is not threading.main_thread()
 
 
 def test_the_list_is_waited_for_as_long_as_a_daemon():

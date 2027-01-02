@@ -409,12 +409,14 @@ def _second_start(boot: _Boot, orch: Any) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("what", ["a setting", "the gateway's port"])
+@pytest.mark.parametrize("what", ["a setting", "the owned servers", "the gateway's port"])
 async def test_what_a_running_daemon_cannot_change_gets_its_own_daemon(boot, early, what):
     orch = boot.orchestrator()
     boot.held = "rewriting"
     if what == "a setting":
         boot.configure(max_backends=99)
+    elif what == "the owned servers":
+        boot.configure(event_subscriptions={"enabled": True})
     async with boot.start(orch):
         await boot.reaches("rewriting")
         await boot.early_is_up(orch)
