@@ -686,13 +686,15 @@ async def _resolve_cutover(state: Any, args: dict[str, Any], app: str) -> dict[s
     plan = await cutover.make_live(args["path"], True, undo=args["undo"])
     if not plan.get("ok"):
         raise BadRequest(str(plan.get("code") or "cutover_refused"), str(plan.get("error") or ""))
-    where, cancels = plan_of(plan, args["path"])
+    where, cancels, cancels_restore = plan_of(plan, args["path"])
     facts = {
         "target": where,
         "repository": str(await target.repository_of(args["path"]) or ""),
         "undo": args["undo"],
     }
-    # Only a cancel carries the stage it drops.
+    # Only a cancel carries the stage it drops, and only a take-back says so.
+    if cancels_restore:
+        return {**facts, "cancels_restore": True}
     return {**facts, "cancels": cancels} if cancels else facts
 
 
@@ -701,6 +703,8 @@ def _cutover_args(args: dict[str, Any], facts: dict[str, Any], app: str) -> dict
     out = {"path": args["path"], "undo": args["undo"], "target": facts["target"]}
     if facts.get("cancels"):
         out["cancels"] = facts["cancels"]
+    if facts.get("cancels_restore"):
+        out["cancels_restore"] = True
     return out
 
 
@@ -709,6 +713,11 @@ def _line_cutover(facts: dict[str, Any], app_label: str) -> str:
     if facts.get("cancels"):
         return (
             f"{app_label} asks to cancel the staged cutover to {whole(facts['cancels'])}: "
+            f"{whole(facts.get('target'))}{repo} stays the live checkout, and nothing restarts."
+        )
+    if facts.get("cancels_restore"):
+        return (
+            f"{app_label} asks to cancel the pending Restore installed build: "
             f"{whole(facts.get('target'))}{repo} stays the live checkout, and nothing restarts."
         )
     what = "undo the last cutover and make" if facts.get("undo") else "make"
