@@ -6740,8 +6740,10 @@ Crew logs one WARNING and one SEL row
 Calls a user-written always-allow rule or preset allows still run without Crew asking.
 Every child Crew spawns carries `KIRO_TRUST_CLASSIFIER_MODE=off`; only an opted-in
 session's own `extra_env` carries `enforce` (`session_env`), which also keys it onto
-a process of its own (`apply_runtime_env`). The option is written `on` or `off` at
-session open and before each turn (`settle`). A mode change never resets a session a
+a process of its own (`apply_runtime_env`). The engine reads the switch once, so it follows
+the person's pick also where a turn that is not theirs starts the engine, such as one for a
+stopped job (`approve_for_me.starts_on`). The option is written `on` or `off` at
+session open and before each turn (`settle`), so that turn still asks as Normal does. A mode change never resets a session a
 turn holds or that waits on a person; the restart waits for idle. A change made while the
 chat's background start is still on its way finds no session to reset: that start is
 thrown away when it finishes (`eager_spawn._slot_binding` counts such changes), and the
