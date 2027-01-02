@@ -1362,6 +1362,16 @@ class TestApplyOwnerOnlyOffWindows:
             windows_acl.apply_owner_only("C:\\config.json", inherit=False, sids=("S-1-3-4",))
         assert len(fake.freed) == 1, fake.freed
 
+    @pytest.mark.parametrize(("rc", "denied"), [(5, True), (1307, False)])
+    def test_only_an_access_denied_write_raises_acl_write_denied(
+        self, monkeypatch, rc: int, denied: bool
+    ) -> None:
+        fake, _ = self._install(monkeypatch, local=True)
+        monkeypatch.setattr(fake, "SetNamedSecurityInfoW", lambda *a: rc)
+        with pytest.raises(windows_acl.AclWriteFailed) as excinfo:
+            windows_acl.apply_owner_only("C:\\config.json", inherit=False, sids=("S-1-3-4",))
+        assert isinstance(excinfo.value, windows_acl.AclWriteDenied) is denied
+
     def test_empty_sids_is_refused_before_the_platform_is_touched(self, monkeypatch) -> None:
         """An ACL with no ACEs denies everyone, the owner included."""
 

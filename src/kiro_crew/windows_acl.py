@@ -691,6 +691,10 @@ class AclWriteFailed(RuntimeError):
     """
 
 
+class AclWriteDenied(AclWriteFailed):
+    pass
+
+
 def owner_only_dacl_matches_parsed(
     *,
     control: int,
@@ -959,7 +963,8 @@ def apply_owner_only(
         # secret (mcp_gateway/apps.py notes its spool FILENAMES are live
         # capability tokens), so naming it here would be clear-text logging of
         # sensitive information. The caller knows which path it passed.
-        raise AclWriteFailed(f"SetNamedSecurityInfoW failed (error {rc})")
+        failure = AclWriteDenied if rc == _ERROR_ACCESS_DENIED else AclWriteFailed
+        raise failure(f"SetNamedSecurityInfoW failed (error {rc})")
 
 
 @contextmanager
@@ -1164,6 +1169,7 @@ def lock_directory_owner_only(
 # ---------------------------------------------------------------------------
 
 _ERROR_FILE_NOT_FOUND = 2
+_ERROR_ACCESS_DENIED = 5
 _SE_DACL_AUTO_INHERIT_REQ = 0x0100
 _SE_DACL_AUTO_INHERITED = 0x0400
 

@@ -118,8 +118,28 @@ class TestRestrictToOwnerArgvOnLinux:
         monkeypatch.setattr(pc.windows_acl, "apply_owner_only", boom)
         f = tmp_path / "secret.key"
         f.write_bytes(b"s" * 32)
-        with pytest.raises(OSError):
+        with pytest.raises(OSError) as excinfo:
             pc.restrict_to_owner(f)
+        assert not isinstance(excinfo.value, PermissionError)
+
+    @pytest.mark.parametrize("directory", [False, True], ids=["file", "directory"])
+    def test_a_denied_write_raises_permission_error(self, tmp_path, monkeypatch, directory):
+        self._capture(monkeypatch, sid="S-1-5-21-9-9-9-9")
+
+        def denied(path, *, inherit, sids, **_kw):
+            raise pc.windows_acl.AclWriteDenied("SetNamedSecurityInfoW failed (error 5)")
+
+        monkeypatch.setattr(pc.windows_acl, "apply_owner_only", denied)
+        if directory:
+            target = tmp_path / "crew-log"
+            target.mkdir()
+            with pytest.raises(PermissionError):
+                pc.restrict_dir_to_owner(target)
+        else:
+            target = tmp_path / "secret.key"
+            target.write_bytes(b"s" * 32)
+            with pytest.raises(PermissionError):
+                pc.restrict_to_owner(target)
 
     def test_unreadable_platform_api_raises_oserror(self, tmp_path, monkeypatch):
         # AclUnavailable (the descriptor API could not be loaded at all) must
