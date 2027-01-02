@@ -85,8 +85,6 @@ def _no_unreadable_host_processes(_floor_monkeypatch):
         except ImportError:
             return  # prove.py runs these guards against the tree with the fix reverted
         _floor_monkeypatch.setattr(agent_scratch_hidden, "possible_user", lambda hidden, tree: None)
-        # The earliest boot time a test read would date the next test's trees.
-        _floor_monkeypatch.setattr(agent_scratch_hidden, "_booted", None)
 
 
 @per_test_guard

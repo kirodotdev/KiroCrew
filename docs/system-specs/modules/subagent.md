@@ -7568,14 +7568,20 @@ many such processes, so three rules say which of them count:
 
 | Rule | What it leaves out |
 |---|---|
-| The process is an orphan (`is_orphan`): its parent, past hidden parents of this user, is gone or adopts orphans: pid 1, this user's `systemd`, the init of another pid namespace, or a process above the gateway that is in another session than its child | `sshd-session` of an SSH login, `sudo` in a shell, and the servers a live agent or the gateway started |
+| The process is an orphan (`is_orphan`): its parent, past hidden parents of this user, is gone or adopts orphans: pid 1, this user's `systemd`, the init of another pid namespace, or, when it is in another session than its child, a process above the gateway, `tini` or the relay WSL runs a session under. Any other parent adopted the process when that one is in a session that neither of them leads or shares | `sshd-session` of an SSH login, `sudo` in a shell, and the servers a live agent or the gateway started |
 | It started after the tree was created | `ssh-agent` from login |
-| The tree's owner record was written since pid 1 started | After a reboot, every older tree |
+| The tree's owner record is not from an earlier boot (`_from_an_earlier_boot`) | After a reboot, every older tree |
 
 A gateway that is itself pid 1 cannot tell a server it started from an orphan it
-adopted, so both count there. For a stepped clock the second rule allows a day (`_CLOCK_SLACK_SECONDS`) and the
-third an hour (`_BOOT_SLACK_SECONDS`), from the earliest boot time read
-since the gateway's first sweep: a paused virtual machine reads a later one. A date that cannot be read rules nothing out. A process whose main thread ended before
+adopted, so both count there. `/proc` does not show which processes adopt orphans, so one
+that leads a session of its own under any other live parent counts as started by it. For a
+stepped clock the second rule allows a day (`_CLOCK_SLACK_SECONDS`). For the third, each
+write of an owner record notes the kernel's boot id and pid 1's start ticks in the
+record's extended attribute `user.kirocrew.boot`. The record is from an earlier boot when
+that note differs from now (a reboot, or a container that was started again) and the record
+is over an hour older than pid 1 (`_BOOT_SLACK_SECONDS`). A stepped clock leaves the note
+equal, so it is not taken for a reboot. A record without the note (written by an older version,
+or on a filesystem that stores none) and a date that cannot be read rule nothing out. A process whose main thread ended before
 its others is read the same way. A `/proc` mounted with `hidepid=2` or
 `hidepid=ptraceable` does not list such a process at all. Where the mount does that to
 this user's own processes (`agent_scratch_hidden.leaves_ours_out`, the kernel's rule:

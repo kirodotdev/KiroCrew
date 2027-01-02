@@ -394,6 +394,9 @@ def _write_owner_marker(directory: Path, pids: "int | Iterable[int]") -> None:
     if isinstance(pids, int):
         pids = (pids,)
     atomic_write(marker, "\n".join(str(pid) for pid in pids))
+    from kiro_crew import agent_scratch_hidden  # imports this module
+
+    agent_scratch_hidden.note_boot(marker)
 
 
 #: Largest owner marker this module will read. Pids are at most 11 bytes each
@@ -1745,7 +1748,7 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
     a tree moved into the quarantine is not counted. *only* names one direct child to
     judge alone, with no owned-dir idle wait and no quarantine expiry (a Codex kill).
     """
-    from kiro_crew import agent_scratch_hidden  # only the sweep needs it; reads the boot time
+    from kiro_crew import agent_scratch_hidden  # only the sweep needs it
 
     root = scratch_root()
     if platform_compat.is_link_or_junction(root):
