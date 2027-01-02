@@ -681,7 +681,15 @@ async def api_connections_mint_state(request: web.Request) -> web.Response:
     ``idle`` means no mint exists for the provider, which is distinct from a mint
     that ran and produced nothing: the card treats it as "nothing pending" rather
     than as a failure.
+
+    Owner-gated like the POST: the view carries the row ``token`` and the consent
+    ``oauth_url``, which completes a machine-wide grant (``pending_mint_for``).
     """
+    from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
+
+    owner_denied = await require_owner_dashboard_request(request, "connections_mint_state")
+    if owner_denied is not None:
+        return owner_denied
     slug = str(request.query.get("slug") or "").strip().lower()
     if "server" in request.query:
         # An owner-configured server's row is keyed by its exact name; the

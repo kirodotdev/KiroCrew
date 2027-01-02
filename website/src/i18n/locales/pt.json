@@ -15576,6 +15576,7 @@
         "switch_all": "Alternar todos",
         "sign_in": "Entrar",
         "sign_in_authorize": "Autorizar {{name}}",
+        "sign_in_link_owner_only": "Entre nesta aba como o proprietário configurado e depois pressione “Entrar novamente”.",
         "sign_in_mint_failed": "Não foi possível iniciar o login. Tente novamente.",
         "sign_in_preparing": "Preparando o login…",
         "sign_in_again": "Entrar novamente",

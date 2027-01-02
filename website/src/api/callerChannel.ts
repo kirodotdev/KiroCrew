@@ -13,6 +13,15 @@ import { openBroadcastChannel } from '../utils/safeBroadcastChannel'
  *  (a sign-in here or in another tab): a read refused for the old caller asks again. */
 export const CALLER_CHANGED_EVENT = 'mc-caller-changed'
 
+/** The window event a document fires when only the Connections mint-state reads
+ *  may answer another caller now (a banner token that was accepted yet left the
+ *  stale-owner prompt up). Every other read keeps what it was refused. */
+export const MINT_STATE_CALLER_CHANGED_EVENT = 'mc-mint-state-caller-changed'
+
+/** The message that tells the other tabs the same, on the channel below. A
+ *  message with any other value is the plain caller change. */
+export const MINT_STATE_CALLER_CHANGE = 'mint-state'
+
 /** The channel name every document of one origin shares. */
 const CALLER_CHANNEL_NAME = 'kirocrew-caller-changed'
 
@@ -22,9 +31,9 @@ export function openCallerChannel(): BroadcastChannel | null {
 }
 
 /** Post an announcement, tolerating a channel the opaque origin cannot use. */
-export function announceCallerChange(channel: BroadcastChannel | null): void {
+export function announceCallerChange(channel: BroadcastChannel | null, message: string | null = null): void {
   try {
-    channel?.postMessage(null)
+    channel?.postMessage(message)
   } catch {
     /* channel unavailable: nothing to announce */
   }

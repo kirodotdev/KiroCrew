@@ -6,7 +6,9 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { replaceEqualDeep, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ownerGateRefusal } from '../../api/apiError'
 import { api, type ConnectionMintState } from '../../api/client'
+import { CALLER_CHANGED_EVENT, MINT_STATE_CALLER_CHANGED_EVENT } from '../../api/callerChannel'
 import { frontUntilRead } from '../../api/readGate'
 import { useMcpProbeRound } from '../../hooks/useMcpProbeRound'
 import { i18nT } from '../../i18n/t'
@@ -140,7 +142,7 @@ export function useConnectionsPageState(servicesEnabled: boolean) {
   // awaiting_consent verdicts.
   const {
     data: statusBySlug = NO_STATUS, isError: statusIsError, isLoading: statusLoading, isFetchedAfterMount: statusFetched,
-    isSuccess: statusSucceeded,
+    isSuccess: statusSucceeded, dataUpdatedAt: statusUpdatedAt,
   } = useQuery<BySlug<ConnectionStatusRow>>({
     queryKey: ['connections-status'],
     queryFn: async ctx => {
@@ -184,8 +186,10 @@ export function useConnectionsPageState(servicesEnabled: boolean) {
    *  turns into the failure or not-saved line. A Connect clicked here before that
    *  first read lands here too; its local wait owns the verdict, so the slug is just
    *  dropped. `null` until that first read succeeds: a failed read also counts as
-   *  fetched, and its empty data must not stand in for the feed's answer. */
-  const [reloadWaits, setReloadWaits] = useState<BySlug<true> | null>(null)
+   *  fetched, and its empty data must not stand in for the feed's answer. A local
+   *  wait handed to the feed after a refused read keeps its attempt here, so Cancel
+   *  still disposes that mint and takes away only the entry its Connect added. */
+  const [reloadWaits, setReloadWaits] = useState<BySlug<true | PendingConnect> | null>(null)
   /** The terminal mint rows (`slug:token:state`) a feed re-read was already asked for. */
   const rereadMintsRef = useRef(new Set<string>())
   useEffect(() => {
@@ -213,23 +217,90 @@ export function useConnectionsPageState(servicesEnabled: boolean) {
     }
     return [...slugs].sort()
   }, [locallyWaiting, statusBySlug])
+  /** The providers whose state read the owner gate refused with a 403, and
+   *  whether it refused this session as stale (401). The gate's answer is about
+   *  who this tab's caller is, so asking again every two seconds would only be
+   *  refused (and audited) again: the feed stops asking those reads. A 403 stops
+   *  that provider's read alone, since the api client keeps each refused read by
+   *  URL; a stale session stops them all, as it is the session that is refused.
+   *  The feed asks again on a sign-in that may have changed the caller (either
+   *  caller-change event), for the provider whose own Connect passed the gate
+   *  (the POST passed the same gate), and, for a 403, once when that provider's
+   *  sign-in waits again. Never on a timer. */
+  const [refusedMintReads, setRefusedMintReads] = useState<BySlug<number>>({})
+  const [staleAfterRead, setStaleAfterRead] = useState<number | null>(null)
+  const askingSlugs = useMemo(
+    () => (staleAfterRead !== null ? [] : waitingSlugs.filter(slug => refusedMintReads[slug] === undefined)),
+    [staleAfterRead, waitingSlugs, refusedMintReads],
+  )
+  /** Caller changes heard while mounted: a refusal answered to a read that a
+   *  caller change overtook was meant for the old caller, so it stops nothing. */
+  const callerChangesRef = useRef(0)
+  const [callerGeneration, setCallerGeneration] = useState(0)
+  useEffect(() => {
+    const callerChanged = () => {
+      setCallerGeneration(++callerChangesRef.current)
+      setRefusedMintReads(current => (Object.keys(current).length ? {} : current))
+      setStaleAfterRead(null)
+    }
+    window.addEventListener(CALLER_CHANGED_EVENT, callerChanged)
+    window.addEventListener(MINT_STATE_CALLER_CHANGED_EVENT, callerChanged)
+    return () => {
+      window.removeEventListener(CALLER_CHANGED_EVENT, callerChanged)
+      window.removeEventListener(MINT_STATE_CALLER_CHANGED_EVENT, callerChanged)
+    }
+  }, [])
+  /** This tab's own Connect for *slug* was let through the owner gate, so its
+   *  caller passes now: that provider's read asks again (the api client dropped
+   *  its kept refusal), and a stale-session stop ends. */
+  const ownMintStarted = useCallback((slug: string) => {
+    setRefusedMintReads(current => without(current, [slug]))
+    setStaleAfterRead(null)
+  }, [])
+  // A provider that stops waiting forgets its 403, so its next sign-in asks once.
+  useEffect(() => {
+    const gone = Object.keys(refusedMintReads).filter(slug => !waitingSlugs.includes(slug))
+    if (gone.length) setRefusedMintReads(current => without(current, gone))
+  }, [refusedMintReads, waitingSlugs])
   const { data: mintByServer = {} } = useQuery<BySlug<ConnectionMintState>>({
-    queryKey: ['connections-mint', waitingSlugs],
+    queryKey: ['connections-mint', askingSlugs, callerGeneration],
     queryFn: async () => {
+      const callerChanges = callerChangesRef.current
       const states = await Promise.all(
-        waitingSlugs.map(slug => api.connectionsMintState(slug).catch(() => undefined)),
+        askingSlugs.map(slug => api.connectionsMintState(slug).catch((error: unknown) => {
+          const by = ownerGateRefusal(error)
+          if (by && callerChanges === callerChangesRef.current) {
+            const readsBefore = statusReadsStarted
+            if (by === 'stale') setStaleAfterRead(readsBefore)
+            else setRefusedMintReads(current => ({ ...current, [slug]: readsBefore }))
+          }
+          return undefined
+        })),
       )
       const next: BySlug<ConnectionMintState> = {}
       for (const state of states) if (state) next[state.slug] = state
       return next
     },
-    enabled: waitingSlugs.length > 0,
+    enabled: askingSlugs.length > 0,
     refetchInterval: MINT_POLL_MS,
     // A mint row is only valid for the attempt that produced it. Cached across an
     // inactive window it would be replayed on the next Connect for the same
     // provider, flashing a previous attempt's URL that no listener can redeem.
     gcTime: 0,
   })
+
+  // A refused local wait now belongs to the status feed. Keep the wait until a
+  // read started after refusal returns: cached status can predate the Connect.
+  const statusRead = statusUpdatedAt ? statusReadOf.get(statusBySlug) ?? 0 : 0
+  useEffect(() => {
+    const handedOff = Object.keys(locallyWaiting).filter(slug => {
+      const before = staleAfterRead ?? refusedMintReads[slug]
+      return before !== undefined && statusRead > before
+    })
+    if (!handedOff.length) return
+    setReloadWaits(current => ({ ...current, ...Object.fromEntries(handedOff.map(slug => [slug, locallyWaiting[slug]])) }))
+    setLocallyWaiting(current => without(current, handedOff))
+  }, [locallyWaiting, refusedMintReads, staleAfterRead, statusRead])
 
   /** Latched by the premint effect below, so one page visit warms once. */
   const premintFiredRef = useRef(false)
@@ -544,12 +615,18 @@ export function useConnectionsPageState(servicesEnabled: boolean) {
     probeRound,
     probeAll,
     locallyWaiting,
+    /** The attempt of a local wait handed to the status feed, until the feed ends it. */
+    handedOffAttempt: (slug: string) => {
+      const kept = reloadWaits?.[slug]
+      return typeof kept === 'object' ? kept : undefined
+    },
     oauthByServer,
     mintByServer,
     setLocallyWaiting,
     setDismissedOAuth,
     setFeedback,
     setBusy,
+    ownMintStarted,
   }
 }
 

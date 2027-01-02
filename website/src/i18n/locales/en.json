@@ -7005,6 +7005,7 @@
         "change_directory_hint": "The workspace will read its memory, lessons, history and knowledge base from the new folder. Nothing is moved."
       },
       "mcpTab": {
+        "sign_in_link_owner_only": "Sign this tab in as the configured owner, then press Sign in again.",
         "apply": "Apply",
         "applying": "Applying…",
         "discard": "Discard",

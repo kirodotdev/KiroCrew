@@ -25,7 +25,7 @@ export type SetupSaved = 'applied' | 'notApplied' | 'failed'
 
 export function useConnectionsPageActions(page: ConnectionsPageState) {
   const queryClient = useQueryClient()
-  const { locallyWaiting, oauthByServer, mintByServer, setLocallyWaiting, setDismissedOAuth, setFeedback, setBusy, probeRound, probeAll: probe } = page
+  const { locallyWaiting, handedOffAttempt, oauthByServer, mintByServer, setLocallyWaiting, setDismissedOAuth, setFeedback, setBusy, probeRound, probeAll: probe, ownMintStarted } = page
 
   const say = (slug: string, line: Feedback) => setFeedback(current => ({ ...current, [slug]: line }))
 
@@ -138,6 +138,7 @@ export function useConnectionsPageActions(page: ConnectionsPageState) {
     // names the row THIS tab started, so a sibling tab's terminal state cannot be
     // mistaken for ours.
     const started = await api.connectionsMint(provider.slug)
+    ownMintStarted(provider.slug)
     setDismissedOAuth(current => without(current, [provider.slug]))
     setLocallyWaiting(current => ({
       ...current,
@@ -202,7 +203,7 @@ export function useConnectionsPageActions(page: ConnectionsPageState) {
   }, true)
 
   const cancel = async (provider: ConnectionProvider, server?: McpServer): Promise<boolean> => {
-    const pending = locallyWaiting[provider.slug]
+    const pending = locallyWaiting[provider.slug] ?? handedOffAttempt(provider.slug)
     // Dispose the in-flight backend mint (its kiro-cli process, loopback listener
     // and ephemeral spec) whether or not we also uninstall the config below. This
     // is what main lacked: a cancelled reconnect or stateless wait dropped only

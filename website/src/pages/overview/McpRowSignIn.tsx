@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { KeyRound, ExternalLink, Loader2 } from 'lucide-react'
 
+import { ownerGateRefusal } from '../../api/apiError'
 import { acpBackendName } from '../../api/acpBackend'
 import { api, type ConnectionMintState } from '../../api/client'
 import { i18nT } from '../../i18n/t'
@@ -201,6 +202,16 @@ function McpRowSignInControl({
     setPhase('idle')
   }
 
+  const stopRefusedPoll = (error: unknown, attempt: number) => {
+    if (attemptRef.current !== attempt) return true
+    const refusal = ownerGateRefusal(error)
+    if (!refusal) return false
+    setOauthUrl('')
+    setPhase('error')
+    setError(refusal === 'stale' ? i18nT('api.client.stale_owner_session') : i18nT('pages.overview.mcpTab.sign_in_link_owner_only'))
+    return true
+  }
+
   const startSignIn = async () => {
     const attempt = (attemptRef.current += 1)
     setPhase('minting')
@@ -224,7 +235,8 @@ function McpRowSignInControl({
       let state
       try {
         state = await mintStateFor(target)
-      } catch {
+      } catch (error) {
+        if (stopRefusedPoll(error, attempt)) return
         continue
       }
       if (attemptRef.current !== attempt) return
@@ -266,7 +278,8 @@ function McpRowSignInControl({
       let state
       try {
         state = await mintStateFor(target)
-      } catch {
+      } catch (error) {
+        if (stopRefusedPoll(error, attempt)) return
         continue
       }
       if (attemptRef.current !== attempt) return

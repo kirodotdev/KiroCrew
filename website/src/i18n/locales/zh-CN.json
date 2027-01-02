@@ -14814,6 +14814,7 @@
         "switch_all": "批量开关",
         "sign_in": "登录",
         "sign_in_authorize": "授权 {{name}}",
+        "sign_in_link_owner_only": "请在此标签页以已配置的所有者身份登录，然后点击“重新登录”。",
         "sign_in_mint_failed": "无法启动登录。请重试。",
         "sign_in_preparing": "正在准备登录…",
         "sign_in_again": "重新登录",

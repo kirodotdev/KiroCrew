@@ -182,6 +182,58 @@ card-initiated mint (`idle|minting|waiting|granted|failed|expired`, with
 `oauth_url` only while `waiting`), and the frontend keeps polling it at its own
 cadence. Approval-URL ownership stays with the mint engine.
 
+Both are behind the owner gate (`require_owner_dashboard_request`): the GET's
+view carries the row `token` and the consent `oauth_url`, so a caller the POST
+refuses is refused the poll too, and a Shared Crew teammate passes both. Each
+refusal writes a `denied` audit row: `connections_mint` for the POST,
+`connections_mint_state` for the GET. The Connections
+page stops asking when the GET answers the gate's refusal, read from the body
+code alone. A 403 `owner_only` without `X-Auth-Required` stops that provider's
+read; a 401 `stale_session_reauth` stops them all. Every other failure keeps
+the two-second poll. The page has no timer for a refused tab. It asks again:
+
+- when a sign-in may have changed the caller (`mc-caller-changed`: a sign-in in
+  this tab's banner, the desktop app's sign-in, a sign-in in another dashboard
+  tab, or another dashboard tab opened with a `?token=` link);
+- when a token pasted into the stale-owner banner is accepted but leaves the
+  prompt up (`owner_ok` false). Only the mint-state reads ask again, here and in
+  the other tabs (`mc-mint-state-caller-changed`); every other kept refusal stays;
+- for the provider whose Connect in this tab passes the gate. The mint POST's 2xx
+  also drops the refusal the api client kept for that provider's state read, and
+  for no other read;
+- after a 403, once for a provider whose sign-in waits again.
+
+Some changes send no such signal, so a provider the gate now lets this tab see
+shows no approval link until you reload the tab (or, once that sign-in no longer
+waits, press its Connect): the owner id changing while the tab is open, and a
+sign-in by a `?token=` link opened on a page that is not the dashboard.
+
+A caller change drops the page's approval link at once. Either caller-change
+event bumps a caller generation that is part of the mint feed's query key, with
+no placeholder, so the card shows no link until the new caller's read answers,
+and a late read for the old caller lands in a key nobody reads (`gcTime: 0`). A
+refusal that answers a read a caller change overtook stops nothing.
+
+A refused read does not cancel this tab's local wait ("Waiting for approval").
+It hands the wait to the status feed instead: once a status read that started
+after the refusal returns, the provider moves from the tab's local waits to the
+status-fed ones, so the status feed ends the wait when the sign-in ends. A 403
+hands over that provider; a stale 401 hands over every local wait. There is no
+cancel and no timer. The handed-over wait keeps its attempt (whether its Connect
+added the entry, and the row token) until the status feed ends it, so a Cancel
+pressed meanwhile still disposes that sign-in and takes away only the entry its
+Connect added.
+
+The MCP Servers row's sign-in (`McpRowSignIn`) polls the same GET. It ends its
+poll on the gate's refusal, while it waits for the link and while the link is
+shown: it clears the link and shows "Sign this tab in as the configured owner,
+then press Sign in again." (`pages.overview.mcpTab.sign_in_link_owner_only`)
+for a 403, or
+the stale-session sentence for a 401. Every other failure keeps the poll. It
+does not listen for a caller change: a link already shown stays until the next
+poll the gate refuses, and once its 150-poll authorize cap is spent it stays, as
+on main.
+
 The POST, like `POST /api/connections/test`, refuses a registry provider the
 gallery hides (`registry.is_visible`, the predicate behind `get_visible_providers`)
 with the same 400 `unknown_provider` as an unknown slug, so a stale tab or a

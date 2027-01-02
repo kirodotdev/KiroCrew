@@ -15576,6 +15576,7 @@
         "switch_all": "Cambia tutti",
         "sign_in": "Accedi",
         "sign_in_authorize": "Autorizza {{name}}",
+        "sign_in_link_owner_only": "Accedi in questa scheda come proprietario configurato, poi premi «Accedi di nuovo».",
         "sign_in_mint_failed": "Impossibile avviare l’accesso. Riprova.",
         "sign_in_preparing": "Preparazione dell’accesso…",
         "sign_in_again": "Accedi di nuovo",

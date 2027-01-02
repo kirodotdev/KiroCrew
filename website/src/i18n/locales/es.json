@@ -15576,6 +15576,7 @@
         "switch_all": "Cambiar todos",
         "sign_in": "Iniciar sesión",
         "sign_in_authorize": "Autorizar {{name}}",
+        "sign_in_link_owner_only": "Inicia sesión en esta pestaña como el propietario configurado y luego pulsa «Volver a iniciar sesión».",
         "sign_in_mint_failed": "No se pudo iniciar el proceso de inicio de sesión. Inténtalo de nuevo.",
         "sign_in_preparing": "Preparando el inicio de sesión…",
         "sign_in_again": "Volver a iniciar sesión",

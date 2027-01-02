@@ -30,7 +30,9 @@ import { edgeChallengeMessage, noteEdgeAuthChallenge } from './edgeAuthChallenge
 import { flattenCrewApiError } from './crewApiError'
 import { CREW_INBOX_POLL_ROUTINE, CREW_POLL_ROUTINE, CREW_ROOM_POLL_ROUTINE, type BenignDenial } from './crewPollDenials'
 import { AUTH_BANNER_BUTTON_CSS, AUTH_BANNER_CSS } from './authBannerStyles'
-import { CALLER_CHANGED_EVENT, announceCallerChange, openCallerChannel } from './callerChannel'
+import {
+  CALLER_CHANGED_EVENT, MINT_STATE_CALLER_CHANGE, MINT_STATE_CALLER_CHANGED_EVENT, announceCallerChange, openCallerChannel,
+} from './callerChannel'
 import { isCameraPermissionDenied, qrScanSupported, scanQrCode } from './qrScan'
 import { beginArtifactWrite, endArtifactWrite } from '../lib/artifactWrites'
 import { withDeadline, type DeadlineOptions } from '../lib/withDeadline'
@@ -71,7 +73,7 @@ export type { GitLoginStatus, SessionEnvironmentProfile, SessionEnvironmentStart
 import { createHooksEndpoints } from './client/hooks'
 import { createSkillsEndpoints } from './client/skills'
 import { createSteeringEndpoints } from './client/steering'
-import { createConnectionsEndpoints } from './client/connections'
+import { createConnectionsEndpoints, mintStateUrl } from './client/connections'
 import { createConfigEndpoints } from './client/config'
 import { createCapabilityManagerEndpoints } from './client/capabilityManager'
 import { createVoiceEndpoints } from './client/voice'
@@ -710,6 +712,14 @@ function showSessionExpiredBanner(lead?: string): void {
       // the banner stays up and says the token was not accepted, which is the
       // accurate reading of a 200 that proves neither.
       if (_staleOwnerBanner && !(tokenAccepted && ownerOk)) {
+        // An accepted token still replaced the session cookie, so the caller may
+        // be another one now (a teammate passes the owner gate yet reads
+        // `owner_ok` false): the Connections mint-state reads ask again, here and
+        // in the other tabs. Every other kept refusal and the prompt stay as before.
+        if (tokenAccepted) {
+          mintStateCallerMayHaveChanged()
+          announceCallerChange(callerChanged, MINT_STATE_CALLER_CHANGE)
+        }
         failure.textContent = signInSentence(i18nT('api.client.token_not_accepted'))
         input.focus()
         return
@@ -1457,7 +1467,8 @@ function isDeliberateAbort(error: unknown): boolean {
  * a query's interval, a tab-return or newly mounted observer of a query that holds
  * no data, a websocket invalidation, a direct `fetchQuery`. A sign-in can change
  * the caller, so a banner exchange or another tab loading clears this, and a
- * reload starts empty.
+ * reload starts empty. A connection mint POST that passed the owner gate drops
+ * the one entry for its own state read (`forgetMintStateRefusal`).
  * Only those two codes: `instances_disabled` flips live when `instances.enabled`
  * is written, and any other failure keeps reaching the gateway.
  *
@@ -1490,17 +1501,42 @@ function callerMayHaveChanged(): void {
  * exchange, and treats every announcement it hears as a possible caller change.
  */
 const callerChanged = openCallerChannel() // null in an opaque-origin relayed pane (callerChannel.ts)
-if (callerChanged) callerChanged.onmessage = callerMayHaveChanged
+if (callerChanged) {
+  callerChanged.onmessage = (event: MessageEvent) => {
+    if (event.data === MINT_STATE_CALLER_CHANGE) mintStateCallerMayHaveChanged()
+    else callerMayHaveChanged()
+  }
+}
 announceCallerChange(callerChanged)
 
+/** Bumped when only the mint-state reads may answer another caller: a mint-state
+ *  refusal is kept only if neither generation moved while its request was out. */
+let mintStateGeneration = 0
+const isMintStateRead = (input: string) => input.startsWith(mintStateUrl('?'))
+
+/** The mint-state reads (and only they) may answer another caller now: drop their
+ *  kept refusals and tell this document's Connections page. */
+function mintStateCallerMayHaveChanged(): void {
+  mintStateGeneration += 1
+  for (const input of [...refusedReads.keys()]) if (isMintStateRead(input)) refusedReads.delete(input)
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(MINT_STATE_CALLER_CHANGED_EVENT))
+}
+
+/** Forget the refusal kept for one mint-state read: its own mint POST passed the
+ *  same owner gate, so the caller passes now. Every other kept refusal stays. */
+function forgetMintStateRefusal(query: string): void {
+  refusedReads.delete(mintStateUrl(query))
+}
+
 /** Hands back *r* once a permission refusal in it is kept, so the next ask sees it. */
-async function keepIfRefused(input: string, r: Response, generation: number): Promise<Response> {
+async function keepIfRefused(input: string, r: Response, generation: number, mintGeneration: number): Promise<Response> {
   // Duck-typed: some suites answer with plain objects carrying no `clone`.
   if (r.status !== 403 || typeof r.clone !== 'function') return r
   if (r.headers?.get?.('X-Auth-Required') === 'true') return r
   const kept = r.clone()
   const body = flattenCrewApiError(await kept.clone().text().catch(() => ''))
-  if (generation === callerGeneration && isPermissionRefusal({ status: 403, body })) {
+  const mintMoved = isMintStateRead(input) && mintGeneration !== mintStateGeneration
+  if (generation === callerGeneration && !mintMoved && isPermissionRefusal({ status: 403, body })) {
     refusedReads.set(input, { response: kept, at: Date.now() })
   }
   return r
@@ -1539,6 +1575,7 @@ function jfetchOnce(input: string, init?: RequestInit, send: (input: string, ini
   // is unreachable (api/transportHealth), a read the gate admits is answered with the last
   // refusal, journaled as if sent, until the shared retry time; then one read probes.
   const generation = callerGeneration
+  const mintGeneration = mintStateGeneration
   const start = () => {
     const hold = isRead ? holdRead(input) : null
     if (hold && 'held' in hold) { sent.held = true; return hold.held }
@@ -1552,7 +1589,7 @@ function jfetchOnce(input: string, init?: RequestInit, send: (input: string, ini
     : retryEdgeThrottle(start, { method, url: input, body: init?.body, signal: init?.signal })
   return request.then(async (r) => {
     if (!sent.held) await noteTransportResponse(input, r, sent.at, sentIn, isRead).catch(() => {})
-    return isRead ? keepIfRefused(input, r, generation) : r
+    return isRead ? keepIfRefused(input, r, generation, mintGeneration) : r
   }).catch((error: unknown) => {
     if (!sent.held) noteTransportRejection(input, error, sent.at, sentIn)
     if (!isDeliberateAbort(error)) {
@@ -1689,6 +1726,7 @@ const transport: ClientTransport = {
   jNullable,
   jInstancesDisabled,
   jfetch,
+  forgetMintStateRefusal,
   jCrewBoard,
   jSlotEnvironment,
   jRunBackgroundJobs,

@@ -125,6 +125,15 @@ export const isPermissionRefusal = (e: unknown): boolean => {
   return PERMISSION_REFUSAL_CODES.has(errorBodyCode(body))
 }
 
+/** Only the owner gate's two refusals end a mint-state poll. */
+export function ownerGateRefusal(error: unknown): 'owner_only' | 'stale' | null {
+  if (!(error instanceof ApiError)) return null
+  const code = apiErrorCode(error)
+  if (error.status === 403 && !error.authRequired && code === 'owner_only') return 'owner_only'
+  if (error.status === 401 && code === 'stale_session_reauth') return 'stale'
+  return null
+}
+
 /**
  * The `code` a raw refusal body names, or `''`. The body-level half of
  * {@link apiErrorCode}, for readers that run before an ApiError exists --

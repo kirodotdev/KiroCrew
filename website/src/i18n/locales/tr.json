@@ -17106,6 +17106,7 @@
         "sign_in_harness_note": "{{harness}} üzerindeki sohbetler bu oturum açmayı kullanmaz.",
         "sign_in_kas_chat_again_note": "Kiro Agent üzerindeki sohbetler bu oturum açmayı henüz kullanmıyor. Onlar için kaydetmek üzere yeniden oturum açın.",
         "sign_in_kas_chat_note": "Kiro Agent üzerindeki sohbetler burada yapılan oturum açmayı kullanmaz. Sohbetteki yetkilendirme kartıyla sohbetin içinden oturum açın.",
+        "sign_in_link_owner_only": "Bu sekmede yapılandırılan sahip olarak oturum açın, ardından Yeniden oturum aç düğmesine basın.",
         "sign_in_mint_failed": "Oturum açma başlatılamadı. Yeniden deneyin.",
         "sign_in_needs_oauth_app": "Herhangi birinin oturum açabilmesi için önce {{provider}} için OAuth uygulaması gerekiyor.",
         "sign_in_preparing": "Oturum açma hazırlanıyor…",
