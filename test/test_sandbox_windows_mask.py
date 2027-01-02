@@ -677,7 +677,7 @@ def test_exposure_is_read_from_the_plans_never_from_a_label(tmp_path) -> None:
         )
     (run / f"{launcher.PLAN_PREFIX}4_d{launcher.PLAN_SUFFIX}").write_text("{", encoding="utf-8")
     (run / "other.json").write_text(json.dumps({"expose": [str(tmp_path / "x")]}), "utf-8")
-    assert launcher.exposed_by_plans(str(run)) == {os.path.normcase(mine), os.path.normcase(theirs)}
+    assert launcher.exposed_by_plans(str(run)) == {mine, theirs}
     assert launcher.exposed_by_plans(str(tmp_path / "absent")) == set()
     assert launcher.PLAN_PREFIX == sandbox_run_dir._SANDBOX_ARTIFACT_PREFIX
     assert launcher.PLAN_SUFFIX == sandbox_run_dir._WINDOWS_MASK_PLAN_SUFFIX
