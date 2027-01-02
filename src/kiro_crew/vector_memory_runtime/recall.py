@@ -146,7 +146,7 @@ def recall(
 
     *words_only* ranks by keyword alone and never asks the model for a vector: the
     answer of a recall whose full search ran out of time. It carries the same
-    words-only notice as a recall whose embed failed.
+    words-only notice as a recall whose embed failed, with or without a model.
     """
     wanted = bool(query_text.strip() and cap > 0 and store.embed_fn)
     if words_only:
@@ -162,7 +162,7 @@ def recall(
             session_affinity=session_affinity,
             recency_boost=recency_boost,
         )
-        return _words_only_noted(result) if wanted else result
+        return _words_only_noted(result) if query_text.strip() and cap > 0 else result
     enter_work_phase("search")
     with store._db_lock:
         generation = store._space_generation

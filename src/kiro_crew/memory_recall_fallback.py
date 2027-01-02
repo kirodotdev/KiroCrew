@@ -113,9 +113,7 @@ async def answer(
             return await full(full_notes.decisions)
 
     task = asyncio.ensure_future(run_full())
-    wait = work.deadline - RESERVE_SECS - time.monotonic()
-    done, _ = await asyncio.wait({task}, timeout=max(0.0, wait))
-    if done:
+    if await _answered_in_time(task, work.deadline - RESERVE_SECS - time.monotonic()):
         result = task.result()
         full_notes.hand_on(decisions)
         return result
@@ -146,6 +144,12 @@ async def answer(
         logger.warning("probe: words-only recall took %.2fs", time.monotonic() - begun)
     words_notes.hand_on(decisions)
     return result
+
+
+async def _answered_in_time(task: asyncio.Future, timeout: float) -> bool:
+    """Whether *task* finished within *timeout* seconds."""
+    done, _ = await asyncio.wait({task}, timeout=max(0.0, timeout))
+    return bool(done)
 
 
 def _drop_outcome(task: asyncio.Future) -> None:
