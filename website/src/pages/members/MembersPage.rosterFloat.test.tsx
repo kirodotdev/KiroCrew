@@ -23,7 +23,7 @@ vi.mock('./OtherCrewsBots', () => ({ default: ({ empty }: { empty?: React.ReactN
 
 beforeEach(() => {
   resetSidePanelCase()
-  vi.mocked(api.teams.list).mockResolvedValue({ teams: [] })
+  vi.mocked(api.teams.list).mockReset().mockResolvedValue({ teams: [] })
   guideState.view = null
 })
 afterEach(() => { vi.useRealTimers() })

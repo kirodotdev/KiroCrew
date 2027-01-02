@@ -79,7 +79,8 @@ test.describe('The Bot list, compact on hover and full when pinned', () => {
   test('a quick click on the chip pins, and after a hide the resting pointer brings nothing back', async ({ page }) => {
     await page.clock.install({ time: '2027-01-02T12:00:00Z' })
     await openBots(page)
-    await page.clock.pauseAt('2027-01-02T12:01:00Z')
+    // One second on: a longer jump trips the chat's own load timeout.
+    await page.clock.pauseAt(await page.evaluate(() => performance.timeOrigin + performance.now()) + 1000)
     const hover = 161 // Just past FLOAT_OPEN_MS, inside the chip press window.
     const [x, y] = await chipCentre(page)
     await page.mouse.move(x, y)
