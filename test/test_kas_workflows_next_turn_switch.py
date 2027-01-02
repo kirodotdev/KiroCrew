@@ -57,7 +57,7 @@ _BELOW_FLOOR = "0.66.179-node22.23.4"
 _BROAD = ["execute_bash", "fs_read", "fs_write"]
 _PERM = "session/request_permission"
 _UI = "_kiro/userInput"
-_OFF_SENTENCE = "Kiro Workflows is turned off. Until it is on again, you can only stop a run"
+_OFF_SENTENCE = "Kiro Workflows is turned off. Turn it back on, or stop the run."
 
 
 @pytest.fixture(autouse=True)

@@ -470,12 +470,11 @@ describe('KasRunCard: an allow names what it covers past the call', () => {
     await waitFor(() => expect(answer).toHaveBeenCalledWith('ap-1', 'o-allow'))
   })
 
-  it("keeps the name of an always allow in front of what else it covers", async () => {
+  it('offers no always beside an allow that ends the limit for the session, and keeps Deny in sight', () => {
     const approval = allowOnce(SESSION)
     approval.options.splice(1, 0, { optionId: 'o-always', kind: 'allow_always', name: 'Always allow', grant: { ...SESSION, scope: 'step', match: 'command' } })
     renderWithProviders(<KasRunCard row={kasRow()} approvals={[approval]} />)
-    fireEvent.pointerDown(button(/more answers/i), { button: 0, ctrlKey: false, pointerType: 'mouse' })
-    expect((await screen.findAllByRole('menuitem')).map(item => item.textContent)).toEqual(['Always allow · Allow for this session: ask before a write', 'Deny'])
+    expect(labels()).toEqual(['Allow for this session: ask before a write', 'Deny'])
   })
 
   const CLOUD: [string, KasOptionGrant, string][] = [

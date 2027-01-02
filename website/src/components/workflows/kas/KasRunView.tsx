@@ -295,7 +295,8 @@ export function KasApprovalCard({
             danger={isRejectOption(option)}
             disabled={pending}
             onClick={() => onAnswer(option.optionId)}
-            className={`text-left ${COMMAND_WRAP}`}
+            // On the warning's fill the plain border hardly shows in a dark theme.
+            className={`text-left ${COMMAND_WRAP}${option === firstAllow && !risky ? '' : ' border-border-strong'}`}
             data-option-kind={option.kind}
           >
             {approvalOptionLabel(option, risky)}
@@ -305,12 +306,12 @@ export function KasApprovalCard({
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               {denies ? (
-                <Btn danger disabled={pending} data-testid="kas-approval-more">
+                <Btn danger className="border-border-strong" disabled={pending} data-testid="kas-approval-more">
                   {approvalOptionLabel(answers.more[0])}
                   <ChevronDown size={12} className="shrink-0 opacity-70" aria-hidden="true" />
                 </Btn>
               ) : (
-                <Btn className="!px-1.5" disabled={pending} aria-label={i18nT('apps.workflows.kas.approval_more_answers')} title={i18nT('apps.workflows.kas.approval_more_answers')} data-testid="kas-approval-more">
+                <Btn className="border-border-strong !px-1.5" disabled={pending} aria-label={i18nT('apps.workflows.kas.approval_more_answers')} title={i18nT('apps.workflows.kas.approval_more_answers')} data-testid="kas-approval-more">
                   <MoreHorizontal size={14} aria-hidden="true" />
                 </Btn>
               )}

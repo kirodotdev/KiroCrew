@@ -238,10 +238,11 @@ export function approvalScopes(options: readonly Pick<KasApprovalOption, 'kind' 
  * An approval's options split into its buttons and the rest, which go under a
  * menu (`splitRow`): both of two options, else the first allow alone, each list
  * in the offered order. A cloud command that cannot be undone (*irreversible*) is
- * offered no "always" beside its allow, in any mode.
+ * offered no "always" beside its allow, in any mode, and neither is a call whose allow
+ * already ends a Bot limit's asking for the session: there is nothing left to add.
  */
 export function approvalButtonOptions<T extends Pick<KasApprovalOption, 'kind' | 'grant'>>(options: readonly T[], irreversible = false): { shown: T[]; more: T[] } {
-  const once = irreversible && options.some(o => o.kind === 'allow_once')
+  const once = options.some(o => o.kind === 'allow_once' && (irreversible || !!o.grant?.sessionLimits?.length))
   const offered = once ? options.filter(o => o.kind !== 'allow_always') : options
   return splitRow(offered, offered.find(o => !isRejectOption(o)))
 }

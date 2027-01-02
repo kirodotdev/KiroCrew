@@ -54,6 +54,4 @@ async def test_a_queued_reconnect_reattaches_only_while_kas_workflows_is_on(
         assert "resuming" in rows[0]
     else:
         assert new_rt.calls == [], "nothing is loaded or resumed"
-        assert rows == [
-            "Kiro Workflows is turned off. Until it is on again, you can only stop a run"
-        ]
+        assert rows == ["Kiro Workflows is turned off. Turn it back on, or stop the run."]

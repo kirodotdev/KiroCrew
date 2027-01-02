@@ -125,8 +125,8 @@ async def test_a_run_a_card_turn_starts_is_stopped_its_step_refused_and_one_row_
     assert "a Dashboard card cannot start a workflow" in told and "safety policy" not in told
     [(content, meta)] = rows
     assert content == (
-        "Workflow count-notes was stopped: a turn started by a Dashboard card cannot start "
-        "a workflow."
+        "Workflow count-notes was stopped because a Dashboard card or an app started it. "
+        "To run it yourself, ask for it in this chat."
     )
     assert meta["kas_event"]["type"] == "card_turn_stopped"
 

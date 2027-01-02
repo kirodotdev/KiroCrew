@@ -424,7 +424,8 @@ Every run has a visible parent, the chat it belongs to:
   with the Stop button's cancel (`router_gate._stop_card_run`), and every request
   of its steps, a question included, is refused unasked. Its end writes one row in
   place of the plain stopped row, of type `card_turn_stopped`: "Workflow {name} was
-  stopped: a turn started by a Dashboard card cannot start a workflow." The chat never
+  stopped because a Dashboard card or an app started it. To run it yourself,
+  ask for it in this chat." The chat never
   folds that row with the turn's steps (`TurnBlock.tsx`, `isAlwaysVisible`). Kiro Agent
   starts the run's first step before the router reads its `run_start`, so a step's
   call that needs no permission request can run before the stop lands, as the
@@ -1714,7 +1715,8 @@ services of `grant.runServices`, each after an always allow's own name
 A card whose approval is `irreversible` asks about a cloud command that cannot be undone,
 in any mode, so it follows the chat card's rule: the same warning line stands above the
 buttons (`SessionRiskLine`), its allow is never the filled button and reads "Allow once"
-where it covers that call alone, and it offers no "always" beside a single allow. A menu that holds only refusals has the first one's name on its
+where it covers that call alone, and it offers no "always" beside a single allow. Nor does
+a card whose allow already ends a Bot limit's asking for the session. A menu that holds only refusals has the first one's name on its
 button, in the danger colour, in place of the "..." icon.
 A run card's controls sit at its top right, and its Stop run under its "..."
 menu ("More actions for {{name}}"); no row of the steps tree has a Stop,

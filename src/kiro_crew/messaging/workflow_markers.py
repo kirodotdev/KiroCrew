@@ -83,10 +83,11 @@ _OUTCOME_LINES = {
     "failed": ("Workflow {name} failed after {duration}.", "Workflow {name} failed."),
     "aborted": ("Workflow {name} was stopped after {duration}.", "Workflow {name} was stopped."),
 }
-#: The line of a run Kiro Crew stopped because a Dashboard card's turn started it,
+#: The line of a run Kiro Crew stopped because the turn of a Dashboard card or an app started it,
 #: in place of the plain stopped line.
 CARD_TURN_STOPPED_LINE = (
-    "Workflow {name} was stopped: a turn started by a Dashboard card cannot start a workflow."
+    "Workflow {name} was stopped because a Dashboard card or an app started it. "
+    "To run it yourself, ask for it in this chat."
 )
 #: A step note's prefix by severity.
 _NOTE_PREFIX = {"warning": "Waiting for you: ", "error": "Error: "}
