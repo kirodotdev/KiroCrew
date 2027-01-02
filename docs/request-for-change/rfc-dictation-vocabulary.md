@@ -1,6 +1,6 @@
 ---
-title: Dictation vocabulary -- learn the second-language terms a person types and spell transcripts with them
-summary: "Nothing built. Proposes a per-person list of the second-language terms a person types, collected from their own typed messages, that every transcript is spelled against before it reaches the message box, on every speech provider. Acceptance requested from a maintainer on the two defaults in its section 10."
+title: Dictation vocabulary -- spell transcripts with a person's second-language terms, added by hand or optionally learned
+summary: "Nothing built. Proposes a per-person list of second-language terms, added by hand with optional aliases, that every transcript is spelled against before it reaches the message box, on every speech provider. Learning terms from the person's typed messages is optional, off by default and not yet decided. Acceptance requested from a maintainer; the one default still open is question 3 in its section 10."
 status: draft
 author: CTTY, with Kiro Crew
 created: 2026-12-20
@@ -17,8 +17,10 @@ superseded-by: []
 
 **Status:** draft. Nothing is built. Code read at main `b4f4e13e3e`; the
 measurements in section 2 were taken at `bf58b1ff7d`. Acceptance is requested from
-a maintainer, in particular on the two defaults in section 10. Where this document
-and the code differ, the code wins.
+a maintainer for a hand-made list with alias correction (Phases 1 and 2). Learning
+from typed messages (Phase 4) is optional, off by default and not yet decided. The
+one default still open is `stt.vocabulary_correction` (section 10, question 3).
+Where this document and the code differ, the code wins.
 
 ## 1. Summary
 
@@ -153,11 +155,15 @@ chat carries a `memory_mode` of `persistent`, `incognito` or `temporary`
 (`MEMORY_MODES` in `src/kiro_crew/execution_context.py`), and the gateway already
 reads it from the chat's slot when it builds a turn (`_apply_incognito_prefix` in
 `src/kiro_crew/dashboard/chat_utils_slots.py`). The two private modes already
-withhold learning from the chat: no memory consolidation, no lesson and no summary
-(`src/kiro_crew/docs/memory-and-learning.md`). The collector follows the same rule
-and fails closed: it reads a message only when the chat's mode is `persistent`, so
-a mode it cannot read counts as private. Correction is not learning. It still runs
-on dictation into a private chat, where it reads the list and stores nothing.
+withhold learning from the chat. `src/kiro_crew/docs/memory-and-learning.md` says:
+"What the two restricted modes withhold is learning FROM the chat: nothing in it is
+consolidated into memory, no lesson is written". The collector follows the same
+rule and fails closed: it reads a message only when the chat's mode is
+`persistent`, so a mode it cannot read counts as private. It reads the slot's
+current mode at send time, because a chat can be made more private while it is
+open (`tighten_live_slot_memory_mode` in the same file); from that send on, the
+chat adds nothing. Correction is not learning. It still runs on dictation into a
+private chat, where it reads the list and stores nothing.
 
 **Credential scan.** The collector calls `redact_credentials`
 (`src/kiro_crew/security/redaction.py`) inside `always_scan()`
@@ -247,17 +253,22 @@ What fixes each error measured in section 2:
 | Heard | Meant | Fixed by |
 |---|---|---|
 | `iceberg` | `Iceberg` | Tier A, once learned |
-| `Aceberg`, `isberg` | `Iceberg` | Tier B, once learned |
+| `Aceberg`, `isberg` | `Iceberg` | Tier B, once learned. Tier B is Phase 3, which is not yet accepted |
 | `isper` | `Iceberg` | An alias added by hand |
 | `靠面` | `commit` | An alias added by hand |
 | `Catapult` | `catalog` | An alias added by hand |
 | `SPECT` | `spec` | An alias added by hand |
 | A whole sentence returned as English | | Nothing here; it is a recogniser error |
 
-Learning is in two rows of this table, both for `Iceberg`, and a person can get the
-same result by adding `Iceberg` by hand in Phase 1. `commit`, `catalog` and `spec`
-are common English words, so they are never learned (section 5.1), and each of
-their errors is fixed by an alias, which is always added by hand.
+Learning is in two rows of this table, both for `Iceberg`. Learning only puts the
+term in the list; a tier does the correction. The first row needs Tier A (Phase 2).
+The second needs Tier B, which is Phase 3: it is blocked on open question 1 and not
+yet accepted, so until it ships a learned `Iceberg` does not fix `Aceberg` or
+`isberg`.
+A person can get the same result without learning by adding `Iceberg` by hand in
+Phase 1. `commit`, `catalog` and `spec` are common English words, so they are never
+learned (section 5.1), and each of their errors is fixed by an alias, which is
+always added by hand.
 
 ### 5.4 Settings
 
