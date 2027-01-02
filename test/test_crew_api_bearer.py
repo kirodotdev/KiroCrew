@@ -225,6 +225,8 @@ def _tailnet(_floor_monkeypatch):
     _floor_monkeypatch.delenv("KIROCREW_SHARED_CREW_PREVIEW", raising=False)
     _floor_monkeypatch.setattr(tailnet, "IS_POSIX", True)
     _floor_monkeypatch.setattr(tailnet, "_run_json_detail", MagicMock(side_effect=whois))
+    # With a trusted CLI, a missing answer never asks this machine's own daemon socket.
+    _floor_monkeypatch.setattr(tailnet, "_cli_path", lambda: "/usr/bin/tailscale")
     tailnet._whois_cache.clear()
     ta._state.clear_all()
     yield

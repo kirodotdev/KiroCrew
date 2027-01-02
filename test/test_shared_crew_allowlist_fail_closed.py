@@ -62,6 +62,8 @@ def _isolated(tmp_path, _floor_monkeypatch):
         return {"Node": {"Name": hit[1]}, "UserProfile": {"LoginName": hit[0]}}, False
 
     monkeypatch.setattr(tailnet, "_run_json_detail", MagicMock(side_effect=whois))
+    # With a trusted CLI, a missing answer never asks this machine's own daemon socket.
+    monkeypatch.setattr(tailnet, "_cli_path", lambda: "/usr/bin/tailscale")
     yield
     ta._state.clear_all()
     tailnet._whois_cache.clear()
