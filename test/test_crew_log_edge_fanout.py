@@ -12,7 +12,7 @@ import threading
 from unittest.mock import patch
 
 import pytest
-from crew_log_drain import assert_drained, unsync_appends
+from crew_log_drain import assert_drained
 
 from kiro_crew.crew_log import CrewLog, crew_log_path, emit
 
@@ -71,8 +71,8 @@ class TestBurstFanout:
     N_SESSIONS = 20
     ENTRIES_PER = 5
 
-    def test_burst_no_drops_and_accounting_correct(self, monkeypatch):
-        unsync_appends(monkeypatch)  # the records are the subject, not their durability
+    @pytest.mark.usefixtures("no_disk_sync")
+    def test_burst_no_drops_and_accounting_correct(self):
         sessions = [_sid(i) for i in range(self.N_SESSIONS)]
         for sid in sessions:
             _open(sid)
@@ -256,8 +256,8 @@ class TestShutdownDrainsAll:
             assert len(started) == 2, f"{sid}: expected 2 turn/started"
             assert len(completed) == 2, f"{sid}: expected 2 turn/completed"
 
-    def test_shutdown_after_burst_nothing_lost(self, monkeypatch):
-        unsync_appends(monkeypatch)  # the records are the subject, not their durability
+    @pytest.mark.usefixtures("no_disk_sync")
+    def test_shutdown_after_burst_nothing_lost(self):
         sessions = [_sid(500 + i) for i in range(10)]
         for sid in sessions:
             _open(sid)
