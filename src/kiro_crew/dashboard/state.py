@@ -365,6 +365,8 @@ from kiro_crew.dashboard.state_parts.slots_frame import (  # noqa: E402,F401 -- 
     _slots_broadcast_interval_for,
     _slots_serialization_note,
     _slots_ws_frame,
+    serialize_some_slots,
+    visibility_fields,
 )
 from kiro_crew.dashboard.state_parts.slots_push import (  # noqa: E402,F401 -- re-exported; see state_parts
     _DEFERRED_SLOTS_FLUSH_DELAY_S,

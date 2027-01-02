@@ -119,12 +119,25 @@ def world(monkeypatch) -> SimpleNamespace:
     async def _shared(state, *, include_check_status=False, dashboard_user=False):
         return [dict(row) for row in seen.rows]
 
+    def _serialize(slot, **_: Any) -> dict[str, Any]:
+        return dict(next(row for row in seen.rows if row["key"] == slot.key))
+
+    # The chat list's rows; one chat's read judges each slot and builds its own.
     monkeypatch.setattr(slot_list_pass, "shared_slot_list", _shared)
+    monkeypatch.setattr(
+        rows_mod, "visibility_fields", lambda _state, slots: [_serialize(slot) for slot in slots]
+    )
     monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", lambda: False)
     monkeypatch.setattr("kiro_crew.dashboard.token_secret._get_secret", lambda: _SECRET)
     seen.audit = Mock(spec=["log_api_access"])
     monkeypatch.setattr(crew_api_conversations, "sel", lambda: seen.audit)
-    seen.state = _State(owner_id=OWNER, _slots=seen.slots, conversation_log=None)
+    seen.state = _State(
+        owner_id=OWNER,
+        _slots=seen.slots,
+        conversation_log=None,
+        serialize_slot=_serialize,
+        _drop_orphaned_mcp_report=lambda _slot: None,
+    )
     seen.chat = rows_mod.chat_id(rows_mod.id_key(_SECRET), "dashboard:c1")
     seen.hidden = rows_mod.chat_id(rows_mod.id_key(_SECRET), "dashboard:secret")
     return seen
@@ -552,17 +565,16 @@ def _written_roles() -> set[str]:
 
 
 @pytest.mark.asyncio
-async def test_rows_behind_a_cron_tabs_display_floor_are_not_listed(world, monkeypatch) -> None:
-    from kiro_crew.dashboard import chat_utils_slots
-
-    monkeypatch.setattr(chat_utils_slots, "slot_history_key", lambda slot: "cron:job-1")
+async def test_rows_behind_a_cron_tabs_display_floor_are_not_listed(world) -> None:
+    world.slots["c1"].linked_session_key = world.rows[0]["history_key"] = "cron:job-1"
+    chat = rows_mod.chat_id(rows_mod.id_key(_SECRET), "cron:job-1")
     world.state.conversation_log = SimpleNamespace(
         get_metadata_status=lambda key: ({"display_floor": "2026-12-15T10:00:08"}, True),
         derive_messages_chained_full_with_keys=lambda key: ([], (key,)),
     )
     slot = world.slots["c1"]
     slot.messages = [*_transcript(), _msg("user", "fresh", "m-20"), _msg("assistant", "ok", "m-21")]
-    _, body = await _read(world, world.chat, "order=asc")
+    _, body = await _read(world, chat, "order=asc")
     assert _texts(body) == ["fresh", "ok"]
 
 

@@ -46,7 +46,11 @@ from typing import Any, Final
 from kiro_crew.dashboard.crew_api_app_turn import gone_grant_claim
 from kiro_crew.dashboard.crew_api_chat_names import ID_PREFIX, OBJECT
 from kiro_crew.dashboard.nest_parent import is_nest_edge
-from kiro_crew.dashboard.state import NEW_SESSION_TITLE
+from kiro_crew.dashboard.state import (
+    NEW_SESSION_TITLE,
+    serialize_some_slots,
+    visibility_fields,
+)
 from kiro_crew.imessage.plaintext import _grapheme_boundary
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
@@ -97,6 +101,33 @@ def chat_id(key: bytes, history_key: str) -> str:
     """The chat id of the chat whose history key is *history_key*."""
     digest = hmac.new(key, history_key.encode("utf-8", "surrogatepass"), hashlib.sha256)
     return ID_PREFIX + digest.hexdigest()[:_ID_HEX]
+
+
+def rows_named(
+    state: Any, key: bytes, chat: str, *, shown: Callable[[Mapping[str, Any], Any], bool]
+) -> list[tuple[dict[str, Any], Any]]:
+    """The sidebar row and the live slot of each open chat whose id is *chat* and that
+    *shown* lets the caller see, in the list's order: none for any other id, and more than
+    one when slots share a transcript.
+
+    *shown* is the list's own check, :func:`listed` or ``crew_api_app_chats.own_chat``. It
+    is asked of every open chat, whatever *chat* is, with the row's fields it reads
+    (``visibility_fields``), and every open chat's id is compared. A row is built only for a
+    chat that passes both, so an open chat the caller may not see costs what an id no chat
+    has costs. The list's own pass builds it and leaves out the slots the list leaves out.
+    On the loop, with no await: the slots are read where they change.
+
+    The row is for finding the chat. Its text is not for an answer: it is not built under
+    ``always_scan``, as the rows of ``slot_list_pass.shared_slot_list`` are."""
+    wanted = chat.encode()
+    slots = list(state._slots.values())
+    named = []
+    for fields, slot in zip(visibility_fields(state, slots), slots, strict=True):
+        visible = shown(fields, slot)
+        same = hmac.compare_digest(chat_id(key, fields["history_key"]).encode(), wanted)
+        if visible and same:
+            named.append(slot)
+    return [(row, state._slots[row["key"]]) for row in serialize_some_slots(state, named)]
 
 
 def redacted_title(value: object) -> str | None:

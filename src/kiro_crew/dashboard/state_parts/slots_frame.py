@@ -32,6 +32,7 @@ from aiohttp import web
 from kiro_crew.dashboard.nest_parent import witnessed_nest_parent
 from kiro_crew.dashboard.ready_worker import unlisted as unlisted_ready_workers
 from kiro_crew.dashboard.slack_session_list import slack_row_stamper
+from kiro_crew.dashboard.slot_projection import _history_key
 from kiro_crew.dashboard.slot_read_state import read_state_of
 from kiro_crew.dashboard.slot_row_memo import ROW_MEMO, RowMemoContext
 from kiro_crew.dashboard.state_parts.slot_directory import _is_genuine_slack_link
@@ -1171,6 +1172,48 @@ def serialize_slots(
         include_check_status=include_check_status,
         dashboard_user=dashboard_user,
     )
+
+
+def serialize_some_slots(state: DashboardState, slots: list[_ChatSlot]) -> list[dict]:
+    """The rows :func:`serialize_slots` builds for *slots*, with the slots it skips left out.
+
+    Without the fields its whole-list steps add (:func:`_finish_rows`), so the cost follows
+    *slots* and not the number of open chats.
+    """
+    out: list[dict] = []
+    for _ in _build_rows(state, slots, out, {}, include_check_status=False, dashboard_user=False):
+        pass
+    return out
+
+
+def visibility_fields(state: DashboardState, slots: list[_ChatSlot]) -> list[dict[str, Any]]:
+    """Of each of *slots*, the fields of its row that say who may see the chat, without
+    building the row: each is read where :func:`serialize_slot` reads it."""
+    # circular import: chat_utils imports this module at load time.
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+
+    token = ROW_MEMO.set(_row_memo_context(state))
+    try:
+        fields = []
+        for slot in slots:
+            origin_channel = origin_thread_ts = ""
+            # Only a session of Slack's own has an origin thread (``_build_slot_links``), so
+            # no other chat's links are read.
+            if channel_namespace_of(effective_session_key(slot)) == SLACK_NAMESPACE:
+                origin_channel, origin_thread_ts = _slot_link_projection(state, slot)[4]
+            fields.append(
+                {
+                    "key": slot.key,
+                    "history_key": _history_key(slot),
+                    "memory_mode": slot.memory_mode,
+                    "app": slot._app,
+                    "slack_origin_channel": origin_channel,
+                    "slack_origin_thread_ts": origin_thread_ts,
+                }
+            )
+        return fields
+    finally:
+        ROW_MEMO.reset(token)
 
 
 #: How long a yielding pass builds rows before it lets the loop run.
