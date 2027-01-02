@@ -32,6 +32,7 @@ from pathlib import Path, PurePath
 from types import ModuleType
 from typing import IO, Any, cast
 
+from kiro_crew.config import loader as config_loader
 from kiro_crew.cron_service.store_location import component_source
 from kiro_crew.member_memory_backup import hold_stores_for_read
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
@@ -167,6 +168,86 @@ def _refuse_if_replaced(rel: PurePath, src: Path, checked: os.stat_result) -> No
     """Fail the export unless *src* is still the file the walk *checked*."""
     if not os.path.samestat(checked, os.lstat(src)):
         raise OSError(f"{rel.as_posix()} was replaced while it was copied; export again")
+
+
+_same_file = os.path.samefile
+
+
+def _listed_spelling(parent: str, parts: tuple[str, ...]) -> tuple[str, ...]:
+    """*parts* below *parent* as the walk lists them; *parts* itself when that fails.
+
+    On a case-insensitive volume a configured ``Project`` is the folder listed as
+    ``project``: take the exact name, else the one case-insensitive match the volume
+    says is the same folder.
+    """
+    listed: list[str] = []
+    for part in parts:
+        try:
+            names = os.listdir(parent)
+            if part not in names:
+                matches = [n for n in names if n.casefold() == part.casefold()]
+                if len(matches) != 1 or not _same_file(
+                    os.path.join(parent, matches[0]), os.path.join(parent, part)
+                ):
+                    return parts
+                part = matches[0]
+        except OSError:
+            return parts
+        listed.append(part)
+        parent = os.path.join(parent, part)
+    return tuple(listed)
+
+
+def _walked_parts(mc_real: str, path: Callable[[], str]) -> tuple[str, ...] | None:
+    """*path*'s parts below the data home, spelled as the walk lists them, else ``None``.
+
+    ``None`` when *path* cannot be resolved or does not sit in a walked tree. The walk names
+    each tree by its literal spelling, whatever the volume holds.
+    """
+    try:
+        rel = PurePath(os.path.realpath(path())).relative_to(mc_real)
+    except (OSError, ValueError, RuntimeError):
+        return None
+    if not rel.parts:
+        return None
+    walked = ("workspace", "plan_memory", "skills")
+    tree = next((t for t in walked if t.casefold() == rel.parts[0].casefold()), None)
+    if tree is None:
+        return None
+    if tree != rel.parts[0]:
+        try:
+            if not _same_file(os.path.join(mc_real, tree), os.path.join(mc_real, rel.parts[0])):
+                return None
+        except OSError:
+            return None
+    return (tree, *_listed_spelling(os.path.join(mc_real, tree), rel.parts[1:]))
+
+
+def _runtime_outbox(mc_real: str) -> tuple[str, ...] | None:
+    """The runtime outbox's parts below the data home when a walk reaches it, else ``None``.
+
+    The outbox is ``workspace_root()/outbox``. By default that root sits outside the data
+    home, but ``KIROCREW_WORKSPACE`` or a saved ``workspace_dir`` can put it in a walked
+    tree. Only the root is resolved, once, before the walk, so the keep filters stay
+    lexical; ``outbox`` is joined to it unresolved, because a link there names a folder
+    the walk reaches on its own path and must not be read as the outbox. The
+    ``memory_stores/`` walk needs no such guard: `_keep_store_for_export` judges a store's
+    contents by the any-depth rules.
+    """
+    root = _walked_parts(mc_real, lambda: os.fspath(config_loader.workspace_root(create=False)))
+    return None if root is None else (*root, config_loader.OUTBOX_DIR_NAME)
+
+
+def _without_outbox(
+    outbox: tuple[str, ...] | None, keep: Callable[[PurePath], bool]
+) -> Callable[[PurePath], bool]:
+    """*keep*, also refusing every file below *outbox* (never a file named like it)."""
+    if outbox is None:
+        return keep
+    n = len(outbox)
+    return lambda member: not (len(member.parts) > n and member.parts[:n] == outbox) and keep(
+        member
+    )
 
 
 def _database_sidecars(src: Path) -> dict[str, os.stat_result]:
@@ -313,10 +394,12 @@ def _build_export_zip(
     # A memory-only export walks only the memory half of the workspace; its
     # files still count as ``workspace_files`` so the import preview reads them.
     trees = _pf.MEMORY_ONLY_TREES if memory_only else ("workspace", "plan_memory", "skills")
+    outbox = _runtime_outbox(mc_real)
+    keep = _without_outbox(outbox, _keep_tree_member)
     for dirname in trees:
         count = -len(databases)
         for rel, fd in _pf._walk_contained(
-            mc_real, PurePath(dirname), _keep_tree_member, on_database=add_database
+            mc_real, PurePath(dirname), keep, on_database=add_database
         ):
             try:
                 # A zip member name is POSIX-separated by spec; ``as_posix()`` keeps
@@ -477,9 +560,11 @@ def _measure_nonsession_footprint(
         nbytes += _pf._sqlite_logical_size(src)
 
     trees = _pf.MEMORY_ONLY_TREES if memory_only else ("workspace", "plan_memory", "skills")
+    outbox = _runtime_outbox(mc_real)
+    keep = _without_outbox(outbox, _keep_tree_member)
     for dirname in trees:
         for _rel, fd in _pf._walk_contained(
-            mc_real, PurePath(dirname), _keep_tree_member, on_database=measure_database
+            mc_real, PurePath(dirname), keep, on_database=measure_database
         ):
             try:
                 members += 1
