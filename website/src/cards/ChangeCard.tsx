@@ -91,7 +91,7 @@ function widenText(card: Card): string {
   return i18nT('components.changeCards.risk_widen')
 }
 
-interface ChangeCardProps {
+export interface ChangeCardProps {
   card: Card
   store: (c: Card | null) => void
   refresh: () => void

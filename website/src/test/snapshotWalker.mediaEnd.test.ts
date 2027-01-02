@@ -16,18 +16,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const HARNESS_DIR = join(__dirname, '../../../src/kiro_crew/browser_harness')
 
-function walkerSource(): string {
-  const lines = readFileSync(join(HARNESS_DIR, 'snapshot_walker.js'), 'utf8').split('\n')
+function source(name: string): string {
+  const lines = readFileSync(join(HARNESS_DIR, name), 'utf8').split('\n')
   while (lines.length && (!lines[0].trim() || lines[0].trimStart().startsWith('//'))) lines.shift()
   return lines.join('\n').trim()
 }
 
 type Media = { ok: boolean; center: number[] | null; ended: boolean; endId: string | null; paused: boolean; duration: number | null }
-/** One evaluation of the walker per read, as the gateway makes it. */
+/** One evaluation of the walker per read, as the gateway makes it, in a document that has its media half. */
 const read = () => {
   const spy = vi.spyOn(window, 'addEventListener')
   try {
-    return (new Function(`return (${walkerSource()})`)() as { media: (a: string) => Media }).media('state')
+    new Function(source('snapshot_walker_media.js'))()
+    return (new Function(`return (${source('snapshot_walker.js')})`)() as { media: (a: string) => Media }).media('state')
   } finally {
     for (const [type, listener, options] of spy.mock.calls) if (listener) added.push([type, listener, options])
     spy.mockRestore()

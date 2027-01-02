@@ -412,7 +412,9 @@ async def _resume_candidates(
                 allow_restored_queue=True,
                 below_wakes=user_origin,
                 extra_meta={START_BACKGROUND_META_KEY: True},
-                replaced=lambda: _ch._slot_replaced_while_queued(
+                # Or let go meanwhile (``restart_resume.let_go``).
+                replaced=lambda: name not in waiting
+                or _ch._slot_replaced_while_queued(
                     state, slot, name, claims, "chat.slots_resume_all"
                 ),
             )

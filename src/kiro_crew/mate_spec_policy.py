@@ -113,6 +113,51 @@ def policy_of(spec: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def unheld_policy(
+    spec: dict[str, Any], base: dict[str, Any] | None, backend: str
+) -> dict[str, Any]:
+    """:func:`policy_of` *spec* less what the worker base *base* holds and *backend* runs.
+
+    A hook, rule or tool setting the file repeats from the base asks *backend* for
+    nothing the base does not, but only where *backend* runs that entry: the
+    rest is the file's own policy, for *backend* to apply or refuse. On KAS that
+    is every held entry; elsewhere it is only a held hook on an event Crew fires
+    there (:func:`_held_where_run`), so a repeated check, rule or tool setting
+    that would go unenforced still counts. *base* ``None`` (unread) judges the
+    whole policy.
+    """
+    policy = policy_of(spec)
+    if base is None:
+        return policy
+    if applies_spec_policy(backend):
+        return without_held(policy, base)
+    return without_held(policy, _held_where_run(base, backend))
+
+
+def _held_where_run(base: dict[str, Any], backend: str) -> dict[str, Any]:
+    """The part of *base*'s policy a crewmate's worker on *backend* runs: hooks only.
+
+    All of *base*'s hook events where Crew fires every spec hook, the ones that
+    cannot refuse a call where it fires only those, and nothing elsewhere. No
+    backend but KAS applies ``permissions`` or ``toolsSettings``.
+    """
+    from kiro_crew.agent_sdk.capabilities import capabilities_for
+    from kiro_crew.agent_sdk.spec_hooks import _OBJECT_EVENT_TO_HOOK_EVENT, OBSERVER_HOOK_EVENTS
+
+    hooks = _dicts(base.get("hooks"))
+    if capabilities_for(backend).crew_fires_spec_hooks:
+        return {"hooks": hooks}
+    if capabilities_for(backend).crew_fires_spec_observer_hooks:
+        return {
+            "hooks": {
+                event: entries
+                for event, entries in hooks.items()
+                if _OBJECT_EVENT_TO_HOOK_EVENT.get(event) in OBSERVER_HOOK_EVENTS
+            }
+        }
+    return {}
+
+
 def without_held(policy: dict[str, Any], base: dict[str, Any]) -> dict[str, Any]:
     """*policy* less every hook, permission rule and tool setting *base* already holds.
 

@@ -37,28 +37,129 @@ replacement, and the fallback when `ResizeObserver` is unavailable.
 
 The main chat, split pane and crew window use `KeyboardChatViewport` on touch
 devices. Its outer slot follows native shell geometry; its inner height is the
-single keyboard boundary for BOTH transcript and composer. Lock that inner
-height on focus, before a native resize can clamp the transcript's scrollTop.
-An endpoint-only keyboard change of at least 80 CSS px gets a 200 ms
-non-bouncing Framer Motion tween. Small native animation steps continue directly;
-reduced motion and width changes apply the new height immediately. Round height
-to whole CSS pixels so it matches the scroller's clientHeight.
-With the keyboard open in portrait, reserve 20 CSS px below the shared viewport.
-Use screen orientation, not the keyboard-reduced viewport shape, to remove that
-clearance in landscape. Remove clearance on blur even if the page stays shorter
-after rotation; include that 20 px change in the closing tween so both composer
-and transcript stay aligned. Track viewport width changes separately from pane
-width changes, since rotation events can arrive in different frames. After blur,
-follow the page height and refresh the resting viewport height; an old landscape
-visual viewport must not keep a closed portrait chat half-height.
+single keyboard boundary for BOTH transcript and composer.
+
+**The inner box has a height of its own only while a field in it has focus or it
+is moving.** At rest the stylesheet sizes it, so a lost or late viewport event
+cannot leave a gap below the composer. While it is held above a keyboard, one
+250 ms check reads the viewport again, because iOS can close the keyboard with
+the field still focused and send no last event.
+
+**One layout per keyboard move.** A keyboard change of at least 80 CSS px lays the
+pane out once, at the taller of the two heights, and slides one box with
+`translate`: `[data-keyboard-slide]` (`KeyboardSlide`), which holds both
+`[data-keyboard-messages]` and `[data-keyboard-dock]`. Two boxes moved in one frame can
+reach the screen a frame apart. The two move on their own only where the messages do not
+go all of the way: a reader above the tail, or a chat too short to scroll. A list that
+counts its tail from another depth than 100 px gives it, as `data-keyboard-messages="48"`. The message
+box of an opening chat, `[data-keyboard-cover]`, lies over that box and makes the
+composer's move.
+When they arrive, the final height, the scroll offset and the end of the slide
+land in the same task. The curve is the iOS keyboard's own spring, and a change
+halfway carries on from the current position and speed. The outer box of
+`KeyboardSlide` stands still and clips the slide, so messages pass under the header
+and never over it; a new host must put it below its header. Small native
+animation steps continue directly; reduced motion and width changes apply the
+new height immediately.
+
+The slide follows what the scroller itself would do: a transcript at the bottom
+stays on the composer, a reader above the tail keeps their row still, and a chat
+too short to scroll moves only by what no longer fits. The hook writes
+`scrollTop` only where the height changes, to the offset the browser or the
+virtualizer would reach anyway.
+
+**A decision card's reply box moves on the same spring.** The open card stands on the
+keyboard, so the tray (`decisionCards/tray/DecisionTray.tsx`) moves it with the curve, the
+start time and the stored keyboard height of the hook above (`keyboardPace` in `tray/pace.ts`).
+The chat under the card keeps its full height meanwhile.
+
+**A tap on the composer must not pan the page.** iOS scrolls the page up to show a
+focused field before it reports the keyboard. `utils/focusWithoutPan.ts` focuses
+the field while it is placed above the screen, inside the tap. It does so for the
+chat composer and the reply box of a decision card only. If the field does not take focus, the same tap goes on to the
+phone. If no keyboard follows, the next tap does. Either way the phone handles
+every later tap itself until the page is loaded again.
+
+**The slide is handed to the phone at the tap, and sets off when the keyboard does.** The
+keyboard starts about 0.1 s after the tap. The height of the last keyboard at this width
+and the time it took to start are remembered (`mc-keyboard-size`), so the slide is ready
+before the page hears of the keyboard. On a phone with no record yet, the keyboard is taken
+to be a little lower than any that was measured, and the rest of the way is added once the
+page is laid out for it. A tablet gets no such guess, and neither does a phone where a tap
+brought no keyboard: there the slide starts when the page is laid out.
+
+The remembered time is only a start: the real one differs from tap to tap. iOS gives the
+page no frame from the tap until the keyboard is about to move, so the first frame after
+that pause sets the clock (`utils/keyboardStart.ts`). The page being laid out short a few
+frames later puts it right once more. A slide already in sight goes over to the new time
+bit by bit (`turnedOver`), never in one step and never back. After its first 60 ms the
+way up runs up to 10 ms behind the keyboard (`easing`), because on a phone it was seen
+ahead of it there.
+
+**iOS lays the page out short as the keyboard sets off.** With
+`interactive-widget=resizes-content` a recent WebKit gives the page its final height at
+once and sends the event later. Left alone, the `100dvh` app frame would cut the
+composer and the messages off above a keyboard that is still on its way. The hook holds
+`[data-testid="app-frame"]` at its resting height from the tap until the keyboard has
+gone, and reads the page's own height from a hidden `100dvh` probe. The frame's height
+must come from a class: the hook clears the inline one when it lets go. If no keyboard
+comes the frame is let go within a second.
+
+**The message list reaches down behind the keyboard.** So no bare page shows where the
+keyboard has yet to come or has already left. `utils/keyboardCover.ts` lets the list go
+that much further down and leaves the same room empty at its end, so its scroll offset
+and its distance from the end stay what they were. `KeyboardGround`, the first thing in
+the dock, carries the page's colour on from the composer's end, so no message shows between
+the composer and the keyboard. It is always there and hangs on no state: with no keyboard
+it is past the end of the chat, which cuts it off. Code that needs the part people can
+see must read `visibleHeight(scroller)`, not `clientHeight`.
+
+**Pictures and videos in the messages keep their size.** With a keyboard up iOS counts
+every `vh`, `svh`, `lvh` and `dvh` by the page it leaves. Their greatest height goes by
+`--rest-vh`, 1% of the page with no keyboard, which the hook sets. It is taken away when the
+page's width changes, until the new height is measured. A new height limit in a message uses
+`calc(60*var(--rest-vh,1vh))`, not `60vh`.
+
+**On the way down the composer is drawn frame by frame** (`Descent` in
+`utils/keyboardSpring.ts`). As its keyboard leaves, iOS shows none of the page's frames
+until the page has its full height back, and it may or may not run the page meanwhile. An
+animation on the page's clock would come back a long way down, in one jump. So the box
+waits where it is until then, for 100 ms at most, and goes after the keyboard on one short
+curve of about seven frames: most of the way at once, then less in each frame, never below
+the keyboard. The curve counts the frames drawn, not the time. A longer gap between two
+frames later on is made up for in the same way.
+
+**What follows the viewport must not draw while the box slides.** The side drawers read it
+only while they are there: `useVisualViewport(watch)`.
+
+iOS draws the caret itself and moves it only after a layout or a finished animation, so
+the caret is transparent while its field slides. The pinned message waits for the end
+of the slide (`markSlideSettling`).
+
+`useKeyboardViewportReset` must never undo a scroll at once
+while a field has focus: iOS adds that jump to its own running animation and the
+whole page drops, then slides back.
+
+A page that is laid out above its keyboard has nothing to scroll to. So once the keyboard
+is up, `useKeyboardChatViewport` puts back a page the phone has moved, and goes on looking
+after the page is turned, when the app frame is no longer held.
+
+iOS leaves as much room over its keys as under them. So with a keyboard up, the last
+thing the composer shows stands at the very end of the visible page, and the empty room
+below it (`utils/composerFoot.ts`) goes on behind the keyboard. At rest nothing changes.
+It is the same after a turn, when the frame is not held: a page much shorter than the
+screen tells of the keyboard then (`isShort`), and the frame goes on below
+the page by that much (`reachDown`) until the keyboard is away.
+The keyboard first travels past the browser's bottom bar, so the composer sets off when
+the keyboard reaches it (`below`). Track viewport width changes separately from pane width changes,
+since rotation events can arrive in different frames. After blur, follow the page
+height and refresh the resting viewport height; an old landscape visual viewport
+must not keep a closed portrait chat half-height.
 
 The context disables extra composer padding inside this viewport. A later shell
-resize cannot double-lift it or change the list's height independently. The virtualizer retains ownership of scrolling: following
-stays following, and a reader above the tail keeps their anchor. No row transforms
-or new scrollTop writes are involved. Pinch zoom releases the height override,
-and returning to normal scale restores keyboard sizing. Cleanup cancels the
-tween and releases the override. `useKeyboardChatViewport.test.tsx` covers these
-transitions; browser replay also mounts the real virtualizer and scroll shell.
+resize cannot double-lift it or change the list's height independently. Pinch zoom
+releases the height override, and returning to normal scale restores keyboard
+sizing. `useKeyboardChatViewport.test.tsx` covers these transitions.
 Standalone composers retain `useKeyboardLift` as their fallback, including the
 terminal's existing lift path.
 

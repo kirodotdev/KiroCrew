@@ -32,7 +32,7 @@ export const shownAnswers = (answers: DecisionAnswer[]): DecisionAnswer[] => (an
  * counts by where the card was when it came down, so one that came down early does not count when it lifts.
  * Nor does the second click of a double one, or a key held down, which would go on into the next card.
  */
-function useMeant(still: () => boolean) {
+export function useMeant(still: () => boolean) {
   const down = useRef<boolean | null>(null)
   return {
     guard: {

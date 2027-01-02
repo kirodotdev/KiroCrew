@@ -190,7 +190,7 @@ def perform_action(
         noun, past = _ACTION_WORDS[wanted]
         deadline = self._deadline()
         with self._client(deadline) as client:
-            _refs, ref, node = self._resolve(app, rec, client, for_write=True, deadline=deadline)
+            refs, ref, node = self._resolve(app, rec, client, for_write=True, deadline=deadline)
             ladder = atspi_actions.ladder_for(wanted, node)
             name = (
                 atspi_actions.do_ladder(
@@ -198,6 +198,7 @@ def perform_action(
                     ref,
                     node,
                     ladder,
+                    toolkit=refs.toolkit,
                     verb=noun,
                     index=rec.index,
                     app_label=label,

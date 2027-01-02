@@ -46,6 +46,10 @@ FIELDS = {
     "an id": ('<input id="user">', 0),
     "autocomplete": ('<input autocomplete="username">', 0),
     "a label by its id": ('<label for="t">Town</label><input id="t">', 0),
+    "a login name": ('<input name="username">', 0),
+    "a word that says nothing beside a name": ('<input name="value" id="username">', 0),
+    "such a word and autocomplete": ('<input name="value" autocomplete="username">', 0),
+    "such a word in a name": ('<input name="valueDate"><input id="input-1">', 0),
     # "on" and "off" are settings of autocomplete only.
     "named on": ('<input name="on">', 0),
     "named off": ('<input id="off">', 0),
@@ -56,6 +60,9 @@ FIELDS = {
     "a label around it": ("<label>Town<input></label>", 1),
     # What names nothing.
     "blank names": ('<input name="" id=" " placeholder="">', 1),
+    "a name that says nothing": ('<input name="value">', 1),
+    "an id that says nothing": ('<textarea id=" Input "></textarea>', 1),
+    "both say nothing": ('<input name="field" id="value" autocomplete="off">', 1),
     "autocomplete off": ('<input autocomplete="off">', 1),
     "one-letter boxes with names": (
         '<input maxlength="1" name="a"><input maxlength="1" id="b">',

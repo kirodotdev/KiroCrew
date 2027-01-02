@@ -752,11 +752,7 @@ class TaskStore:
     def close(self) -> None:
         with self._lock:
             self._wal_files = None
-            if self._conn is not None:
-                try:
-                    self._conn.close()
-                finally:
-                    self._conn = None
+            self._drop_connection()
         with self._executor_lock:
             executor, self._executor = self._executor, None
         if executor is not None:

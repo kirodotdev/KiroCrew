@@ -77,7 +77,15 @@ _BOTS_CHAT: Final = "bots:chat"
 MEMORY_SETTINGS: Final = ("read", "read_write", "none")
 #: The scopes ``create-remote`` may name, as the route accepts them
 #: (``crew_api_owner_remote.SCOPES``), and the days it accepts.
-REMOTE_SCOPES: Final = ("responses:write", "approvals:answer", "bots:manage", "owner:read")
+REMOTE_SCOPES: Final = (
+    "responses:write",
+    "approvals:answer",
+    "bots:manage",
+    "owner:read",
+    "bots:restart",
+)
+#: Those the route gives only together with ``bots:manage`` (its ``NEEDS_MANAGE``).
+REMOTE_NEEDS_MANAGE: Final = frozenset({"bots:restart"})
 REMOTE_DAYS: Final = 30
 REMOTE_DAYS_MAX: Final = 90
 #: Line and paragraph separators that safe_terminal_line leaves as written.
@@ -97,12 +105,14 @@ _AUDIT_NAME_MAX: Final = 80
 class _Refused(Exception):
     """Why the command stops, as the line it prints. A decision may have been recorded.
 
-    ``reason`` is the audit word of a refused approval (:func:`_approve`).
+    ``reason`` is the audit word of a refused approval (:func:`_approve`), ``code`` the
+    gateway's own word for its refusal.
     """
 
-    def __init__(self, message: str, reason: str = "gateway-unavailable") -> None:
+    def __init__(self, message: str, reason: str = "gateway-unavailable", code: str = "") -> None:
         super().__init__(message)
         self.reason = reason
+        self.code = code
 
 
 def _shown(value: Any) -> str:
@@ -205,6 +215,8 @@ def _call_with(
 ) -> Any:
     data = None if body is None else json.dumps(body).encode("utf-8")
     headers = {"Authorization": f"Bearer {token}"}
+    if path.startswith("/api/"):  # a dashboard route reads the session from its cookie alone
+        headers = {"Cookie": f"mc_token_{port}={token}"}
     if data is not None:
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(
@@ -217,6 +229,7 @@ def _call_with(
         raise _Refused(
             f"gateway refused (HTTP {exc.code} {_shown(code)}): {_shown(message)}",
             _http_failure_reason(exc.code),
+            code,
         ) from exc
 
 

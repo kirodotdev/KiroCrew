@@ -941,6 +941,7 @@ async def _build_board(state: DashboardState, requested: str, key: str, caller: 
     rows: list[dict[str, Any]] = []
     for item in items:
         row = item.to_dict()
+        row.pop("wake_ref", None)  # the owner's alone (``member_goals.wake_spend``)
         row["orphaned"] = work_ledger.is_orphaned(item, conductor_slot_exists=conductor_alive)
         running, closed, looping, held = work_ledger.item_liveness(
             key,

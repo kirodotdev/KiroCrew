@@ -412,6 +412,7 @@ from kiro_crew.dashboard.handlers.messaging import (  # noqa: E402, F401
     api_notification_dnd_put,
     api_notification_feedback,
     api_notification_inbox_dismiss,
+    api_notification_mute,
     api_notification_unack,
     api_notifications,
     api_notifications_ack_all,
@@ -1253,6 +1254,7 @@ from kiro_crew.dashboard.handlers.ssh_auth_sock_consent import (  # noqa: E402, 
 from kiro_crew.dashboard.handlers.tool_grants import (  # noqa: E402, F401
     api_tool_grant_add,
     api_tool_grant_remove,
+    api_tool_grants_later,
     api_tool_grants_list,
 )
 

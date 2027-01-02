@@ -114,8 +114,9 @@ def test_a_wecom_save_takes_user_ids_and_no_conversation() -> None:
     star = bot_channels.parse_request(
         "wecom", {"tokens": {}, "allow_senders": ["*"]}, creating=False
     )
-    with pytest.raises(bot_channels.ChannelRequestError, match="channel"):
+    with pytest.raises(bot_channels.ChannelRequestError) as caught:
         bot_channels.build_entry("wecom", "momo", "Momo", star, now=1.0, rev="r2", current=entry)
+    assert caught.value.code == "invalid_allow_senders"
 
 
 def test_two_bots_on_one_wecom_bot_are_never_grouped_and_the_second_is_held() -> None:

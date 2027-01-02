@@ -16,6 +16,8 @@ import { BotFace, type Bot } from '../BotFace'
 import type { DecisionCard } from '../../api/decisionCards'
 import { cardLook, lookOf } from '../cardLook'
 import { DecisionCardBody } from '../DecisionCardBody'
+import { CommandCardBody } from '../CommandCardBody'
+import { commandOf } from '../useCommandCards'
 import { DoneFace } from './DoneFace'
 import { RIDER, SMALL_H, TICK_DELAY_MS, TICK_DRAW_MS } from './constants'
 import { doneFrame } from './doneFrame'
@@ -55,7 +57,7 @@ export interface TrayCardProps {
   openW: number
   room: number
   titleId: string
-  done: { label: string; declined?: boolean } | null
+  done: { label: string; declined?: boolean; refused?: boolean; over?: boolean; receipt?: ReactNode } | null
   /** The answer last pressed on it, which the gateway would not take. */
   pressed?: string
   /** The answers picked and not sent, by question, for as long as each card waits. */
@@ -180,7 +182,10 @@ export function TrayCard(props: TrayCardProps) {
   // so Send never carries a pick made for the question before it.
   const pickKey = `${card.card_id}:${question}`
   const kept = useRef<{ card: DecisionCard; box: string; name: string; raised: boolean; body: ReactNode } | null>(null), box = `${openW}:${room}`
-  const body = <DecisionCardBody key={question} kept={picks?.get(pickKey)} onPick={id => picks?.set(pickKey, id)} card={card} botName={bot.name} titleId={`${titleId}-${card.card_id}`} evidenceNow={raised || reduced || !showLarge || !!beside} box={box} onAnswer={onAnswer} pressed={pressed} refused={refused} front={stage === 'open'} still={still} />
+  const command = commandOf(card)
+  const body = command
+    ? <CommandCardBody key={question} card={card} command={command} botName={bot.name} titleId={`${titleId}-${card.card_id}`} front={stage === 'open'} still={still} />
+    : <DecisionCardBody key={question} kept={picks?.get(pickKey)} onPick={id => picks?.set(pickKey, id)} card={card} botName={bot.name} titleId={`${titleId}-${card.card_id}`} evidenceNow={raised || reduced || !showLarge || !!beside} box={box} onAnswer={onAnswer} pressed={pressed} refused={refused} front={stage === 'open'} still={still} />
   // Not the open card, it renders again only for a new card, another size or another name, so a press on another card does not pay for it.
   // Its title's id carries the card's own: *titleId* names a place in the row, which another card may take.
   const k = kept.current
@@ -237,7 +242,7 @@ export function TrayCard(props: TrayCardProps) {
           >
             {/* Holds the title's place; the title a person sees is the shared one below. */}
             <span data-title-slot="" className="text-[12px] font-semibold leading-[1.2] truncate opacity-0 font-[family-name:var(--card-title-font,inherit)]">{card.title}</span>
-            {card.subtitle && <span className="text-[10.5px] leading-[1.3] text-muted line-clamp-3 break-words">{card.subtitle}</span>}
+            {card.subtitle && <span className={`text-[10.5px] leading-[1.3] text-muted line-clamp-3 break-words ${command ? 'font-mono whitespace-pre-wrap' : ''}`}>{card.subtitle}</span>}
           </Clickable>
           {mounted && (
             <div
@@ -260,15 +265,15 @@ export function TrayCard(props: TrayCardProps) {
             data-testid="decision-card-shared-title"
             data-shared-title=""
             // The resting place is in classes, so the motion's inline values clear back to it.
-            className="absolute z-[1] left-[10px] right-[10px] top-[20px] text-[12px] leading-[1.2] whitespace-nowrap text-ellipsis pointer-events-none font-semibold text-card-fg overflow-hidden break-words font-[family-name:var(--card-title-font,inherit)]"
+            className={`absolute z-[1] left-[10px] right-[10px] top-[20px] text-[12px] leading-[1.2] whitespace-nowrap text-ellipsis pointer-events-none ${command ? 'font-bold' : 'font-semibold'} text-card-fg overflow-hidden break-words font-[family-name:var(--card-title-font,inherit)]`}
           >
             {card.title}
           </div>
           {/* In a dark dashboard a card keeps its own colours, one tenth darker. */}
-          {lookOf(card) && <div aria-hidden data-testid="decision-card-shade" className="absolute inset-0 z-[2] pointer-events-none [[data-mode=dark]_&]:bg-black/10" />}
+          {lookOf(card) && !command && <div aria-hidden data-testid="decision-card-shade" className="absolute inset-0 z-[2] pointer-events-none [[data-mode=dark]_&]:bg-black/10" />}
           {/* Beside the open card it is part of the dimmed page, its buttons with it: none of them has a look of its own there. How much goes by where the row stands, never on a time of its own. */}
           <div aria-hidden data-testid="decision-card-dim" className={`absolute inset-0 z-[2] pointer-events-none ${DIM}`} style={{ opacity: `var(${BESIDE_VAR}, 0)` }} />
-          {stage === 'done' && done && <DoneFace answer={done.label} botName={bot.name} reduced={reduced} declined={done.declined} />}
+          {stage === 'done' && done && <DoneFace answer={done.label} botName={bot.name} reduced={reduced} declined={done.declined} refused={done.refused} over={done.over} receipt={done.receipt} />}
         </div>
         <div ref={line} aria-hidden data-testid="decision-card-asked" className={`${ASKED_CARD} ${lined ? 'border-danger' : 'border-transparent'}`} style={{ transition: askTurn(reduced, /* phantom-class-ok: a CSS property, not a class */ 'border-color') }} onTransitionEnd={() => { if (!lined) unlight() }} />
       </article>

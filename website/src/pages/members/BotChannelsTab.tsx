@@ -167,7 +167,7 @@ export default function BotChannelsTab({ slug, member, name, onChooseHarness }: 
                   onClick={() => open({ entry: c.entry })}
                   testId={`bot-channel-${c.channel_type}`}
                 />
-                {c.channel_type === 'wecom' && <BotChannelWecomNotes slug={slug} member={member} name={name} connection={c} previewOnNow={previewOn(c.channel_type)} />}
+                {c.channel_type === 'wecom' && <BotChannelWecomNotes slug={slug} member={member} name={name} connection={c} provesLive={data?.proves_live === true} previewOnNow={previewOn(c.channel_type)} />}
               </Fragment>
             ) : (
               // A hand-written entry is listed, not edited.

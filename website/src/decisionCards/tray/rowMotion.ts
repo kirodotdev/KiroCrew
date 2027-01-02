@@ -29,10 +29,10 @@ import {
   at, boxHeight, carry, coverScale, FADE_STEP, gone as wayGone, histSpeed, histSpeedC, look as lookAt, opennessOf, pathTo, phonePack, revealScroll, rowPack, sm, speed, type Path, type RowItem,
 } from './motionFrame'
 import { phoneCentre, phoneRow } from './openFit'
-import { computerPace, letGoPace, phonePace, switchPace, type Pace, type PaceOf } from './pace'
+import { computerPace, drawsFrame, letGoPace, phonePace, switchPace, type Pace, type PaceOf } from './pace'
 import { LAST_WITHDRAW } from './dockReserve'
 import { drawCard, liftCard, readCard, settleCard, type CardDraw, type CardFrame } from './cardFrame'
-import { besideEvidence, clearStretch, drawStretch } from './stretchFace'
+import { besideEvidence, clearStretch, drawFold, drawStretch, layFold, leaveFold, type Fold } from './stretchFace'
 import { drawTray, holdTray, readTray, releaseTray, restLeft, trayEnd, trayLeftAt, trayWidth, type TrayHold } from './trayHold'
 import { stickLeft } from './rowPan'
 import { cutTo, dimmed, shown, uncut } from './cardShown'
@@ -154,7 +154,9 @@ interface Leaver extends Leave {
 }
 
 /** The open card on its way to another height (a keyboard comes or goes): its bottom edge stands, its top edge moves. */
-interface Stretch { id: string; p: CardParts; face: HTMLElement; h: Path; beside: number; resolve: () => void; /** The height its face may have, put back at the end. */ room: string }
+interface Stretch { id: string; p: CardParts; face: HTMLElement; h: Path; beside: number; resolve: () => void; /** The height its face may have, put back at the end. */ room: string; /** Its reply box, on its way with it. */ fold?: Fold | null; /** The cards beside it, which the keyboard gives another height too. */ nextTo: Beside[] }
+/** A card beside the open one on its way to another height with it. *room*: the height its face may have at the end; *drawn*: the one it was given last. */
+interface Beside { k: Peek; face: HTMLElement; from: number; to: number; beside: number; room: string; drawn: string }
 
 /** A card withdrawn while open, whose close has not begun, waits this long at most before it leaves from where it stands. */
 const LEAVE_WAIT_MS = phonePace(false).ms + 400
@@ -903,7 +905,8 @@ export class RowMotion {
     // A card beside the open one is not seen until the row first draws it where it stands
     // (`phoneFrame`); the open card stays drawn.
     const seen = k.id === this.open
-    faces(p, W, W, 0, 1, 1)
+    // An answered card's question stays as gone as it is.
+    faces(p, W, W, 0, p.card.dataset.stage === 'done' ? parseFloat(p.large?.style.opacity || '0') : 1, 1)
     if (!seen) { p.card.style.opacity = '0'; if (p.large) p.large.style.opacity = '0' }
     titleOnHeading(p, ends)
     k.box = { pl: base, cpl: Cp.left, top, w: W, h }
@@ -915,6 +918,8 @@ export class RowMotion {
     this.raf = 0
     this.epoch++
     this.settling = false
+    // No motion takes an open card's way with a keyboard across: its face is at its own size again.
+    if (this.stretching) clearStretch(this.stretching.face)
     this.leaveStretch()
     this.commit(old)
     for (const a of this.rowFades) a.cancel()
@@ -1018,23 +1023,69 @@ export class RowMotion {
   /**
    * The open card *id* to *H* tall, from the height and speed it is drawn at, as a keyboard comes or
    * goes under it: at the tray's own *pace*. One still opening lands first. Its face is laid out at *H* already.
+   * *fold*: its reply box, which opens or shuts on the same way.
    */
-  stretch(host: RowHost, id: string, H: number, pace: Pace): Motion {
+  stretch(host: RowHost, id: string, H: number, pace: Pace, fold?: Fold | null): Motion {
     this.useHost(host, false)
     const T = now(), p = host.fresh(id), face = p?.large, was = this.stretching?.h
     if (!p || !face) return { stop: () => {}, finished: Promise.resolve() }
     const from = this.movers.get(id)?.H ?? parseFloat(p.card.style.height)
-    this.leaveStretch()
+    this.leaveStretch(fold)
     clearStretch(face)
+    const nextTo = !host.reduced ? this.roomsBeside() : []
     let resolve = () => {}
     const finished = new Promise<void>(done => { resolve = done })
-    const own: Stretch = { id, p, face, h: pathTo(T, host.reduced ? 0 : pace.ms, from, H, was ? speed(was, T) : 0, pace.curve), beside: besideEvidence(face), resolve, room: face.style.maxHeight }
+    const own: Stretch = { id, p, face, h: pathTo(T + (pace.wait ?? 0), host.reduced ? 0 : pace.ms, from, H, was ? speed(was, T) : 0, pace.curve), beside: besideEvidence(face), resolve, room: face.style.maxHeight, fold, nextTo }
     this.stretching = own
     this.drawStretch(T)
     this.start()
     this.laidOut()
     return { stop: () => { if (this.stretching === own) this.leaveStretch() }, finished }
   }
+
+  /** The cards beside the open one that have been given another room: how tall each is drawn, and how tall it will be. */
+  private roomsBeside(): Beside[] {
+    const out: Beside[] = []
+    for (const k of this.peeks.values()) {
+      const face = k.p.large
+      if (k.id === this.open || k.gone || !k.box || !face || this.movers.has(k.id)) continue
+      const from = k.box.h, to = this.faceH(k.p)
+      if (Math.abs(to - from) >= 0.5) out.push({ k, face, from, to, beside: besideEvidence(face), room: face.style.maxHeight, drawn: '' })
+    }
+    return out
+  }
+
+  /** The room the open card *id* is on its way to with a keyboard (`stretch`), or none. */
+  stretchRoom(id: string): string | undefined { return this.stretching?.id === id ? this.stretching.room : undefined }
+
+  /** Its face at its own size, to be measured for the room it has been given now. The `stretch` to that goes on from the height it is drawn at. */
+  loosen(): void {
+    const q = this.stretching
+    if (!q) return
+    clearStretch(q.face)
+    // Leaving the way it was on gives the face this room, not the one that was for.
+    q.room = q.face.style.maxHeight
+  }
+
+  /** Its reply box opens or shuts while it is on its way with a keyboard (*fold*): from where both are drawn they go the rest of that way to the height it has then (*tall*). */
+  refold(id: string, fold: Fold, tall: () => number): void {
+    const q = this.stretching
+    if (q?.id !== id) return
+    const T = now(), left = 1 - this.shareOf(q, T), h = at(q.h, T)
+    if (left < 0.001) { clearStretch(q.face); this.leaveStretch(); return }
+    const from = (at0: number, to: number) => to + (at0 - to) / left
+    clearStretch(q.face)
+    q.face.style.maxHeight = q.room
+    layFold(fold)
+    const H = tall()
+    q.beside = besideEvidence(q.face)
+    q.fold = { ...fold, from: from(fold.from, fold.to) }
+    q.h = { ...q.h, from: from(h, H), to: H, v: 0 }
+    this.drawStretch(T)
+  }
+
+  /** How much of its way the stretch has gone, for what goes with it. */
+  private shareOf(q: Stretch, T: number): number { return at({ ...q.h, from: 0, to: 1, v: 0 }, T) }
 
   private drawStretch(T: number): void {
     const q = this.stretching
@@ -1044,7 +1095,11 @@ export class RowMotion {
     const h = at(q.h, T), s = q.p.card.style
     // The whole face is laid out for the height it has now, its answers too: nothing of it stands past the card's edges.
     q.face.style.maxHeight = `${h.toFixed(2)}px`
-    drawStretch(q.face, h, q.beside)
+    const share = this.shareOf(q, T)
+    const folds = q.fold ? q.fold.from + (q.fold.to - q.fold.from) * share : 0
+    if (q.fold) drawFold(q.fold, folds)
+    drawStretch(q.face, h, q.beside + (q.fold ? folds - q.fold.to : 0))
+    for (const b of q.nextTo) this.drawBeside(b, b.from + (b.to - b.from) * share)
     if (wait) return
     s.top = `${(parseFloat(s.top) + parseFloat(s.height) - h).toFixed(2)}px`
     s.height = `${h.toFixed(2)}px`
@@ -1054,11 +1109,31 @@ export class RowMotion {
     this.leaveStretch()
   }
 
-  /** It ends here, or another motion takes the card: its face stays as drawn until that one ends (`finish`). */
-  private leaveStretch(): void {
-    if (!this.stretching) return
-    this.stretching.face.style.maxHeight = this.stretching.room
-    this.stretching.resolve()
+  /** A card beside the open one *h* tall, on the bottom edge it stands on. */
+  private drawBeside(b: Beside, h: number): void {
+    const { k } = b
+    if (!k.box || k.gone || this.peeks.get(k.id) !== k) return
+    b.face.style.maxHeight = `${h.toFixed(2)}px`
+    b.drawn = b.face.style.maxHeight
+    drawStretch(b.face, h, b.beside)
+    k.box.top += k.box.h - h
+    k.box.h = h
+    k.p.card.style.top = `${k.box.top.toFixed(2)}px`
+    k.p.card.style.height = `${h.toFixed(2)}px`
+  }
+
+  /** It ends here, or another motion takes the card: its face stays as drawn until that one ends (`finish`). *fold*: what that one takes on. */
+  private leaveStretch(fold?: Fold | null): void {
+    const q = this.stretching
+    if (!q) return
+    q.face.style.maxHeight = q.room
+    if (q.fold && q.fold.el !== fold?.el) leaveFold(q.fold)
+    // One given yet another room meanwhile keeps that.
+    for (const b of q.nextTo) {
+      if (b.face.style.maxHeight === b.drawn) b.face.style.maxHeight = b.room
+      clearStretch(b.face)
+    }
+    q.resolve()
     this.stretching = null
   }
 
@@ -1141,7 +1216,7 @@ export class RowMotion {
       try { more = this.frame(T) } finally { this.inFrame = false }
       // A stop during the frame ends this clock; a motion asked for after that stop starts its own.
       const stopped = epoch !== this.epoch
-      this.raf = more && !stopped ? requestAnimationFrame(() => { const t = now(); this.closingWaits(t); this.wideWaits(t); run(t) }) : 0
+      this.raf = more && !stopped ? requestAnimationFrame(frame => { drawsFrame(frame); const t = now(); this.closingWaits(t); this.wideWaits(t); run(t) }) : 0
       // What a wide page's press draws is drawn over by the next frame before it is seen: the row is not read for it.
       if (!first || !this.raf || this.host?.narrow) this.host?.drawn?.()
       if (stopped && (this.settling || this.leavers.size > 0)) this.start()

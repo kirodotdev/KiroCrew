@@ -238,6 +238,7 @@ from conftest_opt_in import (  # noqa: E402,F401 -- bound for pytest and importe
     make_escaping_link,
     named_cron_caller,
     no_ambient_kiro_api_key,
+    no_disk_sync,
     nonbundled_python_with_user_site,
     nonbundled_python_without_user_site,
     opened,
@@ -367,6 +368,7 @@ from conftest_resets_acp import (  # noqa: E402,F401 -- bound for pytest and imp
     _reset_kas_parent_notes,
     _reset_kas_secret_storage_unknown_kind_warnings,
     _reset_kas_skill_facts,
+    _reset_last_seen_costs,
     _reset_live_requested_auto_clients,
     _reset_mcp_reinject_load_timed_out,
     _reset_seed_provenance,
@@ -406,6 +408,7 @@ from conftest_resets_apps import (  # noqa: E402,F401 -- bound for pytest and im
 from conftest_resets_artifacts import _forget_artifact_creation_marks  # noqa: E402,F401
 from conftest_resets_artifacts import _forget_masked_artifact_bodies  # noqa: E402,F401
 from conftest_resets_aws_vend import _fresh_aws_vend_state  # noqa: E402,F401
+from conftest_resets_background_pools import _reset_background_pools  # noqa: E402,F401
 from conftest_resets_bot_chat import _fresh_bot_chat_app_tools_state  # noqa: E402,F401
 from conftest_resets_bot_messaging import _forget_running_bot_messaging  # noqa: E402,F401
 from conftest_resets_bot_wake import _reset_grant_wake_slots  # noqa: E402,F401
@@ -652,6 +655,7 @@ from conftest_resets_remote_dispatch import (  # noqa: E402,F401 -- bound for py
     _forget_remote_crew_versions,
 )
 from conftest_resets_remote_share import _reset_remote_mcp_shares  # noqa: E402,F401
+from conftest_resets_remote_woken import _forget_remote_woken_bots  # noqa: E402,F401
 from conftest_resets_required_harness import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_required_harness_session_picks,
 )
@@ -960,6 +964,9 @@ def _empty_spawned_child_attribution(_floor_monkeypatch):
         _floor_monkeypatch.setattr(module, "_retiring_adopted", {})
         _floor_monkeypatch.setattr(module, "_verified_adopted", {})
         _floor_monkeypatch.setattr(module, "_spawned_job_roots", {})
+    shared = sys.modules.get("kiro_crew.dashboard.app_backend_pass")
+    if shared is not None:
+        _floor_monkeypatch.setattr(shared, "_last", None)
 
 
 @per_test_guard
@@ -1581,6 +1588,7 @@ def gateway_posts(request, _floor_monkeypatch):
     from kiro_crew import mcp_core, remote_turn
 
     _floor_monkeypatch.setattr(remote_turn, "_gateway_holds_a_record", lambda: False)
+    _floor_monkeypatch.setattr(remote_turn, "_gateway_limits", lambda _key: False)
     if getattr(request.module, "__name__", "") in _REAL_MCP_POST_MODULES:
 
         def _refuse_network(*args, **kwargs):

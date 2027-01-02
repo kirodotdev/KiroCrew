@@ -860,6 +860,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         boottime_now,
         browser_open_with_user_lookup,
         cancel_wheel_applies_in_flight,
+        current_bundle_command,
         deadline_now,
         ensure_line_buffered_stdout,
         ensure_utf8_console,

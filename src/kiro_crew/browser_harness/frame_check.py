@@ -112,7 +112,7 @@ async def focused_field(ctx: _ops.OpContext, top: dict[str, Any]) -> dict[str, A
             where = {"ref": inner.get("ref"), "frame": inner.get("at")} if inner else where
         # The page around a frame inside a secret field says so; the frame cannot. Of what holds
         # a frame in a closed root no page can tell: what is typed there is kept as a length.
-        if inner is not None and top.get("secretish"):
+        if inner is not None and (top.get("secretish") or top.get("secret")):
             inner = {**inner, "secretish": True, "secret": True}
         elif inner and not top.get("frame") and top.get("tag") not in ("object", "embed"):
             inner = {**inner, "secretish": True}
@@ -217,3 +217,16 @@ async def chooser_address_refusal(ctx: _ops.OpContext, address: Any) -> dict[str
         "the click opened a file picker of a frame of a site this session may not use, so no "
         "file was given to it",
     )
+
+
+async def closed_secrets(ctx: _ops.OpContext, active: Any) -> int | None:
+    """``ops._closed_secrets`` of the tab and of the frame that holds focus (*active*), where it
+    is in another process: the tab's own document ends at that frame."""
+    count, frames = await _ops._closed_secrets(ctx), ctx.frames()
+    at = active.get("at") if isinstance(active, dict) else None
+    if count != 0 or not at or frames is None:
+        return count
+    try:
+        return int(await frames.closed_secrets(at))
+    except Exception:  # noqa: BLE001 - no count: the caller fails closed
+        return None

@@ -98,7 +98,9 @@ def view_of(row: dict[str, Any]) -> NudgeLoop | None:
         monitor.outcome = MonitorOutcome.BLOCKED
         monitor.stopped_reason = str(state.get("reason") or row.get("reason") or "stopped")
     if not pr_watch_gated.is_gated(state):
-        due = monitor.last_observed_at + monitor.cadence_secs if live else 0.0
+        # No observation yet (a new arm, a Restart, a first poll retrying): not known.
+        seen = live and monitor.last_observed_at > 0
+        due = monitor.last_observed_at + monitor.cadence_secs if seen else 0.0
         return NudgeLoop(
             id=row["id"],
             slot_key=slot,
@@ -145,7 +147,8 @@ def view_of(row: dict[str, Any]) -> NudgeLoop | None:
         approval_stalled_at=float((held or {}).get("at") or 0.0),
         consecutive_start_failures=int(loop.consecutive_start_failures),
         consecutive_failed_cycles=int(loop.consecutive_failed_cycles),
-        next_due_ts=(last + monitor.cadence_secs) if running else 0.0,
+        # No tick yet: not known, as for a typed watch with no observation.
+        next_due_ts=(last + monitor.cadence_secs) if running and last > 0 else 0.0,
         goal_token=goal_token(row["id"], loop.message),
         config_generation=int(monitor.config_generation),
         monitor=monitor,

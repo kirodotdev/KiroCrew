@@ -29,7 +29,7 @@ import pytest
 
 from kiro_crew import _process_group_supervisor, platform_compat
 from kiro_crew.acp import client as acp_client
-from kiro_crew.acp import client_lifecycle
+from kiro_crew.acp import client_lifecycle, runtime_tree_kill
 from kiro_crew.acp.client import (
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_KIRO,
@@ -182,6 +182,29 @@ async def test_shutdown_lets_the_agent_remove_its_lock(started, monkeypatch):
 
     assert not lock.exists(), "the agent was killed before it could remove its lock"
     assert proc.returncode == 0, "the agent exited on the stdin close, it was not killed"
+
+
+@pytest.mark.skipif(not platform_compat.IS_LINUX, reason="the leftover read is Linux-only")
+@pytest.mark.parametrize("refused", [True, False])
+@pytest.mark.asyncio
+async def test_a_job_that_could_not_be_ended_leaves_the_shutdown_unconfirmed(
+    started, monkeypatch, refused: bool
+):
+    """The verdict of a shutdown covers the job the agent's shell left in its session."""
+    if not refused and not _process_group_supervisor.can_reap():
+        pytest.skip("this kernel pins no process, so no job can be ended")
+    monkeypatch.setattr(client_lifecycle, "_EOF_EXIT_GRACE_SECS", FALLBACK_TIMEOUT_SECS)
+    if refused:
+        monkeypatch.setattr(runtime_tree_kill, "end_session_leftovers", lambda *a, **k: 0)
+    client, proc, _, (job,) = await started("session")
+    job_start = platform_compat.get_process_start_id(job)
+
+    await client.shutdown()
+
+    assert proc.returncode is not None
+    assert _gone(job, job_start) is not refused
+    assert client._process_tree_confirmed_dead is not refused
+    assert client._unreaped_pids == ((job,) if refused else ())
 
 
 @pytest.mark.asyncio

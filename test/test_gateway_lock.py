@@ -438,6 +438,31 @@ def test_release_allows_reacquire(tmp_path):
         lock.release()
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="the WSL half runs on Linux")
+def test_wsl_start_is_refused_while_windows_has_the_guard_file(tmp_path, monkeypatch):
+    """Windows' hold reaches WSL as EACCES on the guard file, and only there."""
+    from kiro_crew import sandbox_probe
+    from kiro_crew.taskq import store as taskq_store
+
+    real_open = os.open
+
+    def held_open(path, *args, **kwargs):
+        if os.path.basename(os.fspath(path)) == "gateway-system.lock":
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return real_open(path, *args, **kwargs)
+
+    (tmp_path / "gateway-system.lock").touch()
+    with monkeypatch.context() as wsl:
+        wsl.setattr(sandbox_probe, "is_wsl", lambda: True)
+        wsl.setattr(taskq_store, "detect_network_filesystem", lambda path: True)
+        wsl.setattr(os, "open", held_open)
+        # Looked for first, so a tree without the guard fails the assertion below.
+        if importlib.util.find_spec("kiro_crew.gateway_system_guard"):
+            wsl.setattr("kiro_crew.gateway_system_guard._WAIT_SECS", 0.0)
+        with pytest.raises(GatewayLockError, match="gateway on Windows"):
+            GatewayLock(tmp_path).acquire()
+
+
 def test_release_is_idempotent(tmp_path):
     lock = GatewayLock(tmp_path).acquire()
     lock.release()

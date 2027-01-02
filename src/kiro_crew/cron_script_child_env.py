@@ -30,6 +30,7 @@ from kiro_crew.config.loader import read_local_secret
 from kiro_crew.config.paths import data_home
 from kiro_crew.port_resolution import resolve_serving_port
 from kiro_crew.sandbox import _AGENT_DENIED_ENV_KEYS, CANONICAL_TEMP_KEYS
+from kiro_crew.sandbox_tiers import _CODER_AGENT_ENV_PREFIX, scrub_prefixes_for
 
 logger = logging.getLogger("kiro_crew.cron_script")
 
@@ -61,6 +62,7 @@ def _clean_cron_env() -> dict[str, str]:
     (``JIRA_TOKEN_`` covers every per-host ``JIRA_TOKEN_<HEX>``), so a name that
     starts with one is dropped too. Windows names are case-insensitive, so there
     the upper-cased name is judged, as ``sandbox_spawn.scrub_env`` judges it.
+    The Coder agent variables go too, unless the owner keeps them.
 
     The temp triple (``TMPDIR``/``TMP``/``TEMP``) is not copied verbatim: every
     key of it that is present is re-pointed at :func:`_default_temp_dir`, so a
@@ -72,7 +74,10 @@ def _clean_cron_env() -> dict[str, str]:
     expanded through a directory-service lookup, so call it off the event loop
     (every caller runs on the cron worker thread or in the script child).
     """
-    prefixes = tuple(k for k in _AGENT_DENIED_ENV_KEYS if k.endswith("_"))
+    prefixes = (
+        *(k for k in _AGENT_DENIED_ENV_KEYS if k.endswith("_")),
+        *scrub_prefixes_for([_CODER_AGENT_ENV_PREFIX], os.environ),
+    )
     fold = os.name == "nt"
     env = {
         k: v

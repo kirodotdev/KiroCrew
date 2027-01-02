@@ -221,6 +221,7 @@ summary for larger inputs is phase 3.
 | The delta is huge | The seed cap in section 4.1: rows alone over it return that session to today's compaction; summary + rows over it drop the summary, and the next turn end starts one from the current row. |
 | A turn is running at switch time | No switch. The check runs only at a turn start, and `discard_conversation(skip_if_busy=True)` refuses under the same lock as the pop. |
 | A Kiro Workflows run or a background job holds the session | No switch: the discard refuses under the same lock while `slot_retention.kas_run_held` answers True. |
+| A job ended and the turn its end starts is on its way or unread | No switch: that turn runs in the session the switch would end, and nothing starts it again. The discard refuses while `background_tasks.jobs_held` answers True; the ready summary waits for the next turn start. |
 | An Incognito or Temporary chat | No summary is derived from it (the chat learns nothing): its session keeps today's compaction, and the transcript read is the guarded one, which withholds a private transcript. |
 | A very large or unreadable transcript | The summary, digest and delta read at most 64 MiB of transcript files, checked before any row is parsed; over it, or on a read error, the summary is declined (today's compaction) or the cold start replays the ordinary tail. |
 | The summary fails or times out | Drop it and log one line. That session gets today's compaction back for a 10-minute cooldown (Crew's threshold gate opens for it), then is covered again. |

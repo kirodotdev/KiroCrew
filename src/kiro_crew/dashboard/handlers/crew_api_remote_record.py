@@ -17,16 +17,24 @@ from aiohttp import web
 
 from kiro_crew.dashboard import local_authorization as la
 from kiro_crew.dashboard import local_authorization_entry as entry
+from kiro_crew.dashboard import remote_woken
 
 logger = logging.getLogger(__name__)
 
 
 async def api_crew_api_remote_credential_record(request: web.Request) -> web.Response:
-    """Answer one boolean, or an error when the record cannot be read: never a false "no"."""
+    """For a caller that names its session, ``limited`` and whether that one is or works for a
+    ``bot`` (``dashboard.remote_woken``); else ``held``. An unreadable record is an error, never
+    "no"."""
     if request.get("internal_auth") is not True:
         return web.json_response(
             {"error": "internal callers only", "code": "internal_secret_required"}, status=403
         )
+    if caller := request.headers.get("X-Session-Key", "").strip():
+        # A call that names its session asks for that session alone: no file is read.
+        state = request.app["state"]
+        limited, bot = (f(state, caller) for f in (remote_woken.limited, remote_woken.under_a_bot))
+        return web.json_response({"limited": limited, "bot": bot})
     try:
         # One call in the thread: making the store reads files too.
         held = await asyncio.to_thread(

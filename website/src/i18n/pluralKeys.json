@@ -1,4 +1,5 @@
 [
+  "components.notifications.muteKind.repeated",
   "components.notifications.systemNote.bots_missing_body",
   "pages.settings.securityPanel.botsMissing.keep",
   "pages.settings.securityPanel.botsMissing.restored",
@@ -223,6 +224,7 @@
   "pages.membersPage.member_count",
   "pages.membersPage.member_count_filtered",
   "pages.membersPage.patrol_tasks_open",
+  "pages.membersPage.pill_tasks_running",
   "pages.membersPage.schedule_state_auto_paused",
   "pages.membersPage.schedule_failed_notice_more",
   "pages.membersPage.patrol_tasks_still_open",
@@ -483,6 +485,7 @@
   "hooks.useSessionActions.close_confirm.jobs_more",
   "hooks.useSessionActions.close_confirm.reason_jobs",
   "pages.chatSidebar.delete_history_session_jobs",
+  "components.crewMode.bot_credential_ended_notice",
   "components.crewMode.bot_paused_notice",
   "pages.membersPage.bot_pause_confirm_now",
   "pages.membersPage.profile_starters_left_out",

@@ -719,8 +719,15 @@ def _own_words(message: Message, crew: bool) -> str:
 
 def build(orch: Any, entry: dict[str, Any]) -> ChatWakes:
     """*orch*'s chat wakes on the store *entry*, with their Receiver joined (``reader``)."""
+    from kiro_crew.dashboard import dev_switches_at_start
+
     wakes = ChatWakes(orch, entry)
     WakeReceiver(wakes)
+    # Read from the boot's own record, as Settings shows it: a restart switch.
+    wakes.missed_at_start = dev_switches_at_start.started_on(chat_wakes.MISSED_SWITCH)
+    wakes.started_at = dev_switches_at_start.started_at() or 0.0
+    state = orch.dashboard_state
+    wakes.is_gone = lambda chat: chat_gone.is_gone(state, chat, chat_gone.GONE_SECS)
     return wakes
 
 

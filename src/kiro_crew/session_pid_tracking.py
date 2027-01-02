@@ -436,6 +436,37 @@ def _pid_gone_or_unmanaged(pid: int) -> bool:
     return platform_compat.pid_liveness(pid) == platform_compat.PID_DEAD
 
 
+class RecordedPid(int):
+    """A pid that remembers the start identity of the process it was read for."""
+
+    start_id: str
+
+    def __new__(cls, pid: int, start_id: str) -> RecordedPid:
+        self = super().__new__(cls, pid)
+        self.start_id = start_id
+        return self
+
+
+def _pid_has_exited(pid: int) -> bool:
+    """Whether *pid* is gone, or has finished running and only waits to be reaped.
+
+    A :class:`RecordedPid` whose number another process has now is gone as well; a start
+    identity that cannot be read proves no such thing.
+
+    For a stop's verdict, not for untracking: a container without an init never reaps an
+    orphan, and would keep the stop unconfirmed for good. A main thread that ended before
+    the others reads as a zombie too, so the thread count must say that none is left.
+    """
+    if isinstance(pid, RecordedPid):
+        current = platform_compat.get_process_start_id(int(pid))
+        if current is not None and current != pid.start_id:
+            return True
+    return _pid_gone_or_unmanaged(pid) or (
+        platform_compat.pid_is_zombie(pid) is True
+        and platform_compat.process_thread_count(pid) == 1
+    )
+
+
 def _collect_active_pids(sessions: "dict") -> tuple[set[int], bool]:
     """Extract PIDs from live sessions. Returns ``(pids, ok)``.
 

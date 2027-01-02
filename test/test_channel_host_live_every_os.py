@@ -35,12 +35,12 @@ pytestmark = [pytest.mark.xdist_group(name="subprocess_spawn"), pytest.mark.time
 SLACK_TOKEN = "xoxb-FAKE-live"
 
 
-def _spec(name: str, command: list[str], env: dict[str, str]) -> settings.ServerSpec:
+def _spec(name: str, command: list[str], env: dict[str, str], **bot: Any) -> settings.ServerSpec:
     raw = {
         "command": command,
         "env": env,
         "account": "main",
-        "bots": {"momo": {"session": "dashboard:chat-1-a", "allow_senders": ["alice"]}},
+        "bots": {"momo": {"session": "dashboard:chat-1-a", "allow_senders": ["alice"], **bot}},
     }
     spec = settings.parse_server(name, raw)
     assert spec is not None
@@ -127,8 +127,8 @@ async def _slack(state: Path) -> AsyncIterator[tuple[_Running, Any]]:
         },
     )
 
-    async def say(text: str) -> None:
-        await asyncio.to_thread(fake.post, "C1", "alice", text)
+    async def say(text: str, user: str = "alice") -> None:
+        await asyncio.to_thread(fake.post, "C1", user, text)
 
     try:
         async with _running(spec, state, {"SLACK_BOT_TOKEN": SLACK_TOKEN}) as running:
@@ -138,8 +138,12 @@ async def _slack(state: Path) -> AsyncIterator[tuple[_Running, Any]]:
         web.server_close()
 
 
+#: A WeCom group the Bot lists in ``allow_conversations``, by its chat id.
+WECOM_GROUP = "wrGroupA"
+
+
 @contextlib.asynccontextmanager
-async def _wecom(state: Path) -> AsyncIterator[tuple[_Running, Any]]:
+async def _wecom(state: Path, group: str = "") -> AsyncIterator[tuple[_Running, Any]]:
     fake = FakeWeCom()
     await fake.start()
     env = {
@@ -150,10 +154,13 @@ async def _wecom(state: Path) -> AsyncIterator[tuple[_Running, Any]]:
         "NO_PROXY": "127.0.0.1",
         "no_proxy": "127.0.0.1",
     }
-    spec = _spec("wecom", [sys.executable, "-P", "-m", "kirocrew_channel_wecom"], env)
+    command = [sys.executable, "-P", "-m", "kirocrew_channel_wecom"]
+    listed = {"allow_conversations": [group]} if group else {}
+    spec = _spec("wecom", command, env, **listed)
+    where = {"chattype": "group", "chatid": group} if group else {}
 
-    async def say(text: str) -> None:
-        await fake.callback(text_body(f"id-{text}", text, "alice"))
+    async def say(text: str, user: str = "alice") -> None:
+        await fake.callback(text_body(f"id-{text}", text, user, **where))
 
     try:
         async with _running(spec, state, {"WECOM_BOT_SECRET": SECRET}) as running:
@@ -162,8 +169,14 @@ async def _wecom(state: Path) -> AsyncIterator[tuple[_Running, Any]]:
         await fake.stop()
 
 
+def _wecom_group(state: Path) -> contextlib.AbstractAsyncContextManager[tuple[_Running, Any]]:
+    return _wecom(state, WECOM_GROUP)
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("chat_app", [_slack, _wecom], ids=["slack", "wecom"])
+@pytest.mark.parametrize(
+    "chat_app", [_slack, _wecom, _wecom_group], ids=["slack", "wecom", "wecom group"]
+)
 async def test_a_message_the_running_server_received_is_live_until_that_server_goes(
     chat_app: Any, tmp_path: Path
 ) -> None:
@@ -175,9 +188,14 @@ async def test_a_message_the_running_server_received_is_live_until_that_server_g
             lambda: server.ready.is_set() and server.secret != b"",
             describe=lambda: f"no secret, last error {server.last_error}",
         )
+        # Someone the Bot does not list speaks first: the server keeps it out.
+        await say("stranger", "bob")
         await say("first")
         first = await running.event("first")
+        assert not [e for e in running.events if e["data"]["text"] == "stranger"]
         assert (first["data"]["user_id"], first["data"]["live"]) == ("alice", "true")
+        if chat_app is _wecom_group:
+            assert first["data"]["conversation_id"] == WECOM_GROUP
         assert first["vouched"]() is True and first["page_vouched"]() is True
         assert listed_message(first, lambda user: user == "alice") is True
         assert listed_message(first, lambda user: user == "bob") is False

@@ -589,14 +589,14 @@ def test_the_bell_names_the_pods_a_sweep_could_not_stop(world, monkeypatch, unin
     job = _with_pod(world)
     store = world.state.cloud_launch_store
     notes: list[tuple] = []
-    world.state.notify = lambda *args, **_kwargs: notes.append(args)
+    world.state.notify = lambda *args, **more: notes.append((*args, more.get("waits_on_person")))
     monkeypatch.setenv("FAKE_SSH_FAIL", "ssh: connect to host box port 22: Connection timed out")
     if uninstalled:
         ha.ask_to_detach(store, APP)
         assert _run(hosts.expire_hosts(world.state)) == [job.id]
-        ((_kind, title, text),) = notes
+        ((_kind, title, text, waits),) = notes
         assert APP in title and f"lab ({DEST})" in title
-        assert "p1" in text and ha.recover_down() in text
+        assert "p1" in text and ha.recover_down() in text and waits is True
     else:
         _job, answer = _run(ha.detach(world.state, job))
         assert answer["pods_left"] == ["p1"] and notes == []

@@ -10,6 +10,7 @@ coverage at all.
 from __future__ import annotations
 
 import errno
+import os
 import plistlib
 import subprocess
 
@@ -528,12 +529,35 @@ def test_reclaim_removes_an_empty_read_only_home(cfg, monkeypatch):
     home = cfg.home_dir("served")
     home.mkdir(parents=True)
     home.chmod(0o555)
+    fchmod = os.fchmod
+
+    def refuses_a_deleted_directory(fd, mode):
+        if not list(cfg.pod_root.iterdir()):
+            raise FileNotFoundError(errno.ENOENT, "the directory is gone")
+        fchmod(fd, mode)
+
+    monkeypatch.setattr(os, "fchmod", refuses_a_deleted_directory)
     try:
         assert rt.cleanup_home(cfg, "served") == 0
         assert not home.exists()
     finally:
         if home.exists():
             home.chmod(0o700)
+
+
+@_needs_mode_enforcement
+@_renames_a_locked_home
+def test_failed_reclaim_leaves_a_read_only_home_read_only(cfg, monkeypatch):
+    _macos_teardown(monkeypatch)
+    ManualClock().install(monkeypatch, runtime_home)
+    home = _pod_home_with_state(cfg)
+    monkeypatch.setattr(platform_compat, "rmtree_force", lambda path, **kwargs: None)
+    home.chmod(0o555)
+    try:
+        assert rt.cleanup_home(cfg, "served") == 1
+        assert home.stat().st_mode & 0o777 == 0o555
+    finally:
+        home.chmod(0o700)
 
 
 @_renames_a_locked_home

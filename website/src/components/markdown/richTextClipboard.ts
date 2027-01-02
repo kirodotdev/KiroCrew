@@ -93,8 +93,12 @@ function cleanChildren(children: readonly (RootContent | ElementContent)[], inLi
 /** Visually hidden in the source tree (the GFM footnote section's "Footnotes"
  *  heading): a paste has no such class, so it would show up as English prose. */
 function isScreenReaderOnly(el: Element): boolean {
+  return hasClass(el, 'sr-only')
+}
+
+function hasClass(el: Element, name: string): boolean {
   const cls = el.properties?.className
-  return Array.isArray(cls) && cls.includes('sr-only')
+  return Array.isArray(cls) && cls.includes(name)
 }
 
 function cleanElement(el: Element, inLink: boolean): ElementContent[] {
@@ -108,6 +112,8 @@ function cleanElement(el: Element, inLink: boolean): ElementContent[] {
     if (inLink || !keepUrl(src, false)) return alt ? [{ type: 'text', value: alt }] : []
     return [{ type: 'element', tagName: 'a', properties: { href: src }, children: [{ type: 'text', value: alt || src }] }]
   }
+  // A callout pastes as a quote, so its title and body stay apart from the text after it.
+  if (hasClass(el, 'mc-callout')) return [{ type: 'element', tagName: 'blockquote', properties: {}, children: kids }]
   if (!KEEP_TAGS.has(tag)) return kids
   if (tag === 'a') {
     if (!keepUrl(el.properties?.href, true)) return kids
@@ -145,7 +151,10 @@ const processor = unified().use(remarkParse).use(REMARK_BASE_PLUGINS)
 export function markdownToCleanHtml(markdown: string): string {
   // The same whitespace cap the chat renderer applies before parsing, so a
   // pathologically indented reply costs no more to copy than to display.
-  const mdast = processor.runSync(processor.parse(capWhitespaceRuns(markdown))) as MdastRoot
+  // `runSync` gets the same text as a file, so the callout pass can tell an
+  // escaped `\[!NOTE]` from a real marker, as the transcript does.
+  const source = capWhitespaceRuns(markdown)
+  const mdast = processor.runSync(processor.parse(source), source) as MdastRoot
   rawHtmlToText(mdast)
   const hast = toHast(mdast) as HastRoot
   const root: HastRoot = { type: 'root', children: cleanChildren(hast.children) }

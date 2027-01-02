@@ -260,6 +260,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _MAX_BULK_PREEMPTS,
         _MAX_EMBED_BATCH_TEXTS,
         _MAX_EMBED_CHARS,
+        _MAX_INTERACTIVE_PENDING_EMBEDS,
         _MAX_PENDING_EMBEDS,
         _MIN_BULK_DUTY,
         _MODEL_ID,

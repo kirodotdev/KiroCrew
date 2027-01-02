@@ -39,6 +39,7 @@ from kiro_crew.dashboard.request_priority import owner_start_priority
 from kiro_crew.dashboard.slot_ownership import TASK_REVIEW_SLOT_PREFIX, task_review_session_key
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.dashboard.task_run_notices import runs_the_bell_leads_to
+from kiro_crew.deny_notice import host_reject_kwargs
 from kiro_crew.execution_context import ExecutionContext, bind_session_execution
 from kiro_crew.hooks import FileTooLargeError, validate_file_path
 from kiro_crew.llm_helpers import RefusalHopText, _steer_host_deny, unfinished_turn_error
@@ -1802,10 +1803,17 @@ async def _run_refine(
                     source="taskrunner_refine",
                     request_id=str(event.request_id),
                 )
-                await _steer_host_deny(
-                    client, event, _REFINE_DENY_REASON, cause=DENY_CAUSE_SURFACE_POLICY
+                reject_kwargs = host_reject_kwargs(
+                    event, _REFINE_DENY_REASON, cause=DENY_CAUSE_SURFACE_POLICY
                 )
-                await client.reject_tool(event.request_id)
+                await _steer_host_deny(
+                    client,
+                    event,
+                    _REFINE_DENY_REASON,
+                    cause=DENY_CAUSE_SURFACE_POLICY,
+                    reason_sent=bool(reject_kwargs),
+                )
+                await client.reject_tool(event.request_id, **reject_kwargs)
             elif event.kind == EVENT_COMPLETE:
                 # A refine the backend never finished, or cut at a limit, is not a
                 # finished spec: the error branch below sets status "error", and the

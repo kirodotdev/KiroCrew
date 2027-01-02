@@ -500,6 +500,19 @@ def build_entry(
     grant["allow_senders"] = kept_senders + [
         s for s in request.get("add_senders") or () if s not in kept_senders
     ]
+    # The Bots page lists no conversations for this app, so it cannot say whom a ``*``
+    # reaches (on WeCom, everyone in each hand-listed group): it adds none, whether
+    # sent in a new list, a replacement list or ``add_senders``. One written in
+    # ``config.json`` is kept on other edits and may be removed.
+    kept_list = stored.get("allow_senders")
+    if (
+        not ct.conversations
+        and EVERYONE in grant["allow_senders"]
+        and not (isinstance(kept_list, list) and EVERYONE in kept_list)
+    ):
+        raise ChannelRequestError(
+            "invalid_allow_senders", f"* is not added from the Bots page on {ct.name}"
+        )
     # Two edits that each remove one sender may leave none between them.
     if not grant["allow_senders"] and not (ct.senders_optional or senders_optional):
         raise ChannelRequestError("missing_allow_senders", "allow_senders needs at least one id")
@@ -651,7 +664,8 @@ def connections_for(
     each ``boot.apply_config`` since). A respawn of a server rewrites its key file
     but still runs the entry the host read, and an entry written by hand since is
     not that one, so neither the key file's age nor a clock says anything here.
-    ``valid`` is whether the host takes this bot of the entry. ``denied`` is true
+    ``valid`` is whether the host takes this bot of the entry, ``real`` whether the
+    entry talks to the chat app itself (``CHANNEL_REAL=1``). ``denied`` is true
     for an entry the ``channels`` policy denied at that read (*denied*,
     ``boot.config_denied``): a restart does not start it, so it never reads as
     needing one.
@@ -712,6 +726,10 @@ def connections_for(
                 "channel_type": kind,
                 "managed": managed,
                 "valid": valid,
+                # As ``boot`` reads it: without it every sender's message asks.
+                # shortcut: a hand-written command that hands the host no secret asks
+                # too and still reads true; read the running server's if one is seen.
+                "real": spec is not None and spec.env.get("CHANNEL_REAL") == "1",
                 # A hand-written entry may hold anything here; the host skips it.
                 "allow_senders": [s for s in senders if isinstance(s, str)],
                 # The conversations the Bot listens in; empty is every conversation.

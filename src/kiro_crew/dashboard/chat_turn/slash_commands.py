@@ -51,6 +51,7 @@ from kiro_crew.prompt_segments import SOURCE_USER, SegmentedPrompt
 from kiro_crew.quick_prompts import user_quick_prompt
 from kiro_crew.security import redact
 from kiro_crew.shell_parse_hint import ShellParseHint
+from kiro_crew.slack.code_channels.surface import display_text
 from kiro_crew.workflows.library import command_ref
 
 if TYPE_CHECKING:
@@ -470,6 +471,14 @@ async def _handle_agent_command(
     if ok:
         state.broadcast_ws("slot_agent_switch", {"slot": slot.key, "agent": str(slot.agent)})
     state.push_slots_update()
+    if getattr(slot, "_turn_channel_origin", False) is True:
+        # The turn ends before the reply mirror, so the Slack thread the command was
+        # typed in is told directly, as for ``/mcp``. A paused link stays silent.
+        # The line repeats what was typed, and the thread has other readers than the
+        # owner: it is masked as a channel post, also with the owner's redaction off.
+        await _deliver_linked_slack_message(
+            state, slot, getattr(state, "sessions", None), session_key, display_text(text)
+        )
 
 
 async def _handle_goal_command(state: "DashboardState", slot: "_ChatSlot", message: str) -> None:

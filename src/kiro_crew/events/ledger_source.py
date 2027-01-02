@@ -556,7 +556,7 @@ class LedgerShadow:
             # Nothing left to patrol and no old loop to compare with: the board ends.
             board.ended = True
             return [Wake(now, key, SIDE_SHADOW, "", STATE_PREFIX + "ended")]
-        # The person-wait hold (``firing._holds_for_person_wait``): no turn, no streak.
+        # The person-wait hold (``tick_bounds._holds_for_person_wait``): no turn, no streak.
         fp = ledger_probe.person_wait_fingerprint(key, worker_closed=self._live.closed) or ""
         if fp and fp == board.seen_fp and ledger_probe.person_wait_asked(key):
             return []

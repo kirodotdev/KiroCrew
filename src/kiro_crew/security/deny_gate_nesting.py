@@ -3,10 +3,13 @@
 :func:`kiro_crew.security.deny_gate.is_denied` refuses a command that nests more than
 ``_MAX_SUBSTITUTION_DEPTH`` substitutions deep (:func:`_nested_past_cap`), with the refusal
 key ``_DEPTH_REFUSAL`` and the note ``_DEPTH_NOTE``, so no floor re-walks bodies that deep.
-The deny gate imports those three names from here; this module reads no other module.
+The deny gate imports those three names from here, and :func:`reading_filled_words`, which
+loads its module only for a command with a substitution in it. This module reads no other.
 """
 
 from __future__ import annotations
+
+import functools
 
 # Matches the ssh floor's _MAX_SSH_READING_DEPTH; unify the two once both are on main.
 _MAX_SUBSTITUTION_DEPTH = 32
@@ -115,3 +118,21 @@ def _nested_past_cap(text: str) -> bool:
             return True
         i += 1
     return False
+
+
+def reading_filled_words(*gate):  # type: ignore[no-untyped-def]
+    """Wrap a judge so that it also reads a command with each word the shell fills in kept in
+    its place (``deny_gate_filled_words.judged``, which *gate*, its state, goes to)."""
+
+    def mark(judge):  # type: ignore[no-untyped-def]
+        @functools.wraps(judge)
+        def run(tool_name: str, *args, **kwargs):  # type: ignore[no-untyped-def]
+            if not any(sign in tool_name for sign in ("$(", "`", "<(", ">(")):
+                return judge(tool_name, *args, **kwargs)
+            from .deny_gate_filled_words import judged
+
+            return judged(judge, tool_name, args, kwargs, *gate)
+
+        return run
+
+    return mark

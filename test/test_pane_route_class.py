@@ -153,6 +153,7 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         # A per-tool grant widens what the remote's agents may run.
         ("POST", "/api/security/tool-grants"),
         ("POST", "/api/security/tool-grants/remove"),
+        ("POST", "/api/security/tool-grants/later"),
         # An app frame's backend call, like the ``*`` app mount the relay never reaches.
         ("POST", "/api/apps/{name}/frames/{point}/{point_id}"),
         # One recorded browser turn. The recordings list is allowed but this read

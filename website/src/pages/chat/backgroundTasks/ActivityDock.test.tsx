@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
@@ -27,6 +27,7 @@ import ActivityDock from './ActivityDock'
 import BackgroundTasksPanel from './BackgroundTasksPanel'
 import { applyBackgroundTaskMessage, clearWakeTurn, refetchAllBackgroundTasks, useBackgroundTaskForToolCall, useBackgroundTasks, useLiveWakeTurn } from './backgroundTasksData'
 import { focusTaskOutput } from './taskFocus'
+import { readIndexCss } from '../../../test/indexCssSource'
 
 const SLOT = 'chat-1'
 const NOW = new Date('2026-12-16T10:10:00Z')
@@ -399,6 +400,20 @@ describe('ActivityDock', () => {
     await flush()
     expect(api.backgroundTasks).toHaveBeenCalledTimes(2)
     expect(screen.getAllByTestId('background-task-row')).toHaveLength(1)
+  })
+
+  it('lets input through the padding beside the bar, and catches it on the bar', async () => {
+    // The stylesheet's own rules: they decide what a wheel over the padding reaches.
+    const style = document.createElement('style')
+    style.textContent = readIndexCss().split('\n').filter(l => l.startsWith('.dock-inert')).join('\n')
+    document.head.appendChild(style)
+    onTestFinished(() => { style.remove() })
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec()]))
+    mount(<ActivityDock slot={SLOT} showSubagents={false} showTasks />)
+    await flush()
+    const dock = screen.getByTestId('activity-dock')
+    expect(getComputedStyle(dock).pointerEvents).toBe('none')
+    expect(getComputedStyle(dock.firstElementChild!).pointerEvents).toBe('auto')
   })
 
   it('offers no Stop or Output the record does not allow', async () => {

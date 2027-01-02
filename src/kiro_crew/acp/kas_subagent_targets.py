@@ -112,7 +112,12 @@ from kiro_crew.agent_files import (
 )
 from kiro_crew.agent_sdk.mcp_refs import entry_grants, entry_reaches
 from kiro_crew.mcp_cleanup import NOT_LAUNCH_KEYS
-from kiro_crew.mcp_provenance import ASK_TOOLS_KEY, COPIED_KEY, MOUNT_ONLY_KEY
+from kiro_crew.mcp_provenance import (
+    ASK_TOOLS_KEY,
+    CHOSEN_TOOLS_KEY,
+    COPIED_KEY,
+    MOUNT_ONLY_KEY,
+)
 from kiro_crew.platform.tool_names import KAS_TOOL_FAMILY_BY_KIRO_CLI_NAME
 from kiro_crew.sel import sel
 from kiro_crew.validation_parts.input_bounds import is_registered_agent_name
@@ -304,9 +309,15 @@ _RECORD_REFUSES_NOTHING: dict[str, Any] = {
 #: rewriter reads, not a launch input (``rewriter_launch.py``), and
 #: :data:`~kiro_crew.mcp_provenance.COPIED_KEY` records who copied the entry, and
 #: :data:`~kiro_crew.mcp_provenance.MOUNT_ONLY_KEY` that a change card added it
-#: (with :data:`~kiro_crew.mcp_provenance.ASK_TOOLS_KEY`, which of its tools ask).
+#: (with :data:`~kiro_crew.mcp_provenance.ASK_TOOLS_KEY` or ``CHOSEN_TOOLS_KEY``, which
+#: of its tools ask).
 #: Every other key counts, so a key not named here refuses rather than shares.
-_NOT_LAUNCH_KEYS = NOT_LAUNCH_KEYS | {COPIED_KEY, MOUNT_ONLY_KEY, ASK_TOOLS_KEY}
+_NOT_LAUNCH_KEYS = NOT_LAUNCH_KEYS | {
+    COPIED_KEY,
+    MOUNT_ONLY_KEY,
+    ASK_TOOLS_KEY,
+    CHOSEN_TOOLS_KEY,
+}
 
 #: The transport a command entry launches when it names none.
 _DEFAULT_TRANSPORT = "stdio"

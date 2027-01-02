@@ -123,6 +123,7 @@ def test_the_leaf_is_masked_precreated_and_never_aliased() -> None:
 
 def test_the_spelled_names_match_their_owners() -> None:
     from kiro_crew.apps import app_slack_posts, app_turn_transcripts, protected_app_ui
+    from kiro_crew.dashboard import remote_woken
 
     assert member_records.RECORD_KINDS == (
         members.RULES_DIR_NAME,
@@ -151,6 +152,7 @@ def test_the_spelled_names_match_their_owners() -> None:
         session_import_keys.KIND,
         mate_pending_reports.KIND,
         protected_app_state.APP_UPDATE_TREES_KIND,
+        remote_woken.KIND,
     )
     assert member_records.MIGRATED_KINDS == (
         members.RULES_DIR_NAME,

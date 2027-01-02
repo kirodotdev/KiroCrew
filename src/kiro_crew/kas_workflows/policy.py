@@ -15,6 +15,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Mapping
 
+from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
+from kiro_crew.deny_notice import DENY_CAUSE_CHECK_FAILED, HostSaid, told_cause
+
 if TYPE_CHECKING:
     from kiro_crew.dashboard.answering_mode import Answer
 
@@ -227,7 +230,7 @@ def step_input_denial(
         return hit[1]
     screened = _screen_event(event, params)
     if screened is None:
-        return "the step's tool inputs could not be read"
+        return HostSaid("the step's tool inputs could not be read", DENY_CAUSE_CHECK_FAILED)
     hit = tool_input_screen(screened, None, title, title, regexes, waived)
     return hit[1] if hit is not None else None
 
@@ -247,8 +250,9 @@ class StepGate:
 
 #: Why a step whose chat's ``(agent, app)`` cannot be read is refused: the
 #: governance profile bound to either cannot be found, and the step is unattended.
-REASON_NO_CHAT_IDENTITY = (
-    "Blocked by governance policy: it could not be evaluated without the chat's agent and app"
+REASON_NO_CHAT_IDENTITY = HostSaid(
+    "Blocked by governance policy: it could not be evaluated without the chat's agent and app",
+    DENY_CAUSE_CHECK_FAILED,
 )
 
 
@@ -388,7 +392,8 @@ async def step_gate(
             also_agent_id=_chat_hooks_agent(provider, chat[0]),
         )
         if blocked:
-            return StepGate(refusal=f"PreToolUse hook: {blocked}")
+            cause = told_cause(blocked)
+            return StepGate(refusal=HostSaid(f"PreToolUse hook: {blocked}", cause))
     limits = await asyncio.to_thread(_held, event, session_key, chat[0], agent)
     if answer is not None and answer.mode:
         limits = answer.limits_left(limits)
@@ -424,7 +429,8 @@ def deny_reason(command: str, *, waived: frozenset[str] = frozenset()) -> str | 
     *waived* are the deny rules the chat's YOLO passes.
     """
     if len(command) > MAX_SCREENED_COMMAND_CHARS:
-        return "command is too long to screen"
+        # A limit on what may be asked, not a rule's verdict on the command.
+        return HostSaid("command is too long to screen", DENY_CAUSE_SURFACE_POLICY)
     from kiro_crew.hooks import effective_denied_regexes_from_config
     from kiro_crew.platform import current_context
     from kiro_crew.security import (

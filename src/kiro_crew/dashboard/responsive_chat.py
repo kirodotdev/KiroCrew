@@ -426,7 +426,8 @@ def dequeue_waiting_run(slot: Any) -> tuple[str, list[dict]] | None:
     they reach the model together and earn one reply instead of one each. The run
     stops at anything that has to run alone: an entry that is not the person's own
     waiting send, one carrying attachments, a steer that may already have reached
-    the model, text with a different injected-context mark, or a send whose row was
+    the model, text with a different injected-context mark, a send of another starter
+    in an app's own chat (``crew_api_app_chats.same_starter``), or a send whose row was
     never written where it was sent (merging that one would leave it without a
     bubble).
     """
@@ -434,6 +435,7 @@ def dequeue_waiting_run(slot: Any) -> tuple[str, list[dict]] | None:
         STEER_POSSIBLY_DELIVERED_META,
         carries_attachments,
     )
+    from kiro_crew.dashboard.crew_api_app_chats import same_starter
 
     run: list[dict] = []
     for item in slot._queue:
@@ -443,6 +445,7 @@ def dequeue_waiting_run(slot: Any) -> tuple[str, list[dict]] | None:
             or (item.get("meta") or {}).get(STEER_POSSIBLY_DELIVERED_META)
             or _present_row(slot, item) is None
             or (run and item.get(PUT_BACK_KEY) != run[0].get(PUT_BACK_KEY))
+            or (run and not same_starter(item, run[0]))
         ):
             break
         if run and ((item.get("meta") or {}).get(TEXT_INJECTED_META_KEY) is True) != (

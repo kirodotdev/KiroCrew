@@ -203,8 +203,10 @@ export function ConnectionPage({ ctx, connection: c, previewOn, onOpenSettings }
   const held = useOwnerOnlyAction('bot_channels.connect')
   const form = CHANNEL_FORMS[c.channel_type]
   const relay = ctx.read.slack_transport === 'relay' && c.channel_type === 'slack'
-  // The Trust line, as the Profile dialog shows it: WeCom's only once the host proves a message live.
-  const trustHint = c.channel_type !== 'wecom' || (ctx.read.proves_live === true && canStartTurns(c))
+  // The Trust line, by the Profile dialog's rule: WeCom's only once the host proves a message live.
+  const provesLive = ctx.read.proves_live === true
+  const previewOnNow = previewOn(c.channel_type)
+  const trustHint = c.channel_type !== 'wecom' || (provesLive && previewOnNow && canStartTurns(c, previewOnNow))
   const [dialog, setDialog] = useState<'person' | 'channel' | null>(null)
   const { confirm, confirmDialog } = useConfirm()
   const close = () => { setDialog(null); save.reset() }
@@ -274,7 +276,7 @@ export function ConnectionPage({ ctx, connection: c, previewOn, onOpenSettings }
           </p>
         )}
         <Row icon={<Plus size={16} />} label={t('pages.membersPage.bot_channels_add_person')} onClick={() => setDialog('person')} disabled={held} testId="bot-channel-add-person" />
-        {c.channel_type === 'wecom' && <BotChannelWecomNotes slug={ctx.slug} member={ctx.member} name={ctx.name} connection={c} previewOnNow={previewOn(c.channel_type)} />}
+        {c.channel_type === 'wecom' && <BotChannelWecomNotes slug={ctx.slug} member={ctx.member} name={ctx.name} connection={c} provesLive={provesLive} previewOnNow={previewOnNow} />}
       </Section>
       {form?.slackRules && (
         <Section flush title={t('pages.membersPage.bot_channels_title')} icon={Hash} tone="info" testId="bot-channel-channels">

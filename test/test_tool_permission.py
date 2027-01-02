@@ -1206,8 +1206,13 @@ async def test_an_approver_error_is_a_rejection_only_when_the_policy_says_so():
         watch=_Watch(log),
         on_error=lambda: log.append(("on_error",)),
     )
-    assert await tolerant.ask(Ask(_event(), None, "k")) == Answer(approved=False)
-    assert log[1:] == [("on_error",), ("closed", "token", "rejected", "host", "")]
+    assert await tolerant.ask(Ask(_event(), None, "k")) == Answer(
+        approved=False, by_host=True, cause="approval_undeliverable"
+    )
+    assert log[1:] == [
+        ("on_error",),
+        ("closed", "token", "rejected", "host", "approval_undeliverable"),
+    ]
 
     log.clear()
     strict = CallbackResponder(lambda: broken, attended=lambda: True, name="cb", watch=_Watch(log))
@@ -1624,9 +1629,17 @@ async def test_the_subagent_ladder_asks_for_a_low_fidelity_child_under_an_unveri
     # The page keeps this lead before its own words for the call (`computerCallTitle`).
     lead = json.loads(_PAGE_PHRASES.read_text(encoding="utf-8"))["unverifiedChildPrefix"]
     assert asked == [f"{lead}Run: ls -la"]
-    assert settled == Settled("rejected", "child", "person")
+    # Nobody could be asked: neither the outcome nor the row may read as a person's no.
+    assert (settled.outcome, settled.rung, settled.by, settled.cause) == (
+        "refused",
+        "host_declined",
+        "host",
+        "approval_undeliverable",
+    )
     (row,) = [entry[1] for entry in log if entry[0] == "row"]
-    assert row["error"] == "child_interactive_rejected" and row["tool_name"] == asked[0]
+    assert row["error"] == "" and row["tool_name"] == asked[0]
+    assert row["metadata"]["reason"] == "host_declined"
+    assert row["metadata"]["cause"] == "approval_undeliverable"
 
 
 @pytest.mark.asyncio
@@ -1892,7 +1905,7 @@ async def _ladder_rungs(policy: Policy, ask: Ask) -> tuple[set[str], set[str]]:
     for responder in responders:
         assert responder.attended, f"responder {responder.name!r} is not attached"
         # A no is refused under its name; an unanswered prompt as expired, or as left open.
-        refusals |= {responder.name, "approval_expired", "approval_deferred"}
+        refusals |= {responder.name, "approval_expired", "approval_deferred", "host_declined"}
         approvals.add(responder.name)
     return refusals, approvals
 

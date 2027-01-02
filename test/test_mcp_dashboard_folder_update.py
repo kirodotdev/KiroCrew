@@ -186,6 +186,10 @@ _B = {"id": "fldr0000000b", "name": "Bravo", "parent_id": ""}
 _C = {"id": "fldr0000000c", "name": "Alpha", "parent_id": "fldr0000000b"}
 
 
+#: The subject of the owner's dashboard session.
+OWNER = "U0OWNER"
+
+
 class _Links:
     """The two channel-binding reads ``session_control._has_channel_mirror`` makes."""
 
@@ -210,6 +214,7 @@ def _folder_state(folders: list[dict], links: Any = None, linked_key: str = "") 
     state.sessions = links if links is not None else _Links()
     state.push_slots_update = MagicMock()
     state.conversation_log = None
+    state.owner_id = OWNER
 
     async def _mutate(fn: Any, on_committed: Any = None) -> Any:
         changed, value = fn(state._folders)
@@ -236,7 +241,11 @@ async def _patch_folder(
 
     @web.middleware
     async def _publish_app(request: web.Request, handler: Any) -> Any:
-        request["app"] = ""
+        # As token auth does: the person is the owner's own dashboard session, and
+        # an internal call that acts as the person carries no app claim.
+        if not internal:
+            request["app"] = ""
+            request["user"] = OWNER
         return await handler(request)
 
     app.middlewares.append(_publish_app)

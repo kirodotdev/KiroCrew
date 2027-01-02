@@ -889,7 +889,8 @@ user message
     |                             - projects.md     (V1 legacy replace only)
     |                             - semantic entries (max 20)
     |
-    +-- 3h idle ----------------> consolidation, history path
+    +-- 3h idle, or a row ------> consolidation, history path
+        unread for 3h
                                   - append history/{date}.md
                                   - episodic entries (max 10)
                                   - implicit lessons  (max 10)
@@ -900,13 +901,14 @@ Two separate consolidation paths with independent triggers:
 | Path | Trigger | What it updates | Offset tracking |
 |------|---------|-----------------|-----------------|
 | Preferences/projects | 30 messages (per session, `_CONSOLIDATION_THRESHOLD`) | Semantic entries; V1 legacy mode also updates `preferences.md` and `projects.md` | `_prefs_offset` dict, recorded on the metadata line as `prefs_consolidated` and read back after a restart ([history](history.md)) |
-| Daily history + lessons | 3h idle (per session, `history_idle_hours` = 3.0) | V1: daily Markdown and vector/JSONL lessons. V2: history, episodes and lessons in one SQLite transaction | Transcript `last_consolidated`; V2 also retains an atomic source-span receipt |
+| Daily history + lessons | 3h idle (per session, `history_idle_hours` = 3.0); in a chat that never goes idle, its oldest unread row is 3h old | V1: daily Markdown and vector/JSONL lessons. V2: history, episodes and lessons in one SQLite transaction | Transcript `last_consolidated`; V2 also retains an atomic source-span receipt |
 
 **Waiting for a message from the person** (`memory.defer_unattended_consolidation`,
 default `false`). With it on, an AUTOMATIC pass over a span no person sent a row of
 makes no model call. The automatic entry points are the per-turn threshold pass
 (`maybe_consolidate` -> `_threshold_pass`), the idle sweep (`check_idle_sessions` ->
-`_idle_pass`, and the restart-seed task it starts) and the session-end pass
+`_idle_pass`, and the restart-seed task it starts), the same sweep's busy-chat check
+(`_start_busy_checks` -> `_busy_pass`) and the session-end pass
 (`consolidate_session` -> `_session_end_pass`); each passes `defer_unattended=True`
 to `_consolidate`. There, after the leased snapshot and every existing early return
 (persistence off, non-persistent execution, incognito, withheld transcript, empty
@@ -1434,6 +1436,8 @@ The prefs path does NOT advance the persisted `last_consolidated` marker — onl
 Idle detection: `_last_activity[key]` updated on every `maybe_consolidate()` call. `check_idle_sessions()` called every heartbeat tick (60s), fires history consolidation when `now - last_activity > history_idle_secs` and there are unconsolidated messages.
 
 A key whose idle count found nothing left to consolidate is skipped while its transcript is unchanged: `_idle_clean[key]` holds the stamp `_read_messages` validates a cache hit with (the file's stat identity and the key's invalidation generation), taken in a worker thread before the off-loop count, and recorded only by a count that found nothing left (a failed count, or one inside the retry deadline, records nothing), so a finished session costs one `stat` per sweep and a row from any writer, including a turn that skips `maybe_consolidate` and another process, changes the stamp and is swept. A key whose transcript no longer exists (the session was deleted) is dropped by `_forget_key` from `_last_activity`, `_seeded_keys`, `_history_consolidated` and `_idle_clean`, once no pass and no off-loop count for it is running; a stat that fails for any other reason leaves the key tracked and counted.
+
+Busy chats (`history_consolidation_busy.py`): a chat that takes a turn more often than `history_idle_hours` (a Bot with a heartbeat, a conductor) is never idle and never expires, so the same sweep also checks the tracked chats that are not idle. One is due when its oldest row past `last_consolidated` is at least `history_idle_hours` old by the row's own `ts`; a `ts` that does not parse, or is ahead of the clock, counts as due. The age comes from the transcript, so a restart neither postpones a due pass nor reads a finished span again; the throttles below live in memory, so a chat that still has a backlog may drain again after one. `_start_busy_checks` keeps at most `_BUSY_MAX_IN_FLIGHT` busy chats in flight, inside the sweep's `_IDLE_MAX_IN_FLIGHT` (`_sweep_in_flight` counts both kinds), and moves each one it starts to the back of the queue. `_pending_head` reads that one row's time in a worker thread, through the sparse row index and without the transcript lock: it only schedules, and the pass checks privacy and takes its rows under the lock. `_busy_check_at[key]` then holds the time that row comes due, so a young tail is read once and then left alone until it is due; `reconfigure` clears it. A file the row index cannot frame has no readable age, so it is due. A due chat runs `_drain_history(live=True)`: up to `_HISTORY_PASSES_PER_TRIGGER` passes, which go on while rows land and end once fewer than `_CONSOLIDATION_THRESHOLD` rows are left. Moving the marker lets the next save archive the rows before it. That bumps the rotation generation and discards the answer of a pass in flight, so a live drain goes on from the shifted marker, inside the same cap, instead of leaving the rest to the next window. It tells a rotation by the header's `rotated_at`: an edit bumps the generation too, archives nothing, and ends the drain. A drain whose first pass reached the model (its answer kept, or discarded as stale) or was deferred sets `_history_consolidated`, so the chat waits a whole window before the next one, idle or busy, and a chat that outruns every answer bills one call per window. A check that made no model call and learned no due time (nothing unread, a private or unreadable transcript, a failed read, a refusal, a span inside its retry deadline) is repeated after `_BUSY_RETRY_SECS` (15 minutes). The check takes no `_counting` claim, because a session end that met one would skip its own pass, and it gives way to a read that holds one. A drain that ends inside the retry deadline (a model call that could not start) leaves the next try to that deadline. Like the idle sweep, it consolidates a sensitive session for memory and leaves the skill guard to `_run_skill_detection`. Moving the marker is also what lets a save archive rows: `save_rotation_limit` keeps every row past it in the live file ([history](history.md)).
 
 After a restart `_last_activity` starts empty, so the first `check_idle_sessions()` seeds it once, off the event loop, from the transcripts on disk: each persistent transcript with an unconsolidated tail is tracked under its LIVE session key (`dashboard:<slot>` for a dashboard stem, the session map's key for a channel stem; a stem with no exact key is skipped), so a member-memory receipt committed before the restart is found, with the file mtime as last activity. A transcript older than `_SEED_MAX_AGE_SECS` (7 days) is not seeded; older stranded work is left to `kirocrew consolidate`. A seeded pass that finds nothing left to consolidate drops the seed. A transcript is skipped when its header or the session map marks it incognito or temporary, and nothing is seeded when no session map is available. A seed that speaks again stops being a seed; a seed that consolidation refuses (private, or inside its retry backoff) waits one idle window before it is tried again; the sweep never reads a seed's transcript on the event loop, leaving that to `_consolidate`; at most `_SEEDED_PER_SWEEP` seeds are examined per sweep, re-queued in turn. One sweep examines at most `_IDLE_EXAMINED_PER_SWEEP` idle keys, each moved to the back of the queue so the next sweep starts with the ones this one did not reach, and starts nothing more once `_IDLE_MAX_IN_FLIGHT` passes and off-loop counts are in flight; so the loop-thread work of a sweep stays flat however many sessions are tracked. The sweep stats no file on the loop: it stats the keys it examines (their stamp, and their retry deadline when the stamp moved) in one worker thread (`_idle_sweep`), then starts their counts with the answers the loop would have given; while that thread runs, a later sweep examines only seeds. Every in-process entry point treats two keys that can name the same transcript file as one running consolidation (`_busy`), decided from the keys' possible file stems (`transcript_stems`) without touching the disk.
 
@@ -5071,6 +5075,18 @@ root (below); a declared steering glob leaves such a link out instead. The manag
 (`_refuse_managed_source`) compares its admin and workspace roots in the same
 resolved spelling, so it fires for resolved candidates on symlinked-home hosts
 exactly as it does elsewhere.
+
+A project that is a WSL distro folder with no drive letter linked to it
+(`\\wsl.localhost\<distro>\...` on a Windows gateway) is one the project gate admits and
+the file gate refuses, so the snapshot is built as for a member with no project: it opens
+nothing under the folder, the template's relative declarations are left out, and one
+`essential-context#wsl-project-skipped` note names the folder and how to load its files
+(`member_essential_roots._readable_project`). The KAS document reader leaves the relative
+declarations out as well, so the session starts. The agent prompt of a member's turn is
+looked up the same way, so a managed contract still arrives. `includeCrossSessionContext`
+is not: the project's own spec could set it, so stored memory and lessons stay withheld
+for a custom agent there, and the note says so. Any other project the file gate refuses
+still refuses the turn.
 
 These essentials are read and validated on every member turn. The builder
 stages a complete snapshot on the actual serving provider, which suppresses its
@@ -9294,8 +9310,9 @@ slot may change projects without changing identity; a project switch therefore c
 serve the prior project's fresh catalog for the cache TTL. Both production composers
 provide that project identity. A caller that cannot provide it gets a zero-staleness
 fallback, so closing and reopening the picker revalidates the ambiguous cache key.
-An `app_state` frame marks every cached list stale, and again when a read then in flight
-lands, because an app's skills come and go with it.
+The page's `mc:apps-changed` (an app was switched, removed here or lost its trust here, or the
+connection came back) and `mc:app-reload` (its files changed) mark every cached list stale,
+and again when a read then in flight lands, because an app's skills come and go with it.
 
 **Search is session-scoped.** Signed sessions resolve their project and active
 agent mapping at the gateway; unsigned MCP fallback remains global-only.

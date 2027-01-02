@@ -172,6 +172,9 @@ gh pr diff 12
 gh pr status
 gh auth status
 gh api repos/o/r/pulls/12/files
+gh api repos/$R/pulls/12 --jq .head.sha
+gh api "${BASE}/pulls/12" --jq "$Q"
+gh api graphql -f query='query($n:Int!){viewer{login}}' -F n=$N
 python3 --version
 python3 -V
 python3 app.py
@@ -648,6 +651,10 @@ watch -n 2 'kubectl get pods'
 screen -ls
 tmux ls
 tmux capture-pane -p
+fuser 3000/tcp
+docker logs drain
+npm run drain
+kubectl create configmap x --from-file=a --dry-run=client -o yaml
 sqlite3 app.db 'select * from users where deleted_at is null'
 sqlite3 app.db 'select id, updated_at from posts order by id desc limit 5'
 sqlite3 app.db 'select count(*) from requests'

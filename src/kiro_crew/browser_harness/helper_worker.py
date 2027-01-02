@@ -40,7 +40,7 @@ import traceback
 import urllib.error
 import urllib.request
 from itertools import takewhile
-from typing import Any, Callable
+from typing import Any, Callable, Generator
 
 #: Helper name -> (helpers.py function, accepted keyword arguments). A name starting
 #: with ``_local_`` is a function in THIS file, built from Harness's ``cdp`` primitive
@@ -498,21 +498,120 @@ def _local_page_clock(helpers: Any, state: str) -> dict[str, str]:
     return {"state": state}
 
 
+#: These and :func:`closed_slot_calls` are those of ``closed_slots``, kept equal by a test.
+SlotCalls = Generator[tuple[str, dict[str, Any]], Any, bool]
+READS = re.compile(r"(snapshot|read|observe|glance|cells|locate|pick|textPresent)\(")
+REREADS = 4
+SLOTS_SEEN_JS = """(() => {
+  let n = 0; const seen = new Set(), known = window[Symbol.for("kc.closed")] || new Set();
+  const walk = (root) => {
+    if (!root || ![9, 11].includes(root.nodeType) || seen.has(root)) return;
+    seen.add(root); n += root.querySelectorAll("slot").length;
+    const words = document.createNodeIterator(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_COMMENT);
+    for (let it = words.nextNode(); it; it = words.nextNode()) if (/<slot>/i.test(it.data)) n++;
+    for (const el of root.querySelectorAll("*")) {
+      walk(el.shadowRoot);
+      if (/^(iframe|frame|object|embed)$/i.test(el.localName)) try { walk(el.contentDocument); } catch (e) {}
+    }
+  };
+  walk(document);
+  for (const root of known) if (root.isConnected && root.ownerDocument.defaultView) walk(root); else known.delete(root);
+  return n;
+})()"""
+KEEP_ROOTS_JS = """function (...roots) {
+  const key = Symbol.for("kc.closed"), kept = window[key] = window[key] || new Set(), had = kept.size;
+  for (const root of roots) kept.add(root);
+  return kept.size - had;
+}"""
+
+
+def closed_slot_calls(context: int) -> SlotCalls:
+    """The browser calls that leave each closed shadow root with a slot in it in the walker's
+    world *context*, as ``(method, params)``; each is sent its reply, or thrown its error. The
+    whole document, slow on a large page, is read only where the browser's own search, which goes
+    into closed roots, finds a slot that no script reaches. Returns whether a root is new."""
+    found = None
+    try:
+        yield "DOM.enable", {}
+        search = yield "DOM.performSearch", {"query": "<slot>"}
+        found = search["resultCount"]
+        yield "DOM.discardSearchResults", {"searchId": search["searchId"]}
+    except Exception:  # noqa: BLE001 - another reader turned the domain off: read it all
+        pass
+    if found != 0:
+        ask = {"expression": SLOTS_SEEN_JS, "contextId": context, "returnByValue": True}
+        seen = yield "Runtime.evaluate", ask
+        if found is None or (seen.get("result") or {}).get("value") != found:
+            found = yield "DOM.getDocument", {"depth": -1, "pierce": True}
+    if not isinstance(found, dict):
+        return False
+    try:  # only after that read, which ended each node id of the session's other users anyway
+        yield "DOM.disable", {}
+    except Exception:  # noqa: BLE001 - already off
+        pass
+    roots, pending = list[Any](), [found["root"]]
+    while pending:
+        node = pending.pop()
+        inner = node.get("contentDocument")
+        pending += [*(node.get("children") or []), *([inner] if inner else [])]
+        for root in node.get("shadowRoots") or []:
+            pending.append(root)
+            own = list(root.get("children") or [])
+            for kid in own:  # grows: the root's own tree, and the open roots in it
+                opened = [r for r in kid.get("shadowRoots") or [] if r["shadowRootType"] == "open"]
+                own += [n for at in (kid, *opened) for n in at.get("children") or []]
+            slots = [k for k in own if k["nodeName"].upper() == "SLOT"]
+            if slots and root.get("shadowRootType") == "closed":
+                roots.append(root.get("backendNodeId"))
+    held = []
+    for node_id in roots:
+        where = {"backendNodeId": node_id, "executionContextId": context}
+        try:
+            got = yield "DOM.resolveNode", {**where, "objectGroup": "kc-closed"}
+            held.append({"objectId": got["object"]["objectId"]})
+        except Exception:  # noqa: BLE001 - it left the page, or is another site's
+            continue
+    new, keep = 0, {"functionDeclaration": KEEP_ROOTS_JS, "returnByValue": True}
+    for at in range(0, len(held), 500):  # the daemon takes 64 KiB in one request
+        part = {**held[at], **keep, "arguments": held[at : at + 500]}
+        new += (yield "Runtime.callFunctionOn", part)["result"]["value"]
+    yield "Runtime.releaseObjectGroup", {"objectGroup": "kc-closed"}
+    return new > 0
+
+
+def _learn_closed_slots(helpers: Any, context: int) -> bool:
+    """Run :func:`closed_slot_calls` on the tab, before the walker reads it."""
+    calls = closed_slot_calls(context)
+    try:
+        method, params = next(calls)
+        while True:
+            try:
+                reply = helpers.cdp(method, **params)
+            except Exception as exc:  # noqa: BLE001 - the steps say which error ends them
+                method, params = calls.throw(exc)
+            else:
+                method, params = calls.send(reply)
+    except StopIteration as done:
+        return bool(done.value)
+
+
 def _local_js_isolated(helpers: Any, expression: str) -> Any:
     """Evaluate *expression* in an isolated world of the current tab's top frame.
 
-    The walker reads the page, and the guards count asked and password fields, here and
-    not in the page's own world: a page that replaces ``document.querySelectorAll`` or
-    ``getAttribute`` there cannot change what the walker sees in this one. Any step
-    that does not give a value raises, so the gateway's guard fails closed instead of
-    reading an empty answer as zero.
+    The walker and the guards' counts run here: a page that replaces a DOM function in its own
+    world cannot change what they see in this one. Any step that does not give a value raises,
+    so the gateway's guard fails closed instead of reading an empty answer as zero.
     """
-    out = helpers.cdp(
-        "Runtime.evaluate",
-        expression=expression,
-        contextId=_isolated_context(helpers, "js_isolated"),
-        returnByValue=True,
-    )
+    context = _isolated_context(helpers, "js_isolated")
+    _learn_closed_slots(helpers, context)
+    ask = {"expression": expression, "contextId": context, "returnByValue": True}
+    out = helpers.cdp("Runtime.evaluate", **ask)
+    # The method follows the walker itself: its source and the arguments name others.
+    left = REREADS if READS.match(expression.partition("})().")[2]) else 0
+    while left and _learn_closed_slots(helpers, context):
+        out, left = helpers.cdp("Runtime.evaluate", **ask), left - 1
+        if not left:
+            raise RuntimeError("js_isolated: the page keeps changing")
     if out.get("exceptionDetails"):
         raise RuntimeError("js_isolated: the expression threw")
     return (out.get("result") or {}).get("value")
@@ -1172,7 +1271,7 @@ def _walk_dom(root: dict[str, Any], who: str) -> Any:
         if kids is not None:
             if not isinstance(kids, list):
                 raise RuntimeError(f"{who}: malformed node")
-            pending.extend((k, closed) for k in kids)
+            pending.extend((k, closed) for k in reversed(kids))
         roots = node.get("shadowRoots")
         if roots is not None:
             if not isinstance(roots, list):
@@ -1236,11 +1335,13 @@ def _local_closed_secret_count(helpers: Any) -> int:
     root = _pierced_document(helpers, "closed_secret_count")
     nodes = list(_walk_dom(root, "closed_secret_count"))
     named = _shell_fields(nodes)
-    return sum(
-        1
+    found = {
+        id(node)
         for node, closed in nodes
-        if id(node) in named or (closed and (_secret_attrs(node) or _uninspected_frame(node)))
-    )
+        if (named.get(id(node)) and not _typed_box(node))
+        or (closed and (_secret_attrs(node) or _uninspected_frame(node)))
+    }
+    return len(found | _boxed_secrets(nodes, named))
 
 
 def _uninspected_frame(node: dict[str, Any]) -> bool:
@@ -1276,37 +1377,70 @@ def _secret_attrs(node: dict[str, Any]) -> bool:
     return kind not in _NO_VALUE_TYPES and _secret_name(attrs)
 
 
+def _role(node: dict[str, Any]) -> str:
+    """The role in use: ``role`` can list several, and the first one known here counts."""
+    roles = _attributes(node).get("role", "").lower().split()
+    return next((r for r in roles if r in _KNOWN_ROLES), (roles or [""])[0])
+
+
+def _typed_box(node: dict[str, Any]) -> bool:
+    """``dom_census._typed_box``, kept equal by a test."""
+    attrs = _attributes(node)
+    if node["nodeName"].upper() in ("INPUT", "TEXTAREA", "SELECT"):
+        return False
+    return _edited(attrs) or not _FIELD_ROLES.isdisjoint(attrs.get("role", "").lower().split())
+
+
+def _listed(node: dict[str, Any]) -> bool:
+    """Whether *node* is a list to choose from or a choice in one."""
+    return (_role(node) or node["nodeName"].lower()) in ("listbox", "option")
+
+
+def _chosen(node: dict[str, Any]) -> bool:
+    attrs = _attributes(node)
+    said = {attrs.get(key, "").lower() for key in ("aria-selected", "aria-checked")}
+    native = node["nodeName"].upper() == "OPTION" and "selected" in attrs
+    return native or bool(said - {"", "false", "undefined"})
+
+
+def _edited(attrs: dict[str, str]) -> bool:
+    return attrs.get("contenteditable", "no").lower() in ("", "true", "plaintext-only")
+
+
 def _nameless(node: dict[str, Any]) -> bool:
     """Whether a person types into *node* and it has no name of its own, or takes one letter."""
-    attrs = _attributes(node)
-    kinds = ("hidden", *_NO_VALUE_TYPES) if node["nodeName"].upper() == "INPUT" else ()
-    if (
-        node["nodeName"].upper() not in ("INPUT", "TEXTAREA")
-        or attrs.get("type", "").lower() in kinds
-    ):
+    attrs, tag = _attributes(node), node["nodeName"].upper()
+    native = tag in ("INPUT", "TEXTAREA")
+    kinds = ("hidden", *_NO_VALUE_TYPES) if tag == "INPUT" else ()
+    if attrs.get("type", "").lower() in kinds or not (native or _typed_box(node)):
         return False
     # A number as HTML reads one: "01" and " 1" are 1.
     length = attrs.get("maxlength", "").strip(" \t\n\f\r").removeprefix("+")
     digits = takewhile("0123456789".__contains__, length)
     if "".join(digits).lstrip("0") == "1":
         return True
-    named = attrs.get("name", "").strip() or attrs.get("id", "").strip()
+    if not native and _role(node) == "listbox":
+        return False
+    empty = _EMPTY_NAMES if native else ("",)
+    named = any(attrs.get(k, "").strip().lower() not in empty for k in ("name", "id"))
     return not named and attrs.get("autocomplete", "").strip().lower() in ("", "on", "off")
 
 
-def _shell_fields(nodes: list[tuple[dict[str, Any], bool]]) -> set[int]:
-    """The ``id`` of each field that a custom element around it gives its secret name, where a
-    closed root hides one of them from the walker: its ``inShell``, on the browser's DOM."""
+def _below(node: dict[str, Any], by_id: dict[Any, dict[str, Any]]) -> list[dict[str, Any]]:
+    """``dom_census._below``, kept equal by a test."""
+    given = [by_id.get(d.get("backendNodeId")) for d in node.get("distributedNodes") or []]
+    roots = node.get("shadowRoots") or []
+    slots = given or any(root.get("shadowRootType") != "user-agent" for root in roots)
+    return [*([] if slots else node.get("children") or []), *roots, *filter(None, given)]
+
+
+def _shell_fields(nodes: list[tuple[dict[str, Any], bool]]) -> dict[int, bool]:
+    """``dom_census._shell_fields``, kept equal by a test."""
     by_id = {node.get("backendNodeId"): node for node, _ in nodes}
-    closed, out = {id(node) for node, inside in nodes if inside}, set()
+    closed, out = {id(node) for node, inside in nodes if inside}, dict[int, bool]()
     above: dict[int, list[dict[str, Any]]] = {}
     for node, _ in nodes:
-        slotted = [by_id.get(d.get("backendNodeId")) for d in node.get("distributedNodes") or []]
-        for kid in [
-            *(node.get("children") or []),
-            *(node.get("shadowRoots") or []),
-            *filter(None, slotted),
-        ]:
+        for kid in _below(node, by_id):
             above.setdefault(id(kid), []).append(node)
     for field, _ in nodes:
         seen: set[int] = set()
@@ -1318,17 +1452,117 @@ def _shell_fields(nodes: list[tuple[dict[str, Any], bool]]) -> set[int]:
                 seen.add(id(node))
                 pending.append(node)
                 named = "-" in node["nodeName"] and _secret_name(_attributes(node))
-                if named and (id(field) in closed or id(node) in closed):
-                    out.add(id(field))
+                if named:
+                    hidden = id(field) in closed or id(node) in closed
+                    out[id(field)] = hidden or out.get(id(field), False)
     return out
 
 
-#: The elements that can hold a document of their own.
+def _part(node: dict[str, Any]) -> str:
+    """What *node* is in a box: a filled ``field``, a ``text``, what to look ``into``, a ``select``, or nothing."""
+    tag = node["nodeName"].upper()
+    if tag == "#TEXT":
+        return "text" if _DRAWN_RE.search(str(node.get("nodeValue") or "")) else ""
+    if tag in ("INPUT", "TEXTAREA", *_FRAME_OWNERS):
+        kind = _attributes(node).get("type", "").lower() if tag == "INPUT" else ""
+        return "" if kind in ("hidden", *_NO_VALUE_TYPES) else "field"
+    if tag == "SELECT":
+        return "select"
+    # An option can show its label, and not the text in it.
+    if tag == "OPTION" and _DRAWN_RE.search(_attributes(node).get("label", "")):
+        return "text"
+    return "" if tag in ("SCRIPT", "STYLE", "TEMPLATE") else "into"
+
+
+#: How many nodes the boxes of one page are followed through. A page can name one part from
+#: anywhere, so without an end it could hold the gateway; past it, each box counts as filled.
+LOOKS = 200_000
+
+
+def _boxed_secrets(nodes: list[tuple[dict[str, Any], bool]], named: dict[int, bool]) -> set[int]:
+    """``dom_census._boxed_secrets``, kept equal by a test."""
+    by_id = {node.get("backendNodeId"): node for node, _ in nodes}
+    closed, out = {id(node) for node, inside in nodes if inside}, set[int]()
+    edits, ids, roots_of = set[int](), dict[Any, dict[str, Any]](), dict[int, int]()
+    if not closed:
+        return out
+    native = set[int]()  # what stands in a native `select`
+    for node, _ in nodes:  # what is around a node comes before it
+        if node["nodeName"].upper() == "SELECT" or id(node) in native:
+            native.update(id(n) for n in node.get("children") or [])
+        attrs, inside = _attributes(node), id(node) in edits
+        edits.discard(id(node))
+        if _edited(attrs) or (inside and attrs.get("contenteditable", "").lower() != "false"):
+            held = [node, *(node.get("children") or []), *(node.get("shadowRoots") or [])]
+            edits.update(id(n) for n in held)
+        # An id names the first that has it, in its own document or root alone.
+        top_id = roots_of.setdefault(id(node), id(node))
+        roots_of.update((id(n), top_id) for n in node.get("children") or [])
+        ids.setdefault((top_id, attrs.get("id")), node)
+    roots = [root for node, _ in nodes for root in node.get("shadowRoots") or []]
+    built = [root for root in roots if root.get("shadowRootType") == "user-agent"]
+    inner = {id(node) for root in built for node, _ in _walk_dom(root, "closed_secret_count")}
+    # Each node is read once: many boxes can lead to one that holds very much.
+    part = {id(node): _part(node) for node, _ in nodes}
+    lists = {id(node) for node, _ in nodes if _listed(node)}
+    # Each option of a `select` counts as taken: the browser picks one by itself, a person or a
+    # script another, and the DOM tree tells of neither.
+    picked = {id(node) for node, _ in nodes if _chosen(node)}
+    picked |= {id(n) for n, _ in nodes if id(n) in native and n["nodeName"].upper() == "OPTION"}
+    links = dict[int, list[list[dict[str, Any]]]]()
+    for node, _ in nodes:
+        attrs = _attributes(node)
+        said = [attrs.get(f"aria-{k}", "") for k in ("owns", "activedescendant", "controls")]
+        found = [[(roots_of[id(node)], n) for n in dict.fromkeys(s.split())] for s in said]
+        links[id(node)] = [[ids[key] for key in keys if key in ids] for keys in found]
+    looks = 0
+    for box, _ in nodes:
+        secret = id(box) in named or _secret_name(_attributes(box))
+        if not secret or id(box) in inner or not _typed_box(box):
+            continue
+        blind = id(box) in closed or named.get(id(box), False)
+        typed = id(box) in edits or _role(box) not in ("combobox", "listbox")
+        # How a node is met: 0 in the box, 1 as a part it names, 2 as one only offered, in a
+        # list there or by what it controls. What is chosen or active is a part (`boxTexts`).
+        seen, pending = [set[int]() for _ in range(3)], [(box, 0)]
+        while pending and looks < LOOKS:
+            at, how = pending.pop()
+            if id(at) in seen[how] or at.get("shadowRootType") == "user-agent":
+                continue
+            seen[how].add(id(at))
+            hidden, what = blind or id(at) in closed, "into" if at is box else part[id(at)]
+            if what == "field" and hidden and how < 2:
+                out.add(id(at))
+            elif what == "text" and hidden and typed and how < 2:
+                out.add(id(box))
+            owned, active, controlled = links[id(at)]
+            into = what == "into" or (what == "select" and how)
+            met = [(n, how) for n in _below(at, by_id)] if into else []
+            met += [(n, how or 1) for n in owned] + [(n, 2) for n in controlled if how < 2]
+            looks += len(met) + len(active)
+            pending += [(n, 1) for n in active]
+            for n, by in met:
+                offered = 2 if by and id(n) in lists else by
+                pending.append((n, min(by, 1) if id(n) in picked else offered))
+        if looks >= LOOKS:
+            out.add(id(box))
+    return out
+
+
 _FRAME_OWNERS = frozenset({"IFRAME", "FRAME", "OBJECT", "EMBED"})
 #: ``autocomplete`` tokens that name a secret (the replay mask's rule).
 _SECRET_AUTOCOMPLETE = ("current-password", "new-password", "one-time-code", "cc-csc")
 #: Input types that are only pressed or ticked (the walker's ``NO_VALUE_TYPES``).
 _NO_VALUE_TYPES = ("checkbox", "radio", "submit", "button", "reset", "image")
+_EMPTY_NAMES = ("", "value", "input", "field")
+#: ``dom_census.FIELD_ROLES``, ``DRAWN_RE`` and, above, ``EMPTY_NAMES``, kept equal by a test.
+_FIELD_ROLES = frozenset({"textbox", "searchbox", "spinbutton", "combobox", "listbox"})
+#: The roles the walker knows (its ``explicitRole``), kept equal by a test.
+_KNOWN_ROLES = frozenset(
+    "button link checkbox radio switch tab menuitem menuitemradio option gridcell combobox"
+    " textbox searchbox spinbutton slider heading listbox".split()
+)
+_DRAWN_RE = re.compile(r"[^\s\u200b-\u200d\u2060\ufeff]")
 #: The walker's ``SECRET_NAME_RE`` (snapshot_walker.js), kept equal by a test.
 _SECRET_NAME_RE = re.compile(
     r"(^|[^a-z])(pass[-_ ]?(word|wd|code|phrase)|pwd|otp|totp|mfa|cvv|cvc|secret|token|api[-_ ]?key|one[-_ ]?time[-_ ]?code)([^a-z]|$)",

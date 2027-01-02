@@ -68,7 +68,8 @@ which restates what a member's DM session carries in its context.
 | `src/kiro_crew/config/sections_session.py` | `KiroCrewAgentConfig` — the crew record: `kiro_agent`, `workspace`, `memory_store`, `model`, `reasoning_effort`, `display_name`, `description`, `triggers`, `source`, `session_color`, `avatar`, per-crew watchdog overrides |
 | `src/kiro_crew/config/loader_agents.py`, `src/kiro_crew/config/loader.py` | `resolve_agent_bindings` (crew to workspace / memory store / template) and `resolve_effective_model` (the default-model precedence) |
 | `src/kiro_crew/mcp_core_parts/crew.py` | `_do_select_crew` — the roster and bind bodies |
-| `src/kiro_crew/mcp_tools/control.py` | The `select_crew` tool handler and its `HANDLERS` row |
+| `src/kiro_crew/mcp_tools/control.py` | The `select_crew` tool handler and its `HANDLERS` row; posts a bind's routing decision to the gateway |
+| `src/kiro_crew/dashboard/handlers/member_routing.py` | `POST /api/member-routing/decision` — writes a `select_crew` routing decision into the member's activity log |
 | `src/kiro_crew/mcp_tools/control_parts/schemas.py` | The `select_crew` tool declaration |
 | `src/kiro_crew/validation_parts/messaging_session_schemas.py` | `SELECT_CREW_SCHEMA` — argument validation for that tool (imported through `kiro_crew.validation`) |
 | `src/kiro_crew/members.py` | The per-crew member space's import and patch surface: a mirror facade over the `members_parts` owners below, so every name is still read and patched through `kiro_crew.members`; new member-space code goes to the owner whose responsibility it is |
@@ -2124,7 +2125,9 @@ where the Stopped chip sits, from the row's `paused: true` (`GET /api/members`, 
 memory, omitted otherwise). The notice row Pause writes on the thread carries
 `meta.bot`, and its fallback text (for a linked channel's mirror and SSE readers)
 says "You paused this bot ... Resume from its profile."; `CrewPausedNoticeCard`
-draws the Bot string from that meta wherever notice rows are drawn. The Bot's own
+draws the Bot string from that meta wherever notice rows are drawn. When the end of a
+remote credential paused the Bot (`pause_for_ended_credential`), the meta carries
+`credential_ended` and the row says that the credential ended. The Bot's own
 chat draws none (`isCrewmateChatRow`, decision 2026-10-09 "the crewmate chat draws messages
 only"), so there the card head, the roster chip and the identity pill's second line
 (in place of "Idle") say it is paused. A message sent to it draws no typing bubble and
@@ -3531,11 +3534,20 @@ approvals and questions still show. The work item is looked up on the root's led
 first, then on each crew member's; a ledger with no store, the root's included, is
 passed on one stat (`crew_workers._store_present`), as the list's board reader does.
 
+The Bot's own running background tasks are rows of the same list, in Working after
+the sessions (`BotTaskRows.tsx`, read from the `background-tasks` list of the Bot's
+thread): name, a "task" tag, run time and Stop; an ended task leaves the list. They
+are read and stopped only on the thread the gateway confirmed (`taskSlot`). A Stop
+that failed is said above the list; once the list is closed or its panel hidden, the
+page says it above the chat (`onStopFailed`, `showActionError`). The Bot's chat draws
+no Background tasks bar.
+
 The side panel's **Sessions** tab (`BotSessionsPanelTab`, `CREW_SESSIONS_TAB_ID`)
 is the second host-owned leading tab, after Dashboard and before Workspace.
 Dashboard stays first, the load and preview focus target, and is unchanged. The
 Sessions chip counts the Bot's open sessions waiting on the person (a tool
-approval or an open question). The tab renders the same list as Profile >
+approval or an open question); with none waiting it counts, muted, the sessions
+and background tasks that run. The tab renders the same list as Profile >
 Sessions; a row click opens the session inside the tab: a header (back to
 Sessions, status dot, title, a Recap toggle that shows the recap above, and
 Open in chat, which leaves for `/chat` on that slot) over a `ChatPane` bound to
@@ -6260,7 +6272,14 @@ parts:
   `WorkerKitUnreadable`, so the
   worker is refused, naming it. A host that applies none of the three
   (`mate_spec_policy.applies_spec_policy`, KAS only) refuses a file
-  that sets any (`resolve_worker_spec(refuse_spec_policy=True)`). Every other
+  that sets any (`resolve_worker_spec(refuse_spec_policy=True)`), judged on what
+  the file adds to the worker base (`mate_spec_policy.unheld_policy`): a hook
+  the file repeats from the base, on an event Crew fires on that host, reaches
+  the worker without the file, so it refuses nothing. A repeated hook the host
+  never fires (`preToolUse` on claude), permission rule or tool setting still
+  refuses, as it would go unenforced. The harness choice
+  (`mate_worker.kas_only_worker_detail`) judges alike;
+  an unread base judges the whole file. Every other
   field (`tools` for built-ins, `model`) is ignored; a file whose `model` is not
   empty or `auto` logs one warning per Bot and value
   (`crewmate_harness.note_unread_file_model`), naming the Bot's Model and Worker
@@ -8120,8 +8139,22 @@ governed, and the worker session still passes POLICY ∩ PROFILE. A Bot
 whose id is also a user-level agent's name is moved only when that agent is its
 own private copy (a fork whose lineage is private to it and that its binding runs,
 `_crew_owned_shadow`): the copy is moved to `~/.kiro/mates/retired/` and its
-lineage dropped just before the repoint (`_retire_shadow`), so pointing the binding
-back and moving the file back is a rollback. Any other user-level agent under its id
+lineage dropped right after the repoint (`_retire_shadow`), so pointing the binding
+back and moving the file back is a rollback. A move that fails before that, on a full
+disk too, leaves the copy and its lineage as they were, and so does a copy that changed
+since the move was planned: the Bot keeps running on it and the next start tries again.
+The copy moves only once the lineage's drop is written out, so a full disk stops both
+or neither; should the rename that drops it fail, the copy is put back. What is left to
+do is written down after the held limits and before the repoint (`migrated.json`
+`unfinished.<name>`: the old agent, how it moved and the `member_id`; where the copy
+goes is picked and added under the spec lock, just before the copy moves), so a Bot that
+moved while its lineage stayed or its completion record failed, or the gateway stopped
+first, is finished at the next start, before the repairs (`finish_moves`). A move that is
+undone drops that entry before its held limits; one whose private copy is gone by then
+has moved all the same and keeps both. One gateway of a Kiro home runs the move at a time
+(`~/.kiro/mates/moves.lock`), and a Bot whose row changed while it waited is left for the
+next start; without the lock no Bot moves, and the repairs still run. Any other
+user-level agent under its id
 is not Kiro Crew's: the Bot stays and is told once, and that spec is never
 written. A Bot named after a spec Kiro Crew generates is skipped. Its file would
 never be read, and giving it another file name breaks every reader that knows a
@@ -8720,7 +8753,7 @@ to that same worker (`test/test_crewmate_worker_reload.py`).
 A background job that has ended keeps a worker busy until the turn that reads its result
 has run, and for at most `WAKE_GRACE_SECS` when none comes. One that still runs does not:
 the reload runs at once and stops the job, and the chat gets one turn that names it
-(`interrupted_job_turns.wake_after_reload`),
+(`interrupted_job_turns.wake_after_reset`),
 also when only a notice for its next turn is queued, which starts none. The limits of the turn
 after a crash hold for it too ([acp-client](acp-client.md)): none while the chat is paused, and
 at most `CRASH_TURNS_MAX` in an hour. The same holds for a Bot's own chat reloaded this way.
@@ -8807,18 +8840,33 @@ membership test against `cfg.agents` is the deny-by-default gate;
 creation only strips the name, so a stricter schema would list a crew in the
 roster and then refuse to bind it.
 
-A bind also records a routing-decision pointer through
-`members.record_activity` with `via="select_crew"`. Two properties of that write
-matter:
+A bind also records a routing-decision pointer with `via="select_crew"`. The
+tool handler posts it to the gateway's strict internal route
+`POST /api/member-routing/decision`, which writes it through
+`members.record_activity`. `select_crew` runs in the sandboxed `kirocrew
+mcp-core`, where `crew-log` is hidden, so it cannot write the log itself. Three
+properties of that write matter:
 
 - The entry keys the session under `decided_in`, not `session`, because the
   decision is made in the parent session while the crew runs somewhere else. A
   consumer counting sessions a crew took part in therefore cannot miscount a
   session the crew never ran in.
-- The caller's memory mode is resolved at the call, and only `persistent`
-  sessions are recorded. An unreadable session degrades to the private spelling,
+- The session is the one the transport attests (`session_key_is_attested`),
+  never one the body names. A caller without the internal secret or without a
+  session key is refused, and an unattested one is refused and audited. A name
+  that is not a configured crew, or one whose memory store cannot bind, is also
+  refused, without an audit entry.
+- The gateway resolves that session's memory mode with
+  `resolve_session_memory_mode`, its live policy first. A transcript first line that
+  parses but is not a metadata object, or a header with no `memory_mode`, leaves
+  the live mode to decide; one that has a mode is read
+  as `history_derivation.header_memory_mode` reads it (a string, stripped and
+  lowercased, in `MEMORY_MODES`), and anything else counts as private. Only a
+  session persistent in both is recorded; an unresolvable one counts as private,
   so the failure mode is a missing entry, never a durably logged private session
-  key.
+  key. The post takes the 5 s best-effort timeout; a refused or failed post
+  leaves the bind as it is and is logged as a warning ("not confirmed", since a
+  lost reply may follow a recorded decision).
 
 These entries are **intent, not execution**: binding a crew does not oblige the
 model to delegate to it. The run itself is recorded as `via="spawn"` when a
@@ -9085,7 +9133,8 @@ above each one says so. Tests: `test/test_worker_guidance.py`.
 | `website/src/components/RestartButton.cov80.test.tsx` | Apply & Restart (mounted in the Connections header) asks first, naming what stays (chats and history), what finishes first (a running reply or scheduled run) and what does not wait (agents in a channel restart at once; in-flight shared MCP calls fail); declined does nothing, and the confirmed paths (success, failure, in-flight, MCP reconcile) run with the ask answered yes |
 | `test/test_chat_agent_kind.py` | `agent_kind` on local slot create and switch, and a relay-archive switch refused with `409 relay_archive_read_only`: template picks skip the member store pin, name and kind persist atomically, an unresolvable stated kind is `409 agent_choice_unavailable` refused before any slot is minted, an unknown kind is `400 invalid_agent_kind`, a member thread refuses the same-name template kind, the slot projection carries the committed kind |
 | `test/test_open_slots_persistence.py` (`test_restore_carries_the_agent_selection_namespace`) | A template-picked slot restores as a template pick; an unknown persisted kind reads as name-only |
-| `test/test_select_crew.py` | Roster excludes the default crew (triggers or not) and every triggerless crew, carries `default_agent` plus guidance; an entry and a `route_crew` match or `unavailable` entry carry `display_name` only when it differs from the key; a named crew returns its bindings; an unknown name returns `error` plus `available`, each key followed by its differing label; the schema accepts spaces and dots in a crew name |
+| `test/test_select_crew.py` | Roster excludes the default crew (triggers or not) and every triggerless crew, carries `default_agent` plus guidance; an entry and a `route_crew` match or `unavailable` entry carry `display_name` only when it differs from the key; a named crew returns its bindings; an unknown name returns `error` plus `available`, each key followed by its differing label; the schema accepts spaces and dots in a crew name; a bind, and only a bind, posts its routing decision to the gateway, bounded at the 5 s best-effort timeout |
+| `test/test_member_routing_decision.py` | The gateway records an attested persistent session's decision under `decided_in`; a session the gateway or its transcript header holds private, an unresolvable one, a caller without the internal secret, a session key or attestation (the last audited), an unknown crew and one whose memory cannot bind record nothing; a header-less subagent session records on its live mode; the route is registered and strict internal |
 | `test/test_crew_reasoning_effort.py` | Per-crew effort reaches a crew dispatch |
 | `test/test_members.py`, `test/test_members_dm_thread.py`, `test/test_members_dm_thread_activity_and_briefing.py` | Slug validation and containment, activity recording and dedupe, DM-binding canonicality, rules and briefing reads, briefing endpoint |
 | `test/test_chat_send_agent_model_default.py` | The crew model default a new session starts on |

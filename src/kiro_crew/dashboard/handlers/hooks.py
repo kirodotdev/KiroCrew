@@ -70,6 +70,7 @@ from kiro_crew.dashboard.handlers.hooks_webhook_intake import (
     _with_restored_context,
 )
 from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.deny_notice import host_reject_kwargs
 from kiro_crew.execution_context import ExecutionContext, clear_session_execution
 from kiro_crew.executors import run_in_embed_pool, run_in_tool_gate_pool
 from kiro_crew.imessage.plaintext import _grapheme_boundary
@@ -942,14 +943,21 @@ async def _run_hook_inner(
                         )
                     except Exception:
                         logger.debug("denial record after audit failure also failed", exc_info=True)
+                    _why = (
+                        "a hook rule auto-approved it, but the security event log "
+                        "could not record the approval"
+                    )
+                    reject_kwargs = host_reject_kwargs(
+                        event, _why, cause=DENY_CAUSE_AUDIT_UNAVAILABLE
+                    )
                     await _steer_host_deny(
                         client,
                         event,
-                        "a hook rule auto-approved it, but the security event log "
-                        "could not record the approval",
+                        _why,
                         cause=DENY_CAUSE_AUDIT_UNAVAILABLE,
+                        reason_sent=bool(reject_kwargs),
                     )
-                    await client.reject_tool(event.request_id)
+                    await client.reject_tool(event.request_id, **reject_kwargs)
                 else:
                     approval_sent = await client.approve_tool(event.request_id)
                     outcome = (
@@ -989,8 +997,15 @@ async def _run_hook_inner(
                 _deny_cause, _deny_reason = _webhook_deny_notice(
                     deny_error, decision, spec_refusal[0] if spec_refusal else ""
                 )
-                await _steer_host_deny(client, event, _deny_reason, cause=_deny_cause)
-                await client.reject_tool(event.request_id)
+                reject_kwargs = host_reject_kwargs(event, _deny_reason, cause=_deny_cause)
+                await _steer_host_deny(
+                    client,
+                    event,
+                    _deny_reason,
+                    cause=_deny_cause,
+                    reason_sent=bool(reject_kwargs),
+                )
+                await client.reject_tool(event.request_id, **reject_kwargs)
         elif event.kind == EVENT_COMPLETE:
             # An interrupted completion carries no stop reason; every reader below needs one.
             _complete_event = (
