@@ -1541,6 +1541,24 @@ def test_a_facade_package_reaches_the_deep_module_its_init_re_exports(mod) -> No
     assert mod._imports_touch(facade, changed, {}.get) == ""
 
 
+def test_a_mirrored_facade_reaches_the_owner_modules_it_declares(mod) -> None:
+    facade_text = (
+        "import kiro_crew._facade_mirror as _facade_mirror\n"
+        "_OWNERS = ('kiro_crew.cli_server_peer', 'kiro_crew.cli_server_restart')\n"
+        "_facade_mirror.install(sys.modules[__name__], _OWNERS, excluded=())\n"
+    )
+    blobs = {"src/kiro_crew/cli_server.py": facade_text}
+    changed = {"kiro_crew.cli_server_restart"}
+    assert mod._imports_touch({"kiro_crew.cli_server"}, changed, blobs.get) == (
+        "kiro_crew.cli_server_restart"
+    )
+    # A module the facade does not declare stays unreached, as does a
+    # computed owner list.
+    assert mod._imports_touch({"kiro_crew.cli_server"}, {"kiro_crew.other"}, blobs.get) == ""
+    computed = {"src/kiro_crew/cli_server.py": facade_text.replace("_OWNERS, excluded", "tuple(_OWNERS), excluded")}
+    assert mod._imports_touch({"kiro_crew.cli_server"}, changed, computed.get) == ""
+
+
 def test_a_parenthesized_import_binds_every_name_across_lines(mod) -> None:
     text = "from kiro_crew import (\n    model_registry,  # the registry\n    sel,\n)\n"
     found = mod.imported_modules(text, "src/kiro_crew/acp/client.py")
