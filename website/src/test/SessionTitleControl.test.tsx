@@ -9,10 +9,8 @@
  *   (c) Sparkles -> api.generateTitle(slot) and the returned title lands in
  *       the store;
  *   (d) an API failure is reported to the host's onError; a refused rename
- *       reverts the optimistic title to the server truth, or — when the
- *       recovery re-read fails too (#10203 double failure) — locally to the
- *       last confirmed title, while a stale attempt never overwrites a newer
- *       one;
+ *       puts back the last title the server stated, and a superseded attempt
+ *       never overwrites a newer one;
  *   (e) closing the editor never strands focus on `document.body`: Enter and
  *       Escape return focus to the title trigger, the composer never gains
  *       focus from the committing Enter (its Enter SENDS), a pointer blur
@@ -30,7 +28,6 @@ vi.mock('../api/client', () => ({
   api: {
     renameSlot: vi.fn().mockResolvedValue({}),
     generateTitle: vi.fn().mockResolvedValue({ title: 'Generated title' }),
-    chatSlots: vi.fn().mockResolvedValue([]),
   },
 }))
 
@@ -38,7 +35,7 @@ import SessionTitleControl from '../pages/chat/SessionTitleControl'
 import { generateSlotTitle } from '../hooks/slotTitleGeneration'
 import { MOVE_UNDO_MS } from '../components/MoveUndoBar'
 import { api } from '../api/client'
-import { sseSlotTitle, updateSlotPin, sseDisconnected, sseConnected } from '../store/dashboardSlice'
+import { sseSlotPatch, sseSlotTitle, sseDisconnected, sseConnected } from '../store/dashboardSlice'
 import { i18next } from '../i18n/all'
 import { i18nT } from '../i18n/t'
 
@@ -104,14 +101,10 @@ const openEditorFor = (title: string) => {
   return screen.getByDisplayValue(title) as HTMLInputElement
 }
 
-// What the server answers when the control re-pulls slots after a failure.
-const serverSlots = (title: string) => [{ key: SLOT, title, messages: 0, running: false, mode: '' }]
-
 beforeEach(() => {
   vi.clearAllMocks()
   vi.mocked(api.renameSlot).mockResolvedValue({})
   vi.mocked(api.generateTitle).mockResolvedValue({ title: 'Generated title' })
-  vi.mocked(api.chatSlots).mockResolvedValue(serverSlots(TITLE))
 })
 
 describe('SessionTitleControl', () => {
@@ -129,8 +122,8 @@ describe('SessionTitleControl', () => {
     act(() => { fireEvent.keyDown(input, { key: 'Enter' }) })
     // Enter blurs; the commit rides the blur (same path as tapping away).
     act(() => { fireEvent.blur(input) })
-    expect(api.renameSlot).toHaveBeenCalledWith(SLOT, 'Renamed alpha')
     expect(storeTitle(store)).toBe('Renamed alpha')
+    await waitFor(() => expect(api.renameSlot).toHaveBeenCalledWith(SLOT, 'Renamed alpha'))
     await waitFor(() => expect(screen.queryByDisplayValue('  Renamed alpha  ')).toBeNull())
   })
 
@@ -543,7 +536,7 @@ describe('SessionTitleControl', () => {
     expect(screen.getByRole('button', { name: `Undo: ${TITLE}` })).toBeTruthy()
   })
 
-  it('(d) a rename failure reaches onError and re-pulls the authoritative title', async () => {
+  it('(d) a rename failure reaches onError and puts the previous title back', async () => {
     vi.mocked(api.renameSlot).mockRejectedValueOnce(new Error('boom'))
     const onError = vi.fn()
     const { store } = renderControl({ onError })
@@ -553,10 +546,10 @@ describe('SessionTitleControl', () => {
     // Optimistic first...
     expect(storeTitle(store)).toBe('Will fail')
     await waitFor(() => expect(onError).toHaveBeenCalledWith('boom', REFUSED('Will fail')))
-    // ...then whatever the server holds (the refused rename never landed there).
-    await waitFor(() => expect(api.chatSlots).toHaveBeenCalled())
-    await waitFor(() => expect(storeTitle(store)).toBe(TITLE))
-    expect(screen.getByText(TITLE)).toBeTruthy()
+    // ...then what the server holds (the refused rename never landed there).
+    expect(storeTitle(store)).toBe(TITLE)
+    expect(await screen.findByText(TITLE)).toBeTruthy()
+    expect(onError).toHaveBeenCalledTimes(1)
   })
 
   it('a slow failure of an OLDER rename does not undo a NEWER rename that landed', async () => {
@@ -564,8 +557,6 @@ describe('SessionTitleControl', () => {
     vi.mocked(api.renameSlot)
       .mockReturnValueOnce(new Promise((_r, rej) => { rejectFirst = rej }))
       .mockResolvedValueOnce({})
-    // The server accepted the second rename, so that is what a re-pull returns.
-    vi.mocked(api.chatSlots).mockResolvedValue(serverSlots('Second'))
     const onError = vi.fn()
     const { store } = renderControl({ onError })
     // Rename 1 — hangs.
@@ -573,79 +564,32 @@ describe('SessionTitleControl', () => {
     act(() => { fireEvent.change(input, { target: { value: 'First' } }) })
     act(() => { fireEvent.blur(input) })
     expect(storeTitle(store)).toBe('First')
-    // Rename 2 — succeeds while 1 is still in flight.
+    // Rename 2 — typed while 1 is still in flight.
     act(() => { fireEvent.click(screen.getByText('First')) })
     input = screen.getByDisplayValue('First') as HTMLInputElement
     act(() => { fireEvent.change(input, { target: { value: 'Second' } }) })
     act(() => { fireEvent.blur(input) })
     expect(storeTitle(store)).toBe('Second')
-    // Rename 1 now fails: the re-pull keeps the server's (newer) title, and
-    // the superseded attempt's refusal is NOT reported -- the user already
+    // Rename 1 now fails: the newer title stays and is sent, and the
+    // superseded attempt's refusal is NOT reported -- the user already
     // renamed again, and a late notice would undo the clearing the newer
     // attempt's start performed on the host.
     await act(async () => { rejectFirst(new Error('late')) })
-    await waitFor(() => expect(api.chatSlots).toHaveBeenCalled())
-    await waitFor(() => expect(storeTitle(store)).toBe('Second'))
+    await screen.findByText('Session renamed to Second')
+    expect(api.renameSlot).toHaveBeenLastCalledWith(SLOT, 'Second')
+    expect(storeTitle(store)).toBe('Second')
     expect(onError).not.toHaveBeenCalled()
-  })
-
-  it('(d) when the recovery re-read fails too, the title reverts locally and the host is still notified', async () => {
-    // Transport / auth failures take renameSlot and chatSlots down together
-    // (#10203): there is no server truth to re-read, so the control must fall
-    // back to the last confirmed title on its own — never leave the refused
-    // title on screen — and the host still gets exactly one failure notice.
-    vi.mocked(api.renameSlot).mockRejectedValueOnce(new Error('gateway down'))
-    vi.mocked(api.chatSlots).mockRejectedValueOnce(new Error('gateway down'))
-    const onError = vi.fn()
-    const { store } = renderControl({ onError })
-    const input = openEditor()
-    act(() => { fireEvent.change(input, { target: { value: 'Refused offline' } }) })
-    act(() => { fireEvent.blur(input) })
-    expect(storeTitle(store)).toBe('Refused offline')
-    await waitFor(() => expect(api.chatSlots).toHaveBeenCalled())
-    await waitFor(() => expect(storeTitle(store)).toBe(TITLE))
-    expect(screen.getByText(TITLE)).toBeTruthy()
-    expect(onError).toHaveBeenCalledTimes(1)
-    expect(onError).toHaveBeenCalledWith('gateway down', REFUSED('Refused offline'))
-  })
-
-  it('a delayed recovery never overwrites a newer confirmed rename to the same title', async () => {
-    // Attempt 1 renames to X and is refused; its re-read is held pending. A
-    // newer title lands, then attempt 2 renames to the IDENTICAL X and succeeds.
-    // Title equality cannot tell the confirmed X from attempt 1's stale
-    // optimistic X — the attempt generation can, so the stale snapshot applies
-    // nothing when it finally resolves.
-    vi.mocked(api.renameSlot).mockRejectedValueOnce(new Error('refused')).mockResolvedValueOnce({})
-    let releaseSlots!: (v: unknown) => void
-    vi.mocked(api.chatSlots).mockReturnValueOnce(new Promise((r) => { releaseSlots = r }))
-    const { store } = renderControl({ onError: vi.fn() })
-    let input = openEditor()
-    act(() => { fireEvent.change(input, { target: { value: 'Title X' } }) })
-    act(() => { fireEvent.blur(input) })
-    await act(async () => { await new Promise((r) => setTimeout(r, 0)) })
-    act(() => { store.dispatch({ type: 'dashboard/sseSlotTitle', payload: { key: SLOT, title: 'Title Y' } }) })
-    act(() => { fireEvent.click(screen.getByText('Title Y')) })
-    input = screen.getByDisplayValue('Title Y') as HTMLInputElement
-    act(() => { fireEvent.change(input, { target: { value: 'Title X' } }) })
-    act(() => { fireEvent.blur(input) })
-    await act(async () => { await new Promise((r) => setTimeout(r, 0)) })
-    expect(storeTitle(store)).toBe('Title X')
-    act(() => { releaseSlots(serverSlots(TITLE)) })
-    await act(async () => { await new Promise((r) => setTimeout(r, 0)) })
-    expect(storeTitle(store)).toBe('Title X')
   })
 
   it('a later failed rename falls back to the last CONFIRMED write, never past it', async () => {
     // A -> X is in flight when X -> Y is committed on top of it. X then
-    // succeeds (the server holds X); Y is refused and its recovery re-read
-    // fails too. The local fallback must restore X -- the newest title the
-    // server confirmed -- not the pre-X baseline A the server no longer holds.
+    // succeeds and Y is refused: X comes back, the title the server holds,
+    // not the A from before both.
     let resolveX!: (v: unknown) => void
-    let rejectY!: (e: unknown) => void
+    let rejectY: (e: unknown) => void = () => undefined
     vi.mocked(api.renameSlot)
       .mockReturnValueOnce(new Promise((r) => { resolveX = r }))
       .mockReturnValueOnce(new Promise((_r, rej) => { rejectY = rej }))
-    vi.mocked(api.chatSlots).mockRejectedValue(new Error('gateway down'))
     const onError = vi.fn()
     const { store } = renderControl({ onError })
     let input = openEditor()
@@ -658,6 +602,7 @@ describe('SessionTitleControl', () => {
     act(() => { fireEvent.blur(input) })
     expect(storeTitle(store)).toBe('Title Y')
     await act(async () => { resolveX({}) })
+    await waitFor(() => expect(api.renameSlot).toHaveBeenLastCalledWith(SLOT, 'Title Y'))
     await act(async () => { rejectY(new Error('refused')) })
     await waitFor(() => expect(onError).toHaveBeenCalledWith('refused', REFUSED('Title Y')))
     await waitFor(() => expect(storeTitle(store)).toBe('Title X'))
@@ -712,7 +657,7 @@ describe('SessionTitleControl', () => {
     const input = openEditor()
     act(() => { fireEvent.change(input, { target: { value: '  Renamed alpha  ' } }) })
     pressEnter(input)
-    expect(api.renameSlot).toHaveBeenCalledWith(SLOT, 'Renamed alpha')
+    await waitFor(() => expect(api.renameSlot).toHaveBeenCalledWith(SLOT, 'Renamed alpha'))
     // The status region survived the editor's unmount (same element, not a remount).
     const region = status()
     await nextFrame()
@@ -758,6 +703,20 @@ describe('SessionTitleControl', () => {
     expect(status().textContent).toBe('')
   })
 
+  it('(e) a rename answered after the header moved on to another chat is not announced there', async () => {
+    let take!: (v: unknown) => void
+    vi.mocked(api.renameSlot).mockReturnValueOnce(new Promise((r) => { take = r }))
+    const { store, rerenderWithSlot } = renderControl()
+    const input = openEditor()
+    act(() => { fireEvent.change(input, { target: { value: 'Renamed alpha' } }) })
+    pressEnter(input)
+    rerenderWithSlot('other')
+    await act(async () => { take({}) })
+    // The answer is in: no write is on its way any more.
+    await waitFor(() => expect(store.getState().dashboard.slotPicks?.map((pick) => pick.id)).toEqual([undefined]))
+    expect(status().textContent).toBe('')
+  })
+
   it('(e) Escape returns focus to the title trigger with the unchanged title in its name', async () => {
     renderControl()
     const input = openEditor()
@@ -779,7 +738,7 @@ describe('SessionTitleControl', () => {
     const target = screen.getByTestId('elsewhere')
     act(() => { target.focus() })
     act(() => { fireEvent.blur(input) })
-    expect(api.renameSlot).toHaveBeenCalledWith(SLOT, 'Tapped away')
+    await waitFor(() => expect(api.renameSlot).toHaveBeenCalledWith(SLOT, 'Tapped away'))
     await nextFrame()
     await nextFrame()
     expect(document.activeElement).not.toBe(composer())
@@ -933,7 +892,7 @@ describe('SessionTitleControl', () => {
     // out of view, so the header is where the user sees whether it took.
     const { store } = renderControl()
     expect(screen.queryByTestId('session-pinned-glyph')).toBeNull()
-    act(() => { store.dispatch(updateSlotPin({ key: SLOT, pinned: true })) })
+    act(() => { store.dispatch(sseSlotPatch({ slots: [{ key: SLOT, pinned: true }] })) })
     const glyph = screen.getByTestId('session-pinned-glyph')
     expect(glyph.getAttribute('title')).toBe('Pinned')
     const trigger = screen.getByRole('button', { name: `${RENAME}, Pinned` })
@@ -942,14 +901,14 @@ describe('SessionTitleControl', () => {
     fireEvent.click(glyph)
     expect(screen.getByRole('img', { name: 'Pinned' })).toBeTruthy()
     act(() => { fireEvent.keyDown(screen.getByDisplayValue(TITLE), { key: 'Escape' }) })
-    act(() => { store.dispatch(updateSlotPin({ key: SLOT, pinned: false })) })
+    act(() => { store.dispatch(sseSlotPatch({ slots: [{ key: SLOT, pinned: false }] })) })
     expect(screen.queryByTestId('session-pinned-glyph')).toBeNull()
     expect(screen.getByRole('button', { name: RENAME })).toBeTruthy()
   })
 
   it('orders the pin before the memory-mode glyph in the trigger name', () => {
     const { store } = renderControl({ memoryMode: 'incognito' })
-    act(() => { store.dispatch(updateSlotPin({ key: SLOT, pinned: true })) })
+    act(() => { store.dispatch(sseSlotPatch({ slots: [{ key: SLOT, pinned: true }] })) })
     expect(screen.getByRole('button', { name: `${RENAME}, Pinned, Incognito — memory writes disabled` })).toBeTruthy()
   })
 })

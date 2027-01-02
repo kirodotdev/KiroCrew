@@ -189,8 +189,8 @@ function ChatSidebarBody({
   const localSlots = useMemo(() => crewModeView(slotsProp, false, mateThreads, openSlackHidden), [slotsProp, crewMode, mateThreads, openSlackHidden])
   const dispatch = useAppDispatch()
   const queryClient = useQueryClient()
-  // Read-only store handle for point-in-time reads inside async callbacks (the
-  // rename-recovery compare-and-set in ./chat-sidebar/rename). useAppSelector subscribes and would
+  // Read-only store handle for point-in-time reads inside callbacks (the title
+  // a rename replaces, in ./chat-sidebar/rename). useAppSelector subscribes and would
   // re-render; useStore().getState() reads the live value without subscribing.
   const store = useStore<RootState>()
   const ime = useImeGuard()
@@ -333,7 +333,7 @@ function ChatSidebarBody({
     suppressMenuRestore, disarmMenuRestore, onRenameStart, onRenameChange, onRenameCancel, onRenameCommit, renameAnnouncement, slotRenameEnterRef,
     renameOfflineSlot, renameOfflineScope,
     onMenuCloseAutoFocus,
-  } = useSessionRename({ dispatch, store, queryClient })
+  } = useSessionRename({ store })
   const { autoTitleError, setAutoTitleError, onAutoTitle } = useSessionAutoTitle({ dispatch, store })
   // Folder create / settings modal target. One modal instance is rendered at the
   // sidebar root, so — unlike the inline inputs it replaced — it needs no column

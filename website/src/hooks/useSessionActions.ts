@@ -1,15 +1,16 @@
 import { useCallback, useRef, useState } from 'react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation } from '@tanstack/react-query'
 import { api, ApiError } from '../api/client'
 import { apiErrorCode, isSlotCapError, slotAttachedDetail } from '../api/apiError'
 import { store, useAppDispatch, useAppStore, type AppDispatch } from '../store'
 import type { MuteFlag } from '../store/dashboardSlice'
 import { captureForkOrigin, forkMayOpen, forkOpenSettled, forkOpenStarted, forkSourceSettled, forkSourceStarted, listForkedSlot, requestSlotFolderOpen, setAgentSwitchNotice, switchSlot } from '../store/chatSlice'
-import { updateSlotPin, updateSlotMuteFlag, setSlotMuteFlagError, markSlotRead, confirmOrphanUnread, markSlotUnread, slotWriteStampOf } from '../store/dashboardSlice'
+import { setSlotMuteFlagError, markSlotRead, confirmOrphanUnread, markSlotUnread } from '../store/dashboardSlice'
 import { slotLastTsOf } from '../store/slotLastTs'
 import { emitSlotRead } from '../lib/slotReadRelay'
 import { copySessionLink } from '../utils/shareUrl'
 import { useMoveSlotToFolder } from './useMoveSlotToFolder'
+import { slotWritesSettled, useSlotPick } from './useSlotPick'
 import { loadChatConfig } from '../pages/chat/ChatSettings'
 import { decideClosePrompt } from '../lib/closeConfirmPrompt'
 import { cachedViewerIds } from './sharedCrew/cachedViewer'
@@ -20,58 +21,13 @@ import { forkFailureNoticeOffsite } from '../utils/forkFailure'
 import type { ForkFailureNotice } from '../utils/forkFailure'
 import { errMessage } from '../utils/thunkError'
 import { sessionDisplayTitle } from '../utils/sessionDisplayTitle'
-import type { ChatSlot } from '../types'
-import { registerModuleStateReset } from '../lib/moduleStateReset'
 
-interface PinMutationEntry {
-  key: string
-  pinned: boolean
-  succeeded: boolean | null
-  pinGeneration: number
-  slotsGeneration: number
-  /** `slotWriteSeq` right after this entry's optimistic write. */
-  writeSeq: number
-  /** The `pinned` value the server answered this entry's PATCH with. */
-  confirmedPinned: boolean | null
-}
-
-interface PinMutationBatch {
-  /** Keys pinned before the batch's first mutation. The pinned ORDER is the
-   *  gateway's (it appends and removes on each accepted pin), so the batch
-   *  tracks membership only. */
-  baseline: string[]
-  entries: PinMutationEntry[]
-  snapshotVersion: number
-}
-
-let activePinMutationBatch: PinMutationBatch | null = null
-
-/** Keys whose optimistic pin membership has not reached authoritative reconciliation. */
+/** Chats with a pin write on its way. */
 export function pinMutationKeysInFlight(): string[] {
-  return activePinMutationBatch
-    ? [...new Set(activePinMutationBatch.entries.map(entry => entry.key))]
-    : []
+  return (store.getState().dashboard.slotPicks ?? [])
+    .filter(pick => pick.id !== undefined && 'pinned' in pick.value)
+    .map(pick => pick.key)
 }
-let pinReconcileRequestId = 0
-const pinMutationTails = new Map<string, Promise<unknown>>()
-
-// Mute-toggle serialization, per flag and slot (`<flag>:<slot>`). `muteMutationTails`
-// chains each one's PATCHes so the backend transaction sees them in INVOCATION order (a delayed
-// older PATCH can otherwise commit after a newer one and persist the opposite
-// of the user's final choice). `muteMutationSeq` stamps each invocation; an
-// `onError` rollback only applies when its stamp is still the latest for the
-// slot, so an older failed mutation never overwrites a newer selection.
-const muteMutationTails = new Map<string, Promise<unknown>>()
-const muteMutationSeq = new Map<string, number>()
-
-/** Test seam: no pin batch and no write chain in flight, as at load. The request id
- *  and the mute stamps keep rising: a write an earlier test left still compares them. */
-function __resetSessionMutationsForTests(): void {
-  activePinMutationBatch = null
-  pinMutationTails.clear()
-  muteMutationTails.clear()
-}
-registerModuleStateReset(__resetSessionMutationsForTests)
 
 // The PATCH that writes each flag. Looked up on `api` at call time, so a test spy on it applies.
 const MUTE_FLAG_WRITES: Record<MuteFlag, (key: string, value: boolean) => Promise<unknown>> = {
@@ -85,18 +41,7 @@ const MUTE_FLAG_WRITES: Record<MuteFlag, (key: string, value: boolean) => Promis
  *  ahead of a pin the person made first: the reorder names that session, and
  *  the gateway refuses an order naming a session it has not seen pinned. */
 export function pinWritesSettled(): Promise<void> {
-  return Promise.allSettled([...pinMutationTails.values()]).then(() => undefined)
-}
-
-/** Preserve invocation order at the server for rapid toggles of one session. */
-function setSlotPinInOrder(key: string, pinned: boolean) {
-  const request = (pinMutationTails.get(key) ?? Promise.resolve())
-    .catch(() => undefined)
-    .then(() => api.setSlotPin(key, pinned))
-  pinMutationTails.set(key, request)
-  return request.finally(() => {
-    if (pinMutationTails.get(key) === request) pinMutationTails.delete(key)
-  })
+  return slotWritesSettled('pinned')
 }
 
 /**
@@ -106,9 +51,8 @@ function setSlotPinInOrder(key: string, pinned: boolean) {
  * definition instead of re-declaring a lambda apiece, and callers no longer
  * hand the menu a wall of handlers.
  *
- * Actions read any prior state they need to roll back (pinned, folder_id) from
- * the store at call time, so they stay self-contained — the same pattern as
- * useMoveSlotToFolder.
+ * The toggles read the value they flip from the store at call time, so they stay
+ * self-contained — the same pattern as useMoveSlotToFolder.
  *
  * Surface-specific actions are intentionally NOT here: the sidebar's Rename
  * (drives inline row-edit state) and Tags (opens a per-row popover) stay owned
@@ -168,108 +112,8 @@ export function useSessionActions(mode?: string, opts?: {
   const onOpenedRef = useRef(opts?.onOpened)
   onOpenedRef.current = opts?.onOpened
   const dispatch = useAppDispatch()
-  const queryClient = useQueryClient()
   const moveSlotToFolder = useMoveSlotToFolder()
-
-  const finishPinMutation = useCallback(async (
-    batch: PinMutationBatch, entry: PinMutationEntry, succeeded: boolean,
-  ) => {
-    entry.succeeded = succeeded
-    if (batch.entries.some(candidate => candidate.succeeded === null)) return
-    const snapshotVersion = ++batch.snapshotVersion
-    try {
-      let slots: ChatSlot[]
-      const slotsGeneration = store.getState().dashboard.slotsGeneration ?? 0
-      if (batch.entries.every(candidate => candidate.succeeded === true
-        && typeof candidate.confirmedPinned === 'boolean'
-        && candidate.slotsGeneration === slotsGeneration)) {
-        // Every PATCH answered with the value it committed, no full-list
-        // writer advanced while the batch was in flight, and
-        // `setSlotPinInOrder` runs one key's requests in order, so the last
-        // answer per key is the server's state after this batch. No list
-        // re-read is needed. A row some other writer touched after the last
-        // optimistic write (this tab's own `slot_patch`, or another tab's) is
-        // left as Redux holds it: that write is at least as new as the answer.
-        const lastByKey = new Map<string, PinMutationEntry>()
-        for (const candidate of batch.entries) lastByKey.set(candidate.key, candidate)
-        const dashboard = store.getState().dashboard
-        slots = dashboard.slots.map(slot => {
-          const last = lastByKey.get(slot.key)
-          if (!last || slotWriteStampOf(dashboard, slot.key) > last.writeSeq) return slot
-          return { ...slot, pinned: last.confirmedPinned as boolean }
-        })
-      } else {
-        for (let attempt = 0; ; attempt += 1) {
-          const slotsGeneration = store.getState().dashboard.slotsGeneration ?? 0
-          slots = await queryClient.fetchQuery<ChatSlot[]>({
-            queryKey: ['chat-slots', 'pin-reconcile', ++pinReconcileRequestId],
-            queryFn: () => api.chatSlots() as Promise<ChatSlot[]>,
-            staleTime: 0,
-            gcTime: 0,
-          })
-          // A newer mutation may have joined this batch while the snapshot was in flight.
-          // Its own settlement will fetch again; only that newest request may reconcile.
-          if (snapshotVersion !== batch.snapshotVersion
-            || batch.entries.some(candidate => candidate.succeeded === null)) return
-          if ((store.getState().dashboard.slotsGeneration ?? 0) === slotsGeneration) break
-          // Continuous live frames must not create an unbounded GET loop. After
-          // bounded retries, Redux itself is the newest accepted full-slot snapshot.
-          if (attempt >= 2) {
-            slots = store.getState().dashboard.slots
-            break
-          }
-        }
-      }
-      if (activePinMutationBatch === batch) activePinMutationBatch = null
-      const latest = new Map<string, boolean>()
-      for (const candidate of batch.entries) latest.set(candidate.key, candidate.pinned)
-      const snapshotByKey = new Map(slots.map(slot => [slot.key, slot]))
-      for (const key of latest.keys()) {
-        // Snapshot request generations reject older local mutations above. Redux
-        // divergence alone is not newer-writer evidence: a delayed pre-mutation
-        // slots frame can arrive while this request is in flight.
-        const pinned = snapshotByKey.get(key)?.pinned ?? false
-        const current = store.getState().dashboard.slots.find(slot => slot.key === key)?.pinned ?? false
-        if (current !== pinned) dispatch(updateSlotPin({ key, pinned }))
-      }
-    } catch {
-      // A newer request (or an entry that has not settled yet) owns reconciliation.
-      if (snapshotVersion !== batch.snapshotVersion
-        || batch.entries.some(candidate => candidate.succeeded === null)) return
-      if (activePinMutationBatch === batch) activePinMutationBatch = null
-      const latest = new Map<string, PinMutationEntry>()
-      for (const candidate of batch.entries) latest.set(candidate.key, candidate)
-      const ownedKeys = new Set([...latest]
-        .filter(([key, candidate]) => {
-          const dashboard = store.getState().dashboard
-          const current = dashboard.slots.find(slot => slot.key === key)
-          return (dashboard.slotsGeneration ?? 0) === candidate.slotsGeneration
-            && (dashboard.slotPinGenerations?.[key] ?? 0) === candidate.pinGeneration
-            && (current?.pinned ?? false) === candidate.pinned
-        })
-        .map(([key]) => key))
-      const successfulOperations = batch.entries
-        .filter(candidate => candidate.succeeded && ownedKeys.has(candidate.key))
-      const expected = new Set(batch.baseline)
-      for (const { key, pinned } of successfulOperations) {
-        if (pinned) expected.add(key)
-        else expected.delete(key)
-      }
-      for (const key of ownedKeys) {
-        const pinned = expected.has(key)
-        const current = store.getState().dashboard.slots.find(slot => slot.key === key)?.pinned ?? false
-        if (current !== pinned) dispatch(updateSlotPin({ key, pinned }))
-      }
-      // No server re-read is attempted here, on purpose: this branch IS the
-      // failed re-read, and the authoritative pinned state arrives without one.
-      // Every accepted `PATCH /api/chat/slots/{slot}/pin` ends in a
-      // `slot_patch` frame (a full slot list on a gateway without it), and a
-      // websocket reconnect refetches the whole
-      // list. The `invalidateQueries({ queryKey: ['chat-slots'] })` this branch
-      // used to end with was never that retry -- no query is registered on that
-      // key, so it refreshed nothing (#10204).
-    }
-  }, [dispatch, queryClient])
+  const { mutate: pickMutate, mutateAsync: pickMutateAsync } = useSlotPick()
 
   // Surfaced by the caller through ErrorNotice, not a native dialog: one refusal
   // rendered three ways teaches three different recoveries for one cause.
@@ -370,90 +214,7 @@ export function useSessionActions(mode?: string, opts?: {
     },
   })
 
-  // One optimistic toggle for every user-owned per-session flag, serialized per flag
-  // and slot. The authoritative value arrives as a `slot_patch` frame (or a
-  // full list on an older gateway), so a success schedules no re-read. PATCHes
-  // for one flag on one slot are chained in invocation order so a delayed older
-  // request cannot commit after a newer one; a failed older mutation's
-  // rollback is suppressed once a newer toggle has superseded it.
-  const muteFlagMutation = useMutation({
-    mutationFn: ({ key, flag, value }: { key: string; flag: MuteFlag; value: boolean }) => {
-      const chain = flag + ':' + key
-      const prior = muteMutationTails.get(chain) ?? Promise.resolve()
-      const next = prior
-        .catch(() => undefined)
-        .then(() => MUTE_FLAG_WRITES[flag](key, value))
-      muteMutationTails.set(chain, next)
-      // Drop the tail once it settles if it is still the latest (bounded map).
-      void next.catch(() => undefined).finally(() => {
-        if (muteMutationTails.get(chain) === next) muteMutationTails.delete(chain)
-      })
-      return next
-    },
-    onMutate: ({ key, flag, value }) => {
-      const chain = flag + ':' + key
-      const seq = (muteMutationSeq.get(chain) ?? 0) + 1
-      muteMutationSeq.set(chain, seq)
-      const prev = store.getState().dashboard.slots.find(s => s.key === key)?.[flag] ?? false
-      dispatch(updateSlotMuteFlag({ key, flag, value }))
-      return { key, flag, prev, seq }
-    },
-    onError: (err, _vars, ctx) => {
-      if (!ctx) return
-      // Only act if this is still the latest invocation. A newer toggle has
-      // already set the value the user actually wants; rolling an older
-      // failure back on top of it would overwrite that final selection.
-      if (muteMutationSeq.get(ctx.flag + ':' + ctx.key) !== ctx.seq) return
-      // Roll the optimistic flip back to its pre-mutation value...
-      dispatch(updateSlotMuteFlag({ key: ctx.key, flag: ctx.flag, value: ctx.prev }))
-      // ...then surface the failure so it is not swallowed: the row's state now
-      // disagrees with what the user clicked, and the menu renders this through
-      // ErrorNotice (store-backed, so it survives the kebab closing).
-      dispatch(setSlotMuteFlagError({
-        key: ctx.key,
-        flag: ctx.flag,
-        message: err instanceof Error ? err.message : String(err),
-      }))
-    },
-  })
   const clearForkError = useCallback(() => setForkError(null), [])
-
-  const pinMutation = useMutation({
-    mutationFn: ({ key, pinned }: { key: string; pinned: boolean }) => setSlotPinInOrder(key, pinned),
-    onMutate: ({ key, pinned }) => {
-      const dashboard = store.getState().dashboard
-      const batch = activePinMutationBatch ?? {
-        baseline: dashboard.slots.filter(slot => slot.pinned).map(slot => slot.key),
-        entries: [],
-        snapshotVersion: 0,
-      }
-      activePinMutationBatch = batch
-      const entry: PinMutationEntry = {
-        key,
-        pinned,
-        succeeded: null,
-        pinGeneration: 0,
-        slotsGeneration: dashboard.slotsGeneration ?? 0,
-        writeSeq: 0,
-        confirmedPinned: null,
-      }
-      batch.entries.push(entry)
-      dispatch(updateSlotPin({ key, pinned }))
-      const afterWrite = store.getState().dashboard
-      entry.pinGeneration = afterWrite.slotPinGenerations?.[key] ?? 0
-      entry.writeSeq = afterWrite.slotWriteSeq ?? 0
-      return { batch, entry }
-    },
-    onSuccess: (data, _vars, ctx) => {
-      if (!ctx) return undefined
-      const answered = (data as { pinned?: unknown } | undefined)?.pinned
-      ctx.entry.confirmedPinned = typeof answered === 'boolean' ? answered : null
-      return finishPinMutation(ctx.batch, ctx.entry, true)
-    },
-    onError: (_err, _vars, ctx) => ctx
-      ? finishPinMutation(ctx.batch, ctx.entry, false)
-      : undefined,
-  })
 
   // Session reload (relaunch the agent process in place). No optimistic state:
   // the success confirmation is the feed notice the backend appends, arriving
@@ -478,8 +239,6 @@ export function useSessionActions(mode?: string, opts?: {
   // Destructure the stable `mutate` fns so the action callbacks below aren't
   // recreated on every render (the mutation result objects are new each render).
   const { mutate: forkMutate } = forkMutation
-  const { mutateAsync: pinMutateAsync } = pinMutation
-  const { mutate: muteFlagMutate } = muteFlagMutation
   const { mutate: reloadMutate } = reloadMutation
 
   // A second Fork of the same session while its first fork is in flight is
@@ -504,20 +263,32 @@ export function useSessionActions(mode?: string, opts?: {
     else dispatch(markSlotUnread(slotKey))
   }, [dispatch])
 
+  const setPinned = useCallback((slotKey: string, pinned: boolean) => pickMutateAsync({
+    key: slotKey, patch: { pinned }, send: () => api.setSlotPin(slotKey, pinned),
+  }), [pickMutateAsync])
   const togglePin = useCallback((slotKey: string) => {
     const isPinned = store.getState().dashboard.slots.find(s => s.key === slotKey)?.pinned ?? false
     // The row goes back once the write is refused: say why, or the person takes the pin
     // they saw for a saved one. A pin made by a drag is reported by the drag's own caller.
-    pinMutateAsync({ key: slotKey, pinned: !isPinned }).catch((err: unknown) => {
+    setPinned(slotKey, !isPinned).catch((err: unknown) => {
       dispatch(setAgentSwitchNotice({ title: i18nT(isPinned ? 'hooks.useSessionActions.unpin_failed' : 'hooks.useSessionActions.pin_failed'), message: errMessage(err), error: true }))
     })
-  }, [dispatch, pinMutateAsync])
-  const pin = useCallback((slotKey: string) => pinMutateAsync({ key: slotKey, pinned: true }), [pinMutateAsync])
+  }, [dispatch, setPinned])
+  const pin = useCallback((slotKey: string) => setPinned(slotKey, true), [setPinned])
 
   const toggleMuteFlag = useCallback((slotKey: string, flag: MuteFlag) => {
-    const current = store.getState().dashboard.slots.find(s => s.key === slotKey)?.[flag] ?? false
-    muteFlagMutate({ key: slotKey, flag, value: !current })
-  }, [muteFlagMutate])
+    const value = !store.getState().dashboard.slots.find(s => s.key === slotKey)?.[flag]
+    // A fresh attempt supersedes any prior failure for this flag on this row.
+    dispatch(setSlotMuteFlagError({ key: slotKey, flag, message: '' }))
+    pickMutate({
+      key: slotKey,
+      patch: { [flag]: value },
+      send: () => MUTE_FLAG_WRITES[flag](slotKey, value),
+      // The row's state disagrees with what the user clicked, and the menu says so through
+      // ErrorNotice (store-backed, so it survives the kebab closing).
+      onRefused: err => dispatch(setSlotMuteFlagError({ key: slotKey, flag, message: err instanceof Error ? err.message : String(err) })),
+    })
+  }, [dispatch, pickMutate])
   const toggleMutesOpened = useCallback((slotKey: string) => toggleMuteFlag(slotKey, 'mutes_opened'), [toggleMuteFlag])
   const toggleMuted = useCallback((slotKey: string) => toggleMuteFlag(slotKey, 'muted'), [toggleMuteFlag])
   const toggleSourceLinksOff = useCallback((slotKey: string) => toggleMuteFlag(slotKey, 'source_links_off'), [toggleMuteFlag])

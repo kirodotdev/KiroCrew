@@ -70,7 +70,7 @@ describe('FolderMoveSubmenu', () => {
 })
 
 // ── The shared move hook (the real assign contract for all surfaces) ──
-// The hook reads the previous folder_id from the app's singleton store at call
+// The hook reads whether the pane is offline from the app's singleton store at call
 // time (store.getState()) and dispatches through useAppDispatch — both must hit
 // the SAME store, so the test wraps renderHook in a Provider over that very
 // singleton (matching how the real app is wired) and seeds it per test.
@@ -157,10 +157,11 @@ describe('useMoveSlotToFolder', () => {
     const { result: move, qc } = renderMove()
     act(() => move.current(SLOT, 'f2'))
     act(() => move.current(SLOT, 'f1'))
-    await waitFor(() => expect(mocks.setSlotFolder).toHaveBeenCalledWith(SLOT, 'f1'))
+    await waitFor(() => expect(mocks.setSlotFolder).toHaveBeenCalledWith(SLOT, 'f2'))
     await act(async () => { rejectFirst(new Error('boom')) })
-    // Settled is the signal the rollback handler has run.
+    // Settled is the signal both answers have been handled.
     await waitFor(() => expect(qc.getMutationCache().getAll().map(m => m.state.status)).toEqual(['error', 'success']))
+    expect(mocks.setSlotFolder).toHaveBeenLastCalledWith(SLOT, 'f1')
     expect(folderOf()).toBe('f1')
     expect(store.getState().chat.agentSwitchNotice).toBeNull()
   })

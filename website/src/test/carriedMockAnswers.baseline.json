@@ -943,7 +943,6 @@
       "api.chatSlotDetail"
     ],
     "src/test/ChatPane.headerRename.test.tsx": [
-      "api.chatSlots",
       "api.generateTitle",
       "api.renameSlot"
     ],
@@ -1693,7 +1692,6 @@
       "trashFn"
     ],
     "src/test/SessionTitleControl.test.tsx": [
-      "api.chatSlots",
       "api.generateTitle",
       "api.renameSlot"
     ],

@@ -31,7 +31,7 @@ vi.mock('../api/client', () => ({
 
 import SessionActionsMenu from '../components/SessionActionsMenu'
 import { store } from '../store'
-import { sseSlots, sseConnected, sseDisconnected } from '../store/dashboardSlice'
+import { sseSlots, sseSlotPatch, sseConnected, sseDisconnected } from '../store/dashboardSlice'
 import { setActiveSlot } from '../store/chatSlice'
 
 const SHOW = 'Show PR and Issue chips on this session'
@@ -70,7 +70,8 @@ function renderMenu(off: boolean, connected = true) {
 
 describe('SessionActionsMenu per-session chip switch', () => {
   beforeEach(() => { setSlotSourceLinksOff.mockReset(); setSlotMuted.mockReset() })
-  afterEach(() => { store.dispatch(sseSlots([])); store.dispatch(setActiveSlot(null)) })
+  // Removed, so no row keeps its last choice over the next test's list.
+  afterEach(() => { store.dispatch(sseSlotPatch({ removed: ['chat-active', 'chat-row'] })); store.dispatch(setActiveSlot(null)) })
 
   it('a session that shows its chips offers no chip row at all', async () => {
     renderMenu(false)

@@ -2,7 +2,7 @@
  *  a time across surfaces, and the generating flag clears however it ends. */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { renderHook, waitFor } from '@testing-library/react'
-import { sseSlotTitle } from '../store/dashboardSlice'
+import { updateSlot } from '../store/dashboardSlice'
 
 const { generateTitleMock } = vi.hoisted(() => ({ generateTitleMock: vi.fn() }))
 vi.mock('../api/client', () => ({ api: { generateTitle: (...a: unknown[]) => generateTitleMock(...a) } }))
@@ -20,10 +20,10 @@ describe('generateSlotTitle', () => {
     expect(generateSlotTitle('slot-a', phoneDispatch)).toBeNull()
     // A different slot is independent.
     await generateSlotTitle('slot-b', phoneDispatch)
-    expect(phoneDispatch).toHaveBeenCalledWith(sseSlotTitle({ key: 'slot-b', title: 'B' }))
+    expect(phoneDispatch).toHaveBeenCalledWith(updateSlot({ key: 'slot-b', title: 'B' }))
     resolve({ title: 'A' })
     await first
-    expect(rowDispatch).toHaveBeenCalledWith(sseSlotTitle({ key: 'slot-a', title: 'A' }))
+    expect(rowDispatch).toHaveBeenCalledWith(updateSlot({ key: 'slot-a', title: 'A' }))
     expect(generateSlotTitle('slot-a', rowDispatch)).not.toBeNull()
   })
 

@@ -3,7 +3,7 @@ import type React from 'react'
 import { renderWithProviders } from '../test/helpers'
 import SessionColorSwatches from './SessionColorSwatches'
 import { store } from '../store'
-import { sseSlots, sseSlotColor, sseConnected } from '../store/dashboardSlice'
+import { sseSlots, sseConnected } from '../store/dashboardSlice'
 import { api } from '../api/client'
 import type { ChatSlot } from '../types'
 
@@ -18,12 +18,7 @@ vi.mock('../hooks/useSessionPalette', () => ({
 const setSlotColor = vi.mocked(api.setSlotColor)
 const clearSlotColor = vi.mocked(api.clearSlotColor)
 
-/**
- * The component's optimistic write dispatches through `useAppDispatch` (the
- * Provider store) but its rollback guard reads the singleton `store` directly,
- * so both halves only agree when the Provider IS the real store. Render through
- * it rather than a throwaway test store.
- */
+/** Rendered over the singleton `store`, which is where `colorOf` reads the colour. */
 const render = (ui: React.ReactElement) =>
   renderWithProviders(ui, { store: store as never })
 
@@ -99,16 +94,15 @@ describe('SessionColorSwatches', () => {
   })
 
   it('a superseding pick is not clobbered by the earlier failure rolling back', async () => {
-    seedStore(1)
-    setSlotColor.mockRejectedValue(new Error('zzq-color-broke'))
-    render(<SessionColorSwatches slotKey="zzq-slot" colorIndex={1} />)
+    setSlotColor.mockRejectedValueOnce(new Error('zzq-color-broke'))
+    render(<SessionColorSwatches slotKey="zzq-slot" />)
 
+    // The later pick lands before the first rejection is handled.
     fireEvent.click(screen.getAllByRole('button')[1])
-    // A later pick lands before the first rejection is handled.
-    store.dispatch(sseSlotColor({ key: 'zzq-slot', color_index: 1 }))
-    await waitFor(() => expect(setSlotColor).toHaveBeenCalled())
-    // The guard sees current !== idx and leaves the newer value alone.
-    await waitFor(() => expect(colorOf()).toBe(1))
+    fireEvent.click(screen.getAllByRole('button')[2])
+    await waitFor(() => expect(setSlotColor).toHaveBeenLastCalledWith('zzq-slot', 1))
+    expect(setSlotColor).toHaveBeenCalledTimes(2)
+    expect(colorOf()).toBe(1)
   })
 
   it('swallows key events so the surrounding menu does not act on them', () => {

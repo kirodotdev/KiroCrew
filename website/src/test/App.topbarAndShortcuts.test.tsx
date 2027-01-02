@@ -143,6 +143,11 @@ async function mountShell() {
 // an earlier test set, and the next test would read it.
 const restoreApiDefaults = captureMockDefaults(api)
 beforeEach(restoreApiDefaults)
+// The store outlives a test, and a chat that stays keeps its last switch over the next list.
+beforeEach(async () => {
+  const { store } = await import('../store')
+  store.dispatch({ type: 'dashboard/sseSlotPatch', payload: { removed: ['slot-1'] } })
+})
 
 describe('mobile nav drawer insets', () => {
   /** The drawer's className, read from source: it only renders below 768px and

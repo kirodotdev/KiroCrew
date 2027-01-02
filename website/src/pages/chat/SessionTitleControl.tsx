@@ -7,20 +7,19 @@ import { offlineProps } from '../../utils/offline'
 import { OfflineReasonRow } from '../../components/OfflineMenuReason'
 import useHeldWindow from '../../hooks/useHeldWindow'
 import { claimSlotTitleGeneration, useSlotTitleGenerating } from '../../hooks/slotTitleGeneration'
+import { useSlotPick } from '../../hooks/useSlotPick'
 import { Btn, Input } from '../../components/ui'
 import Clickable from '../../components/Clickable'
 import { MOVE_UNDO_MS } from '../../components/MoveUndoBar'
 import TypewriterText from '../../components/TypewriterText'
-import { useQueryClient } from '@tanstack/react-query'
 import { useAppDispatch, useAppSelector, useAppStore } from '../../store'
-import { sseSlotTitle } from '../../store/dashboardSlice'
+import { updateSlot } from '../../store/dashboardSlice'
 import { api } from '../../api/client'
 import { errMessage } from '../../utils/thunkError'
 import { i18nT } from '../../i18n/t'
 import { uiLocation } from '../../uiLocations/uiLocation'
 import { isUntitledSession, sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { slotRowByKey } from '../../store/slotIndex'
-import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /**
  * SessionTitleControl — the session title as ONE editable control: the
@@ -44,31 +43,6 @@ import { registerModuleStateReset } from '../../lib/moduleStateReset'
  */
 
 /**
- * Per-slot recovery state for a refused rename (#10203, ported from the main
- * header so every host shares one failure semantics). `gen` is a monotonic
- * attempt generation: a recovery may apply ONLY while its own attempt is still
- * the slot's latest, so a delayed recovery can never overwrite anything a newer
- * attempt (failed or successful) did — title equality alone cannot tell a stale
- * optimistic value from a newer confirmed rename to the identical string.
- * `baseline` is the last CONFIRMED title, advanced only by a resolved rename
- * or a value the server re-read returned, and only when that confirmation is
- * newer (`confirmedGen`) than the last one applied, so a late-arriving older
- * success can never replace a newer confirmed write; `inflight` counts this slot's own
- * un-settled optimistic titles (a count, not a set: two overlapping attempts
- * at the identical string must both stay marked until each settles, or the
- * first to settle would unmark the second and a later commit could take that
- * still-optimistic value as a confirmed baseline), so a store title outside
- * that set refreshes the baseline at commit time (a success here, or another
- * client's rename delivered over SSE). The entry is dropped when the last
- * pending attempt settles.
- *
- * Module-level and keyed by slot, not per control instance: the main header
- * re-targets one instance across slots and split view mounts one per pane, and
- * the guard is about the SLOT, so every mount must see the same record.
- */
-type RenameRecovery = { baseline: string; inflight: Map<string, number>; gen: number; confirmedGen: number }
-
-/**
  * How long the Undo offer stays after a generated title lands: the same
  * horizon as the session-move undo bar, so the product has one undo window.
  */
@@ -80,12 +54,6 @@ const UNDO_WINDOW_MS = MOVE_UNDO_MS
 // JS `maxLength` counts UTF-16 units and the server counts code points, so
 // the client cap is never looser than the server's.
 const TITLE_MAX_LENGTH = 200
-const renameRecovery = new Map<string, RenameRecovery>()
-/** Test seam: no rename in flight, as at load. */
-function __resetRenameRecoveryForTests(): void {
-  renameRecovery.clear()
-}
-registerModuleStateReset(__resetRenameRecoveryForTests)
 
 export default function SessionTitleControl({
   slotKey,
@@ -114,7 +82,7 @@ export default function SessionTitleControl({
   const paneOnline = usePaneOnline()
   const dispatch = useAppDispatch()
   const store = useAppStore()
-  const queryClient = useQueryClient()
+  const { mutate: pickTitle } = useSlotPick()
   const memoryMode = useAppSelector((s) => slotRowByKey(s.dashboard.slots, slotKey)?.memory_mode)
   // Pinning from the header menu moves the row to the sidebar's pinned group,
   // often out of view, so the header itself has to show the state: without
@@ -288,71 +256,13 @@ export default function SessionTitleControl({
     // Auto-title, Undo) would otherwise write the identical string and say nothing.
     setRenameAnnouncement('')
     const key = slotKey
-    const slotTitle = () => store.getState().dashboard.slots.find((s) => s.key === key)?.title
-    const rec = renameRecovery.get(key) ?? { baseline: title, inflight: new Map<string, number>(), gen: 0, confirmedGen: 0 }
-    const current = slotTitle() ?? title
-    if (!rec.inflight.has(current)) rec.baseline = current
-    rec.inflight.set(refused, (rec.inflight.get(refused) ?? 0) + 1)
-    rec.gen++
-    const myGen = rec.gen
-    renameRecovery.set(key, rec)
-    const settle = () => {
-      const left = (rec.inflight.get(refused) ?? 1) - 1
-      if (left > 0) rec.inflight.set(refused, left)
-      else rec.inflight.delete(refused)
-      if (rec.inflight.size === 0 && rec.gen === myGen) renameRecovery.delete(key)
-    }
-    // A recovery applies only while THIS attempt is the slot's latest AND the
-    // store still shows its refused value — anything else means a newer write
-    // (a later rename here, another client, a generated title) already landed.
-    const mayRecover = () => rec.gen === myGen && slotTitle() === refused
-    // Optimistic: the bar shows the new title at once.
-    dispatch(sseSlotTitle({ key, title: refused }))
-    api.renameSlot(key, refused).then(() => {
-      // A confirmed write becomes the fallback baseline unless a NEWER attempt
-      // was already confirmed (its response overtook this one): the server
-      // holds the later write, so this one must not replace it. Gating on the
-      // latest generation instead would drop a success that overlapped a later
-      // attempt, and a failure of that later attempt would then fall back past
-      // it to a title the server no longer holds.
-      if (myGen > rec.confirmedGen) {
-        rec.confirmedGen = myGen
-        rec.baseline = refused
-        if (slotRef.current === key) setRenameAnnouncement(i18nT('pages.chatPage.session_renamed_to', { title: refused }))
-      }
-      settle()
-    }, async (e) => {
-      // Report only while this attempt is still the slot's latest: a
-      // superseded rename's late refusal is not news the user can act on
-      // (they already renamed again), and surfacing it would re-raise the
-      // notice a newer attempt's start just cleared. The recovery below still
-      // runs, gated the same way, so the store is never left on a refused value.
+    pickTitle({
+      key,
+      patch: { title: refused },
+      send: () => api.renameSlot(key, refused),
+      onSaved: () => { if (slotRef.current === key) setRenameAnnouncement(i18nT('pages.chatPage.session_renamed_to', { title: refused })) },
       // Names the refused title as the header showed it ("Untitled session", never a key).
-      if (rec.gen === myGen) report(e, 'pages.chatPage.could_not_rename_session_to', { title: sessionDisplayTitle({ key, title: refused }) })
-      // A refused rename must also revert the optimistic title. Re-read the
-      // server truth (deduped through queryClient.fetchQuery so overlapping
-      // failures share one request) and apply ONLY this slot's title — never
-      // the whole snapshot, whose late fulfillment could clobber a newer
-      // concurrent write of another slot. When the re-read fails too (a
-      // transport or auth failure takes renameSlot and chatSlots down
-      // together) fall back to a local revert to the recovery baseline.
-      try {
-        const server = (await queryClient.fetchQuery({
-          queryKey: ['chat-slots'],
-          queryFn: () => api.chatSlots(),
-          staleTime: 0,
-          gcTime: 0,
-        })).find((s: { key: string; title?: string }) => s.key === key)
-        if (server?.title !== undefined && myGen > rec.confirmedGen) {
-          rec.confirmedGen = myGen
-          rec.baseline = server.title
-        }
-        if (mayRecover()) dispatch(sseSlotTitle({ key, title: server?.title ?? rec.baseline }))
-      } catch {
-        if (mayRecover()) dispatch(sseSlotTitle({ key, title: rec.baseline }))
-      } finally {
-        settle()
-      }
+      onRefused: (e) => report(e, 'pages.chatPage.could_not_rename_session_to', { title: sessionDisplayTitle({ key, title: refused }) }),
     })
   }
 
@@ -383,7 +293,7 @@ export default function SessionTitleControl({
         // knowable server-side (#10149); this is the closest client truth.
         const landing = slotTitleNow()
         const previous = landing !== r.title ? landing : atClick
-        dispatch(sseSlotTitle({ key: slot, title: r.title }))
+        dispatch(updateSlot({ key: slot, title: r.title }))
         // Same gate as the Undo offer: a generated name identical to the one
         // on screen renamed nothing, so it announces nothing.
         if (r.title !== previous && slotRef.current === slot) {

@@ -19,6 +19,7 @@ import { ORDER_GATES, noteFramedRows, ordersBehind, shownRow, type OrderGate } f
 import { holdsBackList, holdsShortList, isShortListAction, shortListReducer } from './dashboard/shortList'
 import { MANUAL_UNREAD, _relayUnreadToParent, clearSharedUnreadIfCovered, crewMemberKeys, drainUnreadKeys, dropQueuedSharedUnreadCoveredBy, dropUnreadFrom, persistUnreadFrom, restoreUnreadFrom, hasUnreadRelayHold, heldOrphanTest, persistManualSentinels, persistSharedUnread, queueSharedUnread, readCovers, relayUnreadCount, relayUnreadIfHolding, relayedUnreadKeys, restoreUnreadBadges, restoreUnreadSince, retireSharedUnreadIfUnchanged, sharedUnreadWatermark } from './dashboard/unread'
 import type { DashboardState } from './dashboard/state'
+import { answerPick, holdNewChat, isSlotPicksAction, refusePick, slotPicksReducer, startPick, type SlotValue } from './dashboard/slotPicks'
 
 /** A dashboard socket that the Kiro relay ended for a reason a reconnect cannot
  *  fix on its own: its token could not be renewed (`session_ended`), or the
@@ -50,7 +51,6 @@ const initialState: DashboardState = {
   manualOrderRev: 0,
   pendingManualOrder: null,
   manualOrderError: '',
-  slotPinGenerations: {},
   slotMuteFlagError: {},
   closingSlots: {},
   durablyRemoved: {},
@@ -410,11 +410,6 @@ const settleSlotFetch = (state: DashboardState, requestId: string | undefined): 
 const stampKey = (slotKey: string): string => `k:${slotKey}`
 /** Inverse of `stampKey`, for the two places that read the record back. */
 const slotKeyOfStamp = (stamped: string): string => stamped.slice(2)
-/** The `slotWriteSeq` value of `slotKey`'s last single-slot write, or 0. A
- *  caller compares it with `slotWriteSeq` read earlier to learn whether some
- *  writer touched the row since. */
-export const slotWriteStampOf = (state: DashboardState, slotKey: string): number =>
-  state.slotWrittenAt?.[stampKey(slotKey)] ?? 0
 
 /** Record that `key`'s row was just written by a single-slot writer.
  *
@@ -1038,8 +1033,7 @@ const dashboardSlice = createSlice({
      *  flight at that moment are marked stale for the removed key, so their
      *  replies cannot restore it, while a later WebSocket list that names the
      *  key again (a same-key replacement) applies as usual. `slotsGeneration` is
-     *  left alone because this is not a full snapshot, and the pin reconciler
-     *  counts only those. */
+     *  left alone because this is not a full snapshot. */
     sseSlotPatch(state, action: PayloadAction<SlotPatchFrame>) {
       const { slots: rows, removed } = action.payload
       for (const row of rows ?? []) {
@@ -1204,8 +1198,25 @@ const dashboardSlice = createSlice({
       persistSharedUnread({}, [action.payload])
       _relayUnreadToParent(JSON.stringify(relayedUnreadKeys(state)))
     },
+    /** Values the server answered with: a switched model, agent or project, a generated title.
+     *  They are held like a pick (`slotPicks.ts`), so a list from before the switch cannot
+     *  bring the old ones back. */
     updateSlot(state, action: PayloadAction<Partial<ChatSlot> & { key: string }>) {
-      patchSlotRow(state, action.payload.key, slot => { Object.assign(slot, action.payload) })
+      const { key, ...patch } = action.payload
+      patchSlotRow(state, key, slot => startPick(state, slot, patch))
+    },
+    /** A value the person just set, shown while write `id` is on its way (`hooks/useSlotPick.ts`). */
+    pickSlot(state, action: PayloadAction<{ key: string; id: number; patch: SlotValue }>) {
+      const { key, id, patch } = action.payload
+      patchSlotRow(state, key, slot => startPick(state, slot, patch, id))
+    },
+    slotPickAnswered(state, action: PayloadAction<{ key: string; id: number; value: SlotValue }>) {
+      const { key, id, value } = action.payload
+      patchSlotRow(state, key, slot => answerPick(state, slot, id, value))
+    },
+    slotPickRefused(state, action: PayloadAction<{ key: string; id: number }>) {
+      const { key, id } = action.payload
+      patchSlotRow(state, key, slot => refusePick(state, slot, id))
     },
     // Patch the sidebar's PR/MR chips (rendered from `slot.source_links`, the
     // Redux slots payload) from a `source_status` websocket delta. Without this
@@ -1273,14 +1284,13 @@ const dashboardSlice = createSlice({
       }>,
     ) {
       patchSlotRow(state, action.payload.key, slot => {
-        if (!slot.links) return false
         const wantOrigin = action.payload.origin
-        const row = slot.links.find(candidate => (
+        const row = slot.links?.find(candidate => (
           candidate.channel === action.payload.channel
           && (wantOrigin === undefined || (candidate.direction === 'origin') === wantOrigin)
         ))
         if (!row) return false
-        Object.assign(row, action.payload.patch)
+        return startPick(state, slot, { links: slot.links?.map(link => link === row ? { ...link, ...action.payload.patch } : link) })
       })
     },
     /**
@@ -1303,51 +1313,24 @@ const dashboardSlice = createSlice({
      */
     dropSlotLinks(state, action: PayloadAction<{ key: string; channel: string; binding: string }>) {
       patchSlotRow(state, action.payload.key, slot => {
-        if (!slot.links) return false
-        const before = slot.links.length
-        slot.links = slot.links.filter(candidate => !(
+        const links = slot.links?.filter(candidate => !(
           candidate.channel === action.payload.channel
           && candidate.direction !== 'origin'
           && candidate.binding === action.payload.binding
         ))
-        if (slot.links.length === before) return false
-        if (action.payload.channel === 'slack') {
-          slot.slack_linked = false
-          slot.slack_channel = undefined
-          slot.slack_thread_ts = undefined
-        }
+        if (!links || links.length === slot.links?.length) return false
+        return startPick(state, slot, action.payload.channel === 'slack'
+          ? { links, slack_linked: false, slack_channel: undefined, slack_thread_ts: undefined }
+          : { links })
       })
-    },
-    updateSlotFolder(state, action: PayloadAction<{ key: string; folderId: string }>) {
-      patchSlotRow(state, action.payload.key, slot => { slot.folder_id = action.payload.folderId || undefined })
-    },
-    updateSlotPin(state, action: PayloadAction<{ key: string; pinned: boolean }>) {
-      patchSlotRow(state, action.payload.key, slot => {
-        slot.pinned = action.payload.pinned
-        state.slotPinGenerations ??= {}
-        state.slotPinGenerations[action.payload.key] = (state.slotPinGenerations[action.payload.key] ?? 0) + 1
-      })
-    },
-    /** Optimistic toggle of a user-owned per-session flag: the "mute sessions
-     *  it opens" rule (`mutes_opened`), the per-row mute (`muted`) or the
-     *  per-session chip switch (`source_links_off`). None bears on sidebar
-     *  ordering, so they need none of the pin batch/order machinery -- just
-     *  flip the row and let the authoritative frame reconcile (a `slot_patch`
-     *  for the mutes, a full slots frame for the chips). */
-    updateSlotMuteFlag(state, action: PayloadAction<{ key: string; flag: MuteFlag; value: boolean }>) {
-      const { key, flag, value } = action.payload
-      patchSlotRow(state, key, slot => {
-        slot[flag] = value
-      })
-      // A fresh attempt supersedes any prior failure for this flag on this row;
-      // onError re-sets it if this one also fails.
-      if (state.slotMuteFlagError) delete state.slotMuteFlagError[muteFlagErrorKey(flag, key)]
     },
     /** Record a mute toggle failure so the kebab menu can render it through
-     *  ErrorNotice. Set after the optimistic flip has been rolled back. */
+     *  ErrorNotice. The next toggle of that flag clears it with an empty message. */
     setSlotMuteFlagError(state, action: PayloadAction<{ key: string; flag: MuteFlag; message: string }>) {
+      const errorKey = muteFlagErrorKey(action.payload.flag, action.payload.key)
       state.slotMuteFlagError ??= {}  // partial preloaded state
-      state.slotMuteFlagError[muteFlagErrorKey(action.payload.flag, action.payload.key)] = action.payload.message
+      if (action.payload.message) state.slotMuteFlagError[errorKey] = action.payload.message
+      else delete state.slotMuteFlagError[errorKey]
     },
     /** Paint a pinned order. A bare list is the person's own gesture, shown
      *  before the gateway answers; `{order, rev}` is the gateway's answer,
@@ -1509,21 +1492,6 @@ const dashboardSlice = createSlice({
     },
     setDesktopUpdateAvailable(state, action: PayloadAction<boolean>) {
       state.desktopUpdateAvailable = action.payload
-    },
-    sseSlotColor(state, action: PayloadAction<{ key: string; color_index?: number | null; color_hex?: string | null }>) {
-      patchSlotRow(state, action.payload.key, slot => {
-        // Mirror the backend's mutual exclusion: a non-null value for either
-        // field clears the other, so optimistic updates can't leave a slot
-        // carrying both.
-        if ('color_index' in action.payload) {
-          slot.color_index = action.payload.color_index ?? null
-          if (slot.color_index !== null) slot.color_hex = null
-        }
-        if ('color_hex' in action.payload) {
-          slot.color_hex = action.payload.color_hex ?? null
-          if (slot.color_hex !== null) slot.color_index = null
-        }
-      })
     },
     setSessionDefaultColor(state, action: PayloadAction<DefaultColorSetting>) {
       state.sessionDefaultColor = action.payload
@@ -1736,15 +1704,16 @@ const dashboardSlice = createSlice({
       // `slots` frame announcing the slot usually arrives before the create
       // response, so the row is often already present.
       .addMatcher(
-        (action): action is PayloadAction<ChatSlot> => action.type === 'chat/createSlot/fulfilled',
+        (action): action is PayloadAction<ChatSlot, string, { created?: ChatSlot } | undefined> => action.type === 'chat/createSlot/fulfilled',
         (state, action) => {
           // A same-key recreation supersedes any tombstone (idempotent otherwise).
           if (!isUnsafeKey(action.payload.key)) {
             delete state.closingSlots?.[action.payload.key]
             delete state.durablyRemoved?.[action.payload.key]
           }
+          const created = action.meta?.created ?? action.payload
           if (!state.slots.find(s => s.key === action.payload.key)) { // row-read: membership test, adds a row rather than changing one
-            state.slots.push(action.payload)
+            state.slots.push({ ...created })
             relayUnreadIfHolding(state)
           }
           // A create is a single-slot MEMBERSHIP write, so stamp it as one (see
@@ -1755,6 +1724,7 @@ const dashboardSlice = createSlice({
           // already present — the create still asserts the key is current as of
           // now, which a reply that predates it must not override.
           stampSlotMember(state, action.payload.key)
+          patchSlotRow(state, action.payload.key, row => holdNewChat(state, row, created, action.payload))
         },
       )
       // Close tombstone lifecycle (see `applySlots`). Matched by type string for
@@ -1806,11 +1776,16 @@ const dashboardSlice = createSlice({
       )
       .addMatcher(isCloseWatchAction, closeWatchReducer)
       .addMatcher(isShortListAction, shortListReducer)
+      .addMatcher(isSlotPicksAction, (state, action) => {
+        // A frame that confirms a value writes nothing on the row. Stamped here, so that a list
+        // asked for before that frame does not bring the older value back.
+        for (const key of slotPicksReducer(state, action)) stampSlotWrite(state, key)
+      })
   },
 })
 
-export const { triggerRefreshExceptCatalog, sseStatus, sseYolo, setYoloDuration, sseConnected, sseDisconnected, sseSlots, sseSlotsPartial, sseSlotsRestoring, sseSlotListHolds, setSidebarOrder, sseTodoUpdate, sseMcpReportUpdate, touchSlotActivity, setChannelTrusted, sseSlotTitle, sseSlotPatch, addSlotOptimistic, removeSlotOptimistic, releaseCloseHold, awaitCloseOutcome, expireCloseHold, confirmCloseHold, armInFlightCloseHold, extendInFlightCloseHold, armConfirmedCloseHold, updateSlot, updateSlotFolder, updateSlotPin, updateSlotMuteFlag, setSlotMuteFlagError, triggerRefresh, triggerLiveRefresh, triggerCronRefresh, markSlotUnread, markSlotUnreadFrom, markSlotRead, remoteSlotRead, setUpdateProgress,
-  setDesktopUpdateAvailable, sseSlotColor, setSessionDefaultColor, setSessionColorsMode, setSessionColorsPalette, setSessionColorsIntensity, setSessionHeaderBand, setEnabledAppIds, patchSlotSourceLinks, patchSlotLink, dropSlotLinks, setPinRanks, setPendingPinOrder, setPinOrderError, setManualRanks, setPendingManualOrder, setManualOrderError } = dashboardSlice.actions
+export const { triggerRefreshExceptCatalog, sseStatus, sseYolo, setYoloDuration, sseConnected, sseDisconnected, sseSlots, sseSlotsPartial, sseSlotsRestoring, sseSlotListHolds, setSidebarOrder, sseTodoUpdate, sseMcpReportUpdate, touchSlotActivity, setChannelTrusted, sseSlotTitle, sseSlotPatch, addSlotOptimistic, removeSlotOptimistic, releaseCloseHold, awaitCloseOutcome, expireCloseHold, confirmCloseHold, armInFlightCloseHold, extendInFlightCloseHold, armConfirmedCloseHold, updateSlot, pickSlot, slotPickAnswered, slotPickRefused, setSlotMuteFlagError, triggerRefresh, triggerLiveRefresh, triggerCronRefresh, markSlotUnread, markSlotUnreadFrom, markSlotRead, remoteSlotRead, setUpdateProgress,
+  setDesktopUpdateAvailable, setSessionDefaultColor, setSessionColorsMode, setSessionColorsPalette, setSessionColorsIntensity, setSessionHeaderBand, setEnabledAppIds, patchSlotSourceLinks, patchSlotLink, dropSlotLinks, setPinRanks, setPendingPinOrder, setPinOrderError, setManualRanks, setPendingManualOrder, setManualOrderError } = dashboardSlice.actions
 
 export { slotSurfaceKey, slotIsRemoteBound } from './slotIdentity'
 

@@ -23,7 +23,7 @@ import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
 import { createTestStore } from './helpers'
 import { useAppSelector } from '../store'
-import { sseSlots, updateSlotFolder } from '../store/dashboardSlice'
+import { sseSlotPatch, sseSlots } from '../store/dashboardSlice'
 import { ThemeProvider } from '../hooks/useTheme'
 import type { ChatTag, TagColumn, ChatFolder, Slot } from '../types'
 import type { RootState } from '../store'
@@ -237,10 +237,11 @@ describe('drag-to-folder undo', () => {
     const { container, store } = renderSidebar()
     dropSessionOnArchive(container)
     await waitFor(() => expect(mocks.setSlotFolder).toHaveBeenCalledWith(SLOT_KEY, ARCHIVE))
-    act(() => { store.dispatch(updateSlotFolder({ key: SLOT_KEY, folderId: OTHER })) })
-    await act(async () => { await Promise.resolve() })
-    act(() => { store.dispatch(updateSlotFolder({ key: SLOT_KEY, folderId: ARCHIVE })) })
-    await act(async () => { await Promise.resolve() })
+    // The gateway tells every client of our move before it tells them of the next one.
+    for (const folder_id of [ARCHIVE, OTHER, ARCHIVE]) {
+      act(() => { store.dispatch(sseSlotPatch({ slots: [{ key: SLOT_KEY, folder_id }] })) })
+      await act(async () => { await Promise.resolve() })
+    }
     // Our own move is acknowledged — but it is no longer the last word.
     await act(async () => { ack({}) })
     await act(async () => { await Promise.resolve() })
@@ -286,14 +287,14 @@ describe('drag-to-folder undo', () => {
     const { container, store } = renderSidebar()
     dropSessionOnArchive(container)
     await waitFor(() => expect(barIn(container)).toBeTruthy())
-    // A later, INTENTIONAL move from another surface (a row menu) sends the
-    // session elsewhere — the recorded inverse is dead from here on.
-    act(() => { store.dispatch(updateSlotFolder({ key: SLOT_KEY, folderId: OTHER })) })
+    // A later, INTENTIONAL move from another client sends the session
+    // elsewhere — the recorded inverse is dead from here on.
+    act(() => { store.dispatch(sseSlotPatch({ slots: [{ key: SLOT_KEY, folder_id: OTHER }] })) })
     await waitFor(() => expect(barIn(container)).toBeNull())
     // …and moving it BACK into Archive must not resurrect it. If the bar's
     // visibility were derived from live state, this offer would match again and
     // its Undo would overwrite the newer move by dragging the session to root.
-    act(() => { store.dispatch(updateSlotFolder({ key: SLOT_KEY, folderId: ARCHIVE })) })
+    act(() => { store.dispatch(sseSlotPatch({ slots: [{ key: SLOT_KEY, folder_id: ARCHIVE }] })) })
     await Promise.resolve()
     expect(barIn(container)).toBeNull()
   })
@@ -321,8 +322,8 @@ describe('drag-to-folder undo', () => {
     dropSessionOnArchive(container)
     await waitFor(() => expect(barIn(container)).toBeTruthy())
     const button = undoButtonIn(container)
-    // Retire the offer by moving the session on from another surface…
-    act(() => { store.dispatch(updateSlotFolder({ key: SLOT_KEY, folderId: OTHER })) })
+    // Retire the offer by moving the session on from another client…
+    act(() => { store.dispatch(sseSlotPatch({ slots: [{ key: SLOT_KEY, folder_id: OTHER }] })) })
     await act(async () => { await Promise.resolve() })
     mocks.setSlotFolder.mockClear()
     // …then fire the button the exiting instance still owns.
