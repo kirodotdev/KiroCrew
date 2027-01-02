@@ -669,6 +669,7 @@ _OPENCODE_MEMBERS: dict[str, tuple[str, object, str, str]] = {
         "f5423acdeebc",
         "client_opencode_session",
     ),
+    "_initialize_session": ("function", True, "8c7633ea6908", "client_opencode"),
     "_opencode_session_mcp_servers": (
         "function",
         False,
@@ -681,6 +682,7 @@ _OPENCODE_MEMBERS: dict[str, tuple[str, object, str, str]] = {
         "b60c5fea256e",
         "client_opencode_session",
     ),
+    "_settle_harness_launches": ("function", True, "b60c5fea256e", "client_opencode_session"),
 }
 
 #: ``DeepseekAcpClient``'s own members: what only a DeepSeek Harness session carries,

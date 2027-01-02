@@ -400,6 +400,9 @@ class AcpClient:
         # The launch MCP config file this spawn wrote, removed once the session
         # exists (``acp.harness.copilot``, ``acp.harness.strands``).
         self._copilot_mcp_config_path = ""
+        # The opencode 2.x launch stamps this spawn wrote, by server name, until each
+        # is claimed or removed (``acp.client_opencode_session``).
+        self._opencode_launch_stamps: dict[str, str] = {}
         # Length of the notification buffer when the routing write answered: the
         # config reports below it were superseded by that answer.
         self._routing_answer_floor = 0

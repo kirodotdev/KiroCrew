@@ -35,3 +35,8 @@ class OpencodeAcpClient(AcpClient, serves=ACP_BACKEND_OPENCODE):
     _defer_shell_permission = _client_opencode_session._defer_shell_permission
     _refuse_harness_default_model = _client_opencode_session._refuse_harness_default_model
     _harness_session_mcp_servers = _client_opencode_session._harness_session_mcp_servers
+    _settle_harness_launches = _client_opencode_session._settle_harness_launches
+
+    async def _initialize_session(self, *, new_session_only: bool = False) -> None:
+        await super()._initialize_session(new_session_only=new_session_only)
+        await self._settle_harness_launches()
