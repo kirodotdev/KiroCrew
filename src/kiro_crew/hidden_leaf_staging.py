@@ -71,8 +71,9 @@ class AuthStoreStagingRefused(OSError):
     stage", which unlocks ``token_secret._create_key_in_place`` -- and that writer creates the
     destination EMPTY before writing, which is the truncation window the staged publish
     exists to remove. Buying that window is worth it where no key would be persisted
-    otherwise. It is not worth it here: the refusal is a one-``chmod`` misconfiguration this
-    module reports in full, and an in-place publish answers nothing about it, so the key
+    otherwise. It is not worth it here: the refusal is a misconfiguration this module reports
+    in full (one ``chmod``, or moving the data home off a mount that keeps no permission
+    bits), and an in-place publish answers nothing about it, so the key
     degrades to an ephemeral secret with the stored file untouched rather than leaving a host
     that published atomically yesterday with a zero-byte key today.
     """
@@ -115,8 +116,8 @@ def auth_store_staging_dir(home: Path) -> Path:
     a home that merely could not be staged in. The signing key degrades to an ephemeral
     secret for this process, which costs a re-login after a restart and keeps the persisted
     key byte-for-byte as it was -- it does NOT take the in-place writer, whose empty-create
-    would trade a one-``chmod`` misconfiguration for a zero-byte key on a host that was
-    publishing atomically. The refresh store marks itself degraded, and its own reader fails
+    would trade a misconfigured directory (one ``chmod``, or a mount that keeps no permission
+    bits) for a zero-byte key on a host that was publishing atomically. The refresh store marks itself degraded, and its own reader fails
     closed on that mark, so a spent or revoked token is REFUSED rather than accepted -- it
     does not publish a full copy of the chain state through the state file's own
     sandbox-visible directory, which is the exposure this staging directory exists to close.
@@ -168,6 +169,21 @@ def auth_store_staging_dir(home: Path) -> Path:
         # names. Refusing on the read bit too would fail an ordinary mount.
     else:
         st = os.lstat(staging)
+        if os.name != "nt" and st.st_mode & 0o022:
+            # The chmod returned and the write bit is still there: the mount reports a
+            # fixed mode and drops the change (WSL drvfs without ``metadata``, a drive
+            # mounted ``umask=000``). The refusal stands, because other local accounts can
+            # really write here, but no chmod fixes it, so the message must not ask for one.
+            raise AuthStoreStagingRefused(
+                errno.EPERM,
+                f"{staging} is group- or world-WRITABLE (mode {stat.S_IMODE(st.st_mode):o}) "
+                "because the mount it is on does not keep permission bits: a chmod to 700 "
+                "returned and changed nothing. Refusing to stage a gateway auth store "
+                "through it, since another local account could replace the staged file and "
+                "install a signing key it chose. No chmod can fix this mount; move the data "
+                "home (KIROCREW_HOME) to a filesystem that keeps permission bits, then "
+                "restart the gateway.",
+            )
     if os.name != "nt" and st.st_mode & 0o022:
         raise AuthStoreStagingRefused(
             errno.EPERM,
