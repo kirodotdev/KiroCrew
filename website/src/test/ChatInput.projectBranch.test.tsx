@@ -25,7 +25,7 @@ beforeEach(() => {
 })
 
 const chip = () => screen.getByRole('button', { name: /Project: |Select project/ })
-const branchBtn = () => screen.getByRole('button', { name: /Cop(y|ied) Git (branch|commit) / })
+const branchBtn = () => screen.getByRole('button', { name: /Cop(y|ied) (Git branch|Git commit|jj change ID) / })
 
 describe('ChatInput project chip branch label', () => {
   it('renders the branch beside the folder name', () => {
@@ -60,6 +60,26 @@ describe('ChatInput project chip branch label', () => {
     expect(chip().getAttribute('title')).not.toContain('Branch:')
     // The copy affordance calls it a commit, not a branch.
     expect(screen.getByRole('button', { name: 'Copy Git commit a1b2c3d' })).toBeInTheDocument()
+    expect(screen.getByTestId('composer-branch-icon')).toHaveClass('lucide-git-commit-horizontal')
+  })
+
+  it('shows a jj label without calling it a git branch or a detached HEAD', () => {
+    // A colocated jj workspace is a detached HEAD to git, so both flags arrive together.
+    renderWithProviders(<ChatInput {...defaultProps} projectBranch="kmxnxoxp main" projectDetached projectJj />)
+    const title = chip().getAttribute('title')
+    expect(title).toBe('Project: /home/u/work/KiroCrew\nkmxnxoxp main')
+    expect(title).not.toContain('Branch:')
+    expect(title).not.toContain('Detached HEAD')
+  })
+
+  it('names the jj change ID, not a git commit, on the copy button of a jj chip', () => {
+    renderWithProviders(<ChatInput {...defaultProps} projectBranch="kmxnxoxp main" projectDetached projectJj />)
+    const copy = screen.getByRole('button', { name: 'Copy jj change ID kmxnxoxp' })
+    expect(copy).toHaveAttribute('title', 'Copy jj change ID')
+  })
+
+  it('keeps the git commit icon on a jj chip', () => {
+    renderWithProviders(<ChatInput {...defaultProps} projectBranch="kmxnxoxp main" projectDetached projectJj />)
     expect(screen.getByTestId('composer-branch-icon')).toHaveClass('lucide-git-commit-horizontal')
   })
 
@@ -123,6 +143,27 @@ describe('ChatInput project chip branch copy', () => {
     renderWithProviders(<ChatInput {...defaultProps} projectBranch={long} />)
     fireEvent.click(branchBtn())
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(long))
+  })
+
+  it.each([
+    ['one bookmark', 'srmyypoy main', 'srmyypoy'],
+    ['many bookmarks, truncated', 'qxktrltk feature/release-train-01-aaaa feature/release-train-02-aa...', 'qxktrltk'],
+    ['no bookmarks', 'kmxnxoxp', 'kmxnxoxp'],
+  ])('copies only the jj change id with %s', async (_case, label, changeId) => {
+    const writeText = stubClipboard()
+    renderWithProviders(<ChatInput {...defaultProps} projectBranch={label} projectDetached projectJj />)
+    expect(branchBtn()).toHaveTextContent(label)
+    fireEvent.click(branchBtn())
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(changeId))
+    expect(writeText).toHaveBeenCalledTimes(1)
+  })
+
+  it('copies only the git branch name', async () => {
+    const writeText = stubClipboard()
+    renderWithProviders(<ChatInput {...defaultProps} projectBranch="main" />)
+    fireEvent.click(branchBtn())
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('main'))
+    expect(writeText).toHaveBeenCalledTimes(1)
   })
 
   it('withholds confirmation when both clipboard paths fail', async () => {

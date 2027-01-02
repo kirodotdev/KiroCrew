@@ -772,6 +772,7 @@ export default function ComposerDockView({
               turnProjectFallback={currentSlot?.turn_project_fallback}
               projectBranch={projectBranch}
               projectDetached={!projectGitError && !!projectGit?.detached}
+              projectJj={!projectGitError && !!projectGit?.jjLabel}
               isMac={isMac}
               onDrop={dropTargetProps.onDrop}
               onDragOver={dropTargetProps.onDragOver}

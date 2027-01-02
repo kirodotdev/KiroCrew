@@ -163,6 +163,7 @@ _OWNER_MODULES = (
     "grep",
     "browse",
     "project_dirs",
+    "jj_repo",
     "git_panel",
     "project_tree",
     "dashboard_config",

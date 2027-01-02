@@ -128,6 +128,7 @@ from kiro_crew.dashboard.file_api import desktop as _owner_desktop
 from kiro_crew.dashboard.file_api import editor as _owner_editor
 from kiro_crew.dashboard.file_api import git_panel as _owner_git_panel
 from kiro_crew.dashboard.file_api import grep as _owner_grep
+from kiro_crew.dashboard.file_api import jj_repo as _owner_jj_repo
 from kiro_crew.dashboard.file_api import office_preview as _owner_office_preview
 from kiro_crew.dashboard.file_api import outbox as _owner_outbox
 from kiro_crew.dashboard.file_api import path_complete as _owner_path_complete
@@ -217,6 +218,19 @@ from kiro_crew.dashboard.file_api.grep import (  # noqa: F401
     _grep_xlsx_segments,
     _text_as_ripgrep_reads,
     api_file_grep,
+)
+from kiro_crew.dashboard.file_api.jj_repo import (  # noqa: F401
+    _find_jj_root,
+    _inside_root,
+    _jj_executable,
+    _jj_has_link,
+    _jj_label,
+    _jj_reads_repo_config,
+    _jj_repo_dir,
+    _run_jj,
+    _tree_has_link,
+    _with_jj_label,
+    _with_jj_label_by_deadline,
 )
 from kiro_crew.dashboard.file_api.office_preview import (  # noqa: F401
     _cap_slides,
@@ -393,7 +407,10 @@ from kiro_crew.dashboard.file_name_spaces import (  # noqa: F401
     is_picture_name,
     space_variant_sibling,
 )
-from kiro_crew.dashboard.git_repo_touches import _GIT_ROOT_WALK_LIMIT  # noqa: F401
+from kiro_crew.dashboard.git_repo_touches import (  # noqa: F401
+    _GIT_ROOT_WALK_LIMIT,
+    _ceiling_dirs,
+)
 from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
     _MAX_BODY_BYTES,
     _probe_persisted_session,
@@ -505,6 +522,7 @@ from kiro_crew.platform.update_governance import (  # noqa: F401 - owner: editor
 from kiro_crew.sandbox import (  # noqa: F401
     AliasCheckUnavailable,
     SandboxUnavailableError,
+    applied_sandbox_state,
     cgroup_scope_argv,
     credential_alias_refused,
     popen_limited,
@@ -530,6 +548,7 @@ from kiro_crew.security import (  # noqa: F401
     sandbox_credential_targets,
 )
 from kiro_crew.session_environment import session_runs_remotely  # noqa: F401
+from kiro_crew.terminal_safe import safe_terminal_line  # noqa: F401
 from kiro_crew.validation import (  # noqa: F401
     FILE_READ_SCHEMA,
     MODEL_ID_RE,
@@ -1391,6 +1410,41 @@ async def api_browse_dirs(request: web.Request) -> web.Response:
 #: enormous cannot be slurped into memory.
 _HEAD_READ_LIMIT = 4096
 
+# Every jj call the dashboard makes reads and never writes (``jj_repo._run_jj``).
+# `--ignore-working-copy` skips the snapshot and the import of git's HEAD, and
+# `--at-operation=@` makes jj refuse divergent operations instead of merging them;
+# each alone still writes. `--no-pager` and `--color=never` keep jj from starting
+# a pager or emitting escapes.
+_JJ_READ_ONLY_ARGS = (
+    "--ignore-working-copy",
+    "--at-operation=@",
+    "--no-pager",
+    "--color=never",
+)
+# `jj log` prints `@` and the nearest bookmarked ancestors below it, one line each.
+# The explicit `-T` fixes the output and `ui.log-word-wrap=false` keeps a long
+# bookmark list on its line.
+_JJ_LABEL_ARGS = (
+    "log",
+    "--no-graph",
+    "--config=ui.log-word-wrap=false",
+    "--limit=3",
+    "-r",
+    "@ | heads(::@ & bookmarks())",
+    "-T",
+    'separate(" ", if(current_working_copy, change_id.shortest(8)), truncate_end(200, local_bookmarks.join(" "), "...")) ++ "\\n"',
+)
+# The label is cosmetic and the route is polled, so a slow or chatty jj gets no more time or bytes.
+_JJ_LABEL_TIMEOUT_S = 1.0
+_JJ_LABEL_OUTPUT_CAP = 4096
+# The route waits this long for the whole jj lookup, its checks included, then answers git's.
+_JJ_LABEL_DEADLINE_S = _JJ_LABEL_TIMEOUT_S + 0.5
+# Held while a lookup runs, so at most one thread is ever stuck on a dead mount.
+_JJ_LOOKUP_BUSY = threading.Lock()
+# Past this many entries, files and directories, the link screen gives up and refuses.
+# A workspace keeps about five files per operation, and a non-colocated one its git objects too.
+_JJ_SCREEN_CAP = 200_000
+
 
 _MACOS_TEMP_PROJECT_PREFIX_RE = re.compile(
     r"\A/private/var/folders/[a-z0-9]{2}/[a-z0-9_]{30}/T(?=/|\Z)"
@@ -1595,6 +1649,7 @@ _facade_compose(
         _owner_grep,
         _owner_browse,
         _owner_project_dirs,
+        _owner_jj_repo,
         _owner_git_panel,
         _owner_project_tree,
         _owner_dashboard_config,

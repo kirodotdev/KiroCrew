@@ -18,6 +18,8 @@ import { copyToClipboard } from '../utils/clipboard'
  * ``label`` overrides the accessible name's noun for callers where "branch" is
  * not accurate — the project chip shows a short commit on a detached HEAD.
  * ``icon`` renders before the name, inside the button, so it copies too.
+ * ``copyText`` is what lands on the clipboard when it differs from the shown
+ * label: a jj chip shows its bookmarks but copies only the change ID.
  *
  * A pointer press would focus this button before ``click`` runs, pulling focus
  * out of whatever the user was typing in (the composer sits right above the
@@ -29,8 +31,10 @@ export default function CopyBranchButton({
   label = 'branch name',
   className = '',
   icon,
+  copyText = branch,
 }: {
   branch: string
+  copyText?: string
   label?: string
   className?: string
   icon?: ReactNode
@@ -44,7 +48,7 @@ export default function CopyBranchButton({
     [],
   )
   const handleCopy = async () => {
-    const didCopy = await copyToClipboard(branch)
+    const didCopy = await copyToClipboard(copyText)
     if (!didCopy) return
     setCopied(true)
     if (resetTimer.current) clearTimeout(resetTimer.current)
@@ -56,7 +60,7 @@ export default function CopyBranchButton({
       onMouseDown={event => event.preventDefault()}
       onClick={handleCopy}
       className={`group/branch min-w-0 inline-flex items-center gap-1 truncate rounded px-1 -mx-1 border-none bg-transparent text-inherit hover:bg-bg-hover cursor-pointer ${className}`}
-      aria-label={copied ? i18nT('components.copyBranchButton.copied', { label, branch }) : i18nT('components.copyBranchButton.copy', { label, branch })}
+      aria-label={copied ? i18nT('components.copyBranchButton.copied', { label, branch: copyText }) : i18nT('components.copyBranchButton.copy', { label, branch: copyText })}
       title={copied ? i18nT('components.copyBranchButton.copied_2') : i18nT('components.copyBranchButton.copy_2', { label })}
     >
       {icon}
