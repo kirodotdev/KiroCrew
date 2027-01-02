@@ -3818,6 +3818,7 @@ jobs:
             test/test_sandbox_session_bus_real_sandbox.py \
             test/test_desktop_peer_real_userns.py \
             test/test_mcp_sent_file_real_sandbox.py \
+            test/test_kas_registry_loopback_real_sandbox.py \
             test/test_file_grep.py
 
       - name: Require real V1 vector acceleration regressions

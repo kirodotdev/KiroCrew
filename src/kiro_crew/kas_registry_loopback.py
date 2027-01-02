@@ -21,8 +21,9 @@ this machine's loopback, ``http://127.0.0.1:<LOOPBACK_PORT>/mcp/<server>``
 secret. That site knows which session is calling from the TCP peer alone: the
 peer's socket must belong to a KAS engine process this gateway spawned and that
 hosts exactly one session (:mod:`kiro_crew.loopback_peer`). It then runs the
-very stdio launch, session token included, that the element named. This module
-holds that table.
+very stdio launch, session token included, that the element named, inside the
+sandbox of Crew's that the engine runs in, if it runs in one. This module holds that
+table.
 
 The same site serves a second case, with no registry: an engine that refuses to
 start any stdio server because the organization requires Kiro's sandbox and that
@@ -53,6 +54,7 @@ from kiro_crew import platform_compat
 from kiro_crew.loopback_peer import engine_pid
 from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
+from kiro_crew.sandbox_rewrap import SandboxCommand
 
 logger = logging.getLogger(__name__)
 
@@ -149,6 +151,10 @@ class Launch:
     env: tuple[tuple[str, str], ...]
     cwd: str
     token: str
+    #: What puts the engine's own sandbox around this command
+    #: (``sandbox_rewrap``): one with no wrap when Crew's sandbox is not around the
+    #: engine, ``None`` when that is not known, and the site then starts nothing.
+    sandbox: SandboxCommand | None = None
 
 
 @dataclass
@@ -207,6 +213,7 @@ def register(
     session_id: str = "",
     started: str | None = None,
     channel_id: str = "",
+    sandbox: SandboxCommand | None = None,
 ) -> int:
     """Record the marked control-plane elements one session sends to the runtime at *pid*.
 
@@ -214,6 +221,10 @@ def register(
     session starts. The site names it in its claim for a relayed child from the
     first call on: gatewayd keeps the caller a session key was first claimed
     with, so a channel learned later would never reach it.
+
+    *sandbox* is what puts the engine's own sandbox around the launches
+    (:attr:`Launch.sandbox`): the site starts them in place of the engine, so they
+    read and write what the engine's own child would.
 
     *pid* is the process the gateway started and *started* its start id at
     spawn; a record for another process that had the same number is dropped.
@@ -253,6 +264,7 @@ def register(
             env=env,
             cwd=str(element.get("cwd") or cwd or ""),
             token=token,
+            sandbox=sandbox,
         )
     if not launches:
         return 0
@@ -580,14 +592,15 @@ def web_entries(
     session_id: str = "",
     started: str | None = None,
     channel_id: str = "",
+    sandbox: SandboxCommand | None = None,
 ) -> list[dict[str, Any]]:
     """*elements* with each stdio server of Crew's as a web entry on this gateway.
 
     The entry names the loopback site at *port* and carries the element's
     session token (:data:`TOKEN_HEADER`). The launch the site then runs for it
-    is recorded as :func:`register` records a pointer's, *channel_id* included. An element without a
-    token, and every server that is not Crew's, is kept as it is: the engine
-    still starts or refuses those itself.
+    is recorded as :func:`register` records a pointer's, *channel_id* and *sandbox*
+    included. An element without a token, and every server that is not Crew's, is kept
+    as it is: the engine still starts or refuses those itself.
 
     *session_id* is the session a ``session/load`` restores. A new session is
     recorded under its own token until the engine names it: a web entry's
@@ -605,6 +618,7 @@ def web_entries(
             session_id or _token_of(crew[0]),
             started,
             channel_id,
+            sandbox,
         )
     sent = {id(e) for e in crew}
     return [
@@ -623,6 +637,30 @@ def web_entries(
         )
         for e in elements
     ]
+
+
+def record_start(
+    runtime: Any,
+    servers: list[dict[str, Any]],
+    cwd: str,
+    web_port: int,
+    session_id: str = "",
+    channel_id: str = "",
+) -> list[dict[str, Any]]:
+    """Record what one session start sends to *runtime*, and return what it sends.
+
+    The marked elements as :func:`register` records them. With a *web_port* the start
+    is one the engine's sandbox rule refused, sent again: the engine starts no process
+    for a web entry, it connects to the same site (:func:`web_entries`).
+    """
+    started = getattr(runtime, "_start_time", None)
+    sandbox = getattr(runtime, "_sandbox_command", None)
+    register(runtime.pid, servers, cwd, session_id, started, channel_id, sandbox)
+    if not web_port:
+        return servers
+    return web_entries(
+        runtime.pid, servers, cwd, web_port, session_id, started, channel_id, sandbox
+    )
 
 
 def _reset_for_tests() -> None:

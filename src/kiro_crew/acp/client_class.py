@@ -93,6 +93,7 @@ if TYPE_CHECKING:
     from kiro_crew.acp.skill_projection import NativeSkillProjection
     from kiro_crew.computer_use.live_source import WireTurns
     from kiro_crew.mcp_server_policy import StartedServers
+    from kiro_crew.sandbox_rewrap import SandboxCommand
 
 #: The client's own logger: this code logged under that name before the split.
 logger = logging.getLogger("kiro_crew.acp.client")
@@ -759,6 +760,7 @@ class AcpClient:
         # the classifier: a spawn that never reached the wrap cannot have been
         # refused by it.
         self._sandbox_wrapped_by_crew: bool = False
+        self._sandbox_command: SandboxCommand | None = None
         # The mask set this spawn asked for, so a trusted corroboration run can
         # exercise the same mounts rather than a weaker profile.
         self._sandbox_hidden_dirs: tuple[str, ...] = ()

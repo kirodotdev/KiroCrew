@@ -38,6 +38,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKENDS_ACP_RUNTIME,
     ACP_BACKENDS_KNOWN,
 )
+from kiro_crew.sandbox_rewrap import SandboxCommand
 
 
 @pytest.mark.parametrize(
@@ -590,6 +591,7 @@ class _FakeHost:
         self._shared_scratch: Path | None = None
         self._sandbox_cleanup: str | None = None
         self._sandbox_wrapped_by_crew = False
+        self._sandbox_command: SandboxCommand | None = None
         self._sandbox_hidden_dirs: tuple[str, ...] = ()
         self._spawn_write_dirs: tuple[str, ...] = ()
         self._child_env_names: frozenset[str] = frozenset()
@@ -1137,6 +1139,42 @@ def test_the_spawn_hands_the_recorder_the_wraps_own_argv_and_script(monkeypatch,
     )
     _run_launch(_FakeHost(tmp_path), _request(), tools)
     assert recorded == [(99_999_999_999, ("sandbox", "/opt/bin/host", "acp"), "/run/launcher.sh")]
+
+
+@pytest.mark.parametrize("wrapped", [True, False])
+def test_the_spawn_keeps_its_own_wrap_for_another_command(wrapped, monkeypatch, tmp_path) -> None:
+    """Same masks, and the tier and SSH forward the spawn got, not the ones it asked for."""
+    _launch_env(monkeypatch)
+    calls: list[tuple[list[str], dict]] = []
+
+    async def _wrap(argv, **kwargs):
+        calls.append((argv, kwargs))
+        kwargs.get("forward_ssh_auth_sock_out", []).append(False)
+        kwargs.get("applied_tier_out", []).append("strict" if wrapped else "off")
+        return [*(["KIROCREW_SANDBOX_ACTIVE=1"] if wrapped else []), *argv], None
+
+    host = _FakeHost(tmp_path)
+    tools = dataclasses.replace(
+        _launch_tools(_Recording(), scratch=_Scratch(None)),
+        wrap_argv_async=_wrap,
+        effective_sandbox_tier=lambda _mode: "standard",
+        wrapped_by_crew_sandbox=lambda _argv: wrapped,
+    )
+    _run_launch(host, _request(), tools)
+    kept = host._sandbox_command
+    assert kept is not None and (kept.wrap is not None) is wrapped
+    if kept.wrap is None:
+        return
+    asyncio.run(kept.around(["server"]))
+    (_engine, asked), (command, again) = calls
+    assert command == ["server"]
+    assert (again.pop("mode"), again.pop("forward_ssh_auth_sock")) == ("strict", False)
+    # A server's own Python settings stay; the engine adds them after its scrub.
+    assert (asked.pop("strip_python_env"), again.pop("strip_python_env")) == (True, False)
+    # What the spawn alone asks for or reads back.
+    asked = {k: v for k, v in asked.items() if k != "is_kiro_cli" and not k.endswith("_out")}
+    del asked["mode"], asked["forward_ssh_auth_sock"]
+    assert again == asked
 
 
 def test_a_respawn_joins_the_tree_its_previous_process_staged(monkeypatch, tmp_path) -> None:

@@ -86,6 +86,7 @@ from kiro_crew.sandbox import (
     shielded_prepare_off_loop,
     ssh_auth_sock_consent_notice,
 )
+from kiro_crew.sandbox_rewrap import SandboxCommand
 from kiro_crew.unscoped_agents import remember_unscoped_agent
 
 # The client's logger name, because the helpers below were the client's and every
@@ -1172,6 +1173,7 @@ class LaunchHost(Protocol):
     _shared_scratch: Path | None
     _sandbox_cleanup: str | None
     _sandbox_wrapped_by_crew: bool
+    _sandbox_command: SandboxCommand | None
     _sandbox_hidden_dirs: tuple[str, ...]
     _spawn_write_dirs: tuple[str, ...]
     _spawn_sandbox_tier: str
@@ -1676,14 +1678,10 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # applied.
     tier_before = await asyncio.to_thread(tools.effective_sandbox_tier, request.sandbox_mode)
     applied: list[str] = []
-    argv, host._sandbox_cleanup = await request.wrap_child(
+    wrap = functools.partial(
+        request.wrap_child,
         tools.wrap_argv_async,
-        argv,
-        mode=request.sandbox_mode,
         strip_python_env=True,
-        forward_ssh_auth_sock=forward_ssh_auth_sock,
-        forward_ssh_auth_sock_out=forward_applied,
-        applied_tier_out=applied,
         # Credential homes the standard tier exposes for kiro-cli's sake and that
         # an enforced host has no claim on. Empty for every harness this core does
         # not enforce, so their spawn arguments are unchanged.
@@ -1691,12 +1689,19 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
         extra_private_dirs=scratch_window,
         extra_readonly_windows=session_readonly,
         extra_expose_files=request.extra_expose_files,
-        **exec_cwd_options(host),
         # The session's own folder: its project MCP files are sealed read-only, so
         # only a ``request_server`` card adds a server there.
         project_folder=str(getattr(host, "_spawn_work_dir", "") or ""),
-        is_kiro_cli=delegate_internal_sandbox,
         _prepare=tools.wrap_argv,
+    )
+    argv, host._sandbox_cleanup = await wrap(
+        argv,
+        mode=request.sandbox_mode,
+        forward_ssh_auth_sock=forward_ssh_auth_sock,
+        forward_ssh_auth_sock_out=forward_applied,
+        applied_tier_out=applied,
+        is_kiro_cli=delegate_internal_sandbox,
+        **exec_cwd_options(host),
     )
     # Which isolation layer this spawn actually got, recorded HERE from the argv
     # the wrap returned -- the wrap's own record of the branch it took, which no
@@ -1713,13 +1718,13 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
             "this session must run with some folders hidden, but its sandbox wrap did "
             "not apply Kiro Crew's sandbox, so it was not started"
         )
-    # Guarded: the wrap above allocated the sandbox temp file, so a cancellation
-    # here must not orphan it.
+    # Guarded: a cancellation here must not orphan the temp file the wrap allocated.
     tier_after = await host._to_thread_guarding_sandbox(
         tools.effective_sandbox_tier, request.sandbox_mode
     )
     host._spawn_sandbox_tier = stricter_tier(tier_before, tier_after)
     host._applied_sandbox_tier = applied[-1] if applied else ""
+    host._sandbox_command = SandboxCommand.of(host, wrap, forward_applied[-1])
     sandbox_wrapped_argv = tuple(argv)
     host._sandbox_hidden_dirs = tuple(request.extra_hidden_dirs)
     # The folders this spawn handed the wrap as its own: the ones the Windows

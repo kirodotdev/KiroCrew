@@ -19,7 +19,7 @@ Instance fields read: ``_acp_backend``, ``_agent``, ``_agent_capabilities``,
 ``_pool_lookup``, ``_record_keeping_sessions``, ``_record_tree_in_background``,
 ``_refuse_over_ceiling_start``,
 ``_remote_session_servers``, ``_remote_workspace_agents``, ``_sandbox_wrapped_by_crew``,
-``_scratch_dir``, ``_session_label_elements``, ``_start_time``, ``_wire_mode_id``, ``_work_dir``,
+``_scratch_dir``, ``_session_label_elements``, ``_wire_mode_id``, ``_work_dir``,
 ``_workflow_sink``, ``_write_remote_token``,
 ``can_release``,
 ``kas_spawn_route``, ``release_session``.
@@ -750,26 +750,10 @@ async def load_session(
             self._load_replay_frames.pop(resume_sid, None)
     # Before the request, as on session/new, and after the park, whose release
     # unregisters this id and its record with it (kas_registry_loopback).
-    kas_registry_loopback.register(
-        self.pid,
-        wire_servers,
-        str(session_work_dir),
-        session_id=resume_sid,
-        started=getattr(self, "_start_time", None),
-        channel_id=channel_id,
+    wire_servers = kas_registry_loopback.record_start(
+        self, wire_servers, str(session_work_dir), crew_web_port, resume_sid, channel_id
     )
     if crew_web_port:
-        # As on session/new: the load the engine's sandbox rule refused, sent
-        # again. Here for the same reason as the record above: after the park.
-        wire_servers = kas_registry_loopback.web_entries(
-            self.pid,
-            wire_servers,
-            str(session_work_dir),
-            crew_web_port,
-            resume_sid,
-            getattr(self, "_start_time", None),
-            channel_id,
-        )
         load_params["mcpServers"] = wire_servers
     # Only the frames this load brings decide it, never an earlier start's.
     kas_registry_loopback._RULE_SEEN.pop(resume_sid, None)

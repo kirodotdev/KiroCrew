@@ -24,6 +24,7 @@ from kiro_crew.mcp_gateway import claim as claim_mod
 from kiro_crew.mcp_gateway import gatewayd as gw
 from kiro_crew.mcp_gateway import transport
 from kiro_crew.mcp_gateway.hashing import STUB_FLAGS_FLAG, encode_target_args
+from kiro_crew.sandbox_rewrap import SandboxCommand
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
 _SESSION = "dashboard:chat-governed"
@@ -131,7 +132,10 @@ async def test_a_relayed_server_calls_as_its_session(
         # This process plays the engine: it holds the socket the site looks up.
         element = _stub_element(sock, work_dir, home, token)
         marked = reg.mark_control_plane_pointers([element])
-        assert reg.register(os.getpid(), marked, "", channel_id=_CHANNEL) == 1
+        assert (
+            reg.register(os.getpid(), marked, "", channel_id=_CHANNEL, sandbox=SandboxCommand())
+            == 1
+        )
 
         await server.start_server()
         url = f"http://127.0.0.1:{server.port}/mcp/kirocrew-core"

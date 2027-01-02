@@ -4060,6 +4060,7 @@ the md-notebook state and the auth-store staging links) and the
 sweeps of their leftover temps; `sandbox_workspace` the voice-runtime paths, declared
 temp paths and the bound agent workspace; `sandbox_run_dir` the names of the files a
 spawn writes and the run directory that holds them (`_ensure_run_dir`);
+`sandbox_rewrap` one spawn's sandbox put around another command (`SandboxCommand`);
 `sandbox_session_services` the user service manager and session bus endpoints a
 namespace spawn hides; `sandbox_argv` gathering the host
 (`_live_plan_host`), writing the launcher program and the Seatbelt profile

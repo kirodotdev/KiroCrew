@@ -29,8 +29,10 @@ already torn down.
 The port is bound only where ``agent.mcp_registry_mode`` or the security policy's
 ``mcp_registry_mode`` declares registry mode (:func:`start`), and sessions are marked
 only while it is held. A child started here is the gateway's
-own, outside the sandbox the engine would have started it in; gatewayd is told which
-session it serves by a claim for the child's pid (:meth:`_Bridge.claim`).
+own, put in the sandbox of Crew's that the engine runs in, if it runs in one
+(:attr:`reg.Launch.sandbox`), so it reads and writes the files the
+engine's own child would; gatewayd is told which session it
+serves by a claim for the child's pid (:meth:`_Bridge.claim`).
 """
 
 from __future__ import annotations
@@ -71,6 +73,8 @@ _LINE_LIMIT = 32 * 1024 * 1024
 #: Server-initiated messages kept for a GET stream that is not open yet.
 _BACKLOG_CAP = 256
 _SWEEP_SECS = 30.0
+#: How often a request that waits for a new server's first message looks for its client.
+_CLIENT_CHECK_SECS = 1.0
 
 
 @dataclass
@@ -85,26 +89,40 @@ class _Bridge:
     open_streams: list[asyncio.Queue[dict[str, Any] | None]] = field(default_factory=list)
     backlog: list[dict[str, Any]] = field(default_factory=list)
     reader: asyncio.Task[None] | None = None
+    #: This child's own sandbox file (``SandboxCommand.around``), removed at its end.
+    sandbox_file: str | None = None
+    #: Whether a client was sent this session's id. Until then only the request that
+    #: started the child can end it; from then on the client may still use it.
+    known: bool = False
 
     async def start(self) -> None:
+        if self.launch.sandbox is None:
+            raise PermissionError("the engine's sandbox is not known")
+        argv, self.sandbox_file = await self.launch.sandbox.around(
+            [self.launch.command, *self.launch.args]
+        )
         env = dict(os.environ)
         env.update(dict(self.launch.env))
         self.proc = await asyncio.create_subprocess_exec(
-            self.launch.command,
-            *self.launch.args,
+            *argv,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
             env=env,
             cwd=self.launch.cwd or None,
             limit=_LINE_LIMIT,
+            # Its own group: the sandbox launcher waits on the server as its child,
+            # and ``close`` has to end both.
+            start_new_session=platform_compat.IS_POSIX,
         )
         self.reader = asyncio.create_task(self._read(), name=f"registry-loopback:{self.server}")
 
     async def _read(self) -> None:
         assert self.proc is not None and self.proc.stdout is not None
+        spoke = False
         try:
             while line := await self.proc.stdout.readline():
+                spoke = True
                 try:
                     msg = json.loads(line)
                 except ValueError:
@@ -112,6 +130,8 @@ class _Bridge:
                 if not isinstance(msg, dict):
                     continue
                 self._route(msg)
+            if not spoke:
+                logger.warning("registry loopback: %s ended before it answered", self.server)
         finally:
             for queue in [*self.waiting.values(), *self.open_streams]:
                 queue.put_nowait(None)
@@ -166,16 +186,15 @@ class _Bridge:
         await self.proc.stdin.drain()
 
     async def close(self) -> None:
-        if self.proc is not None and self.proc.returncode is None:
-            with contextlib.suppress(ProcessLookupError):
-                self.proc.terminate()
-            try:
-                await asyncio.wait_for(self.proc.wait(), 5)
-            except asyncio.TimeoutError:
-                with contextlib.suppress(ProcessLookupError):
-                    self.proc.kill()
         if self.reader is not None:
             self.reader.cancel()
+        try:
+            if self.proc is not None and self.proc.returncode is None:
+                await platform_compat.terminate_and_reap(self.proc, grace=5)
+        finally:
+            if self.sandbox_file is not None:
+                with contextlib.suppress(OSError):
+                    await asyncio.to_thread(os.unlink, self.sandbox_file)
 
 
 _BRIDGES: dict[str, _Bridge] = {}
@@ -299,21 +318,42 @@ async def _sse(
     queue: asyncio.Queue[dict[str, Any] | None],
     until: set[Any] | None,
     sid: str | None,
+    bridge: _Bridge,
+    msg: dict[str, Any] | None = None,
 ) -> web.StreamResponse:
+    """Stream *queue*, after *msg* when the caller already took that one off it."""
     resp = web.StreamResponse(
         headers={"Content-Type": "text/event-stream", "Cache-Control": "no-cache"}
     )
     if sid:
         resp.headers[SESSION_HEADER] = sid
-    await resp.prepare(request)
+    await resp.prepare(request)  # Sends the headers, or raises when the client has gone.
+    bridge.known = True
     while until is None or until:
-        msg = await queue.get()
+        if msg is None:
+            msg = await queue.get()
         if msg is None:
             break
         if until is not None and "id" in msg and ("result" in msg or "error" in msg):
             until.discard(msg["id"])
         await resp.write(b"event: message\ndata: " + json.dumps(msg).encode() + b"\n\n")
+        msg = None
     return resp
+
+
+async def _first(
+    request: web.Request, queue: asyncio.Queue[dict[str, Any] | None]
+) -> dict[str, Any] | None:
+    """A new server's first message, or None once it has ended or its client has gone."""
+    getting = asyncio.ensure_future(queue.get())
+    try:
+        while not getting.done():
+            if request.transport is None:
+                return None
+            await asyncio.wait({getting}, timeout=_CLIENT_CHECK_SECS)
+        return getting.result()
+    finally:
+        getting.cancel()
 
 
 async def _handle(request: web.Request) -> web.StreamResponse:
@@ -356,7 +396,7 @@ async def _handle(request: web.Request) -> web.StreamResponse:
         bridge.backlog.clear()
         bridge.open_streams.insert(0, queue)
         try:
-            return await _sse(request, queue, None, sid)
+            return await _sse(request, queue, None, sid, bridge)
         finally:
             with contextlib.suppress(ValueError):
                 bridge.open_streams.remove(queue)
@@ -369,6 +409,11 @@ async def _handle(request: web.Request) -> web.StreamResponse:
     if not all(isinstance(m, dict) for m in messages):
         return web.Response(status=400)
 
+    try:
+        request_ids = {m["id"] for m in messages if "id" in m and "method" in m}
+    except TypeError:  # An id that is a list or an object.
+        return web.Response(status=400)
+
     started_here = bridge is None
     if bridge is None:
         if not any(m.get("method") == "initialize" for m in messages):
@@ -379,13 +424,15 @@ async def _handle(request: web.Request) -> web.StreamResponse:
         bridge = _Bridge(server=server, pid=pid, launch=launch)
         try:
             await bridge.start()
-        except OSError as exc:
+        except BaseException as exc:
+            await bridge.close()
+            if not isinstance(exc, Exception):
+                raise
             logger.warning("registry loopback: %s did not start (%s)", server, type(exc).__name__)
             return web.Response(status=502)
         sid = secrets.token_urlsafe(24)
         _BRIDGES[sid] = bridge
 
-    request_ids = {m["id"] for m in messages if "id" in m and "method" in m}
     if request_ids and not started_here:
         # Not on the request that started the child: it has not registered yet.
         await bridge.claim()
@@ -397,16 +444,28 @@ async def _handle(request: web.Request) -> web.StreamResponse:
     queue = asyncio.Queue[dict[str, Any] | None]()
     for rid in request_ids:
         bridge.waiting[rid] = queue
-    for msg in messages:
-        await bridge.send(msg)
-    if not request_ids:
-        return web.Response(status=202)
-    bridge.open_streams.append(queue)
     try:
-        return await _sse(request, queue, set(request_ids), sid)
+        try:
+            for msg in messages:
+                await bridge.send(msg)
+        except ConnectionError:
+            if not started_here:
+                raise
+            return web.Response(status=502)
+        if not request_ids:
+            return web.Response(status=202)
+        bridge.open_streams.append(queue)
+        first = None
+        if started_here:
+            first = await _first(request, queue)
+            if first is None:
+                return web.Response(status=502)
+        return await _sse(request, queue, set(request_ids), sid, bridge, first)
     finally:
         with contextlib.suppress(ValueError):
             bridge.open_streams.remove(queue)
+        if not bridge.known:
+            await _drop(sid)
 
 
 async def _drop(sid: str | None) -> None:
@@ -606,5 +665,8 @@ async def stop(_app: web.Application | None = None) -> None:
     for runner in (_RUNNER, _WEB_RUNNER):
         if runner is not None:
             await runner.cleanup()
+    # A request that was still starting its server when the ones above were closed.
+    for sid in list(_BRIDGES):
+        await _drop(sid)
     _RUNNER = _WEB_RUNNER = None
     _WEB_PORT = 0

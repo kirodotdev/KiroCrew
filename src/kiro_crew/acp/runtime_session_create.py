@@ -23,7 +23,7 @@ Instance fields read: ``_acp_backend``, ``_agent``, ``_agent_capabilities``, ``_
 ``_pending_init_notifications``, ``_pid``, ``_pool_lookup``, ``_process``, ``_record_tree_in_background``,
 ``_refuse_over_ceiling_start``, ``_remote_session_servers``, ``_remote_workspace_agents``,
 ``_sandbox_wrapped_by_crew``, ``_scratch_dir``, ``_session_label_elements``,
-``_start_collect_timeout``, ``_start_time``, ``_wire_mode_id``, ``_work_dir``,
+``_start_collect_timeout``, ``_wire_mode_id``, ``_work_dir``,
 ``_workflow_sink``, ``_write_remote_token``.
 """
 
@@ -710,27 +710,12 @@ async def create_session(
             without_excluded_stubs(wire_servers, kas_agents)
         )
     withheld_notice = "\n\n".join(n for n in (withheld_notice, *remote_notices) if n)
+    stdio_servers = wire_servers  # The form a load digests, before any web entries.
     # Before the request: under an MCP registry the engine reaches Crew's
     # loopback site for these while it serves session/new (kas_registry_loopback).
-    kas_registry_loopback.register(
-        self.pid,
-        wire_servers,
-        str(session_work_dir),
-        started=getattr(self, "_start_time", None),
-        channel_id=channel_id,
+    wire_servers = kas_registry_loopback.record_start(
+        self, wire_servers, str(session_work_dir), crew_web_port, channel_id=channel_id
     )
-    stdio_servers = wire_servers  # The form a load digests, before any web entries.
-    if crew_web_port:
-        # The start the engine's sandbox rule refused, sent again: the engine
-        # starts no process for a web entry, it connects to the same site.
-        wire_servers = kas_registry_loopback.web_entries(
-            self.pid,
-            wire_servers,
-            str(session_work_dir),
-            crew_web_port,
-            started=getattr(self, "_start_time", None),
-            channel_id=channel_id,
-        )
     from kiro_crew.acp import kas_memory
 
     kas_memory_mode = kas_memory.runtime_memory_mode(self.acp_backend, kas_memory_mode)

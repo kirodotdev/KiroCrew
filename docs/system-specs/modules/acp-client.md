@@ -4954,8 +4954,20 @@ The site attests every request by its TCP peer through
 `platform_compat.get_tcp_peer_pid` and serves it only when that pid is one of those
 engines (an exact match) and hosts exactly one recorded session (`resolve`). It
 relays each MCP session to a child running that session's own recorded launch. That
-child is the gateway's, not the engine's: it runs outside the sandbox the engine
-would have started it in, and gatewayd does not place it under the runtime the
+child is the gateway's, not the engine's, so the site puts it behind
+the engine's masks (not in its cgroup scope):
+the launch keeps its own wrap call with the options, tier and SSH forward it applied
+(`sandbox_rewrap.SandboxCommand`, `_sandbox_command` on the runtime), `record_start`
+records it with each launch, and `_Bridge.start` makes a new wrap around the server. The
+tier is the one the launch's wrap reported (`_applied_sandbox_tier`), so a server of a chat
+an app opened stricter than the gateway's setting (`chat_sandbox_floor`) is as strict. The
+argv of the engine's own wrap is not reused: its launcher names the masked files by
+identity, and a settings save replaces them. The new wrap keeps the Python settings the
+engine's own drops (`strip_python_env`), since the server's own are in the same environment. `close` removes the new wrap's file. An
+engine Crew's sandbox does not wrap records a `SandboxCommand` with no wrap and its
+servers start as they are; a part that is not known (`None`) starts nothing (502), and so does a sandbox that refuses at its start: the first answer is awaited before the 200. The child leads its own process group and `close`
+ends the group, since the sandbox launcher waits on the server as its child. gatewayd
+does not place that child under the runtime the
 session's claim named, so it refuses the child's session token. Before each call the
 site therefore sends gatewayd a claim for the child's own pid, with no token, the
 session key the token's signed mapping names and the session's channel (`_Bridge.claim`;
