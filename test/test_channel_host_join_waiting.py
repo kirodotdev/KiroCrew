@@ -79,11 +79,15 @@ async def _host(
     bot_limit: int | None = None,
     permitted: Any = None,
     conversation_ok: Any = None,
+    is_owner: Any = lambda member, user, workspace, entry_owner: False,
+    env: dict[str, str] | None = None,
 ) -> AsyncIterator[tuple[Any, Sent]]:
     """The running host's callbacks for one Bot (``deliver``, ``deliver_group``,
-    ``join``), and each turn it handed the session: its text, mark and start rule."""
+    ``join``, and the ``ui_calls`` it made), and each turn it handed the session: its
+    text, mark and start rule."""
     captured: dict[str, Any] = {}
     sent: Sent = []
+    ui_calls: list[tuple[str, str, dict[str, Any]]] = []
     release = asyncio.Event()
 
     class FakeHost:
@@ -93,6 +97,10 @@ async def _host(
 
         async def run(self) -> None:
             await release.wait()
+
+        async def ui_call(self, server: str, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+            ui_calls.append((server, tool, args))
+            return {"ok": True}
 
     async def deliver_to_session(get_state: Any, session: str, text: str, **marks: Any) -> bool:
         sent.append({"text": text, "trusted": marks["trusted"], "start_only": "admit" in marks})
@@ -123,7 +131,7 @@ async def _host(
     cfg.channel_servers.servers = {
         SERVER: {
             "command": [sys.executable, "-m", "kirocrew_channel_slack"],
-            "env": REAL_ENV,
+            "env": REAL_ENV if env is None else env,
             "account": "momo",
             "channel_type": "slack",
             "bots": {
@@ -138,11 +146,12 @@ async def _host(
     if bot_limit is not None:
         cfg.slack.trusted_bot_turn_limit = bot_limit
     orch = SimpleNamespace(_cfg=cfg, _channel_host_task=None, dashboard_state=None)
-    await boot.start_channel_host(orch, permitted or (lambda member: True), lambda *a: False)
+    await boot.start_channel_host(orch, permitted or (lambda member: True), is_owner)
     calls = SimpleNamespace(
         deliver=lambda event: captured["deliver"](SERVER, "momo", "dashboard:s", event),
         group=lambda events: captured["deliver_group"](SERVER, "momo", "dashboard:s", events),
         join=lambda: captured["join"](SERVER),
+        ui_calls=ui_calls,
     )
     try:
         yield calls, sent

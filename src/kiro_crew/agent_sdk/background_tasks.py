@@ -314,6 +314,9 @@ class BackgroundTask:
     limits_seen: bool = False
     #: A stop Kiro Crew asked for failed; the memory relief asks no more. Not on the wire.
     stop_failed: bool = False
+    #: When it was seen to end (``time.monotonic``), until KAS's notice of that end comes;
+    #: 0.0 while none is to come. Not on the wire.
+    untold_since: float = 0.0
 
     @property
     def live(self) -> bool:
@@ -403,6 +406,8 @@ class _Session:
     over_bound_logged: bool = False
     #: The prompt that goes on from a failed wake runs, or is about to (``slack.failed_wake``).
     wake_prompt: bool = False
+    #: Its conversation is over (:meth:`BackgroundTaskStore.conversation_over`).
+    over: bool = False
 
     def running(self) -> list[BackgroundTask]:
         return [t for t in self.tasks.values() if t.status == STATUS_RUNNING]
@@ -410,6 +415,36 @@ class _Session:
     def unattended(self) -> bool:
         """Whether a job's wake turn, or the prompt that goes on from a failed one, runs."""
         return self.wake_running or self.wake_prompt
+
+
+def _goes_on(sess: _Session) -> bool:
+    """Whether the chat's next session is told what *sess* leaves unread.
+
+    Not once its conversation is over. Nor is a scheduled job's next run told of the last
+    one: a run binds no listener, and the job's open tab, which binds one for each run, has
+    the job's own ``cron:`` key.
+    """
+    return sess.listener is not None and not sess.over and not sess.session_key.startswith("cron:")
+
+
+def _end_is_news(task: BackgroundTask) -> bool:
+    """Whether *task*'s end is news to its chat: not when the model or a person stopped it,
+    who know, nor when its session's close did (``dashboard.interrupted_job_turns``)."""
+    return task.backend == BACKEND_KAS and (
+        task.stop_reason is None or task.stop_reason in CREW_STOP_REASONS
+    )
+
+
+def _write_untold(session_id: str, sess: _Session) -> None:
+    """*sess* ended: keep a notice of Kiro Crew's own of each job whose notice was still to
+    come (``held_job_notices.note_untold``). KAS saves a notice before it sends it, and no
+    frame of a closed session is read."""
+    from kiro_crew.agent_sdk import held_job_notices  # it imports this module
+
+    for task in sess.tasks.values():
+        since, task.untold_since = task.untold_since, 0.0
+        if since and time.monotonic() - since < WAKE_GRACE_SECS:
+            held_job_notices.note_untold(session_id, task.id, task.status, task.description)
 
 
 def _holds_wake(sess: _Session) -> bool:
@@ -479,6 +514,8 @@ class BackgroundTaskStore:
         self._interrupted_chats_omitted = 0
         #: Called after every change of any session (the gateway-wide limits).
         self._global: list[Listener] = []
+        #: Called with the id of each session that ended with a job's end unread.
+        self._unread: list[Callable[[str], None]] = []
         #: ``(session id, tool call id)`` -> whether Kiro Crew's own limits would stop the
         #: job that call moves to as it starts. Installed with the limits themselves
         #: (``dashboard.background_tasks``); with none, no job is stopped.
@@ -512,7 +549,7 @@ class BackgroundTaskStore:
         if runtime_tag:
             sess.runtime_tag = runtime_tag
         task = sess.tasks.get(task_id)
-        changed = task is None
+        changed = seen_first = task is None
         if task is None:
             task = BackgroundTask(id=task_id, backend=backend)
         status = fields.pop("status", None)
@@ -554,6 +591,8 @@ class BackgroundTaskStore:
         self._records.move_to_end(session_id)
         self._notify(session_id, sess, task)
         if was_live and not task.live:
+            if not seen_first and _end_is_news(task):
+                task.untold_since = time.monotonic()
             self._trim(sess, keep=task_id)  # after the notify; its end's turn is still read
         return task
 
@@ -587,17 +626,19 @@ class BackgroundTaskStore:
             self._trim(sess)
         return ended
 
+    def sessions_of(self, runtime_tag: str) -> list[str]:
+        """The sessions the engine *runtime_tag* served, by id."""
+        if not runtime_tag:
+            return []
+        return [sid for sid, sess in self._records.items() if sess.runtime_tag == runtime_tag]
+
     def runtime_exited(self, runtime_tag: str, notice: str) -> dict[str, list[BackgroundTask]]:
         """Set every running task of the engine *runtime_tag* to ``outcome_unknown``; by
         session id, those ended. KAS records the end only at the session's next load, so
         without this the list would show them running."""
         out: dict[str, list[BackgroundTask]] = {}
-        if not runtime_tag:
-            return out
-        for session_id, sess in list(self._records.items()):
-            if sess.runtime_tag != runtime_tag:
-                continue
-            _retire_wakes(sess)  # the engine that ran it is gone
+        for session_id in self.sessions_of(runtime_tag):
+            _retire_wakes(self._records[session_id])  # the engine that ran it is gone
             ended = self.end_running(session_id, STATUS_OUTCOME_UNKNOWN, notice=notice)
             if ended:
                 out[session_id] = ended
@@ -661,16 +702,23 @@ class BackgroundTaskStore:
         check_in: bool = False,
         notice_id: str | None = None,
         held: bool = False,
-    ) -> None:
-        """A job's notification, its end or a *check_in* on it, reached *session_id*: a turn
-        KAS starts tells of it. *held*: KAS holds it for the running turn. Not for a job
-        the model stopped (``job_cancel``): KAS starts no wake for it."""
+    ) -> bool:
+        """A job's notification, its end or a *check_in* on it, reached *session_id*: whether
+        a wake to come names it. *held*: KAS holds it for the running turn. Not for a job the
+        model stopped (``job_cancel``): KAS starts no wake for it. Nor for one the record has
+        no room for (:meth:`PendingWakes.add`): the wake that tells of it does not name it."""
         task = self.get(session_id, task_id)
         if task is not None and task.stop_reason == "model":
-            return
-        self._session(session_id, "").pending.add(
+            return False
+        return self._session(session_id, "").pending.add(
             notice_id or task_id, PendingNotice(task_id, check_in=check_in, held=held)
         )
+
+    def note_end_told(self, session_id: str, task_id: str) -> None:
+        """KAS's notice of *task_id*'s end came (:attr:`BackgroundTask.untold_since`)."""
+        task = self.get(session_id, task_id)
+        if task is not None:
+            task.untold_since = 0.0
 
     def pending_wakes(self, session_id: str) -> PendingWakes:
         """*session_id*'s notices whose turn has not started. A session no job was seen
@@ -918,10 +966,13 @@ class BackgroundTaskStore:
     def take_wake(self, session_id: str) -> bool:
         """The chat starts reading *session_id*'s oldest queued wake: it is the one shown.
 
-        The entry is shared with the reader, so a reason that arrives after this still
+        The jobs it tells of are told (``held_job_notices.note_taken``). The entry is
+        shared with the reader, so a reason that arrives after this still
         lands on it. None queued (a wake whose start was never seen) shows no origin.
         True when this wake's origin was dropped past ``_WAKES_MAX``: the chat says so.
         """
+        from kiro_crew.agent_sdk import held_job_notices  # it imports this module
+
         sess = self._records.get(session_id)
         if sess is None:
             return False
@@ -931,6 +982,7 @@ class BackgroundTaskStore:
             return True
         if sess.wakes:
             sess.wake = sess.wakes.popleft()
+            held_job_notices.note_taken(session_id, sess.wake.get("ended") or ())
         else:
             # A wake turn whose start no frame showed yet: counted and taken now, and
             # its reason lands on this entry (:meth:`note_wake_reason`), shown as none.
@@ -997,7 +1049,13 @@ class BackgroundTaskStore:
     # ── binding, from the dashboard ──
 
     def bind(self, session_id: str, session_key: str, listener: Listener | None) -> None:
-        """Have *listener* hear *session_id*'s changes, owned by Kiro Crew session *session_key*."""
+        """Have *listener* hear *session_id*'s changes, owned by Kiro Crew session *session_key*.
+
+        What no turn of the chat's session before this one read is owed to this one's
+        prompts (``held_job_notices.move``), when the chat goes on (:func:`_goes_on`).
+        """
+        from kiro_crew.agent_sdk import held_job_notices  # it imports this module
+
         if not session_id:
             return
         sess = self._records.get(session_id)
@@ -1011,13 +1069,65 @@ class BackgroundTaskStore:
             background_tasks_fabric.move(self._by_chat, sess, session_key)
         sess.session_key = session_key
         sess.listener = listener
+        sess.over = False
         if session_key:
-            for other in list(self._records.values()):
+            for other_id, other in list(self._records.items()):
                 if other is not sess and other.session_key == session_key:
                     # The key's session was replaced: the old one runs no turn now,
                     # and no reader will take its unread wakes (the idle hold reads them).
                     _retire_wakes(other)
+                    if _goes_on(sess) and _goes_on(other):
+                        _write_untold(other_id, other)
+                        held_job_notices.move(other_id, session_id)
         self._settle_interrupted(session_key, sess.tasks)
+
+    def session_keys(self) -> frozenset[str]:
+        """Every Kiro Crew session key a session here is bound to."""
+        return frozenset(s.session_key for s in list(self._records.values()) if s.session_key)
+
+    def conversation_over(self, session_key: str) -> None:
+        """The conversation of *session_key* is over: deleted, started afresh or cut by an edit.
+
+        The key's next session starts another one, so it is told nothing the sessions here
+        left unread, nor what their end still adds (:meth:`bind`, :meth:`owe_unread`).
+        """
+        from kiro_crew.agent_sdk import held_job_notices  # it imports this module
+
+        for session_id, sess in list(self._records.items()):
+            if session_key and sess.session_key == session_key:
+                sess.over = True
+                held_job_notices.forget(session_id)
+
+    def is_over(self, session_id: str) -> bool:
+        """Whether the conversation *session_id* ran is over (:meth:`conversation_over`)."""
+        sess = self._records.get(session_id)
+        return sess is not None and sess.over
+
+    def owe_unread(self, session_id: str) -> bool:
+        """*session_id* ended: what no turn of it read is owed to its chat's next prompt, when
+        the chat goes on. Whether a job's end is among it (``held_job_notices.owe_unread``).
+        """
+        from kiro_crew.agent_sdk import held_job_notices  # it imports this module
+
+        sess = self._records.get(session_id)
+        return (sess is None or _goes_on(sess)) and held_job_notices.owe_unread(session_id)
+
+    def session_closed(self, session_id: str) -> None:
+        """*session_id* ended, with its engine or on one that lives on for other sessions.
+
+        What no turn of it read is owed (:meth:`owe_unread`), and when a job's end is among
+        it, each listener of :meth:`add_unread_listener` hears the session id.
+        """
+        sess = self._records.get(session_id)
+        if sess is not None and _goes_on(sess):
+            _write_untold(session_id, sess)
+        if not self.owe_unread(session_id):
+            return
+        for listener in list(self._unread):
+            try:
+                listener(session_id)
+            except Exception:  # noqa: BLE001 -- a listener must not stop the session's end
+                logger.warning("background task unread listener failed", exc_info=True)
 
     def _settle_interrupted(self, session_key: str, task_ids: Any) -> None:
         """Drop from *session_key*'s interrupted rows each job a live session of it holds.
@@ -1045,6 +1155,17 @@ class BackgroundTaskStore:
         def remove() -> None:
             if listener in self._global:
                 self._global.remove(listener)
+
+        return remove
+
+    def add_unread_listener(self, listener: Callable[[str], None]) -> Callable[[], None]:
+        """Hear each session that ended with a job's end unread (:meth:`session_closed`); the
+        returned call stops it."""
+        self._unread.append(listener)
+
+        def remove() -> None:
+            if listener in self._unread:
+                self._unread.remove(listener)
 
         return remove
 

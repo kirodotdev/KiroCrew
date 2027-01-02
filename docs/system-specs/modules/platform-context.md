@@ -2439,6 +2439,17 @@ representative rather than exhaustive.
   the same `slack.message.intercept` denied row, its `error` naming the entry point.
   Control actions never ask: Stop, approve/deny of a pending tool call, resume, and
   the other slash subcommands.
+  A Slack channel server's events (a Bot with its own Slack app) ask it too, through the
+  same function with `thread_ts=None`, since that turn runs in the Bot's own chat. There
+  `orch.slack` is the Bot's own connection and has only `post_message` and
+  `post_ephemeral`, so a gate must do without any other call on it, and
+  `orch.channel_event` says whether the owner wrote it (`by_owner`) and whether the Bot was
+  spoken to (`addressed`). Such a Bot may hear everyone in a channel, and unlike the
+  built-in path above this one asks about a message not addressed to it too. So a gate
+  gives a sign-in link to the owner alone and stays quiet about a message not addressed to
+  the Bot. It starts the line and answers without waiting for it. Order, the one ask per
+  event and the line to the person:
+  [channel-host](channel-host.md), Inbound.
 - `apps/routes_art.py` — `_fetch_git_blob`'s per-URL clone-sandbox-mode decision
   routes through `_context_clone_sandbox_mode` (same as the registry's clone
   sites in `apps/registry_pipeline/`), so a companion's extended trusted-host set

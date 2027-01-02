@@ -22,7 +22,7 @@ from kiro_crew.channel_host.mcp_http import ChannelServerError, McpHttpClient
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 from kirocrew_channel_kit.guard import Guard, Keys
 from kirocrew_channel_kit.harness import fill_schemas
-from kirocrew_channel_slack import channel_list
+from kirocrew_channel_slack import channel_list, private_line
 from kirocrew_channel_slack.server import create_server
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "channel_slack"))
@@ -192,7 +192,7 @@ async def test_the_list_tool_is_only_the_ui_keys(slack: Running) -> None:
         with pytest.raises(ChannelServerError):
             await _call(slack.url, key)
     # The UI key sees it alone: no model tool, no harness tool.
-    assert await _tools(slack.url, "ui") == {channel_list.TOOL}
+    assert await _tools(slack.url, "ui") == {channel_list.TOOL, private_line.TOOL}
     for tool in ("send_message", "read_history", "set_posting"):
         with pytest.raises(ChannelServerError, match="no tool"):
             await _call(slack.url, "ui", tool)

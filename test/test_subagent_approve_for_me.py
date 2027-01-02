@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 import test_handlers_messaging_coverage as routes
 import test_trust_yolo_rule_table_children as harness
+from denied_builtins_on import manager_with_builtins_on
 from subagent_helpers import _mock_ctx_builder, _mock_sessions
 from teammate_caller import enable_teammates
 from test_acp_tool_identity import _stub_state
@@ -58,9 +59,11 @@ from kiro_crew.dashboard.deny_override import (
 )
 from kiro_crew.dashboard.handlers._shared_member_scope import MemberScope
 from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef, execution_for_store
+from kiro_crew.hooks import hook_gate_kwargs
 from kiro_crew.late_approvals import LateApprovals
 from kiro_crew.platform import governance_profiles
 from kiro_crew.providers.acp_turns import _to_llm_event
+from kiro_crew.providers.base import EVENT_PERMISSION_REQUEST, LLMEvent
 from kiro_crew.shared_crew import turn_sender
 from kiro_crew.subagent import SubagentInfo, SubagentManager
 from kiro_crew.subagent_manager import turn_session
@@ -127,6 +130,36 @@ async def test_a_call_kiro_agent_would_run_shows_no_card_and_is_audited(on_the_m
 @pytest.mark.asyncio
 async def test_a_call_kiro_agent_would_ask_about_shows_the_card(on_the_mode):
     assert await _asks(on_the_mode(), kas_auto_approval="")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["computer_get_state", "computer_list_apps"])
+async def test_a_look_at_the_screen_asks_nobody_without_a_verdict(
+    on_the_mode, _floor_monkeypatch, tool
+):
+    """Kiro Agent does not judge the two looks (``kas_look_asks``); Crew's gate lets them go."""
+    _floor_monkeypatch.setattr(
+        "kiro_crew.computer_use.enable_state.is_enabled", lambda *_a, **_k: True
+    )
+    hooks = manager_with_builtins_on()
+
+    def _gate(event: LLMEvent, **waived: frozenset[str]) -> object:
+        call = hook_gate_kwargs(event)
+        return hooks.on_tool_call(event.title, pre_tool_hooks_fire=True, **call, **waived)
+
+    run = on_the_mode(gate=_gate)
+    settled = await run.call(
+        LLMEvent(
+            kind=EVENT_PERMISSION_REQUEST,
+            title=f"@kirocrew-computer/{tool}",
+            tool_name=tool,
+            mcp_server_name="kirocrew-computer",
+            mcp_identity_trusted=True,
+            request_id="req-1",
+            tool_call_id="call-1",
+        )
+    )
+    assert settled.approved and run.cards == []
 
 
 @pytest.mark.asyncio

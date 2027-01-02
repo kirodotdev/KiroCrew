@@ -6,8 +6,10 @@ records the session's end there, and then shuts the provider down, ends the pare
 sub-agent runs and releases its companion runtime. They differ in what survives: ``reset``
 recycles the process and keeps the conversation and its queued follow-ups, ``remove``
 keeps the session-map entry, ``discard_conversation`` drops only the native sid, and
-``destroy`` deletes the map entry and drops what is parked for the key. A new way to
-end one key's session goes here.
+``destroy`` deletes the map entry and drops what is parked for the key. A ``destroy``, and
+a ``discard_conversation`` that replays nothing, also end the conversation, so the key's
+next session is told none of its background-job results. A new way to end one key's
+session goes here.
 
 Instance fields written: none.
 
@@ -22,6 +24,7 @@ import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.agent_sdk import background_tasks
 from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.kas_record_retirement import shutdown_retiring_unused
 from kiro_crew.messaging import turn_ceiling
@@ -884,6 +887,9 @@ async def destroy(
         owner._compact_pending_verdict.pop(key, None)
         self.state.stop_requests.pop(canonical_key(key), None)
         self._discard_replay_gap(key)
+        # The key's next session is another conversation: it is told no background-job
+        # result this one left unread.
+        background_tasks.STORE.conversation_over(canonical_key(key))
         # As in ``remove``, and one already closed by a ``remove`` now destroys.
         for task in self.state.respawns.get(canonical_key(key), ()):
             self.state.closed_respawns[task] = True
@@ -1104,6 +1110,8 @@ async def discard_conversation(
             self._suppress_replay.discard(key)
         else:
             self._suppress_replay.add(key)
+            # As in ``destroy``: the fresh conversation is told none of the old one's results.
+            background_tasks.STORE.conversation_over(canonical_key(key))
         if on_discarded is not None:
             # Synchronous and in the pop's lock hold: what it records lands before
             # a successor can register under this key.
