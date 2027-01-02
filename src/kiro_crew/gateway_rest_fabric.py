@@ -75,6 +75,12 @@ def watch(state: DashboardState) -> None:
     _gateway = _Gateway(state)
 
 
+def has_work() -> bool:
+    """Whether the gateway has work now. A process that runs no started gateway always has."""
+    gateway = _gateway
+    return gateway is None or gateway.has_work()
+
+
 def rest_probe(probe: _Probe, sleep: float) -> float:
     """Hold the thread of *probe* before its next look while the gateway has no work.
 

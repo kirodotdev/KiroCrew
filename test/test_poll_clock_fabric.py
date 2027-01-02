@@ -26,6 +26,7 @@ from virtual_loop_helpers import VirtualLoop, run_in_virtual_time
 import kiro_crew
 from kiro_crew import (
     cron,
+    gateway_rest_fabric,
     history_index_worker,
     history_vectors_fill,
     poll_clock_fabric,
@@ -455,9 +456,9 @@ async def test_a_started_dashboard_hands_its_state_over(tmp_path, monkeypatch) -
         harness._start_dashboard(tmp_path, monkeypatch), "the dashboard start"
     )
     try:
-        gateway = poll_clock_fabric._gateway
-        assert gateway is not None and gateway.state is state
-        assert gateway.loop is asyncio.get_running_loop() and gateway.budget is AGENT_BUDGET
+        gateway, rest = poll_clock_fabric._gateway, gateway_rest_fabric._gateway
+        assert gateway is not None and gateway.loop is asyncio.get_running_loop()
+        assert rest is not None and rest.state is state and rest.budget is AGENT_BUDGET
     finally:
         await runner.cleanup()
         await harness._cancel_stray_tasks()

@@ -7,12 +7,11 @@ when nobody is there. While the gateway rests they look at the same instants, th
 of :data:`TICK_SECS` on the event loop's clock, and the default pool runs their looks one
 after another on one worker (``enqueue_only_pool_fabric``).
 
-The gateway rests while no agent turn holds a claim, no page or other client is connected,
-no channel's member works, and no request came for :data:`TICK_SECS`. At work each loop
-keeps its own pace. At rest only a pause shorter than :data:`TICK_SECS` gets longer, and never
-longer than that: the two loops that look every 2 s, and the restart of an index writer that
-crashed. Nobody is there to miss it, and the one look a person could notice, at the
-configuration files, is taken at once when the rest ends.
+The gateway rests while it has no work (``gateway_rest_fabric``) and no request came for
+:data:`TICK_SECS`. At work each loop keeps its own pace. At rest only a pause shorter than
+:data:`TICK_SECS` gets longer, and never longer than that: the two loops that look every 2 s,
+and the restart of an index writer that crashed. Nobody is there to miss it, and the one look
+a person could notice, at the configuration files, is taken at once when the rest ends.
 
 A loop whose looks stand for a time keeps its own pace, because two ticks can lie a few
 milliseconds closer than :data:`TICK_SECS` and the first pause of a rest is often cut short.
@@ -26,6 +25,8 @@ import asyncio
 import weakref
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew import gateway_rest_fabric
+
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState
 
@@ -37,34 +38,16 @@ _EARLY_SECS = 0.02
 
 
 class _Gateway:
-    """One started gateway: what its rest is read from, and who waits for the clock."""
+    """One started gateway: until when it is busy, and who waits for the clock."""
 
-    def __init__(self, state: DashboardState) -> None:
-        # Not at the top: a turn's claim ends the rest, so that module imports this one.
-        from kiro_crew.agent_budget import AGENT_BUDGET
-
-        self.state = state
-        self.budget = AGENT_BUDGET
+    def __init__(self) -> None:
         self.loop = asyncio.get_running_loop()
         self.busy_until = 0.0
         self.polls: weakref.WeakSet[asyncio.Task[Any]] = weakref.WeakSet()
         self.early: set[asyncio.Event] = set()
 
     def rests(self) -> bool:
-        state = self.state
-        return not (
-            self.budget._held
-            or state._ws_clients
-            or state._sse_queues
-            or self.loop.time() < self.busy_until
-            or self._member_works()
-        )
-
-    def _member_works(self) -> bool:
-        """Whether a channel's member takes a turn: it listens for life, so it holds no claim."""
-        manager = self.state.channel_manager
-        channels = list(manager._channels.values()) if manager is not None else []
-        return any(m.state == "working" for c in channels for m in list(c.members.values()))
+        return self.loop.time() >= self.busy_until and not gateway_rest_fabric.has_work()
 
 
 #: The started gateway; ``None`` until :func:`watch`, and every loop keeps its pace without one.
@@ -74,7 +57,8 @@ _gateway: _Gateway | None = None
 def watch(state: DashboardState) -> None:
     """A gateway has started: from here on it may rest."""
     global _gateway
-    _gateway = _Gateway(state)
+    gateway_rest_fabric.watch(state)
+    _gateway = _Gateway()
 
 
 def next_look(secs: float, wake: asyncio.Event | None = None) -> float:

@@ -1747,11 +1747,9 @@ async def start_dashboard(
         from kiro_crew.dashboard.tab_index_warm_fabric import (  # noqa: PLC0415 -- on only
             kick_tool_lists_warm,
         )
-        from kiro_crew.gateway_rest_fabric import watch  # noqa: PLC0415 -- on only
 
         poll_clock_fabric.watch(state)
         kick_tool_lists_warm(state, cfg.agent)
-        watch(state)
 
     # Relaunch agents in non-archived channels. A gateway defers this batch
     # until its restore/open task completes; a standalone dashboard preserves

@@ -15,7 +15,12 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
-from kiro_crew import cpu_lane, enqueue_only_pool_fabric, poll_clock_fabric
+from kiro_crew import (
+    cpu_lane,
+    enqueue_only_pool_fabric,
+    gateway_rest_fabric,
+    poll_clock_fabric,
+)
 from kiro_crew.enqueue_only_pool_fabric import GatedEnqueueOnlyThreadPoolExecutor
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, default_timeout, finished
@@ -178,7 +183,7 @@ async def test_nobody_else_waits_for_a_round(pool) -> None:
 
 
 async def test_at_work_each_call_has_a_worker_of_its_own(pool) -> None:
-    poll_clock_fabric._gateway.state._ws_clients.append(object())  # type: ignore[union-attr]
+    gateway_rest_fabric._gateway.state._ws_clients.append(object())  # type: ignore[union-attr]
     both = threading.Barrier(2, timeout=default_timeout())
     looks = asyncio.gather(_look(both.wait), _look(both.wait))
     assert sorted(await finished(looks, "two calls that meet")) == [0, 1]
