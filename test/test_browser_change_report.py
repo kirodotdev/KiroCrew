@@ -603,6 +603,17 @@ def test_ordinary_sentences_pass_the_white_space_check(sentence: str) -> None:
     assert change_report.clean(sentence, change_report.TEXT_CAP) == sentence
 
 
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "Risk-assessment report generated successfully today",
+        "Task-management settings saved successfully",
+    ],
+)
+def test_a_prefix_inside_a_word_is_not_read_as_a_token_start(sentence: str) -> None:
+    assert change_report.clean(sentence, change_report.TEXT_CAP) == sentence
+
+
 def test_a_whole_token_is_redacted_not_left_out() -> None:
     assert change_report.clean(f"token {FAKE_KEY} was made", change_report.TEXT_CAP) == (
         "token [REDACTED: credential] was made"
