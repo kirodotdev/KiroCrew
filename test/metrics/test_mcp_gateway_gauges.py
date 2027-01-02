@@ -132,7 +132,7 @@ def test_attributes_are_closed_and_carry_no_name():
         "other": 1,
     }
     # The pid-less backend gave no RSS reading, so its class is a gap, not 0.
-    # Off Linux no class has a reading, so the metric publishes no point at all.
+    # On Windows no class has a reading, so the metric publishes no point at all.
     assert "other" not in got.get(gauges.GAUGE_BACKENDS_RSS, {})
 
 
