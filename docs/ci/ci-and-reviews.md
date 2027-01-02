@@ -4506,7 +4506,9 @@ is the bootstrap window and gets the raw `git diff`, which omits nothing and rea
 attributes the same way (from the base commit, or every file as text where git cannot);
 a base tree the step cannot read fails closed, and so does every write of the patch
 that git or the builder fails. Where a lane has the 2,500,000-byte cap, the cap
-applies to the builder's output. `test/test_review_diff.py` pins the omission rules
+applies to the builder's output. The kirocrew-prepare-pr skill's local review runs the same
+blob, from the target branch tip, by calling its `build(range, base, cwd=...)` with git calls
+it vets itself. `test/test_review_diff.py` pins the omission rules
 against a real repository and pins every lane above to the builder.
 
 The GPT 6.2 reviewer has a read-only shell and no prefetched file of its own, so its
