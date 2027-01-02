@@ -97,15 +97,12 @@ def test_the_skill_tells_the_agent_to_run_it_and_what_exit_3_means() -> None:
     assert "checked the code, not the pixels" in body
 
 
-def test_the_skill_names_the_kit_root_and_every_reference_it_points_to() -> None:
+def test_the_skill_does_not_teach_the_kit_while_only_the_chat_draws_it() -> None:
+    """A chat widget is also saved as an artifact, and the artifact page, its
+    thumbnails and a published page draw a kit fragment unstyled, charts empty."""
     text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
-    assert '<div class="kc">' in text
-    named = set(re.findall(r"`(references/[a-z-]+\.md)`", text))
-    assert named == {
-        f"references/{n}.md" for n in ("status", "charts", "explainers", "interactive")
-    }
-    for rel in named:
-        assert (SKILL / rel).is_file(), f"SKILL.md names {rel}, which is missing"
+    assert 'class="kc"' not in text
+    assert "KC." not in text
 
 
 def test_the_skill_names_every_fault_the_lint_reports(lint: Any) -> None:
@@ -115,6 +112,18 @@ def test_the_skill_names_every_fault_the_lint_reports(lint: Any) -> None:
     assert len(kinds) > 10
     for kind in kinds:
         assert f"`{kind}`" in text, f"the skill's fault table misses {kind}"
+
+
+@pytest.mark.parametrize("name", ["widgets", "explain-for"])
+def test_chart_guidance_uses_inline_svg_not_cdn_libraries(name: str) -> None:
+    text = (PACKAGE / "builtin_skills" / name / "SKILL.md").read_text(encoding="utf-8")
+    body = " ".join(text.split())
+    assert "Use only inline SVG for charts" in body
+    assert "Chart.js" not in text and "D3" not in text
+    assert "<script src=" not in text
+    if name == "widgets":
+        assert "The lint cannot load it" in body
+        assert "may still be blocked" in body
 
 
 def test_the_frame_is_the_living_ui_previews(lint: Any, harness: Any) -> None:
@@ -835,16 +844,6 @@ def test_screenshot_directory_failure_does_not_prevent_json_report(
     assert "screenshot:" not in captured.err
 
 
-@pytest.mark.usefixtures("drawable")
-def test_explainer_svg_minimum_is_readable_at_phone_width(lint: Any) -> None:
-    text = (SKILL / "references/explainers.md").read_text(encoding="utf-8")
-    minimum = re.search(r"at least (\d+)-unit text", text)
-    assert minimum
-    body = f"""<svg viewBox="0 0 700 100" width="100%">
-<text x="20" y="40" font-size="{minimum[1]}" fill="var(--text)">Readable label</text></svg>"""
-    assert not [i for i in lint.lint(body) if i["kind"] == "tiny-text-390"]
-
-
 # Plot's boundary is the options object; the real KC runtime owns bind and palette resolution.
 PLOT_OPTIONS_PROBE = """window.Plot = {
   barY: (data, options) => ({data, options}),
@@ -873,33 +872,6 @@ def _runtime_kit(lint: Any) -> Any:
         d3="window.d3 = {}",
         plot=PLOT_OPTIONS_PROBE,
     )
-
-
-@pytest.mark.usefixtures("drawable")
-def test_pricing_example_runs_initially_and_updates_both_controls(
-    lint: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    monkeypatch.setattr(lint, "load_kit", lambda: _runtime_kit(lint))
-    # Binding semantics do not depend on palette; the palette tests cover all draws.
-    monkeypatch.setattr(lint, "PASSES", (("light", 800, {"geom": True}, "light.png"),))
-    text = (SKILL / "references/interactive.md").read_text(encoding="utf-8")
-    section = text.split("## Controls driving a chart", 1)[1]
-    body = section.split("```html\n", 1)[1].split("```", 1)[0]
-    body += """<script>
-function check(expected) {
-  if (document.getElementById('cost').textContent !== '$' + expected.toLocaleString())
-    throw Error('wrong displayed price');
-  const mark = window.lastPlotOptions.marks[0];
-  if (!mark || mark.data[0].cost !== expected || mark.options.y !== 'cost')
-    throw Error('wrong chart price');
-}
-check(2500);
-const users = document.querySelector('[name="users"]'); users.value = '1000';
-users.dispatchEvent(new Event('input')); check(5000);
-const plan = document.querySelector('[name="plan"]'); plan.value = 'team';
-plan.dispatchEvent(new Event('change')); check(8000);
-</script>"""
-    assert not [i for i in lint.lint(body) if i["kind"] == "script-error"]
 
 
 @pytest.mark.usefixtures("drawable")
