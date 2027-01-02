@@ -39,11 +39,7 @@ from kiro_crew.dashboard.chat_utils import (
 )
 from kiro_crew.dashboard.handlers import _prompt_read_within_root
 from kiro_crew.dashboard.responsive_chat import RESPONSE_GUIDANCE, _held_row
-from kiro_crew.executors import (
-    EmbedAdmissionTimeout,
-    acquire_embed_admission,
-    run_in_embed_pool,
-)
+from kiro_crew.executors import acquire_embed_admission, run_in_embed_pool
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
 from kiro_crew.messaging.dispatch import (
     consume_reinjection,
@@ -126,16 +122,12 @@ if TYPE_CHECKING:
     )
 
 
-# How long a context-bearing turn waits to ENTER the memory embed pool before it
-# gives up and surfaces a visible error instead of waiting unbounded. Only the
-# ADMISSION wait is bounded; the build's own work (embedding, file reads) is not,
-# because the hang this guards is a saturated memory-admission semaphore where
-# other concurrent memory builds and non-recall embed-pool work hold every one of
-# its slots and the turn sits on "thinking" with no deadline. (Background
-# consolidation does not contend here -- it runs on its own memory-background
-# pool, not on the embed pool these slots gate.)
-# Past it the turn says so in the chat (``_WAITING_FOR_MEMORY``) and keeps its place,
-# so a saturated pool never drops a message, a person's or an automatic one; Stop ends it.
+# How long a context-bearing turn waits to ENTER the memory embed pool before its chat
+# says why it waits (``_WAITING_FOR_MEMORY``). It keeps waiting in its place after that,
+# so a saturated pool -- concurrent memory builds and non-recall embed-pool work holding
+# every slot (consolidation runs on its own memory-background pool) -- does not end the
+# turn; Stop does. An unattended turn keeps its background permit meanwhile, so one
+# queued behind that cap can still hit ``BackgroundTurnAbandoned``.
 _BUILD_ADMISSION_TIMEOUT_SECS = 10.0
 #: The line a turn shows while it waits for a memory slot.
 _WAITING_FOR_MEMORY = (
@@ -898,35 +890,32 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         # The difference against len(message) at build_message time is how
         # far the user's text was pushed down — its offset for split_blocks.
         _core_msg_len = len(message)
-        # Bound ONLY the wait to ENTER the memory embed pool, taken here -- just
-        # before the first one-shot input this branch consumes (the replay
-        # suppression flag in _session_replay_history, the subagent-failure
-        # drain, prev_turn_cancelled, the pending-context drain) or writes into
-        # build_message's delivery records. A saturated pool -- every slot held
-        # by concurrent memory builds and other non-recall embed-pool work
-        # (consolidation runs on its own memory-background pool, not these slots)
-        # -- would otherwise leave this turn on "thinking" with no deadline.
-        # Acquiring the slot FIRST means a timeout
-        # has consumed nothing to restore and leaves no abandoned build thread.
+
+        # Take the wait to ENTER the memory embed pool here -- just before the first
+        # one-shot input this branch consumes (the replay suppression flag in
+        # _session_replay_history, the subagent-failure drain, prev_turn_cancelled,
+        # the pending-context drain) or writes into build_message's delivery records.
+        # It is ONE acquire, so the turn keeps its place in the pool's queue, and past
+        # _BUILD_ADMISSION_TIMEOUT_SECS the chat says why it waits. Acquiring the slot
+        # FIRST means a Stop during the wait has consumed nothing to restore and leaves
+        # no abandoned build thread. The turn runs once, from here.
         # The reservation is held across the non-pool awaits below (replay, store
         # init, folder reads, prewarm) -- the atomicity this guards requires it,
-        # and those are bounded local work, not the unbounded admission wait. The
+        # and those are bounded local work, not the admission wait. The
         # build future takes over the slot's release once submitted, so on the
         # success path the slot frees the moment the build finishes (before the
         # stream); _turn_settle_debts settles the reservation on every exit, a
         # no-op once the future already released it and the real release only on a
-        # pre-submit error (the timeout path reserved nothing). Stored straight
+        # pre-submit error (a stopped wait reserved nothing). Stored straight
         # onto the turn and never held under a bare local, so the except arms and
         # _turn_settle_debts read the one storage cell (turn-plumbing contract).
-        try:
-            turn._admission_slot = await acquire_embed_admission(_BUILD_ADMISSION_TIMEOUT_SECS)
-        except EmbedAdmissionTimeout:
-            # The pool stayed saturated past the deadline. Nothing above ran, so
-            # no input was consumed: say why the chat waits, then keep this turn's
-            # place until a slot frees. It runs once, from here; Stop cancels it.
+        def _say_waiting() -> None:
             slot.append("system", _WAITING_FOR_MEMORY, "msg msg-info")
             state.push_slots_update()
-            turn._admission_slot = await acquire_embed_admission(None)
+
+        turn._admission_slot = await acquire_embed_admission(
+            None, notice_after=_BUILD_ADMISSION_TIMEOUT_SECS, on_notice=_say_waiting
+        )
         # The marks below split this build for the turn's timing record
         # (``turn_timing._SPANS``); a mark with no open record does nothing.
         turn_timing.mark("build_admitted")
