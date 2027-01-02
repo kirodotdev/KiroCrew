@@ -458,6 +458,7 @@ def _doctor_path_launcher() -> None:
     """
     from kiro_crew.agent import _is_bundle_launcher, _resolve_kirocrew_bin
     from kiro_crew.env_own_kirocrew import exe_interpreter, forwarder_target
+    from kiro_crew.env_own_kirocrew_posix import own_entry_target
 
     found = shutil.which("kirocrew")
     if not found:
@@ -475,7 +476,7 @@ def _doctor_path_launcher() -> None:
     if on_path is not None:
         running = sys.executable
     else:
-        on_path = forwarder_target(found) or found
+        on_path = forwarder_target(found) or own_entry_target(found) or found
         running = _resolve_kirocrew_bin()
     same = os.path.realpath(on_path) == os.path.realpath(running)
     # The Windows bundle's bin\kirocrew.cmd and .exe are one install.
