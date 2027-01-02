@@ -23,6 +23,7 @@ import pytest
 from kiro_crew import security
 from kiro_crew import skills as sk
 from kiro_crew import skills_discovery
+from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.config.loader import config_dir
 from kiro_crew.metrics import inventory_gauges as ig
 from kiro_crew.metrics import inventory_skills_fabric as fabric
@@ -274,7 +275,7 @@ def test_an_edition_that_names_other_folders_is_walked_once_and_then_told(
     for name in ("delta", "epsilon"):
         _skill(edition[0].parent / "next" / name)
     if linked:
-        edition[0].rename(edition[0].parent / "first")
+        rename_with_retry(edition[0], edition[0].parent / "first")
         edition[0].symlink_to(edition[0].parent / "first", target_is_directory=True)
     assert _reading() == 4
     walks.clear()
