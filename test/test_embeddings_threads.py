@@ -19,7 +19,7 @@ from embeddings_helpers import _DIM, _make_fake_llama_class, _write_model_file
 
 import kiro_crew.embeddings as embeddings_mod
 from kiro_crew.embeddings import LlamaCppEmbedder
-from kiro_crew.testing.wait import wait_until
+from kiro_crew.testing.wait import default_timeout, wait_until
 
 # The shared autouse fixture, bound here by name so pytest registers it for this module.
 _reset_embedding_singletons = embeddings_helpers._reset_embedding_singletons
@@ -366,6 +366,41 @@ class TestEmbedQueueTiming:
             f"short embed entered the model {released_at - small_started:.3f}s "
             "before the bulk one was released"
         )
+
+    def test_each_point_names_the_priority_the_embed_was_asked_at(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        """Both points carry the caller's priority class, a failed embed's included.
+
+        A long wait means something else for each class: bulk work waits by
+        design, a person's query stuck behind it is a defect. Without the label
+        the points cannot tell the two apart.
+        """
+        points: list[tuple[str, dict]] = []
+
+        class _Recorder:
+            def histogram(self, name, value, *, unit="ms", attrs=None):
+                points.append((name, dict(attrs or {})))
+
+        monkeypatch.setattr("kiro_crew.embeddings_llama.get_recorder", lambda: _Recorder())
+        fake_cls = _make_fake_llama_class()
+        monkeypatch.setattr("kiro_crew.embeddings._load_llama_class", lambda: fake_cls)
+        emb = LlamaCppEmbedder(model_path=_write_model_file(tmp_path / "model.gguf"))
+        try:
+            assert emb.wait_ready(timeout=default_timeout())
+            points.clear()
+            assert emb.embed("a", priority=embeddings_mod.PRIORITY_INTERACTIVE) is not None
+            assert emb.embed("b", priority=embeddings_mod.PRIORITY_NORMAL) is not None
+            fake_cls.embed_error = RuntimeError("inference failed")
+            assert emb.embed("c", priority=embeddings_mod.PRIORITY_INTERACTIVE) is None
+            fake_cls.embed_error = None
+            assert emb.embed("d", priority=embeddings_mod.PRIORITY_BULK) is not None
+        finally:
+            emb.close()
+
+        expected = ["interactive", "normal", "interactive", "bulk"]
+        for name in ("kirocrew.embed.queue_wait", "kirocrew.embed.inference"):
+            assert [attrs.get("priority") for n, attrs in points if n == name] == expected, name
 
     def test_chars_bucket_is_low_cardinality(self) -> None:
         assert embeddings_mod._chars_bucket(2) == "<=128"
