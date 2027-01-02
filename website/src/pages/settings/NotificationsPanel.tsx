@@ -507,6 +507,8 @@ const MOUSE_HAPTICS_STATUS_URL = `${HAPTICS_PLUGIN_ORIGIN}/v1/status`
 const MOUSE_HAPTICS_SETUP_GUIDE = 'https://github.com/kirodotdev/KiroCrew/blob/main/src/kiro_crew/docs/dashboard.md#mouse-haptics'
 // A product name every language keeps verbatim, passed as a value because a catalog file cannot carry the inclusive-language marker this line needs.
 const HAPTICS_MOUSE_MODEL = 'MX Master 4' // wokeignore:rule=master
+// The needs-sound reason under the haptics row, which the disabled switch names in its description.
+const MOUSE_HAPTICS_NEEDS_SOUND_ID = 'mouse-haptics-needs-sound'
 const MOUSE_HAPTICS_PROBE_HTTP_ERROR = 'haptics_plugin_probe_http_error'
 const MOUSE_HAPTICS_PROBE_NETWORK_ERROR = 'network'
 const MOUSE_HAPTICS_PROBE_TIMEOUT = 'timeout'
@@ -1198,20 +1200,22 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
         <SettingsCard index={1}>
           {/* The row names the mouse and the plugin the switch needs, so the setup cost shows before it is turned on.
               A buzz goes out only with an audible chime, so the switch does nothing while sound is off.
-              The row says so while it is disabled: a greyed switch alone gives no reason. */}
+              The row says so while it is disabled: a greyed switch alone gives no reason. That reason sits under the row,
+              outside its disabled fade, so it stays readable, and the switch names it as part of its description. */}
           <SettingsToggle
             /* no-config-key: browser-local preference */
             label={i18nT('pages.settings.notificationsPanel.mouse_haptics')}
-            description={(
-              <>
-                <div>{i18nT('pages.settings.notificationsPanel.mouse_haptics_requirement', { mouseModel: HAPTICS_MOUSE_MODEL })}</div>
-                {!settings.enabled && <div>{i18nT('pages.settings.notificationsPanel.mouse_haptics_needs_sound')}</div>}
-              </>
-            )}
+            description={i18nT('pages.settings.notificationsPanel.mouse_haptics_requirement', { mouseModel: HAPTICS_MOUSE_MODEL })}
             checked={mouseHapticsEnabled}
             onChange={changeMouseHaptics}
             disabled={!settings.enabled}
+            describedBy={settings.enabled ? undefined : MOUSE_HAPTICS_NEEDS_SOUND_ID}
           />
+          {!settings.enabled && (
+            <div id={MOUSE_HAPTICS_NEEDS_SOUND_ID} className="text-[12px] text-muted pb-1.5">
+              {i18nT('pages.settings.notificationsPanel.mouse_haptics_needs_sound')}
+            </div>
+          )}
           {/* askAgent on: every control on this sub-page persists as it changes, so the hand-off loses nothing. */}
           {mouseHapticsSaveFailed && (
             <ErrorNotice

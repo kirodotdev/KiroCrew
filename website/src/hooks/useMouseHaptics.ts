@@ -48,8 +48,14 @@ const ONE_BUZZ_PER_ALERT_LOCK = 'kirocrew-mouse-haptics'
 // When any window last sent a buzz, by the wall clock all windows share.
 const LAST_BUZZ_AT_KEY = 'mc-mouse-haptics-last-buzz-at'
 
-// A dashboard URL can carry a session token, and the plugin has no use for one.
-const PLUGIN_REQUEST: RequestInit = { credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' }
+// A dashboard URL can carry a session token, and the plugin has no use for one. A redirect is refused, so whatever
+// answers on the plugin port cannot send the browser off loopback.
+const PLUGIN_REQUEST: RequestInit = {
+  credentials: 'omit',
+  referrerPolicy: 'no-referrer',
+  cache: 'no-store',
+  redirect: 'error',
+}
 
 export function pluginEventForChimeKind(kind: string | undefined): string {
   return (kind === undefined ? undefined : PLUGIN_EVENT_BY_CHIME_KIND.get(kind)) ?? DEFAULT_PLUGIN_EVENT

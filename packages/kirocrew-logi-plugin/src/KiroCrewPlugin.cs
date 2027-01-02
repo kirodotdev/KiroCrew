@@ -34,7 +34,9 @@ namespace Loupedeck.KiroCrewPlugin
                 PluginLog.Error(exception, $"Could not listen on 127.0.0.1:{AlertEndpoint.DefaultPort}");
                 this.OnPluginStatusChanged(
                     Loupedeck.PluginStatus.Error,
-                    $"Port {AlertEndpoint.DefaultPort} is already in use, so Kiro Crew alerts cannot reach this plugin.");
+                    exception.SocketErrorCode == SocketError.AddressAlreadyInUse
+                        ? $"Port {AlertEndpoint.DefaultPort} is already in use, so Kiro Crew alerts cannot reach this plugin."
+                        : $"Could not listen on port {AlertEndpoint.DefaultPort} ({exception.SocketErrorCode}), so Kiro Crew alerts cannot reach this plugin.");
             }
         }
 

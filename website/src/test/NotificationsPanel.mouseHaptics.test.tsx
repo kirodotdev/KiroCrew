@@ -446,6 +446,8 @@ describe('NotificationsPanel mouse haptics', () => {
     expect(screen.getByText(REQUIREMENT_LINE)).toBeTruthy()
     expect(screen.getByText(NEEDS_SOUND_LINE)).toBeTruthy()
     expect(hapticsSwitch()).toHaveAccessibleDescription(`${REQUIREMENT_LINE} ${NEEDS_SOUND_LINE}`)
+    // The reason sits outside the row the disabled switch fades, so it stays readable.
+    expect(hapticsSwitch().closest('[data-setting-label]')?.contains(screen.getByText(NEEDS_SOUND_LINE))).toBe(false)
     expect(screen.queryByTestId('mouse-haptics-status')).toBeNull()
     await flushEffects()
     expect(pluginFetches()).toBe(0)

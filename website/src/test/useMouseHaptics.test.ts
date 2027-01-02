@@ -384,6 +384,7 @@ describe('createHapticsBridge', () => {
       expect(init?.referrerPolicy).toBe('no-referrer')
       expect(init?.body).toBeUndefined()
       expect(init?.cache).toBe('no-store')
+      expect(init?.redirect).toBe('error')
     }
   })
 

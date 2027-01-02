@@ -906,7 +906,9 @@ and on macOS it would also cover every process the desktop app starts.
   connection) is aborted and counts as failed: a process that holds the port and
   never answers parks the bridge, and the Settings status line reports it
   unreachable, journaled with `code` `timeout`. Requests carry no
-  credentials, no referrer and no body.
+  credentials, no referrer and no body, and refuse a redirect
+  (`redirect: 'error'`), so whatever answers on the port cannot send the
+  browser off loopback.
 - **Settings.** Settings > Notifications > Sound has a Logitech mouse haptics
   switch, stored per device under the `mc-mouse-haptics` localStorage key
   (`'1'` is on; any other value, or none, is off). An open panel follows
@@ -917,7 +919,8 @@ and on macOS it would also cover every process the desktop app starts.
   reaches that string as the `{{mouseModel}}` value, so every language keeps
   it verbatim. The row has no info tip: what the switch does is in the guide,
   `src/kiro_crew/docs/dashboard.md`, "Mouse haptics". The switch is disabled while
-  notification sound is off, and the row then also shows why: "Turn on “Play sound on
+  notification sound is off, and a line under the row, outside its disabled
+  fade and named in the switch's description, then shows why: "Turn on “Play sound on
   new notifications” to use mouse haptics." Under it, a status line probes the
   plugin with the same check the bridge uses and reports one of: connected, not
   found, unreachable (through `ErrorNotice`, with the Options+ install steps),

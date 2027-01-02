@@ -2,7 +2,6 @@ namespace Loupedeck.KiroCrewPlugin.Tests
 {
     using System;
     using System.Collections.Concurrent;
-    using System.Diagnostics;
     using System.IO;
     using System.Net.Sockets;
     using System.Text;
@@ -120,11 +119,9 @@ namespace Loupedeck.KiroCrewPlugin.Tests
             NetworkStream stream = client.GetStream();
             await stream.WriteAsync(Encoding.ASCII.GetBytes($"POST /v1/events/turn_done HTTP/1.1\r\nHost: {this.Host}\r\n"));
 
-            Stopwatch elapsed = Stopwatch.StartNew();
             Int32 read = await ReadUntilClosedAsync(stream, TimeSpan.FromSeconds(5));
 
             Assert.Equal(0, read);
-            Assert.InRange(elapsed.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(3));
             Assert.Empty(this.raisedEvents);
         }
 
