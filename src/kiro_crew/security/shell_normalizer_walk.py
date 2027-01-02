@@ -324,6 +324,7 @@ def _is_message_flag_command(text: str) -> bool:
     return True
 
 
+@once_per_call(fresh=list)
 def _substitution_bodies(text: str, *, raw_source: bool = False) -> "list[str]":
     """Return substitution bodies, not the unrelated commands after their closers.
 
@@ -677,15 +678,16 @@ def _iter_shell_chars(
     """
     i = start
     n = len(text)
+    made = _ShellChar._make  # the constructor without its keyword handling
     dollar_run = 0  # consecutive LITERAL ``$`` immediately before this char
     while i < n:
         ch = text[i]
         if ch == "\\" and (state != 1 or ansi):
             dollar_run = 0  # an escaped ``$`` is data and introduces nothing
             if i + 1 >= n:
-                yield _ShellChar(i, ch, ch, False, state, ansi, True)
+                yield made((i, ch, ch, False, state, ansi, True))
                 return
-            yield _ShellChar(i, text[i : i + 2], text[i + 1], False, state, ansi, False)
+            yield made((i, text[i : i + 2], text[i + 1], False, state, ansi, False))
             i += 2
             continue
         was_unquoted = state == 0
@@ -710,7 +712,7 @@ def _iter_shell_chars(
         elif ch == '"':
             state = 0
         dollar_run = dollar_run + 1 if was_unquoted and ch == "$" else 0
-        yield _ShellChar(i, ch, ch, was_unquoted, state, ansi, False)
+        yield made((i, ch, ch, was_unquoted, state, ansi, False))
         i += 1
 
 
