@@ -21,7 +21,6 @@ import { crewRouteNotServed, isWakeOf, liveCrewWorkerRows, liveCrewWorkers, merg
 import { shallowEqual } from 'react-redux'
 import { CREW_CLOSED_PAGE, crewWorkersGapMs, readCrewWorkers, showOlderCrewWorkers } from '../../../lib/crewWorkersPoll'
 import { crewModeRoot, crewRootOf, runsCrewMode } from '../../../lib/crewMode'
-import { useCrewWorkClock } from '../../../lib/crewWork'
 import { creatorParent } from '../../../lib/creatorParent'
 import ConductorModeCrewPanel from './ConductorModeCrewPanel'
 import { registerModuleStateReset } from '../../../lib/moduleStateReset'
@@ -158,15 +157,10 @@ function crewKeysOf(slots: readonly ChatSlot[], root: string): Set<string> {
   return crewKeys
 }
 
-function crewWorkFactsOf(state: RootState, root: string): ChatSlot['crew_work'][] {
-  if (!root) return []
-  const crewKeys = crewKeysOf(state.dashboard.slots, root)
-  return state.dashboard.slots.filter(slot => crewKeys.has(slot.key)).map(slot => slot.crew_work)
-}
-
 /** The full key that wakes the worker and board reads: slot activity plus the
- * workflow and automation stores, whose events do not change a slot row, and how
- * many remote workers are still inside their running bound. */
+ * workflow and automation stores, whose events do not change a slot row, how
+ * many remote workers are still inside their running bound, and the earliest of
+ * those bounds (`due`, 0 for none). */
 export function crewWorkersRuntimePushKey(state: RootState, root: string): string {
   if (!root) return ''
   const slots = state.dashboard.slots
@@ -180,10 +174,14 @@ export function crewWorkersRuntimePushKey(state: RootState, root: string): strin
     .sort()
   const now = Date.now()
   let remoteRunning = 0
+  let due = 0
   for (const slot of slots) {
     if (!crewKeys.has(slot.key) || !Array.isArray(slot.crew_work?.items)) continue
     for (const item of slot.crew_work.items) {
-      if (item && typeof item.remote_running_until_ms === 'number' && item.remote_running_until_ms > now) remoteRunning += 1
+      const until = item?.remote_running_until_ms
+      if (typeof until !== 'number' || until <= now) continue
+      remoteRunning += 1
+      if (!due || until < due) due = until
     }
   }
   return JSON.stringify({
@@ -191,6 +189,7 @@ export function crewWorkersRuntimePushKey(state: RootState, root: string): strin
     workflows,
     automations,
     remoteRunning,
+    due,
   })
 }
 
@@ -207,8 +206,14 @@ registerModuleStateReset(__resetPendingRefreshForTests)
  *  state. Every hook mounted for one root shares one coalesced re-read. */
 export function useCrewWorkersPush(root: string, enabled: boolean): void {
   const queryClient = useQueryClient()
-  useCrewWorkClock(useAppSelector(s => (enabled ? crewWorkFactsOf(s, root) : []), shallowEqual))
   const key = useAppSelector(s => (enabled ? crewWorkersRuntimePushKey(s, root) : ''))
+  const due = useMemo(() => (key ? Number((JSON.parse(key) as { due?: number }).due) || 0 : 0), [key])
+  const [tick, setTick] = useState(0)
+  useEffect(() => {
+    if (!due) return
+    const id = setTimeout(() => setTick(n => n + 1), Math.min(Math.max(0, due - Date.now()) + 50, 2_000_000_000))
+    return () => clearTimeout(id)
+  }, [due, tick])
   // `null` until the first enabled run: a list cached by an earlier mount may predate
   // pushes that landed while nothing was mounted (queries never go stale on their own).
   const seen = useRef<string | null>(null)
