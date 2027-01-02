@@ -1,7 +1,7 @@
 ---
 title: Computer Use -- screenshots the model can see, when the call asks for one
-summary: "Nothing built. Verified at `68b1410817`: the browser `screenshot` op already returns an image when a call passes `inline: true` (`mcp_tools/browser.py`, through `validation.TextWithImage`), under the 2026-11-23 decision that says no other tool returns one, while every Computer Use reply is text with the screenshot only as a spooled path (`render._render_image_note`). A recorded probe shows kiro-cli 2.34.0's v3 engine (KAS) passes a real screenshot to the model as an MCP tool-result image block; the v2 engine does not. Proposes extending that decision to `computer_get_state`: an optional `inline` argument returns the in-memory screenshot as a `TextWithImage` only when the transport attested the calling session on macOS, its live runtime runs a harness in `ACP_BACKENDS_TOOL_RESULT_IMAGES` (starting with KAS) and advertised image support, the capture floors pass and governance permits a file read of the spooled JPEG for the agent and app the gate used for the call, with no new setting. Section 10.1 is the one decision it asks for, and a yes needs a superseding decision entry written by or quoting a maintainer; other harnesses, other platforms, truncated trees and a per-session image cap are left out of that sign-off. A draft prototype of an earlier revision is [#24316](https://github.com/kirodotdev/KiroCrew/pull/24316). Batched actions (`computer_batch`), proposed in earlier revisions, were taken out and are to return as their own RFC. Tracks [#24212](https://github.com/kirodotdev/KiroCrew/issues/24212)."
-status: draft
+summary: "Accepted 2026-12-18 by maintainer bolichen97 in [the approving review of #24210](https://github.com/kirodotdev/KiroCrew/pull/24210#pullrequestreview-6416691213): yes to 10.1, with item 3 answered no, recorded in [this decision entry](../decisions/2026-12-18-computer-use-get-state-returns-its-screenshot-image-only-when-asked-inline.md). Nothing built. Verified at `68b1410817`: the browser `screenshot` op already returns an image when a call passes `inline: true` (`mcp_tools/browser.py`, through `validation.TextWithImage`), under the 2026-11-23 decision that says no other tool returns one, while every Computer Use reply is text with the screenshot only as a spooled path (`render._render_image_note`). A recorded probe shows kiro-cli 2.34.0's v3 engine (KAS) passes a real screenshot to the model as an MCP tool-result image block; the v2 engine does not. Extends that decision to `computer_get_state`: an optional `inline` argument returns the in-memory screenshot as a `TextWithImage` only when the transport attested the calling session on macOS, its live runtime runs a harness in `ACP_BACKENDS_TOOL_RESULT_IMAGES` (starting with KAS) and advertised image support, the capture floors pass and governance permits a file read of the spooled JPEG for the agent and app the gate used for the call, with no new setting. Section 10.1 was the one decision it asked for; other harnesses, other platforms, truncated trees and a per-session image cap are left out of that sign-off. A draft prototype of an earlier revision is [#24316](https://github.com/kirodotdev/KiroCrew/pull/24316). Batched actions (`computer_batch`), proposed in earlier revisions, were taken out and are to return as their own RFC. Tracks [#24212](https://github.com/kirodotdev/KiroCrew/issues/24212)."
+status: accepted
 author: inariku, with Kiro Crew
 created: 2026-10-26
 last-audited: 2026-11-30
@@ -15,7 +15,11 @@ superseded-by: []
 
 # RFC: Computer Use -- screenshots the model can see, when the call asks for one
 
-- Status: `draft`; #24316 is a draft prototype (section 6). Measured at main
+- Status: `accepted` 2026-12-18 by maintainer bolichen97 in
+  [the approving review of #24210](https://github.com/kirodotdev/KiroCrew/pull/24210#pullrequestreview-6416691213):
+  yes to 10.1, with item 3 answered no, recorded in
+  [this decision entry](../decisions/2026-12-18-computer-use-get-state-returns-its-screenshot-image-only-when-asked-inline.md).
+  Nothing is built; #24316 is a draft prototype (section 6). Measured at main
   `68b1410817`, and the screenshot facts (2.1, 5.2, 5.3, 8) at `e7ad049701`, after
   #51917 and #53569. Symbols are cited by name; [a comment on this RFC's pull
   request](https://github.com/kirodotdev/KiroCrew/pull/24210#issuecomment-7831864016) gives their `file:line` at `f40f637b09` and `e7ad049701`. A
@@ -386,6 +390,27 @@ conditions 3 to 6 from real session facts, the gate's identity included; otherwi
 1 attaches no images and the document returns to the maintainers (section 6).
 
 Author's recommendation: yes to the question above; none on item 3's question.
+
+**Answered** 2026-12-18 by maintainer bolichen97 in
+[the approving review of #24210](https://github.com/kirodotdev/KiroCrew/pull/24210#pullrequestreview-6416691213):
+yes to the question, with item 3 answered no.
+
+1. Yes. The decision entry
+   [`2026-12-18-computer-use-get-state-returns-its-screenshot-image-only-when-asked-inline`](../decisions/2026-12-18-computer-use-get-state-returns-its-screenshot-image-only-when-asked-inline.md)
+   supersedes "No other tool returns an image" for `computer_get_state` only, under
+   the 5.3 conditions.
+2. Yes. `ACP_BACKENDS_TOOL_RESULT_IMAGES` starts as `{ACP_BACKEND_KAS}`, and images
+   attach on macOS only; each other harness or platform is its own pull request with
+   its own probe (10.2).
+3. No. The governance `filesystem.read` deny on the spool directory is not documented
+   as the way to keep pixels out while Computer Use stays on, because a shell read
+   still reaches the file (section 8). Phase 1 documents that rule as stopping the
+   image and the file-read tool, and names only turning Computer Use off (the keystone
+   opt-in or `capabilities.computer_use`) as keeping pixels out. Condition 6 is a check
+   that the image matches the file read, not a pixel boundary.
+4. Yes. A call an approver answers without a person gets the image under the same
+   conditions: that approved call already sends the window's text tree to the
+   provider, so the image adds pixels to an observation the approver already allowed.
 
 ### 10.2 Not part of this sign-off
 
