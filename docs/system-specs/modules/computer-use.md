@@ -683,7 +683,7 @@ data only and the line cannot be written twice.
 | `web content echoes writes` | the element sits under an `AXWebArea`, or on Linux is or sits under an AT-SPI `document web`: a web field's accessibility value echoes a write whether or not the page's script took it | the page can show a value it did not take, so look for its response in a screenshot |
 | `the document edit is not registered` | the element's window holds an `AXDocument`: the readback shows whether the value changed, but an accessibility write leaves the edit outside the app's undo and save, and a toolbar box can drop it | the refreshed state below can show a value the app does not take or save, so type it with computer_type_text instead; select the old text first if yours replaces it. A font or size box changes only text you selected first |
 | `the value cannot be read back` | a read failed, ran past its budget, or answered neither the old state nor the written one | check the refreshed state below |
-| `the app did not answer in time; the action may have landed` | `timed_out`: the action itself got no answer before its timeout, so nothing was read back and the app may still have done it. On Windows, where the system's client supports it, a pattern call or `SetValue` that returns `UIA_E_TIMEOUT` (see [A call into a window that does not answer](#a-call-into-a-window-that-does-not-answer)); on macOS a click-ladder action the timeout classifier calls timed out (see "A macOS click that times out" below) | check the refreshed state below before you repeat it |
+| `the app did not answer in time; the action may have landed` | `timed_out`: the action itself got no answer before its timeout, so nothing was read back and the app may still have done it. On Windows, where the system's client supports it, a pattern call or `SetValue` that returns `UIA_E_TIMEOUT` (see [A call into a window that does not answer](#a-call-into-a-window-that-does-not-answer)); on macOS a click-ladder action the timeout classifier calls timed out (see "A macOS click that times out" below); on Linux also a write that Firefox or a web page did not show in time (see "Firefox answers a write before its tree shows it" below) | check the refreshed state below before you repeat it |
 
 **A producer may only lower certainty, never raise it.** `effect.resolve` reads the
 weakest part of a fact first (no fact, an action that timed out, a web surface, another
@@ -892,6 +892,45 @@ drag, XTest typing and a key press read nothing back and report no fact, so a po
 event's line is `could not confirm (no readback for this action)` and its note
 (`POSTED_NOTE`) says only that the pointer did not move and that some apps ignore
 posted clicks. `test_computer_use_linux_driver.py` pins each route's fact.
+
+**Firefox answers a write before its tree shows it.** GTK 3, GTK 4 and Qt change a control
+before they answer, so one read right after the answer says what became of the write. In Firefox
+the tree follows with the next frame: within 17 ms, and within 350 ms in a page of 3,000 rows.
+Chromium shows a caret or a number that was set in a page within 18 ms. So typed text, a text, a
+number and a caret that was put back are read again there every `READBACK_POLL_SECS` until they
+read as written, for at most `READBACK_SETTLE_SECS` (`atspi_actions._read_back`), and the call
+goes on with the first reading that fits. No look begins after that time, and one the app answers
+slowly is waited for like any other call. For a number any change fits, since a page may round
+it; where the control did not say what it held before, only the number itself does. This holds in
+Firefox as a whole, on a web surface of any toolkit, where a script can write a field back a
+moment later too, and in an app that did not give its name (`atspi_actions.shows_late`).
+
+Typed text is known by the count of the characters, and in such a field two things would make it say
+something else. Until the write shows, the text that it replaces is still counted, and that can be
+as long as what was typed. So with text that replaces a selection, the characters are counted once
+the selection, the text in its place or their number reads otherwise. It takes all three to tell,
+since a page that selects its text after each edit can show a selection with the same ends for good.
+Text typed over itself in such a field reads as before in every respect, and is told as not
+confirmed. An editable box of a page has a line break of its own while it is empty and behind a last
+one, and the first text typed at it takes its place. So where the text goes to the end of a field,
+that end is read with each look, and a line break in it that was not typed is left out of the count
+(`atspi_actions._untyped_break`), whatever letters the page makes of those that were typed. The text
+that is replaced, and the last character where the text goes right before or behind it, are read
+once before the write, and a field that does not say them gets no text (`ERR_TEXT_LENGTH_UNREAD`).
+
+A write that does not show by then reports `timed_out`, because it may have landed all the same: a
+page whose script runs for longer shows it afterwards. When it was typed over a selection, the
+refusal that names the removed text says so (`REMOVED_THEN_UNCONFIRMED`). A text that stays selected
+gets no key, and after the wait for a caret one more read has to show the focus before a key goes
+out: a page can move it on meanwhile, or take it away and select the text again when it gives it
+back. Text that was set is told as set in the form of an editable box too, which has a line break of
+its own behind a last one and a no-break space where a plain one would not show
+(`atspi_actions._box_shows`), unless the field held that form before. Text that reads otherwise, and
+is not what the field held before, is refused in the words of every other app. For that a text is
+read whole and in one question: a page can write `12.00` where `12` was set, and right after the
+write Firefox can give the old count first and the new text a moment later. One that is more than
+`_LATE_READBACK_SLACK` characters longer than the text asked for is known by its length.
+`test_computer_use_linux_readback.py` pins it.
 
 **A macOS click that times out.** Every action of the accessibility click ladder
 (the press rungs `AXPress`, `AXConfirm` and `AXOpen`, the primary press sent blind
@@ -4914,6 +4953,25 @@ through `platform_compat.restrict_to_owner`, ring-trimmed to
 `SCREENSHOT_KEEP = 200`. Only the **path** is ever relayed; the bytes never enter
 a result.
 
+**A frame expires after 24 hours** (`spool_sweep.SCREENSHOT_MAX_AGE_SECS`), with no new
+capture needed. The gateway's session cleanup loop runs `spool_sweep.sweep` at its start
+and on every tick, on the maintenance executor ([session.md](session.md)). A pass covers
+each folder a capture may write to: the default, the `XDG_RUNTIME_DIR` fallback and the
+macOS per-user temp folder, which the writer and the sweep both read from
+`spool.darwin_user_temp`. `TMPDIR` does not move that last folder, so a test run names
+its own in `KIROCREW_HARNESS_USER_TEMP`, which the gateways it starts inherit; only the
+test harness sets it. With no usable temp folder a pass logs one line and sweeps the
+others. It removes only a regular file whose name is exactly
+`shot-<epoch ms>-<8 mkstemp characters>.jpeg` and whose modification time is over the
+limit, through a pinned folder this account owns (Windows reports no owner; there the
+owner-only access list on the folder keeps other accounts out). So a link is never
+followed, a foreign file stays, and a frame the system refuses to remove, as Windows does
+for one that is open, waits for the next pass. Every agent capture runs in the gateway,
+so these are its own folders; a `kirocrew computer call` run under another `TMPDIR`
+writes elsewhere and its frames are not swept. A removed frame cannot be brought back: a path an old chat still names is then not found.
+A frame does not record its chat, so deleting a chat removes none of its frames. Pinned by
+`test_computer_use_spool_sweep.py`.
+
 On Linux that folder is used only when `os.lstat` shows a real directory this account owns
 (`service._own_spool`, through `platform_compat.stat_owned_by_current_user`), and the
 mode is re-asserted only on such a folder. The name is fixed and the Linux temp folder
@@ -8232,10 +8290,12 @@ uses is Pillow, for the JPEG).
   (`ERR_SELECTION_REMOVED`, `short_insert_refusal`). It is a plain refusal, with no
   refreshed tree, and the removed text is not put back. With nothing selected, only
   an insert that shows no change says the field did not change (`ERR_NOT_TYPED`);
-  a short or miscounted one is `ERR_PARTIAL` or `ERR_COUNT_MISMATCH`. A control without it, and every key press, takes X and AT-SPI
-  focus first and refuses Caps Lock (typing only), a held modifier, a hidden or
-  unmapped window, or a window holding a viewable window another client embedded
-  in it (`x11_windows.has_foreign_child`; the server sends a key to the window
+  a short or miscounted one is `ERR_PARTIAL` or `ERR_COUNT_MISMATCH`. In Firefox and in a
+  web page an insert that shows no change is not refused, since it may show later (see
+  "Firefox answers a write before its tree shows it"). A control without it, and every key
+  press, takes X and AT-SPI focus first and refuses Caps Lock (typing only), a held
+  modifier, a hidden or unmapped window, or a window holding a viewable window another
+  client embedded in it (`x11_windows.has_foreign_child`; the server sends a key to the window
   under the pointer when it is inside the focus window), all before focus is
   asked. Once the focus holds, right before the keys, the held-modifier check,
   the grab probe below, the X focus read-back (`x11_input.require_focus`) and the
@@ -8248,7 +8308,8 @@ uses is Pillow, for the JPEG).
   take focus, so where the element has Text its caret and selection are read before
   the grab and again when the wait for FOCUSED ends, whether or not it showed. A
   selection the grab made or changed, or whose caret end it moved, is put back with
-  one `SetSelection` (caret end last) or `SetCaretOffset` and read again, and marks
+  one `SetSelection` (caret end last) or `SetCaretOffset` and read again, in Firefox
+  and in a web page until it shows, and marks
   that still differ or cannot be read refuse before any key or text
   (`ERR_FOCUS_SELECTED_TEXT`, `ERR_FOCUS_MARKS_UNREAD`), with the focus note. A
   caret that moved with nothing selected is left where it is: it replaces no text,
@@ -10066,8 +10127,8 @@ computer use.
   `0o700` temp dir the agent can reach with `fs_read` — the same posture browse
   already ships. Computer use widens WHAT can be in frame (any window, not one
   browser tab). Mitigations: per-window capture only (never full-screen),
-  whole-window suppression when any node is secure, and ring-trim to 200. This
-  design does not widen the posture and does not claim to close it.
+  whole-window suppression when any node is secure, ring-trim to 200, and expiry
+  after 24 hours. This design does not widen the posture and does not claim to close it.
 - **"No screenshots" is not "no disclosure."** The accessibility tree itself
   leaked real paths, window titles and bundle ids in live probes, and a document
   path inside an `AXTitle` is not a credential so redaction will not catch it.
@@ -14310,6 +14371,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/chromium_page_macos.py` | Makes a page in a Chromium browser or an Electron app take a press: the switch to the complete accessibility mode before the first one, and whether a live element lists it |
 | `computer_use/snapshot_macos.py` | Iterative AX walk, `AXManualAccessibility` and Chromium `AXEnhancedUserInterface` retries, secure detection |
 | `computer_use/capture_macos.py` | In-process capture between two reads of its window + ImageIO encode (`capture_window_frame`, in memory) + `0o700` persistence + ring trim |
+| `computer_use/spool_sweep.py` | The 24-hour age limit on spooled screenshots: which folders a capture may have written to, the rule for what is an expired frame, and the pass the session cleanup loop runs |
 | `computer_use/live_capture_macos.py` | The macOS source of the owner's live stream: the lock read, one in-memory capture through `capture_window_frame` between two walks (`floors.capture_between_walks`, the walk before kept from the last frame by `floors.LiveWalks` when it still serves), and `MacOSLiveFrame`, the `live_frame` verb and `live_capture_needs_consent` flag `MacOSBackend` inherits |
 | `computer_use/live_capture_windows.py` | The Windows source of the owner's live stream: the input-desktop read, the `windows_ffi.window_responds` check at 250 ms (`not_responding`), one in-memory `PrintWindow` capture through `capture_window_frame` between two reads of the window and between two walks (`floors.capture_between_walks`); frees the hub thread's UI Automation clients |
 | `computer_use/live_capture_linux.py` | The Linux source of the owner's live stream: route `x` only (`wa` and `wx` answer `unsupported` before any read, and `streams_here` answers False there before a stream opens), the screen lock probe before any read of the window (`screen_locked`), the shared AT-SPI walk (`LinuxBackend._walk_window`, no index write) at a 1.5 s tick deadline, the yield to a model call holding the AT-SPI connection (`TICK_YIELDED`, 0.1 s wait), and one in-memory `GetImage` capture through `x11_capture.capture_window` between two walks (`floors.capture_between_walks`) |

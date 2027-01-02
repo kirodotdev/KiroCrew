@@ -654,6 +654,9 @@ _KNOWN_SECOND_BOOT_CHANGES: dict[tuple[str, str], str] = {
     ("kiro_crew.platform.context", "_GOVERNANCE_GENERATION"): "counter",
     # The trust verdict's install counter: monotonic, no home state.
     ("kiro_crew.approval_mode_policy", "_ceiling_gen"): "counter",
+    # The open knowledge libraries: each boot opens its own, and an entry goes when the
+    # last connection of its store is closed or collected.
+    ("kiro_crew.knowledge.store_lost_log", "_WATCHES"): "one entry per open library",
     # Approve-for-me's owner check, and the check of an engine's start: each boot
     # installs both bound to its own dashboard state
     # (``dashboard.approve_for_me.install``), replacing the last.

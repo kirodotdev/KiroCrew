@@ -12,6 +12,30 @@ import stat
 
 from kiro_crew import platform_compat
 
+#: ``_CS_DARWIN_USER_TEMP_DIR`` in Darwin's ``<unistd.h>``, which ``os.confstr_names``
+#: does not name: the per-user ``/var/folders/.../T/`` folder.
+CS_DARWIN_USER_TEMP_DIR = 65537
+
+#: Names the folder :func:`darwin_user_temp` answers, for a test run and the gateways it
+#: starts. ``TMPDIR`` does not move that folder, and the age sweep deletes from it.
+HARNESS_USER_TEMP_ENV = "KIROCREW_HARNESS_USER_TEMP"
+
+
+def darwin_user_temp() -> str:
+    """The per-user temp folder of a Mac, or ``""``: where its spool falls back to.
+
+    The writer and the age sweep both ask here, so they cannot name different folders.
+    """
+    named = os.environ.get(HARNESS_USER_TEMP_ENV, "")
+    # ``os.confstr`` is POSIX only, and a system other than macOS refuses the number.
+    confstr = getattr(os, "confstr", None)
+    if named or confstr is None:
+        return named
+    try:
+        return confstr(CS_DARWIN_USER_TEMP_DIR) or ""
+    except (ValueError, OSError):
+        return ""
+
 
 def owned_real_dir(st: os.stat_result) -> bool:
     """Whether *st*, an ``lstat`` result, is a real folder (not a link) this user owns."""

@@ -72,6 +72,9 @@ def spool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """
     target = tmp_path / SCREENSHOT_DIR_NAME
     monkeypatch.setattr(macos_ffi, "shots_dir_default", lambda: str(target))
+    # The fallback cases here answer ``os.confstr`` themselves.
+    monkeypatch.delenv(capture_macos.spool.HARNESS_USER_TEMP_ENV, raising=False)
+    monkeypatch.setattr(os, "confstr", lambda _n: "", raising=False)
     return target
 
 
@@ -256,7 +259,7 @@ def test_a_spool_held_as_a_link_is_not_used(
     user_temp.mkdir(mode=0o700)
 
     def _confstr(name: object) -> str:
-        assert name == capture_macos._CS_DARWIN_USER_TEMP_DIR
+        assert name == capture_macos.spool.CS_DARWIN_USER_TEMP_DIR
         return str(user_temp)
 
     monkeypatch.setattr(capture_macos.os, "confstr", _confstr)
