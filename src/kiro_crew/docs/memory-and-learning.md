@@ -127,7 +127,7 @@ Each mode reads every such row before it answers, so "none" means none of them.
 When a list is cut, its last line says, where the order makes it true, whether the rows not shown are older or newer than the ones shown.
 On a very large memory, or a busy computer, that read can run out of time. Any
 `memory_recall` that runs out of time is asked once more after a pause of up to
-2 seconds; an answer to that second ask ends with the line "Asked twice: the
+2 seconds; the reply to that second ask, an error included, ends with the line "Asked twice: the
 first search ran out of time." (an `auto` reply carries `asked_twice`). When the second
 ask runs out of time too, the call fails with "Memory recall timed out twice:
 memory search is busy or slow", says nothing about the rows, and tells the agent

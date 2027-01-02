@@ -123,6 +123,13 @@ def test_a_recall_counts_a_first_try_timeout_however_it_ended(agent):
     assert agent.recall_first_try_timeout(_answer("Error: Memory recall timed out twice.\nTook"))
     twice = agent.ASKED_TWICE
     assert agent.recall_first_try_timeout(_answer(f"No stored memory.\nTook 9.4 s.\n{twice}"))
+    # The second ask ended in another error: the first still timed out.
+    assert agent.recall_first_try_timeout(
+        _answer(f"Error: store unavailable\nTook 9.6 s.\n{twice}")
+    )
+    assert agent.recall_first_try_timeout(
+        _answer(json.dumps({"error": "store unavailable", "asked_twice": True}))
+    )
     assert not agent.recall_first_try_timeout(_answer("No stored memory.\nTook 0.4 s."))
     assert agent.recall_first_try_timeout(
         _answer(json.dumps({"error": "Memory recall timed out."}))

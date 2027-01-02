@@ -68,7 +68,7 @@ def memory_recall(name: str, args: dict[str, Any]) -> str:
         took = TOOK.format(seconds)
         if not isinstance(result, dict) or not isinstance(result.get("context"), str):
             error = result.get("error") if isinstance(result, dict) else None
-            return f"Error: {error or 'memory recall failed'}\n{took}"
+            return f"Error: {error or 'memory recall failed'}\n{took}{_asked_twice_line(result)}"
         # ``ids`` names the store rows a mode listed; notebook entries are not among them.
         hint = _hint_line(session, bool(result.get("ids")))
         return f"{result['context']}\n{took}{_asked_twice_line(result)}{hint}"
@@ -179,8 +179,9 @@ RECALL_SLOW = (
     "searches are running at once. This does not mean there is no memory; call "
     "memory_recall again in a minute."
 )
-#: The error ``mcp_core._get`` answers when its own read timeout fired before the route's
-#: deadline could (``str`` of a socket ``TimeoutError``).
+#: What the error ``mcp_core._get`` answers holds when its own timeout fired before the
+#: route's deadline could (``str`` of a socket ``TimeoutError``, alone or inside a
+#: ``URLError``).
 _CLIENT_TIMEOUT = "timed out"
 #: The random pause before the second ask, so callers that timed out together do not
 #: all come back at once.
@@ -199,8 +200,11 @@ def _timed_out(result: Any) -> bool:
 def _client_timed_out(result: Any) -> bool:
     """``mcp_core._get``'s own read timeout fired: the request may still be running at
     the route, so it is not asked again, only worded like a route timeout."""
+    # ``timed out`` from a read, ``<urlopen error timed out>`` from a send.
     return (
-        isinstance(result, dict) and "code" not in result and result.get("error") == _CLIENT_TIMEOUT
+        isinstance(result, dict)
+        and "code" not in result
+        and _CLIENT_TIMEOUT in str(result.get("error") or "")
     )
 
 
@@ -214,10 +218,13 @@ def _timed_recall(params: dict[str, str], session: str) -> tuple[Any, float]:
 
     A recall that ran out of time is asked once more after a short random pause. A
     timed-out recall leaves nothing behind: its uses, receipts and decision are
-    committed only with an answer, so the second ask counts once. An answer to the
-    second ask carries ``asked_twice``; a second timeout answers :data:`RECALL_BUSY`,
-    keeping the route's other fields. The client's own read timeout is not asked again
-    and answers :data:`RECALL_SLOW`.
+    committed only with an answer, so the second ask counts once. Whatever the second
+    ask answers carries ``asked_twice``, an error included; a second timeout answers
+    :data:`RECALL_BUSY`, keeping the route's other fields. The client's own timeout is
+    not asked again and answers :data:`RECALL_SLOW`.
+    shortcut: the client waits 10 s and the route 9 s, so under heavy queueing the
+    client can time out first and the retry does not run; give the two recall asks a
+    longer client wait if the nightly shows many :data:`RECALL_SLOW` answers.
     """
     import random
 
@@ -227,10 +234,12 @@ def _timed_recall(params: dict[str, str], session: str) -> tuple[Any, float]:
     if _timed_out(result):
         _sleep(random.uniform(*RETRY_PAUSE_SECS))  # nosec B311 -- a pause, not a secret
         result = mcp_core._get(path, session_key=session)
+        if isinstance(result, dict):
+            # Whatever the second ask answered, the first ran out of time: the reply
+            # says so, an error included, so the bench still counts the timeout.
+            result = {**result, "asked_twice": True}
         if _timed_out(result) or _client_timed_out(result):
             result = {**result, "error": RECALL_BUSY}
-        elif isinstance(result, dict) and "error" not in result:
-            result["asked_twice"] = True
     elif _client_timed_out(result):
         result = {**result, "error": RECALL_SLOW}
     return result, _monotonic() - started

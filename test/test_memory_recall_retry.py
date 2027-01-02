@@ -82,7 +82,26 @@ def test_an_open_answered_on_the_second_ask_says_so(gateway):
     gateway["answers"] = [TIMEOUT, {"error": "No memory with that id."}]
     text = learn.memory_recall("memory_recall", {"query": "m1", "mode": "open"})
     assert len(gateway["paths"]) == 2
-    assert learn.ASKED_TWICE not in text  # an error is not an answer
+    # An error on the second ask still says the first ran out of time.
+    assert learn.ASKED_TWICE in text.splitlines()
+
+
+@pytest.mark.parametrize("mode", ["auto", "words"])
+def test_another_error_on_the_second_ask_still_says_the_first_timed_out(gateway, mode):
+    gateway["answers"] = [TIMEOUT, {"error": "Memory store unavailable.", "code": "store"}]
+    args = {"query": "alpha"} if mode == "auto" else {"query": "alpha", "mode": mode}
+    text = learn.memory_recall("memory_recall", args)
+    if mode == "auto":
+        assert json.loads(text)["asked_twice"] is True
+    else:
+        assert learn.ASKED_TWICE in text.splitlines()
+
+
+def test_a_client_send_timeout_is_worded_the_same(gateway):
+    gateway["answers"] = [{"error": "<urlopen error timed out>"}]
+    result, _ = learn._timed_recall({"q": "alpha"}, "dashboard:alice")
+    assert "does not mean there is no memory" in result["error"]
+    assert len(gateway["paths"]) == 1
 
 
 def test_a_second_timeout_keeps_the_routes_other_fields(gateway):

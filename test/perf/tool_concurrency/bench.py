@@ -556,7 +556,6 @@ def _measure(client, slots, tool, args, levels, work, report, gateway) -> None:
         "p50_ms": round(statistics.median(first_ms)),
         "max_ms": round(max(first_ms)),
         "failures": sum(not row["ok"] for row in first),
-        "first_try_timeouts": sum(bool(row.get("first_try_timeout")) for row in first),
     }
     asked = max(levels)  # questions this tool's calls have asked so far
     if tool == "memory_recall" and args.index_mode == "on":
