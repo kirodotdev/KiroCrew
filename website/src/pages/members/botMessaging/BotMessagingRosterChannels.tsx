@@ -14,7 +14,7 @@ import { ChannelRow } from './BotMessagingView'
 import { reportForError } from '../../../utils/errorReport'
 import { botMessagingView, useConversations, useBotMessagingDraftHeld, useBotMessagingOn, useBotMessagingReadError, useOpenChannel } from './useBotMessaging'
 
-const HEADER = 'flex items-center h-7 mt-1 pl-2.5 pr-1.5 text-[12px] text-muted select-none'
+const HEADER_CLS = 'flex items-center h-7 mt-1 pl-2.5 pr-1.5 text-[12px] text-muted select-none'
 
 function NewChannelAction() {
   const { t } = useTranslation()
@@ -63,7 +63,7 @@ function RosterRows({ onOpened, compact, clock }: RosterChannelRowsProps) {
   return (
     <>
       <RosterPart of="full" as="li" compact={compact} clock={clock} data-testid="bot-messaging-roster-channels">
-        <div className={HEADER}>
+        <div className={HEADER_CLS}>
           <span className="flex-1">{t('pages.botMessaging.channels')}</span>
           <NewChannelAction />
         </div>
@@ -76,7 +76,7 @@ function RosterRows({ onOpened, compact, clock }: RosterChannelRowsProps) {
       ))}
       {channels.length > 0 && compact && <li className="mx-2.5 my-1 border-t border-border" aria-hidden="true" />}
       <RosterPart of="full" as="li" compact={compact} clock={clock}>
-        <div className={HEADER}>{t('pages.botMessaging.bots')}</div>
+        <div className={HEADER_CLS}>{t('pages.botMessaging.bots')}</div>
       </RosterPart>
     </>
   )

@@ -5,7 +5,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { RosterPart } from './RosterPart'
 import type { RosterGroup } from './teamGroups'
 
-const SHOWN_ON_HOVER = 'hidden group-hover/row:inline-flex group-has-[:focus-visible]/row:inline-flex [@media(hover:none)]:hidden'
+const SHOWN_ON_HOVER_CLS = 'hidden group-hover/row:inline-flex group-has-[:focus-visible]/row:inline-flex [@media(hover:none)]:hidden'
 
 /**
  * One team's header in the full roster: its name and the fold arrow. The whole
@@ -36,6 +36,7 @@ export default function TeamGroupHeader({
       <div className="group/row relative flex items-center gap-2 h-7 mt-1 pl-2.5 pr-8 text-[12px] text-muted select-none">
         {/* Its hit area is the whole row, the arrow included. */}
         <button
+          /* focus-cue-ok: the ring is on the button's own ::after, which covers the whole row (`focus-visible:after:outline-accent`), not on the name alone. */
           type="button"
           onClick={onToggle}
           aria-expanded={!collapsed}
@@ -49,13 +50,13 @@ export default function TeamGroupHeader({
         >
           {name}
         </button>
-        <span className={cn(SHOWN_ON_HOVER, 'shrink-0 text-[11px] tabular-nums')}>{count}</span>
+        <span className={cn(SHOWN_ON_HOVER_CLS, 'shrink-0 text-[11px] tabular-nums')}>{count}</span>
         {group.team && !selected && (
           <button
             type="button"
             onClick={onOpen}
             aria-label={openLabel}
-            className={cn(SHOWN_ON_HOVER, 'relative z-10 ml-auto shrink-0 rounded px-1 py-0.5 text-[11px] text-accent bg-transparent border-none cursor-pointer hover:underline focus-ring')}
+            className={cn(SHOWN_ON_HOVER_CLS, 'relative z-10 ml-auto shrink-0 rounded px-1 py-0.5 text-[11px] text-accent bg-transparent border-none cursor-pointer hover:underline focus-ring')}
             data-testid="team-group-open"
           >
             {t('pages.membersPage.team_open')}
