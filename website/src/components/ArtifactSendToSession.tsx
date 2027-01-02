@@ -61,7 +61,8 @@ export function useArtifactSendToSession({ name, slug, active, onSend, beforeSen
   const prompt = artifactReferencePrompt(name, slug)
   const handOff = (slotKey: string) => {
     const merged = mergeIntoDraft(loadDrafts()[slotKey], prompt)
-    onSend({ path: '/chat', slotKey, prefill: { slotKey, prompt: merged, append: prompt } })
+    // Split View may not hold this session, and a pane of it shows no prefill: the main window leaves it.
+    onSend({ path: '/chat', slotKey, leaveSplit: true, prefill: { slotKey, prompt: merged, append: prompt } })
   }
   const handOffToNew = async (recheck: (go: () => void) => void) => {
     setCreating(true)
