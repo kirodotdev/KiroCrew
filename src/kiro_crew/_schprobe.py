@@ -8,6 +8,8 @@ import time
 PROBE: dict[str, float] = {}
 #: Name -> count for the current call.
 COUNTS: dict[str, int] = {}
+#: Name -> any JSON value for the current call (probe step 2: memo bytes, result keys).
+EXTRA: dict[str, object] = {}
 
 
 def now() -> tuple[float, float]:

@@ -216,7 +216,46 @@ jobs:
           KIROCREW_SKIP_MODEL_DOWNLOAD: ""
         run: .venv/bin/python test/perf/tool_concurrency/make_store.py "$BENCH_BASE/store"
 
-      - name: Run the bench
+      # Probe step 2 (throwaway): the usual bench run is replaced by the two probe
+      # parts below (test/perf/tool_concurrency/sch_probe.py). Each run of the script
+      # is one fresh gateway; every output goes to out/probe-*/ and is uploaded.
+      # Question A: 20 made-up recent chats of 1, 5 and 20 MB, on the branch as is
+      # (main) and with the fix 2 prototype (fix2), timed at x1 and x20. Level 5 is
+      # left out and the 20 MB pass makes fewer calls, to keep the job near an hour.
+      - name: "Probe A: big recent chats, main and fix2"
+        env:
+          HOME: ${{ env.BENCH_BASE }}/home
+          KIROCREW_HOME: ${{ env.BENCH_BASE }}/crew
+          KIRO_HOME: ${{ env.BENCH_BASE }}/kiro
+          TMPDIR: ${{ env.BENCH_BASE }}/tmp
+          BENCH_WAIT: "1500"
+        run: |
+          set -o pipefail
+          out="$BENCH_BASE/out/probe-a"
+          mkdir -p "$out"
+          echo "cores $(nproc); load $(cut -d' ' -f1-3 /proc/loadavg); $(free -m | sed -n 2p)"
+          status=0
+          for mb in 1 5 20; do
+            if [ "$mb" = 20 ]; then calls=4; rounds=1; else calls=10; rounds=2; fi
+            for arm in main fix2; do
+              name="a-${mb}mb-${arm}"
+              echo "::group::$name"
+              .venv/bin/python test/perf/tool_concurrency/sch_probe.py --part A --name "$name" \
+                --store-copy "$BENCH_BASE/store/memory.db" \
+                --member slack-bench --store member-slack-bench \
+                --models "$BENCH_BASE/crew/models" --out-dir "$out" \
+                --sessions 1000 --big 20 --big-mb "$mb" --arm "$arm" \
+                --x1-calls "$calls" --x20-rounds "$rounds" 2>&1 | tee "$out/run-$name.log" || status=1
+              echo "load $(cut -d' ' -f1-3 /proc/loadavg); $(free -m | sed -n 2p)"
+              echo "::endgroup::"
+            done
+          done
+          exit $status
+
+      # Question B: index lag after a gateway start on 1,000 and 5,000 chats with no
+      # index, then after a restart, then after a schema bump; one search every 5 s.
+      - name: "Probe B: index lag"
+        if: ${{ !cancelled() }}
         env:
           HOME: ${{ env.BENCH_BASE }}/home
           KIROCREW_HOME: ${{ env.BENCH_BASE }}/crew
@@ -224,24 +263,21 @@ jobs:
           TMPDIR: ${{ env.BENCH_BASE }}/tmp
         run: |
           set -o pipefail
-          result="$BENCH_BASE/out/result-${{ matrix.run }}.json"
-          echo "cores $(nproc); load $(cut -d' ' -f1-3 /proc/loadavg)"
-          .venv/bin/python test/perf/tool_concurrency/bench.py \
-            --store-copy "$BENCH_BASE/store/memory.db" \
-            --member slack-bench --store member-slack-bench \
-            --models "$BENCH_BASE/crew/models" --index-mode on \
-            --shapes per-session --levels 1,5,20 \
-            --tools nothing_to_do,search_chat_history \
-            --out "$result" 2>&1 | tee "$BENCH_BASE/out/bench-${{ matrix.run }}.log"
-          echo "load after $(cut -d' ' -f1-3 /proc/loadavg)"
-          if [ ! -s "$result" ]; then
-            echo "::error::the bench wrote no result"
-            exit 1
-          fi
-          if grep -q '"harness_error"' "$result"; then
-            echo "::error::the bench could not measure every tool; see the summary"
-            exit 1
-          fi
+          out="$BENCH_BASE/out/probe-b"
+          mkdir -p "$out"
+          status=0
+          for n in 1000 5000; do
+            name="b-${n}"
+            echo "::group::$name"
+            .venv/bin/python test/perf/tool_concurrency/sch_probe.py --part B --name "$name" \
+              --store-copy "$BENCH_BASE/store/memory.db" \
+              --member slack-bench --store member-slack-bench \
+              --models "$BENCH_BASE/crew/models" --out-dir "$out" \
+              --sessions "$n" --sample-secs 3 --search-secs 5 --lag-limit 900 \
+              2>&1 | tee "$out/run-$name.log" || status=1
+            echo "::endgroup::"
+          done
+          exit $status
 
       - name: Write this run's table
         if: always()
@@ -263,7 +299,8 @@ jobs:
   report:
     name: Tool concurrency table (all runs)
     needs: bench
-    if: always()
+    # Probe step 2: no bench result to table; read the artifacts with an2.py.
+    if: ${{ false }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

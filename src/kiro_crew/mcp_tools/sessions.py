@@ -60,6 +60,46 @@ def _probe_index_size() -> dict[str, int]:
         found["idx_error"] = len(str(exc))
     return found
 
+
+# Probe step 2 (never merged). Fix 2 prototype: one search log per MCP server
+# process, switched on by SCHPROBE_FIX2=1 in the server's environment or by a file
+# ``<sessions>/.schprobe-fix2`` (the gateway does not pass every variable through
+# to a session's MCP server, so the bench writes the file). Read once per process.
+_PROBE_FIX2: list[bool] = []
+_PROBE_SEARCH_LOGS: dict[Path, ConversationLog] = {}
+
+
+def _probe_fix2() -> bool:
+    if not _PROBE_FIX2:
+        on = _probe_os.environ.get("SCHPROBE_FIX2") == "1"
+        try:
+            on = on or (_sessions_dir() / ".schprobe-fix2").is_file()
+        except Exception:  # noqa: BLE001 - probe only
+            pass
+        _PROBE_FIX2.append(on)
+    return _PROBE_FIX2[0]
+
+
+def _probe_search_log() -> ConversationLog:
+    directory = _sessions_dir()
+    log = _PROBE_SEARCH_LOGS.get(directory)
+    if log is None:
+        log = _PROBE_SEARCH_LOGS[directory] = _ScanListedLog()
+    return log
+
+
+def _probe_memory() -> dict[str, int]:
+    found: dict[str, int] = {}
+    try:
+        with open("/proc/self/status", encoding="ascii") as f:
+            for line in f:
+                name, _, value = line.partition(":")
+                if name in ("VmRSS", "VmHWM"):
+                    found[name.lower() + "_kb"] = int(value.split()[0])
+    except OSError:
+        pass
+    return found
+
 from kiro_crew import mcp_core
 from kiro_crew.context_assembly.replay import REPLAY_ROLES
 from kiro_crew.history import ConversationLog, TranscriptBusy, TranscriptWithheld
@@ -381,6 +421,17 @@ def _release_search_log(cl: ConversationLog) -> None:
     connection. Only stores already opened are closed: reading the projection's
     properties would open one just to close it.
     """
+    # Probe step 2: what the fold and snippet memos hold when the call ends.
+    extra = _schprobe.EXTRA
+    extra["fold_bytes"] = cl._folded_cache._bytes
+    extra["fold_entries"] = len(cl._folded_cache._data)
+    extra["fold_refused"] = cl._folded_cache._refused
+    extra["snip_bytes"] = cl._snippet_cache._bytes
+    if _probe_fix2():
+        # Fix 2 prototype: the log is kept for the process, so its fold and snippet
+        # memos and its open index stay for the next call. Parsed rows still go.
+        forget_parsed_rows(cl)
+        return
     cl._folded_cache.clear()
     cl._snippet_cache.clear()
     forget_parsed_rows(cl)
@@ -395,7 +446,9 @@ def search_chat_history(name: str, args: dict[str, Any]) -> str:
 
     _PROBE.clear()
     _schprobe.COUNTS.clear()
+    _schprobe.EXTRA.clear()
     _PROBE_CALLS[0] += 1
+    t0 = _probe_time.time()
     polls = history_locks.PROBE_POLLS[0]
     io = _probe_io()
     modules = len(_probe_sys.modules)
@@ -409,7 +462,12 @@ def search_chat_history(name: str, args: dict[str, Any]) -> str:
         row = {
             "pid": _probe_os.getpid(),
             "call": _PROBE_CALLS[0],
+            "t0": t0,
             "t": _probe_time.time(),
+            "fix2": _probe_fix2(),
+            "query": str((args or {}).get("query", ""))[:200],
+            **_probe_memory(),
+            **_schprobe.EXTRA,
             "load1": _probe_os.getloadavg()[0],
             "process_cpu_ms": (_probe_time.process_time() - cpu) * 1e3,
             "polls": history_locks.PROBE_POLLS[0] - polls,
@@ -461,7 +519,7 @@ def _search_chat_history(name: str, args: dict[str, Any]) -> str:
         if before_epoch is None:
             return "Invalid 'before' date — use a real calendar date (YYYY-MM-DD)."
 
-    cl = _ScanListedLog()
+    cl = _probe_search_log() if _probe_fix2() else _ScanListedLog()
     # Default scoping: confine to the caller's workspace (fail-closed — unset
     # buckets to "default"). all_workspaces opts out.
     current_ws: str | None = None if all_workspaces else mcp_core._caller_workspace(cl, session_key)
@@ -570,6 +628,11 @@ def _search_chat_history(name: str, args: dict[str, Any]) -> str:
                 break
     finally:
         release_start = _probe_now()
+        # Probe step 2: what this call returns, to compare the two arms.
+        _schprobe.EXTRA["result_count"] = len(results) if "results" in locals() else -1
+        _schprobe.EXTRA["result_keys"] = (
+            [r["session_key"] for r in results] if "results" in locals() else []
+        )
         _release_search_log(cl)
         _probe_mark("release", release_start)
 
