@@ -16,6 +16,7 @@ import type { MemoryMode } from '../../components/MemoryModeChip'
 import { memoryModeAllowsCrewMode, runsCrewMode } from '../../lib/crewMode'
 import { commitSlotSuccession, forgetSlotSuccession, recordSlotSuccession } from '../../utils/slotSuccession'
 import { holdSlotUploadFailure, takeSlotUploadFailure } from '../../utils/slotUploadFailures'
+import { holdSlotUploadHint, takeSlotUploadHint } from '../../utils/slotUploadHints'
 import { writePaneDraft, type PaneDraft } from '../../utils/chatPaneDrafts'
 import { carryComposerDraft, type DraftCarryStores } from './composerDraftCarry'
 
@@ -180,6 +181,9 @@ export async function runMemorySwitch(
   commitSlotSuccession(from)
   const heldFailure = takeSlotUploadFailure(from)
   if (heldFailure) holdSlotUploadFailure(next, heldFailure)
+  // A refusal held for `from` moves too, and its Upload anyway now sends there.
+  const heldHint = takeSlotUploadHint(from)
+  if (heldHint) holdSlotUploadHint(next, { message: heldHint.message, offer: heldHint.offer && { ...heldHint.offer, target: next } })
   handOverComposerUploads(from, next)
   const late = [...(c.fileDrafts.current[from] ?? []), ...takeComposerArrivals(from)]
     .filter((p, i, all) => !carriedFiles.includes(p) && all.indexOf(p) === i)

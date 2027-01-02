@@ -10,7 +10,7 @@
  *  - an OVERSIZE pasted image is rejected with the same user-visible error
  *    a picked oversize file gets, and never reaches the server
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { ReactNode } from 'react'
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react'
 import type { RootState } from '../store'
@@ -19,9 +19,10 @@ import { MemoryRouter } from 'react-router-dom'
 import { configureStore } from '@reduxjs/toolkit'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ThemeProvider } from '../hooks/useTheme'
-import chatReducer from '../store/chatSlice'
+import chatReducer, { setActiveSlot } from '../store/chatSlice'
 import dashboardReducer from '../store/dashboardSlice'
 import notificationsReducer from '../store/notificationsSlice'
+import { clearSlotUploadFailures } from '../utils/slotUploadFailures'
 
 vi.mock('react-virtuoso', () => ({
   Virtuoso: ({ data, itemContent }: { data?: unknown[]; itemContent: (index: number, item: unknown) => ReactNode }) => (
@@ -43,6 +44,7 @@ vi.mock('../api/client', () => ({
     uploadFiles: vi.fn().mockResolvedValue({ paths: ['/uploads/x.png'] }),
     // The composer pre-checks a paste against the served limit once this answers.
     dashboardConfig: vi.fn().mockResolvedValue({ upload_max_mb: 100 }),
+    patchConfig: vi.fn().mockResolvedValue({}),
     screenshot: vi.fn().mockResolvedValue({ path: null }),
     createChatSlot: vi.fn().mockResolvedValue({ key: 'new-slot', title: 'new-slot', messages: 0, running: false }),
     setSlotColor: vi.fn().mockResolvedValue({ ok: true }),
@@ -125,9 +127,19 @@ function oversizeImage(): File {
   return f
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   sessionStorage.clear()
   localStorage.clear()
+  // Every test starts from the same served limit and upload answer, whatever
+  // order the tests run in: a test that changed either must not decide another's.
+  const { api } = await import('../api/client')
+  vi.mocked(api.uploadFiles).mockReset().mockResolvedValue({ paths: ['/uploads/x.png'] } as never)
+  vi.mocked(api.dashboardConfig).mockReset().mockResolvedValue({ upload_max_mb: 100 } as never)
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+  clearSlotUploadFailures()
 })
 
 describe('ChatPage clipboard image paste', () => {
@@ -159,14 +171,139 @@ describe('ChatPage clipboard image paste', () => {
     const big = oversizeImage()
     await act(async () => { pasteImage(screen.getByLabelText('Message input'), big) })
 
-    // Exactly the file_too_large banner a picked oversize file produces —
+    // Exactly the file_over_upload_limit hint a picked oversize file produces —
     // resolved through the same i18n path the component uses, so the
     // surfaces cannot drift.
     const { i18nT } = await import('../i18n/t')
-    const expected = i18nT('pages.chatPage.file_too_large', { name: 'huge.png', max: 100 })
+    const expected = i18nT('pages.chatPage.file_over_upload_limit', { name: 'huge.png', max: 100 })
     expect(expected).toContain('huge.png') // guard: key resolved, not echoed
     expect(expected).toContain('100 MB')
     await waitFor(() => expect(screen.getByText(expected)).toBeTruthy())
     expect(api.uploadFiles).not.toHaveBeenCalled()
+  })
+
+  it('offers Upload anyway for an oversize paste and sends it once, into the same chat', async () => {
+    const { api } = await import('../api/client')
+    vi.mocked(api.uploadFiles).mockClear()
+    vi.mocked(api.patchConfig).mockClear()
+    vi.mocked(api.dashboardConfig).mockResolvedValue({ upload_max_mb: 100, upload_anyway_max_mb: 512 } as never)
+    try {
+      const store = makeStore('slot-a', [{ key: 'slot-a' }])
+      await renderAndWaitForInput(store)
+      await waitFor(() => expect(api.dashboardConfig).toHaveBeenCalled())
+      await new Promise(r => setTimeout(r, 0))
+
+      const big = oversizeImage()
+      await act(async () => { pasteImage(screen.getByLabelText('Message input'), big) })
+      const anyway = await screen.findByRole('button', { name: 'Upload anyway' })
+      expect(api.uploadFiles).not.toHaveBeenCalled()
+
+      await act(async () => { fireEvent.click(anyway) })
+      await waitFor(() => expect(api.uploadFiles).toHaveBeenCalledTimes(1))
+      const [sent, , , opts] = vi.mocked(api.uploadFiles).mock.calls[0]
+      expect(sent).toEqual([big])
+      expect(opts).toEqual({ overLimit: true })
+      // A one-off: the limit itself is not changed.
+      expect(api.patchConfig).not.toHaveBeenCalled()
+      expect(screen.queryByTestId('upload-anyway')).toBeNull()
+    } finally {
+      vi.mocked(api.dashboardConfig).mockResolvedValue({ upload_max_mb: 100 } as never)
+    }
+  })
+
+  it('keeps a late oversize offer with the chat where the file was picked', async () => {
+    const { api } = await import('../api/client')
+    let resolveConfig!: (value: { upload_max_mb: number; upload_anyway_max_mb: number }) => void
+    const config = new Promise<{ upload_max_mb: number; upload_anyway_max_mb: number }>(resolve => { resolveConfig = resolve })
+    vi.mocked(api.dashboardConfig).mockReturnValue(config as never)
+
+    const store = makeStore('slot-a', [{ key: 'slot-a' }, { key: 'slot-b' }])
+    await renderAndWaitForInput(store)
+    await waitFor(() => expect(api.dashboardConfig).toHaveBeenCalledTimes(1))
+
+    const big = oversizeImage()
+    await act(async () => { pasteImage(screen.getByLabelText('Message input'), big) })
+    expect(screen.getByRole('button', { name: 'Cancel uploading huge.png' })).toBeTruthy()
+    expect(api.uploadFiles).not.toHaveBeenCalled()
+
+    act(() => { store.dispatch(setActiveSlot('slot-b')) })
+    await act(async () => {
+      resolveConfig({ upload_max_mb: 100, upload_anyway_max_mb: 512 })
+      await config
+      await Promise.resolve()
+    })
+    expect(screen.queryByRole('button', { name: 'Upload anyway' })).toBeNull()
+
+    act(() => { store.dispatch(setActiveSlot('slot-a')) })
+    const anyway = await screen.findByRole('button', { name: 'Upload anyway' })
+    const { i18nT } = await import('../i18n/t')
+    expect(screen.getByText(i18nT('pages.chatPage.file_over_upload_limit', { name: 'huge.png', max: 100 }))).toBeTruthy()
+
+    await act(async () => { fireEvent.click(anyway) })
+    await waitFor(() => expect(api.uploadFiles).toHaveBeenCalledTimes(1))
+    const [sent, , , opts] = vi.mocked(api.uploadFiles).mock.calls[0]
+    expect(sent).toEqual([big])
+    expect(opts).toEqual({ overLimit: true })
+  })
+
+  it('keeps an unavailable limit notice out of the chat switched to during the wait', async () => {
+    const { api } = await import('../api/client')
+    vi.mocked(api.dashboardConfig).mockReturnValue(new Promise(() => {}) as never)
+
+    const store = makeStore('slot-a', [{ key: 'slot-a' }, { key: 'slot-b' }])
+    await renderAndWaitForInput(store)
+    await waitFor(() => expect(api.dashboardConfig).toHaveBeenCalledTimes(1))
+    vi.useFakeTimers()
+
+    const file = new File(['px'], 'screenshot.png', { type: 'image/png' })
+    await act(async () => { pasteImage(screen.getByLabelText('Message input'), file) })
+    expect(api.uploadFiles).not.toHaveBeenCalled()
+    act(() => { store.dispatch(setActiveSlot('slot-b')) })
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
+    expect(api.uploadFiles).toHaveBeenCalledTimes(1)
+    const { i18nT } = await import('../i18n/t')
+    expect(screen.queryByText(i18nT('pages.chatPage.upload_limit_unavailable'))).toBeNull()
+  })
+
+  it('says nothing about unread limits when every file was cancelled during the wait', async () => {
+    const { api } = await import('../api/client')
+    vi.mocked(api.dashboardConfig).mockReturnValue(new Promise(() => {}) as never)
+
+    const store = makeStore('slot-a', [{ key: 'slot-a' }])
+    await renderAndWaitForInput(store)
+    await waitFor(() => expect(api.dashboardConfig).toHaveBeenCalledTimes(1))
+    vi.useFakeTimers()
+
+    const file = new File(['px'], 'screenshot.png', { type: 'image/png' })
+    await act(async () => { pasteImage(screen.getByLabelText('Message input'), file) })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Cancel uploading screenshot.png' })) })
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
+    expect(api.uploadFiles).not.toHaveBeenCalled()
+    const { i18nT } = await import('../i18n/t')
+    expect(screen.queryByText(i18nT('pages.chatPage.upload_limit_unavailable'))).toBeNull()
+  })
+
+  it('refuses the reported 512.02 MB recording before sending it, naming 512 MB', async () => {
+    const { api } = await import('../api/client')
+    vi.mocked(api.uploadFiles).mockClear()
+    vi.mocked(api.dashboardConfig).mockResolvedValue({ upload_max_mb: 100, video_upload_max_mb: 512, video_upload_anyway_max_mb: 4096 } as never)
+    try {
+      const store = makeStore('slot-a', [{ key: 'slot-a' }])
+      await renderAndWaitForInput(store)
+      await waitFor(() => expect(api.dashboardConfig).toHaveBeenCalled())
+      await new Promise(r => setTimeout(r, 0))
+
+      const video = new File(['x'], 'GMT-recording.mp4', { type: 'video/mp4' })
+      Object.defineProperty(video, 'size', { value: 536_892_409 })
+      await act(async () => { pasteImage(screen.getByLabelText('Message input'), video) })
+      const { i18nT } = await import('../i18n/t')
+      await waitFor(() => expect(screen.getByText(i18nT('pages.chatPage.file_over_upload_limit', { name: 'GMT-recording.mp4', max: 512 }))).toBeTruthy())
+      expect(screen.getByRole('button', { name: 'Upload anyway' })).toBeTruthy()
+      expect(api.uploadFiles).not.toHaveBeenCalled()
+    } finally {
+      vi.mocked(api.dashboardConfig).mockResolvedValue({ upload_max_mb: 100 } as never)
+    }
   })
 })

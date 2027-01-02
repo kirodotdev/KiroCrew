@@ -10,7 +10,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
-vi.mock('../api/client', () => ({ api: { uploadToDirectory: vi.fn() } }))
+vi.mock('../api/client', () => ({ api: { uploadToDirectory: vi.fn(), dashboardConfig: vi.fn() } }))
 
 import { api } from '../api/client'
 import { useDirectoryUpload } from '../pages/chat/useDirectoryUpload'
@@ -19,11 +19,25 @@ const PROJECT_DIR = '/repo'
 const REAL_PROJECT_DIR = '/private/repo'
 const TARGET_DIR = '/repo/dir'
 
+function sized(name: string, mb: number): File {
+  const file = new File(['x'], name)
+  Object.defineProperty(file, 'size', { value: mb * 1024 * 1024 })
+  return file
+}
+
 function Harness({ projectDir = PROJECT_DIR, rootDir }: { projectDir?: string; rootDir?: string }) {
-  const { uploadFiles, pickAndUpload, progress, error, dismissError, success, dismissSuccess, fileInput } =
+  const { uploadFiles, pickAndUpload, progress, error, dismissError, success, dismissSuccess, fileInput, oversize, uploadAnyway } =
     useDirectoryUpload(projectDir, rootDir)
   return (
     <div>
+      <button
+        data-testid="upload-big"
+        onClick={() => void uploadFiles(TARGET_DIR, [sized('small.txt', 1), sized('clip.mp4', 300), sized('huge.zip', 600)])}
+      >
+        upload big
+      </button>
+      {oversize && <div data-testid="oversize">{oversize.message}</div>}
+      {oversize?.anyway && <button data-testid="anyway" onClick={uploadAnyway}>anyway</button>}
       <button
         data-testid="upload"
         onClick={() => void uploadFiles(TARGET_DIR, [new File(['x'], 'a.txt', { type: 'text/plain' })])}
@@ -80,6 +94,8 @@ function mount(projectDir = PROJECT_DIR, rootDir?: string) {
 
 beforeEach(() => {
   vi.mocked(api.uploadToDirectory).mockReset()
+  // No limit served unless a test serves one, so the size check passes.
+  vi.mocked(api.dashboardConfig).mockReset().mockResolvedValue({} as never)
 })
 
 describe('useDirectoryUpload — uploadFiles', () => {
@@ -265,6 +281,50 @@ function deferUpload(): (value: UploadResult) => void {
 }
 
 const OK: UploadResult = { ok: true, path: `${TARGET_DIR}/a.txt`, name: 'a.txt' }
+
+describe('useDirectoryUpload — the size check before upload', () => {
+  const ok = (name: string) => ({ ok: true as const, path: `${TARGET_DIR}/${name}`, name })
+
+  it('holds back files over the limit, video included, and sends the rest', async () => {
+    vi.mocked(api.dashboardConfig).mockResolvedValue({ upload_max_mb: 100, upload_anyway_max_mb: 512 } as never)
+    vi.mocked(api.uploadToDirectory).mockImplementation(async (_dir, file) => ok(file.name))
+    mount()
+    fireEvent.click(screen.getByTestId('upload-big'))
+    // huge.zip is past what Upload anyway accepts, so the hint names it and that ceiling.
+    await waitFor(() => expect(screen.getByTestId('oversize')).toHaveTextContent('huge.zip is larger than 512 MB, the most that can be uploaded here.'))
+    await waitFor(() => expect(api.uploadToDirectory).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(api.uploadToDirectory).mock.calls[0][1].name).toBe('small.txt')
+    // huge.zip is past what Upload anyway accepts, so the set offers none.
+    expect(screen.queryByTestId('anyway')).toBeNull()
+  })
+
+  it('sends the held-back files once past the limit on Upload anyway', async () => {
+    vi.mocked(api.dashboardConfig).mockResolvedValue({ upload_max_mb: 100, upload_anyway_max_mb: 1024 } as never)
+    vi.mocked(api.uploadToDirectory).mockImplementation(async (_dir, file) => ok(file.name))
+    mount()
+    fireEvent.click(screen.getByTestId('upload-big'))
+    await waitFor(() => expect(screen.getByTestId('anyway')).toBeInTheDocument())
+    expect(screen.getByTestId('oversize')).toHaveTextContent('clip.mp4 is larger than the 100 MB upload limit.')
+    await waitFor(() => expect(api.uploadToDirectory).toHaveBeenCalledTimes(1))
+    fireEvent.click(screen.getByTestId('anyway'))
+    await waitFor(() => expect(api.uploadToDirectory).toHaveBeenCalledTimes(3))
+    const anywayCalls = vi.mocked(api.uploadToDirectory).mock.calls.slice(1)
+    expect(anywayCalls.map(c => [c[1].name, c[2]])).toEqual([
+      ['clip.mp4', { overLimit: true }],
+      ['huge.zip', { overLimit: true }],
+    ])
+    expect(screen.queryByTestId('oversize')).toBeNull()
+  })
+
+  it('sends everything when the limits cannot be read, leaving the check to the server', async () => {
+    vi.mocked(api.dashboardConfig).mockRejectedValue(new Error('HTTP 502'))
+    vi.mocked(api.uploadToDirectory).mockImplementation(async (_dir, file) => ok(file.name))
+    mount()
+    fireEvent.click(screen.getByTestId('upload-big'))
+    await waitFor(() => expect(api.uploadToDirectory).toHaveBeenCalledTimes(3))
+    expect(screen.queryByTestId('oversize')).toBeNull()
+  })
+})
 
 describe('useDirectoryUpload — progress and success', () => {
   it('shows the uploading file while its upload runs and drops the line when it ends', async () => {

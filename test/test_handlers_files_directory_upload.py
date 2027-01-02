@@ -536,6 +536,30 @@ async def test_size_limit_is_enforced(tmp_path: Path, mock_sel, monkeypatch) -> 
 
 
 @pytest.mark.asyncio
+async def test_upload_anyway_lifts_the_limit_up_to_its_ceiling(
+    tmp_path: Path, mock_sel, monkeypatch
+) -> None:
+    """The Files panel's "Upload anyway" (``over_limit=1``) lifts the configured
+    limit for one request, to the buffered ceiling and no further. Scaled down."""
+    monkeypatch.setattr("kiro_crew.dashboard.handlers.files.upload_max_bytes", lambda: 8)
+    monkeypatch.setattr("kiro_crew.dashboard.handlers.files.UPLOAD_ANYWAY_MAX_BYTES", 32)
+    async with TestClient(TestServer(_make_app())) as client:
+
+        async def send(name: str, size: int, over_limit: bool) -> int:
+            form = aiohttp.FormData()
+            form.add_field("file", b"x" * size, filename=name, content_type="text/plain")
+            params = {"dir": str(tmp_path), **({"over_limit": "1"} if over_limit else {})}
+            resp = await client.post("/api/directory-upload", params=params, data=form)
+            return resp.status
+
+        assert await send("one.txt", 20, over_limit=False) == 413
+        assert await send("one.txt", 20, over_limit=True) == 200
+        assert await send("two.txt", 40, over_limit=True) == 413
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["one.txt"]
+    assert (tmp_path / "one.txt").stat().st_size == 20
+
+
+@pytest.mark.asyncio
 async def test_content_signature_mismatch_is_rejected(tmp_path: Path, mock_sel) -> None:
     """A ``.png`` extension whose bytes are not really PNG is refused
     (CWE-434) — the same magic-byte gate ``api_upload_file`` applies."""

@@ -272,6 +272,30 @@ describe('GrillCard', () => {
     expect(upload.fn).not.toHaveBeenCalled()
   })
 
+  it('holds back an oversize picture with Upload anyway, which sends it once past the limit', async () => {
+    const { api } = await import('../api/client')
+    const { queryClient } = await import('../api/queryClient')
+    queryClient.removeQueries({ queryKey: ['dashboardConfig'] })
+    const config = vi.spyOn(api, 'dashboardConfig').mockResolvedValue({ upload_max_mb: 100, upload_anyway_max_mb: 512 } as never)
+    try {
+      upload.fn.mockResolvedValue({ paths: ['/up/big.png'], resized: [], resizedByPath: {} })
+      render(<GrillCard grill={GRILL} slotKey="s1" />)
+      const big = new File(['x'], 'big.png', { type: 'image/png' })
+      Object.defineProperty(big, 'size', { value: 150 * 1024 * 1024 })
+      fireEvent.change(screen.getByTestId('grill-card-file-input'), { target: { files: [big] } })
+      await waitFor(() => expect(screen.getByTestId('grill-card-upload-hint')).toHaveTextContent('big.png is larger than the 100 MB upload limit.'))
+      expect(upload.fn).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByRole('button', { name: 'Upload anyway' }))
+      await waitFor(() => expect(screen.getByTestId('grill-card-files').textContent).toContain('big.png'))
+      expect(upload.fn).toHaveBeenCalledTimes(1)
+      expect(upload.fn.mock.calls[0][3]).toEqual({ overLimit: true })
+      expect(screen.queryByTestId('grill-card-upload-hint')).toBeNull()
+    } finally {
+      config.mockRestore()
+      queryClient.removeQueries({ queryKey: ['dashboardConfig'] })
+    }
+  })
+
   it('drops a removed picture before Start', async () => {
     upload.fn.mockResolvedValue({ paths: ['/up/a.png', '/up/b.png'], resized: [], resizedByPath: {} })
     render(<GrillCard grill={GRILL} slotKey="s1" />)

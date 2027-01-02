@@ -449,7 +449,7 @@ export function useComposerDraftLifecycle({
   const { drafts, fileDrafts, pasteDrafts, sessionRefDrafts, pickedFileTokens, saveDraftsTimer, saveDraftsDebounced, flushDrafts } = stores
   const {
     stagedNowRef, pendingFilesRef, pasteBlocksRef, pendingSessionsRef,
-    setPendingFiles, setPasteBlocks, setPendingSessions, setUploadError, setUploadHint,
+    setPendingFiles, setPasteBlocks, setPendingSessions, setUploadError,
   } = staging
   // Persist the composer text against the slot it BELONGS to (composerSlotRef),
   // not the live activeSlot (see the composerSlotRef note in composerHost.ts).
@@ -654,7 +654,7 @@ export function useComposerDraftLifecycle({
     const heldFailure = takeSlotUploadFailure(activeSlot)
     if (heldFailure || heldFailureRef.current.slot !== activeSlot) heldFailureRef.current = { slot: activeSlot, message: heldFailure }
     setUploadError(heldFailureRef.current.message)
-    setUploadHint('')
+    // Upload hints are kept per slot (useComposerStaging).
     // A pane-level action failure ("Fork failed", "Could not read …") belongs to
     // the slot it happened in; carried over, it reads as the new slot's.
     setActionError(prev => prev?.preserveOnSwitch ? prev : null)
@@ -663,7 +663,7 @@ export function useComposerDraftLifecycle({
     // Refs and state setters: stable, so the effect still runs on a slot change only.
     drafts, fileDrafts, pasteDrafts, sessionRefDrafts, pickedFileTokens, prevSlot, stagedNowRef, lastCreatedActivationRef, inputRef,
     consumedPrefillRef, foregroundCreateIdRef, setPendingFiles, setPasteBlocks, setPendingSessions, knowledgeFetchRef,
-    setUploadError, setUploadHint, setActionError, setPrefillHint])
+    setUploadError, setActionError, setPrefillHint])
   // A failure held while this page already shows its chat (a request an earlier
   // page instance started, settling after the person came back) reports at once.
   useEffect(() => onSlotUploadFailureHeld(slot => {

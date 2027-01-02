@@ -697,9 +697,12 @@ class DashboardConfig:
             "Largest file, in megabytes, the dashboard accepts from the chat "
             "composer and the Knowledge upload (1-512). The Knowledge upload "
             "is also bounded by knowledge.max_ingest_file_mb. Video keeps its own "
-            "512 MB ceiling. A chat upload is held in memory while its type is "
-            "checked, so a large value costs gateway memory per upload. Takes "
-            "effect on the next upload; no restart.",
+            "512 MB ceiling. The chat composers and the Files panel check each "
+            "file before sending it, and a file over its limit gets an Upload "
+            "anyway button that sends it once, up to 512 MB, or 4096 MB for a "
+            "chat video, without changing this setting. A chat upload is held in "
+            "memory while its type is checked, so a large value costs gateway "
+            "memory per upload. Takes effect on the next upload; no restart.",
         ),
     )
     attachment_sheet_digest: bool = field(
