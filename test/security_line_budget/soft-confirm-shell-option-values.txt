@@ -1,0 +1,6 @@
++14
+Soft confirm read a shell's `-c` payload only when every word before `-c` was an
+option, so the value of `-o pipefail`, `-O extglob` or `--rcfile FILE` ended the walk and
+`bash -o pipefail -c '<held command>'` was not held. `_shell_payload` now steps over the
+values each option takes, counted by the deny floors' own
+`shell_normalizer_options._shell_option_value_count`.

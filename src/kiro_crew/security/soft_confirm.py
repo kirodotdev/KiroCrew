@@ -455,13 +455,27 @@ def _row_for(cat: _Catalog, cli: str, args: list[str]) -> Hit | None:
     return None
 
 
-def _shell_payload(args: list[str]) -> str | None:
-    """The ``-c`` payload of a shell's arguments (``-c``, ``-lc``, ``-ec`` ...), or None."""
+def _shell_payload(cli: str, args: list[str]) -> str | None:
+    """The ``-c`` payload of a shell's arguments (``-c``, ``-lc``, ``-ec`` ...), or None.
+
+    The options before ``-c`` are stepped over with the values they take, as the deny
+    floors count them (``shell_normalizer_options._shell_option_value_count``: the word
+    after ``-o``, ``-eo``, ``+O`` or ``--rcfile``). ``-c`` is checked first, also where a
+    value is due, so every payload main read is still read.
+    """
+    from .shell_normalizer_options import _shell_option_value_count
+
+    skip = 0
     for at, arg in enumerate(args):
         if _SHELL_C_RE.fullmatch(arg):
             return args[at + 1] if at + 1 < len(args) else None
-        if not arg.startswith("-"):
+        if skip:
+            skip -= 1
+            continue
+        if not arg.startswith(("-", "+")):
             return None
+        if arg not in ("-", "--"):
+            skip = _shell_option_value_count(arg, bash_mode=cli in ("bash", "sh")) or 0
     return None
 
 
@@ -545,7 +559,7 @@ def _hits_of(cat: _Catalog, words: list[str], names: LineNames, depth: int) -> l
         return []
     nested = depth < _MAX_NESTING
     if cli in _SHELLS:
-        payload = _shell_payload(args)
+        payload = _shell_payload(cli, args)
         inner = names.payload()
         return _match(payload, depth + 1, inner) if payload is not None and nested else []
     if cli == "eval":

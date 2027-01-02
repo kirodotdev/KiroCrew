@@ -165,11 +165,35 @@ def test_text_that_only_mentions_a_command_is_not_held(command: str) -> None:
         "if true; then aws s3 rb s3://bucket; fi",
         "for b in a; do aws s3 rb s3://$b; done",
         "env -S 'aws s3 rb s3://bucket'",
+        "bash -o pipefail -c 'aws s3 rb s3://bucket'",
+        "bash -eo pipefail -c 'aws s3 rb s3://bucket'",
+        "bash -O extglob -c 'aws s3 rb s3://bucket'",
+        "bash +O extglob -c 'aws s3 rb s3://bucket'",
+        "bash --rcfile rc.sh -c 'aws s3 rb s3://bucket'",
+        "bash --norc -o pipefail -lc 'aws s3 rb s3://bucket'",
+        "zsh -oerrexit -o pipefail -c 'aws s3 rb s3://bucket'",
+        "ksh -oerrexit -c 'aws s3 rb s3://bucket'",
     ],
 )
 def test_wrapped_forms_are_held(command: str) -> None:
     row = soft_confirm.matching_row(command)
     assert row is not None and row.id == "aws-s3-rm-rb"
+
+
+@pytest.mark.parametrize(
+    ("cli", "args", "payload"),
+    [
+        ("bash", ["-o", "pipefail", "script.sh"], None),
+        ("bash", ["script.sh", "-c", "x"], None),
+        ("bash", ["-o", "-c", "x"], "x"),
+        ("bash", ["--", "-c", "x"], "x"),
+        ("bash", ["--init-file", "rc.sh", "-ec", "x"], "x"),
+        ("zsh", ["-oerrexit", "-c", "x"], "x"),
+    ],
+)
+def test_the_shell_payload_steps_over_option_values_only(cli, args, payload) -> None:
+    """``-c`` is read first, so every payload main read is still read."""
+    assert soft_confirm._shell_payload(cli, args) == payload
 
 
 @pytest.mark.parametrize(
