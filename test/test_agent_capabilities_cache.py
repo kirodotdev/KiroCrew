@@ -201,6 +201,40 @@ def test_a_walk_the_sensitive_path_gate_refused_is_incomplete(tmp_path, monkeypa
     assert short.changed()
 
 
+def test_a_long_root_list_is_answered_but_not_cached(monkeypatch, roots):
+    _patch_render(monkeypatch)
+    monkeypatch.setattr(handler, "_CATALOG_CACHE_MAX_PATHS", 2)
+    roots.extend([("", Path("/extra/skills"))] * 2)
+    walks = 0
+
+    def walk(_view, _session, _roots=None):
+        nonlocal walks
+        walks += 1
+        return _Snapshot("one")
+
+    monkeypatch.setattr(handler, "walk_skill_catalog", walk)
+
+    handler._catalog("project")
+    handler._catalog("project")
+    assert walks == 2
+    assert handler._CATALOG_CACHE == {}
+
+
+def test_removing_a_linked_skill_target_reads_as_changed(tmp_path):
+    root = _skill_tree(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "SKILL.md").write_text("# linked\n", encoding="utf-8")
+    (root / "linked").mkdir()
+    (root / "linked" / "SKILL.md").symlink_to(outside / "SKILL.md")
+    snapshot = _walk(root)
+    assert "kiro-user/linked" in snapshot.entries
+    assert not snapshot.changed()
+
+    (outside / "SKILL.md").unlink()
+    assert snapshot.changed()
+
+
 def test_a_later_visit_does_not_clear_a_failed_one(tmp_path, monkeypatch):
     # The same root listed under two prefixes: the first listing fails, the second
     # succeeds. The walk stays incomplete.

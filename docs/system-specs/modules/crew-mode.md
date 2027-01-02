@@ -1721,9 +1721,10 @@ the skill roots are the same list and `SkillCatalogSnapshot.changed()` finds no 
 directory changed. That check and the walk run outside the cache lock, and a walk that
 skipped a path it could not verify (a failed listing or resolve, a sensitive-path refusal,
 which a stalled path resolution also gives) is never cached. The walk covers exactly the
-root list the cache keys, a directory visited twice stays unverified if either visit failed,
-the cache keeps the 16 most recently read projects, and a walk over 4,096 skills or
-directories is answered without being cached. A `schedule.create` card's Undo deletes the schedule it made as a
+root list the cache keys, the folder a linked skill directory or `SKILL.md` points at is
+recorded too, a directory visited twice stays unverified if either visit failed,
+the cache keeps the 16 most recently read projects, and a walk over 4,096 skill roots,
+skills or directories is answered without being cached. A `schedule.create` card's Undo deletes the schedule it made as a
 compare-and-delete under the cron store lock (see
 [Cron Service](learn-cron-dashboard.md#cron-service-cronpy)): the live job is re-fingerprinted
 and removed only while it still matches what the card left, so an edit another tab lands

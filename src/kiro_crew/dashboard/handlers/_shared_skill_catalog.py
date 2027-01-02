@@ -158,6 +158,9 @@ def _collect_skills_under(
         if not _leaf_is_contained(entry_resolved, root_resolved, allow_leaf_symlink):
             continue
         _stamp(mtimes, entry, _dir_mtime_ns(entry))
+        if entry_resolved != entry:
+            # A linked skill directory: its target changes without the link's parent.
+            _stamp(mtimes, entry_resolved, _dir_mtime_ns(entry_resolved))
         skill_md = entry / "SKILL.md"
         if skill_md.is_file():
             try:
@@ -168,6 +171,9 @@ def _collect_skills_under(
             if _resolved_path_is_sensitive(target):
                 _skip_unverified(mtimes, entry)
                 continue
+            if target.parent != entry_resolved:
+                # A linked ``SKILL.md``: removing its target changes only that folder.
+                _stamp(mtimes, target.parent, _dir_mtime_ns(target.parent))
             # First root wins, matching _skill_key_roots precedence.
             out.setdefault(prefix + entry.relative_to(root).as_posix(), skill_md)
         else:

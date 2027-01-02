@@ -49,19 +49,25 @@ _CATALOG_LOCK = threading.Lock()
 _CATALOG_CACHE: dict[str, _CatalogEntry] = {}
 #: How many projects' catalogs the cache keeps.
 _CATALOG_CACHE_PROJECTS = 16
-#: The most skills, or directories a walk read, one cached catalog may hold. A
+#: The most skill roots, skills, or directories a walk read, one cached catalog may hold. A
 #: larger walk is answered as is and not cached, so its reads walk every time.
 _CATALOG_CACHE_MAX_PATHS = 4096
 #: The longest project path the cache keys; a longer one is answered uncached.
 _CATALOG_CACHE_MAX_KEY = 4096
 
 
-def _cacheable(project: str, snapshot: SkillCatalogSnapshot, rendered: dict[str, str]) -> bool:
+def _cacheable(
+    project: str,
+    roots: list[tuple[str, Path]],
+    snapshot: SkillCatalogSnapshot,
+    rendered: dict[str, str],
+) -> bool:
     # A walk that skipped a path it could not verify is never cached:
     # ``changed()`` would miss that path, so the short catalog would stick.
     return (
         snapshot.complete
         and len(project) <= _CATALOG_CACHE_MAX_KEY
+        and len(roots) <= _CATALOG_CACHE_MAX_PATHS
         and len(snapshot.dir_mtimes) <= _CATALOG_CACHE_MAX_PATHS
         and len(rendered) <= _CATALOG_CACHE_MAX_PATHS
     )
@@ -125,7 +131,7 @@ def _catalog(project: str) -> dict[str, str]:
                 continue
             if current is not None and current_fresh:
                 return _remember(walked, project, current[2])
-            if _cacheable(project, snapshot, rendered):
+            if _cacheable(project, roots, snapshot, rendered):
                 _publish(project, (roots, snapshot, rendered))
             return _remember(walked, project, rendered)
 
