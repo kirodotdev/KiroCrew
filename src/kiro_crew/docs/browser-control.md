@@ -130,11 +130,12 @@ The agent reads the words with the ordinary text read.
 When the agent reads a page, what a field marked as secret holds is left out: a
 password box, and a field whose name, id or autocomplete says it takes a password,
 passcode, one-time code, card code or token. The agent still sees that the field is
-there. A button, a link or a heading keeps its text whatever it is called (a hidden
+there. While such a field holds something, a text box the page built itself included, the
+agent takes no screenshot and its select and copy keys are refused; an empty one stops
+neither. A button, a link or a heading keeps its text whatever it is called (a hidden
 `value` on it is left out), and so do the choices a page's own select offers; the one it
 marks as chosen is left out, wherever the page lists the choices. It can miss a field: one the page does not mark this way is read like the
-rest of the page, and a script the agent runs with `js`, or a screenshot of a field
-the page built itself, can still show what it holds.
+rest of the page, and a script the agent runs with `js` can still show what it holds.
 
 An app's own agent works only on the pages you approved for that app. A frame from
 another page inside one of them is off limits too: the agent's clicks, scrolls, drags,
