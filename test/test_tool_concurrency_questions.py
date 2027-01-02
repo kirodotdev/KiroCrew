@@ -115,6 +115,20 @@ def test_a_recall_is_words_only_when_its_notice_says_so(agent):
     assert agent.recall_words_only(None) == {}
 
 
+def test_a_recall_counts_a_first_try_timeout_however_it_ended(agent):
+    answered = {"retrieval": {"facts": [], "episodes": []}}
+    # Answered on the second ask, timed out on both, a mode's text reply, an old tool.
+    assert agent.recall_first_try_timeout(_answer(json.dumps({**answered, "asked_twice": True})))
+    assert agent.recall_first_try_timeout(_answer(json.dumps({"error": "timed out twice: busy"})))
+    assert agent.recall_first_try_timeout(_answer("Error: Memory recall timed out twice.\nTook"))
+    assert agent.recall_first_try_timeout(
+        _answer(json.dumps({"error": "Memory recall timed out."}))
+    )
+    assert not agent.recall_first_try_timeout(_answer(json.dumps(answered)))
+    assert not agent.recall_first_try_timeout(_answer(json.dumps({"error": "reads are off"})))
+    assert not agent.recall_first_try_timeout(None)
+
+
 def test_a_write_names_its_round_and_a_search_keeps_its_question(bench):
     assert bench._tagged(bench.TOOLS["learn_add"], "learn_add-per-session-20-3")["rule"] == (
         "bench rule [learn_add-per-session-20-3]"

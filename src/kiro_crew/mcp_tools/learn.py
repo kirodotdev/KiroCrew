@@ -163,11 +163,45 @@ def _rateable(result: dict[str, Any]) -> bool:
     return False
 
 
+#: The route's answer when a recall ran out of its time (``memory_recall_deadline``).
+RECALL_TIMEOUT_CODE = "memory_recall_timeout"
+#: What the agent reads when the second ask ran out of time too: it must not read the
+#: error as "no memory".
+RECALL_BUSY = (
+    "Memory recall timed out twice: many memory searches are running at once. "
+    "This does not mean there is no memory; call memory_recall again in a minute."
+)
+#: The random pause before the second ask, so callers that timed out together do not
+#: all come back at once.
+RETRY_PAUSE_SECS = (0.5, 2.0)
+_sleep = time.sleep
+
+
+def _timed_out(result: Any) -> bool:
+    return isinstance(result, dict) and result.get("code") == RECALL_TIMEOUT_CODE
+
+
 def _timed_recall(params: dict[str, str], session: str) -> tuple[Any, float]:
     """The gateway's answer, and how many seconds the caller waited for it (the
-    time the request spent queued included)."""
+    time the request spent queued included).
+
+    A recall that ran out of time is asked once more after a short random pause. A
+    timed-out recall leaves nothing behind: its uses, receipts and decision are
+    committed only with an answer, so the second ask counts once. An answer to the
+    second ask carries ``asked_twice``; a second timeout answers :data:`RECALL_BUSY`.
+    """
+    import random
+
+    path = "/api/memory/recall?" + urlencode(params)
     started = _monotonic()
-    result = mcp_core._get("/api/memory/recall?" + urlencode(params), session_key=session)
+    result = mcp_core._get(path, session_key=session)
+    if _timed_out(result):
+        _sleep(random.uniform(*RETRY_PAUSE_SECS))  # nosec B311 -- a pause, not a secret
+        result = mcp_core._get(path, session_key=session)
+        if _timed_out(result):
+            result = {"error": RECALL_BUSY, "code": RECALL_TIMEOUT_CODE}
+        elif isinstance(result, dict) and "error" not in result:
+            result["asked_twice"] = True
     return result, _monotonic() - started
 
 
