@@ -337,6 +337,26 @@ class TestAcquire:
         assert not shared_nodes.is_placed("wf:r:0")
 
     @pytest.mark.asyncio
+    async def test_a_chat_flagged_while_the_step_opens_gets_a_dedicated_start(self, cfg):
+        class _Flagged(_Sessions):
+            retiring = False
+
+            def is_retiring(self, key: str) -> bool:
+                return self.retiring and key == PARENT
+
+            async def open_task_session(self, parent: str, key: str, **kwargs: Any):
+                opened = await super().open_task_session(parent, key, **kwargs)
+                self.retiring = True
+                return opened
+
+        sessions = _Flagged()
+        provider, _is_new, _resumed = await acquire_step_session(
+            sessions, "wf:1", parent_session_key=PARENT, agent=None, model=None, cwd=None
+        )
+        assert provider.tag == "dedicated"
+        assert sessions.destroyed == ["wf:1"]
+
+    @pytest.mark.asyncio
     async def test_an_open_that_took_its_own_dedicated_path_is_replaced(self, cfg):
         sessions = _Sessions()
         sessions.open_returns_dedicated = True

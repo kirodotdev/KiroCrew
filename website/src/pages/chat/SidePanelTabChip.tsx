@@ -7,7 +7,7 @@
  * this module never imports it.
  */
 import TabCloseMenu, { openTabCloseMenu } from '../../components/TabCloseMenu'
-import type { ReactNode } from 'react'
+import { useId, type ReactNode } from 'react'
 import { useLongPressReorder } from '../../hooks/useLongPressReorder'
 import { Reorder } from 'framer-motion'
 import { X } from 'lucide-react'
@@ -25,7 +25,7 @@ import { TAB_CHIP_ID_ATTR, TerminalTabTitle } from './SidePanelTabNav'
  *
  *  A component rather than inline JSX inside the map: each chip owns its own
  *  long-press drag state, and a hook cannot be called from a loop. */
-function DraggableTabItem({ tab, active, separator, instantLayout, onSelect, onClose, onCloseDirect, closeOthersDisabled, closeRightDisabled, onCloseOthers, onCloseRight, onCloseAll }: {
+function DraggableTabItem({ tab, active, separator, instantLayout, onSelect, onClose, onCloseDirect, closeOthersDisabled, closeRightDisabled, onCloseOthers, onCloseRight, onCloseAll, badge }: {
   tab: PanelTab
   active: boolean
   separator: boolean
@@ -43,6 +43,9 @@ function DraggableTabItem({ tab, active, separator, instantLayout, onSelect, onC
   onCloseOthers: () => void
   onCloseRight: () => void
   onCloseAll: () => void
+  /** Count / status pill rendered after this chip's label (gap 8: the
+   *  Workflows tab's needs-you / live-run badge). */
+  badge?: ReactNode
 }) {
   // Same hold as the terminal strip: move to reorder, lift in place for the menu.
   const { itemProps, dragging } = useLongPressReorder({ onHoldRelease: openTabCloseMenu })
@@ -71,7 +74,8 @@ function DraggableTabItem({ tab, active, separator, instantLayout, onSelect, onC
         // Centered in the group's gap-2.
         <span aria-hidden="true" className="absolute -left-[4.5px] top-1/2 -translate-y-1/2 w-px h-4 bg-border" />
       )}
-      <TabChip chipId={tab.id} tab={tab} active={active} onSelect={onSelect} onClose={onCloseDirect} />
+      <TabChip chipId={tab.id} tab={tab} active={active} onSelect={onSelect} onClose={onCloseDirect} badge={badge} />
+
     </Reorder.Item>
     </TabCloseMenu>
   )
@@ -97,6 +101,7 @@ function TabChip({ chipId, tab, active, onSelect, onClose, closable = true, pinn
 }) {
   // App-tab glyphs come from the manifest descriptor (resolved by name); a built-in
   // reads KIND_ICON. Reuses the shared ['apps'] query, so no extra fetch.
+  const badgeId = useId()
   const panelTabDescriptors = usePanelTabDescriptors()
   const glyph = icon ?? (tab.kind ? iconForKind(tab.kind, panelTabDescriptors) : null)
   const paneOnline = usePaneOnline()
@@ -138,6 +143,7 @@ function TabChip({ chipId, tab, active, onSelect, onClose, closable = true, pinn
       // Pinned and host chips carry an explicit accessible name, so a badge
       // after the label never becomes part of the tab's name.
       aria-label={pinned || host ? tab.title : undefined}
+      aria-describedby={host && badge != null ? badgeId : undefined}
       // Labeled chips CSS-truncate at max-w-[240px], so the hover tooltip is
       // the only way to read a long title in full (e.g. an MCP app's
       // server/tool identity).
@@ -172,7 +178,7 @@ function TabChip({ chipId, tab, active, onSelect, onClose, closable = true, pinn
           : tab.title}
       </span>
       {badge != null && (
-        <span className="side-tab-badge shrink-0" data-testid={testId ? `${testId}-badge` : undefined}>{badge}</span>
+        <span id={badgeId} className="side-tab-badge shrink-0" data-testid={testId ? `${testId}-badge` : undefined}>{badge}</span>
       )}
       {closable && (
         <div className="flex items-center gap-0.5 shrink-0">

@@ -381,7 +381,8 @@ async def test_options_past_the_bound_still_show_how_to_answer(turn: _Watched) -
         "options_truncated": True,
     }
     assert [ask["crew"] for ask in turn.asks()] == [want]
-    assert [{**a["crew"], "chat": None} for a in turn.approvals] == [{**want, "chat": None}] * 2
+    held = {**want, "chat": None, "marks": None}
+    assert [{**a["crew"], "chat": None} for a in turn.approvals] == [held] * 2
 
 
 @pytest.mark.parametrize("watched", [True, False])

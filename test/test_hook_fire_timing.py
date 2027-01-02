@@ -101,19 +101,24 @@ def _slow_persist(monkeypatch, clock, store):
     monkeypatch.setattr(store, "_persist_current", slow)
 
 
+#: The one hop a command hook's gate checks share, when one of them took 2 s.
+_SLOW_GATES = "gates=2000ms (wait 0, run 2000, resume 0)"
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "phase, make_slow",
+    "named, make_slow",
     [
-        ("gov_capability", _slow_capability),
-        ("gov_hook", _slow_hook_policy),
-        ("deny_list", _slow_deny_list),
-        ("prepare", _slow_prepare),
-        ("persist", _slow_persist),
+        ((_SLOW_GATES, "gov_capability=2000ms (run 2000)"), _slow_capability),
+        ((_SLOW_GATES, "gov_hook=2000ms (run 2000)"), _slow_hook_policy),
+        ((_SLOW_GATES, "deny_list=2000ms (run 2000)"), _slow_deny_list),
+        (("prepare=2000ms (wait 0, run 2000, resume 0)",), _slow_prepare),
+        (("persist=2000ms (wait 0, run 2000, resume 0)",), _slow_persist),
     ],
+    ids=["gov_capability", "gov_hook", "deny_list", "prepare", "persist"],
 )
 async def test_a_slow_phase_logs_one_warning_naming_it(
-    phase, make_slow, clock, store, monkeypatch, caplog
+    named, make_slow, clock, store, monkeypatch, caplog
 ):
     make_slow(monkeypatch, clock, store)
     caplog.set_level(logging.INFO)
@@ -122,7 +127,73 @@ async def test_a_slow_phase_logs_one_warning_naming_it(
 
     assert [r.exit_code for r in results] == [0]
     (record,) = _slow_warnings(caplog)
-    assert f"{phase}=2000ms (wait 0, run 2000, resume 0)" in record.getMessage()
+    for text in named:
+        assert text in record.getMessage()
+
+
+@pytest.mark.asyncio
+async def test_the_gates_hop_names_every_check_in_the_order_it_ran(
+    clock, store, monkeypatch, caplog
+):
+    _slow_capability(monkeypatch, clock, store)
+    caplog.set_level(logging.INFO)
+
+    await store.fire(HOOK_EVENT_PRE_TOOL_USE, tool_name="fs_write")
+
+    (record,) = _slow_warnings(caplog)
+    assert (
+        f"took 2000ms: {_SLOW_GATES}, gov_origin=0ms (run 0), gov_capability=2000ms (run 2000), "
+        "gov_event=0ms (run 0), gov_hook=0ms (run 0), deny_list=0ms (run 0), "
+    ) in record.getMessage()
+
+
+@pytest.mark.asyncio
+async def test_a_skills_only_hook_runs_its_governance_checks_in_one_hop(
+    clock, tmp_path, monkeypatch, caplog
+):
+    from kiro_crew.hooks import HOOK_EVENT_USER_PROMPT_SUBMIT
+
+    _slow_hook_policy(monkeypatch, clock, None)
+    hook_store = ScriptHookStore(tmp_path)
+    hook_store.create(
+        {
+            "name": "skills",
+            "event": HOOK_EVENT_USER_PROMPT_SUBMIT,
+            "command": "",
+            "skills": ["plain"],
+        }
+    )
+    caplog.set_level(logging.INFO)
+
+    results = await hook_store.fire(HOOK_EVENT_USER_PROMPT_SUBMIT, "a prompt")
+
+    assert [r.stdout for r in results] == ["Load skills: $plain"]
+    (record,) = _slow_warnings(caplog)
+    # No command, so no deny_list step.
+    assert (
+        f"took 2000ms: {_SLOW_GATES}, gov_origin=0ms (run 0), gov_capability=0ms (run 0), "
+        "gov_event=0ms (run 0), gov_hook=2000ms (run 2000); "
+    ) in record.getMessage()
+
+
+@pytest.mark.asyncio
+async def test_the_gates_hop_names_no_check_a_refusal_skipped(clock, store, monkeypatch, caplog):
+    import kiro_crew.hooks as hooks_mod
+
+    def slow_refusal(_session_key, _agent="", _origin=""):
+        clock.now += _SLOW_SECS
+        return "refused by this test"
+
+    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", slow_refusal)
+    caplog.set_level(logging.INFO)
+
+    results = await store.fire(HOOK_EVENT_PRE_TOOL_USE, tool_name="fs_write")
+
+    assert [(r.exit_code, r.refused) for r in results] == [(2, True)]
+    (record,) = _slow_warnings(caplog)
+    message = record.getMessage()
+    assert f"{_SLOW_GATES}, gov_origin=0ms (run 0), gov_capability=2000ms (run 2000);" in message
+    assert not [name for name in ("gov_event", "gov_hook", "deny_list") if name in message]
 
 
 @pytest.mark.asyncio
@@ -145,6 +216,40 @@ def test_a_hop_splits_pool_wait_from_work_and_loop_resume():
     phase.ended = 13.1
 
     assert phase.describe(now=99.0) == "gov_hook=3100ms (wait 3000, run 50, resume 50)"
+
+
+def test_a_hop_names_each_check_it_started_with_its_worker_time():
+    done, running, waiting = FirePhase("gov_origin"), FirePhase("gov_hook"), FirePhase("deny_list")
+    done.worker_started, done.worker_ended = 10.0, 10.02
+    running.worker_started = 10.02
+    hop = FirePhase("gates", (done, running, waiting))
+    hop.started, hop.worker_started, hop.ended = 10.0, 10.0, 12.0
+
+    # Cancelled while gov_hook ran: it counts until now, and deny_list had not started.
+    assert hop.describe(now=12.0) == (
+        "gates=2000ms (wait 0, run 2000, resume 0), gov_origin=20ms (run 20), "
+        "gov_hook=1980ms (run 1980)"
+    )
+
+
+def test_a_cancelled_hop_names_only_the_work_the_fire_waited_for():
+    # Cancelled at 12.0 while gov_hook ran; its worker went on to end gov_hook at 12.4
+    # and start deny_list at 12.5, before the line was written at 13.0.
+    done, running, late = FirePhase("gov_origin"), FirePhase("gov_hook"), FirePhase("deny_list")
+    done.worker_started, done.worker_ended = 10.0, 10.02
+    running.worker_started, running.worker_ended = 10.02, 12.4
+    late.worker_started = 12.5
+    hop = FirePhase("gates", (done, running, late))
+    hop.started, hop.worker_started, hop.ended = 10.0, 10.0, 12.0
+    # A hop still queued when it was cancelled at 11.0, started by a worker at 11.5.
+    queued = FirePhase("matcher")
+    queued.started, queued.ended, queued.worker_started = 10.0, 11.0, 11.5
+
+    assert hop.describe(now=13.0) == (
+        "gates=2000ms (wait 0, run 2000, resume 0), gov_origin=20ms (run 20), "
+        "gov_hook=1980ms (run 1980)"
+    )
+    assert queued.describe(now=13.0) == "matcher=1000ms"
 
 
 @pytest.mark.asyncio
@@ -207,9 +312,13 @@ async def test_a_slow_fire_cancelled_mid_hook_still_logs(clock, store, monkeypat
     import asyncio
     import threading
 
+    import kiro_crew.hooks as hooks_mod
+    from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
+
     loop = asyncio.get_running_loop()
     started = asyncio.Event()
     release = threading.Event()
+    vetted = threading.Event()
 
     def slow(_session_key, _hook, _command=None, _agent="", _origin=None):
         clock.now += _SLOW_SECS
@@ -217,7 +326,12 @@ async def test_a_slow_fire_cancelled_mid_hook_still_logs(clock, store, monkeypat
         release.wait(30)
         return None
 
+    def deny_set():
+        vetted.set()
+        return []
+
     monkeypatch.setattr("kiro_crew.hook_event_governance.hook_refusal", slow)
+    monkeypatch.setattr(hooks_mod, "effective_denied_regexes_from_config", deny_set)
     caplog.set_level(logging.INFO)
     fire = asyncio.ensure_future(store.fire(HOOK_EVENT_PRE_TOOL_USE, tool_name="fs_write"))
     try:
@@ -229,7 +343,12 @@ async def test_a_slow_fire_cancelled_mid_hook_still_logs(clock, store, monkeypat
         release.set()
 
     (record,) = _slow_warnings(caplog)
-    assert "gov_hook=2000ms" in record.getMessage()
+    message = record.getMessage()
+    # The check still running is named; the one after it had not started.
+    assert "gov_hook=2000ms (run 2000)" in message
+    assert "deny_list" not in message
+    # A started hop cannot be cancelled, so the checks after gov_hook still run in it.
+    await async_wait_until(vetted.is_set, timeout=FALLBACK_TIMEOUT_SECS)
 
 
 def _event_warnings(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:

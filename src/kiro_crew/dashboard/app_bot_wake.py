@@ -166,6 +166,8 @@ async def request_wake(state: Any, app: str, slug: str, ref: str) -> str:
         mate_thread_wakes._idle(slot)
         and not mate_thread_wakes.wake_held(state, key, slot)
         and not mate_thread_wakes.goes_before_wakes(state, key)
+        # One that waits for an ask goes first too: this wake asks.
+        and not mate_thread_wakes.has_pending_report(state, key)
         and not mate_thread_wakes.flush_reads(state, key)
         and not is_owner_entry(first)
     )

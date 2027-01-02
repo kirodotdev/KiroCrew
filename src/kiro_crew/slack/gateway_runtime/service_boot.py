@@ -709,6 +709,7 @@ async def _init_dashboard(self: GatewayOrchestrator) -> None:
         approval_mode=self._approval_mode,
         headless=self._headless,
         gateway_approval_mode=self._approval_mode or "",
+        builtin_skills_sync_task=self._skills_sync_task,
         agent_specs_ready=self._agent_specs_ready,
         # Not when headless: there is no page to open.
         on_page_ready=None if self._headless else self._announce_open_page,
@@ -807,6 +808,7 @@ async def _init_api_server(self: GatewayOrchestrator) -> None:
         conversation_log=self.conv_log,
         schedule_memory_preparation=self._schedule_memory_preparation,
         gateway_approval_mode=self._approval_mode or "",
+        builtin_skills_sync_task=self._skills_sync_task,
         on_serving=self._hold_starting_server,
     )
     if self.dashboard_state:

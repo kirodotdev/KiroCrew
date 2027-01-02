@@ -14,6 +14,7 @@ import plistlib
 import unicodedata
 from collections import Counter
 from pathlib import Path
+from typing import Any
 
 from kiro_crew.platform_compat import IS_MACOS, IS_WINDOWS
 
@@ -94,16 +95,45 @@ def system_language() -> str:
     """BLOCKING. The tag of the system's first language, or ``""``. It only ranks voices: the
     voice of the system can be another."""
     try:
-        if IS_MACOS:
-            path = Path.home() / "Library" / "Preferences" / ".GlobalPreferences.plist"
-            return str(plistlib.loads(path.read_bytes())["AppleLanguages"][0])
-        if IS_WINDOWS:
-            kernel = getattr(ctypes, "windll").kernel32
-            return locale.windows_locale.get(kernel.GetUserDefaultUILanguage(), "")
-        names = ("LC_ALL", "LC_MESSAGES", "LANG")
-        return next((os.environ[name] for name in names if os.environ.get(name)), "")
+        return system_languages()[0]
     except Exception:
         return ""
+
+
+def system_languages() -> list[str]:
+    """BLOCKING. The tags of the languages the person has in the system, the one it is shown in
+    first. Raises when they can not be read."""
+    if IS_MACOS:
+        path = Path.home() / "Library" / "Preferences" / ".GlobalPreferences.plist"
+        return [str(tag) for tag in plistlib.loads(path.read_bytes())["AppleLanguages"]]
+    if IS_WINDOWS:
+        return _windows_languages()
+    names = ("LC_ALL", "LC_MESSAGES", "LANG")
+    return [next((os.environ[name] for name in names if os.environ.get(name)), "")]
+
+
+#: Where Windows keeps the list of Settings, Time & language, Preferred languages.
+_WINDOWS_PROFILE = r"Control Panel\International\User Profile"
+_LOCALE_NAME_MAX = 85  # LOCALE_NAME_MAX_LENGTH
+
+
+def _windows_languages() -> list[str]:
+    """The display language, the list of preferred languages and the region's format.
+    ``GetUserPreferredUILanguages`` names only the languages that Windows can be shown in."""
+    import winreg as _winreg
+
+    winreg: Any = _winreg
+    kernel = getattr(ctypes, "windll").kernel32
+    shown = locale.windows_locale.get(kernel.GetUserDefaultUILanguage(), "")
+    region = ctypes.create_unicode_buffer(_LOCALE_NAME_MAX)
+    if not kernel.GetUserDefaultLocaleName(region, _LOCALE_NAME_MAX):
+        raise OSError("the region can not be read")
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _WINDOWS_PROFILE) as key:
+            preferred = winreg.QueryValueEx(key, "Languages")[0]
+    except FileNotFoundError:  # a profile whose list was never changed
+        preferred = []
+    return [shown, *map(str, preferred), region.value]
 
 
 def _base(language: str) -> str:

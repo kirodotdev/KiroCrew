@@ -162,6 +162,17 @@ describe('SimpleSelect touch path over a custom face', () => {
     expect(face).toHaveClass('opacity-40')
   })
 
+  it('keeps the same select in the page while the value of a Settings row loads', () => {
+    const row = (value: string) => <SettingsSelect label="Mode" options={['a', 'b']} optionLabels={['A', 'B']} optionSublines={['One.', 'Two.']} value={value} onChange={() => {}} />
+    const { rerender } = render(row(''))
+    const select = screen.getByRole('combobox', { name: 'Mode' })
+    expect(screen.getByTestId('simple-select-overlay').parentElement!.firstElementChild).toHaveTextContent(/^\u2014$/)
+    select.focus()
+    rerender(row('a'))
+    expect(screen.getByRole('combobox', { name: 'Mode' })).toBe(select)
+    expect(select).toHaveFocus()
+  })
+
   it('leaves a select with no custom face at its own height', () => {
     render(<SimpleSelect options={LANGS} value="en-US" onChange={() => {}} className="h-auto min-h-12" />)
     expect(screen.getByRole('combobox')).not.toHaveClass('h-full')

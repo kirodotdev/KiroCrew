@@ -43,6 +43,7 @@ from kiro_crew import platform_compat
 from kiro_crew.acp import (
     antigravity_mcp_failure,
     batch_guard,
+    chat_open_calls,
     claude_queued_steer,
     client_mimocode_session,
     disposed_session,
@@ -52,6 +53,7 @@ from kiro_crew.acp import (
     pi_steer_turn,
     plan_checklist,
     raw_sdk_tasks,
+    request_limit_gate,
     tool_output_facts,
     workflow_agent_calls,
     workflow_steer,
@@ -74,7 +76,7 @@ from kiro_crew.acp.client_timeouts import (
     _TOOL_STALL_TIMEOUT,
     _effective_prompt_timeout_async,
 )
-from kiro_crew.acp.client_tool_events import _result_output_parts
+from kiro_crew.acp.client_tool_events import _result_output_parts, note_open_call_update
 from kiro_crew.acp.client_transport import _AGENT_STARTED_REQUEST_ID, _is_safe_oauth_url
 from kiro_crew.acp.client_turn_control import format_command_result, parse_slash_command
 from kiro_crew.acp.elicitation import is_elicitation_request
@@ -139,7 +141,7 @@ from kiro_crew.acp.types import (
     JsonRpcMessage,
     claude_steer_runs,
 )
-from kiro_crew.acp.types_stop import engine_stop_reason
+from kiro_crew.acp.types_stop import engine_cancelled, engine_stop_reason, open_cancel_doubt
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_FORBIDDEN_MODES,
     ACP_BACKEND_PROMPT_COMMAND_ALLOWLIST,
@@ -336,6 +338,9 @@ async def _prompt_loop(
     # through _prompt_loop), released in the finally — see the __init__
     # comment for the finalization + coverage caveats.
     await self._turn_lock.acquire()
+    # The Crew calls a turn has open vouch for its requests alone: none is left from
+    # the last turn, however it ended, and none outlives this one.
+    chat_open_calls.reset(self)
     try:
         # Retire the liveness state HERE, under the lock, because this is the
         # one point every prompt path funnels through: send_message (via
@@ -723,6 +728,7 @@ async def _prompt_loop(
     finally:
         if self.backend == ACP_BACKEND_MIMOCODE:
             self._mimocode_repeats.held = None
+        chat_open_calls.reset(self)
         self._turn_lock.release()
         # Nothing reads a steer's answer once this loop is gone, so the turn
         # stops taking steers on every exit.
@@ -969,6 +975,7 @@ async def stream_events(
     """
     timeout = await _effective_prompt_timeout_async(timeout)
     self._cancelled = False
+    open_cancel_doubt(self)
     self._turn_done.clear()
     try:
         async with launch_tuning.switch_barrier(self):
@@ -1039,6 +1046,7 @@ async def stream_unsolicited(
         ):
             return
         self._cancelled = False
+        open_cancel_doubt(self)
         self._turn_done.clear()
         try:
             async with aclosing(
@@ -1257,6 +1265,7 @@ async def _dispatch_events(
                     kind=EVENT_COMPLETE,
                     stop_reason=reason,
                     engine_stop_reason=engine_stop_reason(_stated, refused=_refusal is not None),
+                    engine_cancelled=engine_cancelled(self, _stated),
                     refusal=_refusal,
                     usage=self.last_prompt_stats.to_turn_usage(),
                 )
@@ -1831,12 +1840,14 @@ async def _send_prompt(
         "prompt": blocks,
     }
 
+    await request_limit_gate.before_send()
     # Its gate is asked under the write lock, right before the frame goes out. A refusal
     # sent nothing: it releases a caller waiting on this turn's end.
     start = PromptStart(self, prompt_gate, refused=self._turn_done.set)
 
     def before_write() -> None:
         start.under_lock()
+        request_limit_gate.going_out()
         self.prompt_unanswered = True
         self._owed_prompt = start._request_id
 
@@ -1957,6 +1968,8 @@ async def _read_prompt_response(self: AcpClient, req_id: int, timeout: float) ->
                     await self._maybe_audit_tool_call(tool_event)
                     await self._skill_reads.note(tool_event)
                     await self._maybe_fire_pre_tool_hooks(tool_event)
+                # This reader emits no refinement, but still says whose call is open.
+                note_open_call_update(self, msg)
                 await self._tripwire_pi_gate(msg)
                 await self._tripwire_permission_state(msg)
                 with tool_output_facts.offered(

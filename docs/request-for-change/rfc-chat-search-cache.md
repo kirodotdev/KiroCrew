@@ -1,5 +1,6 @@
 ---
 title: A per-chat SQLite FTS5 search index for "Search this chat", built only when someone searches
+summary: "Accepted at team review, 2026-11-26 (maintainer Ray Xu); the document merged in [#42880](https://github.com/kirodotdev/KiroCrew/pull/42880). Built in [#43118](https://github.com/kirodotdev/KiroCrew/pull/43118) (`05202bda8d`) for [#42872](https://github.com/kirodotdev/KiroCrew/issues/42872): a chat's first search builds a SQLite FTS5 (`trigram`) cache of its redacted message text at `<sessions>/.search-cache/<stem>.db` (`chat_search_cache.py`), and `dashboard/chat_history_cached.py` answers the \"Search this chat\" search and counts routes from it, so every tab's count covers the whole chat. Verified at `05202bda8d`."
 status: implemented
 author: buluoray
 created: 2026-11-25

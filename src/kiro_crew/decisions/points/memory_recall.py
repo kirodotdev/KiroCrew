@@ -473,7 +473,8 @@ def scrubbed(text: object, limit: int) -> str:
     Clipped AFTER redaction: clipping first can cut a secret into a fragment no
     redactor matches. A HEAD clip, since a memory's opening says what it is about.
     The clip is ``credential_cut.cut_head``, which never halves a key: the redactors
-    leave some that only the gate's scan reads (a short vendor key).
+    leave some that only the gate's scan reads (a scoped vendor key whose body its own
+    row's shape declines).
 
     Never raises: a failed redactor yields ``""``, never unredacted text.
     """

@@ -192,8 +192,8 @@ def test_chat_surface_follows_the_gate(monkeypatch):
 
 
 class _FakeRouter:
-    def __init__(self, held: int) -> None:
-        self._rows = [{"workflowId": f"wf_{i:08x}"} for i in range(held)]
+    def __init__(self, held: int, status: str = "running") -> None:
+        self._rows = [{"workflowId": f"wf_{i:08x}", "status": status} for i in range(held)]
 
     def rows(self) -> list[dict]:
         return self._rows
@@ -288,6 +288,43 @@ async def test_off_on_a_non_kas_backend_has_no_read_window(monkeypatch):
     assert resp is not None and resp.status == 409
 
 
+@pytest.mark.parametrize(
+    ("backend", "switch", "status", "held"),
+    [
+        (KAS, False, "running", True),
+        (KAS, False, "paused", True),
+        (KAS, False, "completed", False),
+        (KAS, False, "aborted", False),
+        # The switch is on: the surfaces draw in full, nothing is only held.
+        (KAS, True, "running", False),
+        (NON_KAS, False, "running", False),
+    ],
+)
+@pytest.mark.asyncio
+async def test_engine_endpoint_says_when_an_unfinished_run_is_held_with_the_switch_off(
+    backend, switch, status, held, monkeypatch
+):
+    # Given: a router that holds one run in that status
+    monkeypatch.setattr(
+        "kiro_crew.kas_workflows.router.built_router", lambda: _FakeRouter(1, status)
+    )
+    # When: the dashboard asks which engine owns workflows
+    body = await _engine_answer(backend, switch, monkeypatch)
+    # Then: only an unfinished run under a switched-off Kiro Agent gateway is reported as held
+    assert body["kas_held_runs"] is held
+
+
+@pytest.mark.asyncio
+async def test_engine_endpoint_reports_no_held_run_and_builds_no_router(monkeypatch):
+    from kiro_crew.kas_workflows import router as router_mod
+
+    # Given: a Kiro Agent gateway where nobody ran a workflow
+    monkeypatch.setattr(router_mod, "_ROUTER", None)
+    # When / Then: the answer reports no held run, and still no router exists
+    assert (await _engine_answer(KAS, False, monkeypatch))["kas_held_runs"] is False
+    assert router_mod.built_router() is None
+
+
 # ── Gap 5b: workflow_settings sends an EXPLICIT enabled ──
 
 
@@ -308,6 +345,7 @@ def test_workflow_settings_sends_explicit_enabled():
 #: The Kiro Workflows handler, trigger and router modules a gateway start must not
 #: load before ``KIROCREW_READY``.
 _FEATURE_MODULES = [
+    "kiro_crew.dashboard.handlers.chat_workflow_launch",
     "kiro_crew.dashboard.handlers.kas_workflows",
     "kiro_crew.dashboard.kas_workflow_triggers",
     "kiro_crew.kas_workflows.router",

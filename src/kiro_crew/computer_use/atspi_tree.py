@@ -45,8 +45,9 @@ from typing import Any, ClassVar
 
 from kiro_crew import dbus_wire
 from kiro_crew.computer_use import atspi_text
+from kiro_crew.computer_use.atspi_rects import _match
 from kiro_crew.computer_use.atspi_text import clean_text
-from kiro_crew.computer_use.types import MAX_TEXT_LIMIT, ComputerUseError
+from kiro_crew.computer_use.types import ComputerUseError
 from kiro_crew.dbus_client import (
     BUS_INTERFACE,
     BUS_NAME,
@@ -124,8 +125,6 @@ MAX_APPLICATIONS = 512
 #: shorter, and a ref keeps its path as long as a window id or a remembered walk
 #: names it, so a longer one is left out the way a malformed one is.
 MAX_REF_PATH_CHARS = 1024
-#: The longest name kept: as far past the largest text limit as a text is read.
-NAME_LIMIT = MAX_TEXT_LIMIT + atspi_text.READ_PAST_LIMIT
 #: How much of the union of a frame's extents and its window both must cover for the
 #: frame to be the window's. A dialog over its own main window covers much less of
 #: the main frame, and a shadow or a title bar costs well under half.
@@ -280,6 +279,8 @@ TEXT_INPUT_ROLES: frozenset[int] = frozenset(
 )
 #: Roles that take typed text only with EditableText or the EDITABLE state.
 CONDITIONAL_TEXT_ROLES: frozenset[int] = frozenset({ROLE_COMBO_BOX, ROLE_SPIN_BUTTON})
+#: What a field for typed text can be. A combo box becomes a password field as well as an entry.
+FIELD_ROLES = TEXT_INPUT_ROLES | CONDITIONAL_TEXT_ROLES
 
 # ---------------------------------------------------------------------------
 # States (``AtspiStateType`` bit numbers)
@@ -459,6 +460,7 @@ class Node:
     value: float | None = None
     action_names: tuple[str, ...] = ()
     secure_reason: str = ""
+    text_unread: bool = False  # it did not answer, or a field's name changed meanwhile
 
     @property
     def secure(self) -> bool:
@@ -467,7 +469,11 @@ class Node:
 
 @dataclass(frozen=True)
 class Walk:
-    """One walk of one frame. ``nodes`` is pre-order with the frame first."""
+    """One walk of one frame. ``nodes`` is pre-order with the frame first.
+
+    ``saw_secure`` says that a password field was found after the walk, listed here or not, and
+    ``stop`` that parts left out may be in view or not all were checked (``atspi_unseen.check``).
+    """
 
     frame: Ref
     nodes: tuple[Node, ...]
@@ -476,6 +482,8 @@ class Walk:
     toolkit: tuple[str, str]
     selected_text: str
     selected_from: str = ""
+    saw_secure: bool = False
+    stop: str = ""
 
 
 @dataclass(frozen=True)
@@ -640,10 +648,6 @@ def _extents(result: Any) -> tuple[int, int, int, int] | None:
     return (x, y, width, height)
 
 
-def _action_name(name: Any) -> str:
-    return name.strip().lower()[:TOOLKIT_FIELD_LIMIT] if isinstance(name, str) else ""
-
-
 def _timed_out(results: Sequence[Any]) -> bool:
     return bool(results) and all(isinstance(r, DBusTimeout) for r in results)
 
@@ -767,6 +771,11 @@ def secure_verdict(
 # ---------------------------------------------------------------------------
 
 
+def takes_typing(node: "Node | _Draft") -> bool:
+    """Whether *node* is a field: what is typed into it is its text."""
+    return node.role in FIELD_ROLES or IFACE_EDITABLE_TEXT in node.interfaces
+
+
 @dataclass
 class _Draft:
     """A node while the walk reads it. ``kids`` index kept children in the draft list."""
@@ -790,8 +799,8 @@ class _Draft:
     value: float | None = None
     action_names: tuple[str, ...] = ()
     secure_reason: str = ""
-    #: How many characters its text has.
-    length: int = 0
+    length: int = 0  # how many characters its text has
+    text_unread: bool = False
 
     def freeze(self, parent: int) -> Node:
         return Node(
@@ -809,6 +818,7 @@ class _Draft:
             value=self.value,
             action_names=self.action_names,
             secure_reason=self.secure_reason,
+            text_unread=self.text_unread or not self.complete,
         )
 
 
@@ -1170,7 +1180,7 @@ class AtspiClient:
         draft.complete = states is not None and interfaces is not None
         draft.states = states or frozenset()
         draft.interfaces = frozenset(name for name in interfaces or () if name in KNOWN_INTERFACES)
-        draft.name = atspi_text.both_ends(clean_text(_prop(name_r, str) or ""), NAME_LIMIT)
+        draft.name = atspi_text.name(_prop(name_r, str))
         count = _prop(count_r, int)
         draft.count_known = isinstance(count, int) and count >= 0
         draft.child_count = count if isinstance(count, int) and count >= 0 else 0
@@ -1188,12 +1198,14 @@ class AtspiClient:
         max_children: int,
         deadline: float,
         app_label: str,
+        left_out: list[_Draft] | None = None,
     ) -> _Scan:
         """Breadth-first basic reads of ``root`` and its showing descendants.
 
         A node below the root that reports itself not SHOWING is left out with its
-        subtree: it is not on screen, so the model cannot act on it and its pixels are
-        not drawn. A node whose states could not be read is kept, so the secure rule
+        subtree. That is no proof that it is out of view: given *left_out*, it is added
+        there, but for a VISIBLE viewport, which is kept (:mod:`~.atspi_unseen`). A node whose
+        states could not be read is kept, so the secure rule
         sees it. A DEFUNCT node is left out too. A child on another bus belongs to
         another process and is never followed, which marks the scan truncated.
         """
@@ -1225,7 +1237,11 @@ class AtspiClient:
                         raise AtspiNoFrame(app_label)
                     continue
                 if draft.depth > 0 and draft.states_known and STATE_SHOWING not in draft.states:
-                    continue
+                    if left_out is None:
+                        continue
+                    if draft.role != ROLE_VIEWPORT or STATE_VISIBLE not in draft.states:
+                        left_out.append(draft)
+                        continue
                 draft.at = len(scan.drafts)
                 if draft.depth > 0:
                     scan.drafts[draft.parent].kids.append(draft.at)
@@ -1360,7 +1376,8 @@ class AtspiClient:
         # with DoAction and no position shifts onto another action.
         names: dict[int, list[str]] = {}
         for (at, i), result in zip(positions, names_r):
-            names.setdefault(at, []).append(_action_name(_first_str(result)) or f"action{i}")
+            name = (_first_str(result) or "").strip().lower()[:TOOLKIT_FIELD_LIMIT]
+            names.setdefault(at, []).append(name or f"action{i}")
         for at, current in names.items():
             drafts[at].action_names = tuple(current)
 
@@ -1373,6 +1390,7 @@ class AtspiClient:
         for at, draft in enumerate(drafts):
             if draft.secure_reason:
                 continue
+            draft.text_unread = IFACE_TEXT in draft.interfaces or draft.role in TEXT_INPUT_ROLES
             if IFACE_TEXT in draft.interfaces and text_limit > 0:
                 plan.append((at, "count"))
                 calls.append(_get(draft.ref, IFACE_TEXT, "CharacterCount"))
@@ -1385,25 +1403,21 @@ class AtspiClient:
         for (at, kind), result in zip(plan, results):
             if kind == "count":
                 count = _prop(result, int)
-                if count is not None and count > 0:
-                    # Never past the length: LibreOffice answers an end past the text
-                    # with an empty string, and an end of -1 would pull a whole document.
-                    drafts[at].length = count
-                    reads += [(at, *part) for part in atspi_text.ranges(count, text_limit)]
+                drafts[at].text_unread = count is None
+                drafts[at].length = max(count or 0, 0)
+                reads += [(at, *part) for part in atspi_text.ranges(drafts[at].length, text_limit)]
             else:
                 drafts[at].value = _prop(result, float)
-        if not reads:
-            return
-        texts = self._walk_batch(
-            [_call(drafts[at].ref, IFACE_TEXT, "GetText", "ii", (s, e)) for at, s, e in reads],
-            deadline,
-            app_label,
-        )
-        for (at, start, end), result in zip(reads, texts):
-            text = _first_str(result)
-            if text is not None:
-                text = clean_text(text)[: end - start]
-                drafts[at].text = atspi_text.joined(drafts[at].text, start, text, text_limit)
+        fields = [d for d in drafts if d.name and not d.secure_reason and takes_typing(d)]
+        calls = [_call(drafts[at].ref, IFACE_TEXT, "GetText", "ii", (s, e)) for at, s, e in reads]
+        calls += [_get(d.ref, IFACE_ACCESSIBLE, "Name") for d in fields]  # some give their text
+        results = self._walk_batch(calls, deadline, app_label) if calls else []
+        for draft, result in zip(fields, results[len(reads) :]):
+            draft.text_unread |= atspi_text.name(_prop(result, str)) != draft.name
+        for (at, start, end), result in zip(reads, results):
+            text = clean_text(_first_str(result) or "")[: end - start]
+            drafts[at].text_unread |= not text  # it failed, or was cleared since the count
+            drafts[at].text = atspi_text.joined(drafts[at].text, start, text, text_limit)
 
     def _selected_text(
         self, drafts: Sequence[_Draft], text_limit: int, deadline: float
@@ -1470,11 +1484,14 @@ class AtspiClient:
         :class:`AtspiNoFrame` when the frame is defunct, and lets
         :class:`DBusConnectionLost` through.
         """
+        from kiro_crew.computer_use import atspi_unseen
+
         if self._clock() >= deadline:
             raise AtspiAppUnresponsive(app_label)
         toolkit, silent = self._read_toolkit(frame.bus, deadline)
         if silent:
             raise AtspiAppUnresponsive(app_label)
+        left_out: list[_Draft] = []
         scan = self._scan(
             frame,
             max_nodes=max(1, max_nodes),
@@ -1482,12 +1499,14 @@ class AtspiClient:
             max_children=MAX_CHILDREN_PER_NODE,
             deadline=deadline,
             app_label=app_label,
+            left_out=left_out,
         )
         drafts = scan.drafts
         self._read_actions_and_extents(drafts, deadline, app_label, coord=_coord_type(toolkit))
         self._verdicts(drafts, toolkit)
         self._read_text_and_values(drafts, text_limit, deadline, app_label)
         selected, around = self._selected_text(drafts, text_limit, deadline)
+        saw_secure, stop = atspi_unseen.check(self, scan, left_out, toolkit, deadline)
         return Walk(
             frame=frame,
             nodes=_pre_order(drafts),
@@ -1496,6 +1515,8 @@ class AtspiClient:
             toolkit=toolkit,
             selected_text=selected,
             selected_from=around,
+            saw_secure=saw_secure,
+            stop=stop,
         )
 
     def scan(
@@ -1575,25 +1596,3 @@ def _pre_order(drafts: Sequence[_Draft]) -> tuple[Node, ...]:
         drafts[old].freeze(where[drafts[old].parent] if drafts[old].parent >= 0 else -1)
         for old in order
     )
-
-
-def _overlap(rect: tuple[int, int, int, int], bounds: tuple[int, int, int, int]) -> int:
-    x, y, width, height = rect
-    bx, by, bw, bh = bounds
-    if width <= 0 or height <= 0 or bw <= 0 or bh <= 0:
-        return 0
-    dx = min(x + width, bx + bw) - max(x, bx)
-    dy = min(y + height, by + bh) - max(y, by)
-    return dx * dy if dx > 0 and dy > 0 else 0
-
-
-def _match(
-    rect: tuple[int, int, int, int], bounds: tuple[int, int, int, int], *, sizes_only: bool
-) -> float:
-    """How much of the union of the two rectangles both cover, from 0 to 1."""
-    if sizes_only:
-        rect, bounds = (0, 0, rect[2], rect[3]), (0, 0, bounds[2], bounds[3])
-    common = _overlap(rect, bounds)
-    if common <= 0:
-        return 0.0
-    return common / (rect[2] * rect[3] + bounds[2] * bounds[3] - common)

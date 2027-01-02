@@ -64,6 +64,7 @@ import { SessionAutomationPopover, SessionEnvironmentChip } from './chat-input/l
 import { useTextareaListContinuation } from './chat-input/listContinuation'
 import { useFollowUpGhost } from './chat-input/followUpGhost'
 import { useSpawnApprovals, useToolApproval } from './chat-input/approval'
+import { KasComposerApprovals } from './workflows/kas/kasChatParts'
 import { ApprovalCardMotion, ApprovalReceipt, ToolApprovalCard } from './chat-input/ToolApprovalCard'
 import { SpawnApprovalCard } from './chat-input/SpawnApprovalCard'
 import { useComposerPickers } from '../chat-core/composer/pickers'
@@ -635,7 +636,7 @@ function ChatInput({
   const compactControl = useMemo(() => (onCompact && activeSlot && !sessionOnPeer
     ? { slot: activeSlot, run: runCompact, stopping: !!stopState && stopState !== 'idle', unavailable: compactUnavailable }
     : null), [onCompact, runCompact, activeSlot, sessionOnPeer, stopState, compactUnavailable])
-  const { composerCollapsed, collapsedBarRef, collapseComposer, expandComposer, collapsedDraftLine } = useComposerCollapse({ collapsible, composerControl, value })
+  const { composerCollapsed, collapsedBarRef, collapseComposer, expandComposer, collapsedDraftLine } = useComposerCollapse({ collapsible, prefillHint, composerControl, value })
   // The message box's guide scope (`composer.box`): a step through the
   // collapsed bar completes the moment the box reads open again.
   useGuideRevealScope('composer.box', !composerCollapsed)
@@ -648,8 +649,8 @@ function ChatInput({
   // itself goes through `onChange`.
   const ownDraft = useComposerOwnDraft()
   useOwnDraft(ownDraft, slotId, value)
-  const onEdit = useCallback((v: string, own: boolean) => { if (own) ownDraft.edit(valueRef.current, v); onChange(v) }, [ownDraft, onChange])
-  const onOwnEdit = useCallback((v: string) => onEdit(v, true), [onEdit])
+  const onEdit = useCallback((v: string, own: boolean, typing?: boolean) => { if (own) ownDraft.edit(valueRef.current, v, typing); onChange(v) }, [ownDraft, onChange])
+  const onOwnEdit = useCallback((v: string, typing?: boolean) => onEdit(v, true, typing), [onEdit])
   // Mirror the paste blocks so the undo-recording effect (keyed on
   // [value, autoFocusKey], not pasteBlocks) always snapshots the freshest set.
   const pasteBlocksRef = useRef(pasteBlocks)
@@ -751,7 +752,7 @@ function ChatInput({
   const {
     mirrorRef, hoverRef, pastePreviewPanelId, setPastePreviewPanelId, rawPasteRef, noteKeyDown,
     handleTokenKey, handlePaste, handleTextareaClick, handleSelectSnap, handleCopy, handleCut,
-  } = usePasteTokens({ value, onChange: onOwnEdit, pasteBlocks, onPasteBlocksChange, showFullPastes, fencePastedCode, onUploadFiles: pastedFilesTo, inputRef, valueRef, valueFromUserRef, recordCaret, ime, mentionEditRange })
+  } = usePasteTokens({ value, onChange: onOwnEdit, onClipboardText: ownDraft.pasted, pasteBlocks, onPasteBlocksChange, showFullPastes, fencePastedCode, onUploadFiles: pastedFilesTo, inputRef, valueRef, valueFromUserRef, recordCaret, ime, mentionEditRange })
   // The textarea's Cmd/Ctrl+Shift+Enter optimize chord, for the Lexical
   // composer. Unset when the host opted out of the optimizer, so the chord
   // falls through to the send rules there too.
@@ -1231,7 +1232,7 @@ function ChatInput({
       )}
       {appActions.popover}
 
-      {!terminal.active && <ComposerPickerMenus pickers={pickers} value={value} onChange={onChange} composerAnchorRef={composerAnchorRef} sendOnEnter={sendOnEnter} hiddenCommands={hiddenCommands} project={project} agentName={agentName} onFileSelect={onFileSelect} onFileOpen={onFileOpen} filePathTail={!!mention} />}
+      {!terminal.active && <><KasComposerApprovals slotId={slotApprovalChrome ? slotId : null} /><ComposerPickerMenus pickers={pickers} value={value} onChange={onChange} composerAnchorRef={composerAnchorRef} sendOnEnter={sendOnEnter} hiddenCommands={hiddenCommands} project={project} agentName={agentName} onFileSelect={onFileSelect} onFileOpen={onFileOpen} filePathTail={!!mention} /></>}
 
       {/* Unified input container — drag-to-resize targets the inner div. */}
       {/* The composer's SHOWN state is initial === animate ({opacity:1,height:auto}),

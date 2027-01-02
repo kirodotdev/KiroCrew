@@ -48,7 +48,9 @@ def _user_hold(
     teardown_held = teardown_hold_active(state, slot)
     # An open card editor holds the user entries (``queue_edit_hold``). Read before
     # the promotion below, so only the caller's own Run now passes it.
-    edit_held = edit_hold_blocks_user_turn(slot, run_now=allow_user_during_subagents)
+    edit_held = edit_hold_blocks_user_turn(
+        slot, run_now=allow_user_during_subagents, selected=required_queue_id
+    )
     head = slot._queue[:1]
     resuming = any(map(_resumes_signout, slot._queue)) and head[0].get("_signout_retained")
     allow_user_during_subagents |= bool(signout_drain or resuming) and any(map(persons_send, head))

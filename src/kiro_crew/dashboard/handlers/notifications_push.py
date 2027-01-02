@@ -354,20 +354,26 @@ async def api_own_notification_ack(request: web.Request) -> web.Response:
 
 
 def _reject_non_owner(request: web.Request) -> web.Response | None:
-    """Return a 403 unless the caller is the owner dashboard user, else None.
+    """Return a 403 unless the owner gate admits the caller, else None.
 
-    Web Push subscription is an owner-only concern: the subscription store is
-    identity-free and durable, so any endpoint registered in it receives every
-    one of the owner's notifications indefinitely. An app token (non-empty
-    ``request["app"]``), a non-owner dashboard user, or an absent identity are
-    all refused — the same ``is_owner_dashboard_request`` gate that fences
-    secrets/prompts/source-provider routes. The denial is SEL-audited (a
-    permission decision must leave an audit trail, matching core.py's
-    ``_deny_app_token``) and answers with the shared ``dashboard_user_required``
-    code so clients match on one denial spelling. The GRANT is audited too:
-    these are owner-only read/mutate routes, and a GET (the VAPID-key fetch)
-    bypasses the mutating-request audit middleware, so without an explicit
-    granted event the owner's access would leave no SEL trail at all.
+    The subscription store is identity-free and durable: a note the gateway
+    pushes is posted to the rows in it, and a row stays until it is removed.
+    An app token (non-empty ``request["app"]``), a non-owner
+    dashboard user, or an absent identity are all refused — the same
+    ``is_owner_dashboard_request`` gate that fences secrets/prompts/source-provider
+    routes. That gate admits a Shared Crew teammate to the key read and to
+    unsubscribe. Storing a subscription is the machine owner's alone: the
+    ``web_push.subscribe`` row of ``teammate_rules.OWNER_RULES`` refuses a
+    teammate (``teammate_gate`` answers 403 ``owner_only`` before this runs,
+    and this gate reads the same row), so a teammate adds no row that would
+    outlive their access. The denial here is SEL-audited (a permission
+    decision must leave an audit trail, matching core.py's
+    ``_deny_app_token``) and answers with the shared
+    ``dashboard_user_required`` code so clients match on one denial spelling.
+    The GRANT is audited too: these routes read the push key and change the
+    store's rows, and a GET (the VAPID-key fetch) bypasses the mutating-request
+    audit middleware, so without an explicit granted event the caller's access
+    would leave no SEL trail at all.
     """
     if is_owner_dashboard_request(request):
         try:

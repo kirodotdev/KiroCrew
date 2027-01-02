@@ -133,7 +133,18 @@ async def turn_over(state: Any, slot: Any) -> None:
         if after.helpers and after.run_id == run.run_id and not run.helpers:
             _track(state, _watch(state, slot, session_key, run.run_id))
         return
-    held.turn_ended(session_key, reason=_reason(left), run_id=run.run_id)
+    _run_is_over(state, session_key, left, run.run_id)
+
+
+def _run_is_over(state: Any, session_key: str, left: "bool | None", run_id: int) -> None:
+    """End run *run_id*. A paused one whose work nobody can read is over too, and what waits
+    behind it stays paused: only the person's Resume starts that."""
+    from kiro_crew.computer_use.desktop_agent import hold
+    from kiro_crew.dashboard.handlers.computer_use_desktop_agent import bound_agent
+
+    if (agent := bound_agent(state)) is not None:
+        agent.line.keep_paused()  # the pause can be newer than the line's last look
+    hold.get_hold().turn_ended(session_key, reason=_reason(left), run_id=run_id)
 
 
 def _report_owed(slot: Any) -> bool:
@@ -173,7 +184,7 @@ async def _watch(state: Any, slot: Any, session_key: str, run_id: int) -> None:
         # Work nobody can read is not waited on, whatever else goes on.
         left = await _work_left(state, slot, session_key)
         quiet = 0 if left or slot.running else quiet + 1
-    held.turn_ended(session_key, reason=_reason(left), run_id=run_id)
+    _run_is_over(state, session_key, left, run_id)
 
 
 class RunStop:
@@ -191,6 +202,7 @@ class RunStop:
         """No await: what is owned is taken in the moment of the press. *slot* is the chat of
         *run*, or ``None`` when it is closed: then only its sub-agents are left to end.
         *escalate*: whether it can be the second press on the chat's Stop."""
+        from kiro_crew.dashboard import desktop_run
         from kiro_crew.dashboard.chat_utils_slots import effective_session_key
         from kiro_crew.subagent_manager import spawn_tree
 
@@ -205,7 +217,9 @@ class RunStop:
         self._waited: set[Any] = set()
         if slot is not None:
             slot._desktop_stopping = True
-            self._waited = {entry.get("id") for entry in slot._queue}
+            # A request of the panel stays queued: its turn says that it was not started.
+            queue = [entry for entry in slot._queue if not desktop_run.is_request(slot, entry)]
+            self._waited = {entry.get("id") for entry in queue}
         self._bound = asyncio.get_running_loop().call_later(STOP_KEEP_SECS, self._let_go)
         self._discard()
         self._stopping = _track(state, self._stop_turn(escalate=escalate))

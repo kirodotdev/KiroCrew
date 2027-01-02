@@ -154,7 +154,7 @@ def picker(monkeypatch):
     monkeypatch.setattr(chat_handlers, "_model_rejected_reason", lambda model, **_kw: None)
     control = "kiro_crew.dashboard.session_control"
     monkeypatch.setattr(f"{control}.model_switch_deferred", lambda state, slot: "")
-    monkeypatch.setattr(f"{control}.arm_model_switch_reset", lambda state, slot: None)
+    monkeypatch.setattr(f"{control}.owe_model_switch", lambda state, slot: None)
 
 
 @pytest.mark.parametrize(

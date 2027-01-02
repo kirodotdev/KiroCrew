@@ -142,15 +142,17 @@ def _forget_chat_list_event_books():
 
 @per_test_guard
 def _forget_pr_watch_turns():
-    """Start and end each test with no watch turn, kept turn fact or its file, stalled or
-    held slot or bound source (``dashboard.mcp_watch_turns``), and no awake-time anchor or
-    hold start (``events.pr_watch``). Read from ``sys.modules``, so the floor does not import them.
+    """Start and end each test with no watch turn, kept turn fact, landed mark or their file,
+    ended turn waiting for its facts, stalled or held slot or bound source
+    (``dashboard.mcp_watch_turns``), and no awake-time anchor or hold start
+    (``events.pr_watch``). Read from ``sys.modules``, so the floor does not import them.
     """
 
     def clear():
         for name, attribute in (
             ("kiro_crew.dashboard.mcp_watch_turns", "_RUNNING"),
             ("kiro_crew.dashboard.mcp_watch_turns", "_KEPT"),
+            ("kiro_crew.dashboard.mcp_watch_turns", "_ENDED"),
             ("kiro_crew.dashboard.mcp_watch_turns", "_STALLED"),
             ("kiro_crew.dashboard.mcp_watch_turns", "_SOURCE"),
             ("kiro_crew.dashboard.mcp_watch_turns", "_HELD"),
@@ -161,10 +163,13 @@ def _forget_pr_watch_turns():
             ("kiro_crew.dashboard.mcp_watch_turns", "_ENDS"),
             ("kiro_crew.dashboard.mcp_watch_turns", "_ENDS_READ"),
             ("kiro_crew.dashboard.mcp_watch_turns", "_ENDS_WRITER"),
+            ("kiro_crew.dashboard.mcp_watch_turns", "_FACTS"),
+            ("kiro_crew.dashboard.mcp_watch_turns", "_EVENTS_ON"),
             ("kiro_crew.events.pr_watch", "_ANCHORS"),
             ("kiro_crew.events.pr_watch_gated", "_ANCHORS"),
             ("kiro_crew.events.pr_watch_gated", "_REREADS"),
             ("kiro_crew.events.pr_watch_gated", "_HOLD_STARTS"),
+            ("kiro_crew.events.pr_watch_gated", "_COMPOSING"),
         ):
             module = _if_loaded(name)
             if module is not None:
@@ -343,6 +348,8 @@ _CLEARED_IN_PLACE = {
     # The over-cap ``dashboard.session_favorites`` WARNING is said once per count, so one
     # test's over-long list would otherwise silence it for a later test.
     "kiro_crew.config.sections_dashboard_favorites": ("_OVERFLOW_WARNED",),
+    # Keyed by chat and shard path, and holding that data home's rows.
+    "kiro_crew.usage_row_tail": ("_KEPT",),
 }
 
 #: Module -> name -> what it holds when emptied: a fresh dict (a callable), ``None`` or ``()``.

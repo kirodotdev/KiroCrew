@@ -91,6 +91,11 @@ owner lookups behind a refusal are keyed by the probed descriptor's ``(st_dev,
 st_ino)`` for the same reason. This keeps the lock from acting on an entry it did
 not create; it is not an access-control boundary.
 
+A Windows gateway and a WSL gateway
+-----------------------------------
+None of these locks crosses between Windows and WSL. ``acquire`` also takes the guard
+file of :mod:`kiro_crew.gateway_system_guard`, which does.
+
 Isolated homes (``--test-mode``/``--seed`` with a distinct ``KIROCREW_HOME``)
 resolve to a different lock file and are unaffected.
 """
@@ -553,6 +558,7 @@ class GatewayLock:
         self._probe_host = probe_host_for_bind(bind_address)
         self._fd: int | None = None
         self._home_fd: int | None = None
+        self._system_fd: int | None = None
 
     @property
     def path(self) -> Path:
@@ -573,6 +579,18 @@ class GatewayLock:
             raise LockFileError(
                 self._home, f"could not create {self._home}: {exc.strerror or exc}"
             ) from exc
+        # Windows must not reclaim a pid stamp that belongs to a WSL gateway.
+        system_fd = self._acquire_system_guard()
+        try:
+            self._acquire_home_locks()
+        except BaseException:
+            if system_fd is not None:
+                os.close(system_fd)
+            raise
+        self._system_fd = system_fd
+        return self
+
+    def _acquire_home_locks(self) -> None:
         for attempt in range(_IDENTITY_ATTEMPTS):
             if attempt:
                 time.sleep(_RETRY_BACKOFF_SECS)
@@ -639,7 +657,7 @@ class GatewayLock:
             self._home_fd = home_fd
             _held_homes.add(_home_key(self._home))
             logger.info("acquired gateway singleton lock on %s (pid %d)", self._home, os.getpid())
-            return self
+            return
         raise GatewayLockError(
             self._home,
             None,
@@ -649,7 +667,7 @@ class GatewayLock:
         )
 
     def release(self) -> None:
-        """Release both descriptors if held. Idempotent."""
+        """Release every descriptor if held. Idempotent."""
         if self._fd is not None:
             _held_homes.discard(_home_key(self._home))
         if self._home_fd is not None:
@@ -658,6 +676,13 @@ class GatewayLock:
         if self._fd is not None:
             _release_fd(self._fd)
             self._fd = None
+        # Last, as it was taken first: the other system stays out until this one let go of all.
+        if self._system_fd is not None:
+            try:
+                os.close(self._system_fd)
+            except OSError:
+                pass
+            self._system_fd = None
 
     def _open_lock_file(self) -> int:
         """Open (creating if absent) the lock file, reclaiming a stale Windows one."""
@@ -781,6 +806,30 @@ class GatewayLock:
             ) from probe_error
         holder, diagnosis, live = self._diagnose_replaced_lock_file()
         raise GatewayLockError(self._home, holder, diagnosis, live_holder=live)
+
+    def _acquire_system_guard(self) -> int | None:
+        """Hold the file that keeps the other system's gateway out, where there is one."""
+        # Here, so the helper servers that load this module do not carry it.
+        from kiro_crew import gateway_system_guard
+
+        path = self._home / gateway_system_guard.GUARD_FILENAME
+        try:
+            fd = gateway_system_guard.take(self._home)
+        except gateway_system_guard.HeldByOtherSystemError as exc:
+            # Not proof of a gateway: another program can have the file open.
+            raise LockFileError(self._home, str(exc)) from exc
+        except OSError as exc:
+            if exc.errno in _NOT_REGULAR_ERRNOS or _names_non_regular_entry(path):
+                raise LockPathError(self._home, path) from exc
+            raise LockFileError(
+                self._home, f"could not open {path}: {exc.strerror or exc}"
+            ) from exc
+        if fd is not None:
+            info = _fstat_or_none(fd)
+            if info is None or not stat.S_ISREG(info.st_mode):
+                os.close(fd)
+                raise LockPathError(self._home, path)
+        return fd
 
     def __enter__(self) -> "GatewayLock":
         return self.acquire()
@@ -1521,7 +1570,11 @@ def _is_same_file(fd: int, path: Path) -> bool:
         named = os.lstat(path)
     except OSError:
         return False
-    return (held.st_dev, held.st_ino) == (named.st_dev, named.st_ino)
+    if (held.st_dev, held.st_ino) == (named.st_dev, named.st_ino):
+        return True
+    # On Windows a by-name lookup can report another file id than a handle to the
+    # same file (an FSLogix profile disk), so the handles' native ids decide there.
+    return platform_compat.opened_path_identity_matches(fd, path)
 
 
 def _directory_locks_supported(

@@ -315,6 +315,19 @@ export function EmptyFolderChip({ folder, onRename, onDelete, error }: { folder:
   )
 }
 
+/** Run and Cancel take turns as one button. The second half of a double press must not undo the first:
+ *  a mouse counts its clicks (`detail`). A key press has no count, so it is a second half within 500 ms of the key press
+ *  before on the same button. A click in between clears that.
+ *  A held Enter can start repeating later than that; the rows drop its repeats by themselves. */
+function useRepeatedPress(): (e: { detail: number; timeStamp: number; currentTarget: Element }) => boolean {
+  const last = useRef<{ on: Element | null; ms: number }>({ on: null, ms: 0 })
+  return ({ detail, timeStamp, currentTarget }) => {
+    const soon = currentTarget === last.current.on && timeStamp - last.current.ms < 500
+    last.current = { on: detail === 0 ? currentTarget : null, ms: timeStamp }
+    return detail > 1 || (detail === 0 && soon)
+  }
+}
+
 export default function SchedulePage() {
   const [jobs, setJobs] = useState<CronJob[]>([])
   const intro = usePageIntro('schedule')
@@ -512,6 +525,7 @@ export default function SchedulePage() {
   useEffect(() => { if (cronRefreshTrigger > 0) { load(); refreshFolders() } }, [cronRefreshTrigger, load, refreshFolders])
 
   const { running, actionError, setActionError, runNow, toggleEnabled, openInChat, cancelling, cancelRun } = useCronActions(load)
+  const repeated = useRepeatedPress()
   // Measured overflow state for the jobs table's scroller — drives the fade cue
   // at the pinned Actions column's edge. Measured, not breakpoint-inferred: the
   // table overflows whenever the CONTAINER is narrower than its min-width,
@@ -1239,11 +1253,11 @@ export default function SchedulePage() {
                       left-aligned pair puts each row's ⋯ at a different x.
                       Pinned to the right edge, every ⋯ lines up with the
                       others and with the folder header's ⋯ above them. */}
-                  <RoutineStart job={j}>{startHeld => <div className="flex items-center justify-end gap-1.5">
+                  <RoutineStart job={j}>{startHeld => <div role="presentation" className="flex items-center justify-end gap-1.5" onKeyDown={e => { if (e.repeat && e.key === 'Enter') e.preventDefault() }}>
                     {j.is_running
-                      ? <span title={runWaitingUntil(j) !== null ? i18nT('pages.schedulePage.cancel_waiting_run') : i18nT('pages.schedulePage.cancel_running_execution')}><Btn danger onClick={() => { if (!cancelling.has(j.id)) cancelRun(j.id) }} aria-disabled={cancelling.has(j.id) || undefined} aria-busy={cancelling.has(j.id) || undefined} className="relative aria-disabled:cursor-progress">{cancelling.has(j.id) && <Loader2 aria-hidden className="absolute inset-0 m-auto lucide-inline motion-safe:animate-spin" />}<span className={cancelling.has(j.id) ? 'opacity-0' : undefined}>{i18nT('pages.schedulePage.cancel')}</span></Btn></span>
-                      : isAutoPaused(j) && !isPausedOneShot(j) ? <span><Btn onClick={() => void toggleEnabled(j.id, true)} disabled={startHeld} data-testid="schedule-row-resume">{i18nT('pages.schedulePage.resume')}</Btn></span>
-                      : <span title={j.enabled || isPausedOneShot(j) ? i18nT('pages.schedulePage.run_now_2') : i18nT('pages.schedulePage.resume_to_run')}><Btn onClick={() => { if (!running.has(j.id)) runNow(j.id) }} disabled={startHeld || (!j.enabled && !isPausedOneShot(j))} aria-disabled={running.has(j.id) || undefined} aria-busy={running.has(j.id) || undefined} className="relative aria-disabled:cursor-progress" {...uiLocation('schedule.row-run')}>{running.has(j.id) && <Loader2 aria-hidden className="absolute inset-0 m-auto lucide-inline motion-safe:animate-spin" />}<span className={running.has(j.id) ? 'opacity-0' : undefined}>{i18nT('pages.schedulePage.run')}</span></Btn></span>}
+                      ? <span title={runWaitingUntil(j) !== null ? i18nT('pages.schedulePage.cancel_waiting_run') : i18nT('pages.schedulePage.cancel_running_execution')}><Btn danger onClick={e => { if (!repeated(e) && !cancelling.has(j.id)) cancelRun(j.id) }} aria-disabled={cancelling.has(j.id) || undefined} aria-busy={cancelling.has(j.id) || undefined} className="relative aria-disabled:cursor-progress">{cancelling.has(j.id) && <Loader2 aria-hidden className="absolute inset-0 m-auto lucide-inline motion-safe:animate-spin" />}<span className={cancelling.has(j.id) ? 'opacity-0' : undefined}>{i18nT('pages.schedulePage.cancel')}</span></Btn></span>
+                      : isAutoPaused(j) && !isPausedOneShot(j) ? <span><Btn onClick={e => { if (!repeated(e)) void toggleEnabled(j.id, true) }} disabled={startHeld} data-testid="schedule-row-resume">{i18nT('pages.schedulePage.resume')}</Btn></span>
+                      : <span title={j.enabled || isPausedOneShot(j) ? i18nT('pages.schedulePage.run_now_2') : i18nT('pages.schedulePage.resume_to_run')}><Btn onClick={e => { if (!repeated(e) && !running.has(j.id)) runNow(j.id) }} disabled={startHeld || (!j.enabled && !isPausedOneShot(j))} aria-disabled={running.has(j.id) || undefined} aria-busy={running.has(j.id) || undefined} className="relative aria-disabled:cursor-progress" {...uiLocation('schedule.row-run')}>{running.has(j.id) && <Loader2 aria-hidden className="absolute inset-0 m-auto lucide-inline motion-safe:animate-spin" />}<span className={running.has(j.id) ? 'opacity-0' : undefined}>{i18nT('pages.schedulePage.run')}</span></Btn></span>}
                     <CronRowActions
                       job={j}
                       startHeld={startHeld}
@@ -1309,6 +1323,7 @@ export default function SchedulePage() {
             agents={agents}
             defaultAgent={defaultAgent}
             rosterFailure={rosterFailure}
+            roster={roster}
             onClose={closeDetail}
             leaveRef={leaveDetailRef}
             onChanged={load}
@@ -1776,9 +1791,10 @@ function TemplateUpdatedNotice({ job }: { job: CronJob }) {
 /** `confirmed`: the server refused the save, so it was not saved. */
 type LateSaveFailure = { name: string; message: string; confirmed: boolean; report?: ErrorReport }
 
-export function JobDetailDialog({ job, initialTab = 'details', prefill, prefillWrites, agents, defaultAgent, rosterFailure, onClose, leaveRef, onChanged, onDirtyChange, onLateFailure, denyOffer = null, onDismissDenyOffer = () => {} }: {
-  job?: CronJob; initialTab?: 'details' | 'logs'; prefill?: CronPrefill; prefillWrites?: boolean; agents: KiroCrewAgent[]; defaultAgent: string; rosterFailure?: { reloading: boolean; onReload: () => void }; onClose: () => void; leaveRef?: MutableRefObject<(() => void) | null>; onChanged: () => void; onDirtyChange: (dirty: boolean) => void; onLateFailure: (f: LateSaveFailure) => void; denyOffer?: string | null; onDismissDenyOffer?: () => void
+export function JobDetailDialog({ job, initialTab = 'details', prefill, prefillWrites, agents, defaultAgent, rosterFailure, roster = [], onClose, leaveRef, onChanged, onDirtyChange, onLateFailure, denyOffer = null, onDismissDenyOffer = () => {} }: {
+  job?: CronJob; initialTab?: 'details' | 'logs'; prefill?: CronPrefill; prefillWrites?: boolean; agents: KiroCrewAgent[]; defaultAgent: string; rosterFailure?: { reloading: boolean; onReload: () => void }; roster?: MemberRosterRow[]; onClose: () => void; leaveRef?: MutableRefObject<(() => void) | null>; onChanged: () => void; onDirtyChange: (dirty: boolean) => void; onLateFailure: (f: LateSaveFailure) => void; denyOffer?: string | null; onDismissDenyOffer?: () => void
 }) {
+  const bot = crewmateForJob(job?.member_id, roster)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -1799,6 +1815,7 @@ export function JobDetailDialog({ job, initialTab = 'details', prefill, prefillW
   const onActed = () => { onChanged(); if (live.current && !dirty.current && tabNow.current === detailTab) onClose() }
   // One press at a time. The next one starts from what the last ones did: the refreshed job comes later, or not at all when its read fails.
   const [acting, setActing] = useState(false)
+  const repeated = useRepeatedPress()
   const [did, setDid] = useState<Pick<Partial<CronJob>, 'enabled' | 'is_running'> | null>(null)
   useEffect(() => { setDid(null) }, [job])
   const { enabled, is_running } = { ...job, ...did }
@@ -1844,9 +1861,9 @@ export function JobDetailDialog({ job, initialTab = 'details', prefill, prefillW
             <RoutineStart job={job}>{startHeld => <div role="presentation" className="flex gap-2" onClickCapture={e => { if (e.detail > 1) e.stopPropagation() }} onKeyDown={e => { if (e.repeat && e.key === 'Enter') e.preventDefault() }}>
               <Btn {...uiLocation('schedule.pause')} busy={acting} disabled={startHeld && !enabled} onClick={() => act(() => api.toggleCron(job.id, !enabled), { enabled: !enabled }, enabled ? i18nT('hooks.useCronActions.failed_to_pause_job') : i18nT('hooks.useCronActions.failed_to_resume_job'))}>{enabled ? i18nT('pages.schedulePage.pause') : i18nT('pages.schedulePage.resume')}</Btn>
               {is_running
-                ? <Btn danger {...uiLocation('schedule.cancel-run')} busy={acting} onClick={() => act(() => api.cancelCron(job.id), { is_running: false })}>{i18nT('pages.schedulePage.cancel_run')}</Btn>
+                ? <Btn danger {...uiLocation('schedule.cancel-run')} busy={acting} onClick={e => { if (!repeated(e)) void act(() => api.cancelCron(job.id), { is_running: false }) }}>{i18nT('pages.schedulePage.cancel_run')}</Btn>
                 // A Btn too, with SendBtn's look: React then keeps the one button, and its focus, when the two swap.
-                : <Btn primary className="btn-sweep border-none rounded-lg px-4 min-h-9 text-sm font-semibold hover:shadow-[0_0_20px_var(--accent-glow)] disabled:after:hidden aria-disabled:after:hidden" {...uiLocation('schedule.run-now')} busy={acting} disabled={startHeld} onClick={() => act(() => api.runCron(job.id), { is_running: true })}>{i18nT('pages.schedulePage.run_now')}</Btn>}
+                : <Btn primary className="btn-sweep border-none rounded-lg px-4 min-h-9 text-sm font-semibold hover:shadow-[0_0_20px_var(--accent-glow)] disabled:after:hidden aria-disabled:after:hidden" {...uiLocation('schedule.run-now')} busy={acting} disabled={startHeld} onClick={e => { if (!repeated(e)) void act(() => api.runCron(job.id), { is_running: true }) }}>{i18nT('pages.schedulePage.run_now')}</Btn>}
             </div>}</RoutineStart>
           </div>
         )}
@@ -1870,7 +1887,7 @@ export function JobDetailDialog({ job, initialTab = 'details', prefill, prefillW
                 <span>{i18nT('pages.schedulePage.writes_notice')}</span>
               </div>
             )}
-            <JobForm job={job} prefill={prefill} agents={agents} defaultAgent={defaultAgent} rosterFailure={rosterFailure} onSaved={onSaved} layout="vertical" externalSubmit submitRef={submitRef} onSavingChange={setSaving} onSubmitError={onSubmitError} onDirtyChange={d => { dirty.current = d; onDirtyChange(d) }} />
+            <JobForm job={job} prefill={prefill} agents={agents} defaultAgent={defaultAgent} rosterFailure={rosterFailure} botName={bot && crewDisplayName(bot)} onSaved={onSaved} layout="vertical" externalSubmit submitRef={submitRef} onSavingChange={setSaving} onSubmitError={onSubmitError} onDirtyChange={d => { dirty.current = d; onDirtyChange(d) }} />
             {/* No hand-off: JobForm draft */}
             <ErrorNotice message={panelError} testId="schedule-job-panel-error" />
             {job?.script && <ScriptSourcePanel jobId={job.id} />}

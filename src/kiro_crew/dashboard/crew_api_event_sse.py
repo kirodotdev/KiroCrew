@@ -60,7 +60,7 @@ from kiro_crew.dashboard.crew_api_errors import (
     error_type,
     request_id_for,
 )
-from kiro_crew.dashboard.crew_api_event_records import EventLog, Resync
+from kiro_crew.dashboard.crew_api_event_records import SCANNED, EventLog, Resync
 from kiro_crew.dashboard.crew_api_response_stream import writes
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
 from kiro_crew.dashboard.crew_api_stream_pool import stream_ask
@@ -77,10 +77,6 @@ KEEPALIVE: Final = b": keepalive\n\n"
 BATCH: Final = 1000
 #: The frame name of an error inside a stream, as the Responses stream names its own.
 ERROR_EVENT: Final = "error"
-
-#: The page key of the last ``seq`` a filtered read looked at, when it is past the
-#: last event the page holds. Never sent as a field.
-SCANNED: Final = "scanned_seq"
 
 #: A page after a cursor, or ``None`` when the conversation is gone. Blocks.
 Reader = Callable[[str, int, int], "dict[str, Any] | None"]

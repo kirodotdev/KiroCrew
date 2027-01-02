@@ -1,5 +1,5 @@
 /**
- * The decode-thread picker in Settings -> Voice -> Fine-tuning.
+ * The decode-thread picker in Settings -> Voice -> Fine-tuning -> Advanced.
  *
  * Its choices are the gateway's to serve (`thread_options`, sized to the host's
  * cores), so these tests pin that the panel renders exactly those, saves the

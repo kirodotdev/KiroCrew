@@ -1,3 +1,4 @@
+import { useId } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
@@ -6,22 +7,25 @@ import type { BotChannelConnection, BotChannelsRead } from '../../api/client/age
 import { Btn } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
 import { timeAgo } from '../../utils/timeAgo'
-import { CHANNEL_FORMS, botChannelsQueryKey, saveErrorText } from './BotChannelsSection'
+import { CHANNEL_FORMS, botChannelsQueryKey, canStartTurns, saveErrorText } from './BotChannelsSection'
 
 /** What a WeCom row needs under its status line: the ids its server last refused,
  *  each with an Add button (an owner rarely knows their own WeCom id, so they find
  *  it here after one message), and a way to the Feature preview it is held for. */
-export default function BotChannelWecomNotes({ slug, member, name, connection, previewOnNow = false }: {
+export default function BotChannelWecomNotes({ slug, member, name, connection, provesLive, previewOnNow = false }: {
   slug: string
   member: string
   /** The Bot's name, for the save error's words. */
   name: string
   connection: BotChannelConnection
+  /** The host can prove a message live (`proves_live`). */
+  provesLive: boolean
   /** The preview was turned on since the gateway started: the row asks for a restart. */
   previewOnNow?: boolean
 }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
+  const trustHintId = useId()
   const queryClient = useQueryClient()
   // The page's own save, naming only the id to add: the gateway appends it to the list
   // as it is under its config lock, so a sender another tab removed is not put back.
@@ -41,6 +45,7 @@ export default function BotChannelWecomNotes({ slug, member, name, connection, p
   const refused = connection.bot_id_changed ? [] : connection.refused_senders ?? []
   const previewOff = connection.held === 'preview_off' && !previewOnNow
   if (!refused.length && !previewOff) return null
+  const trustHint = refused.length > 0 && provesLive && previewOnNow && canStartTurns(connection, previewOnNow)
   return (
     <div className="flex flex-col gap-1 px-3.5 pb-3 pl-[58px] text-[12px]" data-testid="bot-channel-wecom-notes">
       {previewOff && (
@@ -63,12 +68,14 @@ export default function BotChannelWecomNotes({ slug, member, name, connection, p
             busy={add.isPending && add.variables === id}
             disabled={add.isPending}
             onClick={() => add.mutate(id)}
+            aria-describedby={trustHint ? trustHintId : undefined}
             data-testid={`bot-channel-wecom-add-${id}`}
           >
             {t('pages.membersPage.bot_channels_wecom_add')}
           </Btn>
         </div>
       ))}
+      {trustHint && <span id={trustHintId} className="text-muted">{CHANNEL_FORMS[connection.channel_type].trustHint(t)}</span>}
       <ErrorNotice
         title={t('pages.membersPage.bot_channels_save_error')}
         message={add.isError ? saveErrorText(add.error, t, name, CHANNEL_FORMS[connection.channel_type]) : null}

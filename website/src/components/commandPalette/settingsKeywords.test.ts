@@ -91,6 +91,9 @@ describe('a renamed row is found by its earlier name, in the reader\'s language 
     ['zh-CN', '流式', 'voice.show-words-while-i-speak'],
     ['zh-CN', '听写面板', 'voice.animation-while-recording'],
     ['de', 'Nach oben rechts wischen', 'voice.slide-to-send-on-the-phone'],
+    ['ja', 'リモートクルー管理を有効化', 'instances.enable-remote-crew-management'],
+    ['en', 'Loop check-ins', 'developer.keep-a-chat-s-loops-running-through-a-restart'],
+    ['de', 'Loop-Nachfragen', 'developer.keep-a-chat-s-loops-running-through-a-restart'],
   ])('%s: finds %j', async (lang, query, id) => {
     await i18next.changeLanguage(lang)
     expect(SETTINGS_REGISTRY.filter(e => scoreSettingEntry(query, e) !== null).map(e => e.id)).toContain(id)
@@ -99,6 +102,39 @@ describe('a renamed row is found by its earlier name, in the reader\'s language 
   it('names only rows that exist', () => {
     const ids = new Set(SETTINGS_REGISTRY.map(e => e.id))
     expect(Object.keys(FORMER_NAME_KEYS).filter(id => !ids.has(id))).toEqual([])
+  })
+})
+
+describe('a row whose help text left the page is still found by what that text said', () => {
+  it.each([
+    ['favicon', 'chat.link-previews'],
+    ['IP address', 'chat.link-previews'],
+    ['xoxb-', 'channels.slack-bot-token-slack'],
+    ['OAuth & Permissions', 'channels.slack-bot-token-slack'],
+    ['system notification', 'notifications.notify-when-a-background-chat-finishes'],
+    ['Apple Account email', 'channels.allowed-handles-imessage'],
+    ['/kirocrew channels', 'channels.tracked-channels-slack'],
+    ['run in terminal', 'display.reuse-the-current-terminal'],
+    ['search palette', 'general.use-command-bar'],
+    ['xapp-', 'channels.slack-app-token-slack'],
+    ['clipboard', 'chat.copy-on-select'],
+    ['Mochi', 'general.hide-pets-from-screen-capture'],
+    ['Crew Companion', 'general.hide-pets-from-screen-capture'],
+    ['Firefox', 'general.reverse-trackpad-swipe'],
+    ['merge requests', 'chat.pr-and-issue-chips-on-session-cards'],
+    ['clipboard', 'display.copy-on-select'],
+    ['Modern Standby', 'chat.prevent-sleep-while-running'],
+    ['two-finger swipe', 'general.reverse-trackpad-swipe'],
+    ['powerline', 'display.font'],
+    ['~/.ssh/config', 'display.ssh-host'],
+    ['$SHELL', 'display.default-shell'],
+    ['Ctrl+K', 'general.use-command-bar'],
+    ['!conductor', 'channels.always-use-conductor-mode-slack'],
+    ['excalidraw', 'chat.mcp-apps-in-side-panel'],
+    ['rate-limited', 'chat.fallback-model'],
+    ['screen saver', 'computer-use.keep-the-screen-awake-while-computer-use-runs'],
+  ])('finds %j', (query, id) => {
+    expect(SETTINGS_REGISTRY.filter(e => scoreSettingEntry(query, e) !== null).map(e => e.id)).toContain(id)
   })
 })
 

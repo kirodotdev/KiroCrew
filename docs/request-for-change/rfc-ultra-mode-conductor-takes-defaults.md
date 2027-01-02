@@ -1,5 +1,6 @@
 ---
 title: The Ultra Mode conductor takes stated defaults instead of asking
+summary: "Shipped in [#31822](https://github.com/kirodotdev/KiroCrew/pull/31822) (`0760ba5dd3`). Re-audited 2026-11-14 against `1d08e941b3`."
 status: implemented
 author: kirocrew agent session, directed by iamwhatever
 created: 2026-11-06
@@ -69,7 +70,7 @@ only when a default cannot settle the choice.
   patrol can hold, arm with that, and tell the person. The script itself still
   never raises a runtime.
 - **#10 exit 30.** Below the 7-day ceiling, carry on:
-  `_extend_for_open_ledger` in `src/kiro_crew/autonudge_service/firing.py`
+  `_extend_for_open_ledger` in `src/kiro_crew/autonudge_service/tick_bounds.py`
   already raises a spent `max_cycles` or `max_runtime_secs` on a
   `watch="work-ledger"` loop while ledger items are open, up to
   `monitoring.max_runtime_secs` (604,800 s as shipped). At that ceiling the

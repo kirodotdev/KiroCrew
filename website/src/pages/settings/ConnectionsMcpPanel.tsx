@@ -2,6 +2,7 @@ import { lazy, Suspense, type ReactNode } from 'react'
 import { Navigate, useLocation } from 'react-router-dom'
 import { Plug, Server } from 'lucide-react'
 import ErrorBoundary from '../../components/ErrorBoundary'
+import { SettingsLearnMore } from '../../components/settings'
 import { SettingsSubNav, type SubNavItem } from '../../components/SettingsSubNav'
 import { parsePathSegments } from '../../components/subNavParams'
 import { ContentSkeleton } from '../../components/ui'
@@ -75,6 +76,7 @@ export default function ConnectionsMcpPanel({ basePath }: { basePath: string }) 
                   <Suspense fallback={<ContentSkeleton rows={6} />}>
                     {servicesPending ? <ContentSkeleton rows={6} /> : <ConnectionsPage servicesEnabled={servicesEnabled} />}
                     <McpSignInsSection />
+                    <SettingsLearnMore doc="connections.md" />
                   </Suspense>
                 </ErrorBoundary>
               </>

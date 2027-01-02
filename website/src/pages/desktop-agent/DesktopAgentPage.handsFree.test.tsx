@@ -65,6 +65,23 @@ describe('desktop agent panel: the hands-free session', () => {
     await waitFor(() => expect(bridge.reportState).toHaveBeenLastCalledWith(expect.objectContaining({ live: false, listening: true })))
   })
 
+  it('words the recognizer kept for a minute, all read by the voice since, are its own sound', async () => {
+    const began = Date.parse('2026-01-01T12:00:00Z')
+    const now = vi.spyOn(Date, 'now').mockReturnValue(began)
+    await openSession()
+    act(() => { noteAudible('I opened the first file.') })
+    act(() => { noteAudible(null) })
+    now.mockReturnValue(began + 60_000)
+    act(() => { noteAudible('It lists tools for winter.') })
+    act(() => { noteAudible(null) })
+    act(() => { fx.host?.setInput('I opened the first file. It lists tools for winter.') })
+    act(() => { fx.host?.onAutoSubmit(false, began) })
+    await waitFor(() => expect(field().value).toBe(''))
+    say('open Notes')
+    await waitFor(() => expect(sentMessages()).toHaveLength(1))
+    expect(sentMessages()[0]).toMatchObject({ message: 'open Notes' })
+  })
+
   // The stream reports its failure and ends the capture in one handler, so the
   // panel sees both in one commit: an error frame, or a socket that closed
   // mid-utterance with no frame (its last words delivered with it).
@@ -91,8 +108,11 @@ describe('desktop agent panel: the hands-free session', () => {
     const speakingWord = i18nT('desktopAgent.panel.status_speaking')
     expect(field()).toHaveAttribute('placeholder', listeningWord)
     expect(field().tabIndex).toBe(0)
+    fx.level = 1
     act(() => { view.store.dispatch(setVoicePlaying(true)) })
     expect(field()).toHaveClass('sr-only')
+    // Its ring does not follow the microphone.
+    expect(screen.getByTestId('desktop-agent-ring').style.getPropertyValue('--da-ring-w')).toBe('2px')
     // Tab does not land on what nobody sees.
     expect(field().tabIndex).toBe(-1)
     expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent(speakingWord)
@@ -200,6 +220,15 @@ describe('desktop agent panel: the hands-free session', () => {
     const settle = (decision: string) => act(async () => { view.store.dispatch(resolveNativeApprovalRows({ id: 'ap-1', slot: SLOT, decision })) })
     return { view, settle }
   }
+  it('over an open card, whose ring says that it waits, level bars say that the microphone hears: a wave in silence too, and no control', async () => {
+    await overACard()
+    expect(screen.getByTestId('desktop-agent-ring')).toHaveAttribute('data-ring', 'attention')
+    const bars = within(screen.getByTestId('desktop-agent-voice-bar')).getByTestId('desktop-agent-bars')
+    expect(bars).toHaveAttribute('aria-hidden', 'true')
+    expect([...bars.children].map(bar => (bar as HTMLElement).style.height)).toEqual(['3px', '5px', '7px', '5px', '3px'])
+    expect(bars.closest('button, [role="button"], .cursor-pointer')).toBeNull()
+  })
+
   const sendingWord = () => i18nT('pages.chat.elicitationCard.sending')
 
   it.each(['approved', 'rejected', 'expired'])('phrases said over an open approval wait for its answer, read as Sending, and join the turn in order: %s', async decision => {

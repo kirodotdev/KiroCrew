@@ -67,6 +67,11 @@ def test_every_browser_step_card_is_answered_by_a_choice_alone(
 ) -> None:
     (question,) = card.card_questions(op, args, shown="x", trust_host=_HOST)
     assert question[card.CHOICES_ONLY] is True
+    # What the panel's small window shows says nothing of how else it is answered.
+    allow, trust, deny = question["options"]
+    assert allow[card.SHORT] == f"This step {card.OPS[op]}."
+    assert len(allow[card.SHORT]) < 90 and trust[card.SHORT] == ""
+    assert card.SHORT not in deny
 
 
 def test_an_agent_s_own_question_cannot_hide_the_box() -> None:

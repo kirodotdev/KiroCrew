@@ -254,10 +254,11 @@ def test_the_policy_fetch_family_is_stopped_by_the_spawn_scrub(tmp_path: Path) -
     stored_env = _store_job_env(tmp_path, declared)
     extra_env = _cron_env_seam()(stored_env)
 
-    # The cron seam passes them through: they are not its business.
-    assert set(extra_env) == set(fetch_family)
+    # The cron seam now drops them too, under the ``agent.env`` name rule
+    # (``KIROCREW_*``); the spawn scrub below stays the boundary on its own.
+    assert extra_env == {}
 
-    child = scrub_agent_subprocess_env({"PATH": "/usr/bin", **extra_env})
+    child = scrub_agent_subprocess_env({"PATH": "/usr/bin", **stored_env})
 
     for name in fetch_family:
         assert name not in child, f"{name} must be dropped by the agent spawn scrub"

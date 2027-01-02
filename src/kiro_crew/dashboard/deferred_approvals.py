@@ -41,7 +41,11 @@ from kiro_crew.config import KiroCrewConfig
 from kiro_crew.constants import TOOL_APPROVAL_TIMEOUT
 from kiro_crew.dashboard.approval_opener import OpenerMarks, opened_key, opener_in, opener_of
 from kiro_crew.dashboard.deny_override import call_is_agents_own
-from kiro_crew.dashboard.state import APPROVAL_ANSWERED_RECOVERY_PREFIX, _mark_permission_resolved
+from kiro_crew.dashboard.state import (
+    APPROVAL_ANSWERED_RECOVERY_PREFIX,
+    _mark_permission_resolved,
+    parse_cls_meta,
+)
 from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
 from kiro_crew.platform.governance import CU_MCP_SERVER
 from kiro_crew.trust_patterns import extract_bash_command
@@ -395,11 +399,13 @@ def answer_text(
     *,
     written: str = "",
     expired: bool = False,
+    host_cause: str = "",
     by_person: bool = True,
     made: list[str] | None = None,
 ) -> str:
     """What the agent is told about the answer to the call *named*. *written* is what the
-    person typed with a no, redacted; *expired* says nobody answered. *by_person* is False
+    person typed with a no, redacted; *expired* says nobody answered, *host_cause* why
+    Kiro Crew itself said no (a ``DENY_CAUSE_*``). *by_person* is False
     for a yes to something else that allows the call too, such as a mode turned on. *made*
     names the files the call would create that were made since (:func:`files_made_since`)."""
     if allowed:
@@ -417,6 +423,15 @@ def answer_text(
             "that are left. In every other case make the same call now, with exactly the same "
             "arguments: a changed call can need a new approval. Then finish the work that "
             "waited for it." + made_meanwhile(made or [])
+        )
+    if host_cause:
+        from kiro_crew.deny_notice import host_decline_why, host_reject_reason
+
+        said = host_reject_reason(host_decline_why(host_cause), cause=host_cause)
+        return (
+            f"{APPROVAL_ANSWERED_RECOVERY_PREFIX}\n"
+            f"The call that was waiting for approval was refused:\n{named}\n\n{said}\n\n"
+            "It did not run. Finish what you can without it, and name this step in your answer."
         )
     if expired:
         return (
@@ -656,6 +671,15 @@ def work_waits_on_card(slot: Any) -> bool:
 def has_open_card(slot: Any) -> bool:
     """Whether a card that *slot*'s turn went on from still waits for its answer."""
     return any(not entry.future.done() for entry in slot._deferred_approvals.values())
+
+
+def let_go(slot: Any, entry: DeferredApproval) -> None:
+    """*entry*'s card is closed: it is no open one any more, and the chat counts one that got a
+    no or was closed with no answer (``_cards_refused``), for who looks only now and then."""
+    if slot._deferred_approvals.get(entry.request_id) is entry:
+        del slot._deferred_approvals[entry.request_id]
+    mark = (parse_cls_meta(entry.row.get("cls") or "") or {}).get("resolved")
+    slot._cards_refused += mark in ("rejected", "rejected_once", "stale")
 
 
 def retire(slot: Any, request_id: str) -> None:

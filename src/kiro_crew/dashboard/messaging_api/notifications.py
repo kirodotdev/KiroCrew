@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
@@ -70,8 +70,8 @@ async def api_notification_inbox_dismiss(request: web.Request) -> web.Response:
 
     Body ``{"ids": [id, ...]}``, ids of ``GET /api/notifications/inbox``. It answers and
     rejects nothing: each wait goes on in its chat and is only listed no more. The answer
-    names the ids taken (``dismissed``) and counts the ones there was no room for
-    (``refused``): the record is full of waits that still go on.
+    names the ids taken (``dismissed``) and counts the others (``refused``): the record is full
+    of waits that still go on, or a conductor's item counts other requests by now.
     """
     from kiro_crew.dashboard import tab_waits
     from kiro_crew.dashboard.handlers.notification_inbox import live_wait_ids, with_replies
@@ -90,7 +90,9 @@ async def api_notification_inbox_dismiss(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": f"ids: 1 to {MAX_IDS} item ids", "code": "invalid_ids"}, status=400
         )
-    ids = await with_replies(state, request, ids)
+    submitted = set(ids)
+    named = {i for i in ids if i.startswith("crew-approval:")}
+    ids, crews = await with_replies(state, request, ids)
     try:
         live: set[str] = set()
         if await asyncio.to_thread(state.inbox_dismissed.needs_room, ids):
@@ -105,7 +107,10 @@ async def api_notification_inbox_dismiss(request: web.Request) -> web.Response:
         return _persist_failed()
     if kept:
         state.broadcast_ws_owners("notification_inbox_dismissed", {"ids": kept})
-    return web.json_response({"ok": True, "dismissed": kept, "refused": len(ids) - len(kept)})
+    taken = [name for name, requests in crews.items() if set(requests) <= set(kept)]
+    expanded = {i for requests in crews.values() for i in requests} - submitted
+    refused = len(set(ids) - set(kept) - expanded) + len(named - set(taken))
+    return web.json_response({"ok": True, "dismissed": [*kept, *taken], "refused": refused})
 
 
 async def api_notification_delete(request: web.Request) -> web.Response:
@@ -489,6 +494,73 @@ async def api_notification_channel_settings(request: web.Request) -> web.Respons
         return web.json_response({"error": str(exc)}, status=400)
     state.broadcast_ws("notification_channel_settings", {"channel": channel, "settings": entry})
     return web.json_response({"ok": True, "channel": channel, "settings": entry})
+
+
+def _is_question(note: dict[str, Any]) -> bool:
+    """Whether *note* asks for an answer: an approval, a step's question or a choice."""
+    from kiro_crew.notifications.settings import PROTECTED_CHANNELS
+
+    return note.get("channel") in PROTECTED_CHANNELS or any(
+        note.get(field) for field in ("approval_id", "kas_ask", "offers_choices")
+    )
+
+
+async def api_notification_mute(request: web.Request) -> web.Response:
+    """POST /api/notifications/mute: stop hearing about one kind of note.
+
+    Body ``{"ts": str}``. The kind is the channel of the stored note *ts*, read here, so
+    a caller names a note it was shown and never a channel. It sets what Settings >
+    Notifications shows for that channel, where it is turned on again, and marks the
+    channel's unread notes read; questions among them stay. A note that asks for an
+    answer is refused with 400 ``not_mutable``. 500 ``persist_failed`` when either write
+    failed; the same call again finishes it. Answers ``{"ok", "channel"}``.
+    """
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    denied = await require_owner_for_dashboard_caller(request, "notifications.mute")
+    if denied is not None:
+        return denied
+    state: DashboardState = request.app["state"]
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"error": "invalid JSON", "code": "invalid_json"}, status=400)
+    not_object = body_not_object_error(body)
+    if not_object is not None:
+        return not_object
+    ts = body.get("ts")
+    if not isinstance(ts, str) or not ts:
+        return web.json_response({"error": "ts is required", "code": "ts_required"}, status=400)
+    refused = _refuse_owner_only_note(request, state, ts, "notifications.mute")
+    if refused is not None:
+        return refused
+    note = next((n for n in state._notification_log if n.get("ts") == ts), None)
+    if note is None:
+        return web.json_response({"error": "no such note", "code": "note_not_found"}, status=404)
+    channel = note.get("channel")
+    if (
+        not isinstance(channel, str)
+        # The channel settings write refuses a longer name, so it could not be turned on again.
+        or not 0 < len(channel) <= 256
+        or _is_question(note)
+    ):
+        return web.json_response(
+            {"error": "this note cannot be muted", "code": "not_mutable"}, status=400
+        )
+    try:
+        entry = await asyncio.to_thread(
+            state.notification_channel_settings.update, channel, muted=True
+        )
+    except OSError:
+        return _persist_failed()
+    state.broadcast_ws("notification_channel_settings", {"channel": channel, "settings": entry})
+    acked = await state.acknowledge_visible_notifications(
+        lambda n: n.get("channel") != channel or _is_question(n)
+    )
+    if acked is None:
+        # The kind is muted, but its notes are still listed; the same call again finishes.
+        return _persist_failed()
+    return web.json_response({"ok": True, "channel": channel})
 
 
 async def api_notification_dnd_get(request: web.Request) -> web.Response:

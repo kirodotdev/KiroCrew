@@ -8,10 +8,10 @@ Each function here whose first parameter is ``self`` is an ``AcpSessionHandle`` 
 class binds it by name, so it reads and writes the session's own state on the instance,
 and a patch of the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_abandoned_steering``, ``_goose_active_run_id``,
-``_goose_steers``, ``_held_steers_unanswered``, ``_steering_answers``,
-``_steering_cancel_tasks``, ``_steering_settled``, ``_steers_accepted``,
-``_steers_proven``, ``_turn_steering_denied``.
+Instance fields written: ``_abandoned_steering``, ``_goose_active_run_id``, ``_goose_steers``,
+``_held_steers_unanswered``, ``_steering_answers``, ``_steering_cancel_tasks``,
+``_steering_settled``, ``_steers_accepted``, ``_steers_proven``, ``_stray_cancel``,
+``_turn_steering_denied``.
 
 Instance fields read: ``_awaiting_permission``, ``_batch_window``, ``_cancelled``,
 ``_prompt_starts``, ``_prompt_written``, ``_queue``, ``_runtime``, ``_session_id``,
@@ -399,6 +399,7 @@ async def _steer_via_steering_request(
             "steer on %s started an adapter-owned turn; cancelling it and queueing",
             session_id,
         )
+        self._stray_cancel = True  # it can still reach the next turn
 
         async def _send_cancel() -> None:
             # Best-effort: a dead adapter has no turn left to cancel, and the
@@ -548,6 +549,7 @@ async def _settle_abandoned_steering(self: AcpSessionHandle) -> None:
             len(unanswered),
             self._session_id,
         )
+        self._stray_cancel = True  # it can still reach the next turn
         try:
             await self._runtime.send_notification(METHOD_CANCEL, {"sessionId": self._session_id})
         except Exception as exc:

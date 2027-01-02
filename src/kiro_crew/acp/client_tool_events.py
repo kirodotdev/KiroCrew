@@ -27,7 +27,7 @@ import json
 import logging
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.acp import batch_guard, tool_output_facts
+from kiro_crew.acp import batch_guard, chat_open_calls, tool_output_facts
 from kiro_crew.acp._dispatch import (
     _dumps_degraded,
     _without_image_data,
@@ -499,7 +499,9 @@ async def _maybe_fire_post_tool_hooks(self: AcpClient, tool_result_event: "AcpEv
             HOOK_EVENT_POST_TOOL_USE,
             tool_name=tool_name,
             tool_input=self._observed_tool_inputs.get(tool_result_event.tool_call_id or ""),
-            tool_response=bounded_hook_output(_redacted_output),
+            tool_response=bounded_hook_output(
+                _redacted_output, bool(getattr(tool_result_event, "tool_output_dropped", False))
+            ),
             agent_role=self._agent or None,
             # The same key its PreToolUse fire names (scoped hooks).
             session_key=self._session_key or None,
@@ -564,6 +566,20 @@ def _is_native_child_frame(client: AcpClient, params: object, update: dict) -> b
     if isinstance(session_id, str) and session_id and own and session_id != own:
         return True
     return bool(parent_tool_use(update))
+
+
+def _is_own_frame(client: AcpClient, params: object, update: dict) -> bool:
+    """Whether a tool frame is this session's own, for the calls it vouches for
+    (``chat_open_calls``): it names this session and no Agent call it serves. A frame
+    naming no session may be another's, whatever ``subagents`` declared."""
+    session_id = params.get("sessionId") if isinstance(params, dict) else None
+    own = getattr(client, "_session_id", "") or ""
+    return (
+        bool(own)
+        and session_id == own
+        and not parent_tool_use(update)
+        and not _is_native_child_frame(client, params, update)
+    )
 
 
 def _extract_tool_event(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent | None:
@@ -830,8 +846,16 @@ def _extract_tool_event(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent | None
         # getattr: a client built without ``__init__`` keeps no window. A native
         # sub-agent's call is not in this turn's parallel batch: the parent's open
         # Agent call would hold that batch for the child's whole run.
-        if not _is_native_child_frame(self, params, update):
+        native_child = _is_native_child_frame(self, params, update)
+        if not native_child:
             batch_guard.note_dispatched(getattr(self, "_batch_window", None), tool_event)
+        if not settles_on_arrival(update, self.backend):
+            chat_open_calls.note_dispatched(
+                self,
+                tool_event,
+                update,
+                own_frame=not native_child and _is_own_frame(self, params, update),
+            )
         return tool_event
     return None
 
@@ -1010,9 +1034,12 @@ def _extract_tool_call_update(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent 
     )
     # The result may come in an update before an outputless terminal one: it is
     # learned from every update, and only a terminal status ends the call.
+    if tool_status in TERMINAL_TOOL_STATUSES:
+        chat_open_calls.note_settled(self, tool_use_id)
     if _is_native_child_frame(self, params, update):
         # A call the adapter first sent here with no stamp is a native child's from
         # the frame that names it so (``client_native_children._late_child_mark``).
+        chat_open_calls.bar(self, tool_use_id)
         batch_guard.note_child_call(getattr(self, "_batch_window", None), tool_use_id)
     elif tool_status in TERMINAL_TOOL_STATUSES:
         batch_guard.note_settled(
@@ -1071,6 +1098,25 @@ def _extract_tool_call_update(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent 
     )
 
 
+def note_open_call_update(client: AcpClient, msg: JsonRpcMessage) -> None:
+    """Only this session's own update gives an open Crew call its arguments, or says a
+    claude call is this session's; any other frame of it lets it vouch for none.
+    The two readers that report tool calls call it (``client_turn``). The third,
+    ``send_message_stream``, does not, so a claude call it opens vouches for nothing."""
+    params = msg.params or {}
+    update = params.get("update", {})
+    if not isinstance(update, dict) or update.get("sessionUpdate") != "tool_call_update":
+        return
+    tool_use_id = update.get("toolCallId", "")
+    if tool_use_id:
+        chat_open_calls.note_refined(
+            client,
+            tool_use_id,
+            update.get("rawInput"),
+            own_frame=_is_own_frame(client, params, update),
+        )
+
+
 def _extract_tool_call_refinement(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent | None:
     """Extract a refined title/kind/input from a `tool_call_update`.
 
@@ -1097,6 +1143,7 @@ def _extract_tool_call_refinement(self: AcpClient, msg: JsonRpcMessage) -> AcpEv
     title = update.get("title")
     kind = update.get("kind")
     raw_input = update.get("rawInput")
+    note_open_call_update(self, msg)
     # Only emit when at least one refinement field is present. Pure-output
     # updates (content/rawOutput only) are handled by the result extractor.
     if title is None and kind is None and not raw_input:

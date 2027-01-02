@@ -518,33 +518,6 @@ describe('DisplayPanel – theme install', () => {
   })
 })
 
-describe('DisplayPanel – font family setting', () => {
-  beforeEach(() => {
-    displaySub = 'zoom'
-    vi.clearAllMocks()
-  })
-
-  it('tells the user the code font tracks the theme, not this preference', () => {
-    // A theme pack's `mono` face reaches code blocks, inline code and diffs
-    // under EVERY option here, System included (website/docs/theming-contract.md
-    // § Fonts). Without this sentence a user who picks System and still sees the
-    // code font change reads the option as broken.
-    // Since OpenDyslexic shipped, the description also carves out that option:
-    // it applies its own OpenDyslexicMono to code surfaces, so the "follows the
-    // active theme" rule doesn't hold for it. Atkinson Hyperlegible is the second
-    // such a11y option and supplies its own mono face the same way, so the
-    // sentence names both. The assertion pins all three halves so a future edit
-    // can't silently drop any of them.
-    renderPanel()
-
-    expect(screen.getByText('Font Family')).toBeInTheDocument()
-    // The sentence is the row's info tip (its `title` while closed).
-    expect(
-      screen.getByTitle('UI font family for the dashboard. Code font follows the active theme, except OpenDyslexic and Atkinson Hyperlegible, which supply their own.'),
-    ).toBeInTheDocument()
-  })
-})
-
 describe('DisplayPanel – plain diffs setting lives on the Chat tab', () => {
   beforeEach(() => {
     displaySub = 'view'
@@ -815,8 +788,6 @@ describe('DisplayPanel – zoom setting', () => {
 
     expect(screen.getByText('Zoom Level')).toBeInTheDocument()
     expect(zoomInput().value).toBe('125')
-    // The keyboard hint the touch-browser test expects to be absent.
-    expect(screen.getByTitle(/Native window zoom/)).toBeInTheDocument()
     // Single zoom control only — the legacy Font Size stepper must be gone.
     expect(screen.queryByText('Font Size')).not.toBeInTheDocument()
 
@@ -829,7 +800,7 @@ describe('DisplayPanel – zoom setting', () => {
     expect(zoomCtx.setZoom).toHaveBeenCalledWith(113)
   })
 
-  it('touch browser: renders the page-scale stepper (100–200%) with no keyboard hint', async () => {
+  it('touch browser: renders the page-scale stepper (100–200%), not the browser-zoom hint', async () => {
     const user = userEvent.setup()
     zoomCtx.pageZoom = true
     zoomCtx.zoom = 100
@@ -838,8 +809,7 @@ describe('DisplayPanel – zoom setting', () => {
       expect(zoomInput().value).toBe('100')
       expect(zoomInput().min).toBe('100')
       expect(zoomInput().max).toBe('200')
-      // A phone has no Cmd/Ctrl +/- to point at, and no browser-zoom hint either.
-      expect(screen.queryByTitle(/Native window zoom/)).not.toBeInTheDocument()
+      // A phone has no Cmd/Ctrl +/- to point at.
       expect(screen.queryByTitle(/Use your browser's zoom/)).not.toBeInTheDocument()
       // At 100% there is nothing smaller to step to.
       expect(zoomRow().getByLabelText('Decrease')).toBeDisabled()
@@ -1365,8 +1335,6 @@ describe('DisplayPanel – Scheduled mode times', () => {
     expect(screen.getByTestId('theme-schedule-sun-status')).toHaveTextContent(/^Today: light from 3:4\d AM, dark from 8:2\d PM\.$/)
   })
 
-  // The row's info tip is its `title` while closed.
-  const FALLBACK_HINT = 'Sunrise and sunset decides here. This time applies where no location is set, such as other browsers, and here when Fixed times is chosen.'
   const scheduledWith = (schedule: ThemeSchedule) => mockUseTheme.mockImplementation(() => ({
     ...DEFAULT_THEME, preference: 'schedule', schedule, setSunSchedule: vi.fn(), setSchedule: vi.fn(),
   }))
@@ -1377,21 +1345,60 @@ describe('DisplayPanel – Scheduled mode times', () => {
     expect(screen.getByLabelText('Light from (without a location)')).toHaveValue('07:00')
     expect(screen.getByLabelText('Dark from (without a location)')).toHaveValue('19:00')
     expect(screen.queryByLabelText('Light from')).toBeNull()
-    expect(screen.getAllByTitle(FALLBACK_HINT)).toHaveLength(2)
-    expect(screen.queryByTitle("Scheduled mode switches to light at this time, in this device's time zone.")).toBeNull()
   })
 
   it.each([
     ['Sunrise and sunset without a location', { light: '07:00', dark: '19:00', method: 'sun' as const }],
     ['Sunrise and sunset with only a latitude', { light: '07:00', dark: '19:00', method: 'sun' as const, latitude: 47.61 }],
     ['Fixed times with a stored location', { light: '07:00', dark: '19:00', latitude: 47.61, longitude: -122.33 }],
-  ])('keeps the plain time labels and hints for %s', (_, schedule) => {
+  ])('keeps the plain time labels for %s', (_, schedule) => {
     scheduledWith(schedule)
     renderPanel()
     expect(screen.getByLabelText('Light from')).toHaveValue('07:00')
     expect(screen.getByLabelText('Dark from')).toHaveValue('19:00')
-    expect(screen.getByTitle("Scheduled mode switches to light at this time, in this device's time zone.")).toBeInTheDocument()
-    expect(screen.getByTitle("Scheduled mode switches to dark at this time, in this device's time zone.")).toBeInTheDocument()
-    expect(screen.queryByTitle(FALLBACK_HINT)).toBeNull()
+    expect(screen.queryByLabelText('Light from (without a location)')).toBeNull()
+  })
+})
+
+describe('DisplayPanel – refresh an installed theme', () => {
+  beforeEach(() => {
+    displaySub = 'theme'
+    vi.clearAllMocks()
+  })
+
+  it('refreshes a refreshable pack from its row, refetches the catalog and keeps the selection', async () => {
+    const user = userEvent.setup()
+    const loadCustomThemes = vi.fn(async () => true)
+    const setColorTheme = vi.fn()
+    mockUseTheme.mockImplementation(() => ({
+      ...DEFAULT_THEME,
+      colorTheme: 'custom-lcars',
+      setColorTheme,
+      loadCustomThemes,
+      allThemes: [
+        { value: 'default', label: 'Default', custom: false },
+        {
+          value: 'custom-lcars', label: '🖖 LCARS', custom: true, installed: true,
+          refreshable: true, sourceRecorded: true, sourceLabel: 'https://github.com/o/lcars',
+        },
+        { value: 'custom-sunset', label: '🌇 Sunset', custom: true, installed: false },
+      ],
+    }))
+    const spy = vi.spyOn(api, 'refreshTheme').mockResolvedValue({
+      ok: true,
+      slug: 'lcars',
+      refresh: { type: 'github', url: 'https://github.com/o/lcars', previous_commit: null, commit: null, changed: false },
+    })
+    renderPanel()
+
+    // One Refresh: the editor-created theme has none.
+    const refresh = screen.getByRole('button', { name: 'Refresh' })
+    await user.click(refresh)
+
+    await waitFor(() => expect(loadCustomThemes).toHaveBeenCalledTimes(1))
+    expect(spy).toHaveBeenCalledWith('lcars')
+    expect(await screen.findByText('Already up to date')).toBeInTheDocument()
+    expect(setColorTheme).not.toHaveBeenCalled()
+    spy.mockRestore()
   })
 })

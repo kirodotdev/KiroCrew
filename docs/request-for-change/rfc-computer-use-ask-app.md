@@ -1,5 +1,6 @@
 ---
 title: Ask Kiro Crew, a voice desktop agent in its own Mac app
+summary: "Proposed 2026-12-16; answers [#54835](https://github.com/kirodotdev/KiroCrew/issues/54835). Acceptance requested from a maintainer; the status moves to `partial` when one records it in that document. Built: Part A, the nested Ask app and its Settings row, in [#54957](https://github.com/kirodotdev/KiroCrew/pull/54957); Part B, the permissions card and the guide, in [#54855](https://github.com/kirodotdev/KiroCrew/pull/54855); and the hands-free voice session (D.5 to D.8) in [#54861](https://github.com/kirodotdev/KiroCrew/pull/54861), merged 2026-12-20. Verified at `acd5204086`: `useHandsFreeSession.ts` and `handsFree.ts` in `website/src/pages/desktop-agent/` run the session, `_VadEndpointer` (`dashboard/stt_stream_endpointer.py`) ends each utterance with no model, and the addressee check that `voice.addressed` made was removed by the owner on 2026-12-30. Not built: provider prewarm, stable partials and early planning, writing on the screen (Part C), and a duplex voice provider (D.10, a contract added 2026-12-23). Of the fast path (Part E), the declared speed of an edition's model (E.2), warming at summon (E.3), the shared thresholds (E.5) and a first cut of the runs are built. Part H, added 2026-12-21, is the RFC's one LLM-facing tool addition: three read-and-open tools for the desktop agent's own chat (`sessions_overview`, `sessions_find` and `open_in_app`). The pull request that adds Part H builds it. It amends `rfc-computer-use-desktop-agent`."
 status: draft
 author: bolichen97
 created: 2026-12-16
@@ -635,7 +636,7 @@ The shipped behaviour: [`computer-use.md`](../system-specs/modules/computer-use.
 
 By the owner's decision of 2026-12-30. In this mode the provider's model hears, thinks, speaks and calls a few tools. The work is done by {{productName}}'s agents in chats of their own. The two play rules of D.10 do not hold here, because the words are the model's own.
 
-**What stays ours.** (1) A tool call is worth a press in the panel of the browser that opened the socket: it goes through the page's own routes on that browser's request, so each chat keeps its agent, its mode, its rules and its cards. (2) Only a turn that the person's speech opened may start or change work. A turn that news opened may not. (3) The model has no tool for a card. (4) Fixed words stop at once, without the model. (5) Text is redacted before it goes to the model, and text of agents and titles is marked as something to tell about. (6) What was said is kept in memory by core and given to the next session, since a service ends one after some minutes.
+**What stays ours.** (1) A tool call is worth a press in the panel of the browser that opened the socket: it goes through the page's own routes on that browser's request, so each chat keeps its agent, its mode, its rules and its cards. (2) Only a turn that the person's speech opened may start or change work. A turn that news opened may not. (3) The model has no tool for a card. As built since: the person's own yes answers an ordinary card, by code alone; what deletes, sends, pays or pushes needs a click. (4) Fixed words stop at once, without the model. (5) Text is redacted before it goes to the model, and text of agents and titles is marked as something to tell about. (6) What was said is kept in memory by core and given to the next session, since a service ends one after some minutes.
 
 - **Choice: the person's own transcript goes along with each instruction, and no rule compares the two.**
   - Objection: a small model can write an instruction the person did not mean.
@@ -643,7 +644,7 @@ By the owner's decision of 2026-12-30. In this mode the provider's model hears, 
 - **Choice: a sentence that claims a finish is not held back.** It is counted, in numbers alone. The model gets the real states as the person begins to speak, and with each tool answer. Words of several languages cannot decide what may be said.
 - **Choice: a task that operates apps is a request of the panel, one at a time.** Any other task is a chat, and several run at once.
 
-**Phases.** As built: the backend. No page asks for it yet. Then the page (the choice in Settings, Chinese read aloud), a spoken yes for ordinary cards, and direct steps in apps.
+**Phases.** As built: the backend, then the page (the choice in Settings, the voice and its transcript in the panel, Chinese read aloud, a task's card on the panel), then a spoken yes for ordinary cards. Then direct steps in apps.
 
 The shipped behaviour: [`computer-use.md`](../system-specs/modules/computer-use.md), **The live voice as a foreground agent.**
 

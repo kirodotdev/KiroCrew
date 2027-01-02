@@ -50,6 +50,7 @@ import { IS_MAC } from '../hooks/useKeyboardShortcuts'
 import type { ComposerEscapeKey } from './chat-input/optimizeEscape'
 import { BACKSPACE_KEY, DELETE_KEY } from './domDeleteKeys'
 import type { ComposerControl, ComposerSelection } from './composerControl'
+import { registerCaretToEnd } from './composerCaretEnd'
 import type { MentionKeyMods } from './chat-input/props'
 import { livePromptHistoryCursor, promptHistoryAtOldest, promptHistoryKeyEngages, replayPromptHistory, stepPromptHistory, type PromptHistoryCursor, type PromptHistoryItem, type PromptHistoryStep } from './composerPromptHistory'
 import type { HeldPromptRecall } from './chat-input/heldPromptRecall'
@@ -409,6 +410,31 @@ function ComposerControlPlugin({
       if (controlRef?.current === control) controlRef.current = null
     }
   }, [controlRef, editor, onReady, onSelectionChange])
+
+  return null
+}
+
+/** Lets the shared focus helpers put the caret at the end in this editor's own
+ *  model (see composerCaretEnd), never through a DOM point it has to map back. */
+function CaretToEndPlugin() {
+  const [editor] = useLexicalComposerContext()
+
+  // A layout effect, so the root is registered within the commit that mounts
+  // it: a mutation observer waiting for the lazy editor (the side chat's seed
+  // nudge) runs after that commit, before passive effects may have.
+  useLayoutEffect(() => {
+    let unregister = () => {}
+    const unlisten = editor.registerRootListener(root => {
+      unregister()
+      unregister = root
+        ? registerCaretToEnd(root, () => editor.update(() => { $getRoot().selectEnd() }, { discrete: true }))
+        : () => {}
+    })
+    return () => {
+      unlisten()
+      unregister()
+    }
+  }, [editor])
 
   return null
 }
@@ -1002,6 +1028,7 @@ export default function LexicalComposerInput({
           onReady={onReady}
           onSelectionChange={onSelectionChange}
         />
+        <CaretToEndPlugin />
         {editorRef && <EditorRefPlugin editorRef={editorRef} />}
         <OnChangePlugin onChange={handleChange} ignoreSelectionChange />
         <ControlledValuePlugin value={value} blocks={blocks} lastEmittedRef={lastEmittedRef} />

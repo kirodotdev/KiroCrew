@@ -671,7 +671,7 @@ async def test_a_daemon_slower_than_five_seconds_still_gets_its_bindings_replaye
 
     replayed: list[str] = []
 
-    async def _replay(socket_path):
+    async def _replay(socket_path, tokens=None, failed=None):
         replayed.append(socket_path)
         return 1
 

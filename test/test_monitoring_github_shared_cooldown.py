@@ -26,7 +26,6 @@ from kiro_crew.monitoring import github_workflow_run as wf_mod
 from kiro_crew.monitoring.models import (
     MonitorDecision,
     MonitorObservationStatus,
-    MonitorOutcome,
     MonitorState,
     ProviderErrorKind,
 )
@@ -276,11 +275,11 @@ async def test_a_skip_neither_charges_nor_clears_a_real_refusal_streak(
 
 
 @pytest.mark.asyncio
-async def test_a_refused_provider_still_retires_the_watch_on_schedule(monkeypatch) -> None:
-    """The guard against the opposite error: a real outage must still end the watch.
+async def test_a_refused_provider_is_charged_and_retried(monkeypatch) -> None:
+    """The guard against the opposite error: a real refusal is still counted.
 
     Nothing here is in cooldown, so every tick is a refusal GitHub gave, and the
-    budget is what stops the watch rather than a skip that never asked.
+    count tells it apart from a skip that never asked.
     """
     monkeypatch.setattr(wf_mod.time, "time", lambda: 1_001.0)
     provider = wf_mod.GitHubWorkflowRunProvider(
@@ -290,7 +289,7 @@ async def test_a_refused_provider_still_retires_the_watch_on_schedule(monkeypatc
     budget = state.budgets.max_provider_errors
     decisions = [await _tick(state, provider, now=1_001.0 + tick) for tick in range(budget)]
 
-    assert decisions[-1] is MonitorDecision.STOP_BLOCKED
-    assert state.outcome is MonitorOutcome.BLOCKED
+    assert decisions[-1] is MonitorDecision.RETRY_PROVIDER
+    assert state.outcome is None
     assert state.provider_error_count == budget
-    assert state.stopped_reason == "provider_rate_limited"
+    assert state.stopped_reason == ""

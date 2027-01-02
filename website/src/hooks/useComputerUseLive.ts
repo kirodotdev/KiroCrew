@@ -35,7 +35,8 @@
  * owner) is not an error: the card keeps showing the relayed screenshots and reads the
  * refusal's code (`refusal`), so a still card can say the view is off. It keeps beating
  * while the view is only off, so turning it on needs no reload: the first answered post
- * drops the refusal and a stream's end that named the switch. It stops once the
+ * drops the refusal and a stream's end that named the switch, and the card then says the
+ * view is on (`turnedOn`) until the gateway says something of that session. It stops once the
  * gateway says this page is not the owner's, which no beat can change.
  *
  * Each card posts under a client id of its own (this tab's id and a number of its own),
@@ -71,6 +72,7 @@ export const COMPUTER_USE_LIVE_REASONS = [
   'observation_withheld',
   'no_desktop_session',
   'screen_locked',
+  'lock_unreadable',
   'not_responding',
   'not_driving',
   'not_watched',
@@ -98,6 +100,8 @@ const STATES: readonly string[] = ['live', 'paused', 'ended']
 const REASONS: readonly string[] = COMPUTER_USE_LIVE_REASONS
 /** The ends an answered post disproves: a switch, or what is over it, kept the view off. */
 const OFF_REASONS: readonly ComputerUseLiveStatus['reason'][] = ['disabled', 'not_allowed', 'live_off']
+/** The refusals of a visible post that say the same. */
+const OFF_REFUSALS: readonly string[] = ['computer_use_disabled', 'computer_use_not_allowed', 'live_off']
 /** The gateway's stream ids are short tokens; anything longer is not one. */
 const MAX_STREAM_CHARS = 16
 /** The gateway's heartbeat when an answer names none, and the bounds on what it may name. */
@@ -158,6 +162,11 @@ export class ComputerUseLiveStore {
   private waiting = new Map<string, ComputerUseLiveFrame>()
   /** One token per card of this page that watches, or is about to. */
   private joins = new Set<object>()
+  /** The chat and run pairs whose last visible post was refused as off. Kept
+   *  here, not in a card: the link to the switch leaves the chat, which unmounts the card. */
+  private refusedOff = new Set<string>()
+  /** The gateway's keys of the sessions whose view came back on and that it told nothing since. */
+  private turnedOn = new Set<string>()
   private listeners = new Set<() => void>()
   private opens = 0
   private reopened = 0
@@ -172,6 +181,7 @@ export class ComputerUseLiveStore {
     // lost with a socket that closed.
     if (!status || status.stream !== frame.header.stream || status.state !== 'live') {
       this.statuses.set(key, { stream: frame.header.stream, state: 'live', reason: null })
+      this.turnedOn.delete(key)
       this.notify()
     }
     let taken = false
@@ -204,6 +214,7 @@ export class ComputerUseLiveStore {
     const waiting = this.waiting.get(d.session_key)
     if (waiting && (state === 'ended' || waiting.header.stream !== d.stream)) this.waiting.delete(d.session_key)
     this.statuses.set(d.session_key, { stream: d.stream, state, reason })
+    this.turnedOn.delete(d.session_key)
     this.notify()
   }
 
@@ -212,16 +223,30 @@ export class ComputerUseLiveStore {
     return new Map(this.statuses)
   }
 
-  /** The gateway answered a visible post of *sessionKey*, which it does only while the live
+  /** The gateway refused a visible post of *session* (the page's name for it) as *code*. */
+  refused(session: string, code: string, run?: string): void {
+    if (OFF_REFUSALS.includes(code)) this.refusedOff.add(`${session}\n${run ?? ''}`)
+  }
+
+  /** The gateway answered a visible post of *sessionKey* (*session* to the page), which it does only while the live
    *  view and Computer Use are both on: an end that names either as off is over, unless it
    *  came after the post was sent (*before* is what `told` said then). The gateway says
-   *  nothing itself until the agent acts again. */
-  switchesOn(sessionKey: string, before: ReadonlyMap<string, ComputerUseLiveStatus>): void {
+   *  nothing itself until the agent acts again, so the card does (`isTurnedOn`). */
+  switchesOn(sessionKey: string, before: ReadonlyMap<string, ComputerUseLiveStatus>, session = sessionKey, run?: string): void {
+    const wasRefused = this.refusedOff.delete(`${session}\n${run ?? ''}`)
     const status = this.statuses.get(sessionKey)
-    if (!status || !OFF_REASONS.includes(status.reason)) return
-    if (before.get(sessionKey) !== status) return
-    this.statuses.delete(sessionKey)
+    if (status) {
+      if (!OFF_REASONS.includes(status.reason) || before.get(sessionKey) !== status) return
+      this.statuses.delete(sessionKey)
+    } else if (!wasRefused) return
+    this.turnedOn.add(sessionKey)
     this.notify()
+  }
+
+  /** True from the answered post that found the view on again until the gateway says anything
+   *  of that session. */
+  isTurnedOn(sessionKey: string | null): boolean {
+    return sessionKey !== null && this.turnedOn.has(sessionKey)
   }
 
   /** The socket closed: what it said may be stale, so the card stops calling a stream live. */
@@ -281,6 +306,8 @@ export class ComputerUseLiveStore {
     this.frameListeners.clear()
     this.waiting.clear()
     this.joins.clear()
+    this.refusedOff.clear()
+    this.turnedOn.clear()
     this.listeners.clear()
     this.opens = 0
     this.reopened = 0
@@ -334,6 +361,8 @@ export interface ComputerUseLiveView {
   live: boolean
   /** The code of the last refused visibility post (`live_off`, `owner_only` ...), null once one is answered or the card does not watch. */
   refusal: string | null
+  /** The view was off and is on again, and the gateway has said nothing of this session since. */
+  turnedOn: boolean
 }
 
 /**
@@ -387,12 +416,13 @@ export function useComputerUseLive(
           if (stopped) return
           if (!answer?.ok) {
             setAnswered(null)
+            if (answer?.code) computerUseLiveStore.refused(sessionKey, answer.code, run)
             setRefusal(answer?.code ? { session: sessionKey, code: answer.code } : null)
             if (answer && FINAL_REFUSALS.includes(answer.code)) return
             timer = setTimeout(beat, heartbeatMs(DEFAULT_HEARTBEAT_S))
             return
           }
-          if (answer.session_key) computerUseLiveStore.switchesOn(answer.session_key, before)
+          if (answer.session_key) computerUseLiveStore.switchesOn(answer.session_key, before, sessionKey, run)
           setAnswered(answer.session_key ? { session: sessionKey, key: answer.session_key } : null)
           setRefusal(null)
           timer = setTimeout(beat, heartbeatMs(answer.heartbeat_s))
@@ -442,10 +472,14 @@ export function useComputerUseLive(
     computerUseLiveStore.subscribe,
     () => computerUseLiveStore.status(liveKey),
   )
+  const turnedOn = useSyncExternalStore(
+    computerUseLiveStore.subscribe,
+    () => computerUseLiveStore.isTurnedOn(liveKey),
+  )
   const shown = painted !== null && painted.session === sessionKey ? painted : null
   const live = status?.state === 'live' && shown !== null && shown.stream === status.stream
   // A card that no longer watches does not ask again, so it does not know if this still holds.
   const refused = watching && refusal !== null && refusal.session === sessionKey ? refusal.code : null
   const size = shown ? { w: shown.w, h: shown.h } : null
-  return { status, paintedAt: shown?.at ?? null, app: shown?.app || null, size, live, refusal: refused }
+  return { status, paintedAt: shown?.at ?? null, app: shown?.app || null, size, live, refusal: refused, turnedOn }
 }

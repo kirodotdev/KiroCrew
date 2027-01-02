@@ -11,7 +11,10 @@ import and patch; this module never imports it."""
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
+from concurrent.futures import Executor
+from contextvars import copy_context
 from typing import TYPE_CHECKING, Any, Mapping, NamedTuple
 
 from aiohttp import web
@@ -142,8 +145,14 @@ def _cron_execution_from_registry(
         return True, None
 
 
-async def member_request_scope(request: web.Request) -> MemberScope:
-    """Authenticate the caller and read its binding off the loop, at most once per request."""
+async def member_request_scope(
+    request: web.Request, *, executor: Executor | None = None
+) -> MemberScope:
+    """Authenticate the caller and read its binding off the loop, at most once per request.
+
+    The reads run on the default executor, or on *executor* for a route that must
+    not queue behind the work there.
+    """
     cached = request.get(_MEMBER_SCOPE_KEY)
     if isinstance(cached, MemberScope):
         return cached
@@ -183,7 +192,13 @@ async def member_request_scope(request: web.Request) -> MemberScope:
             return MemberScope(session, True, "")
         return MemberScope(session, True, execution.store.legacy_name, execution)
 
-    scope = await asyncio.to_thread(_resolve)
+    if executor is None:
+        scope = await asyncio.to_thread(_resolve)
+    else:
+        # The partial is ``asyncio.to_thread``'s shape, so a slow-wait line names ``_resolve``.
+        scope = await asyncio.get_running_loop().run_in_executor(
+            executor, functools.partial(copy_context().run, _resolve)
+        )
     try:
         request[_MEMBER_SCOPE_KEY] = scope
     except TypeError:  # a request double without item assignment: re-resolve next time

@@ -39,8 +39,7 @@ describe('ChatPanel — subagent pin cost', () => {
   it('names the per-subagent runtime cost under the Subagents heading', async () => {
     wrap(<ChatPanel />)
     const note = await screen.findByTestId('subagent-pin-runtime-cost')
-    expect(note).toHaveTextContent('runs each subagent in its own process')
-    expect(note).toHaveTextContent('0.55 GB')
+    expect(note).toHaveTextContent('about 0.55 GB of memory per subagent')
     // It sits in the Subagents section, after that section's heading.
     const heading = screen.getByRole('heading', { name: 'Subagents' })
     expect(heading.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()

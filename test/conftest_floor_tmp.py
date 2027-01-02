@@ -158,8 +158,10 @@ _SHORT_TMP_ROOT_ENV = "KIROCREW_TEST_SHORT_TMP_ROOT"
 
 #: Env vars ``tempfile`` consults, so a CHILD process inherits the redirect too.
 #: A test that spawns a helper which writes to its temp dir would otherwise put
-#: that file in the real ``/tmp``, where nothing prunes it.
-_TMP_ENV_VARS = ("TMPDIR", "TEMP", "TMP")
+#: that file in the real ``/tmp``, where nothing prunes it. The last name is ours, not
+#: ``tempfile``'s: macOS has a per-user temp folder no variable moves, and the session
+#: cleanup loop deletes expired screenshots there (``computer_use.spool``).
+_TMP_ENV_VARS = ("TMPDIR", "TEMP", "TMP", "KIROCREW_HARNESS_USER_TEMP")
 
 #: Opt-in diagnostic: give every test its OWN temp base, named after the test.
 #:

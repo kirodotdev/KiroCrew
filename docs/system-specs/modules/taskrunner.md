@@ -677,7 +677,9 @@ Inside a step (`task_executor.execute_task(..., taskq=handle)`):
   session resident; the coordinator's wake (or `admission.tick()` at
   `retry_at`) re-admits it through capacity and re-runs the turn without
   spending an attempt. Terminal signals (auth, permanent parameter error) and
-  more than `DEFAULT_MAX_ATTEMPTS` waits fail the step.
+  more than `DEFAULT_MAX_ATTEMPTS` waits fail the step. A sign-in error is
+  answered before the classifier runs and fails the run too (see Cycle
+  Detection).
 - **Input wait.** The runner adapter's `waiting_input` / `answer_input` pair
   (`taskq/adapters/runner.py`) parks a row with its lane slot released and
   wakes it with the operator's answer; a step re-dispatched after a crash
@@ -1418,6 +1420,11 @@ finalizer removes the worktree.
 - 3rd identical error → step FAILED with "Loop detected" message
 - Different error resets the counter
 - `AcpProcessDied` (process crash) does NOT count — crashes don't pollute the error tracker
+- A turn error that says the harness needs a new sign-in
+  (`llm_helpers.acp_error_needs_sign_in`, typed tags only) never reaches the
+  counter: the step fails on that attempt with the sign-in message, and so does
+  the run, so `_try_replan` plans no turn on the same harness. With or without a
+  task queue. Pinned by `test/test_task_signed_out_fails_fast.py`.
 
 Applies to both exception errors and test failure outputs.
 

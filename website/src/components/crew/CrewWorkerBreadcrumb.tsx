@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ChevronRight } from 'lucide-react'
 import { i18nT } from '../../i18n/t'
@@ -27,13 +27,16 @@ const crumbLink = 'truncate text-left cursor-pointer rounded-sm py-3 -my-3 md:py
  * sub-conductor crumb opens that member like its row in the Crew tab. The
  * current member and its status stay plain text.
  *
+ * `menu`: the session menu's trigger, drawn right after the worker's name so it
+ * reads as this worker's menu, never the conductor's.
+ *
  * `mate`: *root* is a crewmate thread and *worker* one of the sessions it
  * dispatched (its `mate_root`), opened from History, search or a link while the
  * mate sessions preview keeps it out of the person's lists. The root crumb is the
  * crewmate's name and opens its Profile card on Sessions on the Mates page,
  * where the session is listed.
  */
-export function CrewWorkerBreadcrumb({ root, worker, mate = false }: { root: string; worker: CrewWorkerRowLike & { key: string; title?: string }; mate?: boolean }) {
+export function CrewWorkerBreadcrumb({ root, worker, mate = false, menu }: { root: string; worker: CrewWorkerRowLike & { key: string; title?: string }; mate?: boolean; menu?: ReactNode }) {
   // Closed, not deleted: the root's tab is gone but its saved transcript stays,
   // so Back reopens it rather than switching to a session that is not listed.
   // Its name and the worker list come from saved data then, so a reload under
@@ -93,6 +96,7 @@ export function CrewWorkerBreadcrumb({ root, worker, mate = false }: { root: str
         {/* Every name can shrink, even on a wide screen with a narrow chat pane.
             The status word and Back label give way to their dot and arrow first. */}
         <span className="font-semibold text-text truncate min-w-[3rem] shrink max-w-[65%]" aria-current="page" title={worker.title || undefined} data-testid="crew-breadcrumb-worker">{worker.title || i18nT('commandCenter.worker_untitled')}</span>
+        {menu}
         <CrewStatusDot group={group} withLabel={!isMobile} className="[&>span:last-child]:sr-only @[40rem]/crumb:[&>span:last-child]:not-sr-only" />
       </nav>
       {/* A failed worker-list read is said on its own line under the row, beside

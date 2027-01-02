@@ -21,6 +21,7 @@ test("each listed route is rebuilt from its checked parts", () => {
     ["GET", "api/notifications/inbox?whole=1&all=1", undefined, "/api/notifications/inbox?whole=1", undefined],
     ["POST", "api/notifications/inbox/dismiss", { ids: ["a"] }, "/api/notifications/inbox/dismiss", { ids: ["a"] }],
     ["DELETE", "api/notifications", { ts: "1" }, "/api/notifications", { ts: "1" }],
+    ["POST", "api/notifications/mute", { ts: "1", channel: "system.cron" }, "/api/notifications/mute", { ts: "1" }],
     ["POST", "api/ask-question/ask%3A1/answer", { answers: { q: "a" }, dismissed: true }, "/api/ask-question/ask%3A1/answer", { answers: { q: "a" } }],
     // An approval's body is never the dashboard's: it could ask for the whole session.
     ["POST", `api/approvals/ap1/approve?${TARGET}&trust=1`, { action: "approve_session" }, `/api/approvals/ap1/approve?${TARGET}`, {}],

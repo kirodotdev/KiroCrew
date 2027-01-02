@@ -1240,7 +1240,9 @@ async def _run(
         session_mounts.bind(bound_key, workspace)
     try:
         if grant is None:
-            slot = state.get_or_create_slot(ClearedName(slot_key))
+            # The machine owner's new chat runs in its Bot's workspace.
+            place = None if remote is None else "default"
+            slot = state.get_or_create_slot(ClearedName(slot_key), workspace=place)
         else:
             slot = state.get_or_create_slot(
                 ClearedName(slot_key),

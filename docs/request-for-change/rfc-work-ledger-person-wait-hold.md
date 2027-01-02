@@ -1,5 +1,6 @@
 ---
 title: Work-ledger person-wait hold -- a conductor patrol rests while every open item waits on a person, and a worker can say why it is blocked
+summary: "Sections 3.1 to 3.5 shipped in [#18109](https://github.com/kirodotdev/KiroCrew/pull/18109); the 2026-11-18 ask-record amendment (section 3.6) shipped in [#38307](https://github.com/kirodotdev/KiroCrew/pull/38307). `WORK_REPORT_SCHEMA` in `validation.py` takes `reason`. Re-audited 2026-11-20 against `0c5d8bd5f3`."
 status: implemented
 author: iamwhatever, with kirocrew-worker
 created: 2026-10-08
@@ -22,7 +23,7 @@ superseded-by: []
 
 ## 1. Problem
 
-A conductor's `watch: "work-ledger"` loop is kept alive while any item is open. When the cycle cap or runtime budget runs out, `_extend_for_open_ledger` in `src/kiro_crew/autonudge_service/firing.py` raises it, up to the seven-day backstop, measured from the ledger's last activity ([rfc-permanent-patrol.md](rfc-permanent-patrol.md) section 12). That is the right call while a worker is building or testing.
+A conductor's `watch: "work-ledger"` loop is kept alive while any item is open. When the cycle cap or runtime budget runs out, `_extend_for_open_ledger` in `src/kiro_crew/autonudge_service/tick_bounds.py` raises it, up to the seven-day backstop, measured from the ledger's last activity ([rfc-permanent-patrol.md](rfc-permanent-patrol.md) section 12). That is the right call while a worker is building or testing.
 
 It is the wrong call when every open item is waiting on a person. A worker whose tool approval timed out, or whose question only the user can answer, will not move until that person acts. The loop still takes turns on its timer and on the quiet floor, and still extends itself, for up to seven days. Each turn reads a board that cannot change.
 

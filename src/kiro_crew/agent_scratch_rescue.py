@@ -1256,14 +1256,22 @@ def publish(plan: Plan, rescue_root: Path, name: str, now: float) -> Path | None
 
 
 def finish(
-    tree: Path, plan: Plan, name: str, now: float, root: Path, *, repair: bool
+    tree: Path,
+    plan: Plan,
+    name: str,
+    now: float,
+    root: Path,
+    *,
+    repair: bool,
+    failures: list[str] | None = None,
 ) -> Literal["deleted", "kept", "partial"]:
     """Publish the saved work, remove the linked worktrees, then delete *tree*.
 
     The work is published first, so nothing after it can lose it. ``"kept"`` (logged)
     when the work could not be published or a worktree could not be removed: the caller
     keeps the tree whole. ``"partial"`` when the delete left part of the tree.
-    *root* is the rescue folder.
+    *root* is the rescue folder. *failures* is the delete's (``rmtree_force``): a list
+    collects what it could not remove instead of a WARNING line.
     """
     try:
         target = publish(plan, root, name, now)
@@ -1280,7 +1288,7 @@ def finish(
             "agent-scratch: saved the work of %s to %s, but kept it whole: %s", tree, target, exc
         )
         return "kept"
-    if not platform_compat.rmtree_force(tree):
+    if not platform_compat.rmtree_force(tree, failures=failures):
         return "partial"
     if target is None:
         logger.warning(

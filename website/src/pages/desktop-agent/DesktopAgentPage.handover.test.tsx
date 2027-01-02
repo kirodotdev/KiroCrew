@@ -6,8 +6,7 @@
  * shows it after a failed voice too. A key held through a move of the keys
  * presses nothing on the control that took them. Under a card and beside an
  * ending the voice keeps its stop, and a second request
- * shows its own words, never a step of the run before. The level bars follow one
- * plain capture as they follow a session, and nothing in a face scrolls the
+ * shows its own words, never a step of the run before. Nothing in a face scrolls the
  * surface. What only a browser lays out or scrolls is the harness's
  * (`scripts/lib/desktop-agent-voice-scenes.mjs`).
  */

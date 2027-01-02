@@ -77,6 +77,8 @@ export interface BotChannelConnection {
   managed: boolean
   /** The channel host accepts the entry as written. */
   valid: boolean
+  /** The entry talks to the chat app itself; no message of one that does not is proven live. */
+  real?: boolean
   allow_senders: string[]
   /** The conversations the Bot listens in; empty is every conversation. */
   allow_conversations?: string[]
@@ -110,8 +112,15 @@ export interface BotChannelConnection {
   shared_with?: string[]
   /** On a shared connection: the Bot that takes direct messages, '' when none does. */
   direct_messages?: string
-  /** Why a shared connection was not started: two Bots would take one channel. */
-  refused?: '' | 'shared_conversation' | 'shared_no_list'
+  /** Why a shared connection was not started: two Bots would take one channel, or
+   *  both the channels no Bot names, or both the direct messages. */
+  refused?: '' | 'shared_conversation' | 'shared_no_list' | 'shared_all' | 'shared_direct_messages'
+  /** Slack: the entry stores listening rules (absent for one that stores none). Its
+   *  sender and channel lists are then a stand-in no page edits; a token-only save keeps them. */
+  listen_rules?: boolean
+  /** Whether the gateway reads those rules now. Only `active` hears anyone; `waiting` is
+   *  the switch saved on before the restart that starts it. */
+  listen_state?: 'active' | 'off' | 'waiting' | 'relay' | 'unreadable'
   /** The other Bot of that pair, and the channel both list ('' when neither lists any). */
   refused_bot?: string
   /** Both participants are named when this entry holds neither of them. */
@@ -142,6 +151,8 @@ export interface BotChannelsRead {
   preview: boolean
   /** A channel host runs: a save, a remove and a connection restart apply at once. */
   live?: boolean
+  /** The host can ask a channel server to prove a message live. */
+  proves_live?: boolean
   channel_types: string[]
   connections: BotChannelConnection[]
   /** `slack.transport`: over `relay` a Slack connection takes no token and needs a channel id. */
@@ -170,6 +181,10 @@ export interface BotChannelSave {
   entry?: string
   /** Empty is every conversation; left out keeps the stored list. */
   allow_conversations?: string[]
+  /** Ids the gateway appends to the stored conversation list under its config lock. */
+  add_conversations?: string[]
+  /** Ids the gateway takes out of it; taking out the last one is refused. */
+  remove_conversations?: string[]
   /** The owner's own member id on the chat app; empty clears it, left out keeps it. */
   owner_id?: string
 }

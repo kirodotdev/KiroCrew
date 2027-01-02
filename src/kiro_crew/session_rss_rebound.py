@@ -154,6 +154,8 @@ class RssFootprint(NamedTuple):
     held_mb: int = 0
     #: A tick after ``seen_at`` has read the runtime, so ``held_mb`` is final.
     settled: bool = False
+    #: The start identity recorded for the runtime at spawn; None when it is unknown.
+    start_id: str | None = None
 
 
 class RssRecords(Protocol):
@@ -177,6 +179,19 @@ def prune_rss_records(state: RssRecords, now: float, live_pids: Collection[int])
     footprints = state.rss_footprints
     for pid in [pid for pid in footprints if pid not in live_pids]:
         del footprints[pid]
+
+
+def own_footprint(state: RssRecords, pid: int, start_id: str | None) -> RssFootprint | None:
+    """The footprint of the process *pid* that started as *start_id*, or None.
+
+    One taken of an earlier process with the same number is dropped. That needs both
+    start identities: while either is unknown the footprint is kept.
+    """
+    footprint = state.rss_footprints.get(pid)
+    if footprint is None or not start_id or footprint.start_id in (None, start_id):
+        return footprint
+    del state.rss_footprints[pid]
+    return None
 
 
 def last_release_by_pid(releases: Iterable[tuple[int, float]]) -> dict[int, float]:
@@ -222,6 +237,7 @@ def judge_rss_reading(
     pid: int,
     rss: int,
     ceiling: int,
+    start_id: str | None,
     *,
     now: float,
     tick: float,
@@ -242,26 +258,28 @@ def judge_rss_reading(
     record: a chat the watchdog recycled inside the window takes no footprint.
     A reading of 0 is an unreadable tree and settles nothing. Sessions sharing
     one runtime are read in the same tick with the same *now*, so the footprint
-    moves once per tick, not once per session.
+    moves once per tick, not once per session. *start_id* is the runtime's recorded
+    start identity: a footprint of another process with its number is no history of it
+    (:func:`own_footprint`).
     """
     over = rss > ceiling
     footprints = state.rss_footprints
+    footprint = own_footprint(state, pid, start_id)
     if key in state.rss_recycled:
         # Recycled inside the window: a fresh process back over the ceiling is a
         # rebound, never a footprint, so the third in a row is held with its notice.
         # A runtime first read here is one the ceiling judges for as long as it
         # lives, also once the record ends.
         if rss > 0:
-            footprints.setdefault(pid, RssFootprint(now, rss, settled=True))
+            footprints.setdefault(pid, RssFootprint(now, rss, settled=True, start_id=start_id))
         if not over:
             return None
         return judge_rss_crossing(
             state.rss_recycled, key, rss, ceiling=ceiling, now=now, logger=logger, notify=notify
         )
-    footprint = footprints.get(pid)
     if footprint is None:
         if rss > 0:
-            footprints[pid] = RssFootprint(now, rss)
+            footprints[pid] = RssFootprint(now, rss, start_id=start_id)
             if over:
                 logger.info(
                     "RSS footprint: session %s runtime %d tree rss=%dMB is above %dMB "

@@ -340,7 +340,7 @@ async def test_what_the_person_ends_takes_a_drawing_down(gateway, monkeypatch, h
         assert hold_mod.get_hold().snapshot().state == "stopped"
         # A Stop sent again says when it was pressed. What was asked for since goes on, and what
         # was drawn since stays; so does all of a run when only the drawing part is left.
-        gateway.agent.asked_at = asyncio.get_running_loop().time()
+        gateway.agent.asked_at = time.time()
         run = hold_mod.get_hold().start_run(DESK)
         assert run.state == "running"
         gateway.world.now += 60
@@ -417,7 +417,7 @@ async def test_a_stop_goes_by_when_the_request_was_made_not_by_when_its_run_bega
     monkeypatch.setattr(cuda, "_gate", passes)
     monkeypatch.setattr(cuda, "begin_stop", ends)
     monkeypatch.setattr(gateway.agent, "payload", payload)
-    gateway.agent.asked_at = asyncio.get_running_loop().time() - asked
+    gateway.agent.asked_at = time.time() - asked
     hold = hold_mod.get_hold()
     assert hold.start_run(DESK).state == "running"
     if went_on:

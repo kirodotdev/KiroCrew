@@ -1,5 +1,6 @@
 # The prompt as sent is an owner-only read in the Context tab
 
+Summary: The text a turn sent the agent shows in the Context tab under the selected turn with no switch; owner-only, an app caller gets a 404, masked when read, never written to disk.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-06
 

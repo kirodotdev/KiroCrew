@@ -14,8 +14,9 @@ from acp_runtime_helpers import _pinned_kiro_cli_version  # noqa: F401
 from acp_runtime_helpers import _stub_sel_for_permission_tests  # noqa: F401
 from acp_runtime_helpers import _make_runtime, _register
 
+from kiro_crew.acp.kas_start_agent import START_AGENT_ID
 from kiro_crew.acp.runtime import AcpRuntimeError, AcpSessionHandle
-from kiro_crew.acp.types import METHOD_SESSION_NEW, METHOD_SESSION_TERMINATE
+from kiro_crew.acp.types import ACP_BACKEND_KAS, METHOD_SESSION_NEW, METHOD_SESSION_TERMINATE
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 # ── store_session_config: resolved-model capture ──
@@ -105,6 +106,20 @@ async def test_probe_returns_fresh_set_and_terminates_probe_session():
     # Init scope closed — staged init notifications cannot leak into a later
     # real session.
     assert rt._session_inits_in_flight == 0
+
+
+@pytest.mark.asyncio
+async def test_probe_on_kas_starts_in_the_agent_without_servers(tmp_path):
+    """KAS's own default mode would start every ``mcp.json`` server."""
+    rt, _, _ = _make_runtime()
+    # The probe reads the folder's project MCP file: never the shared ``/tmp`` one.
+    rt._session_work_dir = AsyncMock(return_value=str(tmp_path))  # type: ignore[method-assign]
+    rt._acp_backend = ACP_BACKEND_KAS
+    rt._send_and_await = AsyncMock(side_effect=[_PROBE_RESP, {}])  # type: ignore[method-assign]
+    assert await rt.probe_advertised_models()
+    kiro = rt._send_and_await.call_args_list[0].args[1]["_meta"]["kiro"]
+    assert kiro["modeId"] == START_AGENT_ID == kiro["customAgents"][0]["id"]
+    assert kiro["customAgents"][0]["tools"] == []
 
 
 @pytest.mark.asyncio

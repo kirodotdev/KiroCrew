@@ -1,5 +1,6 @@
 # Ultra Mode can pause its crew, and it runs on the team lead
 
+Summary: An Ultra Mode Board offers Pause all / Resume all for the whole crew; Ultra Mode runs on the team lead by default; the lead records the goal first when it changes (supersedes, in part, the default conductor of the 2026-10-27 entry).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-04
 Supersedes: 2026-10-27-crew-mode-is-a-composer-switch-to-the-conductor-template.md (in part: the conductor as the default agent)

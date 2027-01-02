@@ -1635,6 +1635,7 @@ def test_the_audit_records_which_audience_the_caller_chose(tmp_path):
     assert kinds == ["created", "explicit"]
 
 
+@pytest.mark.usefixtures("no_disk_sync")
 def test_a_steer_broadcast_reaches_a_busy_target_through_the_real_delivery(tmp_path):
     """End to end on the steer arm: a busy target with a steer-capable client is
     cut into, and the report says `steered` rather than `queued`."""

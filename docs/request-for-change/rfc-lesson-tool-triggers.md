@@ -1,5 +1,6 @@
 ---
 title: A lesson may carry a trigger, and Crew shows that lesson at the tool call it is about
+summary: "Answers [#46782](https://github.com/kirodotdev/KiroCrew/issues/46782); design merged in [#46786](https://github.com/kirodotdev/KiroCrew/pull/46786). A lesson may carry a `trigger`; Crew shows that lesson once per session at a matching chat permission request, behind `memory.lesson_triggers` (default `off`). A trigger never refuses a call (the opt-in `block` was dropped in favour of a PreToolUse hook). Tool-call frames and Lessons table editing are still to come. Acceptance requested from a maintainer."
 status: draft
 author: tilakputta
 created: 2026-12-03

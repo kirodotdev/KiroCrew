@@ -1,5 +1,6 @@
 ---
 title: One reroute-first ask policy for every crew kind
+summary: "Asked for 2026-11-15 by the repository owner in the conductor chat; implemented by [#37609](https://github.com/kirodotdev/KiroCrew/pull/37609) (`88dc33ccd6`). Before it, verified at `0fc6bc69d6`: the ask cases are copied about nine times in different words (`context_assembly/output_contract.py` CRITICAL RULES, `agent_parts/spec_prompts.py`, the goal-conductor skill, `crewmate_prompts.json`, `mcp_work.py`), the lesson headers say lessons override default behavior, `deny_notice.py` says to stop on a policy block, and the goal-conductor Round 0 gate waits for a go-ahead even in a turn nobody typed. Proposes one `ASK_CORE` at agent rank for all four crew kinds, reroute first, lessons ranked under it, and no plan-gate wait in a turn a gateway marker shows nobody typed."
 status: implemented
 author: kirocrew agent session, directed by the repository owner
 created: 2026-11-15

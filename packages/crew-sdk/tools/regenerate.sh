@@ -59,6 +59,15 @@ mkdir -p "$OUT/spec" "$OUT/$TS_REL" "$OUT/$RS_REL" "$PY_OUT/$PY_REL"
 (cd "$HERE" && CREW_SDK_SPEC="$OUT/$SPEC_REL" CREW_SDK_TS_OUT="$OUT/$TS_REL" \
   npx --no-install openapi-ts -f openapi-ts.config.mjs --silent --no-log-file >/dev/null 2>&1) \
   || { echo "openapi-ts failed; run it without --silent to see why"; exit 2; }
+# A binary answer is a Blob. The generator writes "Blob | File", and in that module File is
+# the API's own file record, so no caller could read the bytes without a cast.
+"$VENV/python" - "$OUT/$TS_REL/types.gen.ts" <<'PY'
+import re, sys
+from pathlib import Path
+path = Path(sys.argv[1])
+text = path.read_text(encoding="utf-8")
+path.write_text(re.sub(r"(?m)^(    2\d\d: Blob) \| File;$", r"\1;", text), encoding="utf-8", newline="\n")
+PY
 
 # 3. Python: models, then the operations that use them. The models come from a
 #    variant of the spec in which response enums are plain strings (python_spec.py).

@@ -71,7 +71,7 @@
       "label": "Kept Ready",
       "tab": "agent",
       "route": "/settings/agent?highlight=key%3Asession.pool_size",
-      "description": "How many agents to keep started and waiting. 0 turns this off.",
+      "description": "0 turns this off.",
       "configKey": "session.pool_size",
       "searchWords": "warm pool, pool size, pre-started sessions, prestarted sessions, keep agents ready, faster new chat",
       "guidable": true
@@ -81,7 +81,7 @@
       "label": "Kiro Memory",
       "tab": "agent",
       "route": "/settings/agent?highlight=key%3Aagent.orchestrator_memory",
-      "hint": "Personal chats can read memories saved by other Kiro clients, read-only. Off, Kiro Agent chats here read none of them, and Kiro Crew's own memory stays the same. Applies from the next new chat.",
+      "description": "New personal Kiro Agent chats can read memories from other Kiro clients, but not change them.",
       "configKey": "agent.orchestrator_memory",
       "searchWords": "kiro memories, use my kiro memory, kiro cli memory, memories from kiro",
       "guidable": true
@@ -118,7 +118,7 @@
       "label": "Retire After",
       "tab": "agent",
       "route": "/settings/agent?highlight=key%3Asession.pool_ttl_secs",
-      "description": "Restart a waiting agent after this many seconds. 0 keeps it until a chat uses it.",
+      "description": "0 turns this off.",
       "configKey": "session.pool_ttl_secs",
       "searchWords": "warm pool ttl, pool ttl, pool expiry, restart waiting agent",
       "guidable": true
@@ -128,7 +128,6 @@
       "label": "Uses bot",
       "tab": "agent",
       "route": "/settings/agent?highlight=key%3Asession.pool_agent",
-      "description": "Which bot the waiting agents start as. Empty uses the default bot.",
       "configKey": "session.pool_agent",
       "searchWords": "warm pool agent, pool agent, pre-started session bot, which bot the pool uses",
       "guidable": true
@@ -191,9 +190,8 @@
       "label": "Agent sessions (Slack)",
       "tab": "channels",
       "route": "/settings/channels/slack?highlight=key%3Aslack.agent_sessions",
-      "hint": "Slack threads show a live status and title, and a Stop button that stops the agent's current reply.",
       "configKey": "slack.agent_sessions",
-      "searchWords": "slack agent sessions, sessions started from slack, slack chats",
+      "searchWords": "slack agent sessions, sessions started from slack, slack chats, stop button in slack, live status, slack threads",
       "guidable": true
     },
     {
@@ -202,7 +200,6 @@
       "tab": "channels",
       "route": "/settings/channels/webex?highlight=channels.allowed-emails-webex",
       "description": "Empty lets nobody message it.",
-      "hint": "Webex account emails permitted to DM the bot. Empty = nobody (fail closed). Anyone in an org can message a Webex bot. Add only your own.",
       "searchWords": "webex allowlist, who can message on webex, webex allowed people",
       "guidable": false
     },
@@ -212,7 +209,6 @@
       "tab": "channels",
       "route": "/settings/channels/slack?highlight=channels.allowed-enterprise-orgs-slack",
       "description": "On Enterprise Grid, list each workspace's T… ID too. Empty allows all orgs.",
-      "hint": "Enterprise Grid org or workspace IDs to allow (starts with E or T). On Enterprise Grid, list the org's E… ID and each workspace's T… ID. Messages are checked by workspace, and a list with only the E… ID denies every message. Leave empty to allow all orgs.",
       "searchWords": "enterprise grid, slack org allowlist, slack workspace ids, slack team id",
       "guidable": false
     },
@@ -222,8 +218,7 @@
       "tab": "channels",
       "route": "/settings/channels/imessage?highlight=channels.allowed-handles-imessage",
       "description": "Empty lets nobody message it.",
-      "hint": "Phone numbers or Apple Account emails allowed to message the agent. Empty denies everyone, because anyone who knows this Mac's handle can send to it. Formatting is ignored.",
-      "searchWords": "imessage allowlist, who can text the agent, imessage contacts",
+      "searchWords": "imessage allowlist, who can text the agent, imessage contacts, apple account emails",
       "guidable": false
     },
     {
@@ -241,8 +236,7 @@
       "tab": "channels",
       "route": "/settings/channels/webex?highlight=channels.allowed-space-ids-webex",
       "description": "Empty means no space is answered.",
-      "hint": "Empty means no space is answered. Turning the switch on alone grants nothing, and the sender must also be on the allowed-emails list. A space ID is an opaque string. List yours with:\ncurl -H \"Authorization: Bearer $WEBEX_BOT_TOKEN\" https://webexapis.com/v1/rooms",
-      "searchWords": "webex spaces, webex rooms, webex space allowlist",
+      "searchWords": "webex spaces, webex rooms, webex space allowlist, webexapis.com, bearer, curl",
       "guidable": false
     },
     {
@@ -292,8 +286,7 @@
       "tab": "channels",
       "route": "/settings/channels/teams?highlight=channels.allowed-users-email-or-aad-object-id-teams",
       "description": "Empty lets nobody message it.",
-      "hint": "Azure AD UPNs/emails OR object ids permitted to DM the bot. Teams activities reliably carry the object id and often lack the email. Object ids match without extra setup. Empty = nobody (fail closed).",
-      "searchWords": "teams allowlist, who can message on teams, azure ad object id, microsoft teams users",
+      "searchWords": "teams allowlist, who can message on teams, azure ad object id, microsoft teams users, upn, object ids, azure ad upns",
       "guidable": false
     },
     {
@@ -301,9 +294,8 @@
       "label": "Always use conductor mode (Slack)",
       "tab": "channels",
       "route": "/settings/channels/slack?highlight=key%3Aslack.conductor_mode",
-      "hint": "A thread starts as a Conductor thread only where `!conductor` works for its sender: Conductor threads must be on (slack.thread_conductor), and a public channel also needs slack.thread_conductor_public_channels. Otherwise it starts as a normal chat. A new code channel also needs “Let code channels start helper agents”, and this overrides its default agent and its folder's agent. Threads and channels already running keep what they have.",
       "configKey": "slack.conductor_mode",
-      "searchWords": "conductor mode in slack, turn off conductor mode in slack, slack conductor, slack threads as tasks",
+      "searchWords": "conductor mode in slack, turn off conductor mode in slack, slack conductor, slack threads as tasks, !conductor, slack.thread_conductor_public_channels",
       "guidable": true
     },
     {
@@ -312,7 +304,6 @@
       "tab": "channels",
       "route": "/settings/channels/webex?highlight=channels.answer-in-group-spaces-webex",
       "description": "Everyone in a space sees the reply, even people not on the list.",
-      "hint": "Off by default. A reply in a space is visible to everyone in it, including people not on the allowed-emails list.",
       "searchWords": "webex group chats, reply in webex spaces, webex groups",
       "guidable": true
     },
@@ -330,8 +321,7 @@
       "label": "App password (client secret) (Teams)",
       "tab": "channels",
       "route": "/settings/channels/teams?highlight=channels.app-password-client-secret-teams",
-      "hint": "Azure Bot client secret. Stored only in .env (never config.json).",
-      "searchWords": "teams client secret, azure client secret, microsoft app password, teams bot password",
+      "searchWords": "teams client secret, azure client secret, microsoft app password, teams bot password, config.json, azure bot, azure bot client secret",
       "guidable": false
     },
     {
@@ -339,9 +329,9 @@
       "label": "Code channels (Slack)",
       "tab": "channels",
       "route": "/settings/channels/slack?highlight=key%3Aslack.code_channels",
-      "description": "On: lets the agent open a Slack channel for each coding task, with a context bar and a diff tab, invite you to it, and post and pin messages and keep notes there under its own name. Your Slack app gets 7 permissions for this. Off: nothing changes, and you can remove the permissions in Slack later. Slack is rolling code channels out gradually, so your workspace may not have them yet.",
+      "description": "Agents can open a channel for each coding task. Adds 7 Slack permissions.",
       "configKey": "slack.code_channels",
-      "searchWords": "slack channel per task, coding channels, slack code channel, diff tab in slack",
+      "searchWords": "slack channel per task, coding channels, slack code channel, diff tab in slack, context bar",
       "guidable": true
     },
     {
@@ -350,7 +340,6 @@
       "tab": "channels",
       "route": "/settings/channels/slack?highlight=key%3Aslack.auto_link_sessions",
       "description": "Posts every new dashboard chat to your Slack DM with the bot.",
-      "hint": "Every new dashboard session gets a Slack thread on its first message, in your private direct message with the bot. Sessions started by cron, apps or sub-agents, sessions that began in Slack or another messaging app, and incognito or temporary sessions are left alone. A session connected this way does not count as a Slack session for the folder setting below: it stays where it is in the sidebar, and only conversations that start in Slack are filed.",
       "configKey": "slack.auto_link_sessions",
       "searchWords": "mirror chats to slack, post new chats to slack, slack dm for every chat, auto connect slack",
       "guidable": true
@@ -360,8 +349,7 @@
       "label": "Discord bot token",
       "tab": "channels",
       "route": "/settings/channels/discord?highlight=channels.discord-bot-token",
-      "description": "From the Developer Portal's Bot page (Reset Token to view it once).",
-      "searchWords": "discord token, discord bot, connect discord, set up discord",
+      "searchWords": "discord token, discord bot, connect discord, set up discord, discord developer portal",
       "guidable": false
     },
     {
@@ -369,7 +357,6 @@
       "label": "Enable iMessage channel (iMessage)",
       "tab": "channels",
       "route": "/settings/channels/imessage?highlight=channels.enable-imessage-channel-imessage",
-      "hint": "Start the channel at gateway boot on this Mac.",
       "searchWords": "turn on imessage, connect imessage, set up imessage, imessage bot",
       "guidable": true
     },
@@ -378,7 +365,6 @@
       "label": "Enable Teams channel (Teams)",
       "tab": "channels",
       "route": "/settings/channels/teams?highlight=channels.enable-teams-channel-teams",
-      "hint": "Start the channel at gateway boot when the App ID + password are set.",
       "searchWords": "turn on teams, connect microsoft teams, set up teams, teams bot",
       "guidable": true
     },
@@ -403,7 +389,6 @@
       "label": "Enable Webex channel (Webex)",
       "tab": "channels",
       "route": "/settings/channels/webex?highlight=channels.enable-webex-channel-webex",
-      "hint": "Start the channel at gateway boot when a token is set.",
       "searchWords": "turn on webex, connect webex, set up webex, webex bot",
       "guidable": true
     },
@@ -412,8 +397,7 @@
       "label": "Feishu app ID",
       "tab": "channels",
       "route": "/settings/channels/feishu?highlight=channels.feishu-app-id",
-      "description": "The App ID from your custom app’s Credentials page in the Feishu developer console.",
-      "searchWords": "connect feishu, set up feishu, lark app id, feishu bot, connect lark",
+      "searchWords": "connect feishu, set up feishu, lark app id, feishu bot, connect lark, feishu developer console",
       "guidable": true
     },
     {
@@ -421,7 +405,6 @@
       "label": "Feishu app secret",
       "tab": "channels",
       "route": "/settings/channels/feishu?highlight=channels.feishu-app-secret",
-      "description": "The App Secret shown next to the App ID on the same Credentials page.",
       "searchWords": "feishu secret, lark app secret, feishu credentials",
       "guidable": false
     },
@@ -430,8 +413,7 @@
       "label": "File sessions in a different folder (Slack)",
       "tab": "channels",
       "route": "/settings/channels/slack?highlight=channels.file-sessions-in-a-different-folder-slack",
-      "hint": "While Slack conversations are listed, new ones go into a “Slack” folder. Turn this on to file them in a folder you name instead.",
-      "searchWords": "slack chats folder, slack sessions folder, put slack sessions in a folder, group slack chats",
+      "searchWords": "slack chats folder, slack sessions folder, put slack sessions in a folder, group slack chats, slack conversations",
       "guidable": true
     },
     {
@@ -511,7 +493,6 @@
       "label": "Folder name (Discord)",
       "tab": "channels",
       "route": "/settings/channels/discord?highlight=channels.folder-name-discord",
-      "hint": "Created for you when you save these settings, if it does not exist yet.",
       "searchWords": "discord folder name, name of the discord folder, rename discord folder",
       "guidable": true
     },
@@ -520,7 +501,6 @@
       "label": "Folder name (Feishu)",
       "tab": "channels",
       "route": "/settings/channels/feishu?highlight=channels.folder-name-feishu",
-      "hint": "Created for you when you save these settings, if it does not exist yet.",
       "searchWords": "feishu folder name, name of the feishu folder, rename feishu folder",
       "guidable": true
     },
@@ -529,7 +509,6 @@
       "label": "Folder name (iMessage)",
       "tab": "channels",
       "route": "/settings/channels/imessage?highlight=channels.folder-name-imessage",
-      "hint": "Created for you when you save these settings, if it does not exist yet.",
       "searchWords": "imessage folder name, name of the imessage folder, rename imessage folder",
       "guidable": true
     },
@@ -538,7 +517,6 @@
       "label": "Folder name (Slack)",
       "tab": "channels",
       "route": "/settings/channels/slack?highlight=channels.folder-name-slack",
-      "hint": "Created for you when you save these settings, if it does not exist yet.",
       "searchWords": "slack folder name, name of the slack folder, rename slack folder",
       "guidable": true
     },
@@ -547,7 +525,6 @@
       "label": "Folder name (Teams)",
       "tab": "channels",
       "route": "/settings/channels/teams?highlight=channels.folder-name-teams",
-      "hint": "Created for you when you save these settings, if it does not exist yet.",
       "searchWords": "teams folder name, name of the teams folder, rename teams folder",
       "guidable": true
     },
@@ -556,7 +533,6 @@
       "label": "Folder name (Telegram)",
       "tab": "channels",
       "route": "/settings/channels/telegram?highlight=channels.folder-name-telegram",
-      "hint": "Created for you when you save these settings, if it does not exist yet.",
       "searchWords": "telegram folder name, name of the telegram folder, rename telegram folder",
       "guidable": true
     },
@@ -565,7 +541,6 @@
       "label": "Folder name (Webex)",
       "tab": "channels",
       "route": "/settings/channels/webex?highlight=channels.folder-name-webex",
-      "hint": "Created for you when you save these settings, if it does not exist yet.",
       "searchWords": "webex folder name, name of the webex folder, rename webex folder",
       "guidable": true
     },
@@ -574,7 +549,6 @@
       "label": "Folder name (WeChat)",
       "tab": "channels",
       "route": "/settings/channels/weixin?highlight=channels.folder-name-wechat",
-      "hint": "Created for you when you turn this on, if it does not exist yet.",
       "searchWords": "wechat folder name, name of the wechat folder, rename wechat folder",
       "guidable": true
     },
@@ -583,7 +557,6 @@
       "label": "Folder name (WeCom)",
       "tab": "channels",
       "route": "/settings/channels/wecom?highlight=channels.folder-name-wecom",
-      "hint": "Created for you when you save these settings, if it does not exist yet.",
       "searchWords": "wecom folder name, name of the wecom folder, rename wecom folder",
       "guidable": true
     },
@@ -592,7 +565,6 @@
       "label": "Folder name (WhatsApp)",
       "tab": "channels",
       "route": "/settings/channels/whatsapp?highlight=channels.folder-name-whatsapp",
-      "hint": "Created for you when you turn this on, if it does not already exist.",
       "searchWords": "whatsapp folder name, name of the whatsapp folder, rename whatsapp folder",
       "guidable": true
     },
@@ -601,9 +573,8 @@
       "label": "Hard context threshold % (Teams)",
       "tab": "channels",
       "route": "/settings/channels/teams?highlight=key%3Ateams.hard_threshold_pct",
-      "hint": "Compact automatically at this percentage, even without a reply. This keeps the context window from overflowing.",
       "configKey": "teams.hard_threshold_pct",
-      "searchWords": "teams auto compact, teams context limit, force compaction on teams",
+      "searchWords": "teams auto compact, teams context limit, force compaction on teams, context window, compact automatically",
       "guidable": true
     },
     {
@@ -611,8 +582,7 @@
       "label": "Hard context threshold % (Webex)",
       "tab": "channels",
       "route": "/settings/channels/webex?highlight=channels.hard-context-threshold-webex",
-      "hint": "Compact automatically at this point, even without a decision. This keeps the context window from overflowing.",
-      "searchWords": "webex auto compact, webex context limit, force compaction on webex",
+      "searchWords": "webex auto compact, webex context limit, force compaction on webex, context window, compact automatically",
       "guidable": true
     },
     {
@@ -628,7 +598,7 @@
       "label": "Let code channels start helper agents (Slack)",
       "tab": "channels",
       "route": "/settings/channels/slack?highlight=key%3Aslack.code_channel_dispatch",
-      "description": "On by default when you first turn on Code channels. Helpers work in the code channel's folder and ask you before changing files, unless that channel is set to approve automatically (Trust).",
+      "description": "Helpers ask before changing files, unless the channel is on “Trust”.",
       "configKey": "slack.code_channel_dispatch",
       "searchWords": "helper agents in slack, code channel helpers, subagents in code channels",
       "guidable": true
@@ -638,7 +608,6 @@
       "label": "Messages database path (iMessage)",
       "tab": "channels",
       "route": "/settings/channels/imessage?highlight=channels.messages-database-path-imessage",
-      "hint": "Override where the Messages database is read from. Leave empty to use the default location.",
       "searchWords": "chat.db, imessage database, messages db path",
       "guidable": true
     },
@@ -656,8 +625,7 @@
       "label": "Phase reactions (Slack)",
       "tab": "channels",
       "route": "/settings/channels/slack?highlight=channels.phase-reactions-slack",
-      "hint": "Add 👀 to a message while it is answered (only where Slack shows no thread status) and 😱 if the turn fails.",
-      "searchWords": "slack emoji reactions, progress reactions, eyes emoji, status emoji in slack",
+      "searchWords": "slack emoji reactions, progress reactions, eyes emoji, status emoji in slack, thread status",
       "guidable": true
     },
     {
@@ -665,8 +633,7 @@
       "label": "Reply in thread (Webex)",
       "tab": "channels",
       "route": "/settings/channels/webex?highlight=channels.reply-in-thread-webex",
-      "hint": "Reply under the message's own thread when it has one, which keeps a busy space readable.",
-      "searchWords": "webex threads, webex thread replies",
+      "searchWords": "webex threads, webex thread replies, busy space",
       "guidable": true
     },
     {
@@ -682,8 +649,7 @@
       "label": "Send replies over (iMessage)",
       "tab": "channels",
       "route": "/settings/channels/imessage?highlight=channels.send-replies-over-imessage",
-      "hint": "Which service outbound replies use. Inbound is unaffected — messages are accepted whichever service they arrive over.",
-      "searchWords": "sms or imessage, reply by sms, imessage or sms",
+      "searchWords": "sms or imessage, reply by sms, imessage or sms, outbound replies",
       "guidable": true
     },
     {
@@ -701,7 +667,6 @@
       "label": "Show Slack conversations in the session list (Slack)",
       "tab": "channels",
       "route": "/settings/channels/slack?highlight=key%3Aslack.show_in_session_list",
-      "hint": "Off by default. Conversations that start in Slack then stay out of the session list, but stay in Slack, History and search. Turn this on to list them: new ones go into a “Slack” folder unless you pick a different folder below. Slack code channels and sessions you start in the dashboard are always listed.",
       "configKey": "slack.show_in_session_list",
       "searchWords": "slack chats in sidebar, show slack sessions in my list, hide slack sessions from the sidebar, slack threads in sessions list",
       "guidable": true
@@ -711,8 +676,8 @@
       "label": "Show thinking (Slack)",
       "tab": "channels",
       "route": "/settings/channels/slack?highlight=channels.show-thinking-slack",
-      "hint": "Post the model's reasoning as a thread reply. Disable to keep responses concise.",
-      "searchWords": "slack reasoning, show reasoning in slack, thinking in slack, hide thinking in slack",
+      "description": "Everyone in the thread can read it.",
+      "searchWords": "slack reasoning, post the model reasoning, thread reply, show reasoning in slack, thinking in slack, hide thinking in slack",
       "guidable": true
     },
     {
@@ -720,8 +685,7 @@
       "label": "Slack app token (Slack)",
       "tab": "channels",
       "route": "/settings/channels/slack?highlight=channels.slack-app-token-slack",
-      "hint": "App-level token required for Socket Mode (starts with xapp-).",
-      "searchWords": "xapp token, socket mode token, slack app-level token",
+      "searchWords": "xapp token, socket mode token, slack app-level token, xapp-",
       "guidable": false
     },
     {
@@ -729,8 +693,7 @@
       "label": "Slack bot token (Slack)",
       "tab": "channels",
       "route": "/settings/channels/slack?highlight=channels.slack-bot-token-slack",
-      "hint": "From OAuth & Permissions after installing your Slack app (starts with xoxb-).",
-      "searchWords": "xoxb token, slack oauth token, slack bot oauth token",
+      "searchWords": "xoxb token, slack oauth token, slack bot oauth token, xoxb-, oauth & permissions",
       "guidable": false
     },
     {
@@ -738,7 +701,7 @@
       "label": "Slack tools for your agents (Slack)",
       "tab": "channels",
       "route": "/settings/channels/slack?highlight=key%3Aslack.slack_mcp",
-      "description": "Lets your agents search and read Slack, read-only, for each person who connects their own Slack account. Each person can disconnect on the Slack card at any time, which stops their agents reading Slack.",
+      "description": "Read-only, for each person who connects their own Slack account.",
       "configKey": "slack.slack_mcp",
       "searchWords": "read slack, search slack, slack search for agents, slack mcp, connect my slack account",
       "guidable": true
@@ -748,7 +711,6 @@
       "label": "Slash command (Slack)",
       "tab": "channels",
       "route": "/settings/channels/slack?highlight=channels.slash-command-slack",
-      "hint": "Trigger word for the Slack slash command (without the leading /).",
       "searchWords": "slack slash command, slack trigger word, slash command name",
       "guidable": true
     },
@@ -790,8 +752,7 @@
       "label": "Soft context threshold % (Webex)",
       "tab": "channels",
       "route": "/settings/channels/webex?highlight=channels.soft-context-threshold-webex",
-      "hint": "When a conversation's context passes this, suggest /compact or /new instead of compacting automatically.",
-      "searchWords": "webex compact suggestion, webex context warning, suggest compact on webex",
+      "searchWords": "webex compact suggestion, webex context warning, suggest compact on webex, /compact, /new",
       "guidable": true
     },
     {
@@ -807,7 +768,6 @@
       "label": "Telegram bot token",
       "tab": "channels",
       "route": "/settings/channels/telegram?highlight=channels.telegram-bot-token",
-      "description": "From @BotFather after creating your bot (looks like 110201543:AAHdqT…).",
       "searchWords": "telegram token, botfather token, connect telegram, set up telegram",
       "guidable": false
     },
@@ -826,8 +786,7 @@
       "tab": "channels",
       "route": "/settings/channels/slack?highlight=channels.tracked-channels-slack",
       "description": "Channels the agent can post, react and read in. Applies when you save.",
-      "hint": "Slack channel IDs, starting with C or G. In Slack, open the channel's details: the ID is at the bottom. You can also add channels in Slack with /kirocrew channels, where you also set each channel's activation mode and agent.",
-      "searchWords": "slack channels the agent reads, which slack channels, watch slack channels, add a slack channel",
+      "searchWords": "slack channels the agent reads, which slack channels, watch slack channels, add a slack channel, activation mode, /kirocrew, channel id, /kirocrew channels, channel ids",
       "guidable": true
     },
     {
@@ -835,8 +794,7 @@
       "label": "Webex bot token (Webex)",
       "tab": "channels",
       "route": "/settings/channels/webex?highlight=channels.webex-bot-token-webex",
-      "hint": "Bot access token from developer.webex.com (My Webex Apps).",
-      "searchWords": "webex token, webex bot access token, webex access token",
+      "searchWords": "webex token, webex bot access token, webex access token, developer.webex.com, my webex apps",
       "guidable": false
     },
     {
@@ -844,8 +802,7 @@
       "label": "WeCom bot ID",
       "tab": "channels",
       "route": "/settings/channels/wecom?highlight=channels.wecom-bot-id",
-      "description": "The Bot ID from your AI bot’s settings page in the WeCom admin console.",
-      "searchWords": "connect wecom, set up wecom, wecom ai bot, enterprise wechat bot",
+      "searchWords": "connect wecom, set up wecom, wecom ai bot, enterprise wechat bot, wecom admin console",
       "guidable": true
     },
     {
@@ -853,7 +810,6 @@
       "label": "WeCom bot secret",
       "tab": "channels",
       "route": "/settings/channels/wecom?highlight=channels.wecom-bot-secret",
-      "description": "The Secret shown next to the Bot ID on the same settings page.",
       "searchWords": "bot token, wecom secret, wecom bot token",
       "guidable": false
     },
@@ -886,7 +842,6 @@
       "label": "Apply folder suggestions automatically",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=key%3Adashboard.folder_suggestions_auto_apply",
-      "hint": "File a new session into the matching folder without asking. A card says where it went, with an undo.",
       "configKey": "dashboard.folder_suggestions_auto_apply",
       "searchWords": "auto file sessions, auto sort chats into folders, move chats into folders automatically",
       "guidable": true
@@ -896,9 +851,8 @@
       "label": "Auto-Compact Threshold",
       "tab": "chat",
       "route": "/settings/chat/advanced?highlight=key%3Asession.autocompact_pct",
-      "hint": "Context usage % at which auto-compaction triggers. Lower = more frequent compaction, longer sessions. Does not apply to Kiro Agent sessions, which compact on their own.",
       "configKey": "session.autocompact_pct",
-      "searchWords": "context window, compaction, memory, conversation length, auto compact, compact at percent, context is full, summarize old messages, compacts too early",
+      "searchWords": "context window, compaction, memory, conversation length, auto compact, compact at percent, context is full, summarize old messages, compacts too early, context usage, auto-compaction",
       "guidable": true
     },
     {
@@ -906,7 +860,6 @@
       "label": "Auto-Open Board in Side Panel",
       "tab": "chat",
       "route": "/settings/chat/sidepanel?highlight=key%3Adashboard.auto_open_conductor_board",
-      "hint": "Opens the side panel on the Board the first time you open a conductor mode chat. When this is off, the chat opens like any other chat, with its panel closed unless Keep Side Panel Open is on. Turning on conductor mode in a chat still opens the Board. This setting does not apply on a phone.",
       "configKey": "dashboard.auto_open_conductor_board",
       "searchWords": "open the board automatically, board side panel, show board on start",
       "guidable": true
@@ -916,8 +869,7 @@
       "label": "Auto-Open Git in Side Panel",
       "tab": "chat",
       "route": "/settings/chat/sidepanel?highlight=chat.auto-open-git-in-side-panel",
-      "hint": "Expand the side panel to the Git tab each time you start a chat in a git project. The Git tab is created either way.",
-      "searchWords": "open the git panel automatically, git side panel, show git changes",
+      "searchWords": "open the git panel automatically, git side panel, show git changes, git tab",
       "guidable": true
     },
     {
@@ -925,8 +877,6 @@
       "label": "Auto-title refresh interval (turns)",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=key%3Adashboard.title_refresh_every_turns",
-      "description": "Default is the built-in schedule (turns 8 and 24). Each refresh uses tokens.",
-      "hint": "Re-checks an auto-generated session title at each interval of your turns and renames the session when its topic has moved. The shortest interval is 4 turns. A title you renamed yourself never changes.",
       "configKey": "dashboard.title_refresh_every_turns",
       "searchWords": "session title refresh, rename chats automatically, auto title, chat titles",
       "guidable": true
@@ -936,8 +886,7 @@
       "label": "Background Effort",
       "tab": "chat",
       "route": "/settings/chat/models?highlight=chat.background-effort",
-      "hint": "Applies only on reasoning-capable models. 'Model default' applies no override — this work does not inherit your Default Reasoning Effort.",
-      "searchWords": "background reasoning effort, effort for background tasks, helper model effort",
+      "searchWords": "background reasoning effort, effort for background tasks, helper model effort, reasoning-capable",
       "guidable": true
     },
     {
@@ -945,8 +894,7 @@
       "label": "Background Model",
       "tab": "chat",
       "route": "/settings/chat/models?highlight=chat.background-model",
-      "hint": "Writes chat titles, summarizes long histories and runs heartbeat checks. Auto lets the provider pick, and does not follow your Default Model.",
-      "searchWords": "model for titles and summaries, helper model, cheap model for background work, background tasks model",
+      "searchWords": "model for titles and summaries, helper model, cheap model for background work, background tasks model, heartbeat model, summarize histories, heartbeat checks, long histories",
       "guidable": true
     },
     {
@@ -954,8 +902,7 @@
       "label": "Click Active Session to Open and Close Side Panel",
       "tab": "chat",
       "route": "/settings/chat/sidepanel?highlight=chat.click-active-session-to-open-and-close-side-panel",
-      "hint": "On a desktop, a click on the session that is already open in the session list opens and closes the side panel. Turn this off to stop it; the panel button and keyboard shortcut still work.",
-      "searchWords": "reclick current session, clicking the open chat toggles the panel, stop the panel opening on click",
+      "searchWords": "reclick current session, clicking the open chat toggles the panel, stop the panel opening on click, keyboard shortcut, panel button",
       "guidable": true
     },
     {
@@ -963,8 +910,7 @@
       "label": "Color the thread header",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=chat.color-the-thread-header",
-      "hint": "Tint the chat's title bar with the session color. Off keeps only the color dot.",
-      "searchWords": "title bar color, colored header, header band, chat header tint",
+      "searchWords": "title bar color, colored header, header band, chat header tint, color dot",
       "guidable": true
     },
     {
@@ -972,7 +918,6 @@
       "label": "Compact Empty Folders",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=chat.compact-empty-folders",
-      "hint": "A folder with no chats takes one row instead of two, and its New chat button moves onto the folder's own row",
       "searchWords": "collapse empty folders, shrink empty folders, empty folder rows",
       "guidable": true
     },
@@ -981,10 +926,9 @@
       "label": "Compact Idle Chats Before Cache Expiry",
       "tab": "chat",
       "route": "/settings/chat/advanced?highlight=key%3Asession.idle_compaction",
-      "description": "Summarizes a long idle chat so your next message costs less. Each summary costs about one or two replies, even if you never return.",
-      "hint": "A chat's cache is a short-term copy of its history that lasts 5 minutes to 1 hour, depending on the Agent Harness. Just before it expires, an idle chat that is at least Idle Compaction Minimum Context full is summarized once. Your next message then sends the summary instead of the full history. The summary keeps less early detail. If you return during a summary, you wait up to the Compaction Time Limit plus about 20 seconds.",
+      "description": "Each summary costs about one or two replies, even if you never return.",
       "configKey": "session.idle_compaction",
-      "searchWords": "idle compaction, summarize, save credits",
+      "searchWords": "idle compaction, summarize, save credits, prompt cache, idle chat summary, full history",
       "guidable": true
     },
     {
@@ -992,10 +936,9 @@
       "label": "Compact long chats in the background",
       "tab": "chat",
       "route": "/settings/chat/advanced?highlight=key%3Asession.background_compaction",
-      "description": "Each summary is one extra request on the chat's model, which uses credits.",
-      "hint": "Kiro Crew writes a summary of a long chat ahead of time, so the chat pauses less often to shorten its history. Scheduled jobs aren't covered.",
+      "description": "Each summary uses credits.",
       "configKey": "session.background_compaction",
-      "searchWords": "background compaction, compact in background, context full, auto compact, summarize conversation, summarize long chats ahead of time",
+      "searchWords": "background compaction, compact in background, context full, auto compact, summarize conversation, summarize long chats ahead of time, background summary",
       "guidable": true
     },
     {
@@ -1003,10 +946,9 @@
       "label": "Compaction Method",
       "tab": "chat",
       "route": "/settings/chat/advanced?highlight=key%3Asession.compaction_method",
-      "description": "Before Soft restarts the session, it holds new messages and waits up to 10 minutes for sub-agents that share the chat's process, then stops any still running.",
-      "hint": "What runs at the Auto-Compact Threshold. Soft makes no summary call and runs in dashboard chats only; elsewhere, Native runs. On DeepSeek, Native restarts without a summary.",
+      "description": "Soft can stop subagents that are still running.",
       "configKey": "session.compaction_method",
-      "searchWords": "soft compaction, faster compaction, compaction mode, compact without summarizing, rotate the session",
+      "searchWords": "soft compaction, faster compaction, compaction mode, compact without summarizing, rotate the session, compaction summary, deepseek, soft restart, native restart, summary call",
       "guidable": true
     },
     {
@@ -1014,7 +956,6 @@
       "label": "Compaction Time Limit (seconds)",
       "tab": "chat",
       "route": "/settings/chat/advanced?highlight=key%3Asession.compact_wait_secs",
-      "hint": "Longest a compaction may run: 0 for the default (300 s), or 60 to 3,600 s. Past it, the session restarts or a manual compaction times out.",
       "configKey": "session.compact_wait_secs",
       "searchWords": "compaction timeout, compact timeout, how long compaction may take",
       "guidable": true
@@ -1032,8 +973,7 @@
       "label": "Completion Event Truncation",
       "tab": "chat",
       "route": "/settings/chat/advanced?highlight=chat.completion-event-truncation",
-      "hint": "Which part of a subagent's stream to keep when injecting its completion event into the parent session. Head preserves the start (default). Tail preserves the final summary. Both keeps a slice from each end with a marker between them.",
-      "searchWords": "cut off subagent results, truncate completion events, worker report truncation",
+      "searchWords": "cut off subagent results, truncate completion events, worker report truncation, keep the head, keep the tail, final summary",
       "guidable": true
     },
     {
@@ -1041,8 +981,7 @@
       "label": "Confirm Before Closing Session",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=chat.confirm-before-closing-session",
-      "hint": "Show a confirmation dialog when closing a session",
-      "searchWords": "ask before closing a chat, close chat confirmation, are you sure dialog",
+      "searchWords": "ask before closing a chat, close chat confirmation, are you sure dialog, confirmation dialog",
       "guidable": true
     },
     {
@@ -1050,8 +989,7 @@
       "label": "Content Width",
       "tab": "chat",
       "route": "/settings/chat/transcript?highlight=chat.content-width",
-      "hint": "Compact is the original view. Comfortable and Full use more screen space.",
-      "searchWords": "chat width, wide chat, narrow chat, message column width, full width",
+      "searchWords": "chat width, wide chat, narrow chat, message column width, full width, comfortable, compact width, screen space",
       "guidable": true
     },
     {
@@ -1059,9 +997,8 @@
       "label": "Content-filter fallback model",
       "tab": "chat",
       "route": "/settings/chat/models?highlight=key%3Aagent.refusal_fallback_model",
-      "hint": "If a content filter declines a message, the message is retried on this model. Auto uses the model the refusal names, and does not retry if it names none. Disabled shows the refusal.",
       "configKey": "agent.refusal_fallback_model",
-      "searchWords": "content filter, model refused, blocked by content filter, safety filter fallback",
+      "searchWords": "content filter, model refused, blocked by content filter, safety filter fallback, refusal, declined",
       "guidable": true
     },
     {
@@ -1069,8 +1006,7 @@
       "label": "Copy on select",
       "tab": "chat",
       "route": "/settings/chat/transcript?highlight=chat.copy-on-select",
-      "hint": "Copy text to the clipboard as soon as you select it in the conversation with the mouse. The Quote, Ask about this and Copy row still opens.",
-      "searchWords": "copy selected text, auto copy, select to copy",
+      "searchWords": "copy selected text, auto copy, select to copy, clipboard, quote selected text, mouse selection, copy text, copy row",
       "guidable": true
     },
     {
@@ -1097,7 +1033,6 @@
       "label": "Default Memory Mode",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=key%3Adashboard.default_memory_mode",
-      "hint": "Persistent uses what it knows and saves new memory. Incognito uses what it knows but saves no new memory. Temporary starts blank and saves no new memory. Every chat still appears in History. You can change the mode for any chat.",
       "configKey": "dashboard.default_memory_mode",
       "searchWords": "incognito, incognito mode, temporary chat, persistent memory, private chat, don't remember this chat, memory mode for new chats, new chats incognito by default, never save memory",
       "guidable": true
@@ -1107,8 +1042,7 @@
       "label": "Default Model",
       "tab": "chat",
       "route": "/settings/chat/models?highlight=chat.default-model",
-      "hint": "Which model new sessions start with when their agent pins none. Set a model per agent under Customize → Bots, or pick one inside a session to override it there. Agents with their own configured model ignore this setting. 'Default' uses the model from the agent configuration, or the system default when none is configured. Changing this does not affect sessions that are already open.",
-      "searchWords": "model, llm, opus, sonnet, haiku, gpt, default model, fallback model, switch model, which model, change model, model for new chats, model keeps reverting",
+      "searchWords": "model, llm, opus, sonnet, haiku, gpt, default model, fallback model, switch model, which model, change model, model for new chats, model keeps reverting, agent configuration",
       "guidable": true
     },
     {
@@ -1116,8 +1050,8 @@
       "label": "Default Reasoning Effort",
       "tab": "chat",
       "route": "/settings/chat/models?highlight=chat.default-reasoning-effort",
-      "description": "Higher is slower and costs more. Only available on reasoning-capable models.",
-      "searchWords": "reasoning, thinking, effort, thinking depth, xhigh, reasoning effort, how long models think, think before answering, thinking time",
+      "description": "Higher is slower and costs more.",
+      "searchWords": "reasoning, thinking, effort, thinking depth, xhigh, reasoning effort, how long models think, think before answering, thinking time, reasoning-capable",
       "guidable": true
     },
     {
@@ -1125,7 +1059,6 @@
       "label": "Default Sidebar Folder for New Chats",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=key%3Adashboard.default_session_folder",
-      "hint": "The sidebar folder new chats are filed into when you start one without choosing a folder. It groups chats in the sidebar; it is not a folder on disk. The chat uses the folder's linked project and agent, as New chat in folder does.",
       "configKey": "dashboard.default_session_folder",
       "searchWords": "new chats folder, where new chats go, default folder",
       "guidable": true
@@ -1135,8 +1068,7 @@
       "label": "Describe your role",
       "tab": "chat",
       "route": "/settings/chat/aboutyou?highlight=chat.describe-your-role",
-      "hint": "Kiro uses this description to adapt vocabulary and examples to your role.",
-      "searchWords": "about me, my job, tell the agent who i am, role description",
+      "searchWords": "about me, my job, tell the agent who i am, role description, adapt vocabulary",
       "guidable": true
     },
     {
@@ -1144,8 +1076,7 @@
       "label": "Dim Inactive Panes",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=chat.dim-inactive-panes",
-      "hint": "In split view, fade every pane that does not have keyboard focus. When off, all panes stay at full brightness and the accent border marks the focused one.",
-      "searchWords": "fade other panes, dim split view panes, highlight active pane",
+      "searchWords": "fade other panes, dim split view panes, highlight active pane, focused pane, accent border, brightness, keyboard focus, full brightness",
       "guidable": true
     },
     {
@@ -1153,7 +1084,6 @@
       "label": "Display Mode",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=chat.display-mode",
-      "hint": "How the session color is applied to the row.",
       "searchWords": "sidebar colors, session colors in sidebar, colored sidebar",
       "guidable": true
     },
@@ -1162,7 +1092,6 @@
       "label": "Double-click to edit your messages",
       "tab": "chat",
       "route": "/settings/chat/transcript?highlight=chat.double-click-to-edit-your-messages",
-      "hint": "When off, a double-click on your message selects a word as in any text.",
       "searchWords": "edit a sent message, edit my message, double click edit",
       "guidable": true
     },
@@ -1179,9 +1108,8 @@
       "label": "Fallback model",
       "tab": "chat",
       "route": "/settings/chat/models?highlight=key%3Aagent.fallback_model",
-      "hint": "Used when your model stays rate-limited after its retries. Auto picks an available model, and Disabled turns this off. The chat announces the switch, and the chat keeps the fallback model until your model recovers.",
       "configKey": "agent.fallback_model",
-      "searchWords": "backup model, model when default fails, model unavailable, retry with another model",
+      "searchWords": "backup model, model when default fails, model unavailable, retry with another model, rate-limited, rate limited",
       "guidable": true
     },
     {
@@ -1189,8 +1117,7 @@
       "label": "Favorite sessions",
       "tab": "chat",
       "route": "/settings/chat/favorite-sessions?highlight=chat.favorite-sessions",
-      "hint": "Saved ways to start a chat, listed under New chat with favorite in the Sessions create menu. Each one starts on its own agent or Bot, model, reasoning effort and memory mode.",
-      "searchWords": "favorite agent and model, saved new chat presets, quick start a chat with an agent, new chat with favorite, start a temporary chat on a model",
+      "searchWords": "favorite agent and model, saved new chat presets, quick start a chat with an agent, new chat with favorite, start a temporary chat on a model, sessions create menu",
       "guidable": true
     },
     {
@@ -1198,8 +1125,7 @@
       "label": "Feature Tips",
       "tab": "chat",
       "route": "/settings/chat/discovery?highlight=chat.feature-tips",
-      "hint": "Show occasional feature discovery tips above the composer while the agent is working",
-      "searchWords": "tips, hints, onboarding tips, hide tips, turn off tips",
+      "searchWords": "tips, hints, onboarding tips, hide tips, turn off tips, feature discovery",
       "guidable": true
     },
     {
@@ -1207,8 +1133,7 @@
       "label": "File Change Chips",
       "tab": "chat",
       "route": "/settings/chat/transcript?highlight=chat.file-change-chips",
-      "hint": "How file diff chips appear below assistant messages",
-      "searchWords": "changed files chips, edited files list, file chips",
+      "searchWords": "changed files chips, edited files list, file chips, diff chips",
       "guidable": true
     },
     {
@@ -1216,7 +1141,6 @@
       "label": "Folder suggestions",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=chat.folder-suggestions",
-      "hint": "Offer to file a new session into a matching folder once it has a title.",
       "searchWords": "suggest a folder, folder suggestion for a new chat, sort chats into folders",
       "guidable": true
     },
@@ -1225,8 +1149,7 @@
       "label": "Follow-Up Bar Layout",
       "tab": "chat",
       "route": "/settings/chat/composer?highlight=chat.follow-up-bar-layout",
-      "hint": "Multiline wraps suggestions onto multiple rows. Single line keeps them on one horizontally-scrollable row.",
-      "searchWords": "suggested replies layout, follow up suggestions, suggestion chips layout",
+      "searchWords": "suggested replies layout, follow up suggestions, suggestion chips layout, multiline, single line suggestions, scrollable suggestions",
       "guidable": true
     },
     {
@@ -1234,8 +1157,7 @@
       "label": "Hide Empty Folders",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=chat.hide-empty-folders",
-      "hint": "In List view, folders with no open sessions stay hidden until a session is created or moved into them, and show while you drag a session",
-      "searchWords": "hide folders with no chats, empty folders, clean up sidebar folders",
+      "searchWords": "hide folders with no chats, empty folders, clean up sidebar folders, list view",
       "guidable": true
     },
     {
@@ -1243,17 +1165,7 @@
       "label": "Highlight recent sessions",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=chat.highlight-recent-sessions",
-      "hint": "Highlight the N most-recently-active sessions with a graded accent stripe (0 = off). Saved to your Kiro Crew config.",
-      "searchWords": "recent chats highlight, highlight new sessions, recently used sessions",
-      "guidable": true
-    },
-    {
-      "id": "chat.history-expanded",
-      "label": "History Expanded",
-      "tab": "chat",
-      "route": "/settings/chat/sessions?highlight=chat.history-expanded",
-      "hint": "Expand history sidebar by default",
-      "searchWords": "expand history, history section open, show history by default",
+      "searchWords": "recent chats highlight, highlight new sessions, recently used sessions, accent stripe, most recently active",
       "guidable": true
     },
     {
@@ -1270,7 +1182,6 @@
       "label": "Include Subfolder Contents in Folder Counts",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=chat.include-subfolder-contents-in-folder-counts",
-      "hint": "A folder's count includes everything in its subfolders. A collapsed folder shows how much it holds.",
       "searchWords": "folder count, nested folder count, subfolder sessions count",
       "guidable": true
     },
@@ -1279,8 +1190,7 @@
       "label": "Intensity",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=chat.intensity",
-      "hint": "How visible the color tint is on sidebar rows.",
-      "searchWords": "sidebar color strength, vivid colors, soft colors, color intensity",
+      "searchWords": "sidebar color strength, vivid colors, soft colors, color intensity, color tint",
       "guidable": true
     },
     {
@@ -1288,8 +1198,7 @@
       "label": "Interface",
       "tab": "chat",
       "route": "/settings/chat/transcript?highlight=chat.interface",
-      "hint": "Chat bubbles or CLI-style line-by-line output",
-      "searchWords": "chat mode, cli mode, bubbles, terminal",
+      "searchWords": "chat mode, cli mode, bubbles, terminal, line by line, cli-style, line-by-line output",
       "guidable": true
     },
     {
@@ -1297,7 +1206,6 @@
       "label": "Jump to the bottom when you send",
       "tab": "chat",
       "route": "/settings/chat/transcript?highlight=chat.jump-to-the-bottom-when-you-send",
-      "hint": "When off, sending a message leaves the transcript where it is.",
       "searchWords": "scroll to bottom, auto scroll, stay at the bottom, jump to latest message, scroll on send",
       "guidable": true
     },
@@ -1306,7 +1214,6 @@
       "label": "Keep Side Panel Open",
       "tab": "chat",
       "route": "/settings/chat/sidepanel?highlight=key%3Adashboard.side_panel_always_open",
-      "hint": "Opens the side panel in every chat, including new chats and after a reload. Closing it hides it until you switch chats. This setting does not apply on a phone.",
       "configKey": "dashboard.side_panel_always_open",
       "searchWords": "side panel stays open, pin the side panel, right panel",
       "guidable": true
@@ -1316,9 +1223,8 @@
       "label": "Link Previews",
       "tab": "chat",
       "route": "/settings/chat/transcript?highlight=chat.link-previews",
-      "description": "Each linked site sees a request from your IP address.",
-      "hint": "Show a favicon and page title instead of the raw URL. This machine then fetches every link the model outputs, and each linked site sees a request from this machine's IP address.",
-      "searchWords": "url previews, link cards, unfurl links, link unfurl",
+      "description": "Each linked site sees a request from the computer Kiro Crew runs on.",
+      "searchWords": "url previews, link cards, unfurl links, link unfurl, favicon, page title, raw url, ip address",
       "guidable": true
     },
     {
@@ -1326,8 +1232,7 @@
       "label": "MCP Apps in Side Panel",
       "tab": "chat",
       "route": "/settings/chat/sidepanel?highlight=chat.mcp-apps-in-side-panel",
-      "hint": "Render interactive MCP Apps (such as Excalidraw diagrams) in the right side panel instead of inline in the chat. The panel opens automatically.",
-      "searchWords": "mcp ui, mcp app panel, tool apps in side panel",
+      "searchWords": "mcp ui, mcp app panel, tool apps in side panel, diagrams, excalidraw, interactive mcp apps, excalidraw diagrams",
       "guidable": true
     },
     {
@@ -1335,8 +1240,7 @@
       "label": "Merge Queued Messages",
       "tab": "chat",
       "route": "/settings/chat/composer?highlight=chat.merge-queued-messages",
-      "hint": "Combine follow-up messages into a single labeled prompt while the agent is busy",
-      "searchWords": "queue, batch, combine messages",
+      "searchWords": "queue, batch, combine messages, follow-up messages",
       "guidable": true
     },
     {
@@ -1344,8 +1248,7 @@
       "label": "Message Font Size",
       "tab": "chat",
       "route": "/settings/chat/transcript?highlight=chat.message-font-size",
-      "hint": "Font size for the conversation, in every session: message text, code, tables, suggested replies and the message input. The Compact content width grows to match. Sidebar, session list and the rest of the interface are unaffected.",
-      "searchWords": "chat text size, bigger chat text, smaller chat text, message text size",
+      "searchWords": "chat text size, bigger chat text, smaller chat text, message text size, suggested replies",
       "guidable": true
     },
     {
@@ -1353,8 +1256,7 @@
       "label": "Minimap location",
       "tab": "chat",
       "route": "/settings/chat/transcript?highlight=chat.minimap-location",
-      "hint": "When located on the right edge, the minimap replaces the scroll bar.",
-      "searchWords": "minimap, conversation minimap, scroll map, minimap side",
+      "searchWords": "minimap, conversation minimap, scroll map, minimap side, scroll bar",
       "guidable": true
     },
     {
@@ -1362,8 +1264,7 @@
       "label": "Move long commands to the background automatically",
       "tab": "chat",
       "route": "/settings/chat/advanced?highlight=key%3Aagent.kas_auto_background",
-      "description": "Each job that ends starts a turn, which uses credits.",
-      "hint": "Off: each long command stays in its turn until you move it. Applies to chats started or resumed after you change it.",
+      "description": "When a moved command finishes or runs long, the agent may reply again. Each time costs about one reply.",
       "configKey": "agent.kas_auto_background",
       "searchWords": "auto background, background long commands, keep commands in the turn, auto move to background, kas background jobs, background jobs",
       "guidable": true
@@ -1373,9 +1274,8 @@
       "label": "New Session Folders",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=key%3Adashboard.session_folder_root",
-      "hint": "Full path of an existing folder. Each new chat gets its own folder inside it, named by date, that only you can open. ~ is your home folder. Leave empty to turn this off.",
       "configKey": "dashboard.session_folder_root",
-      "searchWords": "folder per chat, working directory for new chats, new chat workspace folder, project folder for each chat",
+      "searchWords": "folder per chat, working directory for new chats, new chat workspace folder, project folder for each chat, folder named by date, home folder, full path, existing folder",
       "guidable": true
     },
     {
@@ -1383,7 +1283,6 @@
       "label": "Open Sessions in Their Own Tab",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=chat.open-sessions-in-their-own-tab",
-      "hint": "A session you open from the sidebar, or a new chat, opens in its own tab instead of replacing the active tab's session.",
       "searchWords": "open chats in tabs, session tabs, tabbed sessions, open sidebar sessions in a session tab, sidebar click opens tab",
       "guidable": true
     },
@@ -1392,6 +1291,7 @@
       "label": "Optimize Before Sending",
       "tab": "chat",
       "route": "/settings/chat/composer?highlight=chat.optimize-before-sending",
+      "description": "Each optimized message uses one extra model call.",
       "searchWords": "improve my prompt, rewrite prompt before sending, prompt optimizer, auto optimize prompt",
       "guidable": true
     },
@@ -1400,8 +1300,7 @@
       "label": "Optimize Prompt Effort",
       "tab": "chat",
       "route": "/settings/chat/composer?highlight=chat.optimize-prompt-effort",
-      "hint": "The reasoning effort “Optimize prompt” runs at. Unset, it uses the Background Effort; if that is Model default, the model’s own effort applies, and your Default Reasoning Effort is not used. Applies only on reasoning-capable models.",
-      "searchWords": "prompt optimizer effort, optimize effort",
+      "searchWords": "prompt optimizer effort, optimize effort, reasoning-capable",
       "guidable": true
     },
     {
@@ -1409,9 +1308,8 @@
       "label": "Optimize Prompt Instructions",
       "tab": "chat",
       "route": "/settings/chat/composer?highlight=key%3Aagent.optimizer_instructions",
-      "hint": "The rules and examples “Optimize prompt” follows when it rewrites a draft. Edit them to change how it rewrites. The framing shown under See the full prompt stays fixed: it keeps paste placeholders and @ mentions intact.",
       "configKey": "agent.optimizer_instructions",
-      "searchWords": "prompt optimizer rules, rewrite instructions, optimizer system prompt",
+      "searchWords": "prompt optimizer rules, rewrite instructions, optimizer system prompt, placeholders, @ mentions, paste placeholders, full prompt",
       "guidable": true
     },
     {
@@ -1419,7 +1317,6 @@
       "label": "Optimize Prompt Model",
       "tab": "chat",
       "route": "/settings/chat/composer?highlight=chat.optimize-prompt-model",
-      "hint": "The model “Optimize prompt” runs on. Unset, it runs on the Background Model, or on your Default Model while the Background Model is Auto. Pick a model to run only Optimize prompt on it.",
       "searchWords": "prompt optimizer model, model that rewrites prompts",
       "guidable": true
     },
@@ -1428,7 +1325,6 @@
       "label": "Palette",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=chat.palette",
-      "hint": "Choose a color palette for your sidebar sessions.",
       "searchWords": "sidebar palette, color palette for sessions, categorical colors",
       "guidable": true
     },
@@ -1445,7 +1341,6 @@
       "label": "Pin forks of pinned sessions",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=chat.pin-forks-of-pinned-sessions",
-      "hint": "A fork of a pinned session is pinned too and stays beside the original.",
       "searchWords": "pinned forks, keep forks pinned, fork pin",
       "guidable": true
     },
@@ -1454,7 +1349,6 @@
       "label": "Pin Summary in Side Panel",
       "tab": "chat",
       "route": "/settings/chat/sidepanel?highlight=key%3Adashboard.side_panel_pin_summary",
-      "hint": "Shows Summary as the first side panel tab. Whenever the panel opens, it shows Summary. Opening a file or another item still shows that item. Needs Session summaries on.",
       "configKey": "dashboard.side_panel_pin_summary",
       "searchWords": "session summary panel, pin summary, summary side panel",
       "guidable": true
@@ -1464,8 +1358,7 @@
       "label": "Pin the latest turn",
       "tab": "chat",
       "route": "/settings/chat/transcript?highlight=chat.pin-the-latest-turn",
-      "hint": "Keep the most recent turn visible as a sticky banner once it scrolls above the fold.",
-      "searchWords": "sticky last turn, keep last reply visible, pin last message",
+      "searchWords": "sticky last turn, keep last reply visible, pin last message, pinned banner, sticky banner",
       "guidable": true
     },
     {
@@ -1473,8 +1366,7 @@
       "label": "Plain diffs",
       "tab": "chat",
       "route": "/settings/chat/transcript?highlight=chat.plain-diffs",
-      "hint": "Render diffs as plain unified-diff text instead of syntax-highlighted colour. Uses less memory on large diffs.",
-      "searchWords": "simple diffs, no syntax highlighting in diffs, plain text diff",
+      "searchWords": "simple diffs, no syntax highlighting in diffs, plain text diff, syntax-highlighted, unified-diff, less memory, large diffs, plain unified-diff",
       "guidable": true
     },
     {
@@ -1482,8 +1374,8 @@
       "label": "PR and Issue Chips on Session Cards",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=chat.pr-and-issue-chips-on-session-cards",
-      "hint": "Show a chip on each session's sidebar card for every pull request, merge request and issue mentioned in that session. Turning it off also stops the periodic provider calls that keep those chips up to date.",
-      "searchWords": "pull request chips, github chips, pr badges, issue badges",
+      "description": "Checks linked pull requests for updates with your provider account.",
+      "searchWords": "pull request chips, github chips, pr badges, issue badges, merge requests, provider calls, sidebar card",
       "guidable": true
     },
     {
@@ -1491,7 +1383,6 @@
       "label": "Preferred Reply Language",
       "tab": "chat",
       "route": "/settings/chat/transcript?highlight=chat.preferred-reply-language",
-      "hint": "Code, commit messages and PR text keep the project's own language.",
       "searchWords": "reply language, answer in chinese, answer in english, response language, language the agent replies in, agent language",
       "guidable": true
     },
@@ -1500,9 +1391,8 @@
       "label": "Prevent sleep while running",
       "tab": "chat",
       "route": "/settings/chat/advanced?highlight=key%3Adashboard.prevent_sleep",
-      "hint": "Keep your computer awake while a task is running. On some Windows laptops (Modern Standby), locking the screen can still let it sleep. Keep the screen on for long tasks.",
       "configKey": "dashboard.prevent_sleep",
-      "searchWords": "keep awake, caffeinate, stop the computer sleeping, no sleep",
+      "searchWords": "keep awake, caffeinate, stop the computer sleeping, no sleep, modern standby, laptop sleep, lock the screen, windows laptop, computer awake, windows laptops, long tasks",
       "guidable": true
     },
     {
@@ -1510,8 +1400,7 @@
       "label": "Preview Lines on Session Cards",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=chat.preview-lines-on-session-cards",
-      "hint": "How many lines the latest-message preview can use before it is cut off",
-      "searchWords": "session card preview, message preview lines, snippet lines",
+      "searchWords": "session card preview, message preview lines, snippet lines, latest message on the card",
       "guidable": true
     },
     {
@@ -1519,7 +1408,6 @@
       "label": "Project tags",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=key%3Adashboard.project_tags_enabled",
-      "hint": "Tags each new session in the sidebar with the name of its project folder, like \"my-app\".",
       "configKey": "dashboard.project_tags_enabled",
       "searchWords": "project folder tag, tag sessions by project, project labels",
       "guidable": true
@@ -1529,7 +1417,6 @@
       "label": "Quick Reply Card on Hover",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=chat.quick-reply-card-on-hover",
-      "hint": "Resting on a session that waits on you, or pressing → on it, opens a card to reply without leaving this chat.",
       "searchWords": "hover reply, reply on hover, quick reply",
       "guidable": true
     },
@@ -1546,7 +1433,6 @@
       "label": "Reasoning starts expanded",
       "tab": "chat",
       "route": "/settings/chat/transcript?highlight=chat.reasoning-starts-expanded",
-      "hint": "Open reasoning rows with their text showing, instead of collapsed. Rows you open or close by hand keep your choice.",
       "searchWords": "thinking expanded, expand reasoning, open thinking by default, thinking collapsed",
       "guidable": true
     },
@@ -1555,7 +1441,6 @@
       "label": "Recall Sent Messages with Arrow Keys",
       "tab": "chat",
       "route": "/settings/chat/composer?highlight=chat.recall-sent-messages-with-arrow-keys",
-      "hint": "In an empty message input, ↑ brings back a message you sent in this chat and ↓ moves forward again. Turn it off to keep ↑ and ↓ for moving the cursor.",
       "searchWords": "up arrow history, previous message, arrow up to edit, message history",
       "guidable": true
     },
@@ -1564,9 +1449,9 @@
       "label": "Refresh auto titles",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=key%3Adashboard.title_refresh_enabled",
-      "description": "Re-checks an auto-generated title as the chat goes on. Off keeps the title made from your first message. A title that is only a link, a ticket key or a cut-off first message is still fixed once, after the first turn.",
+      "description": "Each refresh uses tokens.",
       "configKey": "dashboard.title_refresh_enabled",
-      "searchWords": "stop renaming chats, keep the first title, turn off title refresh, freeze session titles",
+      "searchWords": "stop renaming chats, keep the first title, turn off title refresh, freeze session titles, auto-generated title, ticket key",
       "guidable": true
     },
     {
@@ -1574,8 +1459,7 @@
       "label": "Response Verbosity",
       "tab": "chat",
       "route": "/settings/chat/transcript?highlight=chat.response-verbosity",
-      "hint": "How terse the agent's prose is. Concise trims filler and narration. Answer only gives just the answer in the plainest words, with detail when you ask. At every level, code, commands and error strings stay verbatim, security warnings still appear, and multi-step instructions stay complete.",
-      "searchWords": "shorter answers, longer answers, concise replies, verbose replies, detailed answers, reply length, too wordy, brief answers",
+      "searchWords": "shorter answers, longer answers, concise replies, verbose replies, detailed answers, reply length, answer only, too wordy, brief answers, terse, filler, narration, error strings, security warnings, multi-step instructions",
       "guidable": true
     },
     {
@@ -1583,8 +1467,7 @@
       "label": "Restore Sessions",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=chat.restore-sessions",
-      "hint": "Re-open recently active sessions on startup",
-      "searchWords": "reopen chats on restart, restore open tabs, remember open sessions",
+      "searchWords": "reopen chats on restart, restore open tabs, remember open sessions, re-open sessions at startup, recently active",
       "guidable": true
     },
     {
@@ -1592,8 +1475,7 @@
       "label": "Restore Window",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=chat.restore-window",
-      "hint": "Time window for session restoration",
-      "searchWords": "remember window size, window position, reopen window where it was",
+      "searchWords": "remember window size, window position, reopen window where it was, session restoration",
       "guidable": true
     },
     {
@@ -1601,9 +1483,8 @@
       "label": "Selectable Models",
       "tab": "chat",
       "route": "/settings/chat/models?highlight=key%3Adashboard.model_picker_hidden_models",
-      "hint": "Choose which advertised models appear in Chat model pickers. Auto and an active session model always remain visible.",
       "configKey": "dashboard.model_picker_hidden_models",
-      "searchWords": "model picker list, hide models, which models show, model menu",
+      "searchWords": "model picker list, hide models, which models show, model menu, advertised models",
       "guidable": true
     },
     {
@@ -1611,8 +1492,7 @@
       "label": "Send follow-ups with one click",
       "tab": "chat",
       "route": "/settings/chat/composer?highlight=chat.send-follow-ups-with-one-click",
-      "hint": "For follow-up suggestion cards only. When this is on, Start becomes Run and sends the card's prompt to the new session at once. When it is off, Start opens the new session with the prompt in its message box.",
-      "searchWords": "one click follow up, click a suggestion to send, follow up chips send",
+      "searchWords": "one click follow up, click a suggestion to send, follow up chips send, suggestion cards",
       "guidable": true
     },
     {
@@ -1629,7 +1509,6 @@
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=chat.session-summaries",
       "description": "Uses tokens on turns that change the session.",
-      "hint": "Summarize each session by intent.",
       "searchWords": "chat summary, summarize session, summary panel, turn off summaries",
       "guidable": true
     },
@@ -1638,7 +1517,6 @@
       "label": "Sessions per creator",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=key%3Asession.max_per_creator",
-      "hint": "The most sessions one Bot or agent can keep open at once: 10 to 450, default 50. Chats you open yourself do not count. All sessions together stop at 500.",
       "configKey": "session.max_per_creator",
       "searchWords": "session limit, max sessions per bot, too many sessions, open session cap",
       "guidable": true
@@ -1648,7 +1526,6 @@
       "label": "Show Agent Name on Session Cards",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=chat.show-agent-name-on-session-cards",
-      "hint": "Turn off to drop the agent name; where the rest of that line fits, it moves up beside the title",
       "searchWords": "hide agent name, agent name on cards, agent row, compact session cards, shorter session cards",
       "guidable": true
     },
@@ -1657,8 +1534,7 @@
       "label": "Show Context Percentage",
       "tab": "chat",
       "route": "/settings/chat/transcript?highlight=chat.show-context-percentage",
-      "hint": "Display usage percentage next to the context progress bar",
-      "searchWords": "context usage percent, context meter, how full is context",
+      "searchWords": "context usage percent, context meter, how full is context, context progress bar",
       "guidable": true
     },
     {
@@ -1666,8 +1542,7 @@
       "label": "Show Context Tokens",
       "tab": "chat",
       "route": "/settings/chat/transcript?highlight=chat.show-context-tokens",
-      "hint": "Display used and total tokens next to the context progress bar",
-      "searchWords": "token count, context token count, how many tokens",
+      "searchWords": "token count, context token count, how many tokens, total tokens, progress bar, context progress bar",
       "guidable": true
     },
     {
@@ -1675,7 +1550,7 @@
       "label": "Show every bot's sessions in Sessions",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=key%3Adashboard.show_bot_sessions_in_list",
-      "hint": "Sessions your bots open for their work also show on the Sessions page, each in its bot's folder.",
+      "hint": "The sessions your bots open, each in its bot's folder.",
       "configKey": "dashboard.show_bot_sessions_in_list",
       "searchWords": "show my bots' sessions in my sessions list, show bot sessions in the sidebar, bot sessions missing from sidebar, bot sessions not showing, hide bot sessions, bot sessions in my sessions list",
       "guidable": true
@@ -1685,7 +1560,6 @@
       "label": "Show Full Titles While Scrolling",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=chat.show-full-titles-while-scrolling",
-      "hint": "While you scroll the session list, cut-off titles show in full",
       "searchWords": "long titles, full chat title, truncated titles",
       "guidable": true
     },
@@ -1694,9 +1568,8 @@
       "label": "Show linked items expanded on session cards",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=key%3Adashboard.expand_linked_items",
-      "hint": "Each session card starts with its linked pull requests and issues shown under it. Pressing the count on a card still folds or opens that card.",
       "configKey": "dashboard.expand_linked_items",
-      "searchWords": "session cards, linked pull requests, pr chips, expand links",
+      "searchWords": "session cards, linked pull requests, pr chips, expand links, linked issues",
       "guidable": true
     },
     {
@@ -1720,8 +1593,7 @@
       "label": "Show section markers",
       "tab": "chat",
       "route": "/settings/chat/transcript?highlight=chat.show-section-markers",
-      "hint": "Draw a labelled divider where the agent marks the end of one unit of work.",
-      "searchWords": "section markers, section dividers, end of section, chapter breaks, show section breaks, hide section markers",
+      "searchWords": "section markers, section dividers, end of section, chapter breaks, show section breaks, hide section markers, labelled divider, unit of work",
       "guidable": true
     },
     {
@@ -1729,8 +1601,7 @@
       "label": "Show Thinking Inline",
       "tab": "chat",
       "route": "/settings/chat/transcript?highlight=chat.show-thinking-inline",
-      "hint": "Show intermediate reasoning text between tool calls instead of collapsing everything",
-      "searchWords": "show thinking, show thinking in chat, show reasoning, hide thinking, thinking blocks, see the model thinking",
+      "searchWords": "show thinking, show thinking in chat, show reasoning, hide thinking, thinking blocks, see the model thinking, intermediate text, intermediate reasoning, tool calls, reasoning text",
       "guidable": true
     },
     {
@@ -1738,7 +1609,6 @@
       "label": "Show Timestamps",
       "tab": "chat",
       "route": "/settings/chat/transcript?highlight=chat.show-timestamps",
-      "hint": "Display time on each message",
       "searchWords": "time, clock, message time",
       "guidable": true
     },
@@ -1756,8 +1626,7 @@
       "label": "Simplified Tool Call Names",
       "tab": "chat",
       "route": "/settings/chat/transcript?highlight=chat.simplified-tool-call-names",
-      "hint": "When enabled, inline tool pills show simplified tool use purpose instead of the exact command being run",
-      "searchWords": "friendly tool names, raw tool names, tool call labels",
+      "searchWords": "friendly tool names, raw tool names, tool call labels, exact command, tool pills, inline tool pills",
       "guidable": true
     },
     {
@@ -1765,9 +1634,8 @@
       "label": "Since you left briefs",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=key%3Adashboard.warm_task_brief",
-      "hint": "Posts a catch-up brief when you return to a conductor mode chat or bot thread after 30 minutes away. Applies on your next return.",
       "configKey": "dashboard.warm_task_brief",
-      "searchWords": "goal needs you doing message, catch-up message, recap when I come back, welcome back summary, turn off the recurring status message, stop the bot recap, recurring goal needs you doing check-ins message, catch up brief, what happened while i was away, away summary",
+      "searchWords": "goal needs you doing message, catch-up message, recap when I come back, welcome back summary, turn off the recurring status message, stop the bot recap, recurring goal needs you doing check-ins message, catch up brief, what happened while i was away, away summary, catch-up brief",
       "guidable": true
     },
     {
@@ -1775,8 +1643,7 @@
       "label": "Soft-stop budget (seconds)",
       "tab": "chat",
       "route": "/settings/chat/composer?highlight=chat.soft-stop-budget-seconds",
-      "hint": "How long Stop waits for the agent before it force-ends the session. A longer wait keeps the session state more often, but Stop is slower when a tool call hangs.",
-      "searchWords": "stop timeout, graceful stop, stop button kills the session",
+      "searchWords": "stop timeout, graceful stop, stop button kills the session, force-end a turn, tool call hangs",
       "guidable": true
     },
     {
@@ -1784,8 +1651,7 @@
       "label": "Spell Check Message Input",
       "tab": "chat",
       "route": "/settings/chat/composer?highlight=chat.spell-check-message-input",
-      "hint": "Underline misspelled words in the message input with a red squiggle. Turn it off to stop the red underlines while you type.",
-      "searchWords": "spell check, spellcheck, spelling, red underline, squiggle, dictionary",
+      "searchWords": "spell check, spellcheck, spelling, red underline, squiggle, dictionary, misspelled words, red squiggle, red underlines",
       "guidable": true
     },
     {
@@ -1793,8 +1659,7 @@
       "label": "Split (side-by-side) diffs",
       "tab": "chat",
       "route": "/settings/chat/transcript?highlight=chat.split-side-by-side-diffs",
-      "hint": "Show old and new code in two columns; off shows one unified column. Changing it here or on any diff sets it everywhere.",
-      "searchWords": "split, unified, split diff view, unified diff view, diff layout, side by side diffs",
+      "searchWords": "split, unified, split diff view, unified diff view, diff layout, side by side diffs, diff columns, unified column",
       "guidable": true
     },
     {
@@ -1810,7 +1675,6 @@
       "label": "Start New Chats in conductor mode",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=key%3Adashboard.new_chat_crew_mode",
-      "hint": "Conductor mode runs each task in its own chat and reports on the Board. You can turn it off before the first message. Not for Incognito, Temporary or other-agent chats.",
       "configKey": "dashboard.new_chat_crew_mode",
       "searchWords": "conductor mode, turn off conductor mode, disable conductor mode, conductor by default, board for new chats, stop conductor mode",
       "guidable": true
@@ -1820,8 +1684,8 @@
       "label": "Style Markdown While Typing",
       "tab": "chat",
       "route": "/settings/chat/composer?highlight=chat.style-markdown-while-typing",
-      "hint": "Show bold, italic, strikethrough and inline code in the message input as you type. Turning it on also switches the message input to a rich-text editor that is still in beta; turn this off to go back to the plain input. The markdown markers stay visible and the message you send is unchanged.",
-      "searchWords": "markdown, bold, italic, strikethrough, inline code, formatting, live preview",
+      "description": "Uses a message editor that is still in beta.",
+      "searchWords": "markdown, bold, italic, strikethrough, inline code, formatting, live preview, rich-text editor, beta editor",
       "guidable": true
     },
     {
@@ -1829,8 +1693,7 @@
       "label": "Subagent Effort",
       "tab": "chat",
       "route": "/settings/chat/models?highlight=chat.subagent-effort",
-      "hint": "Applies only on reasoning-capable models. 'Model default' applies no override — this work does not inherit your Default Reasoning Effort.",
-      "searchWords": "worker effort, subagent reasoning effort, helper agent effort",
+      "searchWords": "worker effort, subagent reasoning effort, helper agent effort, reasoning-capable",
       "guidable": true
     },
     {
@@ -1838,7 +1701,6 @@
       "label": "Subagent Model",
       "tab": "chat",
       "route": "/settings/chat/models?highlight=chat.subagent-model",
-      "hint": "'Auto' lets the provider pick — it does not inherit your Default Model. Pin a model to run this work on it.",
       "searchWords": "worker model, model for subagents, spawned agent model, child agent model, cheaper model for workers",
       "guidable": true
     },
@@ -1847,8 +1709,7 @@
       "label": "Swipe to Open and Close Side Panel",
       "tab": "chat",
       "route": "/settings/chat/sidepanel?highlight=chat.swipe-to-open-and-close-side-panel",
-      "hint": "On a desktop, a two-finger sideways trackpad swipe over a chat or the Bots page opens and closes the side panel. Turn this off to stop it; the panel button and keyboard shortcut still work. This setting does not apply on a phone.",
-      "searchWords": "swipe gesture, trackpad swipe side panel, swipe the panel",
+      "searchWords": "swipe gesture, trackpad swipe side panel, swipe the panel, two-finger swipe on the side panel, swipe sideways",
       "guidable": true
     },
     {
@@ -1856,7 +1717,6 @@
       "label": "Tail-only Fork",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=chat.tail-only-fork",
-      "hint": "Fork keeps only the messages after the chosen point instead of those up to it.",
       "searchWords": "fork from here, fork keeps later messages, branch a chat",
       "guidable": true
     },
@@ -1865,8 +1725,7 @@
       "label": "Technical Comfort",
       "tab": "chat",
       "route": "/settings/chat/aboutyou?highlight=chat.technical-comfort",
-      "hint": "Sets how deep explanations go — plain language vs. full technical detail",
-      "searchWords": "beginner, expert, how technical am i, explain simply, skill level",
+      "searchWords": "beginner, expert, how technical am i, explain simply, skill level, explanations, plain language, full technical detail",
       "guidable": true
     },
     {
@@ -1883,8 +1742,7 @@
       "label": "Text Streaming Style",
       "tab": "chat",
       "route": "/settings/chat/transcript?highlight=chat.text-streaming-style",
-      "hint": "Immediate mode shows raw chunks as they arrive. Smooth mode buffers and fades text in at a steady pace.",
-      "searchWords": "typing animation, streaming animation, text appears word by word, smooth streaming",
+      "searchWords": "typing animation, streaming animation, text appears word by word, smooth streaming, steady pace, fade in text, raw chunks, immediate mode, smooth mode",
       "guidable": true
     },
     {
@@ -1892,10 +1750,9 @@
       "label": "Title Instructions",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=key%3Adashboard.title_instructions",
-      "description": "A title is not used when it is a sentence or runs past 12 words (24 characters in Chinese, Japanese or Thai, or 40 in Slack and Telegram), and it is cut at 80 characters.",
-      "hint": "How an auto title should read, for example “Start with the repo name, then a verb”.",
+      "description": "A title over 12 words is not used.",
       "configKey": "dashboard.title_instructions",
-      "searchWords": "naming style, how chats are named, title prompt, chat name format",
+      "searchWords": "naming style, how chats are named, title prompt, chat name format, japanese or thai titles, repo name, auto title",
       "guidable": true
     },
     {
@@ -1903,7 +1760,6 @@
       "label": "Title Lines on Session Cards",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=chat.title-lines-on-session-cards",
-      "hint": "How many lines a session title can use before it is cut off",
       "searchWords": "title wrap, two line titles, session card title lines",
       "guidable": true
     },
@@ -1912,8 +1768,7 @@
       "label": "Title-Only Session Cards",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=chat.title-only-session-cards",
-      "hint": "Show only each session title in the sidebar. This hides metadata, activity previews, and linked source chips.",
-      "searchWords": "title only, one line session cards, hide session preview, hide agent row, denser session list",
+      "searchWords": "title only, one line session cards, hide session preview, hide agent row, denser session list, activity preview, source chips, activity previews, linked source chips",
       "guidable": true
     },
     {
@@ -1921,8 +1776,7 @@
       "label": "Tool calls start expanded",
       "tab": "chat",
       "route": "/settings/chat/transcript?highlight=chat.tool-calls-start-expanded",
-      "hint": "Open tool call rows with their input and output showing, instead of collapsed. Rows you open or close by hand keep your choice.",
-      "searchWords": "expand tool calls, tool call details, collapse tool calls",
+      "searchWords": "expand tool calls, tool call details, collapse tool calls, tool input and output, tool call rows",
       "guidable": true
     },
     {
@@ -1930,9 +1784,9 @@
       "label": "Topic tags",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=key%3Adashboard.topic_tags_enabled",
-      "description": "Tags each new session in the sidebar with up to two topics, like \"debugging\". Uses one background-model call per new session.",
+      "description": "Uses one background-model call per new session.",
       "configKey": "dashboard.topic_tags_enabled",
-      "searchWords": "auto tags, topic labels, tag sessions by topic",
+      "searchWords": "auto tags, topic labels, tag sessions by topic, debugging",
       "guidable": true
     },
     {
@@ -1940,9 +1794,8 @@
       "label": "Turn Time Limit (seconds)",
       "tab": "chat",
       "route": "/settings/chat/advanced?highlight=key%3Aagent.chat_turn_timeout_secs",
-      "hint": "Longest one turn may run: 300 to 86,400 s, default 14,400 s (4 h). A stopped turn keeps work already on disk; resume it to continue.",
       "configKey": "agent.chat_turn_timeout_secs",
-      "searchWords": "turn timeout, stops after 4 hours, long running turn, max turn duration, agent stopped after a while, time limit",
+      "searchWords": "turn timeout, stops after 4 hours, long running turn, max turn duration, agent stopped after a while, time limit, longest turn",
       "guidable": true
     },
     {
@@ -1950,9 +1803,8 @@
       "label": "Use the Previous Chat's Working Directory for New Chats",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=key%3Adashboard.new_chat_previous_project",
-      "hint": "New opens in the working directory of the chat you opened last, also with New Session Folders on. It skips chats with a Bot, and chats an agent, app, schedule or channel started. A folder you pick that is linked to a project keeps its project.",
       "configKey": "dashboard.new_chat_previous_project",
-      "searchWords": "same folder as last chat, new chat in the same project, keep project for new chats, carry working directory, new chat opens in default workspace",
+      "searchWords": "same folder as last chat, new chat in the same project, keep project for new chats, carry working directory, new chat opens in default workspace, linked folders",
       "guidable": true
     },
     {
@@ -1968,8 +1820,7 @@
       "label": "Widget Density",
       "tab": "chat",
       "route": "/settings/chat/transcript?highlight=chat.widget-density",
-      "hint": "How aggressively the agent uses inline widgets for visual content",
-      "searchWords": "compact widgets, dense layout, widget spacing",
+      "searchWords": "compact widgets, dense layout, widget spacing, inline visuals, visual content, inline widgets",
       "guidable": true
     },
     {
@@ -1977,8 +1828,7 @@
       "label": "Your Role",
       "tab": "chat",
       "route": "/settings/chat/aboutyou?highlight=chat.your-role",
-      "hint": "Kiro matches vocabulary and examples to your professional background",
-      "searchWords": "my role, job title, developer or manager, who i am",
+      "searchWords": "my role, job title, developer or manager, who i am, professional background, vocabulary",
       "guidable": true
     },
     {
@@ -2012,7 +1862,7 @@
       "label": "Keep the screen awake while Computer Use runs",
       "tab": "computer-use",
       "route": "/settings/computer-use?highlight=computer-use.keep-the-screen-awake-while-computer-use-runs",
-      "searchWords": "display sleep, screen lock, caffeinate",
+      "searchWords": "display sleep, screen lock, caffeinate, screen saver",
       "guidable": false
     },
     {
@@ -2055,7 +1905,7 @@
       "label": "Show cursor motion",
       "tab": "computer-use",
       "route": "/settings/computer-use?highlight=computer-use.show-cursor-motion",
-      "searchWords": "show the mouse, cursor animation, pointer movement",
+      "searchWords": "show the mouse, cursor animation, pointer movement, click pulses",
       "guidable": false
     },
     {
@@ -2116,7 +1966,7 @@
       "label": "Remember MCP sign-ins across sessions",
       "tab": "connections",
       "route": "/settings/connections/connections?highlight=key%3Aagent.kas_persist_mcp_sign_in",
-      "hint": "New Kiro Agent chats reuse your saved MCP sign-ins, also in chats of people you share Kiro Crew with. Off, each new chat asks you to sign in again, and your saved sign-ins are kept.",
+      "description": "New Kiro Agent chats reuse them, also chats of people you share Kiro Crew with.",
       "configKey": "agent.kas_persist_mcp_sign_in",
       "searchWords": "stay signed in to mcp, mcp oauth tokens, mcp asks to sign in again, mcp login",
       "guidable": false
@@ -2126,7 +1976,7 @@
       "label": "ACP runtime sharing",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.acp-runtime-sharing",
-      "hint": "New chats on a harness that is on below share one background program to save memory. They reply at the same time and can't see each other's messages. If the program stops, all its chats restart.",
+      "description": "If the shared program stops, it interrupts all its chats.",
       "searchWords": "shared runtime, save memory, one process for many chats, acp pool",
       "guidable": true
     },
@@ -2135,7 +1985,6 @@
       "label": "Agent Harness for worker chats",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.agent-harness-for-worker-chats",
-      "hint": "A main chat can run each worker chat on a different Agent Harness, such as Claude or Codex.",
       "searchWords": "claude for workers, codex workers, worker harness, different engine for workers",
       "guidable": true
     },
@@ -2190,7 +2039,7 @@
       "label": "App browser access",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.app-browser-access",
-      "hint": "Approve each part on the app's page: showing, reading, or clicking and typing in its own chats' browser tabs. While this is off, no app gets browser access, even an app you approved.",
+      "description": "You approve each app on its own page.",
       "searchWords": "apps use the browser, app browser tabs, let apps read the browser",
       "guidable": true
     },
@@ -2199,7 +2048,7 @@
       "label": "App tools in bot chats",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.app-tools-in-bot-chats",
-      "hint": "Apps you allow add their tools to a bot's chat, and each call follows the bot's approval setting. Untick a bot on the app's page to stop it.",
+      "description": "You allow each app on its own page.",
       "searchWords": "app tools for bots, apps in bot chats, bot app tools",
       "guidable": true
     },
@@ -2209,8 +2058,7 @@
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.artifact-deploy",
       "description": "Each deploy costs money in your AWS account and is public.",
-      "hint": "Publish an artifact to a public HTTPS URL in your own AWS account. Off by default: every deploy spends money in your account and serves the content on the open internet.",
-      "searchWords": "deploy an artifact, publish artifact, host artifact on aws, share artifact publicly",
+      "searchWords": "deploy an artifact, publish artifact, host artifact on aws, share artifact publicly, public url for an artifact",
       "guidable": true
     },
     {
@@ -2218,7 +2066,7 @@
       "label": "Artifacts via Crew API",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.artifacts-via-crew-api",
-      "hint": "Covers: the Artifacts list, an artifact's Versions list, its comments, and the open chat's finished replies and tool calls. Turn this off if a covered page fails to load.",
+      "description": "Turn this off if artifacts fail to load.",
       "searchWords": "crew api data, read pages through the crew api, artifact versions via api, artifact comments via api, owner api reads",
       "guidable": true
     },
@@ -2227,7 +2075,6 @@
       "label": "Ask Kiro Crew",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.ask-kiro-crew",
-      "hint": "Opens a small panel over the app you are using, where you tell Kiro Crew what to do in it.",
       "searchWords": "desktop agent, ask app, panel over my apps, voice control my mac, menu bar ask",
       "guidable": true
     },
@@ -2246,8 +2093,7 @@
       "label": "Automations tab",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.automations-tab",
-      "hint": "Adds an Automations tab to Customize: everything that starts work on its own, read-only, each with a link to where it is controlled.",
-      "searchWords": "all triggers, automations, what runs on its own, loops and monitors, heartbeat tasks, webhook callbacks",
+      "searchWords": "all triggers, automations, what runs on its own, loops and monitors, heartbeat tasks, webhook callbacks, automations in customize",
       "guidable": true
     },
     {
@@ -2255,8 +2101,17 @@
       "label": "Bot messaging",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.bot-messaging",
-      "hint": "Channels and DMs where your bots and people talk. Restart Kiro Crew after turning it on or off.",
-      "searchWords": "bot messaging, channels for bots, bot channels, group chat with bots, direct messages with bots",
+      "description": "Needs a restart.",
+      "searchWords": "bot messaging, channels for bots, bot channels, group chat with bots, direct messages with bots, bot dms",
+      "guidable": true
+    },
+    {
+      "id": "developer.channels-tab-on-a-bot-s-card",
+      "label": "Channels tab on a Bot's card",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=key%3Adashboard.feature_previews.bot_channels_tab",
+      "configKey": "dashboard.feature_previews.bot_channels_tab",
+      "searchWords": "bot channels tab, bot connections, connect slack to a bot, bot wecom connection, channels tab",
       "guidable": true
     },
     {
@@ -2264,8 +2119,7 @@
       "label": "Chat on a crew",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.chat-on-a-crew",
-      "hint": "Adds “New chat on crew” to the create menu. It starts a chat on another machine you connected under Settings → Remote Crew. Each crew's sessions get their own group in the Sessions list.",
-      "searchWords": "remote crew chat, chat on another machine, connected crew",
+      "searchWords": "remote crew chat, chat on another machine, connected crew, new chat on crew",
       "guidable": false
     },
     {
@@ -2273,7 +2127,7 @@
       "label": "Connected computers",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.connected-computers",
-      "hint": "Chats on this server can work in a folder you approve on your own computer. Turning this off stops sharing and never removes files.",
+      "description": "Chats can work in a folder you approve on your computer.",
       "searchWords": "my laptop folder, work on my computer, local folder from server, remote computer",
       "guidable": true
     },
@@ -2282,7 +2136,6 @@
       "label": "Decision cards",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.decision-cards",
-      "hint": "A Bot can ask you to choose between up to four answers. The card waits in a tray at the bottom of the dashboard until you answer.",
       "searchWords": "decision cards, bot questions, cards at the bottom of the page, answer a bot",
       "guidable": true
     },
@@ -2291,8 +2144,7 @@
       "label": "Decisions",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.decisions",
-      "hint": "A small, fast model makes quick calls for Kiro Crew, such as which of your skills fits your message. Pick the model below. If it is slow or does not answer, the built-in rule decides instead, and your reply is never held up.",
-      "searchWords": "decision model, jev, auto decisions",
+      "searchWords": "decision model, jev, auto decisions, small fast model",
       "guidable": true
     },
     {
@@ -2310,8 +2162,7 @@
       "label": "Explore",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.explore",
-      "hint": "Adds Explore to the top bar: features to try, your progress, and a Try today card on a new chat.",
-      "searchWords": "explore menu, try features, experimental features, explore in top bar",
+      "searchWords": "explore menu, try features, experimental features, explore in top bar, try today card, my progress",
       "guidable": true
     },
     {
@@ -2319,7 +2170,6 @@
       "label": "File and page updates wait safely for a busy chat",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=key%3Amcp_gateway.resource_subscriptions.event_service",
-      "hint": "A file or page update for a busy chat waits until the chat can take it, whether this is on or off.",
       "configKey": "mcp_gateway.resource_subscriptions.event_service",
       "searchWords": "durable resource wakes, event service inbox, keep updates after restart",
       "guidable": true
@@ -2329,7 +2179,6 @@
       "label": "Folder conductor",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.folder-conductor",
-      "hint": "Moves the chat that started a folder's other chats to the top of that folder, with a conductor tag.",
       "searchWords": "folder parent chat, conductor at top of folder, folder lead chat",
       "guidable": true
     },
@@ -2338,7 +2187,6 @@
       "label": "Give each bot its own Slack app and full Slack tools",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.give-each-bot-its-own-slack-app-and-full-slack-tools",
-      "hint": "Slack under Messaging Channels is one Slack app that all bots share; this gives each bot its own.",
       "searchWords": "slack v2, channel servers, second slack connection, channel mcp server",
       "guidable": true
     },
@@ -2347,7 +2195,6 @@
       "label": "Give each Bot its own WeCom Bot ID and full WeCom tools",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.give-each-bot-its-own-wecom-bot-id-and-full-wecom-tools",
-      "hint": "WeCom under Messaging Channels is one connection all Bots share; this gives each Bot its own Bot ID.",
       "searchWords": "wecom v2, 企业微信, wecom ai bot, channel mcp server",
       "guidable": true
     },
@@ -2361,12 +2208,29 @@
       "guidable": false
     },
     {
+      "id": "developer.keep-a-chat-s-loops-running-through-a-restart",
+      "label": "Keep a chat's loops running through a restart",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=key%3Achannel_servers.loops_on_schedule",
+      "configKey": "channel_servers.loops_on_schedule",
+      "searchWords": "loops on schedule, nudge loop survives restart, monitor loop quiet time, autonudge schedule",
+      "guidable": true
+    },
+    {
+      "id": "developer.keep-waiting-messages-with-the-chat-s-scheduled-wake-ups",
+      "label": "Keep waiting messages with the chat's scheduled wake-ups",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=key%3Achannel_servers.webhook_wake_inbox",
+      "configKey": "channel_servers.webhook_wake_inbox",
+      "searchWords": "webhook wake inbox, webhook messages through the chat inbox, webhook messages with schedules",
+      "guidable": true
+    },
+    {
       "id": "developer.kiro-agent-sub-agents",
       "label": "Kiro Agent sub-agents",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.kiro-agent-sub-agents",
-      "description": "A sub-agent runs without approval only what its chat runs without approval. A denyByDefault list still applies when the shell is pre-approved.",
-      "hint": "In Kiro Agent chats, the default agent runs quick sub-agents inside its turn. Off, sub-agents run as their own sessions in the Subagents panel.",
+      "description": "Subagents run without approval only what the chat may.",
       "searchWords": "kas sub-agents, kas subagents, engine sub-agents, in-engine subagents",
       "guidable": true
     },
@@ -2375,7 +2239,7 @@
       "label": "Kiro Managed Environments",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.kiro-managed-environments",
-      "hint": "Adds Kiro-managed remote machines to Add Crew in Settings > Remote Crew. While you use their company sign-in, you can't chat with the agent on this computer.",
+      "description": "While you use their company sign-in, Kiro Agent can't chat on this computer.",
       "searchWords": "sso, company login, single sign-on, idc portal, remote machine, cloud machine",
       "guidable": true
     },
@@ -2384,9 +2248,9 @@
       "label": "Let agents control your other sessions",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=key%3Aagent.session_control",
-      "hint": "When on, an agent with the dashboard tools can open sessions, and read, message, stop or close your other sessions in this workspace. A change applies at once, also to running sessions. Turning it off stops none of your sessions, and your bots and Conductor can still drive the sessions they started.",
+      "description": "They can read, message, stop and close them.",
       "configKey": "agent.session_control",
-      "searchWords": "agents message other sessions, cross session control, agents close my chats, session control tools",
+      "searchWords": "agents message other sessions, cross session control, agents close my chats, session control tools, drive other sessions",
       "guidable": true
     },
     {
@@ -2394,8 +2258,7 @@
       "label": "Let Dev Fleet test machines use this computer's sign-in",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.let-dev-fleet-test-machines-use-this-computer-s-sign-in",
-      "description": "Dev Fleet test machines sign in as you, unless they have their own sign-in. Their chats count against your plan.",
-      "hint": "Your long-term sign-in stays on this computer. Test machines that run the Kiro CLI or have their own sign-in keep signing in on their own. Dev Fleet never uses a company sign-in.",
+      "description": "Without a sign-in of their own, they use yours and your plan.",
       "searchWords": "dev fleet pod login, dev fleet sign in, pod kiro account, kiro account for pods, pod login, pod sign in, test pod sign in, pod uses host login, pod kas login, borrow my sign in",
       "guidable": true
     },
@@ -2404,7 +2267,7 @@
       "label": "Let installed Apps chat with your Bots",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.let-installed-apps-chat-with-your-bots",
-      "hint": "Through the Crew API, an installed App can use only the Bots you tick on its page and the Bots it made. Turn this switch off to pause installed Apps' Crew API grants.",
+      "description": "Only the Bots you tick on the App's page, and its own.",
       "searchWords": "installed app crew api, apps call the crew api, app grant, app crew api token, apps use v1 api",
       "guidable": true
     },
@@ -2413,7 +2276,6 @@
       "label": "Let tools on this computer message a chat on their own",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=key%3Amcp_gateway.event_subscriptions.enabled",
-      "hint": "The message comes from a tool on this computer that the chat's agent asked to report back to it. Turned off, what chats asked for is kept for when you turn this back on.",
       "configKey": "mcp_gateway.event_subscriptions.enabled",
       "searchWords": "mcp event subscriptions, tool wakes a chat, subscribe to server events, chat reacts to events",
       "guidable": true
@@ -2423,7 +2285,6 @@
       "label": "Link peeks",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=key%3Adashboard.feature_previews.link_peeks",
-      "hint": "A chat link to a local file with a line reference shows about a dozen lines around that line when the pointer rests on it. Each first hover reads those lines on the gateway host.",
       "configKey": "dashboard.feature_previews.link_peeks",
       "searchWords": "link peeks, file link hover, hover a file link, preview lines on hover, peek at a file",
       "guidable": true
@@ -2433,7 +2294,7 @@
       "label": "MCP events",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.mcp-events",
-      "hint": "MCP servers that send events wake the Bots that use them, when the Bot's harness cannot listen for events itself. Each wake starts a Bot turn, which uses credits.",
+      "description": "Each event can start a Bot turn, which uses credits.",
       "searchWords": "mcp events, events shim, wake bots, events poll",
       "guidable": true
     },
@@ -2442,8 +2303,7 @@
       "label": "MCP sign-in by Kiro Crew",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.mcp-sign-in-by-kiro-crew",
-      "hint": "Chats on a supported harness, such as Kiro Agent, Claude or Codex, can use MCP servers that Kiro Crew signs in to.",
-      "searchWords": "mcp oauth, connect github mcp, mcp server login, sign in to mcp servers",
+      "searchWords": "mcp oauth, connect github mcp, mcp server login, sign in to mcp servers, mcp login for claude and codex",
       "guidable": true
     },
     {
@@ -2451,7 +2311,6 @@
       "label": "Messages from other programs wait safely for a busy chat",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=key%3Achannel_servers.webhook_inbox",
-      "hint": "A webhook message is a message another program sends to Kiro Crew. One for a busy chat or Bot waits until it can be answered, whether this is on or off.",
       "configKey": "channel_servers.webhook_inbox",
       "searchWords": "webhook inbox, durable webhook messages, keep webhook messages after restart, queued webhook messages",
       "guidable": true
@@ -2461,7 +2320,7 @@
       "label": "Model at your model provider",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=key%3Adecisions.nudge_wake.llm_model",
-      "hint": "Only used when your model provider decides. Leave it on the default unless you want a cheaper one.",
+      "description": "Used only when your model provider decides.",
       "configKey": "decisions.nudge_wake.llm_model",
       "searchWords": "judge model, small judge model, cheap judge",
       "guidable": true
@@ -2471,8 +2330,17 @@
       "label": "Phone widgets",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.phone-widgets",
-      "hint": "Bots can save home-screen widgets with their Dashboard. The Kiro Mobile app can't show them yet.",
+      "description": "The Kiro Mobile app can't show them yet.",
       "searchWords": "mobile widgets, home screen widgets, kiro mobile widgets, ios widgets",
+      "guidable": true
+    },
+    {
+      "id": "developer.recheck-scheduled-messages-that-wait",
+      "label": "Recheck scheduled messages that wait",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=key%3Achannel_servers.wake_policy_at_claim",
+      "configKey": "channel_servers.wake_policy_at_claim",
+      "searchWords": "wake-up permissions, scheduled message check, wake policy at claim, schedule policy check, governance check wake, cron capability at claim",
       "guidable": true
     },
     {
@@ -2480,7 +2348,6 @@
       "label": "Remote dispatch",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=key%3Awork_ledger.remote_dispatch",
-      "hint": "Lets conductor mode chats run tasks on machines you've connected under Remote Crew.",
       "configKey": "work_ledger.remote_dispatch",
       "searchWords": "run tasks on other machines, remote workers, dispatch to connected machines",
       "guidable": true
@@ -2490,9 +2357,18 @@
       "label": "Reply threads on bot chat messages",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=key%3Adashboard.crewmate_threads",
-      "hint": "Let any message in a bot's chat carry its own reply thread, opened in the side panel while the chat stays visible. Off, the Reply in thread control is not offered and existing threads are hidden, not deleted.",
+      "description": "Off hides existing threads. It deletes none.",
       "configKey": "dashboard.crewmate_threads",
       "searchWords": "threads in bot chat, reply in a thread, bot message threads",
+      "guidable": true
+    },
+    {
+      "id": "developer.resend-work-reports-cut-off-by-a-kiro-crew-restart",
+      "label": "Resend work reports cut off by a Kiro Crew restart",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=key%3Achannel_servers.patrol_wake_outbox",
+      "configKey": "channel_servers.patrol_wake_outbox",
+      "searchWords": "patrol wake outbox, conductor patrol restart, work ledger wake on disk, patrol wake sent again, missed check-in",
       "guidable": true
     },
     {
@@ -2501,8 +2377,16 @@
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.run-a-local-gateway",
       "description": "Leave it on unless “Set Remote Host…” and a tunnel already reach a crew. Otherwise the app cannot connect.",
-      "hint": "Starts a gateway on this machine when the app opens. Before you turn it off, save the crew with “Set Remote Host…” in the Connection menu. Then tick “Keep an SSH tunnel to this crew open” there (macOS and Linux), or run your own SSH tunnel. Settings → Remote Crew connections stop when this is off, so they don't count.",
       "searchWords": "local gateway, start the gateway, gateway on this computer, app cannot connect",
+      "guidable": true
+    },
+    {
+      "id": "developer.send-a-recurring-message-missed-while-kiro-crew-was-stopped",
+      "label": "Send a recurring message missed while Kiro Crew was stopped",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=key%3Achannel_servers.missed_minute_at_start",
+      "configKey": "channel_servers.missed_minute_at_start",
+      "searchWords": "missed minute at start, missed wake-up after restart, catch up missed schedule, late cron wake",
       "guidable": true
     },
     {
@@ -2510,8 +2394,8 @@
       "label": "Send pending approvals to chat apps",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.send-pending-approvals-to-chat-apps",
-      "hint": "Sends a note to your notification bridge's chat apps when a tool needs approval or an agent asks a question. The dashboard bell does not ring for it. On Slack, answer with the note's buttons. On Telegram, Discord or Webex, reply approve, deny or the number of an answer. Answer anything else in the dashboard.",
-      "searchWords": "approvals in slack, approve from slack, approval notifications in chat apps",
+      "description": "The dashboard bell does not ring for them.",
+      "searchWords": "approvals in slack, approve from slack, approval notifications in chat apps, approvals over the notification bridge",
       "guidable": true
     },
     {
@@ -2519,7 +2403,6 @@
       "label": "Session Environments",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.session-environments",
-      "hint": "Shows the Session Environments settings. To run a chat remotely, pick a profile before its first message. Existing chats stay on this machine.",
       "searchWords": "remote workspace, cloud workspace, coder, sprites, run a chat in a container",
       "guidable": true
     },
@@ -2528,8 +2411,17 @@
       "label": "Shared Crew",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.shared-crew",
-      "hint": "Adds the People tab, invites and shared sessions. Takes effect after a gateway restart.",
+      "description": "Needs a restart.",
       "searchWords": "share my crew, invite people, people tab, team crew, multi user",
+      "guidable": true
+    },
+    {
+      "id": "developer.slack-listening-rules",
+      "label": "Slack listening rules",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=key%3Achannel_servers.slack_listen_rules",
+      "configKey": "channel_servers.slack_listen_rules",
+      "searchWords": "slack listen rules, who a bot hears, bot direct messages allowlist, mentions only or all messages, followed threads",
       "guidable": true
     },
     {
@@ -2537,8 +2429,7 @@
       "label": "Tell a chat when a file or page it follows changes",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=key%3Amcp_gateway.resource_subscriptions.enabled",
-      "description": "On, a chat finds out as soon as a file or page it follows changes, without you checking. It then acts on it with no one watching. Off, nothing new is followed, and current follows stop.",
-      "hint": "A chat's agent can follow a file or a page and hear when it changes. What chats follow is kept, and it starts again when you turn this back on.",
+      "description": "The chat then acts on it with no one watching.",
       "configKey": "mcp_gateway.resource_subscriptions.enabled",
       "searchWords": "mcp resource subscriptions, watch a file for changes, resource updates wake a chat, follow a page",
       "guidable": true
@@ -2548,8 +2439,16 @@
       "label": "Three starter cards on a new chat",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.three-starter-cards-on-a-new-chat",
-      "hint": "A click on a card sends its text at once. Also shows page guides, which say what a page is for.",
-      "searchWords": "first run cards, start screen cards, new chat suggestions, show more ideas",
+      "description": "A click on a card sends its text at once.",
+      "searchWords": "first run cards, start screen cards, new chat suggestions, show more ideas, page guides",
+      "guidable": true
+    },
+    {
+      "id": "developer.use-kiro-workflows",
+      "label": "Use Kiro Workflows",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.use-kiro-workflows",
+      "searchWords": "workflow, workflows, kiro workflows, kiro agent, kas, runs, steps, pause, resume",
       "guidable": true
     },
     {
@@ -2557,7 +2456,7 @@
       "label": "Visual refresh",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.visual-refresh",
-      "hint": "An in-progress new look for the dashboard. Nothing is restyled yet.",
+      "description": "Nothing is restyled yet.",
       "searchWords": "new look, new design, redesign, new ui",
       "guidable": true
     },
@@ -2575,7 +2474,6 @@
       "label": "Worker status under the reply",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.worker-status-under-the-reply",
-      "hint": "One line under a conductor's latest reply says what its workers are doing. Click it to open Workers.",
       "searchWords": "worker status in chat, workers under the reply, see what workers are doing, conductor worker count",
       "guidable": true
     },
@@ -2584,8 +2482,7 @@
       "label": "Bot status mark",
       "tab": "display",
       "route": "/settings/display/appearance?highlight=display.bot-status-mark",
-      "hint": "Moving dot circles the face while a Bot is on watch. Colored dot stays still, and its color shows what the Bot is doing: working, needs you, failed or on watch. Point at the dot to read its state. Saved on this browser only.",
-      "searchWords": "spinning dot, orbit dot, bot animation, avatar dot, status dot color, stop the moving dot",
+      "searchWords": "spinning dot, orbit dot, bot animation, avatar dot, status dot color, stop the moving dot, colored face, colored circle, colored dot",
       "guidable": true
     },
     {
@@ -2593,9 +2490,8 @@
       "label": "Command completion",
       "tab": "display",
       "route": "/settings/display/terminal?highlight=key%3Adashboard.terminal.completion.enabled",
-      "hint": "Show the completion popup while typing in the Terminal. Enter runs the line you typed; to take a suggestion, press ↑/↓ then Enter, or Tab. Off hides the popup; your shell's own Tab completion still works.",
       "configKey": "dashboard.terminal.completion.enabled",
-      "searchWords": "terminal autocomplete, shell completion, tab completion",
+      "searchWords": "terminal autocomplete, shell completion, tab completion, completion popup, command suggestions",
       "guidable": true
     },
     {
@@ -2603,8 +2499,7 @@
       "label": "Contrast",
       "tab": "display",
       "route": "/settings/display/appearance?highlight=display.contrast",
-      "hint": "Normal keeps your chosen theme. Follow system paints the High Contrast theme while your operating system asks for more contrast. Always high uses it all the time. Your chosen theme comes back when you switch it off.",
-      "searchWords": "high contrast, more contrast, increase contrast, follow system contrast, low vision",
+      "searchWords": "high contrast, more contrast, increase contrast, follow system contrast, low vision, always high, high contrast theme",
       "guidable": true
     },
     {
@@ -2612,8 +2507,7 @@
       "label": "Copy on select",
       "tab": "display",
       "route": "/settings/display/terminal?highlight=display.copy-on-select",
-      "hint": "Copy text to the clipboard as soon as you select it in the terminal with the mouse. The selection toolbar still opens.",
-      "searchWords": "terminal copy on select, select to copy in terminal",
+      "searchWords": "terminal copy on select, select to copy in terminal, clipboard, mouse selection in the terminal, copy text, selection toolbar",
       "guidable": true
     },
     {
@@ -2621,8 +2515,7 @@
       "label": "Ctrl+C and Ctrl+V copy and paste",
       "tab": "display",
       "route": "/settings/display/terminal?highlight=display.ctrl-c-and-ctrl-v-copy-and-paste",
-      "hint": "Ctrl+C copies the selected text; with nothing selected, it still stops the running command. Ctrl+V pastes instead of reaching the shell.",
-      "searchWords": "terminal copy paste, paste in terminal, ctrl c interrupts",
+      "searchWords": "terminal copy paste, paste in terminal, ctrl c interrupts, running command, selected text",
       "guidable": true
     },
     {
@@ -2630,8 +2523,7 @@
       "label": "Cursor style",
       "tab": "display",
       "route": "/settings/display/terminal?highlight=display.cursor-style",
-      "hint": "Shape of the terminal cursor. Bar and underline leave the character under it visible.",
-      "searchWords": "block cursor, bar cursor, underline cursor, terminal cursor, caret",
+      "searchWords": "block cursor, bar cursor, underline cursor, terminal cursor, caret, cursor shape",
       "guidable": true
     },
     {
@@ -2639,8 +2531,7 @@
       "label": "Custom font",
       "tab": "display",
       "route": "/settings/display/appearance?highlight=display.custom-font",
-      "hint": "The font the whole dashboard uses, including chat, the composer, and sidebar session and folder names. Pick one installed on the machine you view the dashboard from, or type any font name — a Nerd Font renders its glyphs and a programming font shows its ligatures.",
-      "searchWords": "my own font, install a font, font file, custom typeface",
+      "searchWords": "my own font, install a font, font file, custom typeface, nerd font, programming ligatures, glyphs",
       "guidable": true
     },
     {
@@ -2648,9 +2539,8 @@
       "label": "Dark from",
       "tab": "display",
       "route": "/settings/display/appearance?highlight=key%3Adashboard.theme_schedule_dark",
-      "hint": "Scheduled mode switches to dark at this time, in this device's time zone.",
       "configKey": "dashboard.theme_schedule_dark",
-      "searchWords": "dark mode schedule, dark at night, auto dark mode time",
+      "searchWords": "dark mode schedule, dark at night, auto dark mode time, time zone, scheduled mode",
       "guidable": true
     },
     {
@@ -2658,9 +2548,8 @@
       "label": "Default shell",
       "tab": "display",
       "route": "/settings/display/terminal?highlight=key%3Adashboard.terminal.shell",
-      "hint": "The shell the built-in terminal starts: an absolute path or a command on PATH. Empty uses $SHELL on macOS and Linux, and Windows PowerShell on Windows.",
       "configKey": "dashboard.terminal.shell",
-      "searchWords": "bash, zsh, fish, powershell, terminal shell, change shell",
+      "searchWords": "bash, zsh, fish, powershell, terminal shell, change shell, shell path, $shell, windows, macos, linux, windows powershell, built-in terminal, absolute path",
       "guidable": true
     },
     {
@@ -2668,9 +2557,8 @@
       "label": "Editor",
       "tab": "display",
       "route": "/settings/display/remote-editor?highlight=key%3Adashboard.remote_editor.editor",
-      "hint": "Adds a row to a side-panel file's ⋯ menu that opens it in this editor on the SSH host below. Needs this editor with Remote-SSH on this computer.",
       "configKey": "dashboard.remote_editor.editor",
-      "searchWords": "open in vs code, vscode, cursor editor, open file in editor, remote ssh editor",
+      "searchWords": "open in vs code, vscode, cursor editor, open file in editor, remote ssh editor, remote-ssh, file menu, side-panel",
       "guidable": true
     },
     {
@@ -2678,8 +2566,7 @@
       "label": "Enable ligatures",
       "tab": "display",
       "route": "/settings/display/appearance?highlight=display.enable-ligatures",
-      "hint": "Render programming ligatures (=>, !=, ->) when the custom font has them. Code and diffs in messages are unaffected.",
-      "searchWords": "font ligatures, code ligatures, arrow ligatures",
+      "searchWords": "font ligatures, code ligatures, arrow ligatures, programming ligatures",
       "guidable": true
     },
     {
@@ -2687,9 +2574,8 @@
       "label": "External terminal app",
       "tab": "display",
       "route": "/settings/display/terminal?highlight=key%3Adashboard.terminal.external_app",
-      "hint": "Adds an option to the Files tab’s ⋯ menu that opens this app in the project’s folder. Lists only supported apps installed on this computer.",
       "configKey": "dashboard.terminal.external_app",
-      "searchWords": "iterm, terminal app, open in terminal, warp, ghostty",
+      "searchWords": "iterm, terminal app, open in terminal, warp, ghostty, files tab, supported apps",
       "guidable": true
     },
     {
@@ -2697,8 +2583,7 @@
       "label": "Font",
       "tab": "display",
       "route": "/settings/display/terminal?highlight=display.font",
-      "hint": "Font for the built-in terminal. Pick one installed on the machine you view the dashboard from, or type any font name — a Nerd Font renders Powerline and prompt-theme glyphs.",
-      "searchWords": "terminal font, terminal typeface",
+      "searchWords": "terminal font, terminal typeface, nerd font, powerline, glyphs",
       "guidable": true
     },
     {
@@ -2706,8 +2591,7 @@
       "label": "Font Family",
       "tab": "display",
       "route": "/settings/display/appearance?highlight=display.font-family",
-      "hint": "UI font family for the dashboard. Code font follows the active theme, except OpenDyslexic and Atkinson Hyperlegible, which supply their own.",
-      "searchWords": "typeface, monospace, sans-serif, change font",
+      "searchWords": "typeface, monospace, sans-serif, change font, atkinson hyperlegible, opendyslexic, code font",
       "guidable": true
     },
     {
@@ -2715,8 +2599,7 @@
       "label": "Font size",
       "tab": "display",
       "route": "/settings/display/terminal?highlight=display.font-size",
-      "hint": "Text size in the built-in terminal, measured in pixels.",
-      "searchWords": "terminal text size, bigger terminal text, smaller terminal text",
+      "searchWords": "terminal text size, bigger terminal text, smaller terminal text, pixels",
       "guidable": true
     },
     {
@@ -2733,9 +2616,8 @@
       "label": "Light from",
       "tab": "display",
       "route": "/settings/display/appearance?highlight=key%3Adashboard.theme_schedule_light",
-      "hint": "Scheduled mode switches to light at this time, in this device's time zone.",
       "configKey": "dashboard.theme_schedule_light",
-      "searchWords": "light mode schedule, light in the day, auto light mode time",
+      "searchWords": "light mode schedule, light in the day, auto light mode time, time zone, scheduled mode",
       "guidable": true
     },
     {
@@ -2776,9 +2658,8 @@
       "label": "Reuse the current terminal",
       "tab": "display",
       "route": "/settings/display/terminal?highlight=key%3Adashboard.terminal.reuse_current",
-      "hint": "Run in terminal copies the command and focuses your selected terminal tab. Paste it there to run it with that tab's directory and sign-ins. It is never run for you.",
       "configKey": "dashboard.terminal.reuse_current",
-      "searchWords": "same terminal window, reuse terminal tab, copy command to terminal",
+      "searchWords": "same terminal window, reuse terminal tab, copy command to terminal, run in terminal, selected terminal tab",
       "guidable": true
     },
     {
@@ -2786,7 +2667,6 @@
       "label": "Show Channels",
       "tab": "display",
       "route": "/settings/display/dock?highlight=key%3Adashboard.channels_enabled",
-      "hint": "Off hides Channels from the rail and search. Channels and their agents keep running.",
       "configKey": "dashboard.channels_enabled",
       "searchWords": "hide channels, channels in left rail, remove channels from sidebar",
       "guidable": true
@@ -2796,8 +2676,7 @@
       "label": "Show Discover in the sidebar",
       "tab": "display",
       "route": "/settings/display/dock?highlight=display.show-discover-in-the-sidebar",
-      "hint": "Off takes Discover off the left rail in this browser. Open it with Discover apps on the Library page or from Search Everywhere. While it’s off, the count of app updates shows on Library.",
-      "searchWords": "hide discover, discover in left rail, remove discover from sidebar",
+      "searchWords": "hide discover, discover in left rail, remove discover from sidebar, library, app updates, discover apps",
       "guidable": true
     },
     {
@@ -2805,9 +2684,9 @@
       "label": "Show Task Runner",
       "tab": "display",
       "route": "/settings/display/dock?highlight=key%3Ataskrunner.enabled",
-      "hint": "Off hides Task Runner and stops new task runs. Plans, past runs and running ones are kept.",
+      "description": "Off also stops new task runs.",
       "configKey": "taskrunner.enabled",
-      "searchWords": "hide task runner, task runner in left rail, turn off task runner",
+      "searchWords": "hide task runner, task runner in left rail, turn off task runner, stop new task runs",
       "guidable": true
     },
     {
@@ -2823,9 +2702,8 @@
       "label": "SSH host",
       "tab": "display",
       "route": "/settings/display/remote-editor?highlight=key%3Adashboard.remote_editor.host",
-      "hint": "The Host name from ~/.ssh/config on the computer you use, like dev-box. Each computer you use needs it.",
       "configKey": "dashboard.remote_editor.host",
-      "searchWords": "remote ssh host, ssh config host, dev box name",
+      "searchWords": "remote ssh host, ssh config host, dev box name, dev-box, ~/.ssh/config, host name",
       "guidable": true
     },
     {
@@ -2850,7 +2728,6 @@
       "label": "Translucent panels",
       "tab": "display",
       "route": "/settings/display/appearance?highlight=display.translucent-panels",
-      "description": "Let content show through the top bar and the message box, like frosted glass.",
       "searchWords": "transparency, blur, see-through panels, frosted glass",
       "guidable": true
     },
@@ -2875,9 +2752,8 @@
       "label": "Explore",
       "tab": "general",
       "route": "/settings/general?highlight=key%3Adashboard.milestones_enabled",
-      "hint": "Show Explore in the top bar and a Try today card on a new chat.",
       "configKey": "dashboard.milestones_enabled",
-      "searchWords": "explore button, milestones, explore in the sidebar",
+      "searchWords": "explore button, milestones, explore in the sidebar, try today card",
       "guidable": true
     },
     {
@@ -2885,8 +2761,7 @@
       "label": "Hide pets from screen capture",
       "tab": "general",
       "route": "/settings/general?highlight=general.hide-pets-from-screen-capture",
-      "hint": "Keeps Crew Companion and Mochi out of screenshots, recordings and screen sharing. Turn this off if a pet does not appear on your display.",
-      "searchWords": "pet not showing, pet does not appear, companion not visible, pet in screenshots, content protection",
+      "searchWords": "pet not showing, pet does not appear, companion not visible, pet in screenshots, content protection, screen recordings, screen sharing, mochi, crew companion",
       "guidable": true
     },
     {
@@ -2902,7 +2777,6 @@
       "label": "Keep running in the background after closing the window",
       "tab": "general",
       "route": "/settings/general?highlight=general.keep-running-in-the-background-after-closing-the-window",
-      "hint": "Closing the window hides Kiro Crew and keeps your sessions and jobs running. Turn this off to make the close button quit the app. A gateway this app started stops with it, and a gateway it only connects to keeps running.",
       "searchWords": "close to tray, quit on close, exit on close, run in background, system tray, close button",
       "guidable": true
     },
@@ -2911,8 +2785,7 @@
       "label": "Language",
       "tab": "general",
       "route": "/settings/general?highlight=general.language",
-      "hint": "Language for the dashboard interface.",
-      "searchWords": "ui language, dashboard language, change language, interface language, chinese, japanese, translate the app",
+      "searchWords": "ui language, dashboard language, change language, interface language, chinese, japanese, translate the app, dashboard interface",
       "guidable": true
     },
     {
@@ -2920,8 +2793,7 @@
       "label": "Minimize to tray",
       "tab": "general",
       "route": "/settings/general?highlight=general.minimize-to-tray",
-      "hint": "Minimizing the window hides it in the system tray instead of the taskbar. Click the tray icon to open it again.",
-      "searchWords": "minimize to system tray, hide in tray, menu bar",
+      "searchWords": "minimize to system tray, hide in tray, menu bar, taskbar",
       "guidable": true
     },
     {
@@ -2929,7 +2801,6 @@
       "label": "Reopen where I left off",
       "tab": "general",
       "route": "/settings/general?highlight=general.reopen-where-i-left-off",
-      "hint": "Opening the installed app from its icon returns to the last page you had open on this device, such as one crewmate's chat, instead of Sessions. A link or notification that names a page still opens that page.",
       "searchWords": "restore last page, open where i was, resume last view",
       "guidable": true
     },
@@ -2938,8 +2809,7 @@
       "label": "Reverse trackpad swipe",
       "tab": "general",
       "route": "/settings/general?highlight=general.reverse-trackpad-swipe",
-      "hint": "Turn this on if a two-finger swipe moves the side panel the opposite way to your fingers. This happens in Chrome and Firefox when macOS Natural scrolling is off, because those browsers do not tell the page how it is set. Safari and the desktop app detect it on their own. There, this switch changes nothing.",
-      "searchWords": "natural scrolling, invert swipe, swipe direction",
+      "searchWords": "natural scrolling, invert swipe, swipe direction, two-finger swipe, chrome, firefox, safari, macos",
       "guidable": true
     },
     {
@@ -2947,8 +2817,7 @@
       "label": "Show search in the top bar",
       "tab": "general",
       "route": "/settings/general?highlight=general.show-search-in-the-top-bar",
-      "hint": "Show the search box in the middle of the top bar. When off, the controls on either side get its space and the CPU, MEM and DSK readings stay visible in narrower windows. The search shortcut still opens search. While keyboard shortcuts are off, the box stays shown.",
-      "searchWords": "search bar, top bar search, hide search box",
+      "searchWords": "search bar, top bar search, hide search box, cpu and mem readings, dsk reading, keyboard shortcuts, search shortcut, narrower windows",
       "guidable": true
     },
     {
@@ -2956,8 +2825,7 @@
       "label": "Show tray icon",
       "tab": "general",
       "route": "/settings/general?highlight=general.show-tray-icon",
-      "hint": "Shows Kiro Crew in the system tray, or the menu bar on macOS. You can open its window or quit from there.",
-      "searchWords": "tray icon, menu bar icon, hide tray icon, system tray icon",
+      "searchWords": "tray icon, menu bar icon, hide tray icon, system tray icon, macos menu bar",
       "guidable": true
     },
     {
@@ -2965,9 +2833,8 @@
       "label": "Start in Focus Mode",
       "tab": "general",
       "route": "/settings/general?highlight=key%3Adashboard.focus_mode_default",
-      "hint": "Hides the top bar and nav rail until the pointer reaches the window edge. The top bar's Focus mode button brings them back until the next reload. Applies from the next load. Not on a phone or touch screen.",
       "configKey": "dashboard.focus_mode_default",
-      "searchWords": "focus mode by default, open in focus mode, hide the top bar, hide the nav rail, distraction free, zen mode",
+      "searchWords": "focus mode by default, open in focus mode, hide the top bar, hide the nav rail, distraction free, zen mode, focus mode button, touch screen",
       "guidable": true
     },
     {
@@ -2984,9 +2851,8 @@
       "label": "Use Command Bar",
       "tab": "general",
       "route": "/settings/general?highlight=key%3Adashboard.command_bar_enabled",
-      "hint": "Cmd+K or Ctrl+K opens the Command Bar to jump to an app, setting or session. Off, it opens the search palette.",
       "configKey": "dashboard.command_bar_enabled",
-      "searchWords": "cmd k, ctrl k, command palette, quick open",
+      "searchWords": "cmd k, ctrl k, command palette, quick open, cmd+k, ctrl+k, search palette",
       "guidable": true
     },
     {
@@ -3008,15 +2874,6 @@
       "guidable": true
     },
     {
-      "id": "instances.enable-remote-crew-management",
-      "label": "Enable remote crew management",
-      "tab": "instances",
-      "route": "/settings/instances?highlight=key%3Ainstances.enabled",
-      "configKey": "instances.enabled",
-      "searchWords": "remote crews, add a remote crew, cloud desktop crew, remote crew management is disabled",
-      "guidable": true
-    },
-    {
       "id": "instances.phone-access",
       "label": "Phone access",
       "tab": "instances",
@@ -3030,6 +2887,16 @@
       "tab": "instances",
       "route": "/settings/instances?highlight=instances.remote-control",
       "searchWords": "use from my phone, kiro mobile, reach crew from other devices, relay, turn off remote control",
+      "guidable": true
+    },
+    {
+      "id": "instances.enable-remote-crew-management",
+      "label": "Use Remote Crew",
+      "tab": "instances",
+      "route": "/settings/instances?highlight=key%3Ainstances.enabled",
+      "hint": "Off hides your SSH and SSM crews; their sessions keep running, and open tunnels close after a gateway restart.",
+      "configKey": "instances.enabled",
+      "searchWords": "remote crews, add a remote crew, cloud desktop crew, remote crew management is disabled, enable remote crew management, turn off remote crew, disable remote crew management, hide the crew switcher, remote crew off",
       "guidable": true
     },
     {
@@ -3094,8 +2961,7 @@
       "label": "Cron",
       "tab": "notifications",
       "route": "/settings/notifications/percategory?highlight=notifications.sound-category-cron",
-      "description": "Scheduled job completions",
-      "searchWords": "scheduled job sound, cron sound, reminder sound",
+      "searchWords": "scheduled job sound, cron sound, reminder sound, completions, scheduled job completions",
       "guidable": true
     },
     {
@@ -3103,8 +2969,7 @@
       "label": "Default (all categories)",
       "tab": "notifications",
       "route": "/settings/notifications/percategory?highlight=notifications.sound-category-all",
-      "description": "Fallback sound when no category-specific override is set",
-      "searchWords": "default notification sound, fallback sound",
+      "searchWords": "default notification sound, fallback sound, category-specific override",
       "guidable": true
     },
     {
@@ -3112,9 +2977,8 @@
       "label": "Do not disturb",
       "tab": "notifications",
       "route": "/settings/notifications/alerts?highlight=notifications.do-not-disturb",
-      "description": "Critical notifications, approvals, and a chat that asks you something or fails still come through.",
-      "hint": "Holds badges, banners, sounds, push and chat app messages on every device, for everyone on this install. Held notifications wait in the bell, under Show muted.",
-      "searchWords": "do not disturb, dnd, pause all notifications, snooze notifications, silence notifications for an hour, stop notifications until i turn them off",
+      "description": "For everyone on this install. Critical alerts, approvals, and a chat’s questions and failures still come through.",
+      "searchWords": "do not disturb, dnd, pause all notifications, snooze notifications, silence notifications for an hour, stop notifications until i turn them off, hide badges and banners, push, muted, critical notifications",
       "guidable": true
     },
     {
@@ -3122,8 +2986,7 @@
       "label": "Heartbeat",
       "tab": "notifications",
       "route": "/settings/notifications/percategory?highlight=notifications.sound-category-heartbeat",
-      "description": "Heartbeat task results",
-      "searchWords": "heartbeat sound, heartbeat result sound",
+      "searchWords": "heartbeat sound, heartbeat result sound, task results, heartbeat task results",
       "guidable": true
     },
     {
@@ -3131,7 +2994,6 @@
       "label": "Include remote crews",
       "tab": "notifications",
       "route": "/settings/notifications/sources?highlight=key%3Adashboard.smart_notification_remote_crews",
-      "hint": "Each crew needs its own Smart notification on.",
       "configKey": "dashboard.smart_notification_remote_crews",
       "searchWords": "notifications from other computers, remote crew notifications, answer remote crews from the bell, all crews in one bell",
       "guidable": true
@@ -3141,18 +3003,17 @@
       "label": "Interrupted dictation",
       "tab": "notifications",
       "route": "/settings/notifications/percategory?highlight=notifications.sound-category-dictation",
-      "description": "Plays a sound when dictation stops before you end it",
-      "searchWords": "dictation stopped sound, dictation interrupted sound",
+      "searchWords": "dictation stopped sound, dictation interrupted sound, dictation stops",
       "guidable": true
     },
     {
-      "id": "notifications.learn-when-to-ping-from-my-answers",
-      "label": "Learn when to ping from my answers",
+      "id": "notifications.let-me-choose-how-bots-notify-me",
+      "label": "Let me choose how bots notify me",
       "tab": "notifications",
       "route": "/settings/notifications/sources?highlight=key%3Adashboard.note_feedback",
-      "hint": "Adds Sooner, Later and Not needed to Bot notes. The same answer twice in a row sets a rule for that Bot and source.",
+      "hint": "Adds preferences you can select on your bots' notifications. Choose the same one twice in a row to keep it.",
       "configKey": "dashboard.note_feedback",
-      "searchWords": "notification feedback, sooner later not needed, teach bots when to notify me, learned notification rules, quieter bot notifications, undo a learned rule",
+      "searchWords": "notification feedback, alert me show quietly hide, sooner later not needed, learn when to ping from my answers, teach bots when to notify me, learned notification rules, quieter bot notifications, undo a learned rule",
       "guidable": true
     },
     {
@@ -3160,7 +3021,6 @@
       "label": "Mark sessions unread only when they need you",
       "tab": "notifications",
       "route": "/settings/notifications/alerts?highlight=notifications.mark-sessions-unread-only-when-they-need-you",
-      "hint": "A background session is marked unread when its agent finishes or waits on your answer, instead of on every new message.",
       "searchWords": "unread only when needed, fewer unread chats, unread badge rules",
       "guidable": true
     },
@@ -3169,7 +3029,6 @@
       "label": "Mute sounds",
       "tab": "notifications",
       "route": "/settings/notifications/sound?highlight=notifications.mute-sounds",
-      "hint": "Silences notification sounds for a while, then turns them back on by itself. Notifications still arrive.",
       "searchWords": "silence all sounds, no sounds, turn off sounds",
       "guidable": true
     },
@@ -3187,8 +3046,7 @@
       "label": "Notify when a background chat finishes",
       "tab": "notifications",
       "route": "/settings/notifications/alerts?highlight=notifications.notify-when-a-background-chat-finishes",
-      "hint": "Shows a system notification naming the chat that finished, but only while this window is minimized or behind another app.",
-      "searchWords": "chat done notification, tell me when a chat finishes, background chat alert",
+      "searchWords": "chat done notification, tell me when a chat finishes, background chat alert, window is minimized, system notification, another app",
       "guidable": true
     },
     {
@@ -3196,7 +3054,6 @@
       "label": "Only notify for longer turns",
       "tab": "notifications",
       "route": "/settings/notifications/alerts?highlight=notifications.only-notify-for-longer-turns",
-      "hint": "Skips the notification for a turn that finishes faster than this. A turn that stops to ask you something or fails still notifies.",
       "searchWords": "skip quick turn alerts, notify only for long turns, fewer notifications",
       "guidable": true
     },
@@ -3213,7 +3070,6 @@
       "label": "Play sounds only during set hours",
       "tab": "notifications",
       "route": "/settings/notifications/sound?highlight=notifications.play-sounds-only-during-set-hours",
-      "hint": "Choose, for each day of the week, the hours notifications may make a sound. Outside them, notifications still arrive, without sound.",
       "searchWords": "quiet hours, night mode for sounds, sound schedule",
       "guidable": true
     },
@@ -3222,7 +3078,6 @@
       "label": "Proactive agent messages",
       "tab": "notifications",
       "route": "/settings/notifications/percategory?highlight=notifications.sound-category-agent",
-      "description": "When the agent proactively messages you outside a chat",
       "searchWords": "agent message sound, proactive message sound",
       "guidable": true
     },
@@ -3231,7 +3086,6 @@
       "label": "Show a banner while this window is open",
       "tab": "notifications",
       "route": "/settings/notifications/alerts?highlight=notifications.show-a-banner-while-this-window-is-open",
-      "hint": "A card slides in under the top bar when a notification arrives, then tucks into the bell.",
       "searchWords": "in-app banner, toast, popup notification",
       "guidable": true
     },
@@ -3240,8 +3094,8 @@
       "label": "Silence chats opened by Bots and scheduled jobs",
       "tab": "notifications",
       "route": "/settings/notifications/alerts?highlight=notifications.silence-chats-opened-by-bots-and-scheduled-jobs",
-      "description": "Chats that Bots and scheduled jobs open make no sound and raise no desktop notification in this browser. They still show in the bell and the in-app banner. A question, a failed turn or a tool approval from one still alerts you. Push notifications are not affected.",
-      "searchWords": "silence bot workers, mute worker sounds, no sound from agent-opened chats, stop worker notifications",
+      "description": "Questions, failures and approvals still alert you.",
+      "searchWords": "silence bot workers, mute worker sounds, no sound from agent-opened chats, stop worker notifications, in-app banner, push notifications",
       "guidable": true
     },
     {
@@ -3249,8 +3103,7 @@
       "label": "Skills",
       "tab": "notifications",
       "route": "/settings/notifications/percategory?highlight=notifications.sound-category-skills",
-      "description": "New skill candidates awaiting your approval",
-      "searchWords": "skill candidate sound, new skill sound",
+      "searchWords": "skill candidate sound, new skill sound, skill candidates",
       "guidable": true
     },
     {
@@ -3258,10 +3111,9 @@
       "label": "Smart notification",
       "tab": "notifications",
       "route": "/settings/notifications/sources?highlight=key%3Adashboard.smart_notification",
-      "description": "Hides and silences everything that needs nothing from you, including failed scheduled jobs and failed tasks. Failures still show on the Schedule and Task Runner pages, and turning this off shows the hidden notifications again.",
-      "hint": "The bell lists only what waits on you from every chat, such as approvals, questions and choices. You can answer most of them there. What a scheduled job itself sends to a chat app still arrives.",
+      "description": "Also hides failed jobs and tasks, unless they need you.",
       "configKey": "dashboard.smart_notification",
-      "searchWords": "notifications that wait on me, hide noisy notifications, only important notifications, quieter notifications",
+      "searchWords": "notifications that wait on me, hide noisy notifications, only important notifications, quieter notifications, failed tasks, failed scheduled jobs, hidden notifications",
       "guidable": true
     },
     {
@@ -3269,8 +3121,7 @@
       "label": "Sources",
       "tab": "notifications",
       "route": "/settings/notifications/sources?highlight=notifications.sources",
-      "description": "Mute notification sources or override their priority. Muted notifications stay in history but never badge, sound, or banner.",
-      "searchWords": "mute, priority, channel, per-app, silence, turn off notifications, turn off these notifications, mute a notification source, stop getting notifications, alert on every session close",
+      "searchWords": "mute, priority, channel, per-app, silence, turn off notifications, turn off these notifications, mute a notification source, stop getting notifications, alert on every session close, muted, muted notifications",
       "guidable": true
     },
     {
@@ -3278,8 +3129,7 @@
       "label": "Subagent",
       "tab": "notifications",
       "route": "/settings/notifications/percategory?highlight=notifications.sound-category-subagent",
-      "description": "Background subagent completions",
-      "searchWords": "subagent done sound, worker finished sound",
+      "searchWords": "subagent done sound, worker finished sound, completions, background subagent completions",
       "guidable": true
     },
     {
@@ -3287,8 +3137,7 @@
       "label": "Tasks",
       "tab": "notifications",
       "route": "/settings/notifications/percategory?highlight=notifications.sound-category-taskrunner",
-      "description": "Task Runner completions",
-      "searchWords": "task done sound, task runner sound",
+      "searchWords": "task done sound, task runner sound, completions, task runner completions",
       "guidable": true
     },
     {
@@ -3304,8 +3153,7 @@
       "label": "Webhook",
       "tab": "notifications",
       "route": "/settings/notifications/percategory?highlight=notifications.sound-category-hook",
-      "description": "External hook triggers",
-      "searchWords": "webhook sound, hook trigger sound",
+      "searchWords": "webhook sound, hook trigger sound, triggers, external hook triggers",
       "guidable": true
     },
     {
@@ -3394,7 +3242,7 @@
       "label": "Let the agent’s browser reach your local network",
       "tab": "security",
       "route": "/settings/security/browser?highlight=key%3Abrowser.local_network_access",
-      "description": "Turn this off if the agent browses sites you don’t trust. Internal sites that load data from your network will then stop loading.",
+      "description": "Any page the agent opens can then reach your network. Turn it off for sites you don’t trust.",
       "configKey": "browser.local_network_access",
       "searchWords": "local network access, private network, private ip, intranet api, failed to fetch, local_network_access",
       "guidable": false
@@ -3412,7 +3260,7 @@
       "label": "Redact credentials",
       "tab": "security",
       "route": "/settings/security/redaction?highlight=security.redact-credentials",
-      "description": "Hides keys, tokens and passwords in chat, messaging channels, the agent's prompt, files and logs.",
+      "description": "Hides keys, tokens and passwords in chats, file previews and logs.",
       "searchWords": "redaction, hide secrets, mask tokens, redacted links, turn off redaction, censor passwords",
       "guidable": false
     },
@@ -3440,7 +3288,7 @@
       "label": "Trust every third-party app",
       "tab": "security",
       "route": "/settings/security/apps?highlight=security.trust-every-third-party-app",
-      "description": "Off by default. When on, every third-party app you install can run its own code straight away, without asking you first.",
+      "description": "When on, every app you install runs its own code without asking.",
       "searchWords": "apps, third party, auto approve apps, trust",
       "guidable": false
     },
@@ -3457,7 +3305,7 @@
       "label": "Your custom denies",
       "tab": "security",
       "route": "/settings/security/rules?highlight=security.your-custom-denies",
-      "description": "Python-compatible regex patterns, enforced alongside the built-in rules before each tool runs.",
+      "description": "Python-compatible regex patterns.",
       "searchWords": "my deny rules, custom deny regex, block a command, deny pattern",
       "guidable": false
     },
@@ -3549,9 +3397,8 @@
       "label": "Auto-generate skills from sessions",
       "tab": "skills",
       "route": "/settings/skills?highlight=key%3Askills.auto_create_from_sessions",
-      "hint": "Drafts a reusable skill when a finished session shows a procedure worth repeating. The approval setting below decides when a draft can publish.",
       "configKey": "skills.auto_create_from_sessions",
-      "searchWords": "learn skills, skill suggestions, make skills from chats, auto skills",
+      "searchWords": "learn skills, skill suggestions, make skills from chats, auto skills, draft skills, reusable procedure, reusable skill",
       "guidable": true
     },
     {
@@ -3559,9 +3406,8 @@
       "label": "Extra skill paths",
       "tab": "skills",
       "route": "/settings/skills?highlight=key%3Askills.extra_paths",
-      "hint": "Folders to load extra skills from, one path per line. Spaces around a path and blank lines are ignored. Skills found there are read-only, and a skill in your own skills folder wins on a duplicate name. Changes apply without a restart.",
       "configKey": "skills.extra_paths",
-      "searchWords": "skill folders, load skills from folder, custom skills directory",
+      "searchWords": "skill folders, load skills from folder, custom skills directory, duplicate name",
       "guidable": true
     },
     {
@@ -3570,9 +3416,8 @@
       "tab": "skills",
       "route": "/settings/skills?highlight=key%3Askills.approval_required",
       "description": "Off lets new skills without scripts go live without your approval.",
-      "hint": "On: every generated skill waits in the pending queue until you approve it. Off: new text-only skills can publish automatically. Skills with scripts, and updates to an existing skill, always wait for approval unless automatic refinement is on.",
       "configKey": "skills.approval_required",
-      "searchWords": "approve skills, review new skills, skill approval",
+      "searchWords": "approve skills, review new skills, skill approval, pending queue, publish skills, text-only skills, automatic refinement",
       "guidable": false
     },
     {
@@ -3647,7 +3492,7 @@
       "tab": "voice",
       "route": "/settings/voice?highlight=key%3Astt.custom_model_path",
       "configKey": "stt.custom_model_path",
-      "searchWords": "whisper model file, own speech model, local model file",
+      "searchWords": "whisper model file, own speech model, local model file, whisper.cpp",
       "guidable": true
     },
     {
@@ -3723,7 +3568,7 @@
       "tab": "voice",
       "route": "/settings/voice?highlight=key%3Astt.language_code",
       "configKey": "stt.language_code",
-      "searchWords": "stt, dictation, microphone, whisper, transcribe, speech-to-text, dictation language",
+      "searchWords": "stt, dictation, microphone, whisper, transcribe, speech-to-text, dictation language, bcp-47 code",
       "guidable": true
     },
     {
@@ -3845,7 +3690,7 @@
       "route": "/settings/voice?highlight=key%3Astt.polish",
       "description": "Sends the text, never the audio, to the model you chat with.",
       "configKey": "stt.polish",
-      "searchWords": "clean up dictation, fix transcript, remove filler words, polish dictation",
+      "searchWords": "clean up dictation, fix transcript, remove filler words, polish dictation, punctuation",
       "guidable": true
     },
     {
@@ -3914,6 +3759,7 @@
     "developer.github-sign-in-by-kiro-crew": "developer.mcp-sign-in-by-kiro-crew",
     "developer.kas-background-jobs": "chat.move-long-commands-to-the-background-automatically",
     "developer.kas-sub-agents": "developer.kiro-agent-sub-agents",
+    "developer.keep-a-chat-s-loop-check-ins-running-through-a-restart": "developer.keep-a-chat-s-loops-running-through-a-restart",
     "developer.kiro-agent-background-jobs": "chat.move-long-commands-to-the-background-automatically",
     "developer.move-long-commands-to-the-background-automatically": "chat.move-long-commands-to-the-background-automatically",
     "developer.pages-read-through-the-crew-api": "developer.artifacts-via-crew-api",
@@ -3943,6 +3789,7 @@
     "display.show-unread-dot-on-session-cards": "chat.show-unread-dot-on-session-cards",
     "display.touch-screen-layout": "general.touch-screen-layout",
     "display.use-command-bar": "general.use-command-bar",
+    "notifications.learn-when-to-ping-from-my-answers": "notifications.let-me-choose-how-bots-notify-me",
     "notifications.show-a-banner-for-new-notifications": "notifications.show-a-banner-while-this-window-is-open",
     "slack.agent-sessions": "channels.agent-sessions-slack",
     "slack.allowed-enterprise-orgs": "channels.allowed-enterprise-orgs-slack",

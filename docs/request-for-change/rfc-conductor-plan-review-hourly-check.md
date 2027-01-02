@@ -1,5 +1,6 @@
 ---
 title: A goal conductor looks before it plans, has its plan grilled each round, gives every item a time budget, and actively checks open items about hourly
+summary: "Decided 2026-11-13 by the repository owner in the conductor chat; shipped in [#37030](https://github.com/kirodotdev/KiroCrew/pull/37030), merged 2026-11-14. Verified at `c157748343`: `goal-conductor/SKILL.md` carries the plan reviewer, the scout item and the `budget: <N>m` seed line, and `autonudge_service/gate.py` sets `_IDLE_LEDGER_QUIET_FLOOR = _MAX_QUIET_STREAK` (10 ticks) with `_REVIEW_WAIT_QUIET_FLOOR` kept at 40. The section 10 addendum's rule 4 on main (`references/worker-debate.md`) is broader than the addendum: a spent budget is the conductor's call unless it spends past an amount the owner approved."
 status: implemented
 author: kirocrew agent session, directed by the repository owner
 created: 2026-11-14

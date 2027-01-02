@@ -54,7 +54,16 @@ class _PendingApproval:
     answer it).
     """
 
-    __slots__ = ("provider", "request_id", "session_key", "future", "requester", "one_time")
+    __slots__ = (
+        "provider",
+        "request_id",
+        "session_key",
+        "future",
+        "requester",
+        "one_time",
+        "failed_yes",
+        "answer_failed",
+    )
 
     def __init__(
         self,
@@ -63,6 +72,7 @@ class _PendingApproval:
         session_key: str = "",
         requester: str = "",
         one_time: bool = False,
+        failed_yes: dict[str, str] | None = None,
     ) -> None:
         self.provider = provider
         self.request_id = request_id
@@ -71,6 +81,10 @@ class _PendingApproval:
         #: A start held for a backend guard (``subagent_backend_guards``): a Trust
         #: press on it approves this call only and grants nothing.
         self.one_time = one_time
+        #: The reject's keywords when an Approve or Trust press fails before it is sent.
+        self.failed_yes = failed_yes
+        #: Such a press failed: the "rejected" the future takes is not the person's.
+        self.answer_failed = False
         self.future: asyncio.Future[str] = asyncio.get_running_loop().create_future()
 
 
@@ -676,6 +690,9 @@ def _resolve_linked_click(
             logger.info("Trust mode ON (linked) for session %s", linked_entry.session_key)
         else:
             logger.warning("Refusing linked trust click for session %s", linked_entry.session_key)
+            from kiro_crew.dashboard.session_approvals import note_failed_yes
+
+            note_failed_yes(linked_entry.future)
         sel().log_api_access(
             caller=user_id,
             operation="slack.interactive.trust_linked",
@@ -793,7 +810,11 @@ async def _grant_late_trust(
 
     session_key = thread_ts
     try:
-        linked = SessionMap().get_session_for_thread(thread_ts)
+        session_map = SessionMap()
+        if session_map.bindings_unknown():
+            # A failed load leaves an empty map: no link found would not mean unlinked.
+            raise OSError("the session map could not be read or parsed")
+        linked = session_map.get_session_for_thread(thread_ts)
         if linked:
             session_key = linked
     except Exception:

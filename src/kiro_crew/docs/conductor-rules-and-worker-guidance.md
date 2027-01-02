@@ -82,6 +82,8 @@ is nothing to tick. Each turn, the conductor reads the list of names and
 descriptions. For each `kirocrew-worker` task it picks the one file whose
 description fits the work, and the worker gets that file's text after its own
 prompt. When nothing fits, it picks none, and the worker gets no added text.
+A Bot's chat that hands out work in one `work_dispatch` call is offered the
+same list and picks a file the same way for each `kirocrew-mate-worker` task.
 So write each `description` to say plainly which work the file is for.
 
 The worker guidance chip on the conductor Board's Status view lists every file

@@ -395,6 +395,7 @@ class WeComDispatcher:
                     auto_approve_session=None if guest else lambda: safety_override().is_active(),
                     minimal_context=guest,
                     deny_all_tools=guest,
+                    staged_paths=tuple(media_temp_paths),
                     # Uploads are confined to the provider's OWN resolved cwd, read
                     # once the session exists (the first turn of a generation has
                     # none before this), plus its `$KIROCREW_SCRATCH`, where the

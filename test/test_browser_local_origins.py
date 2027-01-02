@@ -220,7 +220,7 @@ def test_tool_still_refuses_unlisted(monkeypatch: pytest.MonkeyPatch, url: str) 
     assert "dashboard.browser_local_origins" in out
     # The refusal names the Settings control AND the exact command, so the agent
     # can hand the user either route to add an origin without guessing.
-    assert "Settings -> Browser -> Local preview origins" in out
+    assert "Settings -> Browser -> More -> Local addresses" in out
     assert "`kirocrew config set dashboard.browser_local_origins '[\"localhost:5173\"]'`" in out
 
 
@@ -603,6 +603,37 @@ def test_a_listed_private_address_is_never_mapped_to_loopback() -> None:
         ("打开 localhost 5173的首页", {"localhost:5173"}),
         ("open localhost port 5173", {"localhost:5173"}),
         ("open localhost port 80!", {"localhost:80"}),
+        # After a URL, a port word names a port; a number alone leaves the default.
+        ("open http://localhost port 5173", {"localhost:5173"}),
+        ("open http://localhost 5173, then log in", {"localhost:80"}),
+        ("Load http://localhost 1000 times", {"localhost:80"}),
+        ("open http://[::1] port 5173", {"[::1]:5173"}),
+        ("打开 http://localhost 端口 5173", {"localhost:5173"}),
+        ("check http://localhost port 517* and http://127.0.0.1 port 99999", set()),
+        (
+            "open http://localhost, port 5173 or http://127.0.0.1/, port 5173",
+            {"localhost:5173", "127.0.0.1:5173"},
+        ),
+        ("打开「http://localhost/」端口5173", {"localhost:5173"}),
+        ("打开 http://localhost/端口5173", {"localhost:80"}),
+        ("open http://localhost/ port 5173", {"localhost:5173"}),
+        ("open `http://localhost` port 5173", {"localhost:5173"}),
+        ("open http://localhost/app port 5173", {"localhost:80"}),
+        ("open http://localhost/端口5173", {"localhost:80"}),
+        ("http://localhost 포트폴리오 페이지를 열어줘", {"localhost:80"}),
+        ("http://localhost 포트 5173 열어줘", {"localhost:5173"}),
+        ("打开 http://localhost 端口是5173", set()),
+        ("打开 http://localhost 端口八千", set()),
+        ("http://localhost ポートレートモードで開いて", {"localhost:80"}),
+        ("http://localhost ポートは5173です", set()),
+        ("http://localhost 포트는 5173이야", set()),
+        ("Open [http://localhost]. Port 5173 is already taken.", {"localhost:80"}),
+        ("Open http://localhost. Port 5173 is already taken.", {"localhost:80"}),
+        ("打开 http://localhost/。端口 5173 已占用", {"localhost:80"}),
+        (
+            "open http://localhost portal, or http://127.0.0.1. 5173 is taken",
+            {"localhost:80", "127.0.0.1:80"},
+        ),
         # Two or three digits need the word: a status and a load are no port.
         ("open localhost 80 or localhost 404", set()),
         ("localhost 80% CPU and localhost port 80% and localhost port 80％", set()),

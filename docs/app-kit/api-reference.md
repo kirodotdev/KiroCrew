@@ -302,9 +302,10 @@ async def wake_first_bot(ref: str) -> None:
 ```
 
 The gateway's internal secret is not a credential for a backend. A call that carries it
-(`X-Internal-Secret`) and names no session answers `403 app_token_required` on every path
-outside `/api/apps/<name>/`, for a read as for a write. Your own paths need the app token
-too: use the one above for every call.
+(`X-Internal-Secret`) answers `403 app_token_required` on every path outside
+`/api/apps/<name>/`, for a read as for a write, whatever `X-Session-Key` it names. This
+holds for a process the backend started too. Your own paths need the app token too: use
+the one above for every call.
 
 ### Kiro calls
 
@@ -2228,7 +2229,7 @@ marker — the exact failure the module exists to prevent. Apps get functions; t
 |---|---|---|
 | `parseOptions(content)` | function | split prose from choices; returns `ParsedOptions` |
 | `deriveFollowUpOptions(messages, isStreaming)` | function | the choices that still apply to the conversation |
-| `extractSteeringAcks(content)` | function | pull `[STEERING …]` out, returning `{ cleaned, acks }` |
+| `extractSteeringAcks(content, { hidePartial }?)` | function | pull `[STEERING …]` out, returning `{ cleaned, acks }`. Pass `hidePartial: true` while the reply streams, so the part of one still arriving is left out too. A credential that a note stood inside is covered |
 | `stripPartialOptionMarker(text)` | function | hide a half-streamed marker |
 | `isStatusRow(message)` | function | true for a row the gateway wrote (a notice or a completion envelope), not the agent; seam level 15 |
 | `ParsedOptions` | type | `{ text, options, multi }` |
@@ -4477,7 +4478,8 @@ conversation or running session. It returns `PreparedLaunch(key, folder_id, agen
 resume)`, `agent` and `resume` the recorded turn's (empty without a resume). A refusal
 raises `ChatLaunchRefused` (a `PermissionError` whose `code` is `not_declared`,
 `prefix_shared`, `bad_key`, `key_taken`, `gateway_unavailable`, `agent_not_declared`,
-`transcript_gone`, `not_recorded`, `ownership_unreadable` or `ownership_corrupt`) and
+`transcript_gone`, `harness_differs` (new chats run on another agent than the turn did; its
+record stays), `not_recorded`, `ownership_unreadable` or `ownership_corrupt`) and
 leaves a Security Event Log row. The create checks it all again and is the only step that
 seeds the new chat, saved before the chat's first message can read it. A record resumes
 one chat: the create that applies it uses it up, and a create that fails gives it back, so
@@ -4525,7 +4527,7 @@ slots.send(state, slot, "Start with the README.")
 | `set_model(state, slot, model)` | str | Point the slot's next turn at *model* (level 24); `""` once set. Between turns only: while a turn runs, a model pick is being applied, another tab on the same session is mid-turn, or a queued pick waits, nothing is written and the answer is why (`"turn running"`, `"pick pending"` or the Gateway's reason), so ask again later. Once set, the next turn resumes the conversation on the new model. A concrete pick also ends "Auto (decision model)" routing on the slot, as the dashboard's picker does. `""` is the default model; an id the slot's harness cannot run raises `ValueError`, and the "Auto (decision model)" entry raises `ChatSlotRefused`, since only the owner may arm it. A slot bound to a channel thread's session raises `ChatSlotRefused` too |
 | `revoke_trust(state, slot)` | bool | Take auto-approval off the slot (level 24): its trust and that of every tab on the same session are cleared and the session asks again before its next tool call. Whether the slot held trust. It only removes: nothing is granted, no approval mode is set, and a read-only trust or a [`ctx.auto_approve`](#worker-auto-approve-ctxauto_approve) grant is left as it is. A slot bound to a channel thread's session raises `ChatSlotRefused`. Recorded in the security event log under your app when it took trust away |
 | `set_hidden(state, slot, hidden)` | bool | Take your idle slot out of the session lists (`hidden=True`) or put it back (`False`) after it was opened (level 103, async), for a chat the owner watched while it worked that your page still opens by its key. `True` gives the slot your app's own mode, as `open(..., hidden=True)` does, and is taken only while [`permissions.hiddenSessions`](manifest-reference.md) holds for your app and only from a plain chat or one already in your mode; `False` makes it a plain chat. It answers `True` once switched and `False` while a turn or subagent work runs on the slot, with nothing changed, so ask again later. A slot that is not your live one or runs on a transcript that is not yours, or a member thread, raises `ChatSlotRefused`, and so does hiding a crew-bound slot, a chat in another mode, or any chat while your app may not hide; `False` makes any other chat plain. A `hidden` that is not a `bool` raises `ValueError`. Your app token reaches the same switch as `PATCH /api/chat/slots/{slot}/mode` with `{"mode": "<your app id>"}` |
-| `send(state, slot, message, *, meta=None, append_user=True, user_origin=False, typed=True, on_consumed=None, on_irreversibly_consumed=None, reservation=None)` | task or `None` | Start a turn under the operator's unattended-turn cap, or queue *message* behind the running one (`None`, and the consumption callbacks are not attached). A turn that waited for a free slot under that cap and gave up shows the Gateway's own never-started card, localized for the reader, with nothing for you to write. `user_origin` says a person sent the text, `typed` that they typed it; both default to the cautious answer, and a queued message keeps `user_origin` only when `typed` is true. A send without `user_origin=True` is your app's own and its turn ends quietly, with no turn-done chime or completion notification; a person's send chimes. Pass the task `reserve` returned as `reservation` to start the turn in its place. A slot that did not come through `open` or `restore` and still has its rows unread raises `RuntimeError`. A `sendId` in `meta` is checked as the dashboard's own send checks it (level 21): one outside `A-Z a-z 0-9 _ -`, longer than 128, or carrying a credential is dropped, never rewritten |
+| `send(state, slot, message, *, meta=None, append_user=True, user_origin=False, typed=True, on_consumed=None, on_irreversibly_consumed=None, reservation=None)` | task or `None` | Start a turn under the operator's unattended-turn cap, or queue *message* behind the running one (`None`, and the consumption callbacks are not attached). The user row a started turn adds is sent to a dashboard that has the chat open at once, not only after a reload. A turn that waited for a free slot under that cap and gave up shows the Gateway's own never-started card, localized for the reader, with nothing for you to write. `user_origin` says a person sent the text, `typed` that they typed it; both default to the cautious answer, and a queued message keeps `user_origin` only when `typed` is true. A send without `user_origin=True` is your app's own and its turn ends quietly, with no turn-done chime or completion notification; a person's send chimes. Pass the task `reserve` returned as `reservation` to start the turn in its place. A slot that did not come through `open` or `restore` and still has its rows unread raises `RuntimeError`. A `sendId` in `meta` is checked as the dashboard's own send checks it (level 21): one outside `A-Z a-z 0-9 _ -`, longer than 128, or carrying a credential is dropped, never rewritten |
 | `reserve(state, slot)` | task or `None` | Mark an idle slot busy for the calling task while it validates, so other starters queue. Released when the task ends, and anything queued meanwhile is started |
 | `discard_queued(slot)` | `None` | Drop queued messages, unconsumed steers, steers held for the turn's next tool call (each sender is told, as a hard stop tells it) and a pending synthesis |
 | `stop_turn(state, slot)` | bool | Drop queued work, stop the running turn cooperatively (not while the session compacts), then cancel it (async). Whether a turn was running |

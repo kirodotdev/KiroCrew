@@ -64,12 +64,13 @@ _LIVE_LOOP_FIELDS = (
 def _autonudge_loaded(service: Any) -> dict[str, dict[str, Any]] | None:
     """The loops a running AutoNudge service accepted, by id; ``None`` when it
     does not run. Read on the event loop, which is the thread that changes them."""
+    from kiro_crew.autonudge_service import event_bridge
     from kiro_crew.autonudge_service.model import is_structured_monitor_loop
 
     if not _autonudge_running(service):
         return None
     loaded = {}
-    for loop in service.list_all():
+    for loop in event_bridge.with_watches(service):
         fields = {name: getattr(loop, name) for name in _LIVE_LOOP_FIELDS}
         # As `/api/autonudge` reads it (`paused_for_approval`): a structured
         # monitor's tick never reads the flag and keeps firing, so it is no hold.
@@ -81,13 +82,31 @@ def _autonudge_loaded(service: Any) -> dict[str, dict[str, Any]] | None:
 
 
 def _autonudge_jobs(service: Any) -> list[dict[str, Any]]:
-    """Every loop the AutoNudge service reads (``list_all``), whether or not
-    ``autonudge.json`` loaded: a loop on another store (a bridge's) runs on that store.
-    ``collect`` lists those the file does not hold. Read on the event loop."""
+    """The loops the AutoNudge service reads from another store (its bridges'), whether or
+    not ``autonudge.json`` loaded: they run on their own store. One carried from a row of
+    that file takes the row's place. Read on the event loop."""
+    from kiro_crew.autonudge import bridged_loops
+
     if service is None:
         return []
     fields = ("id", "slot_key", "banner", *_LIVE_LOOP_FIELDS)
-    return [{name: getattr(loop, name) for name in fields} for loop in service.list_all()]
+    jobs = []
+    for loop in bridged_loops(service):
+        job = {name: getattr(loop, name) for name in fields}
+        monitor = getattr(loop, "monitor", None)
+        if monitor is not None:
+            # A watch (``event_bridge``) reads as a saved monitor row: its kind and target.
+            job["monitor"] = {"kind": monitor.kind, "target": monitor.target}
+        jobs.append(job)
+    return jobs
+
+
+def _autonudge_hidden(service: Any) -> list[str]:
+    """The ids of the service's own rows no reader shows: one a loop job replaced, whose
+    removal has not landed, or one carried to the schedule. Read on the event loop."""
+    from kiro_crew.autonudge_service.schedule_bridge import hidden_own
+
+    return hidden_own(service) if service is not None else []
 
 
 def _heartbeat_running(state: object) -> bool:
@@ -155,6 +174,7 @@ async def api_automations(request: web.Request) -> web.Response:
         "autonudge_running": _autonudge_running(nudges),
         "autonudge_loaded": _autonudge_loaded(nudges),
         "autonudge_jobs": _autonudge_jobs(nudges),
+        "autonudge_hidden": _autonudge_hidden(nudges),
         "heartbeat_running": _heartbeat_running(state),
     }
     payload = await asyncio.to_thread(_snapshot, live)

@@ -50,7 +50,7 @@ import os
 import stat
 import threading
 from pathlib import Path
-from typing import Any, Iterator, MutableMapping
+from typing import Any, Callable, Iterator, MutableMapping
 
 from kiro_crew.agent_capabilities_resources import object_resource_key
 from kiro_crew.atomic_write import atomic_write, on_event_loop
@@ -179,7 +179,7 @@ def _read(*, strict: bool = False) -> dict:
 STATE_MAX_BYTES = 8 * 1024 * 1024
 
 
-def _write(data: dict) -> None:
+def _write(data: dict, *, on_staged: Callable[[int], None] | None = None) -> None:
     payload = json.dumps(data, indent=2, sort_keys=True, allow_nan=False) + "\n"
     encoded = payload.encode("utf-8")
     if len(encoded) > STATE_MAX_BYTES:
@@ -193,7 +193,9 @@ def _write(data: dict) -> None:
         return
     # Synced: a power cut could otherwise leave the renamed file empty, and every chat
     # refuses to start while this file cannot be read.
-    atomic_write(path, payload, restrict_to_owner=True, fsync=not on_event_loop())
+    atomic_write(
+        path, payload, restrict_to_owner=True, fsync=not on_event_loop(), on_staged=on_staged
+    )
 
 
 # Schema-v1 section names live with their strict reader, below the resolver in
@@ -735,8 +737,12 @@ def set_fork_info(name: str, forked_from: str, private_to: str) -> None:
         _write(data)
 
 
-def clear_fork_info(name: str) -> None:
+def clear_fork_info(name: str, *, before_landing: Callable[[], None] | None = None) -> None:
     """Drop *name*'s lineage so it lists as a shared template again.
+
+    *before_landing* runs once the document without it is written out and only its rename is
+    left, so what that does and the drop happen together: one that raises leaves the lineage,
+    and after it the drop needs no disk space.
 
     Only the fork fields go; ``model_managed`` / ``cc_model`` stay, which is
     what distinguishes this from :func:`prune`. A publish records lineage
@@ -754,7 +760,10 @@ def clear_fork_info(name: str) -> None:
             data[name] = entry
         else:
             data.pop(name, None)
-        _write(data)
+        if before_landing is None:
+            _write(data)
+        else:
+            _write(data, on_staged=lambda _fd: before_landing())
 
 
 def all_fork_info() -> dict[str, dict]:

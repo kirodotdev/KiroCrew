@@ -197,7 +197,7 @@ def real_slot(tmp_path, monkeypatch):
         "kiro_crew.dashboard.chat_handlers._model_rejected_reason", lambda model, **_kw: None
     )
     monkeypatch.setattr(
-        "kiro_crew.dashboard.session_control.arm_model_switch_reset", lambda state, slot: None
+        "kiro_crew.dashboard.session_control.owe_model_switch", lambda state, slot: None
     )
     state = _make_state(tmp_path)
     slot = state.get_or_create_slot(name=f"{APP}-worker", app=APP)

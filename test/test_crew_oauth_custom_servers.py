@@ -538,6 +538,26 @@ def test_a_moved_dcr_redirect_stages_the_new_client_and_keeps_the_grant(vendor, 
     assert TokenStore().read(key)[0].access == "at"
 
 
+def test_scopes_added_to_an_owner_entry_register_again(vendor):
+    """The first client was registered for what discovery said, which nothing recorded."""
+    register = "https://acme.example/register"
+    doc = vendor.docs[f"{ISS}/.well-known/oauth-authorization-server"]
+    doc["registration_endpoint"] = register
+    doc["token_endpoint_auth_methods_supported"] = ["none"]
+    vendor.posts[register] = [(201, {"client_id": "old"}, ""), (201, {"client_id": "new"}, "")]
+    key = crew_oauth.custom_key("x", MCP)
+    first = asyncio.run(crew_oauth_dcr.prepare_custom(key, MCP, {})).client
+    crew_oauth_dcr.keep_client(key, first, crew_oauth.Tokens("at", "rt", None, "", client="old"))
+    assert asyncio.run(crew_oauth_dcr.prepare_custom(key, MCP, {})).client == first
+    plan = asyncio.run(crew_oauth_dcr.prepare_custom(key, MCP, {}, scopes=["write"]))
+    assert plan.client.client_id == "new" and plan.client.scope == "write"
+    assert ClientStore().read(key)[0] == first
+    # What the old one may ask for is not known, so a refused registration still uses it.
+    vendor.posts[register] = [(403, {}, "")]
+    plan = asyncio.run(crew_oauth_dcr.prepare_custom(key, MCP, {}, scopes=["write"]))
+    assert plan.client == first and plan.scope == "write"
+
+
 def test_an_entry_at_an_unowned_registry_url_takes_the_owner_server_path(owner, monkeypatch):
     """Sentry's card has no Crew sign-in, so a hand-added Sentry is not left with neither."""
     import kiro_crew.config.loader as loader

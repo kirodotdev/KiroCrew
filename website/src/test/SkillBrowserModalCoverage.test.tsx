@@ -770,9 +770,10 @@ describe('SkillBrowserModal', () => {
     fireEvent.click(row)
 
     const reinstall = await screen.findByRole('button', { name: 'Reinstall' })
-    // The button says, before the click, that it replaces the local copy.
+    // The button says, before the click, that it replaces the local copy. It promises no
+    // newest version: an address that names a commit installs that commit again.
     expect(reinstall).toHaveAccessibleDescription(
-      'Reinstall replaces your local copy with the latest from skills.sh, including any edits you made.')
+      'Reinstall replaces your local copy with the one from skills.sh, including any edits you made.')
     fireEvent.click(reinstall)
     await waitFor(() => expect(mockApi.installDiscoveredSkill)
       .toHaveBeenCalledWith('skillsh', 'acme/widget-wrangler', { overwrite: true }))

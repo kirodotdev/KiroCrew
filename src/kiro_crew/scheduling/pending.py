@@ -44,6 +44,9 @@ class Row:
     #: The last event whose end was reported, and that report's outcome.
     ended: str = ""
     outcome: dict[str, Any] = field(default_factory=dict)
+    #: Whether the fire judged *pending* against policy before it sent it. False, or a row
+    #: an older build wrote, means the Receiver judges it when it takes the wake.
+    checked: bool = False
 
 
 def _row_of(raw: object) -> Row | None:
@@ -53,13 +56,14 @@ def _row_of(raw: object) -> Row | None:
     sent, outcome = raw.get("sent", 0.0), raw.get("outcome", {})
     if not all(isinstance(value, str) for value in texts.values()):
         return None
+    checked = raw.get("checked") is True
     if (
         isinstance(sent, bool)
         or not isinstance(sent, (int, float))
         or not isinstance(outcome, dict)
     ):
         return None
-    return Row(sent=float(sent), outcome=dict(outcome), **texts)
+    return Row(sent=float(sent), outcome=dict(outcome), checked=checked, **texts)
 
 
 def read_json(path: Path) -> dict[str, Any]:
@@ -135,6 +139,11 @@ class PendingRows:
 
     def row(self, job: str) -> Row:
         return self.rows.get(job) or Row()
+
+    def read(self) -> dict[str, Row]:
+        """The rows on disk now, without keeping them here. Raises ``OSError`` when the
+        file exists but cannot be read. Blocking."""
+        return _rows_of(read_json(self._path))
 
 
 def _rows_of(data: dict[str, Any]) -> dict[str, Row]:

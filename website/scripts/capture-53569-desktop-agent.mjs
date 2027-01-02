@@ -5,7 +5,8 @@
  * the size the window takes over a desktop backdrop
  * (`lib/desktop-agent-panel-scenes.mjs`): the icon alone, a run's one line, the field,
  * the run with its Stop, each way a run ends, the cards, the voice's faces and the
- * error lines. Then every card at its longest (`lib/desktop-agent-reach-scenes.mjs`)
+ * error lines, and the icon at its smallest, usual and largest size
+ * (`lib/desktop-agent-size-scenes.mjs`). Then every card at its longest (`lib/desktop-agent-reach-scenes.mjs`)
  * and under a second click (`lib/desktop-agent-arm-scenes.mjs`), which take no shot.
  * `DA_SCENES=<name>,<name>` runs only those. Then, in light and dark, Settings >
  * Shortcuts with the Ask
@@ -41,13 +42,14 @@ import { armScenes } from './lib/desktop-agent-arm-scenes.mjs'
 import { holdPresses } from './lib/desktop-agent-page-tools.mjs'
 import { assertPanel, panelScenes } from './lib/desktop-agent-panel-scenes.mjs'
 import { reachScenes } from './lib/desktop-agent-reach-scenes.mjs'
+import { sizeScenes } from './lib/desktop-agent-size-scenes.mjs'
 
 const OUT = process.argv[2] || '/tmp/da-r5-shots'
 mkdirSync(OUT, { recursive: true })
 
 const SLOT = 'desktop-1'
 /** Room around the panel's largest size, for the backdrop. */
-const PANEL = { width: 560, height: 400 }
+const PANEL = { width: 640, height: 400 }
 const SETTINGS = { width: 1280, height: 900 }
 /** The desktop the transparent window floats over in each theme. */
 const BACKDROP = {
@@ -131,10 +133,14 @@ function installBridge(page, bridge) {
     const presses = []
     const sizes = []
     const summons = []
-    window.__desktopAgentFixture = { presses, summons, sizes, hidden: 0, reports: [], passes: [] }
+    const firstClicks = new Set()
+    window.__desktopAgentFixture = { presses, summons, sizes, firstClicks, hidden: 0, reports: [], passes: [], again: 0, pointer: null, kept: [] }
     window.desktopAgentAPI = {
       // This shell keeps the panel's top-left corner, as preload.js says.
       pinsPanelOrigin: true,
+      // The size of the icon the person chose, which the shell keeps.
+      iconSize: () => ({ size: 112, least: 36, most: 224, usual: 112, ...cfg.iconSize }),
+      keepIconSize: size => { window.__desktopAgentFixture.kept.push(size) },
       getConfig: async () => cfg.config,
       setConfig: async () => cfg.setConfigAnswer,
       onShortcut: cb => { presses.push(cb); return () => {} },
@@ -144,9 +150,16 @@ function installBridge(page, bridge) {
       hidePanel: () => { window.__desktopAgentFixture.hidden += 1 },
       // Clicks go to what lies under the window, or to it: each change is kept.
       passClicks: on => { window.__desktopAgentFixture.passes.push(on) },
+      // The click that brings the window its keys, sent by a scene, and how often it was made whole;
+      // where the pointer is, as the scene that moved it says (`check-first-click`).
+      onFirstClick: cb => { firstClicks.add(cb); return () => firstClicks.delete(cb) },
+      pressAgain: async () => { window.__desktopAgentFixture.again += 1; return true },
+      pointerAt: async () => window.__desktopAgentFixture.pointer,
       // The shell answers once the window has the size, as `invoke` does.
       setPanelSize: async size => {
         sizes.push(size)
+        // A scene whose viewport is the window, no more.
+        await window.__fitWindow?.(size)
         // A window that makes room only once the scene lets it (`check-early-enter`).
         const shell = window.__desktopAgentFixture
         return shell.holdsSize ? new Promise(done => { shell.makeRoom = () => { shell.holdsSize = false; done(true) } }) : true
@@ -209,15 +222,16 @@ async function surfaceSettled(page) {
   await page.waitForFunction(() => document.querySelector('[data-testid="desktop-agent-leaving"]')?.childElementCount === 0, null, { timeout: 10_000 })
 }
 
-/** The desktop a transparent window floats over, painted under its page. */
-function paintBackdrop(page, theme) {
-  return page.addInitScript(bg => {
+/** The desktop a transparent window floats over, painted under its page. With more room
+ *  than the window has (*wide*), the page's frame stays at the left, as in the window. */
+function paintBackdrop(page, theme, wide = false) {
+  return page.addInitScript(([bg, frame]) => {
     addEventListener('DOMContentLoaded', () => {
       const style = document.createElement('style')
-      style.textContent = `html, html body { background: ${bg} !important; min-height: 100vh; }`
+      style.textContent = `html, html body { background: ${bg} !important; min-height: 100vh; } ${frame}`
       document.head.appendChild(style)
     })
-  }, BACKDROP[theme])
+  }, [BACKDROP[theme], wide ? '[data-testid="desktop-agent-frame"] { margin-left: 0 !important; }' : ''])
 }
 
 /** A pointer that rests on the panel, so it shows its faces: these frames are of
@@ -282,7 +296,8 @@ async function openPanel(context, base, theme, scene, made) {
       return false
     },
   })
-  await Promise.all([paintBackdrop(page, theme), scene.reducedMotion && page.emulateMedia({ reducedMotion: 'reduce' })])
+  if (scene.fitsWindow) await scene.fitsWindow(page)
+  await Promise.all([paintBackdrop(page, theme, !scene.fitsWindow), scene.reducedMotion && page.emulateMedia({ reducedMotion: 'reduce' })])
   const ctl = {
     sockets,
     stt,
@@ -314,7 +329,7 @@ async function openPanel(context, base, theme, scene, made) {
  * once the surface has settled, and what holds of every frame (`assertPanel`) before the
  * shot. `keepPointer` leaves the pointer where `act` put it. A scene with `shot: false`
  * is its `act` alone, with its asserts, and with `once` it runs in light alone; `clock`
- * gives it a page clock of its own.
+ * gives it a page clock of its own. `fitsWindow` makes the page's viewport the window.
  */
 async function panelFrame(context, base, theme, scene) {
   if (scene.once && theme !== 'light') return
@@ -334,7 +349,7 @@ async function panelFrame(context, base, theme, scene) {
     await surfaceSettled(page)
     // The pointer goes off the panel, so no tooltip covers it.
     if (!scene.keepPointer) await page.mouse.move(PANEL.width - 1, PANEL.height - 1)
-    await assertPanel(page, assert, scene.name)
+    await assertPanel(page, assert, scene.name, scene.bridge?.iconSize?.size)
     await snapPanel(page, scene.name, theme)
   } catch (err) {
     failures.push(`${scene.name} ${theme}: ${String(err?.message ?? err).slice(0, 700)}`)
@@ -485,7 +500,7 @@ const SETTINGS_FRAMES = [
         const tip = await page.getByTestId(`permissions-hint-${grant}`).getByRole('button', { name: 'More information' }).getAttribute('title')
         assert(`${grant}: an info tip on its name`, tip === GRANT_HINT[grant], tip)
       }
-      assert('renamed switch', (await page.getByTestId('desktop-agent-card').innerText()).includes('Screenshots in Ask Kiro Crew'))
+      assert('renamed switch', (await page.getByTestId('desktop-agent-card').innerText()).includes('Screenshots and live view in Ask Kiro Crew'))
     },
   },
   {
@@ -798,7 +813,7 @@ const KIT = {
   assert, agentState, stamp, RUNNING, REQUEST, LAUNCHED, READ, CLICKED, TYPED, ENTER, TYPE_CARD, SPAWN_CARD, REFUSED_ROWS, OVERRIDE_ROWS, QUESTION, DONE_REPLY, HELPERS_REPLY, SLOT, said,
   onSlot, viewIs, listen, sttOpened, speechPosts, endRun, openField, showQuestion,
 }
-const ALL_PANEL_SCENES = [...panelScenes(KIT), ...reachScenes(KIT), ...armScenes(KIT)]
+const ALL_PANEL_SCENES = [...panelScenes(KIT), ...sizeScenes(KIT), ...reachScenes(KIT), ...armScenes(KIT)]
 
 async function main() {
   const { srv, base } = await serveDist()

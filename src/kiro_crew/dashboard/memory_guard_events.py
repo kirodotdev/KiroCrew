@@ -3,7 +3,8 @@
 Two seams: the resource-pressure notifier's guard trigger schedules a guard pass on
 the session manager, and each tree the guard handles posts one notice in the chat
 that started it and, after a stop by a bound worker, one ``question`` report on that
-worker's item, which wakes its conductor through the ordinary report wake. A chat
+worker's item, which wakes its conductor through the ordinary report wake; after a
+stop, the session whose own runtime ran the tree also gets a note for its model. A chat
 with no dashboard tab that lives on a channel gets the notice in its channel
 conversation.
 """
@@ -15,7 +16,12 @@ import logging
 from collections.abc import Coroutine
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew import session_memory_guard, session_memory_guard_hold, session_memory_guard_oom
+from kiro_crew import (
+    session_memory_guard,
+    session_memory_guard_hold,
+    session_memory_guard_oom,
+    session_pressure_recycle,
+)
 from kiro_crew.dashboard.chat_compaction_notice import deliver_channel_text
 from kiro_crew.dashboard.state import _displaying_slot
 from kiro_crew.messaging.link import is_channel_session_key
@@ -34,6 +40,13 @@ def _publish_guard_inputs(sessions: Any, status: Any) -> None:
     tight = status.decision_posture in (POSTURE_TIGHT, POSTURE_CRITICAL)
     inputs = session_memory_guard_hold.inputs_of(sessions) if tight and lines[1] > 0 else None
     session_memory_guard_hold.publish(inputs, lines=lines)
+
+
+def running_turn_keys(state: Any) -> frozenset[str]:
+    """The session key of every running dashboard turn, published or not yet."""
+    from kiro_crew.dashboard.chat_handlers import _cancel_target
+
+    return frozenset(_cancel_target(s) for s in list(state._slots.values()) if s.running)
 
 
 def notice_tab(state: Any, key: str) -> Any:
@@ -61,7 +74,18 @@ def wire_memory_guard(self: DashboardState) -> None:
         notifier.kernel_oom = lambda kills, unnamed: session_memory_guard_oom.request(
             sessions, kills, unnamed
         )
+        guard_state = getattr(sessions, "_memory_guard", None)
+        if guard_state is not None:
+            guard_state.fall_continues = notifier.fall_continues
         notifier.guard_inputs = lambda status: _publish_guard_inputs(sessions, status)
+        notifier.pressure_recycle = lambda status, armed, stall, guard: (
+            session_pressure_recycle.observe(
+                sessions, status, armed=armed, stall=stall, guard=guard
+            )
+        )
+    recycle = getattr(sessions, "_pressure_recycle", None)
+    if recycle is not None:
+        recycle.turn_keys = lambda: running_turn_keys(self)
 
     tasks: set[asyncio.Task[Any]] = set()
 
@@ -138,6 +162,15 @@ def wire_memory_guard(self: DashboardState) -> None:
             logger.warning("Memory guard: no chat could be looked up for %s", key, exc_info=True)
             return ""
 
+    def _tell_model(key: str, acp_id: str, notice: str) -> None:
+        from kiro_crew.dashboard.background_stop_notices import tell_model_guard_stop
+
+        provider = sessions.get_provider(key)
+        # The session may have been reset during the pass: its new model never ran the tree.
+        if getattr(getattr(provider, "client", None), "session_id", None) == acp_id:
+            _spawn(tell_model_guard_stop(provider, acp_id, notice))
+
     sessions.on_memory_guard_stop = _on_memory_guard_stop
     sessions.memory_guard_binding = _binding
     sessions.memory_guard_chat = _chat
+    sessions.memory_guard_tell_model = _tell_model

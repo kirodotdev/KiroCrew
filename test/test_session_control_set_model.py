@@ -387,9 +387,10 @@ def test_a_pick_equal_to_the_pin_still_resets_while_a_fallback_serves(tmp_path):
     assert sc.apply_pending_model_pick(state, target) is True
 
 
-def test_the_turn_arms_the_reset_for_a_live_or_spawning_session_only():
-    """Source pin: a committed pick arms the reset through the shared helper,
-    whose behaviour is pinned below."""
+def test_the_turn_owes_a_committed_pick_to_its_session():
+    """Source pin: a committed pick goes through the shared helper, which arms the
+    reset pinned below, or keeps the session of a chat with a background job
+    (``test_job_result_outlives_its_session.py``)."""
     import kiro_crew.dashboard.chat_runner as runner
 
     source = "\n".join(
@@ -402,7 +403,7 @@ def test_the_turn_arms_the_reset_for_a_live_or_spawning_session_only():
     )
     body = source[source.index("if apply_pending_model_pick(state, slot):") :]
     body = body[: body.index("await _consume_pending_reset(state, slot)")]
-    assert "arm_model_switch_reset(state, slot)" in body
+    assert body.splitlines()[1].strip() == "owe_model_switch(state, slot)"
 
 
 def test_the_reset_is_armed_for_a_live_or_spawning_session_only(tmp_path):

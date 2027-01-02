@@ -1,5 +1,6 @@
 ---
 title: A Bot wakes for one turn when the user answers its card or runs its command
+summary: "Decided 2026-11-16 by the repository owner (buluoray) and shipped in [#32182](https://github.com/kirodotdev/KiroCrew/pull/32182), merged 2026-11-17. A Bot's own thread gets one hidden `[User action]` turn, once idle, after the owner answers its card or uses Run in terminal on its command (`dashboard/mate_user_actions.py`, queued by `dashboard/mate_thread_wakes.py`); the card lines point to `[CHANGE CARD RESULTS]` instead of repeating it. Verified at `c157748343`. Amended 2026-12-24 on maintainer bolichen97's [answer on #58068](https://github.com/kirodotdev/KiroCrew/issues/58068#issuecomment-8015946504): in every chat but a Bot's own, the agent continues by itself when a terminal command the user ran ends (`dashboard/terminal_run_wake.py`). Amended 2026-12-28 with the agent self-change design: in every chat but a Bot's own, a card's Apply, failed Apply or Undo continues the chat the same way (`dashboard/card_continuation.py`)."
 status: implemented
 author: buluoray, with kirocrew-worker
 created: 2026-11-16

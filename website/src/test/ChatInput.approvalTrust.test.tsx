@@ -66,6 +66,8 @@ describe('ChatInput approval Trust menu and receipts', () => {
     const store = createTestStore(stateWithApproval())
     renderWithProviders(<ChatInput {...defaultProps} />, { store })
     openTrust()
+    // The request stands in its own chat: nothing says which one "this chat" is.
+    expect(screen.queryByTestId('menu-chat-note')).toBeNull()
     clickTrustRow('This exact command')
     await waitFor(() => {
       expect(api.approveChatSlot).toHaveBeenCalledWith(
@@ -480,6 +482,21 @@ describe('ChatInput approval Trust menu and receipts', () => {
     // The line sits on the receipt's thick pane, after the verdict's pill.
     expect(receipt.querySelector(':scope > .glass-thick > span:last-child')!.className).toContain(COMMAND_WRAP)
     expect(receipt.querySelector('.font-mono')!.className).toContain(COMMAND_WRAP)
+  })
+
+  it('draws a command past the limit as one text, however short its lines are', () => {
+    const drawn = (command: string) => {
+      const shell = stateWithApproval()
+      Object.assign(shell.chat!.messages[1].meta!, { full_command: command })
+      renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(shell) })
+      const box = screen.getByTestId('approval-command')
+      const found = { text: box.textContent, elements: box.querySelectorAll('*').length }
+      cleanup()
+      return found
+    }
+    const long = `cat > f <<EOF\n${'a b\n'.repeat(5_100)}EOF`
+    expect(drawn(long)).toEqual({ text: long, elements: 0 })
+    expect(drawn('cat a\ncat b').elements).toBeGreaterThan(0)
   })
 
   it('wraps the card\'s command and tool name at spaces, never mid-word', () => {

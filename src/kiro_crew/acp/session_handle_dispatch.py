@@ -8,12 +8,12 @@ Each function here whose first parameter is ``self`` is an ``AcpSessionHandle`` 
 class binds it by name, so it reads and writes the session's own state on the instance,
 and a patch of the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_awaiting_permission``, ``_cancel_unacked``,
-``_codex_bare_failure``, ``_codex_compaction_pending``, ``_compaction_failed_at``, ``_drained_child_events``,
+Instance fields written: ``_awaiting_permission``, ``_cancel_unacked``, ``_codex_bare_failure``,
+``_codex_compaction_pending``, ``_compaction_failed_at``, ``_drained_child_events``,
 ``_input_wait_emitted``, ``_last_stop_reason``, ``_mcp_sign_in_completed``,
 ``_oauth_emitted_servers``, ``_permission_gate_events``, ``_permission_options``,
-``_prompt_or_tool_seen``, ``_stale_eligible``, ``_stale_probe``, ``_tool_dispatched``,
-``active_agent``, ``last_compaction_transient``.
+``_prompt_or_tool_seen``, ``_stale_eligible``, ``_stale_probe``, ``_stray_cancel``,
+``_tool_dispatched``, ``active_agent``, ``last_compaction_transient``.
 
 Instance fields read: ``_awaited_responses``, ``_cancel_grace_secs``, ``_cancel_ts``,
 ``_cancelled``, ``chat_shared``, ``_engine_fallback``, ``_ingress_seq``, ``_kas_compact_turn``,
@@ -118,7 +118,7 @@ from kiro_crew.acp.types import (
     JsonRpcMessage,
     claude_steer_runs,
 )
-from kiro_crew.acp.types_stop import engine_stop_reason
+from kiro_crew.acp.types_stop import engine_cancelled, engine_stop_reason
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.computer_use.live_source import own_turn
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
@@ -327,6 +327,7 @@ async def _dispatch_events(
                         yield ev
                     return
                 self._cancel_unacked = True
+                self._stray_cancel = True  # it can still reach the next turn
                 logger.warning(
                     "Cancel unacked after %.1fs on session %s — unblocking caller "
                     "(runtime kept alive for co-tenants)",
@@ -989,6 +990,7 @@ async def _dispatch_events(
                     kind=EVENT_COMPLETE,
                     stop_reason=reason,
                     engine_stop_reason=engine_stop_reason(_stated, refused=_refusal is not None),
+                    engine_cancelled=engine_cancelled(self, _stated),
                     refusal=_refusal,
                     usage=self.last_prompt_stats.to_turn_usage(),
                 )
@@ -1252,6 +1254,7 @@ async def _dispatch_events(
                         engine_stop_reason=engine_stop_reason(
                             _stated, refused=_refusal is not None
                         ),
+                        engine_cancelled=engine_cancelled(self, _stated),
                         refusal=_refusal,
                         usage=self.last_prompt_stats.to_turn_usage(),
                     )
@@ -1426,7 +1429,7 @@ async def _dispatch_events(
                             "Compaction failed on session %s: %s",
                             self._session_id,
                             (
-                                summary
+                                compaction_failure_detail(params, with_raw=True)
                                 if self._runtime.recording_allowed
                                 else "reason not logged outside persistent memory"
                             ),

@@ -23,7 +23,7 @@ from aiohttp import web
 
 from kiro_crew import members as members_mod
 from kiro_crew.config.loader import load_config_with_content_stamp
-from kiro_crew.dashboard import members_roster_agent, members_roster_goals
+from kiro_crew.dashboard import members_roster_agent, members_roster_goals, members_roster_last
 from kiro_crew.dashboard.conditional_get import conditional_json_response
 from kiro_crew.dashboard.crew_api_owner_remote import admitted
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
@@ -357,15 +357,74 @@ async def api_members(request: web.Request) -> web.Response:
         return owner_denied
     _audit_owner_read(request, "members.list.read")
     state: DashboardState | None = request.app.get("state")
+    # A page load's first read: the last build, if it still says what the config says. The
+    # Crew API's Owner route, which shares this handler, makes no such offer.
+    if request.path == "/api/members" and request.query.get("last") == "1":
+        last = await _last_build(state)
+        if last is not None:
+            return await conditional_json_response(request, last.body)
     # Single flight (see crew_board_flight): reads that arrive together share one build
-    # that started after each of them arrived; nothing is kept afterwards, so a read
-    # still sees every change made before it, `running` included. Every caller that
+    # that started after each of them arrived, and no other read is given an earlier one,
+    # so a read still sees every change made before it, `running` included. Every caller that
     # reaches here is an owner and gets the same rows. The owner gate and the audit
     # line above run once per request, shared build or not.
     answer = await shared_board("members.roster", repr(id(state)), lambda: _build_roster(state))
     if answer.status != 200:
         return web.Response(body=answer.body, status=answer.status, content_type="application/json")
     return await conditional_json_response(request, answer.body)
+
+
+def _live_fields(state: DashboardState | None, slot_key: str) -> dict[str, Any]:
+    """What a row says of its Bot's live chat slot. In memory, so on the event loop."""
+    from kiro_crew import crew_pause
+
+    slot = state._slots.get(slot_key) if (state and slot_key) else None
+    fields: dict[str, Any] = {
+        "running": bool(slot.running) if slot is not None else False,
+        # Who has written in the DM thread (``shared_crew.participants``), read
+        # from the live slot only so the roster never opens a transcript for it.
+        "participants": ordered_participants(slot) if slot is not None else [],
+        "participants_dropped": participants_dropped(slot) if slot is not None else 0,
+    }
+    # A Bot paused from its profile: its thread is a paused root. Omitted otherwise.
+    if slot_key and crew_pause.root_paused(slot_key):
+        fields["paused"] = True
+    return fields
+
+
+async def _last_build(state: DashboardState | None) -> BoardAnswer | None:
+    """The last roster built, brought up to what the gateway holds in memory, or None.
+
+    See :mod:`kiro_crew.dashboard.members_roster_last` for what it may and may not say.
+    """
+    from kiro_crew import crew_pause
+    from kiro_crew.eventlog.service import _redact_projection_value
+
+    await crew_pause.ensure_loaded()
+    last = await members_roster_last.last_rows(state)
+    if last is None:
+        return None
+    built, folded = last
+    rows: list[dict] = []
+    for was in built:
+        row = {key: value for key, value in was.items() if key != "paused"}
+        row.update(_live_fields(state, row["slot_key"]))
+        if _live_slot_has_rows(state, row["slot_key"]):
+            row["has_dm_message"] = True
+        if row["name"] == RESERVED_DEFAULT_MEMBER and _live_slot_has_person_rows(
+            state, row["slot_key"]
+        ):
+            row["has_user_dm_message"] = True
+        held, block = row["projections"]["asOfSeq"], folded.get(row["slug"])
+        # Only a row the build gave its log's state: the other marks say that the log is
+        # not there, or that it cannot be told whose it is.
+        if held > _SEQ_NO_LOG and block is not None and block["asOfSeq"] > held:
+            row["projections"] = _redact_projection_value(_roster_only(block))
+            row["last_active_ts"] = _recency_for_row(block, row["last_active_ts"])
+        rows.append(row)
+    return BoardAnswer(
+        200, bytes(web.json_response({"members": rows, "last": True}).body or b"")  # type: ignore[arg-type]
+    )
 
 
 async def _build_roster(state: DashboardState | None) -> BoardAnswer:
@@ -547,14 +606,7 @@ async def _build_roster(state: DashboardState | None) -> BoardAnswer:
         slot_key = binding["slot_key"] if bound and binding else ""
         row["slot_key"] = slot_key
         slot = state._slots.get(slot_key) if (state and slot_key) else None
-        row["running"] = bool(slot.running) if slot is not None else False
-        # Who has written in the DM thread (``shared_crew.participants``), read
-        # from the live slot only so the roster never opens a transcript for it.
-        row["participants"] = ordered_participants(slot) if slot is not None else []
-        row["participants_dropped"] = participants_dropped(slot) if slot is not None else 0
-        # A Bot paused from its profile: its thread is a paused root. Omitted otherwise.
-        if slot_key and _crew_pause.root_paused(slot_key):
-            row["paused"] = True
+        row.update(_live_fields(state, slot_key))
         # Read BEFORE the roster observation and the transcript read below: a
         # slot with unflushed rows has speech on the member log the disk does
         # not hold yet, so its speech-only read must not become a correction.
@@ -928,6 +980,7 @@ async def _build_roster(state: DashboardState | None) -> BoardAnswer:
     # scheduled run), as a messages app orders its conversations. Being listed
     # is `has_dm_message`: the thread holds a message.
 
+    members_roster_last.keep_rows(state, reconcile_stamp, rows)
     return BoardAnswer(
         200, bytes(web.json_response({"members": rows}).body or b"")  # type: ignore[arg-type]
     )

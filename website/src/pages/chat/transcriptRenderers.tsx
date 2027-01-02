@@ -41,7 +41,8 @@ import RecoveryCard, { opensTurn, resolveNoteCard } from './RecoveryCard'
 import { SystemNoticeRow } from './CompactionCard'
 import { isSystemNoticeRow } from '../../lib/systemNotice'
 import SkillLoadCard, { isSkillLoadRow } from './SkillLoadCard'
-import { ErrorCard, SESSION_START_REPEAT_REFUSAL_AT, capabilityRefusal, isAppAgentRefused, isAuthRequired, isKiroCliSignIn, kiroCliRowOffersCrewSignIn, isContextOverflow, isImageRepair, isKiroCliMissing, isModelUnentitled, isSessionStartFailed, isTurnTimeout, isUsageLimit, sessionStartFailureStreak, type CapabilityFix, type FreshSessionState, type RepairImagesState } from './ErrorCard'
+import { ErrorCard } from './lazyErrorCard'
+import { SESSION_START_REPEAT_REFUSAL_AT, capabilityRefusal, isAppAgentRefused, isAuthRequired, isKiroCliSignIn, kiroCliRowOffersCrewSignIn, isContextOverflow, isImageRepair, isKiroCliMissing, isModelUnentitled, isSessionStartFailed, isTurnTimeout, isUsageLimit, sessionStartFailureStreak, type CapabilityFix, type FreshSessionState, type RepairImagesState } from './errorCardKinds'
 import { isFeatureRequestRow } from '../../prompts/featureRequest'
 import { feedbackTracker } from '../../feedbackTracker'
 import NoticeCard from './NoticeCard'
@@ -53,6 +54,10 @@ import CrewPausedNoticeCard from './CrewPausedNoticeCard'
 import McpSignInNeededNotice, { isMcpSignInNeededNotice } from './McpSignInNeededNotice'
 import TrustResetNoticeCard, { type LostMode } from './TrustResetNoticeCard'
 import WorkflowRunCard, { extractWorkflowRunId, isWorkflowRunTool } from './WorkflowRunCard'
+import {
+  KasInlineRunCard, extractKasWorkflowId, isKasRunWorkflowTool, KasTurnMarkerRow, parseKasTurnMarker, KasEventMarkerRow, parseKasEventMarker,
+  KasWorkflowToolLine, kasWorkflowToolKind,
+} from '../../components/workflows/kas/kasChatParts'
 import SubagentRunCard, { extractSpawnRunLaunch, isSpawnRunTool } from './SubagentRunCard'
 import WorkflowCompletionCard from './WorkflowCompletionCard'
 import { isWorkflowCompletionMessage } from '../../lib/workflowCompletion'
@@ -75,7 +80,9 @@ import { crewmateBubbleClass, crewmateCornerClass, crewmateRunPosition } from '.
 import { withTimeBreak } from '../../components/chat/CrewmateTimeDivider'
 import { CardCornersContext } from '../../cards/cardCorners'
 import { CardAuthorContext } from '../../cards/cardAuthor'
-import { formatTs, quoteMessageFor, renderAssistantBubble, replyInThreadFor, threadFooterFor, type MessageRenderer, type MessageRenderContext } from '../../app-sdk/messageRenderers'
+import { formatTs, quoteMessageFor, renderAssistantBubble, replyInThreadFor, threadFooterFor, threadMidOf, type MessageRenderer, type MessageRenderContext } from '../../app-sdk/messageRenderers'
+import { isMarkedReply } from './replyUnreadMark'
+import type { UnreadFrom } from '../../store/dashboard/unread'
 import { renderUserContent } from './ChatPageMessageContent'
 import { fmtMessageTimeFull } from './messageTime'
 import type { ChatMessage } from '../../types'
@@ -257,6 +264,42 @@ export interface TranscriptRendererOptions {
    *  host draws, as the Sessions chat hands its own. Absent: both off. */
   copyOnSelect?: boolean
   linkPreviews?: boolean
+  /** A Bot's chat: Copy link and Pin on its messages and Mark unread on its
+   *  replies, as the Sessions chat offers them (`transcriptRendering`). Read
+   *  only with `crewmate`. Absent: none of the three. */
+  rowActions?: CrewmateRowActions
+}
+
+/** What a Bot's chat hands its rows for Copy link, Pin and Mark unread. */
+export interface CrewmateRowActions {
+  /** The thread's slot, which Copy link names. */
+  slot: string
+  isPinned: (mid: string) => boolean
+  onTogglePin: (mid: string, ts: string, role: 'user' | 'assistant', content: string) => void
+  /** Open the Pins tab, from a pinned message's mark. */
+  onShowPins?: () => void
+  markedReply?: UnreadFrom
+  onToggleUnread: (ts: string, mid?: string) => void
+}
+
+/** The Copy link and Pin props of one row in a Bot's chat. A row with no
+ *  stored `ts` or `mid` cannot be found again, so it offers neither Pin nor
+ *  Mark unread; a streaming reply offers neither. */
+function crewmateRowProps(m: ChatMessage, ra: CrewmateRowActions | undefined, role: 'user' | 'assistant') {
+  const ts = m.ts
+  if (!ra || !ts) return {}
+  const mid = threadMidOf(m)
+  const finished = m.role !== 'streaming'
+  return {
+    slotKey: ra.slot,
+    pinned: mid ? ra.isPinned(mid) : false,
+    onTogglePin: mid && finished ? () => ra.onTogglePin(mid, ts, role, m.content) : undefined,
+    onShowPins: ra.onShowPins,
+    ...(role === 'assistant' ? {
+      markedUnread: isMarkedReply(ra.markedReply, ts, mid),
+      onToggleUnread: finished ? () => ra.onToggleUnread(ts, mid) : undefined,
+    } : {}),
+  }
 }
 
 /** True when the error row at `index` is the seeded feature-request turn's own
@@ -530,9 +573,9 @@ export function createTranscriptRenderers(
   // and its `slot` names no local chat. Peek only: `slotKey` would also key the
   // card's folds, widgets and Blocked link Allow.
   const peekSlot = o.onFileOpen ? o.slot : undefined
-  const toolLine = (m: ChatMessage, ctx: MessageRenderContext) => {
+  const toolLineContent = (m: ChatMessage, ctx: MessageRenderContext) => {
     const dKey = toolDisclosureKey(m, ctx.key)
-    return ctx.row(
+    return (
       <ToolCallLine
         message={m}
         slot={o.slot}
@@ -544,10 +587,10 @@ export function createTranscriptRenderers(
         onOpenApp={o.onOpenApp}
         transcriptHot={o.transcriptHot}
         crewItemsOverlay={o.crewItemsOverlay}
-      />,
-      true,
+      />
     )
   }
+  const toolLine = (m: ChatMessage, ctx: MessageRenderContext) => ctx.row(toolLineContent(m, ctx), true)
   // Narrowed once here so the crewmate entry below can close over a definite
   // identity instead of re-asserting `o.crewmate` inside its render.
   const crewmate = o.crewmate
@@ -608,12 +651,11 @@ export function createTranscriptRenderers(
     },
     {
       // The main chat's one "You paused the crew" row (conductor mode Pause all).
+      // A card row when it counts dropped work: a Bot's own chat draws no notice row.
       id: 'crew_paused_notice',
-      roles: ['notice'],
+      roles: ['notice', CARD_ROLE],
       match: m => m.meta?.kind === 'crew_paused_notice',
-      render: (m, ctx) => ctx.row(
-        <CrewPausedNoticeCard key={ctx.key} stopped={Number(m.meta?.stopped) || 0} bot={m.meta?.bot === true} />,
-      ),
+      render: (m, ctx) => ctx.row(<CrewPausedNoticeCard key={ctx.key} meta={m.meta} />),
     },
     {
       // The row a restart leaves on a chat it took Trust or Reads from, with
@@ -669,6 +711,46 @@ export function createTranscriptRenderers(
     //    grouping logic uses, so a launch card and TurnBlock can never
     //    disagree about whether a row is a launch. ──
     {
+      // The gateway's KAS workflow turn markers (reconnect / observe):
+      // machinery rows, drawn as one quiet notice instead of a user bubble.
+      // It is a `user` row, so a crewmate's chat draws its time line as the
+      // `user` entry below does.
+      id: 'kas_turn_marker',
+      roles: ['user'],
+      match: m => parseKasTurnMarker(m) !== null,
+      render: (m, ctx) => {
+        const marker = parseKasTurnMarker(m)
+        return marker ? (crewmate ? withTimeBreak : keepNode)(m, ctx, ctx.row(<KasTurnMarkerRow key={ctx.key} marker={marker} />, true)) : null
+      },
+    },
+    {
+      // The gateway's KAS run-end / step-note rows (role 'notice', carrying
+      // meta.kas_event): drawn as one localized notice line (gap 10). Only a
+      // notice: a person's own row is never drawn as the gateway's words.
+      id: 'kas_event_marker',
+      roles: ['notice'],
+      match: m => parseKasEventMarker(m) !== null,
+      render: (m, ctx) => {
+        const marker = parseKasEventMarker(m)
+        return marker ? ctx.row(<KasEventMarkerRow key={ctx.key} marker={marker} />, true) : null
+      },
+    },
+    {
+      // KAS's own run_workflow (agent.kas_workflows): the run's live card,
+      // with its steps, controls and approvals, where the launch happened.
+      id: 'kas_run_workflow_tool',
+      roles: ['tool'],
+      match: m => isKasRunWorkflowTool(m),
+      render: (m, ctx) => {
+        const workflowId = extractKasWorkflowId(m)
+        if (!workflowId) return toolLine(m, ctx)
+        return ctx.row(
+          <KasInlineRunCard key={ctx.key} workflowId={workflowId} fallback={toolLineContent(m, ctx)} />,
+          true,
+        )
+      },
+    },
+    {
       id: 'workflow_run_tool',
       roles: ['tool'],
       match: m => isToolCallRow(m.content) && isWorkflowRunTool(m),
@@ -688,6 +770,32 @@ export function createTranscriptRenderers(
         const launch = extractSpawnRunLaunch(m)
         if (!launch) return toolLine(m, ctx)
         return ctx.row(<SubagentRunCard key={ctx.key} launch={launch} slot={o.slot ?? ''} />, true)
+      },
+    },
+    {
+      // KAS's other workflow tools (validate / inspect / update / save / send):
+      // a compact line with a verdict badge and an Open-run link, instead of the
+      // generic tool pill (gap 26). run_workflow is handled above and wins.
+      id: 'kas_workflow_tool_line',
+      roles: ['tool'],
+      match: m => isToolCallRow(m.content) && kasWorkflowToolKind(m) !== null,
+      render: (m, ctx) => {
+        const kind = kasWorkflowToolKind(m)
+        if (!kind) return toolLine(m, ctx)
+        // The same key as the generic line's: either draws this one tool row.
+        const dKey = toolDisclosureKey(m, ctx.key)
+        return ctx.row(
+          <KasWorkflowToolLine
+            key={ctx.key}
+            message={m}
+            kind={kind}
+            fallback={toolLineContent(m, ctx)}
+            disclosure={o.toolDisclosure?.[dKey]}
+            disclosureKey={dKey}
+            onDisclosureChange={o.onToolDisclosureChange}
+          />,
+          true,
+        )
       },
     },
     {
@@ -917,6 +1025,7 @@ export function createTranscriptRenderers(
               // the action row sits to the right of the bubble.
               hideTimestamp: true,
               actionsBeside: true,
+              ...crewmateRowProps(m, o.rowActions, 'assistant'),
             })
             if (bubble === null) return null
             return withTimeBreak(m, ctx, ctx.row(
@@ -1163,6 +1272,7 @@ export function createTranscriptRenderers(
                 onQuoteMessage={quoteMessageFor(m, ctx, 'user')}
                 onJumpToQuote={ctx.onJumpToQuote}
                 onJumpToQuotedText={ctx.onJumpToQuotedText}
+                {...(crewmate ? crewmateRowProps(m, o.rowActions, 'user') : {})}
               />
               {o.slot && o.queuedSend && m.ts && m.ts === o.queuedSend.ts && (
                 <QueuedSendLabel

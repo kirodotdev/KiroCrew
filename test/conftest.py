@@ -238,12 +238,14 @@ from conftest_opt_in import (  # noqa: E402,F401 -- bound for pytest and importe
     make_escaping_link,
     named_cron_caller,
     no_ambient_kiro_api_key,
+    no_disk_sync,
     nonbundled_python_with_user_site,
     nonbundled_python_without_user_site,
     opened,
     plant_day_link,
     posix_test_shell,
     rss_runtimes_read_under_ceiling,
+    sessions_hold_their_runtimes,
     short_sock_dir,
     umask_022,
 )
@@ -361,10 +363,12 @@ from conftest_resets_acp import (  # noqa: E402,F401 -- bound for pytest and imp
     _isolate_kas_model_catalog_recording,
     _kas_projection_relays_no_runner_auth_env,
     _no_request_limit_gate,
+    _reset_given_up_engines,
     _reset_kas_agent_config_error_reports,
     _reset_kas_parent_notes,
     _reset_kas_secret_storage_unknown_kind_warnings,
     _reset_kas_skill_facts,
+    _reset_last_seen_costs,
     _reset_live_requested_auto_clients,
     _reset_mcp_reinject_load_timed_out,
     _reset_seed_provenance,
@@ -402,7 +406,9 @@ from conftest_resets_apps import (  # noqa: E402,F401 -- bound for pytest and im
     _reset_app_event_runs,
 )
 from conftest_resets_artifacts import _forget_artifact_creation_marks  # noqa: E402,F401
+from conftest_resets_artifacts import _forget_masked_artifact_bodies  # noqa: E402,F401
 from conftest_resets_aws_vend import _fresh_aws_vend_state  # noqa: E402,F401
+from conftest_resets_background_pools import _reset_background_pools  # noqa: E402,F401
 from conftest_resets_bot_chat import _fresh_bot_chat_app_tools_state  # noqa: E402,F401
 from conftest_resets_bot_messaging import _forget_running_bot_messaging  # noqa: E402,F401
 from conftest_resets_bot_wake import _reset_grant_wake_slots  # noqa: E402,F401
@@ -410,10 +416,12 @@ from conftest_resets_browser_host_vet import (  # noqa: E402,F401 -- bound for p
     _no_browser_host_lookups,
 )
 from conftest_resets_browser_windows import _fresh_browser_windows  # noqa: E402,F401
+from conftest_resets_bundled_audit_vet import _forget_kept_bundled_audit_allows  # noqa: E402,F401
 from conftest_resets_channel_host import _forget_channel_host_start  # noqa: E402,F401
 from conftest_resets_channel_settings import _forget_channel_settings_build  # noqa: E402,F401
 from conftest_resets_channel_titles import _forget_channel_title_skips  # noqa: E402,F401
 from conftest_resets_chat_slot_crew_log import _fresh_chat_slot_crew_log_budgets  # noqa: E402,F401
+from conftest_resets_chat_workflow_launch import _fresh_workflow_launch_picks  # noqa: E402,F401
 from conftest_resets_child_watcher import _forget_attached_child_watcher  # noqa: E402,F401
 from conftest_resets_claude_program import _forget_found_claude  # noqa: E402,F401
 from conftest_resets_command_line_unread import (  # noqa: E402,F401 -- bound for pytest
@@ -517,6 +525,7 @@ from conftest_resets_discord import (  # noqa: E402,F401 -- bound for pytest and
     _forget_discord_component_registries,
     _forget_discord_intent_answers,
 )
+from conftest_resets_duplex_nova import _forget_nova_sign_ins  # noqa: E402,F401
 from conftest_resets_essential_delivery import (  # noqa: E402,F401 -- bound for pytest
     _forget_retained_essential_receipts,
 )
@@ -537,6 +546,7 @@ from conftest_resets_git_coord import _drop_held_git_output_reads  # noqa: E402,
 from conftest_resets_governance_fallback import (  # noqa: E402,F401 -- bound for pytest and importers
     _no_declared_fallback_recorded_yet,
 )
+from conftest_resets_held_text import _reset_held_texts  # noqa: E402,F401
 from conftest_resets_history_archive import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_history_archive_segment_memo,
 )
@@ -645,6 +655,7 @@ from conftest_resets_remote_dispatch import (  # noqa: E402,F401 -- bound for py
     _forget_remote_crew_versions,
 )
 from conftest_resets_remote_share import _reset_remote_mcp_shares  # noqa: E402,F401
+from conftest_resets_remote_woken import _forget_remote_woken_bots  # noqa: E402,F401
 from conftest_resets_required_harness import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_required_harness_session_picks,
 )
@@ -654,6 +665,7 @@ from conftest_resets_restart_resume import (  # noqa: E402,F401 -- bound for pyt
     _reset_restart_pending_holds,
 )
 from conftest_resets_result_tool import _forget_result_tools  # noqa: E402,F401
+from conftest_resets_run_dirs import _reset_deferred_work_dir_reclaims  # noqa: E402,F401
 from conftest_resets_run_scope import _fresh_run_cleanups_in_flight  # noqa: E402,F401
 from conftest_resets_sandbox import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_first_policy_reads,
@@ -674,6 +686,7 @@ from conftest_resets_scratch import (  # noqa: E402,F401 -- bound for pytest and
     _forget_unsaveable_scratch_trees,
     _fresh_released_sessions_warning,
     _fresh_update_ownership,
+    _no_unreadable_host_processes,
     _reset_kept_tree_warnings,
     _reset_stripped_quarantine_trees,
 )
@@ -723,6 +736,7 @@ from conftest_resets_slot_save import (  # noqa: E402,F401 -- bound for pytest a
 )
 from conftest_resets_source_providers import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_not_a_pull_request_answers,
+    _fresh_source_titles,
 )
 from conftest_resets_spawn_call_receipts import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_spawn_call_receipts,
@@ -948,7 +962,12 @@ def _empty_spawned_child_attribution(_floor_monkeypatch):
     if module is not None and hasattr(module, "_spawned_children"):
         _floor_monkeypatch.setattr(module, "_spawned_children", weakref.WeakKeyDictionary())
         _floor_monkeypatch.setattr(module, "_spawned_sessions", {})
+        _floor_monkeypatch.setattr(module, "_retiring_adopted", {})
+        _floor_monkeypatch.setattr(module, "_verified_adopted", {})
         _floor_monkeypatch.setattr(module, "_spawned_job_roots", {})
+    shared = sys.modules.get("kiro_crew.dashboard.app_backend_pass")
+    if shared is not None:
+        _floor_monkeypatch.setattr(shared, "_last", None)
 
 
 @per_test_guard
@@ -1570,6 +1589,7 @@ def gateway_posts(request, _floor_monkeypatch):
     from kiro_crew import mcp_core, remote_turn
 
     _floor_monkeypatch.setattr(remote_turn, "_gateway_holds_a_record", lambda: False)
+    _floor_monkeypatch.setattr(remote_turn, "_gateway_limits", lambda _key: False)
     if getattr(request.module, "__name__", "") in _REAL_MCP_POST_MODULES:
 
         def _refuse_network(*args, **kwargs):

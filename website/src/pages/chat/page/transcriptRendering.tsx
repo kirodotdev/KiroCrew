@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Clock, AppWindow, Webhook } from 'lucide-react'
 import type { MessageQuoteRole, MessageQuote } from '../../../chat-core/composer/messageQuote'
 import type { ChatMessage, ChatSlot } from '../../../types'
-import { isAuthRequired, type CapabilityFix, type FreshSessionState, type RepairImagesState } from '../ErrorCard'
+import { isAuthRequired, type CapabilityFix, type FreshSessionState, type RepairImagesState } from '../errorCardKinds'
 import { isKasSignedOut } from '../gatewayNotice'
 import { signedInNow } from '../../developer/kiroSignInState'
 import { KIRO_SIGN_IN_NOTICE_POLL_MS } from '../../../components/KiroSignInNotice'
@@ -53,13 +53,13 @@ import type { ChatConfig } from '../ChatSettings'
 import type { ParsedSubagentCompletion } from '../../../lib/subagentCompletion'
 import type { PrivateForkMemoryMode } from '../../../utils/forkMemoryModes'
 import TurnBlock from '../TurnBlock'
-import { RowLiveCards } from '../ComputerUseLiveCard'
+import { RowLiveCards } from '../lazyLiveCards'
 import type { TurnLive } from '../turnLiveCards'
 import { i18nT } from '../../../i18n/t'
 import { fmtMessageTime, fmtMessageTimeFull } from '../messageTime'
 import { quoteMarkRef } from '../quotedReply'
 import { useTranscriptPainted } from './transcriptPainted'
-import type { RefusedPressAction } from './turnActions'
+import type { RefusedPressAction } from '../refusedPressTitles'
 import { usePersistedBool } from '../../../hooks/usePersistedBool'
 import { continuesAuthorRun } from '../../../api/sharedCrewUi'
 import { admissionFields, useQueuedLabel } from '../shared-crew/useQueuedLabel'
@@ -68,7 +68,9 @@ import { answersDecisionCard } from '../../../utils/decisionCardAnswer'
 import { useEditRuleViewer } from '../../../hooks/sharedCrew/useSharedCrew'
 import type { SteerRetractAction, SteerRetractRefusalNotice } from '../../../hooks/useSteerRetract'
 import { isToolCallRow } from '../../../lib/toolRowContract'
-import { isMarkedReply, type ReplyUnreadMark } from './replyUnreadMark'
+import { kasRewindGuard, type KasRewindRun } from '../../../components/workflows/kas/kasRewindGuard'
+import { mergeRuns, useKasChatRuns, useKasLiveRuns, useKasState } from '../../../components/workflows/kas/useKasWorkflows'
+import { isMarkedReply, type ReplyUnreadMark } from '../replyUnreadMark'
 
 /** ChatPage's tool rows derive their auto-denied state inside ToolCallLine;
  *  the registry default that reads this set is never reached here. Frozen and
@@ -385,6 +387,24 @@ export function useTranscriptRendering({
     () => (activeSlot ? { slotId: activeSlot, agentName: editSkillAgent, project: editSkillProject } : undefined),
     [activeSlot, editSkillAgent, editSkillProject],
   )
+  // Kiro Workflows runs this chat started, for the Edit & resend guard (gap 3):
+  // an edit is refused while a run started from that message or after it is
+  // live, and carries a note once they have all ended. With the switch off it
+  // holds while a run goes on (`useKasLiveRuns`), as the gateway refuses the
+  // edit then too; only the live state is read there. Narrowed to a string key
+  // of (start, ended) pairs so a state re-read that changes nothing else does
+  // not re-render every message row.
+  const { shown: kasRunsShown, stopOnly: kasStopOnly } = useKasLiveRuns()
+  const kasState = useKasState(kasRunsShown)
+  const kasListed = useKasChatRuns(activeSlot, kasRunsShown && !kasStopOnly)
+  const kasRewindKey = useMemo(() => {
+    if (!kasRunsShown || !activeSlot) return '[]'
+    const rows = mergeRuns(kasState.data?.runs ?? [], kasListed.data?.runs)
+      .filter(r => r.slotKey === activeSlot)
+      .map(r => ({ slotKey: r.slotKey, createdAt: r.createdAt, status: r.status }))
+    return JSON.stringify(rows)
+  }, [kasRunsShown, activeSlot, kasState.data, kasListed.data])
+  const kasRewindRuns = useMemo(() => JSON.parse(kasRewindKey) as KasRewindRun[], [kasRewindKey])
 
   // Row action handlers that never change identity. Their sources are rebuilt on
   // every chunk flush (handleEditResend and handleRegenerate close over
@@ -485,6 +505,8 @@ export function useTranscriptRendering({
               timestampTitle={msgTimeFull}
               renderContent={renderUserContentCb}
               canEdit={!slotRunning && !regenerating && !!activeSlot && !activeSlotRemoteBound && mayEdit(editViewer, m.meta as Record<string, unknown> | undefined) && !answersDecisionCard(m.meta)}
+              editBlockedReason={kasRewindGuard(kasRewindRuns, activeSlot, m.ts) === 'blocked' ? i18nT('pages.chat.userMessage.edit_blocked_workflow') : undefined}
+              editNote={kasRewindGuard(kasRewindRuns, activeSlot, m.ts) === 'ended' ? i18nT('pages.chat.userMessage.edit_workflow_not_undone') : undefined}
               slotRunning={slotRunning}
               showQueuedSend={queuedLabel.row === i}
               admissionQueued={admissionQueued}
@@ -652,7 +674,7 @@ export function useTranscriptRendering({
       bubble,
     ])
     return { renderers, fallback: bubble }
-  }, [editViewer, slotRunning, handleFileOpen, handleArtifactOpen, selectSessionTab, sessionTitles, forkPoints, connected, handleFork, handleForkWithModel, handleForkWithMemoryMode, handleForkInWorktree, forkWorktreeOffered, forkWorktreeName, forkWorktreeParent, forkWorktreeProject, activeSlotMemoryMode, forkDirectionChoice, forkHasLaterMessages, handleQuote, handleAsk, stableJumpToQuote, stableQuoteJumpFor, quoteMark, chatConfig, copyOnSelect, activeSlot, regenerating, replacingMids, firstNewReplyIdx, newReplyStarted, activeSlotRemoteBound, stableRegenerate, stableEditResend, rowHandlersFor, editLast, handleEditConsumed, slotHasMore, loadingOlder, cursorIsForActiveSlot, slotOldestIndex, handleLoadEarlier, renderUserContentCb, highlightTs, landedTs, jumpMid, activeSlotTitle, queuedLabel, admissionQueued, mode, embedded, popout, handleOpenDiff, planTaskId, artifactPaths, automationId, toolDisclosure, setToolDisclosureFor, linkPreviewsOn, socialShareOn, voiceRecoverySlot, handleSubagentPanelOpen, isPinned, markedReply, offersUnread, handleShowPins, showRefusedPress, transcriptHot, crewItemsOverlay, revealAppInPanel, continuable, interrupted, continuing, handleContinue, openModelPickerFromError, openDefaultModelSetting, openKiroSignIn, kiroSignedIn, kasStatusError, kasStatusOutage, framed, openMemberCapabilities, setProject, openProjectPickerFromError, projectSwitchOff, openTurnLimitSetting, handleFreshSession, freshSession, handleRepairImages, repairImages, handleFolderOpen, handleSpeak, handleApplyPlan, mcpAppPanel, redactionCoachTs, setAutomationOpen, farmPassRef, messagesRef, handleSteerAction, steerActionPending, steerActionRefusals, steerActionRequestFailures, handleOpenCrewTab, editSkillPicker])
+  }, [editViewer, slotRunning, handleFileOpen, handleArtifactOpen, selectSessionTab, sessionTitles, forkPoints, connected, handleFork, handleForkWithModel, handleForkWithMemoryMode, handleForkInWorktree, forkWorktreeOffered, forkWorktreeName, forkWorktreeParent, forkWorktreeProject, activeSlotMemoryMode, forkDirectionChoice, forkHasLaterMessages, handleQuote, handleAsk, stableJumpToQuote, stableQuoteJumpFor, quoteMark, chatConfig, copyOnSelect, activeSlot, regenerating, replacingMids, firstNewReplyIdx, newReplyStarted, activeSlotRemoteBound, stableRegenerate, stableEditResend, rowHandlersFor, editLast, handleEditConsumed, slotHasMore, loadingOlder, cursorIsForActiveSlot, slotOldestIndex, handleLoadEarlier, renderUserContentCb, highlightTs, landedTs, jumpMid, activeSlotTitle, queuedLabel, admissionQueued, mode, embedded, popout, handleOpenDiff, planTaskId, artifactPaths, automationId, toolDisclosure, setToolDisclosureFor, linkPreviewsOn, socialShareOn, voiceRecoverySlot, handleSubagentPanelOpen, isPinned, markedReply, offersUnread, handleShowPins, showRefusedPress, transcriptHot, crewItemsOverlay, revealAppInPanel, continuable, interrupted, continuing, handleContinue, openModelPickerFromError, openDefaultModelSetting, openKiroSignIn, kiroSignedIn, kasStatusError, kasStatusOutage, framed, openMemberCapabilities, setProject, openProjectPickerFromError, projectSwitchOff, openTurnLimitSetting, handleFreshSession, freshSession, handleRepairImages, repairImages, handleFolderOpen, handleSpeak, handleApplyPlan, mcpAppPanel, redactionCoachTs, setAutomationOpen, farmPassRef, messagesRef, handleSteerAction, steerActionPending, steerActionRefusals, steerActionRequestFailures, handleOpenCrewTab, editSkillPicker, kasRewindRuns])
 
   const showSectionMarkers = useChatSetting('showSectionMarkers')
   const renderMessage = useCallback((i: number, m: ChatMessage) => {

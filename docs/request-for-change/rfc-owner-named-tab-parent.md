@@ -1,5 +1,6 @@
 ---
 title: An owner-named tab parent — nest a tab in the sidebar without giving its parent any reach
+summary: "Accepted 2026-12-14 by maintainer iamwhatever, who approved and merged [#48697](https://github.com/kirodotdev/KiroCrew/pull/48697). Phase 1 (record and nest) is built in [#54479](https://github.com/kirodotdev/KiroCrew/pull/54479); Phase 2 (survive a restart) is not. Verified before Phase 1 at `7d9ab02898`: `POST /api/chat/slots` (`dashboard/chat_api/slot_create.py` `api_chat_slot_create`) reads no parent, and `_created_by` is both the sidebar's nesting source and session control's reach record (`_created_by_other`). Proposes an owner-only `parent` on that route, stored as `_nest_parent`, read only by `lineage_parents`, and checked against the crew log on restore. Tracks [#48348](https://github.com/kirodotdev/KiroCrew/issues/48348)"
 status: accepted
 author: rnoack1
 created: 2026-12-07

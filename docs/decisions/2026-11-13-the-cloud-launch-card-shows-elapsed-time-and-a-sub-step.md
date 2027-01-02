@@ -1,5 +1,6 @@
 # The cloud launch card shows elapsed time and a sub-step while a crew installs
 
+Summary: While a cloud crew installs, the launch card and "Setting up" row show the time since Launch ("Past the 6-minute estimate" on a built-in job past 6 minutes) and a "Creating the instance…" / "Installing Kiro Crew on the instance…" sub-step.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-13
 

@@ -42,6 +42,7 @@ sys.path.insert(0, str(KAS_REAL))
 
 import engine_root  # noqa: E402
 import fake_service  # noqa: E402
+import scenario_oauth  # noqa: E402
 import scenario_registry  # noqa: E402
 
 #: The driver's own bounds add up to about 570 s (spawn, session, turn, kill), and
@@ -285,6 +286,39 @@ def test_a_loaded_session_keeps_its_history_and_its_tools(tmp_path_factory):
     assert run["env_raw_value_files"] == [], run["env_raw_value_files"]
     assert not run["env_raw_value_in_requests"], "the raw value reached a request to the fake"
     assert run["stop_reason"] == "end_turn", run
+    assert "shutdown_error" not in run, run["shutdown_error"]
+    assert run["net_node"] == [] and run["net_py"] == [], (run["net_node"], run["net_py"])
+    assert run["unexpected"] == [], run["unexpected"]
+
+
+@pytest.mark.real_adapter
+def test_a_remote_server_signs_in_with_the_declared_oauth_client(tmp_path_factory):
+    """Scenario b: a remote server answers 401; Crew's sign-in hands the session the
+    consent URL with the declared client id, scope and redirect URI; after the browser
+    step the engine lists the server's tools with the issued token and Crew stores it."""
+    run = _run(tmp_path_factory, "oauth")
+    assert run["ok"], run.get("traceback") or run.get("error")
+    assert run["sign_in_started"], "Crew refused to start the sign-in"
+    assert run["unauthorized_mcp"] > 0, "the engine never met the server's 401"
+    assert run["consent_url"], "no consent URL reached the session"
+    gate = run["gate"]
+    assert gate.get("raw_refused") is True, gate
+    assert gate.get("https_refused_unapproved") is True, gate
+    assert gate.get("approval_recorded") is True, gate
+    assert gate.get("https_refused_approved") is False, gate
+    assert run["authorize_client_id"] == scenario_oauth.CLIENT_ID, run["authorize_client_id"]
+    assert run["authorize_scope"] == scenario_oauth.SCOPE, run["authorize_scope"]
+    assert run["authorize_redirect_as_declared"], run["authorize_redirect_uri"]
+    assert run["authorize_challenge_method"] == "S256", run["authorize_challenge_method"]
+    assert run["authorize_requests"] == 1, run["authorize_requests"]
+    assert run["authorize_has_state"] and run["authorize_has_challenge"], run["consent_url"]
+    assert run["callback_status"] == 200, run
+    assert run["token_statuses"] == [200], run["token_statuses"]
+    assert run["token_client_ids"] == [scenario_oauth.CLIENT_ID], run["token_client_ids"]
+    assert run["signed_in_list"], run["signed_in_rpcs"]
+    assert any(f.endswith("/secrets.enc") for f in run["grant_files"]), run["grant_files"]
+    assert run["node_guard_loaded"] > 0, "the Node guard never loaded in the engine"
+    assert run["placeholder_bearer_everywhere"], "a call was signed with something else"
     assert "shutdown_error" not in run, run["shutdown_error"]
     assert run["net_node"] == [] and run["net_py"] == [], (run["net_node"], run["net_py"])
     assert run["unexpected"] == [], run["unexpected"]

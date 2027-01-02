@@ -193,10 +193,13 @@ def flag_card_mark(event: Any) -> dict[str, str]:
     """The card fields of a call Kiro Agent flagged, whatever else holds it; ``{}`` for any
     other. ``safety_flagged`` says that it did, for every card. ``safety_flag_reason`` is why,
     in the engine's words, which quote the call: for the chat's own cards alone."""
-    line = flagged(event)
-    if not line:
-        return {}
-    return {"safety_flagged": "1", "safety_flag_reason": line.removeprefix(_FLAG_LEAD)}
+    mark = flagged_mark(event)
+    return mark and {**mark, "safety_flag_reason": flagged(event).removeprefix(_FLAG_LEAD)}
+
+
+def flagged_mark(event: Any) -> dict[str, str]:
+    """:func:`flag_card_mark` without why, for a card outside the call's own chat."""
+    return {"safety_flagged": "1"} if flagged(event) else {}
 
 
 async def soft_card_mark(

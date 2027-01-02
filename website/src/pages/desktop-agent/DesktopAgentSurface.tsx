@@ -55,6 +55,7 @@ import { FACE_CHANGE } from './desktopAgentMotion'
 import { AWAY_ATTR } from '../../components/pressArm'
 import { ACTS, actOf } from './desktopAgentActs'
 import { useFirstClick } from './DesktopAgentHide'
+import type { KeysStillHere } from './useKeysBack'
 
 /** A fade the surface started. One it takes back is cancelled, never stopped:
  *  framer-motion's `stop` writes the value it sampled back to the element on
@@ -228,13 +229,15 @@ export interface DesktopAgentSurfaceProps {
   onOpen?: () => void
   /** Gives the field the keys. */
   onWrite?: () => void
+  /** Whether the click that brings the keys to the panel is a click as any other. */
+  keysStillHere?: KeysStillHere
   /** Told in every commit, before a paint, whether the face is in view: not
    *  while it waits for the window's room. */
   onShow?: (shown: boolean) => void
   children: ReactNode
 }
 
-export default function DesktopAgentSurface({ face, fit, still, onOpen, onWrite, onShow, children }: DesktopAgentSurfaceProps) {
+export default function DesktopAgentSurface({ face, fit, still, onOpen, onWrite, keysStillHere, onShow, children }: DesktopAgentSurfaceProps) {
   const surface = useRef<HTMLDivElement | null>(null)
   const layer = useRef<HTMLDivElement | null>(null)
   const swap = useRef<FaceSwap | null>(null)
@@ -338,7 +341,7 @@ export default function DesktopAgentSurface({ face, fit, still, onOpen, onWrite,
     const el = copy && !under?.closest('[data-desktop-agent-icon]') ? controlAt(copy.node, x, y)?.el : under?.closest(ACTS)
     return el ? actOf(el) : null
   }, [])
-  useFirstClick(actAt, { open: onOpen, ask: onOpen, write: onWrite })
+  useFirstClick(actAt, { open: onOpen, ask: onOpen, write: onWrite }, keysStillHere)
 
   // The keyboard's half of `pressCopy`: a face nobody sees yet is reached by
   // neither Tab, wherever the keys are, nor a key's click (its `detail` is 0; a

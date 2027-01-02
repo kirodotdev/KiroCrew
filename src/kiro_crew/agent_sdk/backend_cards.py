@@ -235,6 +235,11 @@ NOTE_CREW_COMMAND_CHANNEL = "crew_command_channel"
 #: The auth declaration, rather than a membership set, decides a line.
 _FROM_AUTH_DECLARATION = "auth_declaration"
 
+#: This process's own answer for member session control, rather than a set alone,
+#: informs a line: ``backends.member_dispatch_backends()``, which is its set plus the
+#: backend that mounts it only while an agent socket is served. Asked on every call.
+_FROM_MEMBER_DISPATCH_HERE = "member_dispatch_backends"
+
 
 @dataclass(frozen=True)
 class _LineSpec:
@@ -271,7 +276,12 @@ USER_FACING_LINES: Tuple[_LineSpec, ...] = (
     # none of Crew's agent spec, so a line keyed on it would hand codex this claim
     # by the wrong route.
     _LineSpec(LINE_CREW_TOOLS, ("ACP_BACKENDS_SESSION_MCP_ARRAY", "ACP_BACKENDS_KIRO_FAMILY")),
-    _LineSpec(LINE_MEMBER_THREAD_TOOLS, ("ACP_BACKENDS_MEMBER_DISPATCH",)),
+    # The set, and what mounts beside it in this process: a backend that holds session
+    # control only while the gateway serves an agent socket reads available then, and
+    # not where none is served, where a Bot's chat on it mounts nothing.
+    _LineSpec(
+        LINE_MEMBER_THREAD_TOOLS, ("ACP_BACKENDS_MEMBER_DISPATCH", _FROM_MEMBER_DISPATCH_HERE)
+    ),
     _LineSpec(LINE_SIDE_CHAT_TOOLS, ("ACP_BACKENDS_SIDE_READONLY",)),
     # Three verbs carry a user's mid-turn message: kiro-cli's ``_session/steer``,
     # codex-acp's ``_session/steering``, and opencode's second ``session/prompt``
@@ -456,6 +466,10 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "same as ACP_BACKENDS_MEMBER_DISPATCH's, and the member-thread-tools line "
         "already answers for that one, so a card line here would repeat a claim the "
         "reader has read one line earlier and tell them nothing a harness differs on. "
+        "The one harness that line names beyond the set (strands, where the gateway "
+        "serves an agent socket) "
+        "mounts session control without a panel, until the goal server this set also "
+        "mounts has a credential under the credential mask. "
         "The set exists so the DECISION is opted into per capability (harness-parity "
         "H6) rather than inherited from session control; if the two memberships ever "
         "diverge, that divergence is what earns a line"
@@ -1274,6 +1288,10 @@ def _holds(backend: str, spec: _LineSpec) -> bool:
             if declaration_for(backend) is UNKNOWN_AGENT_AUTH:
                 continue
             if signs_in_separately(backend):
+                return True
+            continue
+        if name == _FROM_MEMBER_DISPATCH_HERE:
+            if backend in backends.member_dispatch_backends():
                 return True
             continue
         if backend in _membership(name):

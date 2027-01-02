@@ -1,5 +1,6 @@
 # A global MCP config's switch-off holds over an agent's own declaration on KAS
 
+Summary: On KAS, a server a global MCP config such as `~/.kiro/settings/mcp.json` switches off stays off even when an agent's own file declares it, and the chat's start notice names it for an agent whose `tools` asks for it.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-21
 

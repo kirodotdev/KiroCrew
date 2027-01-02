@@ -840,16 +840,19 @@ def test_the_card_counts_the_files_past_the_first_five(tmp_path: Any) -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_summary_line_does_not_count_against_the_call_cap(tmp_path: Any) -> None:
+async def test_the_summary_line_does_not_count_against_the_call_cap(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import threading
 
     from kiro_crew.browser_harness import upload
 
     # A call just under the cap as written; the summary line then takes the card past it.
-    first = tmp_path / ("a" * 150 + ".png")
+    first = tmp_path / "a.png"
     first.write_bytes(b"x")
     probe = str(tmp_path / "b.png")
     base = len(card._shown("upload", {"ref": "e4", "path": [str(first), probe]}))
+    monkeypatch.setattr(card, "SHOWN_MAX", base + 100)  # two names can not reach the real one
     second = tmp_path / ("b" * (1 + card.SHOWN_MAX - 5 - base) + ".png")
     second.write_bytes(b"x")
     args = {"ref": "e4", "path": [str(first), str(second)]}

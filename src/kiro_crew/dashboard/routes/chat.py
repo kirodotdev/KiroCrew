@@ -46,6 +46,7 @@ from kiro_crew.dashboard.handlers.source_providers import (
     api_pull_request_status_refresh,
     api_pull_request_submit_review,
     api_pull_request_unresolve,
+    api_source_title,
 )
 from kiro_crew.dashboard.handlers.worktree import api_worktree_create
 from kiro_crew.dashboard.remote_dispatch_headroom import api_chat_headroom
@@ -103,6 +104,13 @@ async def api_chat_slot_work_item_patch(request: web.Request) -> web.Response:
     return await remote_work_item.api_chat_slot_work_item_patch(request)
 
 
+async def api_chat_slot_workflow_launch(request: web.Request) -> web.Response:
+    """A chat's Use workflows pick, imported on first use, never at boot."""
+    from kiro_crew.dashboard.handlers import chat_workflow_launch
+
+    return await chat_workflow_launch.api_chat_slot_workflow_launch(request)
+
+
 def register(app: web.Application) -> None:
     """Register the chat routes on *app*."""
     # Chat
@@ -121,6 +129,7 @@ def register(app: web.Application) -> None:
     app.router.add_post("/api/source/pull-request/submit-review", api_pull_request_submit_review)
     app.router.add_post("/api/source/issue", api_issue_source)
     app.router.add_post("/api/source/issues", api_issue_search)
+    app.router.add_post("/api/source/title", api_source_title)
     app.router.add_post("/api/source/contributors", api_app_contributors)
     # Remote-dispatch preview: this crew's headroom for a conductor elsewhere.
     # Owner only; 404 while work_ledger.remote_dispatch is off.
@@ -254,6 +263,7 @@ def register(app: web.Application) -> None:
     app.router.add_post("/api/chat/slots/{slot}/fast", chat.api_chat_slot_fast_mode)
     app.router.add_post("/api/chat/slots/{slot}/auto-mode", chat.api_chat_slot_auto_mode)
     app.router.add_post("/api/chat/slots/{slot}/approve-for-me", chat.api_chat_slot_approve_for_me)
+    app.router.add_post("/api/chat/slots/{slot}/workflow-launch", api_chat_slot_workflow_launch)
     app.router.add_put("/api/chat/slots/{slot}/steering", api_chat_slot_steering_switch)
     app.router.add_post("/api/chat/slots/{slot}/workspace", chat.api_chat_slot_workspace)
     app.router.add_post("/api/chat/slots/{slot}/reload", chat.api_chat_slot_reload)

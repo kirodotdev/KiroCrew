@@ -16,6 +16,7 @@ from unittest.mock import patch
 import pytest
 
 from kiro_crew.mcp_core import _artifact_reemit_hint, _artifact_ref_link, _call_tool_inner
+from kiro_crew.mcp_shared import drive_deferred
 from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
 from kiro_crew.validation import MAX_RESPONSE_LEN, build_tool_response, sanitize_string
 
@@ -154,7 +155,7 @@ class TestArtifactReferenceLink:
                 "content": "# hi",
             },
         ):
-            result = _call_tool_inner("artifact_get", {"slug": "doc"})
+            result = drive_deferred(_call_tool_inner("artifact_get", {"slug": "doc"}))
         head, body = result.split("\n\n--- content ---\n", 1)
         assert "\nlink: [My Doc](/artifacts/doc)" in head
         # Nothing an agent could mistake for the document's last line follows it:
@@ -178,7 +179,7 @@ class TestArtifactReferenceLink:
         # text holds that line or ends in newlines.
         doc = {"slug": "doc", "name": "My Doc", "kind": "markdown", "content": content}
         with patch("kiro_crew.mcp_core._get", return_value=doc):
-            result = _call_tool_inner("artifact_get", {"slug": "doc"})
+            result = drive_deferred(_call_tool_inner("artifact_get", {"slug": "doc"}))
         _, body = result.split("\n\n--- content ---\n", 1)
         assert body.endswith("\n--- end content ---")
         assert body[: -len("\n--- end content ---")] == content
@@ -194,7 +195,7 @@ class TestArtifactReferenceLink:
                 "content": "<div/>",
             },
         ):
-            result = _call_tool_inner("artifact_get", {"slug": "w"})
+            result = drive_deferred(_call_tool_inner("artifact_get", {"slug": "w"}))
         # then no link form — widget round-trips via the re-emit tag
         assert ARTIFACT_ROUTE_PREFIX not in result
         assert "<mcwidget" in result
@@ -308,7 +309,7 @@ class TestArtifactReferenceLink:
                 "content": "# hi",
             },
         ):
-            result = _call_tool_inner("artifact_get", {"slug": "doc"})
+            result = drive_deferred(_call_tool_inner("artifact_get", {"slug": "doc"}))
         assert "Orphan Doc" in result
         assert f"]({ARTIFACT_ROUTE_PREFIX}" not in result
 
@@ -327,7 +328,7 @@ class TestArtifactReferenceLink:
                 "content": "# hi",
             },
         ):
-            result = _call_tool_inner("artifact_get", {"slug": "q-report"})
+            result = drive_deferred(_call_tool_inner("artifact_get", {"slug": "q-report"}))
         # then the link label has the newline collapsed to a space, keeping the
         # whole anchor on a single line so it linkifies correctly
         assert "[Quarterly Report](/artifacts/q-report)" in result
@@ -615,7 +616,7 @@ class TestArtifactGet:
                 "content": "<p>hello</p>",
             },
         ) as get:
-            result = _call_tool_inner("artifact_get", {"slug": "x"})
+            result = drive_deferred(_call_tool_inner("artifact_get", {"slug": "x"}))
         assert get.call_args.args[0] == "/api/artifacts/x"
         assert "slug: x" in result
         assert "version: 3" in result
@@ -626,10 +627,25 @@ class TestArtifactGet:
             "kiro_crew.mcp_core._get",
             return_value={"slug": "x", "name": "X", "version": 1, "content": "v1"},
         ) as get:
-            result = _call_tool_inner("artifact_get", {"slug": "x", "version": 1})
+            result = drive_deferred(_call_tool_inner("artifact_get", {"slug": "x", "version": 1}))
         assert get.call_args.args[0] == "/api/artifacts/x/versions/1"
         assert "version: 1" in result
         assert "v1" in result
+
+    @pytest.mark.parametrize("args", [{"slug": "x"}, {"slug": "x", "version": 1}])
+    def test_one_read_waits_for_a_large_body_to_mask(self, args) -> None:
+        """The gateway masks a large body once, one body at a time, which can take longer
+        than the client's usual 10 s; one read must wait for it rather than fail and retry."""
+        from kiro_crew.mcp_tools.artifacts import ARTIFACT_BODY_READ_TIMEOUT_SECS
+
+        with patch(
+            "kiro_crew.mcp_core._get",
+            return_value={"slug": "x", "name": "X", "version": 1, "content": "v1"},
+        ) as get:
+            drive_deferred(_call_tool_inner("artifact_get", args))
+        assert get.call_count == 1
+        assert get.call_args.kwargs["timeout"] == ARTIFACT_BODY_READ_TIMEOUT_SECS
+        assert ARTIFACT_BODY_READ_TIMEOUT_SECS > 10
 
     def test_redacts_credentials_in_content(self) -> None:
         with patch(
@@ -641,7 +657,7 @@ class TestArtifactGet:
                 "content": f"<p>{SAMPLE_SLACK_BOT_TOKEN}</p>",
             },
         ):
-            result = _call_tool_inner("artifact_get", {"slug": "x"})
+            result = drive_deferred(_call_tool_inner("artifact_get", {"slug": "x"}))
         # Raw credential pattern must not appear.
         assert SAMPLE_SLACK_BOT_TOKEN not in result
 
@@ -666,7 +682,7 @@ class TestArtifactGetReplyBudget:
             "content": content,
         }
         with patch("kiro_crew.mcp_core._get", return_value=doc):
-            out = _call_tool_inner("artifact_get", {"slug": "big"})
+            out = drive_deferred(_call_tool_inner("artifact_get", {"slug": "big"}))
         return out, build_tool_response(out)["content"][0]["text"]
 
     @pytest.mark.parametrize("rows", [11_000, 40_000])
@@ -845,9 +861,15 @@ class TestArtifactRevert:
             urlopen_mock.return_value.__enter__.return_value.read.return_value = (
                 b'{"slug": "doc", "version": 4}'
             )
-            result = _call_tool_inner("artifact_revert", {"slug": "doc", "target_version": 2})
-        # Step 1: GET the target version
-        get_mock.assert_called_once_with("/api/artifacts/doc/versions/2")
+            result = drive_deferred(
+                _call_tool_inner("artifact_revert", {"slug": "doc", "target_version": 2})
+            )
+        # Step 1: GET the target version, with the time a large body takes to mask
+        from kiro_crew.mcp_tools.artifacts import ARTIFACT_BODY_READ_TIMEOUT_SECS
+
+        get_mock.assert_called_once()
+        assert get_mock.call_args.args == ("/api/artifacts/doc/versions/2",)
+        assert get_mock.call_args.kwargs == {"timeout": ARTIFACT_BODY_READ_TIMEOUT_SECS}
         # Step 2: PATCH with reverted event metadata
         req = urlopen_mock.call_args.args[0]
         assert req.method == "PATCH"
@@ -863,7 +885,9 @@ class TestArtifactRevert:
     def test_revert_propagates_get_error(self) -> None:
         # If the target version doesn't exist, the GET fails and we report it.
         with patch("kiro_crew.mcp_core._get", return_value={"error": "version not found"}):
-            result = _call_tool_inner("artifact_revert", {"slug": "doc", "target_version": 99})
+            result = drive_deferred(
+                _call_tool_inner("artifact_revert", {"slug": "doc", "target_version": 99})
+            )
         assert "cannot fetch version 99" in result
 
     def test_revert_validates_target_version(self) -> None:
@@ -887,7 +911,9 @@ class TestArtifactRevert:
             urlopen_mock.return_value.__enter__.return_value.read.return_value = (
                 b'{"slug": "doc", "version": 4, "source_path": "/home/u/notes/doc.md"}'
             )
-            result = _call_tool_inner("artifact_revert", {"slug": "doc", "target_version": 2})
+            result = drive_deferred(
+                _call_tool_inner("artifact_revert", {"slug": "doc", "target_version": 2})
+            )
         assert "source_path: /home/u/notes/doc.md" in result
         # Guidance for emitting a proper diff is included so the agent
         # surfaces an operable Open file button to the user.
@@ -906,7 +932,9 @@ class TestArtifactRevert:
             urlopen_mock.return_value.__enter__.return_value.read.return_value = (
                 b'{"slug": "doc", "version": 4}'  # no source_path
             )
-            result = _call_tool_inner("artifact_revert", {"slug": "doc", "target_version": 2})
+            result = drive_deferred(
+                _call_tool_inner("artifact_revert", {"slug": "doc", "target_version": 2})
+            )
         assert "source_path" not in result
         assert "--- " not in result
 
@@ -1639,7 +1667,9 @@ class TestArtifactPatchUsesTheVerbHelper:
         )
         attempts = self._moving_gateway(monkeypatch)
 
-        result = _call_tool_inner("artifact_revert", {"slug": "doc", "target_version": 2})
+        result = drive_deferred(
+            _call_tool_inner("artifact_revert", {"slug": "doc", "target_version": 2})
+        )
 
         assert len(attempts) == 2, f"no replay: {attempts}"
         assert ":5476" in attempts[0] and ":7788" in attempts[1]

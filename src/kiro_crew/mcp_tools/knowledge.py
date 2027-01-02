@@ -336,6 +336,15 @@ def knowledge_dedup(name: str, args: dict[str, Any]) -> str:
             "(an app's grant that only reads the Bot's memory, or the gateway could "
             "not say). Run knowledge_dedup without apply to see the duplicates."
         )
+    if wait := knowledge_store.waits_for_restart(str(db_path)):
+        mcp_core.sel().log_tool_invocation(
+            session_key=mcp_core._resolve_session_key(),
+            source="mcp",
+            tool_name="knowledge_dedup",
+            outcome="waits_for_restart",
+            metadata={"apply": apply},
+        )
+        return f"Not checked -- {wait}"
     store = mcp_core.KnowledgeStore(str(db_path))
     try:
         # Only documents this caller may read are paired, so a bot neither

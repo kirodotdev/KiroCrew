@@ -8,6 +8,7 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.acp.cost_last_seen import evicted_count, last_seen_cost, note_cost_reading
 from kiro_crew.acp.provider_labels import (  # noqa: F401 - re-exported for existing importers
     PROVIDER_LABEL_ANTIGRAVITY,
     PROVIDER_LABEL_BY_BACKEND,
@@ -743,6 +744,8 @@ class JsonRpcMessage:
     #: itself (``live_source.wake_began``); 0 once a queue asked and it starts none. Not part
     #: of the wire format.
     live_turn: int | None = field(default=None, compare=False, repr=False)
+    #: Set on the stand-in for a tool result the reader dropped as oversize. Not wire.
+    output_dropped: bool = field(default=False, compare=False, repr=False)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "JsonRpcMessage":
@@ -881,6 +884,7 @@ class AcpEvent:
     #: none, and when ``stop_reason`` is the gateway's own word (a timeout, a stall, a
     #: completion it made).
     engine_stop_reason: str = field(default="", compare=False)
+    engine_cancelled: bool | None = field(default=None, compare=False)  # see types_stop
     #: Set on ``EVENT_COMPLETE`` when the turn ended in a model-side refusal.
     #: ``stop_reason`` is then always ``STOP_REASON_REFUSAL`` -- the Kiro
     #: service's ``CONTENT_FILTERED`` metadata is folded onto it here so the
@@ -944,6 +948,8 @@ class AcpEvent:
     hook_tool_output: str = ""
     #: True when ``hook_tool_output`` holds only part of the redacted result.
     hook_tool_output_cut: bool = False
+    #: True when the result was dropped as oversize and ``tool_output`` is the notice.
+    tool_output_dropped: bool = False
     #: ``(fingerprint, section)`` for every credential redacted from the result,
     #: from ``security.credential_sources.tool_output_fingerprints``. Keyed
     #: digests only: the dashboard uses them to name where a credential in a
@@ -1707,16 +1713,18 @@ class AcpPromptStats:
         own transcript, so the counter does NOT restart at zero: it carries the
         session's whole lifetime spend. A baseline measured on this same session
         (the adapter process restarted under a live client) still describes
-        that ledger and is kept. Any other baseline -- a fresh client after a
-        gateway restart, or one measured on a different session -- cannot, so
-        the next reading is adopted as the baseline instead of billed.
+        that ledger and is kept. A fresh handle in the same process starts from
+        the last reading this process saw (``cost_last_seen``). A session never
+        measured here -- after a gateway restart, or on a different session --
+        has no baseline, so the next reading is adopted instead of billed.
         """
         sid = session_id or ""
         if sid and sid == self.cost_baseline_sid and not self.cost_baseline_unknown:
             return
-        self.cost_session_usd = 0.0
+        seen = last_seen_cost(sid)
+        self.cost_session_usd = seen or 0.0
         self.cost_baseline_sid = sid
-        self.cost_baseline_unknown = True
+        self.cost_baseline_unknown = seen is None
 
     def apply_cost_cumulative(self, cumulative: float) -> None:
         """Fold a session-cumulative cost reading into the per-turn delta.
@@ -1738,12 +1746,15 @@ class AcpPromptStats:
         if self.cost_baseline_unknown:
             logger.warning(
                 "cost baseline unknown for restored session %s: adopting "
-                "cumulative $%.6f as the baseline; this reading bills $0",
+                "cumulative $%.6f as the baseline; this reading bills $0 "
+                "(%d measured sessions dropped at the cache cap so far)",
                 self.cost_baseline_sid or "(unknown)",
                 cumulative,
+                evicted_count(),
             )
             self.cost_baseline_unknown = False
             self.cost_session_usd = cumulative
+            note_cost_reading(self.cost_baseline_sid, cumulative)
             return
         delta = cumulative - self.cost_session_usd
         if delta < 0:
@@ -1757,6 +1768,7 @@ class AcpPromptStats:
             delta = 0.0
         self.cost_usd += delta
         self.cost_session_usd = cumulative
+        note_cost_reading(self.cost_baseline_sid, cumulative)
 
     def apply_prompt_token_usage(
         self,

@@ -125,6 +125,17 @@ describe('SecurityPanel — inspector rail', () => {
     )
   })
 
+  it.each([
+    ['posture', 'Learn more', 'security-model.md#the-layers'],
+    ['safety', 'Learn more', 'tool-approvals.md'],
+    ['approval', 'Security guide', 'dashboard.md#security'],
+  ])('%s opens the guide that covers it', async (sub, name, doc) => {
+    renderWithProviders(<SecurityPanel />, { route: `/?sub=${sub}` })
+
+    const link = await screen.findByRole('link', { name })
+    expect(link.getAttribute('href')).toBe(`https://github.com/kirodotdev/KiroCrew/blob/main/src/kiro_crew/docs/${doc}`)
+  })
+
   it('choosing a section swaps the pane and records it in the URL', async () => {
     renderWithProviders(<><SecurityPanel /><SearchProbe /></>, { route: '/?section=posture' })
     await screen.findByText('30 credential paths')

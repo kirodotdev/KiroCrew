@@ -205,7 +205,8 @@ when a tick needs you, charges the loop's cycles and budgets, and ends after the
 last turn of a merged or closed pull request. While the watch is held for an
 unanswered approval, a merge or close found then ends it with no last turn. It has the same needs and the same
 dashboard-chat limit as the `monitor_watch` form, and it refuses `gate: false`,
-`watch` and `banner`. `list(kind: "subscriptions")` shows it, and `cancel` with
+`watch` and `banner`. `list(kind: "subscriptions")` shows it with its pull
+request and whether it is typed or gated, and `cancel` with
 its `evs_` id ends it; `monitor_stop` does not.
 
 ## Where loops work

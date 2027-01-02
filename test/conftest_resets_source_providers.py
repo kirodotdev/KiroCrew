@@ -34,3 +34,26 @@ def _forget_not_a_pull_request_answers():
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _fresh_source_titles():
+    """Start each test with no hover title cached and no title read in flight.
+
+    ``titles._TITLE_CACHE`` keeps a title per URL for minutes and ``titles._INFLIGHT``
+    holds a read task bound to an earlier test's loop, so either would answer this
+    test's hover without the read it expects. Only when already imported.
+    """
+
+    def clear():
+        titles = sys.modules.get("kiro_crew.dashboard.source_providers.titles")
+        for name in ("_TITLE_CACHE", "_INFLIGHT"):
+            store = getattr(titles, name, None)
+            if store is not None:
+                store.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()

@@ -1,7 +1,8 @@
 """``GET /v1/crew/chats/{chat_id}/stream``: the route over the running-turn records of
 :mod:`crew_api_chat_stream`, which says what it serves, to whom, and how a reader
-resumes. The machine owner only: it is not in ``APP_SERVED_ROUTES``, so the owner gate
-refuses an app credential, and a Shared Crew teammate gets ``403 owner_only``."""
+resumes. The machine owner, and an app on its own chat (``crew_api_app_chats``) while
+the running turn is one it started: any other is ``404 turn_not_running`` for it, and its
+stream ends once the owner joins that turn. A Shared Crew teammate gets ``403 owner_only``."""
 
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ from aiohttp import web
 
 from kiro_crew.dashboard import crew_api_chat_rows, crew_api_event_sse, tab_waits
 from kiro_crew.dashboard.chat_handlers import write_sse_or_abort
+from kiro_crew.dashboard.crew_api_app_chats import caller_grant, own_chat
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
 from kiro_crew.dashboard.crew_api_chat_names import PATH as CHATS_PATH
 from kiro_crew.dashboard.crew_api_chat_stream import _Builder, _Turn, book, running
@@ -38,18 +40,26 @@ def _bad(request: web.Request, message: str) -> web.Response:
     return contract_error(400, "invalid_request", message, request_id_for(request))
 
 
-async def _find(state: Any, chat: str) -> tuple[dict[str, Any], Any, Any] | None:
-    """The sidebar row, live slot and chat list context of the listed chat *chat*."""
+def _shown(row: dict[str, Any], slot: Any, ctx: Any) -> bool:
+    """Whether the caller of *ctx* reaches the chat of *row*: for an app, one of its own
+    chats (``crew_api_app_chats``), else a chat the owner's list shows."""
+    if ctx.door_grant:
+        return own_chat(row, slot, ctx.door_grant)
+    return crew_api_chat_rows.listed(row, slot, ctx.is_owner(), shared=ctx.shared)
+
+
+async def _find(state: Any, chat: str, grant: str = "") -> tuple[dict[str, Any], Any, Any] | None:
+    """The sidebar row, live slot and chat list context of the listed chat *chat*; of the
+    chat *grant* made (``crew_api_app_chats``) when *grant* is given."""
     from kiro_crew.dashboard.crew_api_chats import _Context
     from kiro_crew.dashboard.slot_list_pass import shared_slot_list
 
     owner_id = str(getattr(state, "owner_id", "") or "")
-    ctx = await asyncio.to_thread(_Context, None, owner_id)
+    ctx = await asyncio.to_thread(_Context, grant or None, owner_id, door=bool(grant))
     rows = await shared_slot_list(state, include_check_status=False, dashboard_user=False)
-    is_owner = ctx.is_owner()
     for row in rows:
         slot = state._slots.get(str(row.get("key") or ""))
-        if not crew_api_chat_rows.listed(row, slot, is_owner, shared=ctx.shared):
+        if not _shown(row, slot, ctx):
             continue
         made = crew_api_chat_rows.chat_id(ctx.key, row["history_key"])
         if hmac.compare_digest(made.encode(), chat.encode()):
@@ -64,17 +74,15 @@ def _still_listed(state: Any, record: _Turn, ctx: Any) -> bool:
         # A close took the chat out and has yet to end this stream: keep it for that.
         return record.closing > 0
     row = state.serialize_slot(slot)
-    return (
-        crew_api_chat_rows.listed(row, slot, ctx.is_owner(), shared=ctx.shared)
-        and row.get("history_key") == record.history_key
-    )
+    return _shown(row, slot, ctx) and row.get("history_key") == record.history_key
 
 
 async def _stream(request: web.Request) -> web.StreamResponse:
     from kiro_crew.dashboard.crew_api_conversations import audit
     from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
 
-    denied = await _host_owner_refusal(request, OPERATION)
+    grant = caller_grant(request)
+    denied = None if grant else await _host_owner_refusal(request, OPERATION)
     if denied is not None:
         return denied
     response_id = request.query.get("response_id")
@@ -94,7 +102,7 @@ async def _stream(request: web.Request) -> web.StreamResponse:
     try:
         if state is None:
             raise RuntimeError("no dashboard state")
-        found, loading = await tab_waits.crew_api_find(request, lambda: _find(state, chat))
+        found, loading = await tab_waits.crew_api_find(request, lambda: _find(state, chat, grant))
     except Exception as exc:
         logger.warning("Crew API chat stream read failed: %s", type(exc).__name__)
         return contract_error(503, "instance_unavailable", "the chat is unavailable", request_id)
@@ -107,7 +115,10 @@ async def _stream(request: web.Request) -> web.StreamResponse:
     await audit(request, OPERATION, "found=yes")
     record = running(state, row["key"])
     if record is not None and (
-        record.result is not None or record.history_key != row["history_key"]
+        record.result is not None
+        or record.history_key != row["history_key"]
+        # An app follows only a turn it started.
+        or (grant and record.starter != grant)
     ):
         record = None
     if response_id is not None and (record is None or response_id != record.response_id):
@@ -159,9 +170,9 @@ async def _serve(
         checked_at = clock()
         # A reader a close let go is owed its end also once that close is over.
         owed = record.let_goes != let_goes and record.key not in state._slots
-        return (
-            owed or _still_listed(state, record, ctx)
-        ) and await crew_api_event_sse.credential_still_valid(request, ())
+        return (owed or _still_listed(state, record, ctx)) and (
+            await crew_api_event_sse.credential_still_valid(request, ())
+        )
 
     try:
         await resp.prepare(request)
@@ -170,11 +181,14 @@ async def _serve(
         while True:
             changed = record.changed
             # Up to an approval whose id is being read: its settling wakes ``changed``.
-            taken, used = builder.take(record.parts[sent:])
+            # An app follows a turn up to the owner's steer, then is told it ended.
+            cut = record.joined_at if ctx.door_grant else None
+            taken, used = builder.take(record.parts[sent:cut])
             sent += used
             events += taken
-            result = "incomplete" if record.let_goes != let_goes else record.result
-            ended = result is not None and sent == len(record.parts)
+            stopped = record.let_goes != let_goes or cut is not None
+            result = "incomplete" if stopped else record.result
+            ended = result is not None and sent == (len(record.parts) if cut is None else cut)
             if ended:
                 events += builder.end(result)  # type: ignore[arg-type]
             frames = [
@@ -206,5 +220,5 @@ async def _serve(
     return resp
 
 
-#: The machine owner only: no app credential reaches it.
-api_chat_stream = owner_route(_stream, OPERATION)
+#: The machine owner, and an app on a turn it started in its own chat.
+api_chat_stream = owner_route(_stream, OPERATION, app_route=("GET", PATH))

@@ -1,5 +1,6 @@
 # Optimize prompt picks its own model and effort beside its Composer settings, defaulting to Background
 
+Summary: Optimize prompt has its own model and reasoning-effort rows (the `optimizer` role) in Settings > Chat > Composer after Optimize Before Sending, each with its Background row's list; unset reads "Same as Background" and keeps it on what other background work runs on; neither row depends on Show Optimize Prompt.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-23
 

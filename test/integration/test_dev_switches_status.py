@@ -18,7 +18,15 @@ pytestmark = pytest.mark.integration
 
 #: The switches that wait for a gateway restart. The three ``mcp_gateway`` switches
 #: apply on the running gateway, so the status reports none of them.
-_KEYS = ("channel_servers.webhook_inbox",)
+_KEYS = (
+    "channel_servers.webhook_inbox",
+    "channel_servers.loops_on_schedule",
+    "channel_servers.slack_listen_rules",
+    "channel_servers.wake_policy_at_claim",
+    "channel_servers.webhook_wake_inbox",
+    "channel_servers.missed_minute_at_start",
+    "channel_servers.patrol_wake_outbox",
+)
 
 
 async def _status(gw) -> dict:
@@ -36,6 +44,7 @@ def _save(home: Path) -> None:
     data = json.loads(path.read_text(encoding="utf-8"))
     servers = data.setdefault("channel_servers", {})
     servers["webhook_inbox"] = True
+    servers["webhook_wake_inbox"] = True
     servers["wakes"] = {"path": "schedule-wakes.db", "account": "crew"}
     path.write_text(json.dumps(data), encoding="utf-8")
 
@@ -56,5 +65,9 @@ async def test_status_reports_the_switches_and_the_inbox_the_boot_started_with(
     _save(integration_home)
     async with gateway_boot() as gw:
         about = await _status(gw)
-        assert about["dev_switches_at_start"] == {"channel_servers.webhook_inbox": True}
+        assert about["dev_switches_at_start"] == {
+            **{key: False for key in _KEYS},
+            "channel_servers.webhook_inbox": True,
+            "channel_servers.webhook_wake_inbox": True,
+        }
         assert about["dev_switches_wake_inbox"] is True

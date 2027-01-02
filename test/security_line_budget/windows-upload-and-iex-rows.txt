@@ -1,0 +1,6 @@
++90
+Three upload rows for the Windows tools the curl and wget rows do not name
+(PowerShell web cmdlets, Start-BitsTransfer, bitsadmin), and two `pipe-to-shell`
+rows for a PowerShell download run through iex. The lines are the five catalog
+rows, which ship off like every built-in row, and the shared gap that keeps a
+match inside one command.

@@ -1,5 +1,6 @@
 # A profile pick made after another sign-in finished is not saved, and the sign-in that finished is kept
 
+Summary: A company sign-in waiting at the profile picker saves its pick only while the vault's sign-in marker is the one it had at approval; when another sign-in finished meanwhile the pick stores and removes nothing, that sign-in is kept, and the sign-in ends with a 409 `signed_in_during_login`.
 Decided by: Bolin Chen (@bolichen97), maintainer
 Date: 2026-12-05
 

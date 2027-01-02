@@ -15,7 +15,7 @@
  * those modules own are re-exported below, so every import path is unchanged.
  */
 import { installSessionExpiryHandler } from './sessionExpirySignal'
-import { ApiError, friendlyErrText, statusErrText, toApiError, AcceptedBodyUnreadable, isPermissionRefusal, withOutageRead } from './apiError'
+import { ApiError, friendlyErrText, statusErrText, toApiError, AcceptedBodyUnreadable, isPermissionRefusal, refusalHeader, withOutageRead } from './apiError'
 import { refreshOnce, __resetRefreshOnceForTests } from './refreshOnce'
 import { isNotSignedIn, noteNotSignedIn } from './signInState'
 import { retryEdgeThrottle } from './edgeThrottleRetry'
@@ -35,7 +35,7 @@ import { isCameraPermissionDenied, qrScanSupported, scanQrCode } from './qrScan'
 import { beginArtifactWrite, endArtifactWrite } from '../lib/artifactWrites'
 import { withDeadline, type DeadlineOptions } from '../lib/withDeadline'
 import { installApiTransport } from './apiTransport'
-import { isDeadlineError, queryClient, refetchQueriesThatNeverLoaded } from './queryClient'
+import { isDeadlineError, isDeliberateAbort, queryClient, refetchQueriesThatNeverLoaded } from './queryClient'
 import { installDesktopSignInRecovery, rearmDesktopSignIn, signInOrElse, __resetDesktopSignInForTests } from './desktopSignIn'
 import { recordError, recordTransportRejection, attachReport, buildErrorReport, parseErrorCode, requestPath } from '../utils/errorReport'
 import { i18nT } from '../i18n/t'
@@ -44,7 +44,7 @@ import { createElement } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { X } from 'lucide-react'
-import { signInCommand, signInSentence } from './signInCommand'
+import { sessionSignInAdvice, signInCommand, signInSentence } from './signInCommand'
 import { showNotVerifiedHere } from './signInGatewayId'
 import type { ClientTransport } from './client/transport'
 import { sendResendable } from './readResend'
@@ -75,7 +75,7 @@ import { createConnectionsEndpoints } from './client/connections'
 import { createConfigEndpoints } from './client/config'
 import { createCapabilityManagerEndpoints } from './client/capabilityManager'
 import { createVoiceEndpoints } from './client/voice'
-import { createSourceControlEndpoints } from './client/sourceControl'
+import { createSourceControlEndpoints, SOURCE_TITLE_QUERY_KEY } from './client/sourceControl'
 import { createMonitorsEndpoints } from './client/monitors'
 import { createChatOrganizationEndpoints } from './client/chatOrganization'
 import { createNotificationsEndpoints } from './client/notifications'
@@ -291,7 +291,12 @@ export type {
   WorkflowDefinitionRevision,
   WorkflowDefinition,
   WorkflowDefinitionWrite,
+  // Kiro Workflows (Kiro Agent), several to a line to keep this facade under 2,000 lines.
+  WorkflowEngineInfo, KasNodeDescriptor, KasRecipe, KasRunNode, KasRunStatus, KasRunDisplay, KasRunControls, KasRunRow,
+  KasApprovalOption, KasOptionGrant, KasApproval, KasRunsSnapshot, KasStepEntry, KasStepModelOption, KasStepTranscript, KasRunAction, KasLaunchBody,
+  KasNodeAction, KasRunCapability, KasPauseReason, KasRunPause, KasQuestion, KasQuestionItem, KasQuestionAnswers,
 } from './client/workflows'
+export { KAS_EFFORT_LEVELS } from './client/workflows'
 export type {
   InstallStreamResult,
   ExternalRegistryRow,
@@ -431,6 +436,12 @@ export function removeAuthBanner(): void {
 // Reactive warm-path recovery: background-poll 403s funnel here, through the
 // shared single-flight refreshOnce(). True if the 30-day cookie rotated.
 let _silentRefreshExhausted = false
+// When the refresh chain was last refused for good. A pane retries after
+// PANE_REFRESH_RETRY_MS, so a pane whose cause was repaired recovers without a reload.
+let _silentRefreshExhaustedAt = 0
+const PANE_REFRESH_RETRY_MS = 30_000
+// True from a pane's refresh start until its one completion callback runs.
+let _paneRefreshPending = false
 // One hub hand-off per pane DOCUMENT. Without this every 403 from every
 // background poll posts another `mc-auth-expired`, and the hub answers each one
 // with an SSH token mint (rate-limited, never stopped) — a mint storm behind a
@@ -466,7 +477,10 @@ export function attemptSilentRefresh(): Promise<boolean> {
       return true
     }
     // 401 = terminal (chain revoked / no cookie) → latch to banner; 5xx is transient.
-    if (res.status === 401) _silentRefreshExhausted = true
+    if (res.status === 401) {
+      _silentRefreshExhausted = true
+      _silentRefreshExhaustedAt = performance.now()
+    }
     return false
   })
 }
@@ -474,6 +488,7 @@ export function attemptSilentRefresh(): Promise<boolean> {
 /** Test-only: reset module auth-recovery state between cases. */
 export function __resetAuthRecoveryStateForTests(): void {
   _silentRefreshExhausted = false
+  _paneRefreshPending = false
   _embeddedHandoffPosted = false
   _sessionExpiredShown = false
   _staleOwnerBanner = false
@@ -879,11 +894,26 @@ export function checkSessionExpired(r: Response): Response {
     // every ask with a mint, so an unrepairable session used to produce one mint
     // per rate-limit window for as long as the window stayed open.
     if (window.parent && window.parent !== window) {
-      if (!_silentRefreshExhausted) {
+      // A refused refresh is probed again once per PANE_REFRESH_RETRY_MS. The deadline
+      // moves before the probe, so an unanswered or transient probe waits a full
+      // interval. The hand-off latch stays closed while the probe is in flight and
+      // opens once, for one new hub ask, only when the probe fails.
+      // One pane refresh runs at a time with one completion callback; a denial that
+      // lands while it is pending neither starts another nor notifies the hub.
+      if (_paneRefreshPending) return r
+      const probeDue = _silentRefreshExhausted
+        && performance.now() - _silentRefreshExhaustedAt >= PANE_REFRESH_RETRY_MS
+      if (probeDue) _silentRefreshExhaustedAt = performance.now()
+      if (!_silentRefreshExhausted || probeDue) {
+        _paneRefreshPending = true
         void attemptSilentRefresh().then((ok) => {
+          _paneRefreshPending = false
           if (ok) removeAuthBanner()
-          else postAuthExpiredToHub()
-        })
+          else {
+            if (probeDue) _embeddedHandoffPosted = false
+            postAuthExpiredToHub()
+          }
+        }, () => { _paneRefreshPending = false })
         return r
       }
       if (postAuthExpiredToHub()) return r
@@ -1013,14 +1043,13 @@ const apiFailure = (r: Response, errText: string, benign?: Benign): ApiError => 
   // A framed pane cannot complete a sign-in inside itself and its message already
   // says where to go, so only a top-level document raises the notice.
   if (edgeOutcome === 'challenged') showEdgeChallengeBanner()
-  const message = staleOwnerSession
-    ? signInSentence(i18nT('api.client.stale_owner_session_sign_in_again'))
-    : authRequired
-      ? signInSentence(i18nT('api.client.session_expired_sign_in_again'))
-      : withOutageRead(r, edgeChallengeMessage(edgeOutcome)
+  const message = staleOwnerSession || authRequired
+    ? sessionSignInAdvice(staleOwnerSession)
+    : withOutageRead(r, edgeChallengeMessage(edgeOutcome)
         || friendlyErrText(r.status, errText)
         || statusErrText(r.status, errText))
-  const code = parseErrorCode(errText)
+  const refusal = refusalHeader(r)
+  const code = parseErrorCode(errText) || refusal || undefined
   // One specific denial on one endpoint is a DESIGNED, benign signal rather than a
   // failure worth showing the user — a disabled optional feature answering its own
   // probe (instances is deny-by-default; see listInstances). The caller opts that
@@ -1058,6 +1087,7 @@ const apiFailure = (r: Response, errText: string, benign?: Benign): ApiError => 
     r.status, message, errText,
     authRequired || staleOwnerSession || edgeAuthExpired,
     edgeAuthExpired,
+    refusal,
   )
   return attachReport(error, report)
 }
@@ -1278,6 +1308,15 @@ const MEMBERS_NOT_OWNER: BenignDenial = { status: 403, code: 'owner_only' }
 const jMembers = (r: Response) => parseJson(r, MEMBERS_NOT_OWNER)
 
 /**
+ * `POST /api/source/title` answering `owner_only` to a caller that is not the dashboard
+ * owner. A message chip reads it when its hover bubble opens, and for a guest that refusal
+ * means "show the address", so journaling it would file one error report per hover. Any
+ * other failure, a 403 without that code included, journals normally.
+ */
+const SOURCE_TITLE_NOT_OWNER: BenignDenial = { status: 403, code: 'owner_only' }
+const jSourceTitle = (r: Response) => parseJson(r, SOURCE_TITLE_NOT_OWNER)
+
+/**
  * The seventh: `GET /api/apps` answering `relay_apps_teammate` to a teammate who
  * reached the Crew through the Kiro relay, which refuses the app surface to
  * teammates (`kiro_relay/limits.py`). The shell's app rail, the panel-tab
@@ -1401,23 +1440,6 @@ function withJournaledDeadline<T>(
 const _sk = { 'X-Session-Key': 'dashboard:ui' }
 
 /**
- * A deliberate cancellation rather than a failure: an unmount, a navigation, or
- * a react-query key that was superseded aborts the in-flight request on purpose.
- * `fetch` rejects such a request with an `AbortError` DOMException. Recording it
- * would evict a real report from the 20-deep ring for a request nobody was still
- * waiting on — so these are the one transport rejection the journal skips.
- *
- * A `withDeadline` expiry is NOT an abort in this sense: it aborts with a
- * `TimeoutError`-named reason (see lib/withDeadline), which `isDeadlineError`
- * recognises and which is a genuine failure worth keeping.
- */
-function isDeliberateAbort(error: unknown): boolean {
-  if (isDeadlineError(error)) return false
-  return typeof error === 'object' && error !== null
-    && (error as { name?: unknown }).name === 'AbortError'
-}
-
-/**
  * GET reads this document was refused with a permission code
  * (`isPermissionRefusal`: `owner_only`, `relay_apps_teammate`), by exact URL.
  *
@@ -1448,6 +1470,7 @@ let callerGeneration = 0
 
 function callerMayHaveChanged(): void {
   callerGeneration += 1
+  void queryClient.resetQueries({ queryKey: SOURCE_TITLE_QUERY_KEY }) // owner-only chip titles, a read in flight too
   refusedReads.clear()
   resetCrewChatIdCache()
   if (typeof window !== 'undefined') window.dispatchEvent(new Event(CALLER_CHANGED_EVENT))
@@ -1664,6 +1687,7 @@ const transport: ClientTransport = {
   jRunBackgroundJobs,
   jSharedCrewPreview,
   jMembers,
+  jSourceTitle,
   jApps,
   jRelayViewer,
   jConfigPending,

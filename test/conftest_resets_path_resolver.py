@@ -68,10 +68,10 @@ def _forget() -> None:
 
 def _forget_wsl_listing() -> None:
     profiles = sys.modules.get("kiro_crew.security.paths_wsl_profiles")
-    names = ("_wsl_listed", "_wsl_fixed", "_wsl_lost")
-    listed, fixed, lost = (getattr(profiles, n, None) for n in names)
-    if listed is not None:  # a tree without it keeps no listing
-        listed.clear()
+    for name in ("_wsl_listed", "_wsl_listing", "_wsl_fences"):
+        if (kept := getattr(profiles, name, None)) is not None:  # a tree without it keeps none
+            kept.clear()
+    fixed, lost = (getattr(profiles, n, None) for n in ("_wsl_fixed", "_wsl_lost"))
     if fixed is not None and lost is not None:
         fixed[0] = None
         lost.clear()
@@ -95,7 +95,9 @@ def _forget_path_gate_caches():
     finished, so a later test in that time would read the profiles or the mount table an
     earlier test left, and hand an earlier test's entries to an entry that cannot be read;
     and a ``/mnt/c/Users`` listing an earlier test left in ``_wsl_fixed`` would be the one a
-    later test's checks wait for.
+    later test's checks wait for. ``_wsl_listing`` and ``_wsl_fences`` hold entries under a
+    path below ``tmp_path``, and pytest gives the path of a test that passed to a later one
+    (testing-conventions.md, D11), which would find the earlier test's entry as its own.
 
     Read from ``sys.modules`` so a test that never imports these modules pays nothing.
     """

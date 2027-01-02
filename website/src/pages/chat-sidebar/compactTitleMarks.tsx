@@ -3,7 +3,7 @@
  *  a crew that works, keeps one mark after its title, with the glyph and label
  *  the full card's line already uses. `SessionRow` places them. */
 import type { ReactNode } from 'react'
-import { Bot, ExternalLink, EyeOff, Goal, Hand, MessageCircleQuestionMark, Moon, Pause, Pin, TriangleAlert, VenetianMask, Zap } from 'lucide-react'
+import { Bot, ExternalLink, EyeOff, Goal, Hand, MessageCircleQuestionMark, Moon, Pause, Pin, TriangleAlert, VenetianMask, Workflow, Zap } from 'lucide-react'
 import MonitorRadar from '../../components/MonitorRadar'
 import { attentionGlyph } from '../../lib/attentionIcon'
 import { i18nT } from '../../i18n/t'
@@ -36,6 +36,7 @@ export function compactAttentionMark(a: {
     return { key: 'code_channel_crew', label, glyph }
   }
   if (a.key === 'pending_approval') return { key: a.key, label: a.label, glyph: attentionGlyph('approval', px) }
+  if (a.key === 'workflow_needs_you') return { key: a.key, label: a.label, glyph: <Workflow size={px} className="shrink-0 text-warn" aria-hidden /> }
   if (a.key === 'subagent_awaiting') return { key: a.key, label: a.label, glyph: <Bot size={px} className="shrink-0" style={{ color: 'var(--warn)' }} aria-hidden /> }
   if (a.key === 'needs_input') return { key: a.key, label: a.label, glyph: attentionGlyph('question', px) }
   if (a.key === 'loop_waiting') {

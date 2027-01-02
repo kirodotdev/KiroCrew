@@ -43,7 +43,8 @@ def _register_browser_harness_lifecycle(app: web.Application, state: DashboardSt
     After that stop, the same background task runs the startup auto-install
     (``auto_setup_browser_harness``): one attempt per gateway, the Settings install
     job installing what is missing or stale, then a warm connect only where nothing
-    would prompt the user. It is the last job of the quiet queue
+    would prompt the user, and drops the copies of files an earlier life sent to a page
+    that take too much room (``upload.prune_behind``). It is the last job of the quiet queue
     (``dashboard.quiet_queue``), so a browser nobody asked for yet does not start
     beside the first page. Nothing here is awaited by the startup hook itself, so
     neither the bind nor the loop waits on pip or a download.
@@ -67,6 +68,9 @@ def _register_browser_harness_lifecycle(app: web.Application, state: DashboardSt
 
     async def _auto_setup() -> None:
         try:
+            from kiro_crew.browser_harness import supervisor, upload
+
+            upload.prune_behind(data_home() / supervisor.IPC_LEAF / "uploads")
             from kiro_crew.dashboard.handlers.browser_harness_status import (
                 auto_setup_browser_harness,
             )

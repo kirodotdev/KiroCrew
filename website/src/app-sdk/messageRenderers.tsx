@@ -51,8 +51,9 @@ import { isSystemNoticeRow } from '../lib/systemNotice'
 import SectionMarkerRow, { SectionMarkerGate } from '../pages/chat/SectionMarkerRow'
 import { replyShowsFooter, replyTurnStats } from '../pages/chat/replyFooter'
 import { toolRailColor } from '../utils/toolRailColor'
+import { computerCallFailed } from '../utils/computerCallFailed'
 import SkillLoadCard, { isSkillLoadRow } from '../pages/chat/SkillLoadCard'
-import { ErrorCard } from '../pages/chat/ErrorCard'
+import { ErrorCard } from '../pages/chat/lazyErrorCard'
 import { decisionStripFieldOf } from '../pages/chat/decisionRecord'
 import { agentNoToolsAgent, resolveGatewayNotice } from '../pages/chat/gatewayNotice'
 import AgentNoToolsNotice from '../pages/chat/AgentNoToolsNotice'
@@ -310,10 +311,13 @@ export const ToolCallPill = memo(function ToolCallPill({ message, running, onFil
   // Auto-denied is TERMINAL even though the Tool: message never becomes a
   // tool_result (isDone) — the gate blocked the call, nothing further runs —
   // so it must escape both the loader icon and the spin animation.
-  const Icon = isRejected ? CircleSlash : isAutoDenied ? CircleAlert : isDone ? CircleDot : hasPendingPerm ? Lock : LoaderCircle
+  // A computer-use call that failed or answered with an error did nothing either (amber, as in the main chat).
+  const notCarriedOut = isAutoDenied || (isDone && !isRejected
+    && computerCallFailed({ mcpServer: metaStr('mcp_server'), trustedToolName: metaStr('tool_name'), output: metaStr('output'), failed: message.meta?.tool_failed === true }))
+  const Icon = isRejected ? CircleSlash : notCarriedOut ? CircleAlert : isDone ? CircleDot : hasPendingPerm ? Lock : LoaderCircle
   const tone = isRejected
     ? 'text-danger-text bg-danger-subtle'
-    : isAutoDenied
+    : notCarriedOut
       ? 'text-warn-text bg-warn-subtle'
       : isDone
         ? 'text-ok-text bg-ok/5'
@@ -358,7 +362,7 @@ export const ToolCallPill = memo(function ToolCallPill({ message, running, onFil
   // Rail colour mirrors the pill's status tone, through the mapping the main
   // chat's tool row uses too.
   const detailsRail = {
-    color: toolRailColor({ isRejected: !!isRejected, isAutoDenied, isDone: !!isDone, hasPendingPerm: !!hasPendingPerm }),
+    color: toolRailColor({ isRejected: !!isRejected, isAutoDenied: notCarriedOut, isDone: !!isDone, hasPendingPerm: !!hasPendingPerm }),
   }
   // The two budgets above are width-blind, so the collapsed box is also measured
   // once it is on screen: a real browser then detects the wrap case exactly,
@@ -620,6 +624,15 @@ export interface AssistantBubbleOptions {
    *  a composer other than the main chat's (the Side Chat). Absent: the
    *  main-chat hint. */
   quoteHint?: string
+  /** The reply menu's Copy link, Pin and Mark unread, for a host that can land
+   *  on the reply again (a Bot's chat). Each is AssistantMessage's own prop of
+   *  the same name; absent, that item is not offered. */
+  slotKey?: string
+  pinned?: boolean
+  onTogglePin?: () => void
+  onShowPins?: () => void
+  markedUnread?: boolean
+  onToggleUnread?: () => void
 }
 
 /**
@@ -697,6 +710,12 @@ export function renderAssistantBubble(
       sessions={opts.sessions}
       activeSession={opts.activeSession}
       messageTs={opts.messageTs}
+      slotKey={opts.slotKey}
+      pinned={opts.pinned}
+      onTogglePin={opts.onTogglePin}
+      onShowPins={opts.onShowPins}
+      markedUnread={opts.markedUnread}
+      onToggleUnread={opts.onToggleUnread}
       variants={m.variants}
       variantIdx={m.variant_idx}
       turnStats={opts.hideTurnStats ? undefined : replyTurnStats(m, ctx.messages, ctx.index)}

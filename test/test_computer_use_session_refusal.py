@@ -31,7 +31,7 @@ from kiro_crew.computer_use import cli as cu_cli
 from kiro_crew.computer_use import index as cu_index
 from kiro_crew.computer_use import service as cu_service
 from kiro_crew.computer_use import tools as cu_tools
-from kiro_crew.computer_use import windows_desktop, windows_driver
+from kiro_crew.computer_use import what_changed, windows_desktop, windows_driver
 from kiro_crew.computer_use.backend import ComputerUseBackend, UnsupportedBackend
 from kiro_crew.computer_use.linux_driver import LinuxBackend
 from kiro_crew.computer_use.macos_driver import MacOSBackend
@@ -204,9 +204,12 @@ class TestNoRefusalChangesNothing:
         assert FakeComputerUseBackend().session_refusal() is None
 
     def test_asking_and_hearing_none_leaves_every_answer_as_it_was(
-        self, keystone: Path, registered: Any
+        self, keystone: Path, registered: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Byte-identical to a backend that is never asked: the same text, the same calls."""
+        # Nothing changes on the Save press, so the refresh would be made again until
+        # WAIT_SECS ends, and how many walks fit in it depends on the runner's speed.
+        monkeypatch.setattr(what_changed, "WAIT_SECS", 0.0)
         _enable(keystone)
         plain = FakeComputerUseBackend()
         registered(plain)

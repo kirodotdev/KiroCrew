@@ -1096,9 +1096,14 @@ def _retire(ctx: TurnContext) -> None:
 async def test_the_security_log_says_once_how_an_open_card_ended(
     prompts: list, end: Do, logged: tuple[str, dict[str, str]]
 ) -> None:
-    record = await run_turn(_own_turn(events=[_ask(), end, Wait(1), _DONE]))
+    slots: list[Any] = []
+    look = Do(lambda ctx: slots.append(ctx.slot))
+    record = await run_turn(_own_turn(events=[_ask(), end, Wait(1), look, _DONE]))
     rows = [(row["outcome"], row["metadata"]) for row in record.audits(request_id="req-1")]
     assert rows == [("rejected", {"reason": DENY_CAUSE_APPROVAL_DEFERRED}), logged]
+    # Counted for who looks at the chat only now and then: each end but a yes.
+    refused = logged[0] == "rejected"
+    assert slots[0]._cards_refused == refused and not slots[0]._deferred_approvals
 
 
 @pytest.mark.asyncio

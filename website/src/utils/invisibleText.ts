@@ -31,10 +31,11 @@ const HIDDEN_CHARS_RE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu
  *  Every other character is unchanged. Display only: the approved input and a
  *  trust grant keep the original characters. `keepLineEndCr` keeps a CR before a
  *  newline or at the end, for a patch body whose call the caller knows is an
- *  edit (the diff card), never for text that only looks like a diff. */
-export function showInvisible(text: string, keepLineEndCr = false): string {
+ *  edit (the diff card), never for text that only looks like a diff. `oneLine` is for a line of text, where a
+ *  line break or a tab would show as a space: they get their code too. */
+export function showInvisible(text: string, keepLineEndCr = false, oneLine = false): string {
   return text.replace(HIDDEN_CHARS_RE, (ch, at: number) => {
-    if (ch === '\n' || ch === '\t') return ch
+    if (!oneLine && (ch === '\n' || ch === '\t')) return ch
     if (keepLineEndCr && ch === '\r' && (at + 1 === text.length || text[at + 1] === '\n')) return ch
     const code = `U+${(ch.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, '0')}`
     return `[${code}]`

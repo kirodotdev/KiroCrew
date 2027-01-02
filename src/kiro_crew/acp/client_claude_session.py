@@ -19,7 +19,7 @@ Instance fields written: ``_claude_exclusion_asks_left_out``, ``_claude_exclusio
 ``_claude_inline_settings``, ``_claude_local_memory_held``,
 ``_claude_local_settings_excluded``, ``_claude_own_asks_past_budget``, ``_claude_own_prompt``,
 ``_claude_project_mcp_unreadable``, ``_claude_project_memory_loaded``,
-``_claude_project_tier_by_hold``, ``_claude_rules_past_budget``,
+``_claude_project_tier_by_hold``, ``_claude_rules_files``, ``_claude_rules_past_budget``,
 ``_claude_sent_settings_fit_argv``, ``_claude_sent_settings_over_stdin``,
 ``_claude_side_read_denies``, ``_claude_start_response``,
 ``_claude_tools_withheld_reason``, ``_claude_user_memory_loaded``,
@@ -87,6 +87,7 @@ from kiro_crew.acp.client_claude_file_asks import (  # noqa: F401  (facade surfa
     _own_claude_file_asks,
     _OwnAsks,
     _refuse_settings_past_arg_limit,
+    _shorten_project_settings,
 )
 from kiro_crew.acp.client_claude_project_restrictions import (  # noqa: F401  (facade surface)
     _CLAUDE_PROJECT_UNCARRIED_GUARD_KEYS,
@@ -552,11 +553,11 @@ def _credential_asks_over_argv_budget(
             # This session cannot send its settings over stdin whatever the adapter
             # (the shared runtime, or a launcher that refused it), so an upgrade
             # would not help.
-            fix = "shorten the project's .claude settings files"
+            fix = _shorten_project_settings(client)
         else:
             fix = (
                 "upgrade claude-agent-acp to 0.114.0 or later, which takes the settings "
-                "over stdin, or shorten the project's .claude settings files"
+                f"over stdin, or {_shorten_project_settings(client)}"
             )
         raise AcpToolGateUnroutable(
             "this claude session's settings are too long for the command line with "
@@ -866,6 +867,9 @@ def _exclude_foreign_local_settings(
             self._claude_tools_withheld_reason = (why.format(name=name), fix)
             return False
         project_rules.extend(found)
+        if found:
+            # Named by a refusal of settings that are too long (_shorten_project_settings).
+            self._claude_rules_files += ((name, len(found)),)
     if project_rules:
         permissions = inline.setdefault("permissions", {})
         if not isinstance(permissions, dict):

@@ -33,7 +33,7 @@ from computer_use_point_guard_helpers import (  # noqa: F401 -- fixtures are req
 from computer_use_snapshot_macos_helpers import fakes_fixture  # noqa: F401 -- by name
 from test_computer_use_apps import DOCK_EXECUTABLE as APPS_SUITE_DOCK_EXECUTABLE
 from test_computer_use_apps import SHARING_INDICATOR_SERVICE
-from test_computer_use_ffi import _Fakes
+from test_computer_use_ffi import _Fakes, bound_before_read
 
 from kiro_crew.computer_use import (
     apps_macos,
@@ -1432,6 +1432,9 @@ def test_the_hit_test_runs_end_to_end_on_the_fake_frameworks(fakes: _Fakes, monk
     (system_wide,) = fakes.hit.system_wide
     timeouts = fakes.calls_named(fakes.ax, "AXUIElementSetMessagingTimeout")
     assert all(elem != system_wide for elem, _seconds in timeouts)
+    # The element at the point and its window have the timeout of every other read.
+    hit = {fakes.heap.identity(copy) for copy in fakes.hit.copies}
+    assert hit and hit < bound_before_read(fakes)
     # The system-wide element and the copied hit are both released.
     assert system_wide in fakes.heap.released
     assert all(copy in fakes.heap.released for copy in fakes.hit.copies)
@@ -1517,3 +1520,41 @@ def test_mouse_button_down_reads_each_posted_button_here_and_over_screen_sharing
     assert macos_ffi.mouse_button_down() is False
     setattr(fakes.hit, held, {2})
     assert macos_ffi.mouse_button_down() is True
+
+
+# ── a later press of a click whose first one went out ──
+
+
+@pytest.mark.parametrize(
+    ("above", "granted"),
+    [
+        pytest.param((), True, id="nothing new"),
+        pytest.param(
+            (_win(1, TEXTEDIT_PID, "TextEdit", 101, (500, 300, 90, 90)),), True, id="its menu"
+        ),
+        pytest.param(
+            (_win(1, TEXTEDIT_PID, "TextEdit", 0, (500, 300, 90, 90)),), True, id="its window"
+        ),
+        pytest.param((_win(1, MAIL_PID, "Mail", 0, (500, 300, 90, 90)),), False, id="another app"),
+        pytest.param(
+            (_win(1, MAIL_PID, "Mail", 0, (900, 300, 90, 90)),), True, id="beside the point"
+        ),
+        pytest.param((SPOTLIGHT,), False, id="Spotlight"),
+    ],
+)
+def test_a_later_press_is_held_back_by_another_app_alone(guard, above, granted):
+    _desktop_guard(guard, [*above, *_desktop()])
+    verdict = point_guard_macos.no_other_app_at(TEXTEDIT_PID, (513.0, 310.0))
+    assert verdict.granted is granted, verdict.label
+
+
+def test_a_later_press_follows_when_the_window_there_is_not_known(guard, monkeypatch):
+    nameless = dataclasses.replace(_win(1, MAIL_PID, "Mail", 0, (0, 0, 1, 1)), bounds=None)
+    _desktop_guard(guard, [nameless, *_desktop()])
+    assert point_guard_macos.no_other_app_at(TEXTEDIT_PID, (513.0, 310.0)).granted
+
+    def unread(**_how):
+        raise RuntimeError("no list")
+
+    monkeypatch.setattr(point_guard_macos, "on_screen_windows", unread)
+    assert point_guard_macos.no_other_app_at(TEXTEDIT_PID, (513.0, 310.0)).granted

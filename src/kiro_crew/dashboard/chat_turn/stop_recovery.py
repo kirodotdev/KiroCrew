@@ -429,7 +429,7 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                 },
             )
         else:
-            if _single_attempt:
+            if getattr(turn, "_counts_to_cap", False):
                 slot._request_error = "Compaction failed before the turn finished."
             if not (_should_suppress_requeue(slot) or _stop_pressed(turn)):
                 # No retry is queued, so the turn ends here. The compaction row was
@@ -788,6 +788,19 @@ async def _turn_persist_and_settle(turn: _ChatTurn) -> None:
         # a landed turn proves recovery worked, so the next shared death
         # starts its own count instead of inheriting one.
         runtime_death.clear_shared_deaths(slot.key)
+        # The same landed turn clears the failure streaks of the pull request watches on
+        # MCP events that wake this conversation. Looked up, never imported: with MCP
+        # events off the module is not loaded. It waits only for its mark's small journal
+        # write, bounded and only while a live watch wakes this chat, never for a row
+        # lock; a failure is logged and never fails this turn.
+        from sys import modules as _loaded
+
+        _watch_turns = _loaded.get("kiro_crew.dashboard.mcp_watch_turns")
+        if _watch_turns is not None:
+            try:
+                await _watch_turns.landed(slot)
+            except Exception:
+                logger.debug("a watch's landed turn was not noted", exc_info=True)
         # A turn that LANDED proves this session can start, so clear any
         # start-failure streak a monitoring loop bound to this slot recorded.
         # Any landed turn counts, a human's as much as a cycle's: the streak
@@ -845,9 +858,9 @@ async def _turn_persist_and_settle(turn: _ChatTurn) -> None:
     if _stop_reason == STOP_REASON_CANCELLED and _refusal_reasons and not _stop_pressed(turn):
         # Not a user stop: the backend aborted the turn on the rejected tool
         # (codex answers its only reject option, `cancel`, this way). Logged
-        # apart from the user case so an operator reading "cancelled by user"
-        # is not sent looking for a Stop press that never happened. A refusal
-        # the transport made counts even past its recovery cap.
+        # apart from the other cancels so an operator is not sent looking for a
+        # Stop press that never happened. A refusal the transport made counts even
+        # past its recovery cap.
         logger.info(
             "Turn for slot %s aborted by the backend after a refused tool call "
             "(stopReason=cancelled, no Stop pressed) -- %s",
@@ -855,7 +868,13 @@ async def _turn_persist_and_settle(turn: _ChatTurn) -> None:
             "refusal recovery follows" if _owed_refusal_reasons(turn) else "no recovery is owed",
         )
     elif _stop_reason == STOP_REASON_CANCELLED:
-        logger.info("Turn cancelled by user for slot %s", slot.key)
+        if not turn._quiet_repeat:
+            logger.info(
+                "Turn cancelled for slot %s (stopped or taken over: %s, by the engine itself: %s)",
+                slot.key,
+                _stop_pressed(turn),
+                turn._engine_cancelled,
+            )
     elif (
         not _retrying_empty
         and not _recovering_promise

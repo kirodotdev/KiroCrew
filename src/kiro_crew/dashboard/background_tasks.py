@@ -179,6 +179,8 @@ def watch(state: Any, slot: Any, provider: Any) -> None:
 
         reg = _registry(state)
         key = effective_session_key(slot)
+        # Before the last session lets its key go: what it left unread comes here.
+        bt.STORE.bind(session_id, key, _listener(state, slot.key))
         previous = reg["sid_by_slot"].get(slot.key)
         if previous and previous != session_id:
             bt.STORE.bind(previous, "", None)
@@ -192,7 +194,6 @@ def watch(state: Any, slot: Any, provider: Any) -> None:
             _broadcast(state, WS_TASKS_RESET, {"slot": slot.key})
         reg["sid_by_slot"][slot.key] = session_id
         reg["slot_by_sid"][session_id] = slot.key
-        bt.STORE.bind(session_id, key, _listener(state, slot.key))
         _prune_closed(state, reg)
     except Exception:  # noqa: BLE001 -- the chat runs on without its job list
         logger.debug("background task watch failed", exc_info=True)
@@ -744,7 +745,7 @@ def _rss_relief(state: Any) -> Callable[[str, int, int, int], bool]:
             groups = await asyncio.to_thread(background_job_relief.job_groups, pid)
             running = eligible(session_id)
             if running:
-                victim = background_job_relief.heaviest_job(running, groups) or min(
+                victim = background_job_relief.heaviest_job(running, groups, rss - limit) or min(
                     running, key=lambda t: t.started_mono
                 )
                 stop(session_id, victim, rss, limit)
@@ -770,8 +771,8 @@ def _rss_relief(state: Any) -> Callable[[str, int, int, int], bool]:
                 return True  # a pick is under way; it stops one job
             if len(running) == 1 or pid <= 1:
                 return stop(session_id, min(running, key=lambda t: t.started_mono), rss, limit)
-            # The job whose own process group is heaviest, measured off the loop;
-            # the one that has run longest only when no job's group could be measured.
+            # The job ``heaviest_job`` picks, measured off the loop; the one that has
+            # run longest only when no job's group could be measured.
             picking.add(session_id)
             try:
                 _spawn(state, pick(session_id, rss, limit, pid))
@@ -914,8 +915,22 @@ def interrupted_loaded(state: Any) -> None:
         logger.debug("background tasks: interrupted reset not sent", exc_info=True)
 
 
+def _on_news_left(state: Any) -> Callable[[str], None]:
+    """Hears each session that ended with a job's result nobody read: a turn tells it."""
+
+    def ended(session_id: str) -> None:
+        from kiro_crew.dashboard import failed_job_turns
+
+        slot_key = _registry(state)["slot_by_sid"].get(session_id, "")
+        failed_job_turns.note_news_left(state, slot_key)
+
+    return ended
+
+
 def _on_runtime_death(state: Any) -> Callable[[object, object], None]:
     def died(runtime: object, death: object) -> None:
+        from kiro_crew.dashboard import interrupted_job_turns
+
         try:
             # Read first: the end below clears the stops Kiro Crew had asked for.
             stopping = {
@@ -924,9 +939,10 @@ def _on_runtime_death(state: Any) -> Callable[[object, object], None]:
                 for task in bt.STORE.running(session_id)
                 if task.stop_reason in bt.CREW_STOP_REASONS
             }
+            tag = bt.runtime_tag(runtime)
+            sessions = bt.STORE.sessions_of(tag)
             ended = bt.STORE.runtime_exited(
-                bt.runtime_tag(runtime),
-                "The engine that ran this job stopped; how the job ended is not known.",
+                tag, "The engine that ran this job stopped; how the job ended is not known."
             )
             reg = _registry(state)
             by_chat: dict[str, list[bt.BackgroundTask]] = {}
@@ -940,9 +956,10 @@ def _on_runtime_death(state: Any) -> Callable[[object, object], None]:
                     if woken:
                         by_chat[slot_key] = woken
             if by_chat and getattr(death, "expected", True) is False:
-                from kiro_crew.dashboard import interrupted_job_turns
-
                 interrupted_job_turns.wake_after_crash(state, runtime, by_chat)
+            for session_id in sessions:
+                # A job that had ended and whose result nobody read (:func:`_on_news_left`).
+                bt.STORE.session_closed(session_id)
         except Exception:  # noqa: BLE001 -- inside the death path: never raise
             logger.debug("background tasks: runtime exit not recorded", exc_info=True)
 
@@ -953,8 +970,8 @@ _UNINSTALL: list[Callable[[], None]] = []
 
 
 def install(state: Any) -> None:
-    """Hold busy chats, limit how long a job runs, end a crashed engine's jobs. Replaces an
-    earlier install."""
+    """Hold busy chats, limit how long a job runs, end a crashed engine's jobs, tell a result
+    its session left unread. Replaces an earlier install."""
     from kiro_crew import runtime_death
     from kiro_crew.dashboard import background_move_limits
     from kiro_crew.dashboard.background_job_limits import RunTimeLimit
@@ -965,6 +982,7 @@ def install(state: Any) -> None:
     _UNINSTALL.append(bt.STORE.add_global_listener(_on_any_change(state, limit)))
     _UNINSTALL.append(background_move_limits.install(state))
     limit.check()  # a job an earlier install saw start sets no timer here
+    _UNINSTALL.append(bt.STORE.add_unread_listener(_on_news_left(state)))
     _UNINSTALL.append(runtime_death.subscribe(_on_runtime_death(state)))
     from kiro_crew.dashboard import chat_yolo
 
@@ -1093,10 +1111,27 @@ def jobs_held(provider: Any) -> bool:
     """Whether *provider*'s live session runs a background job or holds or awaits its wake.
 
     A wake is awaited from a job's end until it starts, at most ``WAKE_GRACE_SECS``:
-    a job whose wake never comes stops holding the session then. Read by the
-    context cap (``chat_turn.context_cap``). Unknown reads as held. Never raises.
+    a job whose wake never comes stops holding the session then. Unknown reads as held.
+    Never raises.
     """
     return bt.provider_jobs_held(provider)
+
+
+def jobs_keep_session(provider: Any) -> bool:
+    """Whether *provider*'s session has a job's result still to tell: ending it loses that.
+
+    A job that runs, a turn on its way (:func:`jobs_held`), or a notice that waits for the
+    turn KAS starts next, which it starts unless the last turn failed. A job has a time
+    limit, so what waits for this gets its chance, unless each result's turn starts the
+    next job. Synchronous, for a reset's ``refuse_if``.
+    """
+    if jobs_held(provider):
+        return True
+    session_id = bt.provider_session(provider)[0] if provider is not None else ""
+    if not session_id:
+        return False
+    pending = bt.STORE.pending_wakes(session_id)
+    return pending.waiting and pending.last_turn_failed is False
 
 
 def note_jobs_outside(slot: Any) -> None:

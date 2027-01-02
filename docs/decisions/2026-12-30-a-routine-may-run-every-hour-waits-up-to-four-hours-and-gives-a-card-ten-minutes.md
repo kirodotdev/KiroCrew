@@ -1,5 +1,6 @@
 # A routine of Ask Kiro Crew may run as often as every hour, waits up to four hours for the Mac, and gives a card ten minutes
 
+Summary: A routine of Ask Kiro Crew may run every hour, waits up to four hours while the Mac is busy, locked or asleep instead of being skipped, and gives a card nobody answers ten minutes; a click, a key or a connector step then ends the run as not done, a card for a command or a file edit stays.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-30
 

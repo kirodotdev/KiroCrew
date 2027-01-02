@@ -735,7 +735,7 @@ def test_a_pipe_that_appears_after_the_kind_was_checked_is_not_waited_on(
 def test_state_nested_too_deeply_for_the_loader_to_parse(config, key, local) -> None:
     """The loader cannot read such a file either: it runs without it, and this says so."""
     lost, kept = _VALUES[key]  # the first of each pair is no default
-    deep = "[" * 10_000 + "]" * 10_000
+    deep = "[" * 200_000 + "]" * 200_000  # Python 3.14 reads 10,000 levels
     text = '{"x": %s, %s' % (deep, _bytes(key, lost).decode().lstrip()[1:])
     if local:
         config.write_bytes(_bytes(key, kept))

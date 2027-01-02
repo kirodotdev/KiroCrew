@@ -92,6 +92,12 @@ export function CuedMenuContent({ children, ...props }: Omit<ComponentPropsWitho
   )
 }
 
+/** Which chat "this chat" means, at the top of a menu whose rows say it. Only a view that stands outside the
+ *  chat passes one (the decision tray). A plain line, not a row: the menu names it as its description (*id*). */
+export function MenuChatNote({ id, text }: { id: string; text: string }) {
+  return <p id={id} data-testid="menu-chat-note" className="m-0 px-3 py-1.5 text-[11px] text-muted break-words">{text}</p>
+}
+
 /** The pending call as the card shows it: its command (if any), the rest of
  *  its input, and, for a call with no command, the tool it calls. */
 export interface PendingCall { command: string; input: string; tool?: { kind: string; name: string } }
@@ -105,7 +111,7 @@ export { COMMAND_WRAP }
 /** Longest string split into per-token boxes; past it the text renders as is.
  *  shortcut: a payload this long is a file body, not a command; upgrade only if
  *  long payloads turn out to wrap badly. */
-const TOKEN_BOX_LIMIT = 20_000
+export const TOKEN_BOX_LIMIT = 20_000
 
 /** *text* as given, each run between whitespace in its own inline box, with
  *  hidden characters drawn as their code (`showInvisible`): this is where an

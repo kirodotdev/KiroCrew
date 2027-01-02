@@ -51,7 +51,12 @@ from .deny_gate_narrowing import (
     _nc_redirect_narrows,
     _s3_download_narrows,
 )
-from .deny_gate_nesting import _DEPTH_NOTE, _DEPTH_REFUSAL, _nested_past_cap
+from .deny_gate_nesting import (
+    _DEPTH_NOTE,
+    _DEPTH_REFUSAL,
+    _nested_past_cap,
+    reading_filled_words,
+)
 from .redaction_switch import always_scan
 from .shell_commands import _double_quoted_substitution_spans, heredoc_text_spans, sharing_views
 from .shell_normalizer_escapes import escape_views
@@ -62,11 +67,11 @@ if TYPE_CHECKING:
 
 #: Set while :func:`would_deny` decides, so the audit emitters write nothing.
 _AUDIT_MUTED: "ContextVar[bool]" = ContextVar("deny_gate_audit_muted", default=False)
-#: Set while :func:`is_denied` judges a command's script-block reading: the command as
-#: submitted, which the audit rows and diagnostics record, and the waived keys already audited
-#: for the call.
-_READING: "ContextVar[tuple[str, dict[str, bool]] | None]" = ContextVar(
-    "deny_gate_script_block_reading", default=None
+#: Set while :func:`is_denied` judges another reading of a command: the command as submitted,
+#: which the audit rows and diagnostics record, the waived keys already audited for the call,
+#: and the reading's name.
+_READING: "ContextVar[tuple[str, dict[str, bool], str] | None]" = ContextVar(
+    "deny_gate_reading", default=None
 )
 
 
@@ -87,12 +92,13 @@ def _schedule_push_allow_audit(command: str) -> None:
     Avoids blocking the event loop on file I/O (same concern as
     ``_emit_deny_event`` — both should be offloaded per the
     no-blocking-call-on-event-loop guideline).  Falls back to an inline
-    synchronous write when no event loop is running (sync/test contexts). A
-    script-block reading writes none: the command as written is judged after it.
+    synchronous write when no event loop is running (sync/test contexts). Another
+    reading writes none: the command as written is judged after it.
     """
     reading = _READING.get()
     if _AUDIT_MUTED.get() or (reading is not None and reading[0] != command):
         return
+    _submodule("deny_audit_rows").note_row("push_allowed")
     try:
         loop = asyncio.get_running_loop()
         loop.run_in_executor(maintenance_executor(), _emit_push_allow_event, command)
@@ -812,7 +818,9 @@ def _reading_script_blocks(judge):  # type: ignore[no-untyped-def]
             view = _submodule("deny_gate_windows").script_block_view(tool_name)
         if view == tool_name:
             return judge(tool_name, *args, **kwargs)
-        muted, reading = _AUDIT_MUTED.set(True), _READING.set((tool_name, {}))
+        # Within another reading the rows still name the command as submitted.
+        as_read = _READING.get() or (tool_name, {}, "script_block_view")
+        muted, reading = _AUDIT_MUTED.set(True), _READING.set((as_read[0], {}, as_read[2]))
         try:
             refused = judge(view, *args, **{**kwargs, "waived": frozenset()})
         finally:
@@ -820,7 +828,7 @@ def _reading_script_blocks(judge):  # type: ignore[no-untyped-def]
             _AUDIT_MUTED.reset(muted)
         if refused is None:
             return judge(tool_name, *args, **kwargs)
-        reading = _READING.set((tool_name, {}))
+        reading = _READING.set(as_read)
         try:
             return judge(view, *args, **kwargs) or judge(tool_name, *args, **kwargs)
         finally:
@@ -899,6 +907,7 @@ def _reading_hashes_as_text(judge):  # type: ignore[no-untyped-def]
 
 
 @_reading_hashes_as_text
+@reading_filled_words(_AUDIT_MUTED, _READING)
 @_reading_script_blocks
 @sharing_views
 @_refusing_uncheckable_characters
@@ -1016,7 +1025,7 @@ def is_denied(
     _diag = _submodule("diagnostics")
 
     lower = tool_name.lower()
-    _submodule("shell_normalizer")._keep_submitted_command(tool_name)
+    _submodule("shell_normalizer")._keep_submitted_command(tool_name, guest=posix_shell_only)
     waive = _DenyWaiver(tool_name, frozenset(waived))
 
     def _reason(
@@ -1765,14 +1774,14 @@ def _split_segments(command_lower: str) -> list[str]:
 def _audit_operation(tool_name: str, metadata: "dict[str, str]") -> str:
     """The ``operation`` an audit row records: the command as submitted.
 
-    While its script-block reading is judged (``_READING``), the row keeps the command as
+    While another reading of it is judged (``_READING``), the row keeps the command as
     submitted, a ``read_as`` marker and no text from the reading, whose added blanks can split
     a credential the redactor would find in the command as submitted.
     """
     reading = _READING.get()
     if reading is None or reading[0] == tool_name:
         return tool_name
-    metadata["read_as"] = "script_block_view"
+    metadata["read_as"] = reading[2]
     metadata.pop("raw_segment", None)
     if "segment" in metadata:
         metadata["segment"] = ""
@@ -1784,7 +1793,7 @@ def _diagnostic_subject(
 ) -> "tuple[str, tuple[int, int] | None]":
     """The text a refusal diagnostic describes and the *span* in it: the command as submitted.
 
-    While its script-block reading is judged (``_READING``) the offsets index that reading, so
+    While another reading of it is judged (``_READING``) the offsets index that reading, so
     the diagnostic covers the command as submitted as a whole, as a width-changing lowercase does.
     """
     reading = _READING.get()
@@ -1831,6 +1840,7 @@ def _emit_deny_event(
     """
     if _AUDIT_MUTED.get():
         return
+    _submodule("deny_audit_rows").note_row("deny_event")
     try:
         # ``redact_and_truncate``, never a bare slice: it redacts over the FULL text
         # BEFORE cutting, which is the rule that function exists to enforce -- a
@@ -1910,6 +1920,7 @@ def _emit_deny_exception_event(
             if getattr(log, "_no_write", False):  # a process that may not sign: same refusal
                 raise OSError("no SEL signing key in this process; the exception is refused")
             return True
+        _submodule("deny_audit_rows").note_row("deny_exception")
         log.log(
             SecurityEvent(
                 event_id=uuid.uuid4().hex[:16],

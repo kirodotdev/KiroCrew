@@ -25,7 +25,6 @@ _SRC = Path(__file__).resolve().parent.parent / "src" / "kiro_crew" / "dashboard
 DEADLINE_SECS = 10
 
 _READS = [
-    ("handlers/artifacts_parts/library_reads.py", "archived_session_names_in_folders"),
     ("chat_folder_suggest.py", "_match_by_project_dir"),
     ("chat_folder_suggest.py", "_folder_sample_titles"),
     ("handlers/artifacts_parts/artifact_folders.py", "_list_serialized"),
@@ -76,6 +75,12 @@ _REQUEST_PATHS = [
         "artifact_store_executor",
         1,
     ),
+    (
+        "handlers/artifacts_parts/library_reads.py",
+        "_chat_folder_session_names",
+        "chat_list_pool_off_loop",
+        1,
+    ),
 ]
 
 
@@ -96,6 +101,8 @@ def _pools_in_coroutine(path: Path, coro_name: str) -> list[str]:
             and node.args
         ):
             pool = node.args[0]
+            if isinstance(pool, ast.Await):
+                pool = pool.value
             if isinstance(pool, ast.Call) and isinstance(pool.func, ast.Name):
                 found.append(pool.func.id)
             else:

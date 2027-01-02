@@ -365,6 +365,7 @@ FOLLOWUP_OWNER_DATA: frozenset[tuple[str, str]] = frozenset(
         ("DELETE", "/api/notifications"),
         ("POST", "/api/notifications/clear"),
         ("POST", "/api/notifications/inbox/dismiss"),
+        ("POST", "/api/notifications/mute"),
         ("POST", "/api/notifications/ack"),
         ("POST", "/api/notifications/unack"),
         ("POST", "/api/notifications/ack-all"),
@@ -372,6 +373,7 @@ FOLLOWUP_OWNER_DATA: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/themes"),
         ("POST", "/api/themes/install"),
         ("POST", "/api/themes/install-zip"),
+        ("POST", "/api/themes/{slug}/refresh"),
         ("PUT", "/api/themes/{slug}"),
         ("DELETE", "/api/themes/{slug}"),
         # speech
@@ -1112,7 +1114,6 @@ ELSEWHERE: dict[tuple[str, str], str] = {
     ("GET", "/api/workflows/runs/{run_id}/update-definition"): "stricter owner check",
     ("POST", "/api/workflows/runs/{run_id}/update-definition"): "stricter owner check",
     ("GET", "/api/workflows/runs/{run_id}/agents/{agent_id}/transcript"): "stricter owner check",
-    ("POST", "/api/notifications/push/subscribe"): "stricter owner check",
     ("POST", "/api/notifications/push/unsubscribe"): "stricter owner check",
     ("POST", "/api/notifications/own/ack"): "stricter owner check on its dashboard leg; an "
     "app acks only its own notes",
@@ -1121,6 +1122,7 @@ ELSEWHERE: dict[tuple[str, str], str] = {
     # The machine owner alone: teammates are refused too.
     ("GET", "/api/security/credential-redaction"): "the machine owner alone",
     ("GET", "/api/ws/terminal/{session_id}"): "the machine owner alone",
+    ("POST", "/api/notifications/push/subscribe"): "the machine owner alone",
     # Callers that are not a dashboard session.
     ("GET", "/api/spawn/session-memory"): "internal callers only",
     ("POST", "/api/notifications/agent"): "internal callers only",

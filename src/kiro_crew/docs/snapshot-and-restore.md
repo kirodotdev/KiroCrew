@@ -318,8 +318,23 @@ When it is on:
 - Only the OUTBOUND copy is rewritten. The local archive is never touched: it sits on the
   machine that already holds these secrets, and redacting it would damage the only copy
   that restores complete.
+- Some files also lose values by their kind: a credential column of a `.csv` or `.tsv` file,
+  a credential member of a `.json` file (`auth` only inside `auths`), and the password of a
+  `.pgpass` or `pgpass.conf` line. A file of page texts with `"password": "Password"` loses
+  that word in the copy. In a file of `name,value` lines without a header, the names on other
+  lines can be masked too, and a header below a comment line is not seen. Redaction is a
+  pattern match, so a value in some other shape or file can still ride.
 - Databases are rewritten value-by-value through SQL rather than over their bytes, and
   every outbound database is rebuilt afterwards so no old value survives in page slack.
+  Two rows are never merged: when redacting makes a unique value equal to another row's,
+  the send is refused, even for a column declared `ON CONFLICT REPLACE`.
+- The copy's own three-dotted-segment rule counts a value as a token (a JWT or a Discord
+  bot token) only when it mixes upper and lower case letters, so a `snake_case` name such
+  as the memory key
+  `project.my_long_project_name_demo.stage1_fix_round.some_long_descriptive_key_name`
+  rides as it is. The general redactor still masks anything in its exact Discord shape: a
+  first segment starting with `M`, `N` or `O`, then a middle segment of exactly 6
+  characters, as in an `UPPER_CASE` name like `MY_LONG_PROJECT_NAME_01.ROUND1.…`.
 - A Python cache file (`.pyc`) is left out when its script stands beside its folder. It
   is not text, and Python writes it again. The report says how many were left out.
 - A pass that cannot complete **refuses the send**. "Could not redact" never falls through

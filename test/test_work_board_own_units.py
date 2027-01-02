@@ -214,7 +214,7 @@ def _turn(unit: str, turn: int, credits: float) -> None:
 
 
 def _bindings(patch: pytest.MonkeyPatch, table: dict[str, str]) -> None:
-    patch.setattr(work_relay, "_bound_board", lambda worker: table.get(worker, ""))
+    patch.setattr(work_relay, "_bound_board", lambda worker: (table.get(worker, ""), ""))
 
 
 def _lead_entries(unit: str = LEAD_UNIT) -> "list[Any]":
@@ -632,20 +632,20 @@ def test_a_changed_binding_is_read_on_the_next_closer(_live_crew_log):
 
     path = work_ledger.binding_path(WORKER)
     path.parent.mkdir(parents=True, exist_ok=True)
-    assert work_relay._bound_board(WORKER) == ""
+    assert work_relay._bound_board(WORKER) == ("", "")
     path.write_text('{"conductor_slot_key": "board-a", "item_id": "it_0000000a"}')
-    assert work_relay._bound_board(WORKER) == "board-a"
+    assert work_relay._bound_board(WORKER) == ("board-a", "")
     calls = []
     real = work_ledger.read_binding
     _live_crew_log.setattr(
         work_ledger, "read_binding", lambda w, **kw: calls.append(w) or real(w, **kw)
     )
-    assert work_relay._bound_board(WORKER) == "board-a"
+    assert work_relay._bound_board(WORKER) == ("board-a", "")
     assert calls == [], "an unchanged binding file was read again"
     path.write_text('{"conductor_slot_key": "board-bb", "item_id": "it_0000000b"}')
-    assert work_relay._bound_board(WORKER) == "board-bb"
+    assert work_relay._bound_board(WORKER) == ("board-bb", "")
     path.unlink()
-    assert work_relay._bound_board(WORKER) == ""
+    assert work_relay._bound_board(WORKER) == ("", "")
 
 
 def test_a_binding_read_that_fails_is_retried_on_the_next_closer(_live_crew_log):
@@ -657,7 +657,7 @@ def test_a_binding_read_that_fails_is_retried_on_the_next_closer(_live_crew_log)
     path = work_ledger.binding_path(WORKER)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(f'{{"conductor_slot_key": "{LEAD}", "item_id": "it_0000000a"}}')
-    real = work_ledger.read_binding
+    real = work_ledger.read_bound_wake
     failures = [OSError("read failed")]
 
     def flaky(worker: str, *, strict: bool = False):
@@ -665,8 +665,8 @@ def test_a_binding_read_that_fails_is_retried_on_the_next_closer(_live_crew_log)
             raise failures.pop()
         return real(worker, strict=strict)
 
-    _live_crew_log.setattr(work_ledger, "read_binding", flaky)
-    assert work_relay._bound_board(WORKER) == ""
+    _live_crew_log.setattr(work_ledger, "read_bound_wake", flaky)
+    assert work_relay._bound_board(WORKER) == ("", "")
     assert WORKER not in work_relay._BINDINGS, "a failed read was cached"
     _turn(WORKER_UNIT, 1, 2.0)
     charges = [e for e in _lead_entries() if e.type == "work/charged"]

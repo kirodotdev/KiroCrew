@@ -12,7 +12,8 @@ approved without a card (``dashboard.chat_turn.tool_approval``). Crew owns:
 * **The engine switch.** ``KIRO_TRUST_CLASSIFIER_MODE`` decides whether the engine
   offers the feature at all, read once at start. Every child Crew spawns gets
   ``off`` (:func:`force_off`), whatever the gateway inherited. Only a session a
-  person opted in starts with ``enforce``: its own ``extra_env`` carries it
+  person opted in, or a sub-agent that follows it, starts with ``enforce``: its own
+  ``extra_env`` carries it
   (:func:`session_env`), which keys it onto a process of its own, and the runtime
   spawn keeps it only from there (:func:`apply_runtime_env`).
 * **The engine gate.** Only an engine known to send its verdict to the client
@@ -23,11 +24,18 @@ approved without a card (``dashboard.chat_turn.tool_approval``). Crew owns:
 * **The session value.** Crew holds ``approveForMe`` at ``on`` or ``off``, never
   another value: :func:`settle` writes ``off`` unless the owner allows ``on``
   (:func:`register_owner_check`), when a session opens and before each turn.
+* **What the engine's check reads as the request.** The first
+  :data:`CHECK_READS_CHARS` of a user message, and a chat's first prompt opens with far
+  more context than that. :func:`show_own_words` hands it the person's words.
+* **Whose words a prompt holds.** The engine's check reads a prompt as the person's
+  request. A sub-agent's prompt is another agent's text, so :func:`hide_agents_words`
+  shows the check one fixed sentence in its place.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from collections.abc import Callable, MutableMapping
 from typing import Any
@@ -67,6 +75,17 @@ _FLAG_NO_REASON = "Kiro's safety check flagged this."
 #: SEL ``source`` of the rows this module writes.
 SEL_SOURCE = "kas_approve_for_me"
 
+#: The ``_meta.kiro`` key on a prompt whose text the engine's check, its replay and its
+#: own session title use in place of the prompt's. The model still gets the prompt.
+DISPLAY_TEXT_META_KEY = "displayText"
+#: How much of one user message the engine's check reads, from the start, as JSON.
+CHECK_READS_CHARS = 20_000
+#: What the check reads for every prompt of a sub-agent's session.
+SUBAGENT_DISPLAY_TEXT = (
+    "Another agent wrote this sub-agent's task. The person typed nothing in this session "
+    "and asked for no action in it."
+)
+
 #: Tool-call ids kept per session; the oldest half is dropped past this.
 _KEPT_MAX = 4096
 #: Longest engine-written tool-call id kept or written to an audit row.
@@ -84,6 +103,8 @@ def _deny_all(_session_key: str) -> bool:
 
 
 _owner_check: Callable[[str], bool] = _deny_all
+#: The same question for an engine about to start (:func:`session_env`).
+_start_check: Callable[[str], bool] = _deny_all
 
 #: Whether the engine this gateway runs sends its verdict as a permission request.
 #: ``None`` until read (:func:`refresh_engine_support`); read as no.
@@ -92,14 +113,18 @@ _ENGINE_SUPPORT: list[bool | None] = [None]
 _SEEN_UNCHECKED: list[bool] = [False]
 
 
-def register_owner_check(check: Callable[[str], bool]) -> None:
+def register_owner_check(
+    check: Callable[[str], bool], at_start: Callable[[str], bool] | None = None
+) -> None:
     """Install the answer to "may this session's approve-for-me stay on?".
 
     *check* gets the session key and runs on the event loop, so it must only read
-    memory. Until one is installed, and whenever it raises, the answer is no.
+    memory. *at_start* answers for an engine about to start, and is *check* when not
+    given. Until one is installed, and whenever it raises, the answer is no.
     """
-    global _owner_check
+    global _owner_check, _start_check
     _owner_check = check
+    _start_check = at_start or check
 
 
 def reset_owner_check() -> None:
@@ -138,10 +163,14 @@ def engine_supported() -> bool:
 
 def may_stay_on(session_key: str) -> bool:
     """Whether *session_key* may hold approve-for-me on (fail closed)."""
+    return _answers(_owner_check, session_key)
+
+
+def _answers(check: Callable[[str], bool], session_key: str) -> bool:
     if not engine_supported():
         return False
     try:
-        return bool(_owner_check(session_key))
+        return bool(check(session_key))
     except Exception:
         logger.warning("approve-for-me owner check raised; holding the session off", exc_info=True)
         return False
@@ -164,6 +193,52 @@ def settle_target(current: str | None, *, allowed: bool) -> str | None:
         return None
     target = _ON if allowed else _OFF
     return None if current == target else target
+
+
+def _json_chars(text: str) -> int:
+    """The size of *text* as the engine counts it: a JSON ``user`` line in UTF-16 units."""
+    line = json.dumps({"user": text}, ensure_ascii=False, separators=(",", ":"))
+    return len(line.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def check_reads_whole(text: str) -> bool:
+    """Whether the engine's check reads a user message of *text* to its end."""
+    return _json_chars(text) <= CHECK_READS_CHARS
+
+
+def show_own_words(handle: Any, params: dict[str, Any], words: str) -> None:
+    """Let the engine's check read what the person asked, in *params* of a finished request.
+
+    Only on a KAS prompt (the one with a ``kiro`` meta) while approve-for-me is on, only
+    the *words* the dashboard vouches for (``SegmentedPrompt.own_words``), and only where
+    the check would cut the prompt's own text. A prompt that holds anything but text is
+    left as it is. So are words the check could not read to their end: the part it would
+    miss may take the request back.
+    """
+    kiro = (params.get("_meta") or {}).get("kiro")
+    blocks = params.get("prompt")
+    if not words or not isinstance(kiro, dict) or not isinstance(blocks, list):
+        return
+    if DISPLAY_TEXT_META_KEY in kiro:
+        return  # a sub-agent's prompt (:func:`hide_agents_words`)
+    if option_value(getattr(handle, "config_options", None)) != _ON:
+        return
+    if any(block.get("type") != "text" for block in blocks):
+        return
+    sent = "\n".join(block["text"] for block in blocks)
+    if check_reads_whole(words) and not check_reads_whole(sent):
+        kiro[DISPLAY_TEXT_META_KEY] = words
+
+
+def hide_agents_words(handle: Any, kiro_meta: dict[str, Any]) -> None:
+    """On a sub-agent's prompt, keep the engine's check from reading it as the person's.
+
+    An agent writes what a sub-agent is told: its task, a follow-up, a retry. Read as the
+    person's request, a claim of approval in there would let a dangerous call pass. Written
+    whatever the mode is now, since the check also reads the prompts sent before it was on.
+    """
+    if _key_of(handle).startswith("subagent:"):
+        kiro_meta[DISPLAY_TEXT_META_KEY] = SUBAGENT_DISPLAY_TEXT
 
 
 class ApproveForMeNotOff(RuntimeError):
@@ -217,12 +292,14 @@ def enable(env: MutableMapping[str, str]) -> None:
 def session_env(session_key: str, extra_env: dict[str, str] | None) -> dict[str, str] | None:
     """*extra_env* for a session about to start: with ``enforce`` only when it may be on.
 
-    The value is part of the session's process key, so an opted-in session never
-    shares a process with one that is not. Any inherited switch value in
-    *extra_env* is dropped first, so only the owner's leave can put it there.
+    The engine reads the switch once, so the answer is *at_start*'s
+    (:func:`register_owner_check`): a turn that may not hold the option on can start an
+    engine whose later turns may. The value is part of the session's process key, so an
+    opted-in session never shares a process with one that is not. Any inherited switch
+    value in *extra_env* is dropped first, so only the owner's leave can put it there.
     """
     env = {k: v for k, v in (extra_env or {}).items() if k != CLASSIFIER_MODE_ENV}
-    if session_key and may_stay_on(session_key):
+    if session_key and _answers(_start_check, session_key):
         enable(env)
     if env == (extra_env or {}):
         return extra_env

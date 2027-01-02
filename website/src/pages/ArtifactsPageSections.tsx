@@ -220,7 +220,8 @@ export function RemoteBrowseSection({ provider, onForked, onCloned }: {
   onForked: (slug: string) => void
   onCloned: (slug: string) => void
 }) {
-  const [search, setSearch] = useState('')
+  const [typedSearch, setSearch] = useState('')
+  const search = typedSearch.trim()
   // Every listing scope the provider advertises, tried in this order. A scope
   // the provider answers `scope_unsupported` for is skipped rather than shown
   // as a failure; once every scope is skipped the section renders nothing.
@@ -322,7 +323,7 @@ export function RemoteBrowseSection({ provider, onForked, onCloned }: {
     <Card className="mt-4">
       <CardTitle>{i18nT('pages.artifactsPage.on_provider', { provider: provider.display_name })}</CardTitle>
       <div className="mb-2">
-        <SearchInput placeholder={i18nT('pages.artifactsPage.filter_artifacts', { provider: provider.display_name })} value={search} onChange={e => setSearch((e.target as HTMLInputElement).value)} />
+        <SearchInput placeholder={i18nT('pages.artifactsPage.filter_artifacts', { provider: provider.display_name })} value={typedSearch} onChange={e => setSearch((e.target as HTMLInputElement).value)} />
       </div>
       <div className="divide-y divide-border">
         {filtered.map((a) => (

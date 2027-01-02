@@ -16,7 +16,7 @@ const step = (id: string, extra: Partial<DesktopAgentStep> = {}): DesktopAgentSt
   ({ id, tool: 'computer_click', app: 'Notes', key: '', done: true, failed: false, ...extra })
 
 const idle = (): IslandViewInputs => ({
-  live: false, chat: 'desktop-1', steps: [], reply: '', replyLast: true, request: '', reason: '', failure: '', inView: true, cardUp: false, cardFace: false, summons: 0, attended: true, goesOn: false,
+  live: false, chat: 'desktop-1', steps: [], reply: '', replyLast: true, request: '', reason: '', failure: '', inView: true, cardUp: false, cardFace: false, summons: 0, attended: true, goesOn: false, waiting: false,
 })
 
 function render(initial: Partial<IslandViewInputs> = {}) {

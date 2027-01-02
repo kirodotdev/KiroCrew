@@ -1,5 +1,6 @@
 # A person may bind a key that stops the reply, in Settings > Shortcuts
 
+Summary: No key stops the running reply by default and a bare Escape never does; a person may record a key with a modifier for "Stop the reply" in Settings > Shortcuts, which presses the main chat's Stop while a reply runs and is named in the Stop tooltip (supersedes 2026-11-24-escape-in-the-message-box-does-not-stop-the-turn.md).
 Decided by: Ray Xu (maintainer, @buluoray)
 Date: 2026-12-08
 Supersedes: 2026-11-24-escape-in-the-message-box-does-not-stop-the-turn.md

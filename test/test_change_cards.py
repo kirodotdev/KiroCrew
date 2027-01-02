@@ -86,7 +86,23 @@ def test_a_secret_card_has_no_value_field_at_all():
                 ("session.pool_agent", "", "builder", "code_exec"),
                 ("telemetry.enabled", False, True, "normal"),
                 ("browser.choice", "kiro_chromium", "user_chrome", "widen"),
+                # On, an older build that takes a waiting wake runs it unjudged.
+                ("channel_servers.wake_policy_at_claim", False, True, "widen"),
+                ("channel_servers.wake_policy_at_claim", True, False, "tighten"),
+                # On, a schedule missed just before a start still wakes its chat, late.
+                ("channel_servers.missed_minute_at_start", False, True, "widen"),
+                ("channel_servers.missed_minute_at_start", True, False, "tighten"),
+                # On, a patrol wake waits on disk and is sent again after a restart.
+                ("channel_servers.patrol_wake_outbox", False, True, "widen"),
+                ("channel_servers.patrol_wake_outbox", True, False, "tighten"),
+                # On, a Bot's own Slack hears what its listening rules name; off, nobody.
+                ("channel_servers.slack_listen_rules", False, True, "widen"),
+                ("channel_servers.slack_listen_rules", True, False, "tighten"),
                 ("browser.choice", "auto", "headless", "tighten"),
+                # On keeps loops waking through restarts; off gives new ones the old
+                # engine's rights: each way asks for the acknowledgement.
+                ("channel_servers.loops_on_schedule", False, True, "widen"),
+                ("channel_servers.loops_on_schedule", True, False, "widen"),
                 ("browser.live.mask_passwords", True, False, "widen"),
                 ("browser.local_network_access", False, True, "widen"),
                 ("browser.local_network_access", True, False, "tighten"),
@@ -196,8 +212,15 @@ def test_a_trust_card_names_the_repository_it_sends():
     p = catalog.validate_params(
         "trust.app", {"name": "radar", "repository": "github.com/acme/radar"}
     )
-    preview = catalog.build_preview("trust.app", p, {"trusted": False}, {})
-    assert {"label": "Repository", "after": "github.com/acme/radar"} in preview["changes"]
+    before = {"trusted": False, "known": True, "repository": "github.com/acme/radar"}
+    preview = catalog.build_preview("trust.app", p, before, {})
+    # The install card's words for the code a trust grant covers, localized by its field.
+    assert {
+        "field": "app_trust",
+        "label": "Code from",
+        "after": "github.com/acme/radar",
+    } in preview["changes"]
+    assert preview["apply"][0]["body"] == {"repository": "github.com/acme/radar"}
 
 
 def test_a_schedule_card_shows_the_message_in_full():
@@ -697,12 +720,17 @@ def test_every_hooked_route_is_a_real_registered_route():
             REPO / "src/kiro_crew/dashboard/server.py",
             *sorted((REPO / "src/kiro_crew/dashboard/server_runtime").glob("*.py")),
             REPO / "src/kiro_crew/dashboard/handlers/secrets.py",
+            # The App Store's routes an app card calls.
+            REPO / "src/kiro_crew/apps/routes.py",
         ]
     )
     for method, template in catalog.HOOKED_ROUTES:
         verb = method.lower()
+        # A parameter may be registered with a pattern (``{name:.+}``); the hook keys
+        # the route by its canonical template, the pattern dropped.
+        registered = re.sub(r"\\\{(\w+)\\\}", r"\\{\1(?::[^}]*)?\\}", re.escape(template))
         assert re.search(
-            rf'add_{verb}\(\s*"{re.escape(template)}"', sources
+            rf'add_{verb}\(\s*"{registered}"', sources
         ), f"{method} {template} is not registered"
 
 

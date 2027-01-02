@@ -498,6 +498,7 @@ def set_up_alike(mine: Any, theirs: Any, read: Callable[[Any], Any] = lambda ent
     """
     from kiro_crew.mcp_provenance import (
         ASK_TOOLS_KEY,
+        CHOSEN_TOOLS_KEY,
         COPIED_KEY,
         DERIVED_KEY,
         MOUNT_ONLY_KEY,
@@ -508,8 +509,8 @@ def set_up_alike(mine: Any, theirs: Any, read: Callable[[Any], Any] = lambda ent
     if not isinstance(mine, dict) or not isinstance(theirs, dict):
         return False
     # The app-source stamp records who declared the entry, and the mount-only
-    # stamp and its Ask list which grants it gets, not what it launches.
-    stamps = (SOURCE_KEY, MOUNT_ONLY_KEY, ASK_TOOLS_KEY)
+    # stamp and its tool lists which grants it gets, not what it launches.
+    stamps = (SOURCE_KEY, MOUNT_ONLY_KEY, ASK_TOOLS_KEY, CHOSEN_TOOLS_KEY)
     mine = {k: v for k, v in mine.items() if k not in stamps}
     theirs = {k: v for k, v in theirs.items() if k not in stamps}
     if DERIVED_KEY in mine:

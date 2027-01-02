@@ -1,4 +1,5 @@
 import { getCurrentSearchRange } from './domHighlight'
+import { coveredHeight } from './keyboardCover'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** Threshold (ms) below which consecutive search-nav steps are treated as
@@ -549,7 +550,7 @@ export function scrollRangeToCenter(range: Range): void {
     if (overflowY !== 'auto' && overflowY !== 'scroll') continue
     const box = el.getBoundingClientRect()
     const before = el.scrollTop
-    el.scrollTop = before + (mid - (box.top + box.height / 2))
+    el.scrollTop = before + (mid - (box.top + (box.height - coveredHeight(el)) / 2))
     mid -= el.scrollTop - before
   }
   if (typeof window !== 'undefined' && typeof window.scrollBy === 'function') {

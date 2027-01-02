@@ -159,9 +159,10 @@ def owner_message(event: dict[str, Any], is_owner: Callable[[str], bool]) -> boo
     """Whether the Crew's owner wrote *event*: a person's own
     :func:`listed_message` from an id *is_owner* names.
 
-    It picks the label on the line the model reads (:func:`event_text`), nothing
-    else: what the turn may take is :func:`listed_message`'s answer for the Bot's
-    own list of senders. An app's post under the owner's id is not the owner's.
+    It picks the label on the line the model reads (:func:`event_text`) and whom an
+    edition's message gate may answer as the owner (``message_gate.ChannelEvent``),
+    nothing else: what the turn may take is :func:`listed_message`'s answer for the
+    Bot's own list of senders. An app's post under the owner's id is not the owner's.
     """
     return person_message(event) and listed_message(event, is_owner)
 
@@ -753,6 +754,7 @@ async def deliver_to_session(
             nudge,
             untrusted=untrusted,
             delivery=list(turn_ids) or delivery_id,
+            listed=not untrusted and not verified and not crew,
         )
         if on_turn is not None:
             on_turn(slot)
@@ -802,13 +804,16 @@ def _start_loop_turn(
     *,
     untrusted: bool,
     delivery: list[str] | str,
+    listed: bool = False,
 ) -> None:
     """Start a loop job's wake on idle *slot* as the old engine's fire starts a plain
     loop's (``nudge_dashboard_fire._start_dashboard_wake_turn``): a ``nudge`` row with
     ``meta.nudge`` (the transcript card's Loop button), the loop's self-wake mark and its
     id on the turn (so a structural error is this loop's verdict), the prompt as injected
-    context. An *untrusted* wake runs as a Dashboard card's turn: its tools ask.
-    *delivery* is the id the row carries, so the inbox's row starts no second turn."""
+    context. An *untrusted* wake runs as a Dashboard card's turn: its tools ask. A *listed*
+    one, set by a listed channel sender's turn, runs with that sender's right and no more
+    (``deny_override.turn_is_listed_senders``). *delivery* is the id the row carries, so
+    the inbox's row starts no second turn."""
     from kiro_crew.dashboard import session_deliver
     from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
     from kiro_crew.dashboard.chat_runner import _run_chat
@@ -822,6 +827,8 @@ def _start_loop_turn(
         slot, str(nudge.get("shown") or prompt), origin, extra_meta=meta
     )
     marks: dict[str, Any] = {"_card_origin": True, "_sound_automation": True} if untrusted else {}
+    if listed and not untrusted:
+        marks["_listed_sender"] = True
     turn = _run_chat(
         state,
         slot,

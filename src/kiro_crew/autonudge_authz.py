@@ -1816,9 +1816,21 @@ async def authorize_and_add_nudge(
                 # Conditional, like ``self_armed``: the contract tests compare this
                 # dict by equality, so every other caller's kwargs stay as they were.
                 add_kwargs["default_patrol"] = True
-            loop = await svc.add(
-                **add_kwargs,
-            )
+            from kiro_crew.autonudge import arming
+
+            # Who arms it decides whether a plain loop runs on the quiet-time schedule,
+            # and with which right (``schedule_bridge.route``): a directive's is read here,
+            # from the turn that issued it, before the add waits for its lock.
+            right: dict[str, Any] = {}
+            if source == "mcp-directive":
+                from kiro_crew.channel_host import wake_rights
+
+                issuer = getattr(state, "_slots", {}).get(slot_key)
+                right = {"follows": wake_rights.setter_follows(issuer)} if issuer else {}
+            with arming(source=source, **right):
+                loop = await svc.add(
+                    **add_kwargs,
+                )
         else:
             add_monitor_kwargs: dict[str, Any] = {
                 "slot_key": slot_key,

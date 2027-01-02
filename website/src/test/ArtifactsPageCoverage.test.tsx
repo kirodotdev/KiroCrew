@@ -984,7 +984,11 @@ describe('ArtifactsPage — folder tree table', () => {
     renderWithProviders(<ArtifactsPage />)
     await waitFor(() => expect(screen.getByText('Ops')).toBeInTheDocument())
 
-    await user.type(screen.getByPlaceholderText(/Filter by name/i), 'queue')
+    // A space alone filters nothing, so the folders stay.
+    const box = screen.getByPlaceholderText(/Filter by name/i)
+    await user.type(box, ' ')
+    expect(screen.getByText('Ops')).toBeInTheDocument()
+    await user.type(box, 'queue')
 
     // Folder rows and the Unfiled lane are gone; matches show flat.
     await waitFor(() => expect(screen.queryByText('Ops')).not.toBeInTheDocument())
@@ -1217,7 +1221,7 @@ describe('ArtifactsPage — session document filters', () => {
     renderWithProviders(<ArtifactsPage />)
     await waitFor(() => expect(screen.getByText('NOTES.md')).toBeInTheDocument())
 
-    await user.type(screen.getByPlaceholderText(/Filter by name/i), 'alpha')
+    await user.type(screen.getByPlaceholderText(/Filter by name/i), 'alpha ')
 
     await waitFor(() => expect(screen.queryByText('INDEX.md')).not.toBeInTheDocument())
     expect(screen.getByText('NOTES.md')).toBeInTheDocument()

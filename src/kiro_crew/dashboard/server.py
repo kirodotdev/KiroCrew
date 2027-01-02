@@ -68,6 +68,7 @@ from kiro_crew.dashboard import (  # noqa: F401
     crewmate_feed,
     handlers,
     members_roster_goals,
+    remote_woken,
     slot_retention,
     tailnet,
     tailnet_live,
@@ -691,6 +692,7 @@ async def start_dashboard(
     approval_mode: str | None = None,
     headless: bool = False,
     gateway_approval_mode: str = "",  # --approval; empty follows agent.approval_mode live
+    builtin_skills_sync_task: "asyncio.Future[Any] | None" = None,
     agent_specs_ready: "Callable[[], Awaitable[None]] | None" = None,
     on_page_ready: "Callable[[int], None] | None" = None,
     on_serving: "Callable[[web.AppRunner, DashboardState, int], None] | None" = None,
@@ -760,6 +762,7 @@ async def start_dashboard(
             task_runner=task_runner,
             slack_client=slack_client,
         )
+    state.builtin_skills_sync_task = builtin_skills_sync_task
     state.gateway_approval_mode = gateway_approval_mode  # a model's workflow start reads it
     if listener is None:  # else it has begun (``first_stage_chat.open_state``)
         # Before anything can serve a request: until _restore_dashboard_sessions has
@@ -816,6 +819,7 @@ async def start_dashboard(
     # whichever thread happens to arrive first.
     state.bind_serving_loop(asyncio.get_running_loop())
     crewmate_feed.start(state)  # the goal and waiting folds a crewmate's page reads
+    remote_woken.start(state)  # the ends of remote credentials
     # The roster's has_goal / heartbeat_on re-read after every goal write.
     members_roster_goals.start_roster_refresh(state)
     # ── Tunnel teardown (FIRST cleanup hook, deliberately) ───────────────────

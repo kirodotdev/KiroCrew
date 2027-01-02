@@ -19,6 +19,8 @@ import { userResendText } from '../userMessageText'
 import { findQuotedReply } from '../quotedReply'
 import { mayEdit } from '../../../api/editRule'
 import { answersDecisionCard } from '../../../utils/decisionCardAnswer'
+import { isKasMarkerRow } from '../../../utils/kasMarkerRow'
+import { pinNoticeText } from '../pinNotices'
 import { useEditRuleViewer } from '../../../hooks/sharedCrew/useSharedCrew'
 
 /**
@@ -251,8 +253,8 @@ export function useTranscriptPins({
     const msgs = messagesRef.current
     for (let i = msgs.length - 1; i >= 0; i--) {
       if (msgs[i].role !== 'user') continue
-      // A steer taken back draws no bubble, so it has nothing to edit.
-      if (msgs[i].meta?.steerState === 'retracted') continue
+      // A steer taken back, and a workflow's marker row, draw no bubble to edit.
+      if (msgs[i].meta?.steerState === 'retracted' || isKasMarkerRow(msgs[i])) continue
       // A decision card's answer is not the owner's to edit (`utils/decisionCardAnswer`).
       if (answersDecisionCard(msgs[i].meta)) continue
       // Only the viewer's own rows are editable (`api/editRule`): the newest of those.
@@ -486,10 +488,9 @@ export function useTranscriptPins({
   // a pin/unpin request the server rejected (useChatPins keeps that state, so
   // the `.catch(() => {})` at the call sites is not a swallow). `pinStatus` is
   // an answer — the message is not in this history, the pin limit is reached.
-  const pinError = pinLoadError ?? (chatPinsError && chatPinsError !== 'pin_limit'
-    ? i18nT(chatPinsError === 'pin' ? 'pages.chat.pins.pin_failed' : 'pages.chat.pins.unpin_failed')
-    : null)
-  const pinStatus = pinNotice ?? (chatPinsError === 'pin_limit' ? i18nT('pages.chat.pins.pin_limit_reached') : null)
+  const pinText = pinNoticeText(chatPinsError)
+  const pinError = pinLoadError ?? pinText.pinError
+  const pinStatus = pinNotice ?? pinText.pinStatus
   // While any jump (the pinned card, a search hit, a quote, a link, a pin)
   // waits for older messages and their rows (a far one can take many pages),
   // the transcript's older-messages spinner shows; the reader's own

@@ -37,7 +37,9 @@ class Wakes:
         self.fail: Exception | None = None
         self.rows: list[dict[str, Any]] = []
 
-    async def schedule(self, chat: Any, text: str, when: Any, *, follows: bool, lends: Any) -> dict:
+    async def schedule(
+        self, chat: Any, text: str, when: Any, *, follows: bool, lends: Any, agents_of: Any
+    ) -> dict:
         if self.fail:
             raise self.fail
         self.calls.append(("schedule", (text, when, follows)))
@@ -80,8 +82,9 @@ def _state(wakes: Any, *, running: bool = True) -> Any:
 def setup(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     seen: dict[str, Any] = {"its_call": True}
 
-    async def its_call(state: Any, key: str, tool: str, args: Any) -> bool:
+    async def its_call(state: Any, key: str, tool: str, args: Any, **kw: Any) -> bool:
         seen["checked"] = (tool, args)
+        seen["request_id"] = kw.get("request_id")
         return seen["its_call"]
 
     async def conversation(state: Any, slot: Any, op: object) -> Any:
@@ -158,9 +161,12 @@ async def test_with_no_chat_inbox_each_call_says_which_is_off(
 async def test_a_schedule_is_set_from_the_checked_copy(setup: Any) -> None:
     wakes = Wakes()
     args = {"text": "check", "cron": "0 9 * * *", "timezone": "Asia/Tokyo"}
-    _, body = await _call(_state(wakes), {"op": "schedule", "tool": "schedule", "args": args})
+    call = {"op": "schedule", "tool": "schedule", "args": args, "tool_call_id": "toolu_1"}
+    _, body = await _call(_state(wakes), call)
     assert body["text"].startswith("Set.") and "j1" in body["text"]
     assert setup["checked"] == ("schedule", args)
+    # The harness id the call came under is the one its open frame is matched on.
+    assert setup["request_id"] == "toolu_1"
     assert wakes.calls == [
         ("schedule", ("check", {"cron_expr": "0 9 * * *", "timezone": "Asia/Tokyo"}, True))
     ]
@@ -292,15 +298,23 @@ async def test_list_cancel_and_an_unknown_op(setup: Any) -> None:
 async def test_the_running_turn_must_have_made_the_call(monkeypatch: pytest.MonkeyPatch) -> None:
     taken: list[Any] = []
 
-    def take(provider: Any, tool: str, args: Any, *, exact: bool = False) -> bool:
-        taken.append((tool, args, exact))
+    def take(
+        provider: Any, tool: str, args: Any, *, exact: bool = False, request_id: str = ""
+    ) -> bool:
+        taken.append((tool, args, exact, request_id))
         return len(taken) > 1
 
     monkeypatch.setattr("kiro_crew.agent_sdk.open_calls.take_open_call", take)
     monkeypatch.setattr(handler, "_OPEN_CALL_LOOKS", 3)
     state = SimpleNamespace(sessions=SimpleNamespace(get_provider=lambda key: None))
-    assert await handler._is_its_call(state, SESSION, "schedule", {"text": "x"})
-    assert taken[0] == ("schedule", {"text": "x"}, True)
+    assert await handler._is_its_call(
+        state, SESSION, "schedule", {"text": "x"}, request_id="toolu_1"
+    )
+    assert taken[0] == ("schedule", {"text": "x"}, True, "toolu_1")
+    # An id that is not a string names no call.
+    taken.clear()
+    assert await handler._is_its_call(state, SESSION, "schedule", {"text": "x"}, request_id=7)
+    assert taken[0][3] == ""
     monkeypatch.setattr(handler, "_OPEN_CALL_LOOKS", 1)
     taken.clear()
     monkeypatch.setattr("kiro_crew.agent_sdk.open_calls.take_open_call", lambda *a, **k: False)

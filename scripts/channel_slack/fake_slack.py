@@ -8,9 +8,12 @@ benchmark world: messages live in memory here.
         conversations.replies, search.messages, events.poll (a stand-in for
         Socket Mode: real Slack has no cursor), files.getUploadURLExternal,
         files.completeUploadExternal, files.info
+    GET  /api/users.conversations   the channels in ``FakeSlack.channels`` the bot is
+        in, of the ``types`` asked for, ``limit`` at a time with a ``next_cursor``
     POST /upload/<id>   the upload URL files.getUploadURLExternal hands out (no token)
     GET  /files/<id>    a file's bytes; Bearer token required, like files.slack.com
-    POST /human {conversation, user, text, thread?, files?: [{name, mimetype, content}]}
+    POST /human {conversation, user, text, thread?, files?: [{name, mimetype, content}],
+                 channel_type?}  (channel_type: Slack's im, mpim, channel or group)
         -> posts as a person, with files attached
     GET  /log   -> every message and reaction, for assertions
     POST /click {conversation, message_id, user, action_id, stale?} -> a person presses a
@@ -77,6 +80,12 @@ class FakeSlack:
         self.base = ""
         #: What auth.test reports in x-oauth-scopes, as real Slack does.
         self.scopes = "chat:write,reactions:write,channels:history,assistant:write"
+        #: The workspace's channels: {id, name, is_private, members: [user ids]}.
+        self.channels: list[dict[str, Any]] = []
+        #: method -> the Slack ``error`` it fails with, for a test to set.
+        self.fail: dict[str, str] = {}
+        #: Each Web API method asked, in order.
+        self.calls: list[str] = []
         self._n = 0
 
     def _ts(self) -> str:
@@ -108,6 +117,7 @@ class FakeSlack:
         text: str,
         thread: str | None = None,
         files: list[dict[str, Any]] | None = None,
+        channel_type: str = "",
     ) -> dict[str, Any]:
         attached = [self.public(f) for f in files or []]
         with self.cv:
@@ -133,6 +143,7 @@ class FakeSlack:
                             "mentions_bot": f"<@{BOT_USER}>" in text,
                             "ts": time.time(),
                             "files": attached,
+                            "channel_type": channel_type,
                         },
                     }
                 )
@@ -222,7 +233,30 @@ class FakeSlack:
                     return out[:100]
                 self.cv.wait(left)
 
+    def _joined(self, a: dict[str, Any]) -> dict[str, Any]:
+        # As real Slack: a private channel is a ``private_channel``, the rest public.
+        types = set(str(a.get("types") or "public_channel").split(","))
+        mine = [
+            c
+            for c in self.channels
+            if BOT_USER in c.get("members", [])
+            and ("private_channel" if c.get("is_private") else "public_channel") in types
+        ]
+        start = int(a.get("cursor") or 0)
+        end = start + int(a.get("limit") or 100)
+        page = [{k: v for k, v in c.items() if k != "members"} for c in mine[start:end]]
+        return {
+            "ok": True,
+            "channels": page,
+            "response_metadata": {"next_cursor": str(end) if end < len(mine) else ""},
+        }
+
     def api(self, method: str, a: dict[str, Any]) -> dict[str, Any]:
+        self.calls.append(method)
+        if method in self.fail:
+            return {"ok": False, "error": self.fail[method]}
+        if method == "users.conversations":
+            return self._joined(a)
         if method == "chat.postMessage":
             m = self.post(a["channel"], BOT_USER, a["text"], a.get("thread_ts"))
             m["blocks"] = m["posted_blocks"] = a.get("blocks")
@@ -266,7 +300,9 @@ class FakeSlack:
             hits = [m for m in self.messages if q and q in m["text"].lower()]
             return {"ok": True, "messages": {"matches": hits[: int(a.get("count", 20))]}}
         if method == "chat.postEphemeral":
-            self.ephemeral.append({"channel": a["channel"], "user": a["user"], "text": a["text"]})
+            self.ephemeral.append(
+                {k: a[k] for k in ("channel", "user", "text", "thread_ts") if k in a}
+            )
             return {"ok": True}
         if method == "auth.test":
             return {"ok": True, "user_id": BOT_USER, "team_id": TEAM}
@@ -388,6 +424,12 @@ def serve(fake: FakeSlack, port: int = 0) -> ThreadingHTTPServer:
                         },
                     }
                 )
+            if self.path.startswith("/api/"):
+                # A read slack_sdk sends as a GET, its arguments in the query.
+                method, _, query = self.path[len("/api/") :].partition("?")
+                if self.headers.get("Authorization") != f"Bearer {fake.token}":
+                    return self._json({"ok": False, "error": "invalid_auth"})
+                return self._json(fake.api(method, dict(urllib.parse.parse_qsl(query))))
             self._json({"ok": False, "error": "not_found"})
 
         def do_POST(self) -> None:  # noqa: N802 - http.server API
@@ -418,7 +460,12 @@ def serve(fake: FakeSlack, port: int = 0) -> ThreadingHTTPServer:
                     for f in body.get("files") or []
                 ]
                 m = fake.post(
-                    body["conversation"], body["user"], body["text"], body.get("thread"), attached
+                    body["conversation"],
+                    body["user"],
+                    body["text"],
+                    body.get("thread"),
+                    attached,
+                    str(body.get("channel_type") or ""),
                 )
                 return self._json({k: v for k, v in m.items()})
             if self.path == "/click":

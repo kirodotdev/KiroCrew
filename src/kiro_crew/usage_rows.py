@@ -41,7 +41,7 @@ import logging
 import math
 import time
 from collections import deque
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, tzinfo
 from pathlib import Path
@@ -373,6 +373,37 @@ def slot_turn_rows(
     return out
 
 
+#: A ``tokens`` row and its ``ts`` as an epoch.
+TimedRow = tuple[float, dict[str, Any]]
+
+
+def token_row(line: str, keep: Callable[[dict[str, Any]], bool]) -> TimedRow | None:
+    """The ``tokens`` row *line* holds, or ``None`` when it is not one *keep* accepts.
+
+    An unparseable timestamp cannot prove it is inside a window; accounting excludes
+    what it cannot date.
+    """
+    try:
+        obj = json.loads(line)
+    except (ValueError, RecursionError):  # past the nesting limit
+        return None
+    if not isinstance(obj, dict) or obj.get("_type") != "tokens" or not keep(obj):
+        return None
+    ts = _parse_row_ts(str(obj.get("ts") or ""))
+    return None if ts is None else (ts, obj)
+
+
+def _read_token_rows(
+    shard_path: Path, keep: Callable[[dict[str, Any]], bool]
+) -> Iterator[TimedRow]:
+    """Every row of one shard *keep* accepts, in file order."""
+    with shard_path.open("rb") as fh:
+        for line in bounded_records(fh, shard_path, label="usage"):
+            row = token_row(line, keep)
+            if row is not None:
+                yield row
+
+
 def slot_rows(
     keep: Callable[[dict[str, Any]], bool],
     days: float,
@@ -381,38 +412,30 @@ def slot_rows(
     until: float | None = None,
     list_shards: Callable[[float, float | None], list[Path]] | None = None,
     now: float | None = None,
-) -> list[tuple[float, dict[str, Any]]]:
+    read_shard: Callable[[Path, Callable[[dict[str, Any]], bool]], Iterable[TimedRow]] = (
+        _read_token_rows
+    ),
+) -> list[TimedRow]:
     """The window's ``tokens`` rows *keep* accepts, as ``(ts, row)``, oldest first.
 
     The walk under :func:`slot_turn_rows`, which reads one key; a caller that reads a
     session under more than one key (a tab and the session it is linked to) passes its
     own test. *app*, the window, *list_shards* and *now* are :func:`slot_turn_rows`'s.
     Each row is the shard's own dict, unfiltered beyond the slot, the app and the window.
+    *read_shard* gives one shard's accepted rows in file order; ``usage_row_tail`` passes
+    one that remembers what it read.
     """
     lister = shards_in_window if list_shards is None else list_shards
-    timed: list[tuple[float, dict[str, Any]]] = []
+    timed: list[TimedRow] = []
     end = until if until is not None else (time.time() if now is None else now)
     cutoff = end - days * 86400
     upper = math.inf if until is None else until
     for shard_path in lister(days, until):
         try:
-            with shard_path.open("rb") as fh:
-                for line in bounded_records(fh, shard_path, label="usage"):
-                    try:
-                        obj = json.loads(line)
-                    except (ValueError, RecursionError):  # past the nesting limit
-                        continue
-                    if not isinstance(obj, dict) or obj.get("_type") != "tokens":
-                        continue
-                    if not keep(obj):
-                        continue
-                    if app is not None and str(obj.get("app") or "") != app:
-                        continue
-                    ts = _parse_row_ts(str(obj.get("ts") or ""))
-                    if ts is None or ts < cutoff or ts >= upper:
-                        # An unparseable timestamp cannot prove it is inside the
-                        # window; accounting excludes what it cannot date.
-                        continue
+            for ts, obj in read_shard(shard_path, keep):
+                if app is not None and str(obj.get("app") or "") != app:
+                    continue
+                if cutoff <= ts < upper:
                     timed.append((ts, obj))
         except (OSError, UnicodeDecodeError):
             continue

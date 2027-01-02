@@ -1,5 +1,6 @@
 # A Bot's worker carries the agent's tool grants and its partly enforceable shell denies
 
+Summary: A Bot's worker also carries the agent's `shell.denyByDefault`, `shell.autoAllowReadonly`, `read`/`write` `allowedPaths` and `subagent.trustedAgents` as an ordinary KAS session applies them, and carries `shell.deniedCommands` whole; while an entry nobody can enforce is carried, no non-read-only shell command runs without a person's answer, and the Abilities settings name those entries. Supersedes parts of the 2026-11-02, 2026-11-06 and 2026-11-07 worker entries.
 Decided by: Ray Xu (@buluoray, maintainer)
 Date: 2026-11-13
 Supersedes: 2026-11-02-a-crewmates-worker-carries-its-template-policy.md (in part: "every other `toolsSettings` key, in any form, is refused with its name" and "each only when KAS can apply every entry", for the keys named below); 2026-11-06-a-bots-worker-carries-its-templates-subagent-allowlist.md (in part: "`subagent.trustedAgents` ... and every other key outside the allowlist are still refused with their names", for `subagent.trustedAgents` and the keys named below); 2026-11-07-add-abilities-leaves-out-a-grant-the-worker-already-holds.md (in part: the option not chosen, "carry the grants KAS enforces, such as `autoAllowReadonly`, `allowedPaths` and wider `trustedAgents`")

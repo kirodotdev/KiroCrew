@@ -89,6 +89,9 @@ class _ChatTurn:
     # prompt): the only text of the turn that goes out as the person's
     # (``prompt_assembly._context_but_typed_words``). ``None`` otherwise.
     _mention_typed_words: "str | None"
+    #: What the person typed, in a turn whose prompt the check of Approve for me does not read
+    #: to its end (a chat's first one); ``None`` in any other (``typed_commands.check_allows``).
+    _typed_for_check: "str | None"
     # The one user segment a retry, Resume or Regenerate of an API request carries
     # (``queue_drain`` from the queue entry, ``chat_regenerate`` from the request's
     # row): its text is a plain string, and this is what ``_turn_dispatch_prep``
@@ -221,6 +224,7 @@ class _ChatTurn:
     _compact_after_turn_noticed: "bool"
     _code_channel_turn: "bool"
     _compaction_completed: "bool"
+    _compaction_flushed_reply: "bool"
     _compaction_dropped_leak: "bool"
     _compaction_notice_chunks: "list[str]"
     _compaction_started: "bool"
@@ -404,8 +408,13 @@ class _ChatTurn:
     _recovering_infra: "bool"
     _recovering_promise: "bool"
     _queued_own_recovery: "bool"
+    _queued_recovery: "tuple[dict[str, Any], _TurnDiedNote | None] | None"
     # The turn is a capped ``/v1/responses`` request's own (``turn_credit_cap.counts``).
     _counts_to_cap: "bool"
+    # The same, whether or not the request has a cap.
+    _runs_request: "bool"
+    # The one continuation of a turn the engine cancelled (``turn_credit_cap``).
+    _continues_cancelled: "bool"
     # The row ``turn_marker.land_turn_end`` marked as this turn's end, until the
     # turn queues its own continuation.
     _landed_end_row: "dict[str, Any] | None"
@@ -481,6 +490,8 @@ class _ChatTurn:
     _tcid_collapsed: "set[str]"
     _tcid_first_source: "dict[str, str]"
     _terminal_directive_applied: "bool"
+    _held_quiet_calls: "dict[str, list[LLMEvent]]"
+    _quiet_repeat: "bool"
     # The text chunks since the turn read a background job's notice after its quiet end,
     # None when it read none. A reply or a tool call takes the quiet end back
     # (``leave_quiet_end``).
@@ -490,6 +501,7 @@ class _ChatTurn:
     _terminal_directive_text: "str"
     _terminal_directive_tcids: "set[str]"
     _terminal_synthetic: "bool"
+    _engine_cancelled: "bool | None"
     _thinkred: "StreamRedactor"
     _slash_withholds_mirror: "bool"
     _this_turn_is_clear: "bool"
@@ -585,6 +597,8 @@ class _ChatTurn:
     owner_app: "str"
     private_member: "str"
     prompt_expanded: "bool"
+    #: A `$skill` in the message put a skill's text in this prompt.
+    skill_expanded: "bool"
     provider_name: "str"
     registered_slot: "_ChatSlot | None"
     resumed: "bool"
@@ -671,6 +685,7 @@ class _ChatTurn:
         self._synthetic_payload = _synthetic_payload
         self._text_injected = _text_injected
         self._mention_typed_words = _typed_beside_mention
+        self._typed_for_check = None
         self._carried_user_segment = _carried_user_segment
         self._replay = _replay
         self._synthetic_recovery_turn = _synthetic_recovery_turn
@@ -723,6 +738,8 @@ class _ChatTurn:
         self._current_message = _current_message
         self._agent_started = _agent_started
         self._event_stream = None
+        self._held_quiet_calls = {}
+        self._quiet_repeat = False
         self._agent_cancel_owed = False
         self._prompt_hooks_fired = False
         self._agent_spawn_context_sent = False

@@ -47,6 +47,7 @@ from kiro_crew.agent_sdk.tool_search import ToolSearchSettings
 from kiro_crew.validation import MODEL_ID_RE
 
 if TYPE_CHECKING:
+    from kiro_crew.acp.kas_hung_start import AccountRead
     from kiro_crew.acp.skill_projection import NativeSkillProjection
 
 #: The owner modules whose functions ``AcpRuntime`` binds as its members.
@@ -747,12 +748,14 @@ class AcpRuntime:
         # descendant (_snapshot_descendants). Cancelled by the kill.
         self._descendant_rescan_task: asyncio.Task[None] | None = None
         # The shell commands the engine runs in sessions of their own, as
-        # ``pid -> start id``, and the one scan that records them at a tool
+        # ``pid -> start id``, and the one scan that records them after a tool
         # frame (``tool_commands``). An observed death ends the ones still running.
         self._tool_commands: dict[int, str] = {}
         self._tool_command_scan: asyncio.Task[None] | None = None
-        # Set by a tool frame while a scan runs: it reads the tree again at once.
+        # Set by a tool frame while a scan runs: it starts over.
         self._tool_command_wake: asyncio.Event | None = None
+        # Set by a background job that says it runs: the tree is read at once.
+        self._tool_command_job: asyncio.Event | None = None
         # The one pass that ends them, shared by every death observer and the kill.
         self._tool_command_end: asyncio.Task[list[int]] | None = None
         # The background descendant passes still running
@@ -769,6 +772,8 @@ class AcpRuntime:
         self._entitlement_probe_attempt_at = 0.0
         self._entitlement_probe_result: list[dict[str, str]] = []
         self._dead = False
+        # ``kill`` was admitted: what the engine still answers, it answers to that.
+        self._killed = False
         # Set only after kill confirms the root exited and no tracked
         # descendant survived. Consumers use it to decide whether a work
         # directory is safe to reclaim.
@@ -909,8 +914,8 @@ class AcpRuntime:
         # them satisfy the cap would let a burst of ordinary audits trip a
         # false mark_dead that kills every multiplexed session.
         self._answer_tasks: set[asyncio.Task] = set()
-        # Set while the engine's first answer about the account is late (``kas_hung_start``).
-        self._account_read_hung: asyncio.Event | None = None
+        # The clock of this engine's first start (``kas_hung_start``).
+        self._account_read_hung: AccountRead | None = None
         # Volume bound for in-flight auto-answer tasks. Each task can block
         # on stdin drain() against a backend that floods permission frames
         # while never reading its stdin — unbounded, that grows the task set

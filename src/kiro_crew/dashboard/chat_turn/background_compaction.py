@@ -790,8 +790,9 @@ async def _bg_compact_switch(
         _bg_compact_put(_BG_COMPACT_SUMMARIES, session_key, record)
 
     try:
-        # A Kiro Workflows run or a background job lives in this KAS session: the
-        # discard refuses while one is held, under the same lock as its busy check.
+        # A Kiro Workflows run lives in this KAS session, and the discard ends it. A
+        # background job and the turn its end starts hold every discard of the cap's
+        # (``jobs_keep_session``).
         discarded = await _context_cap_discard(
             state,
             slot,

@@ -1,5 +1,6 @@
 # Every agent turn ends with a closing text or a `nothing_to_do` call, never a bare tool stop
 
+Summary: Every agent turn ends with a closing text or a `nothing_to_do` call, never a bare tool stop; a bare stop keeps the recovery ladder.
 Decided by: Zezhen Xu (maintainer, @CrysisDeu)
 Date: 2026-10-03
 

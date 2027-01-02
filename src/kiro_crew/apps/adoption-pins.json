@@ -71,10 +71,10 @@
     {
       "name": "file-explorer",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-file-explorer",
-      "commit": "db199492805521724093e93cac05d237356d8d78",
-      "version": "1.1.1",
-      "treeSha256": "2a2aa14298d6f72c8af3fa165cb387da6dec111ff9c27f3d75297de8d8965948",
-      "archiveSha256": "97fbaff5f2b447895e931c1029ac03e22fb86ce5b9d737cc68ba1e7284489abc",
+      "commit": "e3808a843518d0aeb2857e7a37ad294c6339adc7",
+      "version": "1.1.2",
+      "treeSha256": "837058ec089099f6d857187e7974908b13ae1bab5fd881c218cd618af6ff42a2",
+      "archiveSha256": "0476196232ea13f5fceef6c4e7d6a9287ae4d98676d251b568fd6ec0e53662ac",
       "minAppSdkLevel": 46,
       "legacyNav": {
         "route": "/file-explorer",
@@ -239,10 +239,10 @@
     {
       "name": "issue-radar",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-issue-radar",
-      "commit": "00934c111362c679063fbf034b2ad4daf9decd55",
-      "version": "0.1.7",
-      "treeSha256": "e7e8ce829e4fc02af49b860357823b55adb1df6d6b86b128d2ab38fef42464b3",
-      "archiveSha256": "183f895ba9e41f569c1c1114073a07a874b6a20f9f02ff4418e6fc13514e574f",
+      "commit": "c5b80a5f759037d814a558697df66563d1db62e3",
+      "version": "0.1.8",
+      "treeSha256": "5d520a8574ed559b75ed772f2df83ed32fd918fe077483f86bb86c5817c85d7c",
+      "archiveSha256": "1d2a3e4d88c2ddf011e755609ed4cb03ed4b4276b913936dc8cea51fcf9bac13",
       "minAppSdkLevel": 53,
       "legacyNav": {
         "route": "/issue-radar",
@@ -715,10 +715,10 @@
     {
       "name": "auto-improvement",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-auto-improvement",
-      "commit": "581242f236115790fd22d6549ce49b3f72a7fb57",
-      "version": "1.0.23",
-      "treeSha256": "0170a00a1decab2100e462050ee074c755d784ce903b46604acbcf84a75f6653",
-      "archiveSha256": "a99cbb8dd48191c77a928a7f895298a69e012bdf90e08581ae54398c3a731588",
+      "commit": "3c393f95681c769570d2c4a091ea6c352388274f",
+      "version": "1.0.26",
+      "treeSha256": "69948db3216dd729c918a1c69cc81c6abb27a1cffa897b40802710ee2669602e",
+      "archiveSha256": "75e6e238801eeb797623eee19749c1e6ff8980d734bedb96c11cbd76d4e34b11",
       "minAppSdkLevel": 98,
       "legacyNav": {
         "route": "/auto-improvement",
@@ -904,10 +904,10 @@
     {
       "name": "spec-builder",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-spec-builder",
-      "commit": "fad4c2c6e65d15e0927a0bdce9f1b48498e00ccf",
-      "version": "0.1.5",
-      "treeSha256": "d47f242a1611ecd5b31616f0a48091eff952fcebc291022a1efacdd35f70737b",
-      "archiveSha256": "ed801e07e844d96e5459f8bb773e9eec33663e3c6f41552e34b1ea3ac15e9a7e",
+      "commit": "368b619d197dbc4f1a504a2ebf1eb72f82953bbf",
+      "version": "0.1.6",
+      "treeSha256": "5a3c6c939825fc46b40f8d5ff76303f560684a9fbed8ffbb8528faa797033d81",
+      "archiveSha256": "70b1be358811463be6d570add5513fba2f1f6c06cfe14fdbff2de428a0eb21c6",
       "minAppSdkLevel": 21,
       "legacyNav": {
         "route": "/spec-builder",
@@ -1144,10 +1144,10 @@
     {
       "name": "dev-fleet",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-dev-fleet",
-      "commit": "872e6252088a2bef69fd245e401728a8e781b118",
-      "version": "1.1.12",
-      "treeSha256": "c4057ddf90b90d4d06b00f78b35a76837e95d6176589e3c6c6fed434180113b1",
-      "archiveSha256": "0763eb76f806281d244afb609fd254a6aba2ec9827df9bf87a231328eaeb7104",
+      "commit": "b2bc7cce678f58e26735b1e36480673daef33a7b",
+      "version": "1.1.13",
+      "treeSha256": "b6182fd1abe3886450376f0ea36b051b0a6a68a99557df069312b48b960411b6",
+      "archiveSha256": "ddd25a3bf9c1db7945acfd4de439cc2beedb18db96ea0c84578758c941488cf5",
       "minAppSdkLevel": 100,
       "legacyNav": {
         "route": "/dev-fleet",
@@ -1624,10 +1624,10 @@
     {
       "name": "code-review-sage",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-code-review-sage",
-      "commit": "5d2549f53c53d22ba49952523d5515566bb27fce",
-      "version": "0.9.10",
-      "treeSha256": "a8ab7af910fa8183568cd22e69ad1b4fcc1ab77fba8660d3d00317f80a95d3ed",
-      "archiveSha256": "8d31f1185b0490c89c207bf69167542c8225bbdb3883a90eef3bc65158952077",
+      "commit": "9137d2397a4c80032136e630b4b31bd613942f85",
+      "version": "0.9.11",
+      "treeSha256": "a8a85ec6021e619bef9c8d0d41f0244eafaf2999031f92c4dc0b0bb00a547807",
+      "archiveSha256": "487b99a666e4d5651170f07f759b78c9bca8697981e087436a52edda1443af12",
       "minAppSdkLevel": 44,
       "legacyNav": {
         "route": "/code-review-sage",

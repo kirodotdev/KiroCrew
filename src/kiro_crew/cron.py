@@ -73,6 +73,7 @@ from kiro_crew.config.loader import (  # noqa: F401 -- patch seams the owners re
     config_dir,
     data_home,
     published_config_timezone,
+    published_config_timezone_history,
 )
 from kiro_crew.constants import env_flag_enabled
 from kiro_crew.cron_history import CronHistoryStore, CronRunRecord  # noqa: F401 -- re-exported
@@ -803,7 +804,10 @@ class CronService:
     unack_job_async = _job_writes.unack_job_async
     _unack_job_locked = _job_writes._unack_job_locked
     record_continued_run_async = _job_writes.record_continued_run_async
+    file_later_end = _job_writes.file_later_end
     _record_continued_run_locked = _job_writes._record_continued_run_locked
+    take_later_success = _job_writes.take_later_success
+    _take_later_success_locked = _job_writes._take_later_success_locked
     record_crew_api_stop_async = _job_writes.record_crew_api_stop_async
     report_changed_script_async = _job_writes.report_changed_script_async
     _deny_changed_script_locked = _job_writes._deny_changed_script_locked
@@ -946,6 +950,10 @@ class CronService:
         # registrar already applied a manifest to this job, and fields computed
         # against the old one would overwrite whatever has been written since.
         expect_stamp = kwargs.pop("expect_app_manifest_digest", None)
+        # A change card's Undo writes the fields back only while the job still
+        # fingerprints (``revision_of``) to what the card's apply left.
+        expect_revision = kwargs.pop("expect_revision", None)
+        revision_of = kwargs.pop("revision_of", None)
         # Optional caller-owned OUT dict, filled with
         # ``{"chat_folder_was": <prior folder, possibly "">}`` when the update
         # changes ``chat_folder_id``. The dashboard needs the prior value read
@@ -981,6 +989,10 @@ class CronService:
                     raise CronPendingMismatch("active grant pin changed concurrently")
                 if expect_stamp is not None and job.app_manifest_digest != expect_stamp:
                     raise CronPendingMismatch("manifest stamp changed concurrently")
+                if expect_revision is not None and (
+                    revision_of is None or revision_of(job) != expect_revision
+                ):
+                    raise CronPendingMismatch("the schedule changed since the card was applied")
                 # ``list_jobs`` hands out these very objects, so a failed save must
                 # restore them (on the SAME object), or the app bridge's manifest
                 # stamp would stop retrying a write that never landed. Only this
@@ -1245,6 +1257,9 @@ class CronService:
                         or (enabled and record.schedule.kind == "at")
                     ):
                         record.user_pause_generation += 1
+                    if enabled and not record.enabled:
+                        # Turned from off to on: in the same save as ``enabled``.
+                        record.enabled_at = time.time()
                     record.user_paused = not enabled
                     record.user_pause_requested = not enabled
                     record.enabled = enabled

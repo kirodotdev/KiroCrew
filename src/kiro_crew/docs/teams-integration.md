@@ -311,6 +311,20 @@ of auto-approval, so anything denied by policy stays denied.
   that resolves into a private, loopback or link-local range is refused — so an
   activity cannot turn the gateway into a proxy for your internal network.
 
+In Settings:
+
+- **Enable Teams channel**: The channel starts with the gateway once the App ID and the password
+  are set.
+- **App password (client secret)**: Azure Bot client secret. Saved in the secrets vault, never
+  in config.json.
+- **Allowed users (email or AAD object id)**: Azure AD UPNs/emails OR object ids permitted to DM
+  the bot. Teams activities reliably carry the object id and often lack the email. Object ids
+  match without extra setup. Empty = nobody (fail closed).
+- **Soft context threshold %**: After a turn that passes this percentage, the bot suggests
+  `/compact` or `/new`.
+- **Hard context threshold %**: After a turn that passes this percentage, the bot compacts
+  without waiting for your reply. Both need an Agent Harness that takes `/compact`.
+
 ## Limits
 
 - 1:1 personal chat only — no team channels, group chats, or @mention handling.

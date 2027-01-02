@@ -926,6 +926,18 @@ class TestCheckoutFilters:
         assert not await _off_loop(_branch_exists, str(repo), "feat/filtered")
 
     @pytest.mark.asyncio
+    async def test_user_level_filter_is_not_refused(self, repo, tmp_path, monkeypatch):
+        """``git lfs install`` writes the user's own config, which the check leaves alone."""
+        user_config = tmp_path / "user.gitconfig"
+        user_config.write_text('[filter "lfs"]\n\tclean = cat\n\tsmudge = cat\n', encoding="utf-8")
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(user_config))
+        async with TestClient(TestServer(_make_app(str(repo)))) as client:
+            resp = await client.post(
+                "/api/worktree/create", json={"repo": str(repo), "branch": "feat/userlevel"}
+            )
+            assert resp.status == 200, await resp.text()
+
+    @pytest.mark.asyncio
     async def test_unrelated_local_config_is_not_refused(self, repo):
         """Only filter drivers gate the operation, not config in general."""
         _git("config", "--local", "filter.evil.required", "true", cwd=repo)

@@ -14,7 +14,7 @@ import os
 import threading
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -42,18 +42,14 @@ if TYPE_CHECKING:
         _communicate_capped,
         _context_matches,
         _decode_capped,
-        _governance_pinned_command_ids,
+        _fire_gates,
         _hook_tool_matches,
         _hook_tool_regex_matches,
         _read_capped_stream,
-        _script_hooks_capability_denied,
-        current_context,
-        effective_denied_regexes_from_config,
         is_unc_shape,
         logger,
         platform_compat,
         redact_via_context,
-        security,
         validate_hook_fields,
         webhooks,
     )
@@ -161,7 +157,8 @@ def _hook_subprocess_env(
     A strict allowlist over ``os.environ`` (``_HOOK_BASE_ENV_KEYS``) plus the two
     hook-metadata variables the hook contract exposes — never a copy of the whole
     gateway environment, which would leak the gateway's credentials to every hook
-    command (see ``_HOOK_BASE_ENV_KEYS``). The metadata variables are set LAST so
+    command (see ``_HOOK_BASE_ENV_KEYS``). A ``KIROCREW_HOME`` written with a ``~``
+    or as a relative path is passed as the folder the gateway resolves it to. The metadata variables are set LAST so
     a same-named ambient variable can never shadow them.
 
     ``KIROCREW_HOOK_CONTEXT`` is capped at 500 chars on every event: the env
@@ -185,6 +182,14 @@ def _hook_subprocess_env(
     Kiro Crew's. Unknown, it stays unset.
     """
     env = {k: v for k, v in os.environ.items() if k in _HOOK_BASE_ENV_KEYS}
+    # A hook reads this value as text. ``sh`` does not expand a ``~`` that came from a
+    # variable, and a relative path would start at the hook's own working folder.
+    home = env.get("KIROCREW_HOME")
+    # Not ``os.path.isabs``: on Windows with Python 3.12 it accepts ``\\crew``, with no drive.
+    if home and not Path(home).is_absolute():
+        from kiro_crew.config.paths import data_home
+
+        env["KIROCREW_HOME"] = str(data_home())
     env["KIROCREW_HOOK_EVENT"] = hook.event
     env["KIROCREW_HOOK_CONTEXT"] = context[:500]
     if acp_session_id:
@@ -297,14 +302,6 @@ async def run_script_hook(
     import functools
     from contextvars import copy_context
 
-    from kiro_crew.hook_event_governance import (
-        HookDecision,
-        event_refusal,
-        hook_agent,
-        hook_origin,
-        hook_refusal,
-        task_decided,
-    )
     from kiro_crew.hook_fire_timing import (
         CURRENT_FIRE_TIMING,
         HookFireTiming,
@@ -315,31 +312,11 @@ async def run_script_hook(
 
     # The fire that awaits this run logs these phases; a direct call discards them.
     timing = CURRENT_FIRE_TIMING.get() or HookFireTiming(hook.name or hook.id, firing_event)
-    # Offloaded: resolving the governance scope can walk the profile store, which
-    # must not run on the gateway's shared event loop.
-    # The checks are one decision: each hop reads the profile snapshot the first took.
-    decision = HookDecision()
-    gov_denied = capability_denied = None
-    # A folded copy (``joined``) runs as this hook, so a task profile of its own agent can
-    # refuse it; the agent comes from the hook, as a sub-agent's is judged on its parent's key.
-    copies = (hook, *getattr(hook, "joined", ()))
-    if len(copies) > 1 and not await timing.hop("gov_joined", decision.ask, task_decided, copies):
-        copies = (hook,)  # the surface alone decides, as it did the one hook it ran
-    for each in copies:
-        agent = hook_agent(each)
-        origin = await timing.hop("gov_origin", hook_origin, each)
-        capability_denied = await timing.hop(
-            "gov_capability", decision.ask, _script_hooks_capability_denied, sk, agent, origin
-        )
-        # The ``events``, ``hooks`` and ``commands`` lists, on the command read above.
-        gov_denied = capability_denied or await timing.hop(
-            "gov_event", decision.ask, event_refusal, sk, firing_event, agent, origin
-        )
-        gov_denied = gov_denied or await timing.hop(
-            "gov_hook", decision.ask, hook_refusal, sk, each, command, agent, origin
-        )
-        if gov_denied:
-            break
+    # Governance for this hook and each copy folded into it (``joined``), then the shell
+    # deny list on the command read above: one hop off the loop (``_fire_gates``).
+    gov_denied, capability_denied, each, agent, deny_reason = await _fire_gates(
+        timing, (hook, *getattr(hook, "joined", ())), sk, firing_event, command
+    )
     if gov_denied:
         hook.last_run = time.time()
         hook.last_status = "blocked"
@@ -371,69 +348,22 @@ async def run_script_hook(
             governance_layer=str(getattr(gov_denied, "layer", "") or ""),
             governance_bind=str(getattr(gov_denied, "bind", "") or ""),
         )
-    # Shell deny-list: the command runs via ``/bin/sh -c`` (``cmd /c`` on Windows)
-    # below, OUTSIDE the ACP tool-permission/hook flow -- the same out-of-band
-    # position a cron ``command`` runs in -- so the deny gate ``hooks.on_tool_call``
-    # applies to a bash tool call never sees it. ``hooks.json`` stays writable
-    # in-sandbox for ``register_hook`` (``sandbox._CREW_SANDBOX_VISIBLE_LEAVES``), so a
-    # command a bash tool call would be REFUSED for must be refused here too rather
-    # than running because it was spelled as a hook. Vetted against the SAME effective
-    # deny set the tool gate and cron fire-time vet resolve -- the enabled built-ins
-    # plus the user's own rules, honoring the Settings>Security opt-out with governance
-    # pins force-re-added (``effective_denied_regexes_from_config``) -- through the
-    # active context's PolicyAuthority so a companion edition's ADD-only overlay applies
-    # too. A benign command matches nothing and runs unchanged; this is the fire-time
-    # twin of cron's ``vet_job_at_fire_time``. ``is_denied`` emits the SEL ``deny_event``
-    # itself, so no extra audit here. Off the loop like the governance check above: the
-    # resolve reads the keystone file and the match runs regexes, neither of which
-    # belongs on the gateway's shared event loop.
-    #
-    # A user-level agent spec's own hook skips the operator's own deny rules. The
-    # deny list stops commands a model or a sandboxed process chose; this one was
-    # written by the operator into the user-level agents tree, which every
-    # sandboxed process sees read-only, so no agent can plant or edit it. kiro-cli
-    # runs the same hook with no such vet, and 0.10 did too. An administrator's
-    # governance pins and the edition overlay still bind it: those are not the
-    # operator's to waive. A project spec's hook (a checkout an agent can write)
-    # and a Hooks-page hook (``hooks.json`` is writable in-sandbox) stay fully
-    # vetted. ``spec_origin`` is in-memory only, so a hand-written ``hooks.json``
-    # cannot claim the exemption. Governance above still applies to every hook.
-    if command:
-
-        def _shell_deny_reason() -> str | None:
-            denied: list[str] | None = None
-            if hook.spec_origin == "user":
-                try:
-                    denied = security.compute_effective_denied(
-                        list(security.BUILTIN_DENIED_RULES) + security.edition_denied_rules(),
-                        (),
-                        True,
-                        (),
-                        _governance_pinned_command_ids(None),
-                    )
-                except Exception:  # fail closed to the full vet below
-                    logger.debug("governance pin resolution failed", exc_info=True)
-            if denied is None:
-                denied = effective_denied_regexes_from_config()
-            reason = current_context().security.is_denied(command, denied_regexes=denied)
-            return redact_via_context(reason) if reason else None
-
-        deny_reason = await timing.hop("deny_list", _shell_deny_reason)
-        if deny_reason:
-            hook.last_run = time.time()
-            hook.last_status = "blocked"
-            hook.last_error = deny_reason[:500]
-            hook.run_count += 1
-            return ScriptHookResult(
-                hook_id=hook.id,
-                hook_name=hook.name,
-                event=hook.event,
-                error=deny_reason,
-                # PreToolUse "block tool" convention, as the governance deny above.
-                exit_code=2,
-                refused=True,
-                duration_ms=int((time.monotonic() - start) * 1000),
-            )
+    # The shell deny list refused the command (``_shell_deny_reason``).
+    if deny_reason:
+        hook.last_run = time.time()
+        hook.last_status = "blocked"
+        hook.last_error = deny_reason[:500]
+        hook.run_count += 1
+        return ScriptHookResult(
+            hook_id=hook.id,
+            hook_name=hook.name,
+            event=hook.event,
+            error=deny_reason,
+            # PreToolUse "block tool" convention, as the governance deny above.
+            exit_code=2,
+            refused=True,
+            duration_ms=int((time.monotonic() - start) * 1000),
+        )
     # A script saved on Windows with a BOM or CRLF would run under /bin/sh as other
     # bytes than its author wrote, and a BOM guard exits 0: block it with exit 2. Not
     # ``refused``: that marks a policy refusal, and a file's bytes are not one.
@@ -1231,9 +1161,18 @@ class ScriptHookStore:
             self._save()
         return hook
 
-    def delete(self, hook_id: str) -> bool:
+    def delete(
+        self, hook_id: str, still: Callable[[ScriptHook], bool] | None = None
+    ) -> bool | None:
+        """Delete *hook_id*; ``False`` when no such hook.
+
+        With *still*, the hook goes only while ``still(hook)`` holds, judged under the
+        same lock as the delete; one that fails it stays, and ``None`` says so.
+        """
         with self._mutex, self._atomic_mutation():
             if hook_id in self._hooks:
+                if still is not None and not still(self._hooks[hook_id]):
+                    return None
                 del self._hooks[hook_id]
                 self._save()
                 return True
@@ -1553,31 +1492,12 @@ class ScriptHookStore:
                     )
                 ):
                     # The same governance gates as a command hook, so omitting the command
-                    # cannot bypass a disabled capabilities.script_hooks.
+                    # cannot bypass a disabled capabilities.script_hooks. The hook alone,
+                    # with no command to vet, in one hop off the loop, as in run_script_hook.
                     sk = parent_session_key or session_key or ""
-                    import kiro_crew.hook_event_governance as heg
-
-                    owner = heg.hook_agent(hook)
-                    orig = await timing.hop("gov_origin", heg.hook_origin, hook)
-                    # Off the event loop, as in run_script_hook: the scope lookup can walk
-                    # the governance profile store. One snapshot for all three checks.
-                    decision = heg.HookDecision()
-                    gov_denied = await timing.hop(
-                        "gov_capability",
-                        decision.ask,
-                        _script_hooks_capability_denied,
-                        sk,
-                        owner,
-                        orig,
+                    gov_denied, _capability, _each, owner, _deny = await _fire_gates(
+                        timing, (hook,), sk, event, None
                     )
-                    if not gov_denied:
-                        gov_denied = await timing.hop(
-                            "gov_event", decision.ask, heg.event_refusal, sk, event, owner, orig
-                        )
-                    if not gov_denied:
-                        gov_denied = await timing.hop(
-                            "gov_hook", decision.ask, heg.hook_refusal, sk, hook, None, owner, orig
-                        )
                     if gov_denied:
                         hook.last_run = time.time()
                         hook.last_status = "blocked"

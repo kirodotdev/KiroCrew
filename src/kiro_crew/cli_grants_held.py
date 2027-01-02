@@ -8,6 +8,8 @@ and the checks of :mod:`kiro_crew.cli_grants`:
 * ``pause`` sends ``PATCH /v1/crew/owner/grants/{grant_id}`` with ``status: paused``.
 * ``resume`` sends ``POST /v1/crew/owner/grants/{grant_id}/resume``.
 * ``revoke`` sends ``DELETE /v1/crew/owner/grants/{grant_id}``.
+* ``resume-bot`` resumes a paused Bot, such as one whose remote credential ended, through
+  the route that Resume on the Bot's profile uses.
 * ``create-remote`` sends ``POST /v1/crew/owner/grants`` with ``kind: owner_remote``. It
   needs a person as the changes below do, has no ``--yes``, asks for the credential's
   name typed again, and prints the secret once.
@@ -358,6 +360,70 @@ def _resume(args: argparse.Namespace, port: int) -> int:
     return 0
 
 
+def _bot_chat(bot: str) -> str:
+    """The slot key of *bot*'s own chat, as the gateway names it (this is its machine)."""
+    from kiro_crew import members
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.dashboard.handlers.members import _member_thread_slot
+
+    cfg = KiroCrewConfig.load()
+    if bot not in cfg.agents:
+        raise _Refused("no Bot has that name", "unknown-bot")
+    try:
+        return _member_thread_slot(cfg, bot, members.member_slug(bot, cfg))[0]
+    except Exception as exc:  # noqa: BLE001 - its memory store cannot be read
+        raise _Refused("the chat of that Bot cannot be told", "unknown-chat") from exc
+
+
+#: The codes of a 503 that the Resume route answers before it changes anything.
+_NOT_RESUMED: Final = frozenset({"still_stopping", "memory_preparing"})
+
+
+def _resume_bot(args: argparse.Namespace, port: int) -> int:
+    """Resume a paused Bot as Resume on its profile does, for a gateway without a dashboard."""
+    bot = _shown(args.bot)
+
+    def refused(reason: str) -> None:
+        cli_grants._audit_refused(args.bot, reason, "resume-bot", "bot")
+
+    try:
+        cli_grants._refuse_without_a_person("resume-bot", "resumes a Bot", "nothing changed")
+        path = f"/api/chat/slots/{_bot_chat(args.bot)}/crew-workers/resume"
+        if not args.yes:
+            print(f"The work of {bot} and its workers that was stopped goes on.")
+            _asked(f"Resume {bot}?")
+        token = cli_grants._credential(port)
+    except _Refused as stopped:
+        refused(stopped.reason)
+        raise
+    except BaseException:  # the owner's Ctrl-C, a terminal that closed
+        refused("interrupted")
+        raise
+    # From here the gateway may do it, so only its own refusal is one (as in :func:`_change`).
+    unknown = (
+        f"the resume was not confirmed, so {bot} may have been resumed. "
+        'Run this again to see: "not paused" means that it was'
+    )
+    try:
+        answered: dict[str, Any] = cli_grants._call_with(token, port, "POST", path)
+    except _Refused as stopped:
+        if stopped.reason in cli_grants._NOT_APPROVED or stopped.code in _NOT_RESUMED:
+            refused(stopped.reason)
+            raise
+        raise _Refused(f"{stopped}; {unknown}", "outcome-unknown") from stopped
+    except BaseException:  # the owner's Ctrl-C while the gateway answers
+        print(f"Stopped; {unknown}", file=sys.stderr)
+        raise
+    if answered.get("paused"):
+        # A turn the pause stopped has not ended, so it is held until the next Resume.
+        print(f"{bot} is still paused: some stopped work has not ended yet. Run this again.")
+        return 1
+    failed = answered.get("failed") or []
+    still = " Some of its work could not go on yet; run this again." if failed else ""
+    print(f"Resumed {bot}.{still}")
+    return 1 if failed else 0
+
+
 def _revoke(args: argparse.Namespace, port: int) -> int:
     answered, row = _change(
         "revoke",
@@ -386,6 +452,11 @@ _REMOTE_MEANS: Final = {
     "      starts; one that only the dashboard may allow, it can deny",
     "bots:manage": "read any Bot by name; make Bots, and change or delete only those",
     "owner:read": "read your Bots, their goals, and this Crew's id and version",
+    "bots:restart": "see whether a Bot it made is stuck, and restart it. A restart stops the turn\n"
+    "      that runs there, also one that you started, rejects the approvals it waits for,\n"
+    "      withdraws its questions, and stops the sub-agents and background jobs of that\n"
+    "      chat. A command that the engine no longer controls and a workflow of the engine\n"
+    "      can go on, and a file that was being written can be left half written",
 }
 
 
@@ -502,13 +573,24 @@ def _create_remote(args: argparse.Namespace, port: int) -> int:
         "scopes": scopes,
         "expires_in_days": args.days,
     }
+
+    def terms() -> tuple[str, list[str], str, dict[str, Any]]:
+        needing = [scope for scope in scopes if scope in cli_grants.REMOTE_NEEDS_MANAGE]
+        if needing and "bots:manage" not in scopes:
+            raise _Refused(
+                f"{' and '.join(needing)} can be given only together with bots:manage; "
+                "add --scope bots:manage. Nothing was made",
+                "needs-manage",
+            )
+        return args.name, _remote_terms(args.name, args.days, scopes), _GRANTS, body
+
     return _issue_remote(
         args,
         port,
         verb="create-remote",
         words=("make", "made"),
         target=("name", args.name),
-        terms=lambda: (args.name, _remote_terms(args.name, args.days, scopes), _GRANTS, body),
+        terms=terms,
         lost="Check with: kirocrew grants list, and revoke it",
     )
 
@@ -557,6 +639,7 @@ COMMANDS: Final = {
     "list": _list,
     "pause": _pause,
     "resume": _resume,
+    "resume-bot": _resume_bot,
     "revoke": _revoke,
     "create-remote": _create_remote,
     "renew-remote": _renew_remote,

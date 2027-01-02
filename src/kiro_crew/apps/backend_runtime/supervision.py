@@ -16,7 +16,11 @@ import time
 from typing import Literal
 
 from kiro_crew.apps.backend_runtime import _FACADE
-from kiro_crew.apps.backend_runtime.ports import _adoption_allowed, _capture_adopted_owners
+from kiro_crew.apps.backend_runtime.ports import (
+    _adoption_allowed,
+    _capture_adopted_owners,
+    _retire_adopted_locked,
+)
 from kiro_crew.apps.backend_runtime.probe import (
     HealthProbeOutcome,
     _health_failure_hint,
@@ -200,6 +204,7 @@ def _rebind_adopted_owners(
     with _lock:
         if _processes.get(ap.app_name) is not ap:
             return False
+        _retire_adopted_locked(ap.app_name, ap, replacement=start_times)
         ap.adopted_pids = pids
         ap.adopted_start_times = start_times
     return True

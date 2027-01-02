@@ -136,6 +136,8 @@ REASON_COMPUTER_USE_OFF = "computer_use_off"
 REASON_DONE = "done"
 #: The turn is over and whether its sub-agents still work could not be read.
 REASON_UNREADABLE = "activity_unreadable"
+#: How many of the runs that ended so are told apart from the others.
+LOST_KEPT = 16
 RUN_REASONS: tuple[str, ...] = (
     REASON_NONE,
     REASON_PERSON,
@@ -183,14 +185,18 @@ CG_EVENT_SCROLL_WHEEL = 22
 CG_EVENT_OTHER_MOUSE_DOWN = 25
 CG_EVENT_OTHER_MOUSE_DRAGGED = 27
 
-#: What pauses a run: the person pressing a key, a mouse button, or scrolling.
-TAKEOVER_EVENT_TYPES: tuple[int, ...] = (
+#: A key such as Shift that goes down or up. It is no key-down.
+CG_EVENT_FLAGS_CHANGED = 12
+
+#: A key or a mouse button that goes down.
+PRESS_EVENT_TYPES: tuple[int, ...] = (
     CG_EVENT_KEY_DOWN,
     CG_EVENT_LEFT_MOUSE_DOWN,
     CG_EVENT_RIGHT_MOUSE_DOWN,
     CG_EVENT_OTHER_MOUSE_DOWN,
-    CG_EVENT_SCROLL_WHEEL,
 )
+#: What pauses a run: the person pressing a key, a mouse button, or scrolling.
+TAKEOVER_EVENT_TYPES: tuple[int, ...] = PRESS_EVENT_TYPES + (CG_EVENT_SCROLL_WHEEL,)
 #: What refuses a pointer-moving verb: all of the above, and the mouse moving.
 POINTER_RULE_EVENT_TYPES: tuple[int, ...] = TAKEOVER_EVENT_TYPES + (
     CG_EVENT_MOUSE_MOVED,
@@ -272,6 +278,9 @@ class RunState:
     #: Bumped by every stop (the person's, or Computer Use turned off), also with no run, so an
     #: ask can tell that one landed before its words' turn started the run.
     stops: int = 0
+    #: When the newest Stop was pressed, by this computer's wall clock, also one that came in too
+    #: late for the run of now: an ask that was made after it is not ended by it.
+    pressed: float = 0.0
     #: The same for every pause, the person's or a takeover.
     pauses: int = 0
     #: The windows (``AppRef.window_key``) this ask has tried a ``sky_click`` on.
@@ -299,6 +308,24 @@ def _read_idle(event_type: int) -> float:
     from kiro_crew.computer_use import macos_ffi
 
     return macos_ffi.seconds_since_input(event_type)
+
+
+def presses_so_far() -> "int | None":
+    """How often a key or a mouse button went down in this login session, or ``None``.
+
+    A key such as Shift counts as it comes up too. The panel compares two answers, to know
+    whether anything was pressed in between. A press the gateway posted itself is not told
+    apart, so it counts: the panel then takes the keyboard for gone. Never raises.
+    """
+    from kiro_crew.computer_use import macos_ffi
+
+    try:
+        return sum(
+            macos_ffi.inputs_so_far(one) for one in (*PRESS_EVENT_TYPES, CG_EVENT_FLAGS_CHANGED)
+        )
+    except Exception:
+        logger.debug("desktop agent press count failed", exc_info=True)
+        return None
 
 
 def _probe_frontmost(pid: int) -> "bool | None":
@@ -349,6 +376,9 @@ class Hold:
         self._state = RunState()
         #: The runs set aside at their open card (:meth:`start_run`), oldest first.
         self._aside: tuple[RunState, ...] = ()
+        #: The numbers of the last :data:`LOST_KEPT` runs that ended since nobody could tell of
+        #: their sub-agents.
+        self._lost: tuple[int, ...] = ()
         #: The number of the newest run.
         self._newest = 0
         self._listener: "Callable[[RunState], None] | None" = None
@@ -390,6 +420,11 @@ class Hold:
         return (run.turn_open and run.run_id == run_id) or any(
             aside.run_id == run_id for aside in self._aside
         )
+
+    def was_lost(self, run_id: int) -> bool:
+        """Whether run *run_id* ended with :data:`REASON_UNREADABLE`, also when it was set aside
+        or another run came since."""
+        return run_id in self._lost
 
     def refusal_for(self, tool_name: str, root_key: "str | None") -> "str | None":
         """The latch's refusal for a desktop session's *tool_name*, or ``None``.
@@ -517,6 +552,7 @@ class Hold:
                 resumed_at=now,
                 generation=before.generation + 1,
                 stops=before.stops,
+                pressed=before.pressed,
                 pauses=before.pauses,
                 ends_with_turn=ends_with_turn,
             )
@@ -528,9 +564,13 @@ class Hold:
                 self._start_poller_locked()
         return self._changed(before, after)
 
-    def stop(self, reason: str = REASON_PERSON, *, ending: bool = False) -> RunState:
+    def stop(
+        self, reason: str = REASON_PERSON, *, ending: bool = False, pressed: "float | None" = None
+    ) -> RunState:
         """Stop the run: every mutating verb is refused until the next ask. *ending*: the
-        caller ends the run's work and says when it is done (:meth:`stop_done`)."""
+        caller ends the run's work and says when it is done (:meth:`stop_done`). *pressed*: when
+        the person pressed it, now where it does not say."""
+        at = time.time() if pressed is None else pressed
         with self._lock:
             before = self._state
             self._state = replace(
@@ -539,19 +579,28 @@ class Hold:
                 reason=reason,
                 helpers=ending,
                 stops=before.stops + 1,
+                pressed=max(before.pressed, at),
             )
             after = self._state
             self._clear_pending_locked()
             self._stop_poller_locked()
         return self._changed(before, after)
 
-    def pause(self, reason: str = REASON_PERSON) -> RunState:
+    def stop_pressed(self, at: float) -> None:
+        """A Stop was pressed at *at*, before the run of now was asked for: that one goes on, and
+        an ask from before the press that is still being read does not start."""
+        with self._lock:
+            self._state = replace(self._state, pressed=max(self._state.pressed, at))
+
+    def pause(self, reason: str = REASON_PERSON, *, waits: bool = False) -> RunState:
         """Pause a running run. Any other state is left as it is, and an ask whose run has
-        not started does not start one."""
+        not started does not start one. *waits*: requests wait behind the run, and the pause is
+        theirs too where that run is over."""
         with self._lock:
             before = self._state
             self._state = replace(before, pauses=before.pauses + 1)
-            if before.state == RUN_RUNNING:
+            over = not (before.turn_open or before.helpers) and before.state != RUN_PAUSED
+            if before.state == RUN_RUNNING or waits and over:
                 self._state = replace(self._state, state=RUN_PAUSED, reason=reason)
                 self._clear_pending_locked()
                 self._stop_poller_locked()
@@ -607,11 +656,14 @@ class Hold:
         aside is over too."""
         with self._lock:
             before = self._state
-            self._aside = tuple(
-                run
-                for run in self._aside
-                if not (_belongs(run, session_key) and run_id in (None, run.run_id))
-            )
+            ends = {
+                run.run_id
+                for run in (*self._aside, before)
+                if run.turn_open and _belongs(run, session_key) and run_id in (None, run.run_id)
+            }
+            self._aside = tuple(run for run in self._aside if run.run_id not in ends)
+            if reason == REASON_UNREADABLE:
+                self._lost = (*self._lost, *ends)[-LOST_KEPT:]
             if not before.session_key or session_key != before.session_key:
                 return before
             if run_id is not None and run_id != before.run_id:
@@ -632,17 +684,17 @@ class Hold:
     def computer_use_off(self) -> RunState:
         """Computer Use was turned off: a running or paused run is stopped. It counts as a
         stop with no run too, for an ask whose run has not started. None is set aside any more."""
+        now = time.time()
         with self._lock:
             before = self._state
             self._aside = ()
-            self._state = replace(before, stops=before.stops + 1)
+            self._state = replace(before, stops=before.stops + 1, pressed=max(before.pressed, now))
             if before.state in (RUN_RUNNING, RUN_PAUSED):
                 self._state = replace(
-                    before,
+                    self._state,
                     state=RUN_STOPPED,
                     reason=REASON_COMPUTER_USE_OFF,
                     helpers=False,
-                    stops=before.stops + 1,
                 )
                 self._clear_pending_locked()
                 self._stop_poller_locked()
@@ -695,6 +747,7 @@ class Hold:
             self._stop_poller_locked()
             self._state = RunState()
             self._aside = ()
+            self._lost = ()
             self._newest = 0
             self._own_posts = ()
             self._seen_person = ()
@@ -1008,6 +1061,7 @@ __all__ = [
     "POINTER_IDLE_SECS",
     "POINTER_RULE_EVENT_TYPES",
     "POLL_INTERVAL_SECS",
+    "PRESS_EVENT_TYPES",
     "REASON_COMPUTER_USE_OFF",
     "REASON_DONE",
     "REASON_NONE",
@@ -1033,4 +1087,5 @@ __all__ = [
     "Hold",
     "RunState",
     "get_hold",
+    "presses_so_far",
 ]

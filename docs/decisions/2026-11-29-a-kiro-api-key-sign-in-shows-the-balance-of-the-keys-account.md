@@ -1,5 +1,6 @@
 # A `KIRO_API_KEY` sign-in on the built-in engine shows the balance of the key's account
 
+Summary: While the built-in engine signs in with `KIRO_API_KEY`, the credit counter, the Kiro account window and `/usage` show the balance of the key's account, read with the key; they say Kiro Crew is running on a key and show no balance only when Kiro gives no reading for it (supersedes, in part, 2026-11-29-a-kiro-api-key-sign-in-has-no-sign-out-and-shows-no-balance.md: its Sign out half stands).
 Decided by: Joe Guo (maintainer, @iamwhatever)
 Date: 2026-11-29
 Supersedes: 2026-11-29-a-kiro-api-key-sign-in-has-no-sign-out-and-shows-no-balance.md (in part: "say Kiro Crew is running on a `KIRO_API_KEY` and show no balance", which now holds only when Kiro gives no reading for the key; the Sign out half stands as written)

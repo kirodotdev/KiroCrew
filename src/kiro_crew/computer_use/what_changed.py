@@ -41,6 +41,7 @@ from kiro_crew.computer_use.types import (
     TRAIT_EDITABLE,
     TRAIT_EXPANDED,
     TRAIT_SELECTED,
+    WINDOWS_ACTION_SELECT,
     ElementRec,
     KeyParseError,
     Snapshot,
@@ -83,7 +84,7 @@ _SHOWS = frozenset(
 #: Beside a field: what one holds is quoted neither, nor its name, which on Linux can be that
 #: too. What is inside is the page or the text with its controls, and read as any other row.
 _TEXTS = frozenset({"document", "cell", "tablecell", "dataitem"})
-_DIALOG_SUBROLES = frozenset(
+DIALOG_SUBROLES = frozenset(
     {
         "AXDialog",
         "AXSystemDialog",
@@ -134,6 +135,11 @@ def is_menu_item(rec: "ElementRec | None") -> bool:
     return rec is not None and rec.short_role == _MENU_ITEM
 
 
+def holds_no_text(rec: ElementRec) -> bool:
+    """Whether the value of *rec* is a state or a choice, never what somebody typed."""
+    return rec.short_role in _NO_FIELDS
+
+
 def confirms(key: str) -> bool:
     """Whether *key* is one that picks the item a menu has marked."""
     try:
@@ -166,14 +172,18 @@ def drawn(rec: "ElementRec | None", shown: "Snapshot | None") -> "ElementRec | N
         for at, menu in enumerate(rows)
         if menu.short_role == "menu"
     ]
-    own = next((items for items in menus if rec in items), [])
+    # The same row by its number and its name: a control that is named by its description, or
+    # whose name is cut in the reply, has another record in one of the two.
+    row = rec.index, _identity(rec)
+    places = ((items, at) for items in menus for at in range(len(items)))
+    own, at = next(((a, n) for a, n in places if (a[n].index, _identity(a[n])) == row), ([], 0))
     # By the name that a reply shows: the page's items have it as their value, without a title.
     names = [_identity(one)[2] for one in own]
     # Two in all: with a second list of the page like this one, it is not known whose is drawn.
     alike = [items for items in menus if own and [_identity(one)[2] for one in items] == names]
     if len(alike) != 2:
         return rec
-    other = next(items for items in alike if items is not own)[own.index(rec)]
+    other = next(items for items in alike if items is not own)[at]
     return other if AX_PICK_ACTION in other.actions else rec
 
 
@@ -340,7 +350,9 @@ class Watch:
             return state(now) not in ("", state(rec))
         if _marks(self.before) != _marks(after) or _selection(self.before, after):
             return True
-        return bool(_window(self.before, after)) or _moved(_compared(self.before, after).pairs)
+        if _window(self.before, after) or _caret(self.before, after):
+            return True
+        return _moved(_compared(self.before, after).pairs)
 
     def _no_page(self, after: Snapshot) -> bool:
         """Whether the page of the window is not there. One that is loading comes back, so its
@@ -400,6 +412,7 @@ class Watch:
             said = [f"{'another' if _picked(after) else 'no'} entry is selected"]
         if not said and not cut and _typed(self.before) != _typed(after):
             said = ["a text inside a field changed"]
+        said = said or _caret(self.before, after)
         if not said and _moved(pairs):
             said = ["what is shown moved to another place"]
         other = any(a.actions != b.actions for a, b in pairs)
@@ -416,13 +429,15 @@ class Watch:
 def _elements(snap: Snapshot) -> "list[ElementRec]":
     """Every record of the walk, the ones the reply had no room for too, but no password field
     and nothing inside a field: a web page has what was typed there as a text of its own, also
-    in a password field that shows it for a moment. A check box in an editor stays, unnamed."""
+    in a password field that shows it for a moment. A check box in an editor stays, and on
+    Windows an entry in the open list of a combo box, both unnamed."""
     rows: list[ElementRec] = []
     inside, secret = -1, False
     for rec in _whole(snap):
         if 0 <= inside < rec.depth:
-            if state(rec) and not secret:
-                rows.append(replace(rec, title="", value="" if rec.on_state else rec.value))
+            if (state(rec) or _is_windows_entry(rec)) and not secret:
+                says = rec.value if state(rec) and not rec.on_state else ""
+                rows.append(replace(rec, title="", value=says))
             continue
         secret = rec.secure
         inside = rec.depth if rec.secure or _is_field(rec) else -1
@@ -623,7 +638,7 @@ def _menus(before: Snapshot, after: Snapshot) -> "list[str]":
 
 def _dialog(rows: "list[ElementRec]", word: str) -> "list[str]":
     for rec in rows:
-        if rec.role in ("AXSheet", "dialog") or rec.subrole in _DIALOG_SUBROLES:
+        if rec.role in ("AXSheet", "dialog") or rec.subrole in DIALOG_SUBROLES:
             return [f"a dialog {word}" + (f': "{_cut(rec.title)}"' if rec.title else "")]
     return []
 
@@ -649,6 +664,14 @@ def _selection(before: Snapshot, after: Snapshot) -> "list[str]":
     """That the selected text is another one, without a word of it."""
     now = after.selected_text
     return ["the selected text changed"] if now and now != before.selected_text else []
+
+
+def _caret(before: Snapshot, after: Snapshot) -> "list[str]":
+    """That the caret, or a selection of the same words, is at another place in the text."""
+    was, now = before.caret, after.caret
+    if was is None or now is None or was == now:
+        return []
+    return ["the selection moved" if now[1] else "the caret moved"]
 
 
 def _cut_short(snap: Snapshot) -> bool:
@@ -683,6 +706,12 @@ def _is_field(rec: ElementRec) -> bool:
     if rec.short_role in _FIELDS:
         return True
     return TRAIT_EDITABLE in rec.traits and rec.short_role not in _NO_FIELDS | _MENU_ROLES
+
+
+def _is_windows_entry(rec: ElementRec) -> bool:
+    """Whether *rec* is an entry to pick from a list, on Windows: Linux has the role in small
+    letters. Windows has those of a combo box in the tree only while its list is open."""
+    return rec.role == "ListItem" and WINDOWS_ACTION_SELECT in rec.actions
 
 
 def _has_text(rec: ElementRec) -> bool:

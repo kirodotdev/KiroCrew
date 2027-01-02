@@ -196,6 +196,76 @@ describe('an open card grows and shrinks on the row\'s clock as a keyboard goes 
     expect(shadowBox(o.wrap, o.card)).toEqual(boxOf(o.card))
   })
 
+  describe('with a phone\u2019s keyboard under it', () => {
+    const pace = { ms: 300, ease: [0, 0, 1, 1] as [number, number, number, number], curve: (u: number) => u }
+    /** The open card's reply box, 71 px tall, on its way to *to*. */
+    const reply = (o: ReturnType<typeof opened>, to: number) => {
+      const el = document.createElement('div')
+      el.dataset.cardFold = to ? 'open' : 'shut'
+      ;(o.parts.get('b') as CardParts).large?.append(el)
+      return { el, from: 71 - to, to }
+    }
+    /** How far each has gone, in every frame: the card, its reply box and the card beside it. */
+    const shares = (o: ReturnType<typeof opened>, fold: { el: HTMLElement; from: number; to: number }, from: number, to: number) => {
+      const beside = (o.parts.get('a') as CardParts).card
+      return Array.from({ length: 24 }, () => { const f = o.frames(1)[0]; return { card: (f.h - from) / (to - from), beside: (parseFloat(beside.style.height) - from) / (to - from), fold: fold.el.style.maxHeight ? (parseFloat(fold.el.style.maxHeight) - fold.from) / (fold.to - fold.from) : 1 } })
+    }
+
+    it('takes its reply box and the cards beside it along, in every frame', () => {
+      const o = opened(true), fold = reply(o, 0), letGo = vi.fn()
+      fold.el.addEventListener('foldletgo', letGo)
+      o.face.h = 500
+      o.d.stretch(o.host, 'b', 500, pace, fold)
+      const f = shares(o, fold, 300, 500)
+      expect(f[0].beside).toBeLessThan(0.15)
+      expect(f.filter(x => x.card > 0.01 && x.card < 0.99).length).toBeGreaterThan(12)
+      f.forEach(x => { expect(x.beside).toBeCloseTo(x.card, 2); expect(x.fold).toBeCloseTo(x.card, 2) })
+      expect(f[23]).toEqual({ card: 1, beside: 1, fold: 1 })
+      expect(letGo).toHaveBeenCalledTimes(1)
+    })
+
+    it('goes to the height it has without its reply box when that shuts on the way, in one go', () => {
+      const o = opened(true)
+      o.face.h = 500
+      o.d.stretch(o.host, 'b', 500, pace)
+      const was = o.frames(5)[4].h, fold = reply(o, 0)
+      o.d.refold('b', fold, () => 429)
+      const h = [was, ...o.frames(24).map(f => f.h)]
+      h.slice(1).forEach((x, i) => { expect(x).toBeGreaterThanOrEqual(h[i]); expect(x - h[i]).toBeLessThan(20) })
+      expect(h[24]).toBe(429)
+      // It is there when the way ends, not after it.
+      expect(h.findIndex(x => x === 429)).toBeLessThan(16)
+    })
+
+    /** The open card's face with its evidence, on a way that is all gone by its middle: how each is drawn. */
+    const stretched = (o: ReturnType<typeof opened>) => {
+      const face = (o.parts.get('b') as CardParts).large as HTMLElement
+      const evidence = document.createElement('div'), inner = document.createElement('div')
+      evidence.dataset.cardEvidence = ''
+      evidence.append(inner)
+      face.append(evidence)
+      o.face.h = 500
+      o.d.stretch(o.host, 'b', 500, { ...pace, curve: u => Math.min(1, u * 2) })
+      return () => [face.style.minHeight, evidence.style.maxHeight, inner.style.minHeight]
+    }
+
+    it('gives its face its own size back when its reply box opens or shuts at the end of the way', () => {
+      const o = opened(true), drawn = stretched(o)
+      o.frames(12)
+      expect(drawn()[0]).not.toBe('')
+      o.d.refold('b', reply(o, 0), () => 429)
+      expect(drawn()).toEqual(['', '', ''])
+    })
+
+    it('gives its face its own size back when the page becomes a wide one on its way', () => {
+      const o = opened(true), drawn = stretched(o)
+      o.frames(3)
+      expect(drawn()[0]).not.toBe('')
+      o.d.still({ ...o.host, narrow: false }, 'b', 420, 300)
+      expect(drawn()).toEqual(['', '', ''])
+    })
+  })
+
   it('lets go of the card when another motion takes it, and tells who waits', async () => {
     const o = opened(false), m = grow(o, 600)
     o.frames(5)

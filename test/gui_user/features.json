@@ -6221,7 +6221,7 @@
       "title": "Configure push-to-talk shortcut key and mode",
       "user_story": "As a dashboard user, I want to set the dictation Shortcut key and how it works (hold/tap/both), so that I can start recording from the keyboard.",
       "start_url": "/settings/voice",
-      "entry_path": "Settings > Voice > Speech to text > Shortcut key select, How the key works button group, Tap vs hold cutoff",
+      "entry_path": "Settings > Voice > Fine-tuning > Dictation key > Shortcut key select, How the key works button group, Tap vs. hold cutoff",
       "preconditions": {
         "seed": "minimal",
         "members": [],
