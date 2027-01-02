@@ -57,6 +57,7 @@ _BUCKET = "0123456789abcdef"
 _NOW = 1_900_000_000.0
 _CLOSE, _DELETE = METHOD_SESSION_CLOSE, METHOD_KAS_SESSION_DELETE
 _PAUSES = kas_session_end_fabric._PAUSES
+_BOUND = runtime_session_registry._TERMINATE_TIMEOUT
 _DAY = 86400.0
 
 
@@ -165,6 +166,11 @@ def engine(tmp_path, monkeypatch, runtime_fabric_on, clock) -> _Engine:
     monkeypatch.delenv(sandbox_launch_mark.SANDBOX_MARKER, raising=False)
     monkeypatch.setattr(kas_record_files, "kiro_home", lambda: home)
     monkeypatch.setattr(kas_session_end_fabric, "_PAUSES", (0.0,) * 4)
+    # A caller that leaves at its bound leaves an ending at work beside the test's next
+    # step, and a disk can stall for longer than the bound.
+    monkeypatch.setattr(runtime_facade, "_TERMINATE_TIMEOUT", default_timeout())
+    asked = AcpRuntime.delete_session_record.__kwdefaults__
+    monkeypatch.setitem(asked, "timeout", default_timeout())
     one = _Engine(home, _kas(tmp_path))
     for module, name in ((kas_record_files, "_held"), (kas_session_end_fabric, "_lease")):
         read = getattr(module, name)
@@ -372,7 +378,7 @@ async def test_the_entry_is_written_before_the_close_and_a_sweep_waits_for_the_e
     await async_wait_until(lambda: engine.sent == [_CLOSE])
 
     due = _entries()[_SID]
-    assert due > _NOW + runtime_session_registry._TERMINATE_TIMEOUT + sum(_PAUSES)
+    assert due > _NOW + _BOUND + sum(_PAUSES)
     clock["now"] = due
     await _sweep(engine)
     assert record.exists()
