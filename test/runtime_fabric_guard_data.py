@@ -11,7 +11,7 @@ from pathlib import Path
 
 #: Main's commit: Guard 3 runs main's version of each test file from here, and the
 #: ``--against-base`` start of Guard 2 compares with main's ``sys.modules``.
-MAIN_BASE = "15f616d0411d"
+MAIN_BASE = "3ec187c55003"
 
 #: True while the lanes are still reworking: the whole-tree guard tests are expected
 #: red and are marked xfail. The final L10 sets it False, and they must pass.
@@ -753,7 +753,8 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.crew_log.projection_work", "_work_add_event"),
         # L8a-2, from its hand-over and its tip's switch reads (Guard 4 rows beside).
         ("kiro_crew.autonudge_service.boot_pacer", "probe_host_posture"),
-        ("kiro_crew.autonudge_service.firing", "_run_timer_callback"),
+        ("kiro_crew.autonudge_service.firing", "_tick_prologue"),
+        ("kiro_crew.autonudge_service.firing", "_tick_rules"),
         ("kiro_crew.autonudge_service.firing", "fire_now"),
         ("kiro_crew.autonudge_service.tick_bounds", "_tick_bounds"),
         ("kiro_crew.conductor_patrol", "_shipped_patrol_messages"),
