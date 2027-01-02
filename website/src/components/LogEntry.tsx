@@ -4,6 +4,7 @@ import { ChevronRight } from 'lucide-react'
 import { Badge } from './ui'
 import ErrorNotice from './ErrorNotice'
 import AskAgentButton from './AskAgentButton'
+import { reportForError } from '../utils/errorReport'
 import { buildCronRunReport, isFailedRunStatus } from '../utils/cronRunReport.prompt'
 import { api } from '../api/client'
 import { errMessage } from '../utils/thunkError'
@@ -86,6 +87,7 @@ export default function LogEntry({ entry, jobId, jobName }: { entry: LogEntryDat
             <ErrorNotice
               title={errMessage(traceError) ? i18nT('components.logEntry.trace_load_failed') : undefined}
               message={errMessage(traceError) || i18nT('components.logEntry.trace_load_failed')}
+              report={reportForError(traceError)}
               askAgent
               testId="log-entry-trace-error"
             />

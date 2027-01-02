@@ -23,6 +23,7 @@ import type { Artifact } from '../../types'
 import { SvgShadow } from '../SvgShadow'
 import { CanvasThumb } from '../canvas/lazyCanvas'
 import { THUMB_SVG_CSS } from './artifactThumbSvgCss'
+import { reportForError } from '../../utils/errorReport'
 
 /** Read the current computed theme CSS vars (capped to the known set, each
  * value sanitized) so a sandboxed preview iframe matches the dashboard theme.
@@ -551,6 +552,7 @@ export function ArtifactMiniThumb({ a, className = 'h-[84px] rounded-md border b
           className="relative z-10 whitespace-normal"
           title={i18nT('pages.artifactsPage.preview_failed')}
           message={error instanceof Error ? error.message : String(error)}
+          report={reportForError(error)}
           askAgent
         />
       </div>

@@ -33,6 +33,7 @@
 import { lazy, useEffect, useId, useRef, useState, useSyncExternalStore, Suspense, type ComponentType, type ReactNode } from 'react'
 import ErrorBoundary from './ErrorBoundary'
 import ErrorNotice, { ErrorNoticeMenuItem } from './ErrorNotice'
+import { reportForError } from '../utils/errorReport'
 import { Btn } from './ui'
 import { useNoticeHidden } from '../hooks/useOutageStand'
 import { getTransportOutage, subscribeTransportOutage } from '../api/transportHealth'
@@ -176,7 +177,7 @@ export function lazyRetry<P extends object>(
                   <DropdownMenuItem className={MENU_ITEM_CLASS} onSelect={() => window.location.reload()}>
                     {i18nT('components.errorBoundary.reload_page')}
                   </DropdownMenuItem>
-                  {askAgent && <ErrorNoticeMenuItem Item={DropdownMenuItem} message={error.message} describedBy={noticeId} />}
+                  {askAgent && <ErrorNoticeMenuItem Item={DropdownMenuItem} message={error.message} report={reportForError(error)} describedBy={noticeId} />}
                 </>
               ) : layout === 'inline' ? (
                 <span className={FRAME_CLASS.inline} title={error.message}>
@@ -199,6 +200,7 @@ export function lazyRetry<P extends object>(
                   <ErrorNotice
                     title={title()}
                     message={error.message}
+                    report={reportForError(error)}
                     askAgent={askAgent}
                     onHandoff={onHandoff}
                     footer={<div className="flex items-center gap-2">{retryButtons}</div>}

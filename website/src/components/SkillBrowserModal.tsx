@@ -13,6 +13,7 @@ import { api, ApiError } from '../api/client'
 import { apiErrorCode, apiErrorField } from '../api/apiError'
 import Modal from './Modal'
 import ErrorNotice from './ErrorNotice'
+import { reportForError } from '../utils/errorReport'
 import { errMessage } from '../utils/thunkError'
 import { Btn } from './ui'
 import MarkdownRenderer from './MarkdownRenderer'
@@ -278,6 +279,7 @@ export default function SkillBrowserModal({ open, onClose }: Props) {
           <div className="py-6 px-4">
             <ErrorNotice
               message={errMessage(discoverError) || i18nT('components.skillBrowserModal.search_failed')}
+              report={reportForError(discoverError)}
               askAgent
               onHandoff={onClose}
               testId="skill-browser-search-error"

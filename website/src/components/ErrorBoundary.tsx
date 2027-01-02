@@ -2,7 +2,7 @@ import { Component, type ErrorInfo, type ReactNode } from 'react'
 import { AlertTriangle } from 'lucide-react'
 import { recordEvent } from '../rum'
 import AskAgentButton, { askAgentHard } from './AskAgentButton'
-import { recordError } from '../utils/errorReport'
+import { recordError, reportForError } from '../utils/errorReport'
 
 import { i18nT } from '../i18n/t'
 import { isFailedChunkError } from '../lib/preloadReloadBudget'
@@ -145,6 +145,7 @@ export default class ErrorBoundary extends Component<Props, State> {
           {!this.props.retryOnly && (
             <AskAgentButton
               message={this.state.error.message}
+              report={reportForError(this.state.error)}
               variant="solid"
               hard
             />

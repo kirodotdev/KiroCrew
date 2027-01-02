@@ -25,6 +25,7 @@ import { appStartupRefusal } from './appStartupRefusal'
 import { appBundleReplacedSinceImport, appBundleReplacementCount, noteAppBundleImport } from './appBundleFreshness'
 import { refusedDeclaredOrigin } from './appFrameSources'
 import ErrorNotice from './ErrorNotice'
+import { reportForError } from '../utils/errorReport'
 import StatusNotice from './StatusNotice'
 import { errMessage } from '../utils/thunkError'
 
@@ -198,6 +199,7 @@ function AppCrashFallback({
             testId="app-host-crash-error"
             className="mb-6 text-left"
             message={error.message || error.name}
+            report={reportForError(error)}
           />
           <div className="flex gap-2 justify-center">
             <Btn onClick={onRetry}><RefreshCw size={14} /> {i18nT('components.appHost.retry')}</Btn>

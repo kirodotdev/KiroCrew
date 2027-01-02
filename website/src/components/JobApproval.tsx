@@ -4,6 +4,7 @@ import { api } from '../api/client'
 import { i18nT } from '../i18n/t'
 import { useHeldReadError } from '../utils/queryReadFailed'
 import ErrorNotice from './ErrorNotice'
+import { reportForError } from '../utils/errorReport'
 
 /** The list of open requests the shell already keeps: every approval frame and
  *  every reconnect refreshes it. With no run in flight it is not read. */
@@ -32,5 +33,5 @@ export function JobApprovalsError({ running }: { running: boolean }) {
   if (!running || !failed) return null
   // askAgent on: no draft to lose. The job list has none, and the job dialog's Logs tab
   // is drawn in place of its form, whose draft lives only while the form is mounted.
-  return <ErrorNotice impact="partial" className="mb-2" title={i18nT('commandCenter.approvals')} message={error instanceof Error && error.message ? error.message : i18nT('components.agentSelector.retrying')} askAgent testId="job-approvals-error" />
+  return <ErrorNotice impact="partial" className="mb-2" title={i18nT('commandCenter.approvals')} message={error instanceof Error && error.message ? error.message : i18nT('components.agentSelector.retrying')} report={reportForError(error)} askAgent testId="job-approvals-error" />
 }

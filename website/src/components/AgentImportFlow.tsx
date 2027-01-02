@@ -23,7 +23,7 @@ import {
   type AgentImportConflictStrategy,
   type AgentImportSource,
 } from '../api/client'
-import { parseErrorCode } from '../utils/errorReport'
+import { parseErrorCode, reportForError } from '../utils/errorReport'
 import { PREVIEW_FIRST_RUN_CARDS } from '../utils/previewFlags'
 import { apiErrorCode, CONFIG_UNREADABLE_CODE, configUnreadableSetupMessage, saveFailureText } from '../api/apiError'
 import { withOriginLink } from './withOriginLink'
@@ -729,6 +729,7 @@ export default function AgentImportFlow({
             testId="agent-import-scan-error"
             className="mt-2 max-w-lg text-left"
             message={errorMessage(scanQuery.error, i18nT('components.agentImportFlow.the_gateway_returned_an_unexpected_error'))}
+            report={reportForError(scanQuery.error)}
             footer={completionMessage ? (
               <div data-testid="agent-import-completion-error">
                 <p className="mt-2">{withOriginLink(completionMessage)}</p>

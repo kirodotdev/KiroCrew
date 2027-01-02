@@ -6,6 +6,7 @@ import { RefreshCw, Hash, WrapText, Minimize2, Copy, X, FileText, FileDiff, File
 import { useQueryClient } from '@tanstack/react-query'
 import DetailPanel from './DetailPanel'
 import ErrorNotice from './ErrorNotice'
+import { reportForError } from '../utils/errorReport'
 import { errMessage } from '../utils/thunkError'
 import { useConfirm } from './ConfirmDialog'
 import Clickable from './Clickable'
@@ -534,16 +535,19 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
       <ErrorNotice message={actionError} askAgent={!dirty} onDismiss={() => setActionError(null)} testId="markdown-panel-action-error" />
       <ErrorNotice
         message={knowledge.queryError ? (errMessage(knowledge.queryError) || i18nT('components.markdownPanel.knowledge_status_failed')) : null}
+        report={reportForError(knowledge.queryError)}
         askAgent={!dirty}
         testId="markdown-panel-knowledge-error"
       />
       <ErrorNotice
         message={artifactState.queryError ? (errMessage(artifactState.queryError) || i18nT('components.markdownPanel.artifact_status_failed')) : null}
+        report={reportForError(artifactState.queryError)}
         askAgent={!dirty}
         testId="markdown-panel-artifact-error"
       />
       <ErrorNotice
         message={diffQueryError ? (errMessage(diffQueryError) || i18nT('components.markdownPanel.diff_status_failed')) : null}
+        report={reportForError(diffQueryError)}
         askAgent={!dirty}
         testId="markdown-panel-diff-error"
       />

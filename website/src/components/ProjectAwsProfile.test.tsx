@@ -13,6 +13,14 @@ vi.mock('../api/client', () => ({
 import { api } from '../api/client'
 import { ApiError } from '../api/apiError'
 import ProjectAwsProfileStatus, { ProjectAwsProfileSection } from './ProjectAwsProfile'
+import {
+  __resetErrorJournalForTests,
+  __resetNavSeamForTests,
+  attachReport,
+  consumeChatHandoff,
+  installSoftNavigate,
+  recordError,
+} from '../utils/errorReport'
 
 const read = api.projectAwsProfile as unknown as ReturnType<typeof vi.fn>
 const write = api.setProjectAwsProfile as unknown as ReturnType<typeof vi.fn>
@@ -332,6 +340,33 @@ describe('ProjectAwsProfileSection (the project picker row)', () => {
     expect(read).toHaveBeenCalledTimes(2)
     expect(screen.queryByRole('alert')).toBeNull()
     expect(second.container.querySelector('[data-testid="pp-aws-profile"]')).toBeNull()
+  })
+
+  it('hands the agent the failed request, not just the bare network message', async () => {
+    // The transport journals a network drop with its endpoint and pins that
+    // report to the rejection; a notice holding only `error.message` cannot
+    // reach it, because `findReport` refuses transport entries by message.
+    __resetErrorJournalForTests()
+    const dropped = attachReport(new TypeError('Failed to fetch'), recordError({
+      source: 'api',
+      message: 'Failed to fetch',
+      code: 'network',
+      endpoint: '/api/aws/project-profile',
+      method: 'GET',
+    }))
+    read.mockRejectedValue(dropped)
+    installSoftNavigate(() => {})
+    try {
+      renderWithProviders(<ProjectAwsProfileSection project={PROJECT} errorHandoff />, NO_RETRY_DELAY)
+      const button = await screen.findByRole('button', { name: /ask the agent/i })
+      fireEvent.click(button)
+      const staged = consumeChatHandoff() ?? ''
+      expect(staged).toContain('- Message: Failed to fetch')
+      expect(staged).toContain('- Request: GET /api/aws/project-profile')
+    } finally {
+      __resetNavSeamForTests()
+      __resetErrorJournalForTests()
+    }
   })
 
   it('renders nothing for an unbound project with no known profile', async () => {

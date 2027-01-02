@@ -6,6 +6,7 @@ import { selectSlotListMayBeShort } from '../store/dashboardSlice'
 import { createChatForView, type CreatedChatView } from '../lib/createdChatView'
 import { X, Plus } from 'lucide-react'
 import ErrorNotice from './ErrorNotice'
+import { reportForError } from '../utils/errorReport'
 import { AllTabsMenu } from './AllTabsMenu'
 import { errMessage } from '../utils/thunkError'
 import { safeSetSessionItem } from '../utils/safeStorage'
@@ -618,6 +619,7 @@ export default function EmbedTabStrip() {
             testId="embed-tab-strip-create-error"
             className="flex-wrap"
             message={errMessage(createSlotMutation.error) || i18nT('components.embedTabStrip.new_chat_failed')}
+            report={reportForError(createSlotMutation.error)}
             onDismiss={() => createSlotMutation.reset()}
           />
         </div>

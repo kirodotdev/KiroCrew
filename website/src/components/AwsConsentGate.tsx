@@ -3,6 +3,7 @@ import { hashKey, useQuery, useMutation, useQueryClient } from '@tanstack/react-
 import { RefreshCw, ShieldCheck, Receipt } from 'lucide-react'
 import { api, type AwsConsentStatus } from '../api/client'
 import ErrorNotice, { HiddenWhileWaiting } from './ErrorNotice'
+import { reportForError } from '../utils/errorReport'
 import { Btn, Badge, Card, CardTitle } from './ui'
 import { i18nT } from '../i18n/t'
 import { fmtDate } from '../i18n/format'
@@ -233,6 +234,7 @@ export default function AwsConsentGate({
     const notice = (
       <ErrorNotice
         message={consentQ.error instanceof Error ? consentQ.error.message : String(consentQ.error)}
+        report={reportForError(consentQ.error)}
         title={i18nT('components.awsConsentGate.status_failed')}
         askAgent={askAgent}
         // Inline in a row, boxed when the gate is the card. The notice is the
@@ -276,6 +278,7 @@ export default function AwsConsentGate({
   const writeNotice = (className: string) => writeError ? (
     <ErrorNotice
       message={writeError instanceof Error ? writeError.message : String(writeError)}
+      report={reportForError(writeError)}
       title={i18nT(grantMut.error
         ? 'components.awsConsentGate.confirm_failed'
         : 'components.awsConsentGate.withdraw_failed')}

@@ -28,6 +28,7 @@ import { SETTINGS_REGISTRY } from '../commandPalette/settingsRegistry.gen'
 import { settingsTabLabel } from '../commandPalette/settingsTabLabel'
 import { useImeGuard } from '../../hooks/useImeGuard'
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 
 type Row = SchemaEntry & { allSettings: AllSettingsRecord }
 
@@ -318,7 +319,7 @@ export function AllSettingsList() {
     <div className="@container flex flex-col gap-3">
       <p className="text-[13px] text-muted">{i18nT('settings.advanced.intro')}</p>
       <SearchInput aria-label={i18nT('settings.advanced.search_placeholder')} placeholder={i18nT('settings.advanced.search_placeholder')} value={query} onChange={e => setQuery(e.target.value)} />
-      {loadError && <ErrorNotice title={i18nT('settings.advanced.load_error')} message={errorText(loadError)} askAgent />}
+      {loadError && <ErrorNotice title={i18nT('settings.advanced.load_error')} message={errorText(loadError)} report={reportForError(loadError)} askAgent />}
       {schema && config.data !== undefined && visible.length === 0 && <p className="text-[13px] text-muted">{i18nT('settings.advanced.empty')}</p>}
       {schema && config.data !== undefined && [...groups].map(([section, items]) => (
         <section key={section || '-'} aria-label={section || i18nT('settings.advanced.top_level')}>
