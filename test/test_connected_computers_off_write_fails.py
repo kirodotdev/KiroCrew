@@ -10,14 +10,17 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import threading
+from types import SimpleNamespace
 
 import pytest
 
 from kiro_crew.connected_computers import broker as broker_mod
 from kiro_crew.connected_computers import controller as controller_mod
 from kiro_crew.connected_computers import disable
+from kiro_crew.connected_computers import enroll as enroll_mod
 from kiro_crew.connected_computers.controller import ELSEWHERE_STATE, LocalController
 from kiro_crew.connected_computers.local_store import Grant, LocalGrantStore, new_grant_id
+from kiro_crew.connected_computers.share import connection_coordinates
 from kiro_crew.connected_computers.vault_doc import VaultDocError
 from kiro_crew.secrets.vault import SecretVault
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
@@ -25,6 +28,8 @@ from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 pytestmark = pytest.mark.asyncio
 
 OWED_STATE = "turned off (not yet saved)"
+#: The vault's write error, as distinct from its read error.
+UNSAVED = "could not be saved"
 
 
 class _MemoryProtector:
@@ -75,6 +80,20 @@ class _Vault(SecretVault):
         return super().set_if_revision_sync(name, value, revision)
 
 
+class _Remote:
+    """The remote gateway of a queued revoke: each revoke it is sent, and whether it answers."""
+
+    def __init__(self) -> None:
+        self.instance = SimpleNamespace()
+        self.reachable = True
+        self.sent: list[str] = []
+
+    async def forget(self, instance: object, *, device_id: str, **_: object) -> None:
+        self.sent.append(device_id)
+        if not self.reachable:
+            raise ConnectionError("the remote gateway is unreachable")
+
+
 class _HeldElsewhere:
     """This computer's controller lock while the desktop host holds it."""
 
@@ -104,6 +123,13 @@ def switch(monkeypatch):
     return state
 
 
+@pytest.fixture
+def remote(monkeypatch):
+    gateway = _Remote()
+    monkeypatch.setattr(enroll_mod, "forget", gateway.forget)
+    return gateway
+
+
 def _grant() -> Grant:
     return Grant(
         grant_id=new_grant_id(),
@@ -118,7 +144,9 @@ def _grant() -> Grant:
     )
 
 
-def _controller(vault: _Vault, switch: _Switch, starts: list, lock=None) -> LocalController:
+def _controller(
+    vault: _Vault, switch: _Switch, starts: list, lock=None, remote: _Remote | None = None
+) -> LocalController:
     store = LocalGrantStore(vault, protector=_MemoryProtector())
 
     async def switch_state():
@@ -126,7 +154,7 @@ def _controller(vault: _Vault, switch: _Switch, starts: list, lock=None) -> Loca
 
     controller = LocalController(
         store,
-        instance_lookup=lambda _id: None,
+        instance_lookup=lambda _id: remote.instance if remote is not None else None,
         enabled=lambda: switch.on,
         switch_state=switch_state,
         lock=lock,
@@ -270,6 +298,117 @@ async def test_a_share_saved_while_an_off_is_owed_ends_revoked_and_never_starts(
         assert controller.store.active() == []
         assert starts == [first.grant_id]
         assert set(_states(controller)) == {"revoked"}
+    finally:
+        await controller.shutdown()
+
+
+def _queue_revoke(controller: LocalController, remote: _Remote) -> None:
+    """A revoke of an earlier share on ``remote``, queued and due."""
+    controller.store.queue_forget(
+        "inst-2",
+        "gw-inst-2",
+        "desktop",
+        coordinates=connection_coordinates(remote.instance),
+        fingerprint="cd" * 32,
+    )
+
+
+def _queued(controller: LocalController) -> list[str]:
+    return [p.device_id for p in controller.store.pending_forgets()]
+
+
+async def _failed_retry(
+    controller: LocalController, vault: _Vault, switch: _Switch, on: bool = True
+) -> None:
+    """An Off fails on its write; the next reconcile retries it and raises the write error."""
+    vault.writable = False
+    with pytest.raises(VaultDocError, match=UNSAVED):
+        await controller.off()
+    switch.set(on)
+    with pytest.raises(VaultDocError, match=UNSAVED):
+        await controller.reconcile()
+    drain = controller._drain_task
+    if drain is not None:
+        # Its acknowledgment and its back-off are vault writes, which fail here.
+        with contextlib.suppress(VaultDocError):
+            await asyncio.wait_for(drain, FALLBACK_TIMEOUT_SECS)
+
+
+@pytest.mark.parametrize("on", [True, False], ids=["switch-on", "switch-off"])
+async def test_a_failed_off_retry_still_sends_a_revoke_that_is_due(vault, switch, remote, on):
+    starts: list[str] = []
+    controller = _controller(vault, switch, starts, remote=remote)
+    grant = controller.store.add(_grant())
+    try:
+        await controller.reconcile()
+        _queue_revoke(controller, remote)
+        await _failed_retry(controller, vault, switch, on)
+        assert remote.sent == ["desktop"], "the reachable remote was not sent its due revoke"
+        assert starts == [grant.grant_id]
+        # The acknowledgment was not saved, so the revoke stays queued until it can be.
+        assert _queued(controller) == ["desktop"]
+        vault.writable = True
+        await controller.reconcile()
+        await controller.drain_pending()
+        assert "desktop" not in _queued(controller)
+        assert controller.store.active() == []
+        assert starts == [grant.grant_id]
+    finally:
+        await controller.shutdown()
+
+
+async def test_a_failed_off_retry_with_no_revoke_due_sends_nothing(vault, switch, remote):
+    starts: list[str] = []
+    controller = _controller(vault, switch, starts, remote=remote)
+    grant = controller.store.add(_grant())
+    try:
+        await controller.reconcile()
+        _queue_revoke(controller, remote)
+        # One failed try: the next is due after the back-off.
+        controller.store.forget_failed(controller.store.pending_forgets()[0])
+        await _failed_retry(controller, vault, switch)
+        assert controller._drain_task is None
+        assert remote.sent == []
+        assert starts == [grant.grant_id]
+    finally:
+        await controller.shutdown()
+
+
+async def test_a_failed_off_retry_raises_the_write_error_when_the_queue_is_unreadable(
+    monkeypatch, vault, switch, remote
+):
+    starts: list[str] = []
+    controller = _controller(vault, switch, starts, remote=remote)
+    grant = controller.store.add(_grant())
+
+    def unreadable() -> list:
+        raise VaultDocError("connected computers state is unreadable")
+
+    try:
+        await controller.reconcile()
+        _queue_revoke(controller, remote)
+        monkeypatch.setattr(controller.store, "pending_forgets", unreadable)
+        await _failed_retry(controller, vault, switch)
+        assert remote.sent == []
+        assert starts == [grant.grant_id]
+    finally:
+        await controller.shutdown()
+
+
+async def test_a_failed_off_retry_tries_a_due_revoke_whose_remote_is_unreachable(
+    vault, switch, remote
+):
+    starts: list[str] = []
+    controller = _controller(vault, switch, starts, remote=remote)
+    grant = controller.store.add(_grant())
+    remote.reachable = False
+    try:
+        await controller.reconcile()
+        _queue_revoke(controller, remote)
+        await _failed_retry(controller, vault, switch)
+        assert remote.sent == ["desktop"]
+        assert _queued(controller) == ["desktop"]
+        assert starts == [grant.grant_id]
     finally:
         await controller.shutdown()
 

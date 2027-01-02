@@ -231,7 +231,7 @@ class LocalController:
                 async with self._off_reconcile_lock:
                     live = await asyncio.to_thread(self.store.active)
                     if not self._off_fenced or live:
-                        await self.off()
+                        await self._off_or_due_forgets()
             await self.stop_all()
             # A revoke queued while the remote was unreachable still owes the
             # remote its forget; the preview being off is no reason to drop it.
@@ -241,7 +241,7 @@ class LocalController:
             # The switch is on again, but an Off seen here was never saved.
             async with self._off_reconcile_lock:
                 if self._off_owed:
-                    await self.off()
+                    await self._off_or_due_forgets()
         self._off_fenced = False
         if self._lock is not None and not await asyncio.to_thread(self._lock.acquire):
             # The other host of this computer's controller runs its connectors.
@@ -272,6 +272,19 @@ class LocalController:
             if task is None or task.done():
                 self._tasks[grant_id] = asyncio.ensure_future(self._run_grant(grant))
         await self._drain_due_forgets()
+
+    async def _off_or_due_forgets(self) -> None:
+        """A reconcile's Off; when its write fails, the due revokes are still sent."""
+        try:
+            await self.off()
+        except Exception:
+            # Telling a remote needs only a queue read, so a vault that cannot
+            # be written must not hold back a revoke that is due.
+            try:
+                await self._drain_due_forgets()
+            except Exception:  # noqa: BLE001 -- the write error is the one raised
+                logger.warning("connected computers: due revokes not read", exc_info=True)
+            raise
 
     async def _drain_due_forgets(self) -> None:
         now = self._clock()
