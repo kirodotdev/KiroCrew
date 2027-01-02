@@ -558,7 +558,10 @@ def _mapped_cwd(wt, repo: str, dest: str, path: str) -> str:
     """The folder in *dest* matching the subfolder *path* names; the worktree root otherwise."""
     start = _nearest_dir(os.path.realpath(os.path.expanduser(path)))
     top = wt._git_toplevel(start) or repo
-    rel = os.path.relpath(start, top)
+    try:
+        rel = os.path.relpath(start, top)
+    except ValueError:  # Windows: the two are on different drives
+        return dest
     if rel == "." or rel.startswith("..") or not _plain(rel):
         return dest
     cwd = os.path.join(dest, rel)
