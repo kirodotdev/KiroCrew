@@ -12,7 +12,7 @@ import pytest
 from own_thread_patch_helpers import patch_on_this_thread
 
 import kiro_crew.session_pid as sp
-from kiro_crew import _process_group_supervisor
+from kiro_crew import _process_group_supervisor, session_pid_orphan_kill
 from kiro_crew.platform_compat import SIGKILL, ProcStat
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX sweep: killpg and SIGKILL")
@@ -390,7 +390,7 @@ class TestGatewaydArm:
             patch("kiro_crew.session_pid._gatewayd_group_targets", side_effect=group),
         ):
             mock_sys.platform = "linux"
-            return sp._kill_orphan_gatewayd(901, cmdline, root_token)
+            return session_pid_orphan_kill._kill_orphan_gatewayd(901, cmdline, root_token)
 
     def test_a_group_escalation_signals_each_pinned_member_and_never_the_group(
         self,
