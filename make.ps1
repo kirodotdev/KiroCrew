@@ -467,12 +467,12 @@ function Invoke-Desktop {
 # follows a junction and deletes the TARGET's contents, so a staged dist that is
 # a junction (how the dev-mode dist link is created on Windows -- os.symlink
 # needs SeCreateSymbolicLinkPrivilege) must be unlinked, not recursed into.
-function Remove-PathForce($path) {
+function Remove-PathForce($path, [switch]$Walk, [switch]$Aside) {
     if (-not (Test-Path -LiteralPath $path)) { return }
     $item = Get-Item -LiteralPath $path -Force
     if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
         if ($item.PSIsContainer) {
-            # rmdir without /s removes the reparse point itself and never its
+            # rmdir without /s removes a link or junction itself and never its
             # target. Not $item.Delete(): ConstrainedLanguage mode (a WDAC or
             # AppLocker script policy) refuses methods on non-core types, and
             # Remove-Item on a junction fails under Windows PowerShell 5.1.
@@ -482,12 +482,34 @@ function Remove-PathForce($path) {
             # Legacy passing hands the quotes to cmd as written; PowerShell 7's
             # Standard mode would escape them as \" (5.1 ignores the variable).
             $PSNativeCommandArgumentPassing = 'Legacy'
+            $rmdirArgs = @("/d", "/v:off", "/c", "rmdir", '"%KIROCREW_MAKE_UNLINK%"')
             $env:KIROCREW_MAKE_UNLINK = $path
+            $prev = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
             try {
-                Invoke-Step "cmd.exe" @("/d", "/v:off", "/c", "rmdir", '"%KIROCREW_MAKE_UNLINK%"') "unlinking $path"
+                $rmdirOut = & cmd.exe @rmdirArgs 2>&1
+                $unlinkExit = $LASTEXITCODE
             } finally {
+                $ErrorActionPreference = $prev
                 Remove-Item Env:KIROCREW_MAKE_UNLINK -ErrorAction SilentlyContinue
             }
+            if ($unlinkExit -eq 0) { return }
+            if ($unlinkExit -ne 145) { throw "unlinking $path failed (exit $unlinkExit): $($rmdirOut -join ' ')" }
+            if ($Aside) {
+                Remove-FolderEntries $path
+                return
+            }
+            $asideName = ".kirocrew-clean-$(New-Guid)"
+            Rename-Item -LiteralPath $path -NewName $asideName
+            Remove-PathForce (Join-Path (Split-Path -Parent $path) $asideName) -Walk -Aside
+        } else {
+            Remove-Item -LiteralPath $path -Force
+        }
+        return
+    }
+    if ($Walk) {
+        if ($item.PSIsContainer) {
+            Remove-FolderEntries $path
         } else {
             Remove-Item -LiteralPath $path -Force
         }
@@ -496,12 +518,32 @@ function Remove-PathForce($path) {
     Remove-Item -LiteralPath $path -Recurse -Force
 }
 
+function Remove-FolderEntries($path) {
+    foreach ($child in @(Get-ChildItem -LiteralPath $path -Force)) {
+        Remove-PathForce $child.FullName -Walk
+    }
+    $PSNativeCommandArgumentPassing = 'Legacy'
+    $env:KIROCREW_MAKE_UNLINK = $path
+    try {
+        Invoke-Step "cmd.exe" @("/d", "/v:off", "/c", "rmdir", '"%KIROCREW_MAKE_UNLINK%"') "removing $path"
+    } finally {
+        Remove-Item Env:KIROCREW_MAKE_UNLINK -ErrorAction SilentlyContinue
+    }
+}
+
 function Invoke-Clean {
     Write-Step "removing build artifacts and caches"
-    foreach ($p in @("build", "dist", "src\kiro_crew\static\dist", "website\dist",
-                     "website\electron\backend-dist", "website\electron\dist",
-                     ".pytest_cache", ".mypy_cache")) {
+    $targets = @("build", "dist", "src\kiro_crew\static\dist", "website\dist",
+                 "website\electron\backend-dist", "website\electron\dist",
+                 ".pytest_cache", ".mypy_cache")
+    foreach ($p in $targets) {
         Remove-PathForce (Join-Path $RepoRoot $p)
+    }
+    foreach ($parent in @($targets | ForEach-Object { Split-Path -Parent (Join-Path $RepoRoot $_) } | Sort-Object -Unique)) {
+        foreach ($aside in @(Get-ChildItem -LiteralPath $parent -Filter ".kirocrew-clean-*" -Directory -Force -ErrorAction SilentlyContinue |
+                             Where-Object { $_.Name -match '^\.kirocrew-clean-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' })) {
+            Remove-PathForce $aside.FullName -Walk -Aside
+        }
     }
     foreach ($egg in @(Get-ChildItem -Path $RepoRoot, (Join-Path $RepoRoot "src") `
                        -Filter "*.egg-info" -Directory -ErrorAction SilentlyContinue)) {
