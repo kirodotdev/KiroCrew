@@ -48,12 +48,20 @@ def __getattr__(name: str) -> Any:
     return getattr(importlib.import_module(_OWNED[name]), name)
 
 
+def engine_starts_in_line() -> int:
+    """How many engine processes wait their turn in the gateway's spawn admission."""
+    from kiro_crew.acp.runtime_start import _cold_start_counts
+
+    return _cold_start_counts()[1]
+
+
 __all__ = [
     "KAS_PER_SESSION_FIELDS",
     "SHAREABLE_ORIGINS",
     "SHARING_ON_BY_DEFAULT",
     "chat_runtime_sharing_harness_enabled",
     "chat_sharing_ineligible_reason",
+    "engine_starts_in_line",
     "last_kas_ready",
     "same_but_the_list",
 ]

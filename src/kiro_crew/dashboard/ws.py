@@ -99,6 +99,7 @@ from kiro_crew.dashboard.ws_subagent_send import (  # noqa: F401 (re-exported)
     send_subagent_replay_done,
     send_subagent_replay_truncated,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.shared_crew import presence as shared_presence
 from kiro_crew.shared_crew.collab import FRAME_ACTIVITY, FRAME_KEPT_DRAFT
@@ -602,6 +603,11 @@ def _handle_slot_focused(
         return None
     if sessions.has_session(session_key):
         return None  # already live (in-memory check) — nothing to prefetch
+    if runtime_fabric_on():
+        from kiro_crew.dashboard import chat_eager_spawn_fabric as early  # noqa: PLC0415 -- on only
+
+        if early.is_unused_chat(state, slot, session_key):
+            return early.start_unused_chat(state, slot)
     # Loop-safe resumability HINT (in-memory membership, no disk, no pruning —
     # the pruning ``resumable_sid`` lookup stays inside the spawn task's
     # get_or_create resume path). Checked HERE so a non-resumable slot never

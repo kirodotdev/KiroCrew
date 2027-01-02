@@ -6,6 +6,9 @@ With the switch off a pre-warm past main's cap is skipped and one under it takes
 permit of main's ``asyncio.Semaphore`` (``chat_runner._eager_spawn_sem``). With it on a
 person's own ``/clear`` respawn also sets ``focus_resume``, beside the focus-driven
 resume prefetch, so that start waits here ahead of the queued BACKGROUND pre-warms.
+
+A page that shows a chat nobody has written in starts that chat's session again here
+(:func:`start_unused_chat`).
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ from kiro_crew.runtime_ownership import table
 from kiro_crew.start_priority import PrioritySemaphore, StartPriority
 
 if TYPE_CHECKING:
+    from kiro_crew.dashboard.state import DashboardState
     from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
 
 #: The fabric's permits, built at its first use: a start that founds a process waits
@@ -144,3 +148,61 @@ async def _start_place(priority: StartPriority, **known: str | None) -> bool:
         raise
     acquire.result()
     return False
+
+
+def is_unused_chat(state: DashboardState, slot: Any, session_key: str) -> bool:
+    """Whether *slot* is a chat a person opened and nobody has written in, with no saved
+    session to bring back. The one its create started ended with its engine or with the
+    gateway, and having run nothing it left none."""
+    from kiro_crew.dashboard.ready_worker import is_unused
+    from kiro_crew.kas_workflows.launch_setting import resumes_saved_session
+
+    return (
+        not slot.window_pending  # it has rows, and reading them would hold the loop
+        and not resumes_saved_session(state.sessions, session_key)
+        and is_unused(state, slot.key, slot)
+        and slot.executor != "remote"  # a relay archive, which never runs here
+        and cast("FabricRuntimeOwnership", table()).is_person_chat(session_key)
+    )
+
+
+def _a_start_waits(state: DashboardState) -> bool:
+    """Whether any start waits its turn in one of the lines a start can stand in."""
+    from kiro_crew.agent_budget import AGENT_BUDGET
+    from kiro_crew.agent_sdk.chat_runtime_sharing_fabric import engine_starts_in_line
+    from kiro_crew.cold_start_sizing import _UNSHARED
+
+    permits = state.sessions._start_sem
+    on_another_harness = _UNSHARED.get(permits)
+    return bool(
+        AGENT_BUDGET.waits
+        or permits.queued
+        or (on_another_harness is not None and on_another_harness.queued)
+        or engine_starts_in_line()
+        or place_sem().queued
+    )
+
+
+def start_unused_chat(state: DashboardState, slot: Any) -> asyncio.Task[None] | None:
+    """Start *slot*'s session again, as its create did: a page shows it, so a message is
+    about to come, and one sent meanwhile waits for this start.
+
+    None is made while starts are staggered after a crash or while any start waits for its
+    place, nor after one of this chat's failed: its first message then makes its own and
+    shows its own error. (One that got no answer from Kiro is not counted as failed: the
+    next look after its hold makes another.) A start already pending, its create's or
+    another window's, is kept and is not the caller's to cancel.
+    """
+    from kiro_crew.dashboard.cautious_boot import start_is_staggered
+    from kiro_crew.dashboard.chat_runner import schedule_eager_spawn
+
+    pending = slot._eager_spawn_task
+    if (
+        start_is_staggered()
+        or slot._eager_spawn_failures
+        # This one, FOREGROUND so that a message can join it, would pass that one.
+        or _a_start_waits(state)
+        or (pending is not None and not pending.done())
+    ):
+        return None
+    return schedule_eager_spawn(state, slot, start_priority=StartPriority.FOREGROUND, debounce=0.0)

@@ -606,3 +606,4 @@ src/kiro_crew/context.py	L2
 src/kiro_crew/session_allocation_parts/get_or_create.py	L7b
 src/kiro_crew/acp/kas_engine_start_fabric.py	L5b-1
 src/kiro_crew/acp/node_compile_cache.py	L5b-1
+src/kiro_crew/dashboard/ws.py	L9
