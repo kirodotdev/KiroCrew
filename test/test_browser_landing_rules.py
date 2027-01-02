@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from browser_upload_helpers import run_upload
 
 from kiro_crew.browser_harness import frames as fr
 from kiro_crew.browser_harness import helper_worker, ops, reflex, upload
@@ -792,7 +793,7 @@ def _left(note: dict[str, Any]) -> list[Path]:
 async def _upload(browser: Gateway, note: dict[str, Any], **args: Any) -> dict[str, Any]:
     browser.walker["fileInput"] = {"ok": True, "multiple": False, "directory": False}
     ctx = dataclasses.replace(browser.ctx, upload_dir=note["staged"])
-    return await ops.run_op("upload", {"path": note["path"], **args}, ctx)
+    return await run_upload(ctx, {"path": note["path"], **args})
 
 
 @pytest.mark.parametrize("via", ["input", "chooser", "drop"])

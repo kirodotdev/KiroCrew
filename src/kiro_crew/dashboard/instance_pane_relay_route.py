@@ -188,7 +188,8 @@ _RELAY_RESP_ALLOW_HEADERS = frozenset(
 #: Application response headers the SPA reads (``headers.get('X-...')``), none a
 #: credential: a file read's truncation, redaction, lossy-decode and binary marks
 #: (an editor that misses ``X-Truncated`` saves the read prefix over the whole
-#: file), the auth-state hint, the request id, the caller's session key, and the
+#: file), the auth-state hint, the request id, the caller's session key, whether
+#: the gateway still starts, and the
 #: portability and guide summaries. They are forwarded, and EXPOSED: the opaque
 #: pane reads a relay response cross-origin, where a script sees only the
 #: CORS-safelisted headers unless the response names the rest. A pin test reads
@@ -197,6 +198,7 @@ _APP_RESPONSE_HEADERS = (
     "Content-Disposition",
     "X-Auth-Required",
     "X-Session-Key",
+    "X-Crew-Start",
     "X-Truncated",
     "X-Redacted",
     "X-Lossy-Decode",
@@ -1022,6 +1024,10 @@ async def _relay_response(
     if request.method != "HEAD" and scans_body(
         up_headers.get("Content-Type"), up_headers.get("Content-Length")
     ):
+        if status == 206:
+            # A slice can split a credential so the pass sees neither half, and
+            # a masked slice would not match its Content-Range.
+            return _relay_refusal(request, capability, 502, "relay_range_scanned")
         try:
             raw = await read_bounded(getattr(upstream, "content", None))
         except BodyTooLarge:
@@ -1032,9 +1038,6 @@ async def _relay_response(
         except BodyUnredactable:
             # Refused like the chat proxy refuses it: never relayed unscanned.
             return _relay_refusal(request, capability, 502, "relay_body_unredactable")
-        if body != raw and status == 206:
-            # A masked range would not match its Content-Range.
-            return _relay_refusal(request, capability, 502, "relay_range_redacted")
         scanned = web.Response(status=status, body=body)
         _apply_relay_body_headers(scanned, request, capability, up_headers)
         return scanned

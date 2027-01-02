@@ -15,7 +15,7 @@
  */
 import { memo } from 'react'
 import { shallowEqual } from 'react-redux'
-import { Bot, Loader2, CheckCircle2, AlertCircle, Clock, Square, Hand } from 'lucide-react'
+import { Bot, Loader2, CheckCircle2, AlertCircle, Ban, CircleStop, Clock, Hand } from 'lucide-react'
 import { SidePanelGlyph } from '../../components/SidePanelGlyph'
 import { useAppSelector, useAppDispatch, type RootState } from '../../store'
 import { openActivityToTab, selectSubagent, switchSlot, isActiveSubagent, isAwaitingSpawnApproval, isSpawnApprovalGone, isSpawnApprovalRetired } from '../../store/chatSlice'
@@ -152,7 +152,7 @@ function slotSubagents(s: RootState, slot: string): Record<string, SubagentActiv
 
 /** Terminal statuses, tallied across the launch's own ids only. */
 function tally(agents: (SubagentActivity | undefined)[]) {
-  let running = 0, awaiting = 0, done = 0, failed = 0, stopped = 0, unknown = 0
+  let running = 0, awaiting = 0, done = 0, failed = 0, stopped = 0, startRejected = 0, unknown = 0
   let neverStarted = 0, neverStartedPressure = 0, neverStartedLaneShare = 0
   for (const a of agents) {
     if (!a) { unknown++; continue }
@@ -177,10 +177,14 @@ function tally(agents: (SubagentActivity | undefined)[]) {
       if (kind === 'memory_pressure') neverStartedPressure++
       if (kind === 'lane_share') neverStartedLaneShare++
     }
-    else if (a.status === 'stopped') stopped++
+    else if (a.status === 'stopped') {
+      stopped++
+      // The person said no to its start card, so it never ran.
+      if (a.startRejected) startRejected++
+    }
     else unknown++
   }
-  return { running, awaiting, done, failed, stopped, unknown, neverStarted, neverStartedPressure, neverStartedLaneShare }
+  return { running, awaiting, done, failed, stopped, startRejected, unknown, neverStarted, neverStartedPressure, neverStartedLaneShare }
 }
 
 const SubagentRunCard = memo(function SubagentRunCard({
@@ -225,6 +229,11 @@ const SubagentRunCard = memo(function SubagentRunCard({
   // reach the header, so this does not over-count them.
   const total = launch.announced || launch.ids.length
   const settled = counts.done + counts.failed + counts.stopped
+  const didNotRun = counts.neverStarted + counts.startRejected
+  // Stops are all that settled: no run succeeded, so nothing here "finished".
+  const onlyStopped = counts.stopped > 0 && counts.done === 0
+  // Stops the person did not make by rejecting the start card.
+  const cutOff = counts.stopped - counts.startRejected
   // True only when every announced member is observable through `launch.ids`.
   // Waves launched by a current backend always are: SubagentManager pre-assigns
   // each queued member's real id at accept time and the drained spawn starts
@@ -234,6 +243,10 @@ const SubagentRunCard = memo(function SubagentRunCard({
   // ran carrying an id found nowhere in the text), and ids the live slice has
   // since dropped (history reload, "Dismiss done").
   const fullyObservable = launch.ids.length >= total && counts.unknown === 0
+  const waveSettled = settled >= total && fullyObservable
+  // One word for a start the person rejected, here, on the completion card and in
+  // the Subagents panel. "Stopped" is a run that was cut off after it began.
+  const allRejected = waveSettled && counts.startRejected >= total
 
   const label = counts.running > 0
     ? i18nT('pages.chat.subagentRunCard.agent_running', { count: counts.running })
@@ -246,17 +259,22 @@ const SubagentRunCard = memo(function SubagentRunCard({
       // the status chips report the members actually observed — a ratio like
       // "1 of 3 agents finished" would pin a permanently false statement in
       // scrollback, since the unobservable members can never be tallied.
-      ? settled >= total && fullyObservable
-        ? counts.neverStarted >= total
+      ? waveSettled
+        ? allRejected
+          ? i18nT('pages.chat.recoveryCard.approval_answered_no')
+          : didNotRun >= total
           ? i18nT('pages.chat.subagentRunCard.agent_never_started', { count: total })
           // A mixed wave says how many actually ran: "3 agents finished" over
-          // one that never started read as if all three had.
-          : counts.neverStarted > 0
-            ? i18nT('pages.chat.subagentRunCard.agent_ran_of_total', {
-              count: total - counts.neverStarted,
-              total,
-            })
-            : i18nT('pages.chat.subagentRunCard.agent_finished', { count: total })
+          // one that never started read as if all three had. Only a finished run is
+          // known to have run: a failed or stopped one may have ended before its
+          // start, so with one of those the heading is the plain count.
+          : didNotRun > 0
+            ? counts.done + didNotRun >= total
+              ? i18nT('pages.chat.subagentRunCard.agent_ran_of_total', { count: counts.done, total })
+              : i18nT('pages.chat.subagentRunCard.agent', { count: total })
+            : onlyStopped && counts.failed === 0
+              ? i18nT('pages.chat.subagentRunCard.chip_stopped', { count: total })
+              : i18nT('pages.chat.subagentRunCard.agent_finished', { count: total })
         : i18nT('pages.chat.subagentRunCard.agent_launched', { count: total })
       : queued > 0
         // Whole wave still behind the cap: "0 agents running" is technically
@@ -318,8 +336,10 @@ const SubagentRunCard = memo(function SubagentRunCard({
       : counts.failed > 0
         ? i18nT('pages.chat.subagentRunCard.state_failed')
         : settled > 0
-          ? settled >= total && fullyObservable
-            ? i18nT('pages.chat.subagentRunCard.state_finished')
+          ? waveSettled
+            ? onlyStopped
+              ? i18nT(cutOff > 0 ? 'pages.chat.subagentCompletionCard.stopped' : 'pages.chat.recoveryCard.approval_answered_no')
+              : i18nT('pages.chat.subagentRunCard.state_finished')
             : null
           : queued > 0
             ? i18nT('pages.chat.subagentRunCard.state_queued')
@@ -344,7 +364,14 @@ const SubagentRunCard = memo(function SubagentRunCard({
             : counts.failed > 0
               ? <AlertCircle size={15} className="text-danger" />
               : settled > 0
-                ? <CheckCircle2 size={15} className="text-ok" />
+                ? onlyStopped
+                  // A member still queued has no row yet, so the wave is not over.
+                  ? waveSettled
+                    ? cutOff > 0
+                      ? <CircleStop size={15} className="text-muted" data-testid="subagent-card-glyph-stopped" />
+                      : <Ban size={15} className="text-muted" data-testid="subagent-card-glyph-rejected" />
+                    : <Bot size={15} className="text-accent/70" data-testid="subagent-card-glyph-idle" />
+                  : <CheckCircle2 size={15} className="text-ok" />
                 : queued > 0
                   ? <Clock size={15} className="text-muted" />
                   : <Bot size={15} className="text-accent/70" />}
@@ -385,10 +412,16 @@ const SubagentRunCard = memo(function SubagentRunCard({
               <span className="sr-only">{i18nT('pages.chat.subagentRunCard.chip_failed', { count: counts.failed })}</span>
             </span>
           )}
-          {counts.stopped > 0 && (
+          {/* The heading already says it for a lone start. */}
+          {counts.startRejected > 0 && !(allRejected && total === 1) && (
+            <span className="shrink-0 inline-flex items-center gap-1 text-[10px] leading-4 px-1.5 py-0.5 rounded bg-bg-hover border border-border text-muted" data-testid="subagent-card-rejected">
+              <Ban size={10} aria-hidden /> {counts.startRejected} {i18nT('pages.chat.recoveryCard.approval_answered_no')}
+            </span>
+          )}
+          {cutOff > 0 && (
             <span className="shrink-0 inline-flex items-center gap-1 text-[10px] leading-4 px-1.5 py-0.5 rounded bg-bg-hover border border-border text-muted" data-testid="subagent-card-stopped">
-              <Square size={10} aria-hidden /> <span aria-hidden="true">{counts.stopped}</span>
-              <span className="sr-only">{i18nT('pages.chat.subagentRunCard.chip_stopped', { count: counts.stopped })}</span>
+              <CircleStop size={10} aria-hidden /> <span aria-hidden="true">{cutOff}</span>
+              <span className="sr-only">{i18nT('pages.chat.subagentRunCard.chip_stopped', { count: cutOff })}</span>
             </span>
           )}
         </div>

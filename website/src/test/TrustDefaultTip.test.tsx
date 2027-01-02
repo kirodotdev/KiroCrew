@@ -9,7 +9,7 @@ vi.mock('../api/client', () => ({
   },
 }))
 
-import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react'
+import { act, render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import ApprovalModePicker from '../components/ApprovalModePicker'
@@ -18,6 +18,7 @@ import {
 } from '../components/trustDefaultTipRecord'
 import { createTestStore } from './helpers'
 import { setActiveSlot } from '../store/chatSlice'
+import { sseSlots } from '../store/dashboardSlice'
 import { api } from '../api/client'
 import { queryClient } from '../api/queryClient'
 import { sharedCrewKeys } from '../hooks/sharedCrew/sharedCrewSocket'
@@ -49,6 +50,7 @@ function renderPicker(slotKey: string, mode = 'normal', focusedKey: string | nul
   return {
     rerender: (key: string, m = 'normal') => { store.dispatch(setActiveSlot(key)); view.rerender(ui(key, m)) },
     focus: (key: string | null) => store.dispatch(setActiveSlot(key)),
+    slots: (rows: unknown[]) => act(() => { store.dispatch(sseSlots(rows as never)) }),
   }
 }
 
@@ -180,6 +182,20 @@ describe('trust default tip on the picker', () => {
     view.focus(D)
     await waitFor(() => expect(screen.queryByText(TITLE)).not.toBeInTheDocument())
     view.focus(C)
+    expect(await screen.findByText(TITLE)).toBeInTheDocument()
+  })
+
+  it.each([
+    ["the chat's own", { key: D }],
+    ["a crew member's", { key: 'w1', crew_root: D }],
+    ["a Bot session's", { key: 'w1', mate_root: D }],
+  ])('waits while %s approval card is open', async (_whose, row) => {
+    const view = await switchThreeChats()
+    view.slots([{ ...row, pending_approval: true }])
+    view.rerender(D)
+    await waitFor(() => expect(queryClient.getQueryData(['dashboardConfig'])).toBeTruthy())
+    expect(screen.queryByText(TITLE)).toBeNull()
+    view.slots([{ ...row, pending_approval: false }])
     expect(await screen.findByText(TITLE)).toBeInTheDocument()
   })
 

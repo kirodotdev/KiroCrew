@@ -19,12 +19,16 @@
  */
 import type { ChatSlot } from '../../types'
 import { stripMd } from './notifMeta'
+import { approvalWaitId } from './notificationInboxCount'
 import type { NotificationInboxServerItem } from '../../api/client/notifications'
 import type { InboxItemContext, InboxServerBrief, InboxText, QuestionCardBrief } from '../../types/questionBrief'
 import { stripOptionMarkers } from '../../app-sdk/protocol/optionMarker'
 import { showInvisible } from '../../utils/invisibleText'
 import { spawnHoldReason } from '../../utils/spawnApprovalText'
+import { askWaitIds } from '../../pages/chat/command-center/model'
 import type { InboxItem } from './notificationInboxModel'
+import { remoteWaitNames, type RemoteWait } from './remoteInboxModel'
+import { crewRootOf } from '../../lib/crewMode'
 
 /** What the server says about one client item. */
 export interface InboxItemExtra {
@@ -39,17 +43,22 @@ export interface InboxItemExtra {
 /** The ids the server gives the item(s) a client item stands for, most specific
  *  first: a coordinator approval by id and instance, a native one by slot,
  *  request id and row mid, a question card by slot and ask or card id, an
- *  `[OPTIONS:]` reply by slot and the reply's stamp, a note by its ts, and a
- *  chat that waits only in the chat by its slot, which no other item's is. */
+ *  `[OPTIONS:]` reply by slot and the reply's stamp, a note by its ts, a
+ *  conductor's waiting workers by the conductor, and a chat that waits only in
+ *  the chat by its slot, which no other item's is. */
 export function serverIdsFor(item: InboxItem, slotByKey: ReadonlyMap<string, ChatSlot>): string[] {
+  // Another crew's wait is named by ids of its own gateway.
+  if (item.kind === 'remote') return []
   if (item.kind === 'note') return [`note:${item.note.ts}`]
-  if (item.kind === 'approval_row') return [`approval:${item.note.approval_id ?? ''}:${item.note.approval_instance ?? ''}`]
+  if (item.kind === 'approval_row') return [approvalWaitId(item.note)]
   const a = item.attention
-  const ids: string[] = []
-  if (a.approval && a.native) ids.push(`native:${a.slot}:${a.approval.id}:${a.approval.request_mid ?? ''}`)
+  const ids: string[] = a.crewCount !== undefined ? [`crew-approval:${a.slot}`] : []
+  // A crew worker's item has lost `native`, which offers the buttons; its row mid still says it.
+  if (a.approval && (a.native || a.approval.request_mid)) ids.push(`native:${a.slot}:${a.approval.id}:${a.approval.request_mid ?? ''}`)
   else if (a.approval) ids.push(`approval:${a.approval.id}:${a.approval.instance ?? ''}`)
   const q = a.question
-  if (q?.followUp) ids.push(`options:${a.slot}:${slotByKey.get(a.slot)?.options_ts ?? ''}`)
+  if (q?.ledger_ask) ids.push(q.ledger_ask.id)
+  else if (q?.followUp) ids.push(`options:${a.slot}:${slotByKey.get(a.slot)?.options_ts ?? ''}`)
   else if (q && (q.ask_id || q.card_id)) ids.push(`question:${q.slot}:${q.ask_id || q.card_id}`)
   const chat = ids.length ? [] : [`chat:${a.slot}`]
   return [...ids, ...item.noteTs.map(ts => `note:${ts}`), ...chat]
@@ -91,23 +100,71 @@ function usableContext(c: InboxItemContext | undefined): InboxItemContext | unde
 const namesOnlyItsChat = (item: InboxItem): item is Extract<InboxItem, { kind: 'attention' }> =>
   item.kind === 'attention' && !item.attention.approval && !item.attention.question
 
+/** The workers conductor *root*'s one item counts. One that waits on nothing but a card its
+ *  own chat draws (an MCP question is `pending_approval` too, with no request) is that chat's
+ *  item instead. The gateway's `_crew_waits`. */
+export const crewWaiters = (root: string, slots: Iterable<ChatSlot>): ChatSlot[] =>
+  [...slots].filter(s => s.pending_approval && crewRootOf(s) === root && !(s.needs_full_chat && !s.pending_approval_info))
+
+/** The ids of the requests conductor *root*'s workers wait on, as items of their own would
+ *  have them; a worker's chat with its activity when its row names none. The gateway's
+ *  `_request_ids`. */
+function crewWaitIds(root: string, slotByKey: ReadonlyMap<string, ChatSlot>): string[] {
+  return crewWaiters(root, slotByKey.values()).flatMap(s => {
+    const first = s.pending_approval_info
+    const ids = (first ? [first, ...(first.more ?? [])] : []).filter(r => r.request_id).map(r => r.origin === 'native'
+      ? `native:${s.key}:${r.request_id}:${r.request_mid || ''}` : `approval:${r.request_id}:${r.request_instance || ''}`)
+    return ids.length ? ids : [`chat:${s.key}@${s.last_activity_ts || s.last_turn_ts || ''}`]
+  })
+}
+
 /** The identity of the wait *item* stands for, for anything kept about it: its id,
  *  plus, for a wait that names nothing but its chat (an Open chat item, a
  *  session's approval or input, a Crew conductor's roll-up), the chat's last
  *  settled activity, so the next wait in the same chat is never read as the
- *  last one. Settled fields only (`last_activity_ts`, else `last_turn_ts`, the
+ *  last one. A roll-up adds its workers' requests, which begin and end while the
+ *  conductor rests. Settled fields only (`last_activity_ts`, else `last_turn_ts`, the
  *  time `attentionAt` reads too): `last_ts` takes every streamed row, so a key
  *  on it would move mid-turn, and its true value lives in `store/slotLastTs`. */
 export function waitKey(item: InboxItem, slotByKey: ReadonlyMap<string, ChatSlot>): string {
   if (!namesOnlyItsChat(item)) return item.id
   const s = slotByKey.get(item.slot)
-  return `${item.id}@${s?.last_activity_ts || s?.last_turn_ts || ''}`
+  const key = `${item.id}@${s?.last_activity_ts || s?.last_turn_ts || ''}`
+  return item.attention.crewCount === undefined ? key : [key, ...crewWaitIds(item.slot, slotByKey).sort()].join(' ')
 }
 
-/** Whether a server id names what its chat waits for now. A note and a coordinator
- *  approval can outlive the turn they came from, so the gateway gives each the chat as it
- *  was then: that context is no other item's. */
-const isChatsOwnWait = (id: string) => !/^(note|approval):/.test(id)
+/** The ids that take *item* off the inbox when the person dismisses it: the ids the server
+ *  gives the wait itself, a chat's with its activity (`waitKey`'s rule and the gateway's
+ *  `chat_wait_id`), so the next wait in that chat is listed. The first names the wait; a
+ *  recorded question adds the reply that passes it on (`askWaitIds`). A conductor's roll-up
+ *  names each request it counts, so the next one of any worker lists it again. None for a
+ *  stored note: that one is deleted (`dismissedNotes`). */
+export function dismissIdsFor(item: InboxItem, slotByKey: ReadonlyMap<string, ChatSlot>): string[] {
+  const q = item.kind === 'attention' ? item.attention.question : undefined
+  if (q?.ledger_ask) return askWaitIds({ ...q, ledger_ask: q.ledger_ask }, slotByKey.get(item.slot ?? ''))
+  if (item.kind === 'attention' && item.attention.crewCount !== undefined) return crewWaitIds(item.slot, slotByKey)
+  return serverIdsFor(item, slotByKey).filter(id => !id.startsWith('note:')).map(id => {
+    if (!id.startsWith('chat:')) return id
+    const s = slotByKey.get(item.slot ?? '')
+    return `${id}@${s?.last_activity_ts || s?.last_turn_ts || ''}`
+  })
+}
+
+/** The names of the wait *item* shows: it is off the list while every one of them is. One
+ *  name, but for a conductor's roll-up, here or on another crew, which has one per request. */
+export function waitNames(item: InboxItem, slotByKey: ReadonlyMap<string, ChatSlot>): string[] {
+  if (item.kind === 'remote') return remoteWaitNames(item)
+  const ids = dismissIdsFor(item, slotByKey)
+  return item.kind === 'attention' && item.attention.crewCount !== undefined && ids.length ? ids : [ids[0] ?? item.id]
+}
+
+/** The rows of the notification store *item* stands for, which leave with it. */
+export const dismissedNotes = (item: InboxItem): readonly string[] => item.kind === 'remote' ? [] : item.kind === 'attention' ? item.noteTs : [item.note.ts]
+
+/** Whether a server id names what its chat waits for now. A note, a coordinator approval
+ *  and a work ledger's question can outlive the turn they came from, so the gateway gives
+ *  each the chat as it was then: that context is no other item's. */
+const isChatsOwnWait = (id: string) => !/^(note|approval|ledger-ask):/.test(id)
 
 /**
  * The server's brief and context for each client item, keyed by the client
@@ -164,7 +221,26 @@ export interface InboxBriefParts {
   approvalConsequences: boolean
 }
 
+/** The brief of another crew's wait: what its own list says of it. */
+function remoteBriefParts({ what, brief, context: read, approval }: RemoteWait): InboxBriefParts {
+  const context = usableContext(read)
+  // `RemoteInboxAnswer` says what each button leads to, beside them.
+  if (what === 'approval') {
+    const whyYou = hasText(approval?.tool_purpose) ? showInvisible(approval.tool_purpose.trim()) : undefined
+    return { context, whyYou, whyMissing: (!!approval && !whyYou) || undefined, statedReason: true, approvalConsequences: false }
+  }
+  if (what === 'choice') {
+    const whole = usableText(brief?.reply)
+    const reply = whole ? { ...whole, text: stripOptionMarkers(whole.text).trim() } : undefined
+    return { reply: reply?.text ? reply : undefined, context, approvalConsequences: false }
+  }
+  if (what === 'note') return { context, approvalConsequences: false }
+  const background = hasText(brief?.background) ? brief.background.trim() : undefined
+  return { background, context: background ? undefined : context, whyYou: hasText(brief?.why_you) ? brief.why_you.trim() : undefined, approvalConsequences: false }
+}
+
 export function inboxBriefParts(item: InboxItem, extra: InboxItemExtra | undefined): InboxBriefParts {
+  if (item.kind === 'remote') return remoteBriefParts(item.remote)
   const context = extra?.context
   if (item.kind === 'approval_row') {
     // Its buttons are the feed's Approve and Reject, not the once-only pair the

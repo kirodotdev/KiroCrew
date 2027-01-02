@@ -27,6 +27,7 @@ from aiohttp import web
 
 from kiro_crew import edition, platform_compat
 from kiro_crew.atomic_write import rename_with_retry
+from kiro_crew.constants import WINDOWS_DEVICE_STEMS
 from kiro_crew.dashboard.handlers._shared import _get_skills
 from kiro_crew.discovery_featured import featured_entries
 from kiro_crew.extension_governance import extensions_off, skill_package_denied
@@ -592,7 +593,14 @@ async def api_skills_discover_install(request: web.Request) -> web.Response:
     # Determine the local slug for the installed skill. An explicit user-supplied
     # name still wins: the provider names the DEFAULT key, not the user's choice.
     slug = _slugify(custom_name) if custom_name else _install_slug(provider, skill_id, skill_id)
-    if not slug or not _SAFE_SLUG_RE.fullmatch(slug):
+    if (
+        not slug
+        or not _SAFE_SLUG_RE.fullmatch(slug)
+        or (
+            platform_compat.IS_WINDOWS
+            and await asyncio.to_thread(_windows_stores_elsewhere, provider_name, slug)
+        )
+    ):
         return web.json_response(
             {"error": f"Cannot derive safe slug from '{skill_id}'", "code": "invalid_slug"},
             status=400,
@@ -999,6 +1007,22 @@ async def api_skills_discover_install(request: web.Request) -> web.Response:
             **({"earlier_key": earlier_key} if earlier_key else {}),
         }
     )
+
+
+def _windows_stores_elsewhere(provider_name: str, slug: str) -> bool:
+    """Whether Windows keeps *slug*'s folder under another name, or as no folder.
+
+    Windows drops a trailing dot from a path component, so ``foo.`` lands in the
+    folder ``foo`` while the key keeps the dot. A device name such as ``nul``
+    exists as a device and is no folder, so the install would read as done. A
+    device name that is free (``con`` on recent Windows builds) installs as usual.
+    """
+    if slug.endswith("."):
+        return True
+    if slug.split(".", 1)[0].lower() not in WINDOWS_DEVICE_STEMS:
+        return False
+    target = _skills_dir() / provider_name / slug
+    return target.exists() and not target.is_dir()
 
 
 def _slugify(raw: str) -> str:

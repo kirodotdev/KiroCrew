@@ -33,6 +33,25 @@ audit, clock, store = kit.audit, kit.clock, kit.store
 
 OWNER = "U_OWNER"
 PATH = "/v1/crew/capabilities"
+OWNER_SERVED = {
+    "background",
+    "bot_health",
+    "chat_cancel",
+    "chat_close",
+    "chat_create",
+    "chat_edit",
+    "chat_message_files",
+    "chat_queue",
+    "decision_cards",
+    "file_uploads",
+    "gateway_settings",
+    "gateway_settings_change",
+    "inbound_webhooks",
+    "mid_turn_question",
+    "owner_bot_mcp_servers",
+    "owner_bot_mcp_servers_change",
+    "tool_call_details",
+}
 _SPEC = Path(__file__).resolve().parents[1] / "docs/request-for-change/assets/crew-api"
 
 
@@ -72,11 +91,9 @@ async def test_the_owner_gets_the_capabilities_this_gateway_serves(monkeypatch) 
     assert json.loads(resp.body) == {
         "api_version": {"current": "1.0"},
         # POST /v1/files is served; no turn takes a file yet, so input stays text.
-        "features": {
-            name: name
-            in {"background", "chat_create", "chat_edit", "file_uploads", "tool_call_details"}
-            for name in instance.FEATURES
-        },
+        # The decision_cards Feature Preview is off here (test_crew_api_decision_cards.py
+        # has it on).
+        "features": {name: name in OWNER_SERVED - {"decision_cards"} for name in instance.FEATURES},
         "agents": {"scout": agent, "writer": agent},
         "limits": {"max_input_bytes": responses._MAX_PROMPT_BYTES},
     }
@@ -98,9 +115,7 @@ async def test_the_answer_holds_only_what_the_contract_names(monkeypatch) -> Non
 def test_no_feature_is_reported_that_no_route_serves() -> None:
     # A feature joins SERVED_FEATURES in the change that serves it, and this pin
     # moves with it.
-    assert instance.SERVED_FEATURES == frozenset(
-        {"background", "chat_create", "chat_edit", "file_uploads", "tool_call_details"}
-    )
+    assert instance.SERVED_FEATURES == OWNER_SERVED
     assert instance.SERVED_FEATURES <= set(instance.FEATURES)
 
 
@@ -363,7 +378,8 @@ async def test_an_apps_capabilities_come_from_its_grant_and_read_no_owner_catalo
     assert body == {
         "api_version": {"current": "1.0"},
         # POST /v1/files is served; no turn takes a file yet, so input stays text. What a
-        # chat's tool calls carry, and the create of a chat, are the owner's alone.
+        # chat's tool calls carry, creating and closing a chat, and a chat message with
+        # files are the owner's alone.
         "features": {name: name in {"background", "file_uploads"} for name in instance.FEATURES},
         # A grant runs nothing today, so GET /v1/models gives it an empty list too.
         "agents": {},

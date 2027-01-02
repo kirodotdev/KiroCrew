@@ -546,7 +546,8 @@ class TestNamedAgentModelReadsTheSnapshot:
         previous_mtime = spec.stat().st_mtime_ns
         spec.write_text(json.dumps({"name": "bot", "model": "new"}))
         # No sleep or filesystem timestamp-resolution assumption.
-        os.utime(spec, ns=(previous_mtime, previous_mtime + 1_000_000_000))
+        # Two seconds, so the stamp also moves on a volume that stores two-second stamps.
+        os.utime(spec, ns=(previous_mtime, previous_mtime + 2_000_000_000))
         if state == "cleared":
             clear_list_agents_cache()
 

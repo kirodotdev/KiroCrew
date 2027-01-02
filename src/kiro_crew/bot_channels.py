@@ -38,6 +38,7 @@ adds them. Pure functions: the route
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import re
@@ -106,6 +107,18 @@ class ChannelType:
     owner_id: re.Pattern[str]
     #: Set on every entry of this type.
     fixed_env: tuple[tuple[str, str], ...] = ()
+    #: Whether a Bot lists the conversations it listens in. WeCom's Bot takes its
+    #: one-to-one chats only, so it lists none.
+    conversations: bool = True
+    #: Whether a Bot may be saved listening to nobody. A WeCom owner rarely knows
+    #: their own user id: they save an empty list, message the bot, and the Bots
+    #: page shows the id the server refused (``refused_senders``).
+    senders_optional: bool = False
+    #: The states this chat app's server writes in its ``status.json`` (:func:`_status`).
+    #: Any other state there, such as one another app's server left under the entry's
+    #: name, is no word. A server that writes ``connecting`` writes it before it
+    #: listens, so for its app alone a missing or unreadable file reads ``connecting``.
+    statuses: frozenset[str] = frozenset()
 
 
 CHANNEL_TYPES: dict[str, ChannelType] = {
@@ -122,6 +135,39 @@ CHANNEL_TYPES: dict[str, ChannelType] = {
         # checks, which the owner check asks again.
         owner_id=re.compile(r"^[UW][A-Z0-9]{1,19}$"),
         fixed_env=(("CHANNEL_REAL", "1"),),
+        # Socket Mode only (``kirocrew_channel_slack.status``).
+        statuses=frozenset({"unreachable"}),
+    ),
+    # Under the wecom_v2 Feature Preview (``channel_host.app_previews``).
+    "wecom": ChannelType(
+        name="wecom",
+        module="kirocrew_channel_wecom",
+        secrets=(
+            # The AI bot's id is no secret, but it is kept beside its secret, so a
+            # read never shows which bot the entry signs in as either.
+            SecretField("bot_id", "WECOM_BOT_ID", ""),
+            SecretField("secret", "WECOM_BOT_SECRET", ""),
+        ),
+        # A WeCom user id (the account name the admin console shows).
+        user_id=re.compile(r"^[A-Za-z0-9_.@-]{1,64}$"),
+        # No conversation list: the Bot takes its one-to-one chats (``u:<user id>``).
+        conversation_id=re.compile(r"^$"),
+        # No owner id: it would pick a label on the line the model reads, never what a
+        # turn may take, so a listed WeCom sender's line says ``allowed sender``.
+        owner_id=re.compile(r"^$"),
+        fixed_env=(("CHANNEL_REAL", "1"),),
+        conversations=False,
+        senders_optional=True,
+        statuses=frozenset(
+            {
+                "taken_over",
+                "credentials_rejected",
+                "unreachable",
+                "connecting",
+                "inbox_unreadable",
+                "bot_id_changed",
+            }
+        ),
     ),
 }
 
@@ -141,9 +187,60 @@ def server_name(kind: str, slug: str) -> str:
     return name
 
 
+#: How many hex characters of its Bot ID's sha256 a WeCom entry's name ends with.
+BOT_ID_TAG_CHARS = 8
+#: The longest entry name the host takes (``channel_host.settings``).
+NAME_MAX = 64
+
+
+def entry_name(kind: str, slug: str, bot_id: str = "") -> str:
+    """The entry name for Bot *slug* on *kind*. A WeCom entry's ends with a short hash
+    of its Bot ID: another Bot ID is another entry, with its own state folder, inbox
+    and host cursor, and coming back to a Bot ID finds its own again. A long name is
+    cut before the hash; the entry is found by the Bot it is given to
+    (:func:`own_entry`), never by its name."""
+    base = server_name(kind, slug)
+    if not bot_id:
+        return base
+    tag = bot_id_tag(bot_id)
+    return f"{base[: NAME_MAX - len(tag) - 1]}-{tag}"
+
+
+def bot_id_tag(bot_id: str) -> str:
+    """The short hash of WeCom *bot_id* an entry's name and its inbox file carry."""
+    return hashlib.sha256(bot_id.encode("utf-8")).hexdigest()[:BOT_ID_TAG_CHARS]
+
+
+def own_grant(raw: Any, kind: str, slug: str) -> bool:
+    """Whether entry *raw* is the one this page wrote for Bot *slug* on *kind*: by its
+    grant (``bots: {slug: ...}``), whatever its name, so another Bot's entry whose
+    name looks alike is never taken for it."""
+    if not isinstance(raw, dict) or raw.get("managed_by") != MANAGED_BY:
+        return False
+    bots = raw.get("bots")
+    return (
+        str(raw.get("channel_type") or "") == kind
+        and isinstance(bots, dict)
+        and set(bots) == {slug}
+    )
+
+
+def own_entry(servers: dict[str, Any], kind: str, slug: str) -> str:
+    """The name of the entry this page wrote for Bot *slug* on *kind*, "" for none."""
+    for name, raw in sorted(servers.items()):
+        if own_grant(raw, kind, slug):
+            return name
+    return ""
+
+
+#: The start of every vault name this module stores (:func:`vault_prefix`). No other
+#: writer uses it: a remote session may not write or delete any name with it.
+VAULT_NAME_PREFIX = "channel-"
+
+
 def vault_prefix(server: str) -> str:
     """The start of every vault name this module stores for *server*."""
-    return f"channel-{server}-"
+    return f"{VAULT_NAME_PREFIX}{server}-"
 
 
 def vault_name(server: str, field: SecretField, rev: str) -> str:
@@ -195,7 +292,12 @@ def _relay_channel_refusal() -> ChannelRequestError:
 
 
 def parse_request(
-    kind: str, body: dict[str, Any], *, creating: bool, relay: bool = False
+    kind: str,
+    body: dict[str, Any],
+    *,
+    creating: bool,
+    relay: bool = False,
+    senders_optional: bool = False,
 ) -> dict[str, Any]:
     """Validate a PUT body into ``{tokens, allow_senders, allow_conversations, owner_id}``.
 
@@ -204,8 +306,15 @@ def parse_request(
     create, or a given list, without a channel id :func:`relay_listens` takes.
     ``allow_conversations`` left out reads as ``None`` (keep the stored list); an
     empty list is every conversation. ``owner_id`` left out reads as ``None`` too
-    (keep the stored one); an empty string clears it. Raises :class:`ChannelRequestError` naming
-    the field, never echoing a value.
+    (keep the stored one); an empty string clears it. ``allow_senders`` left out on an
+    edit reads as ``None`` (keep the stored list), and ``add_senders`` are ids appended
+    to, and ``remove_senders`` ids taken from, the list the save finds under the config
+    lock (:func:`build_entry`), so a save made from an older read never puts back a
+    sender removed since. ``add_conversations`` and ``remove_conversations`` change the
+    conversation list the same way. *senders_optional* (the ``bot_channels_tab``
+    Feature Preview) lets any chat app's list be empty: the Bot then hears nobody.
+    Raises
+    :class:`ChannelRequestError` naming the field, never echoing a value.
     """
     ct = channel_type(kind)
     raw_tokens = body.get("tokens", {})
@@ -234,13 +343,36 @@ def parse_request(
     if unknown:
         raise ChannelRequestError("invalid_tokens", "tokens has a field this channel does not take")
     senders = body.get("allow_senders")
-    if not isinstance(senders, list) or not senders:
+    if senders is None and not creating and "allow_senders" not in body:
+        pass  # an edit that keeps the stored list
+    elif not isinstance(senders, list) or not (senders or ct.senders_optional or senders_optional):
         raise ChannelRequestError("missing_allow_senders", "allow_senders needs at least one id")
+    added = body.get("add_senders", [])
+    removed = body.get("remove_senders", [])
+    if not isinstance(added, list) or not isinstance(removed, list):
+        raise ChannelRequestError(
+            "invalid_allow_senders", "add_senders and remove_senders must be lists"
+        )
     # Only a missing key is "left out": a null is refused like any other non-list.
     conversations = body.get("allow_conversations")
+    if not ct.conversations and conversations:
+        raise ChannelRequestError(
+            "invalid_allow_conversations", f"a {ct.name} Bot lists no conversations"
+        )
     if "allow_conversations" in body and not isinstance(conversations, list):
         raise ChannelRequestError(
             "invalid_allow_conversations", "allow_conversations must be a list"
+        )
+    added_conversations = body.get("add_conversations", [])
+    removed_conversations = body.get("remove_conversations", [])
+    if not isinstance(added_conversations, list) or not isinstance(removed_conversations, list):
+        raise ChannelRequestError(
+            "invalid_allow_conversations",
+            "add_conversations and remove_conversations must be lists",
+        )
+    if not ct.conversations and (added_conversations or removed_conversations):
+        raise ChannelRequestError(
+            "invalid_allow_conversations", f"a {ct.name} Bot lists no conversations"
         )
     owner_id = body.get("owner_id")
     if "owner_id" in body:
@@ -249,12 +381,25 @@ def parse_request(
         ):
             raise ChannelRequestError("invalid_owner_id", "owner_id must be a member id")
         owner_id = owner_id.strip()
-    allow_senders = _ids(senders, ct.user_id, "allow_senders", MAX_ALLOW_SENDERS, EVERYONE)
+    allow_senders = (
+        None
+        if senders is None
+        else _ids(senders, ct.user_id, "allow_senders", MAX_ALLOW_SENDERS, EVERYONE)
+    )
+    add_senders = _ids(added, ct.user_id, "allow_senders", MAX_ALLOW_SENDERS, EVERYONE)
+    remove_senders = _ids(removed, ct.user_id, "allow_senders", MAX_ALLOW_SENDERS, EVERYONE)
     allow_conversations = (
         None
         if conversations is None
         else _ids(conversations, ct.conversation_id, "allow_conversations", MAX_ALLOW_CONVERSATIONS)
     )
+    conversation_edits = {
+        key: _ids(values, ct.conversation_id, "allow_conversations", MAX_ALLOW_CONVERSATIONS)
+        for key, values in (
+            ("add_conversations", added_conversations),
+            ("remove_conversations", removed_conversations),
+        )
+    }
     # A list left out on an edit keeps the stored one, which build_entry checks.
     if relay and (
         (allow_conversations is None and creating)
@@ -265,7 +410,10 @@ def parse_request(
         "tokens": tokens,
         "owner_id": owner_id,
         "allow_senders": allow_senders,
+        "add_senders": add_senders,
+        "remove_senders": remove_senders,
         "allow_conversations": allow_conversations,
+        **conversation_edits,
     }
 
 
@@ -280,6 +428,7 @@ def build_entry(
     current: object = None,
     python: str = "",
     relay: bool = False,
+    senders_optional: bool = False,
 ) -> dict[str, Any]:
     """The ``channel_servers.servers`` entry for Bot *bot* (slug *slug*) on *kind*.
 
@@ -318,7 +467,8 @@ def build_entry(
     found = importlib.util.find_spec(ct.module)
     if found is not None and found.origin:
         env["PYTHONPATH"] = str(Path(found.origin).parent.parent)
-    grant: dict[str, Any] = {"bot": bot, "allow_senders": list(request["allow_senders"])}
+    grant: dict[str, Any] = {"bot": bot}
+    senders = request.get("allow_senders")
     conversations = request.get("allow_conversations")
     owner_id = request.get("owner_id")
     stored: dict[str, Any] = {}
@@ -336,8 +486,54 @@ def build_entry(
             and raw_bots[slug].get("bot") == bot
         ):
             stored = raw_bots[slug]
-        elif conversations is None:
+        elif conversations is None or senders is None:
             raise ChannelRequestError("invalid_entry", "the channel entry did not validate")
+    if senders is None:
+        kept = stored.get("allow_senders")
+        if not isinstance(kept, list):
+            raise ChannelRequestError("invalid_entry", "the channel entry did not validate")
+        senders = kept
+    # Changed against the list as it is now, so a removal saved meanwhile stays removed
+    # and an addition saved meanwhile stays added.
+    gone = set(request.get("remove_senders") or ())
+    kept_senders = [s for s in senders if s not in gone]
+    grant["allow_senders"] = kept_senders + [
+        s for s in request.get("add_senders") or () if s not in kept_senders
+    ]
+    # The Bots page lists no conversations for this app, so it cannot say whom a ``*``
+    # reaches (on WeCom, everyone in each hand-listed group): it adds none, whether
+    # sent in a new list, a replacement list or ``add_senders``. One written in
+    # ``config.json`` is kept on other edits and may be removed.
+    kept_list = stored.get("allow_senders")
+    if (
+        not ct.conversations
+        and EVERYONE in grant["allow_senders"]
+        and not (isinstance(kept_list, list) and EVERYONE in kept_list)
+    ):
+        raise ChannelRequestError(
+            "invalid_allow_senders", f"* is not added from the Bots page on {ct.name}"
+        )
+    # Two edits that each remove one sender may leave none between them.
+    if not grant["allow_senders"] and not (ct.senders_optional or senders_optional):
+        raise ChannelRequestError("missing_allow_senders", "allow_senders needs at least one id")
+    added = request.get("add_conversations") or ()
+    removed = request.get("remove_conversations") or ()
+    if added or removed:
+        base = conversations if conversations is not None else stored.get("allow_conversations", [])
+        # A blank stored id is a malformed restriction: refused, never read as no list.
+        if not isinstance(base, list) or not all(isinstance(c, str) and c.strip() for c in base):
+            raise ChannelRequestError("invalid_entry", "the channel entry did not validate")
+        # Changed against the list as it is now, as the senders are, each id as the host
+        # reads it (trimmed), so a hand-edited " C0AAA" is removed like "C0AAA". An empty
+        # list is every conversation, so taking out the last one would widen the Bot.
+        base = [c.strip() for c in base]
+        gone_conversations = set(removed)
+        listed = [c for c in base if c not in gone_conversations]
+        conversations = listed + [c for c in added if c not in listed]
+        if base and not conversations:
+            raise ChannelRequestError(
+                "last_conversation", "removing the last channel would hear every channel"
+            )
     if conversations is None:
         if "allow_conversations" in stored:
             grant["allow_conversations"] = stored["allow_conversations"]
@@ -454,6 +650,8 @@ def connections_for(
     denied: frozenset[str] = frozenset(),
     shared: dict[str, dict[str, Any]] | None = None,
     listening: Callable[[str], bool] = lambda server: True,
+    held: dict[str, str] | None = None,
+    held_by: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """What the Bots page shows for Bot *bot*: every entry given to it. Blocking.
 
@@ -466,7 +664,8 @@ def connections_for(
     each ``boot.apply_config`` since). A respawn of a server rewrites its key file
     but still runs the entry the host read, and an entry written by hand since is
     not that one, so neither the key file's age nor a clock says anything here.
-    ``valid`` is whether the host takes this bot of the entry. ``denied`` is true
+    ``valid`` is whether the host takes this bot of the entry, ``real`` whether the
+    entry talks to the chat app itself (``CHANNEL_REAL=1``). ``denied`` is true
     for an entry the ``channels`` policy denied at that read (*denied*,
     ``boot.config_denied``): a restart does not start it, so it never reads as
     needing one.
@@ -478,7 +677,17 @@ def connections_for(
     none). One the host did not start reads ``refused`` (why), ``refused_bot`` and
     ``refused_conversation``; ``refused_second`` also names the second participant
     when this entry holds neither. It needs no restart until it is saved again.
+
+    ``held`` is why the host held the entry back at that read (*held*,
+    ``boot.config_held``): its app's preview is off, or the built-in WeCom uses the
+    same bot. ``taken_over`` is true when the entry's server stopped because another
+    connection took its WeCom bot over, ``credentials_rejected`` when WeCom refused
+    its Bot ID or Secret (its ``status.json``); a restart clears either.
+    ``unreachable`` is true while a WeCom or Slack server has not reached its chat app
+    for a minute; its next good connection clears it.
     """
+    from kiro_crew.channel_host.host import server_dir
+
     out: list[dict[str, Any]] = []
     for name, raw in sorted(servers.items()):
         if not isinstance(raw, dict):
@@ -493,7 +702,9 @@ def connections_for(
             ct = CHANNEL_TYPES.get(kind)
             raw_env = raw.get("env")
             env: dict[str, Any] = raw_env if isinstance(raw_env, dict) else {}
-            managed = raw.get("managed_by") == MANAGED_BY and name == _safe_server(kind, slug)
+            managed = own_grant(raw, kind, slug) and (
+                name == _safe_server(kind, slug) or kind == "wecom"
+            )
             spec = parse_server(name, raw)
             raw_senders = b.get("allow_senders")
             senders: list[Any] = raw_senders if isinstance(raw_senders, list) else []
@@ -501,9 +712,13 @@ def connections_for(
             group = (shared or {}).get(name)
             refused = str(group["refused"]) if group else ""
             current = applied.get(name) == entry_fingerprint(raw)
+            held_why = (held or {}).get(name, "") if current else ""
             if not current:
                 # Written since the host read it: what the host said is the old entry's.
                 group, refused = None, ""
+            runs = current and _running(
+                state_dir, str(group["server"]) if group else name, str(key), listening
+            )
             row: dict[str, Any] = {
                 "entry": name,
                 # The server that runs the entry: its own, or the one it shares.
@@ -511,6 +726,10 @@ def connections_for(
                 "channel_type": kind,
                 "managed": managed,
                 "valid": valid,
+                # As ``boot`` reads it: without it every sender's message asks.
+                # shortcut: a hand-written command that hands the host no secret asks
+                # too and still reads true; read the running server's if one is seen.
+                "real": spec is not None and spec.env.get("CHANNEL_REAL") == "1",
                 # A hand-written entry may hold anything here; the host skips it.
                 "allow_senders": [s for s in senders if isinstance(s, str)],
                 # The conversations the Bot listens in; empty is every conversation.
@@ -519,19 +738,38 @@ def connections_for(
                 # The owner's own id on the app, "" when unset or not a string.
                 "owner_id": b.get("owner_id") if isinstance(b.get("owner_id"), str) else "",
                 "denied": name in denied,
+                "held": held_why,
                 # A refused entry waits for a save, not a restart: the same entries
-                # are refused again.
+                # are refused again. So does a held one: its reason outlives a restart.
                 "restart_needed": name not in denied
-                and (
-                    not current
-                    or not (
-                        refused
-                        or _running(
-                            state_dir, str(group["server"]) if group else name, str(key), listening
-                        )
-                    )
-                ),
+                and not held_why
+                and (not current or not (refused or runs)),
             }
+            # The server's own word counts only for the entry the host applied, while
+            # its server runs: a file an earlier run left says nothing about this one.
+            status = (
+                _status(server_dir(state_dir, row["server"]), ct.statuses)
+                if runs and ct is not None and ct.statuses
+                else {}
+            )
+            stopped = str(status.get("state") or "")
+            if ct is not None and kind == "wecom":
+                row["refused_senders"] = _refused(status, ct.user_id, row["allow_senders"])
+            if held_why == "same_bot_twice":
+                # The Bot whose entry runs on this bot id, for the row's words.
+                # The Bot of the entry the host found on this bot id as it runs it,
+                # named by its entry when that names no Bot.
+                holder = (held_by or {}).get(name, "")
+                row["held_by"] = (grant_bot(servers.get(holder)) or holder) if holder else ""
+            row["taken_over"] = stopped == "taken_over"
+            row["credentials_rejected"] = stopped == "credentials_rejected"
+            row["unreachable"] = stopped == "unreachable"
+            # Until WeCom answers this start's first subscribe, not "Connected".
+            row["connecting"] = stopped == "connecting"
+            # An inbox it kept cannot be read: nothing is taken in until it can.
+            row["inbox_unreadable"] = stopped == "inbox_unreadable"
+            # Its Bot ID changed in place: it needs a new entry, so it never starts.
+            row["bot_id_changed"] = stopped == "bot_id_changed"
             if group:
                 row["shared_with"] = list(group["with"])
                 row["direct_messages"] = str(group["direct"])
@@ -546,6 +784,59 @@ def connections_for(
             row["needs_tokens"] = managed and spec is not None and lacks_own_app(spec)
             out.append(row)
     return out
+
+
+def grant_bot(raw: Any) -> str:
+    """The Bot a ``channel_servers.servers`` entry *raw* is given to, "" for none.
+    A hand-written entry may hold anything, so every level is checked."""
+    bots = raw.get("bots") if isinstance(raw, dict) else None
+    for grant in bots.values() if isinstance(bots, dict) else ():
+        if isinstance(grant, dict) and isinstance(grant.get("bot"), str) and grant["bot"]:
+            return grant["bot"]
+    return ""
+
+
+def _status(folder: Path, statuses: frozenset[str]) -> dict[str, Any]:
+    """The ``status.json`` of the running server in *folder* (``kirocrew_channel_wecom``,
+    ``kirocrew_channel_slack.status``). Its ``state`` is why it is not talking to its chat
+    app: ``taken_over``, ``credentials_rejected`` or ``unreachable`` (while it keeps
+    retrying), "" once the chat app accepted it; ``refused_senders`` the last sender ids
+    it refused. Only a state in *statuses* (``ChannelType.statuses``) counts; a file that
+    is missing or cannot be read reads ``connecting`` where the app's server writes it.
+    shortcut: a state an earlier start left counts until this start replaces it;
+    upgrade by reading only a state this child start wrote."""
+    try:
+        raw = json.loads((folder / "status.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raw = None
+    if not isinstance(raw, dict):
+        return {"state": "connecting" if "connecting" in statuses else ""}
+    state = raw.get("state")
+    return raw if isinstance(state, str) and state in statuses else {**raw, "state": ""}
+
+
+#: The most refused senders a row names, as the server keeps them.
+REFUSED_SHOWN = 5
+
+
+def _refused(
+    status: dict[str, Any], user_id: re.Pattern[str], listed: list[str]
+) -> list[dict[str, Any]]:
+    """The refused senders *status* names that are still not *listed*, as ``{"id", "at"}``
+    (epoch seconds), each id of the chat app's shape: the file is the server's, so it is
+    checked again."""
+    raw = status.get("refused_senders")
+    out: dict[str, float] = {}
+    for item in raw if isinstance(raw, list) else []:
+        sender = item.get("id") if isinstance(item, dict) else None
+        at = item.get("at") if isinstance(item, dict) else None
+        if not isinstance(sender, str) or not user_id.fullmatch(sender) or sender in listed:
+            continue
+        if isinstance(at, bool) or not isinstance(at, (int, float)):
+            continue
+        out.pop(sender, None)
+        out[sender] = float(at)
+    return [{"id": i, "at": at} for i, at in list(out.items())[-REFUSED_SHOWN:]]
 
 
 def _safe_server(kind: str, slug: str) -> str:

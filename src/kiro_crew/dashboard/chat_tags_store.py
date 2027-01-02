@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import unicodedata
 import uuid
 import weakref
 from typing import Any, Callable
@@ -211,6 +212,28 @@ def _tag_by_id(state: DashboardState, tag_id: str) -> dict | None:
     return next((t for t in state._tags if t.get("id") == tag_id), None)
 
 
+def _tag_by_name(state: DashboardState, name: str, *, other_than: str = "") -> dict | None:
+    """The tag of this name, upper and lower case alike: this spelling, else the same composed.
+
+    ``other_than`` is the id of a tag to leave out: the one being renamed.
+    """
+
+    def own(text: str) -> str:
+        return text.strip().lower()
+
+    def composed(text: str) -> str:
+        return unicodedata.normalize("NFC", own(text))
+
+    # Last, the name as it would be stored: composing can lengthen it past the cap.
+    # Stored names are compared whole, so a cut never drops an accent of theirs.
+    cut = unicodedata.normalize("NFC", name).strip()[:_NAME_MAX]
+    for form, wanted in ((own, own(name)), (composed, composed(name)), (composed, composed(cut))):
+        for tag in state._tags:
+            if tag.get("id") != other_than and form(str(tag.get("name") or "")) == wanted:
+                return tag
+    return None
+
+
 def _bump_slot_tags_revision(slot: Any) -> str:
     """Rotate a slot's tag revision while preserving duck-typed callers."""
     bump_revision = getattr(slot, "bump_tags_revision", None)
@@ -233,7 +256,8 @@ def create_tag_definition(
     Shared by the async locked callers. Mutates state._tags in place.
     Returns the created tag dict.
     """
-    clean_name = name.strip()[:_NAME_MAX]
+    # Strip again after the cut: a cut can end on a space.
+    clean_name = unicodedata.normalize("NFC", name).strip()[:_NAME_MAX].strip()
     if not clean_name:
         raise ValueError("tag name must not be empty")
     clean_color = _valid_color(str(color or _DEFAULT_COLOR))
@@ -287,11 +311,7 @@ async def create_tag_definition_off_loop(
     """
     async with _tags_write_lock(state):
         # Re-check under lock: another caller may have just created it.
-        lower = name.strip().lower()
-        existing = next(
-            (t for t in state._tags if (t.get("name") or "").lower() == lower),
-            None,
-        )
+        existing = _tag_by_name(state, name)
         if existing:
             return existing
         if record_protected_identity:

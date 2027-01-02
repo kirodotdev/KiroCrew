@@ -6,7 +6,7 @@ import { useCallback, useMemo, useRef } from 'react'
 import { store, type AppDispatch } from '../../store'
 import { markSlotUnread } from '../../store/dashboardSlice'
 import { setQuestionCard, noteDisplacedQuestion, resolveQuestionCard, setFollowupCard, setFolderSuggestion, isAnsweredQuestionEnding, markQuestionSettled, pendingQuestionFor } from '../../store/chatSlice'
-import { handBackQuestionDraft, questionDraftText } from '../../lib/questionDraftHandBack'
+import { handBackQuestionDraft, questionCardById, questionDraftText } from '../../lib/questionDraftHandBack'
 import type { ChatState } from '../../store/chatSlice'
 import { dispatchMcNotification, APPROVAL_KIND } from '../notificationEvent'
 import { loadUnreadOnAttention } from '../unreadOnAttention'
@@ -116,6 +116,8 @@ export function staleAskIds(
 
 /** A blocking ask's unsent answer, held while its answer request is still in flight. */
 type RetiredDraft = ChatState['pendingQuestions'][string]
+/** A held draft and why the server retired its ask. */
+interface StashedDraft { draft: RetiredDraft; ending: unknown }
 
 export interface ComposerCards {
   /** Reconcile retained drafts after request state changes. */
@@ -138,13 +140,11 @@ export function useComposerCards(dispatch: AppDispatch): ComposerCards {
   const resolvedAskIdsRef = useRef<Map<string, number>>(new Map())
   const resolvedSeqRef = useRef(0)
 
-  const retiredDraftsRef = useRef<Map<string, RetiredDraft>>(new Map())
+  const retiredDraftsRef = useRef<Map<string, StashedDraft>>(new Map())
 
   const draftedBlockingAsk = useCallback((askId: string): RetiredDraft | undefined => {
-    const { pendingQuestions, displacedQuestions } = store.getState().chat
     // A replaced ask off screen keeps its draft in `displacedQuestions`.
-    const card = Object.values(pendingQuestions ?? {}).find(candidate => candidate.ask_id === askId)
-      ?? Object.entries(displacedQuestions ?? {}).filter(([, held]) => held[askId]).map(([slot, held]) => ({ slot, ask_id: askId, questions: [], ...held[askId] }))[0]
+    const card = questionCardById(store.getState().chat, askId)
     return questionDraftText(card) ? card : undefined
   }, [])
 
@@ -155,9 +155,13 @@ export function useComposerCards(dispatch: AppDispatch): ComposerCards {
 
   const onQuestionStateChange = useCallback(() => {
     const chat = store.getState().chat
-    for (const [askId, draft] of retiredDraftsRef.current) {
+    for (const [askId, { draft, ending }] of retiredDraftsRef.current) {
       if (chat.questionsSettled?.[askId]) {
         retiredDraftsRef.current.delete(askId)
+        // A Dismiss settled an ask whose retirement frame came first: the draft as it
+        // stood at that frame goes back, once and with no notice. Any other settle
+        // (an answer that went out) keeps it.
+        if (ending === 'dismissed') handBackQuestionDraft(draft, dispatch, { notice: false })
       } else if (!chat.questionRequestsInFlight?.[askId]) {
         retiredDraftsRef.current.delete(askId)
         handBackQuestionDraft(draft, dispatch)
@@ -255,7 +259,7 @@ export function useComposerCards(dispatch: AppDispatch): ComposerCards {
           const inFlight = wasBlocking && !settled && !!chat.questionRequestsInFlight?.[id]
           if (inFlight) {
             const draft = draftedBlockingAsk(id)
-            if (draft) retiredDraftsRef.current.set(id, draft)
+            if (draft) retiredDraftsRef.current.set(id, { draft, ending })
           }
           if (wasBlocking && !settled && !inFlight) restoreDraftedBlockingAsk(id)
           dispatch(resolveQuestionCard(wasBlocking ? { ask_id: id } : { card_id: id }))
@@ -316,7 +320,7 @@ export function useComposerCards(dispatch: AppDispatch): ComposerCards {
       const inFlight = !!(ask.ask_id && !settled && chat.questionRequestsInFlight?.[ask.ask_id])
       if (ask.ask_id && inFlight) {
         const draft = draftedBlockingAsk(ask.ask_id)
-        if (draft) retiredDraftsRef.current.set(ask.ask_id, draft)
+        if (draft) retiredDraftsRef.current.set(ask.ask_id, { draft, ending: ask.reason })
       }
       if (ask.ask_id && !settled && !inFlight) restoreDraftedBlockingAsk(ask.ask_id)
       dispatch(resolveQuestionCard(ask))

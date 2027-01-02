@@ -433,6 +433,22 @@ def test_a_certificate_failure_names_the_trust_fallback(tmp_path: Path, monkeypa
         chromium.download_chromium(tmp_path, platform=_PLATFORM, opener=_cert_failure)
 
 
+def test_a_certificate_failure_leads_with_the_plain_cause_and_next_step(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(chromium._ssl_compat, "system_trust_note", lambda: None)
+    with pytest.raises(chromium.ChromiumCertificateError) as info:
+        chromium.download_chromium(tmp_path, platform=_PLATFORM, opener=_cert_failure)
+    lead, _, details = str(info.value).partition(" Details: ")
+    assert lead == (
+        "Couldn't download the browser: this network's security certificate isn't trusted. "
+        "Use another network, or make the computer that runs Kiro Crew trust your "
+        "organization's root certificate, then retry."
+    )
+    assert details.startswith("https://")
+    assert "unable to get local issuer certificate" in details
+
+
 def test_an_ordinary_failure_carries_no_trust_note(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(chromium._ssl_compat, "system_trust_note", lambda: "TRUST NOTE")
 
@@ -442,6 +458,8 @@ def test_an_ordinary_failure_carries_no_trust_note(tmp_path: Path, monkeypatch) 
     with pytest.raises(chromium.ChromiumDownloadError) as info:
         chromium.download_chromium(tmp_path, platform=_PLATFORM, opener=opener)
     assert "TRUST NOTE" not in str(info.value)
+    assert not isinstance(info.value, chromium.ChromiumCertificateError)
+    assert chromium.CERTIFICATE_FAILURE_MESSAGE not in str(info.value)
 
 
 def test_a_certificate_failure_found_through_a_cause_is_recognised() -> None:

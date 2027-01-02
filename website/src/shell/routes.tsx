@@ -37,12 +37,12 @@ export function lazyPage(load: () => Promise<{ default: ComponentType }>): Compo
   })
 }
 
-/** `/connections`: the Connections page is the Settings tab; the old
+/** `/connections`: the Connections page is in Settings → Connections & MCP; the old
  *  `?view=mcp-servers` named the MCP Servers list, now Customize → MCP Servers. */
 export function ConnectionsRedirect() {
   const { search, hash } = useLocation()
   // Literal targets: the UI index reads the first one as where this route lands.
-  if (new URLSearchParams(search).get('view') !== 'mcp-servers') return <Navigate to={'/settings/connections' + search + hash} replace />
+  if (new URLSearchParams(search).get('view') !== 'mcp-servers') return <Navigate to={'/settings/connections/connections' + search + hash} replace />
   return <Navigate to="/capabilities?tab=mcp-servers" replace />
 }
 /** `/mcp`: MCP Servers is a Customize tab beside Skills. `?view=` and the

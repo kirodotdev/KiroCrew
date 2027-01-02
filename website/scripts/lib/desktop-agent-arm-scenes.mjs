@@ -13,13 +13,12 @@
  * The page's clock is held, so "before" and "after" do not depend on the
  * machine; the clicks, the wheel and the layout are the browser's own.
  * `check-arm-double-click` is one real double-click, on Choose how to allow of
- * a card at its cap. No shot is taken.
+ * a card at its cap. `check-first-click` is the click that brings the panel its keys,
+ * on an approval and a question the pointer went to and on one that came under it. No shot is taken.
  */
-import { holdClock } from './desktop-agent-frame-probe.mjs'
 import { speakIn } from './desktop-agent-languages.mjs'
-import { HELD_MS } from './desktop-agent-press-scenes.mjs'
+import { HELD_MS, holdClock, sessionRuns } from './desktop-agent-page-tools.mjs'
 import { keepTo } from './desktop-agent-reach-scenes.mjs'
-import { sessionRuns } from './desktop-agent-voice-scenes.mjs'
 
 /** Just short of the arm's 500 ms, and just past it. */
 const EARLY = 460
@@ -161,7 +160,13 @@ export function armScenes(kit) {
     ]
   }
 
-  const windowMove = page => ['a move of the window', () => page.evaluate(() => { const at = window.screenX + 140; Object.defineProperty(window, 'screenX', { configurable: true, get: () => at }) })]
+  const windowMove = page => ['a move of the window', () => page.evaluate(() => {
+    // Onto another place of a display that has the same room right of it.
+    const at = window.screenX + 140
+    const right = screen.availWidth + 140
+    Object.defineProperty(window, 'screenX', { configurable: true, get: () => at })
+    Object.defineProperty(screen, 'availWidth', { configurable: true, get: () => right })
+  })]
   const newWords = page => ['its words in another language', () => speakIn(page, 'de'), () => speakIn(page, 'en')]
   /** The voice's row under the card, here as a reply is read aloud, and gone. */
   let chunks = 0
@@ -225,7 +230,7 @@ export function armScenes(kit) {
     assert(`${label}: one double-click after the wait answers once on ${id}`, sent.length === had + 1, sent.slice(had).join())
   }
 
-  const base = { shot: false, once: true, clock: true, state: { ...RUNNING, speak_replies: true }, running: true, rows: [REQUEST, LAUNCHED, READ], view0: 'mark', routes }
+  const base = { shot: false, once: true, clock: true, state: { ...RUNNING, speak_replies: true }, running: true, rows: [REQUEST, LAUNCHED, READ], view0: 'island', routes }
   const session = { state: agentState(), running: false, rows: [], streaming: true, view0: 'pill' }
   const sizes = [['below the cap', 360], ['at the cap', 170]]
 
@@ -416,6 +421,69 @@ export function armScenes(kit) {
         console.log('check-arm-double-click', JSON.stringify({ capped: face.height, after: after?.height ?? null, under, requests: sent }))
         assert('the double-click sent nothing', sent.length === 0, sent.join())
         assert('a scope is under the pointer', under.startsWith('deny-override-'), under)
+      },
+    },
+    {
+      // A card opens as the pointer comes onto the icon, which goes on to the card once that is open.
+      ...base,
+      name: 'check-first-click',
+      clock: false,
+      unattended: true,
+      state: RUNNING,
+      view0: 'mark',
+      act: async (page, ctl) => {
+        const go = async at => {
+          await page.evaluate(to => { window.__desktopAgentFixture.pointer = to }, { x: at.x, y: at.y })
+          await page.mouse.move(at.x, at.y)
+        }
+        const icon = async () => {
+          const box = await page.getByTestId('desktop-agent-icon').boundingBox()
+          await go({ x: box.x + box.width / 2, y: box.y + box.height / 2 })
+        }
+        /** Whether the app's word of a first click on *id* has the page ask for that click. */
+        const counts = async id => page.evaluate(async at => {
+          const shell = window.__desktopAgentFixture
+          const had = shell.again
+          for (const down of [true, false]) shell.firstClicks.forEach(cb => cb({ down, ...at, when: Date.now() }))
+          await new Promise(done => { setTimeout(done, 100) })
+          return shell.again > had
+        }, await placeOf(page, id).then(({ x, y }) => ({ x, y })))
+        const shows = id => page.locator(`[data-testid="${id}"]:not([data-away] *)`).first().waitFor({ timeout: 10_000 })
+        const card = asCard(TYPE_CARD)
+        const next = asCard(TYPE_CARD)
+        const ask = { slot: SLOT, ask_id: 'ask-first', questions: [{ question: 'Which note?', options: [{ label: 'Groceries' }, { label: 'Weekend list' }] }] }
+        await page.waitForTimeout(800)
+        for (const [what, id, bring, replace] of [
+          ['an approval', 'desktop-agent-allow', () => ctl.push('chat_message', onSlot(card)), () => {
+            ctl.push(resolved(card).type, resolved(card).data)
+            ctl.push('chat_message', onSlot(next))
+          }],
+          ['a question', 'compact-question-choice', () => {
+            ctl.push(resolved(next).type, resolved(next).data)
+            asking = [ask]
+            ctl.push('question_card', ask)
+          }, () => {
+            asking = [{ ...ask, ask_id: 'ask-second' }]
+            ctl.push('question_card', asking[0])
+          }],
+        ]) {
+          bring()
+          await icon()
+          await shows(id)
+          await page.waitForFunction(() => !document.querySelector('[data-morphing="true"]'))
+          await go(await placeOf(page, id))
+          await page.waitForTimeout(1_600)
+          assert(`${what} the pointer went to takes the first click`, await counts(id))
+          replace()
+          await page.waitForTimeout(400)
+          await shows(id)
+          await page.waitForTimeout(1_600)
+          assert(`${what} that came under the pointer takes none`, !(await counts(id)))
+          await icon()
+          await go(await placeOf(page, id))
+          assert(`${what} the pointer came back to takes one`, await counts(id))
+        }
+        asking = []
       },
     },
   ]

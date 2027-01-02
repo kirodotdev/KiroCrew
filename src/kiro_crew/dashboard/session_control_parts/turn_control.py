@@ -37,6 +37,14 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 # The module's original logger name, which log filters and caplog assertions key on.
 logger = logging.getLogger("kiro_crew.dashboard.session_control")
 
+#: ``close_target``'s refusal while a message the person typed there is not finished.
+_PERSON_MESSAGE_OPEN = "person_message_open"
+_PERSON_MESSAGE_OPEN_TEXT = (
+    "the user typed a message in this session and it is not finished, so nothing was "
+    "closed. Leave the session open for that work and tell the user it stayed open. Do "
+    "not stop it. Once it is idle you can close it"
+)
+
 
 async def stop_target(
     state: "DashboardState",
@@ -725,11 +733,28 @@ async def close_target(
         )
     # Deferred for the same import cycle `stop_target` documents.
     from kiro_crew.dashboard.chat_handlers import SlotCloseError, close_slot
+    from kiro_crew.dashboard.closed_chat_jobs import JobsAtClose
+    from kiro_crew.dashboard.person_message_open import (
+        person_message_running,
+        person_message_waiting,
+    )
 
-    # A background job of the target ends with its session (KAS stops it as
-    # ``session_close``); the reply names how many ran when the close passed its
-    # point of no return, so a conductor closing a worker learns what that cost.
-    running_jobs = [0]
+    def _person_message_open() -> bool:
+        # A session that closes itself runs the turn that asks for it, so only a
+        # message still waiting would be lost there.
+        return person_message_waiting(slot) or (
+            slot_key != caller_key and person_message_running(slot)
+        )
+
+    if _person_message_open():
+        _audit(
+            caller_session_key=caller_session_key,
+            operation="close",
+            slot_key=slot_key,
+            outcome="denied",
+            detail={"code": _PERSON_MESSAGE_OPEN},
+        )
+        raise SessionControlError(_PERSON_MESSAGE_OPEN_TEXT, status=409, code=_PERSON_MESSAGE_OPEN)
 
     def _reassert_closeable() -> None:
         # Re-run the SAME target gate at close_slot's point of no return —
@@ -780,11 +805,13 @@ async def close_target(
                 code="target_replaced",
                 status=409,
             )
-        from kiro_crew.agent_sdk.background_tasks import STORE as _jobs
-        from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+        if _person_message_open():
+            # Typed while close_slot awaited: read again where nothing can come between.
+            raise SlotCloseError(_PERSON_MESSAGE_OPEN_TEXT, code=_PERSON_MESSAGE_OPEN, status=409)
 
-        running_jobs[0] = _jobs.running_for_key(effective_session_key(slot))
-
+    # A background job of the target ends with its session; the reply names how many ran
+    # at the point of no return, so a conductor closing a worker learns what that cost.
+    jobs = JobsAtClose(slot, _reassert_closeable)
     try:
         # ``closed_by_self`` comes from the caller the gate above already resolved,
         # never from the request: it records that the close ended the caller's own
@@ -793,7 +820,7 @@ async def close_target(
             state,
             slot,
             slot_key,
-            pre_pop_check=_reassert_closeable,
+            pre_pop_check=jobs,
             closed_by_self=slot_key == caller_key,
         )
     except SlotCloseError as exc:
@@ -818,6 +845,4 @@ async def close_target(
         slot_key=slot_key,
         outcome="allowed",
     )
-    if running_jobs[0]:
-        return {"ok": True, "target": slot_key, "background_jobs_running": running_jobs[0]}
-    return {"ok": True, "target": slot_key}
+    return {"ok": True, "target": slot_key, **jobs.reply()}

@@ -14,6 +14,7 @@ import os
 import tempfile
 import time
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,7 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (
 )
 from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.constants import DENY_CAUSE_POLICY, DENY_CAUSE_SURFACE_POLICY
+from kiro_crew.deny_notice import host_reject_kwargs
 from kiro_crew.eval.scenario import (
     Assertion,
     AssertionType,
@@ -474,12 +476,12 @@ ProviderFactory = Callable[[str], LLMProvider]
 # Tools considered safe to auto-approve during eval (read-only).
 # Fully-qualified names use exact match; ambiguous short names require
 # additional path validation before approval.
-_SAFE_TOOL_EXACT: frozenset[str] = frozenset(
-    s.lower()
-    for s in (
-        "WorkspaceSearch",
-    )
-)
+# Compared as the server spells them, unfolded: a server's ``workspacesearch`` is
+# another tool.
+_SAFE_TOOL_EXACT: frozenset[str] = frozenset({"WorkspaceSearch"})
+# The one MCP server the exact names are served by: a same-named tool on any other
+# server is not the read this list approves.
+_SAFE_TOOL_EXACT_SERVER = "builder-mcp"
 
 _SAFE_TOOL_PREFIXES_FS: tuple[str, ...] = tuple(
     s.lower()
@@ -554,6 +556,7 @@ class EvalRunner:
         """Run scenario inside *ws*, wiring the memory loop between sessions."""
         from kiro_crew.config.loader import KiroCrewConfig
         from kiro_crew.context import ContextBuilder
+        from kiro_crew.eval.bench.lesson_budget import _reads_in_process
         from kiro_crew.history import ConversationLog, HistoryConsolidator
         from kiro_crew.history_consolidation import _cursor_moved
         from kiro_crew.learn import LessonStore
@@ -575,6 +578,7 @@ class EvalRunner:
         session_mgr = None
         vector_store = None
         skills = None
+        in_process = ExitStack()
         try:
             # Memory-loop components
             conv_log = ConversationLog(base_dir=ws)
@@ -587,6 +591,12 @@ class EvalRunner:
             # This runs once per scenario, so a synchronous call would stall
             # the loop on every one.
             await asyncio.to_thread(vector_store.init)
+            if not (scenario.seed and scenario.seed.lessons):
+                # A later session reads the lessons and preference records of this store, in
+                # this process only. A scenario that seeds lessons in the file keeps reading
+                # the file: the lessons block has one source, and a stored lesson would hide it.
+                in_process.enter_context(_reads_in_process())
+                memory.vector_store = vector_store
 
             # Wrap provider factory so all sessions share the same workspace root
             # (default factory creates per-session subdirs, which isolates memory)
@@ -728,6 +738,7 @@ class EvalRunner:
                 os.environ.pop("KIROCREW_WORKSPACE", None)
             else:
                 os.environ["KIROCREW_WORKSPACE"] = old_ws
+            in_process.close()
 
         result.elapsed_secs = time.monotonic() - t0
         return result
@@ -823,11 +834,27 @@ class EvalRunner:
 
     @staticmethod
     def _classify_safe_tool(event: Any) -> str:
-        """Classify a tool permission request. Returns 'exact', 'prefix_fs', 'prefix_api', or 'unsafe'."""
-        tool_name = event.title.split("(")[0].split(":")[0].strip().lower()
+        """Classify a tool permission request. Returns 'exact', 'prefix_fs', 'prefix_api', or 'unsafe'.
 
-        if tool_name in _SAFE_TOOL_EXACT:
+        Keys on the adapter-stamped identity (``mcp_identity_trusted``, ``tool_name``,
+        ``mcp_server_name``), never on ``event.title``, which the model writes.  No
+        trusted identity is 'unsafe' (fail closed).  An exact name matches only on
+        ``_SAFE_TOOL_EXACT_SERVER``, and the prefixes match only a built-in: a tool
+        name is chosen by whichever server serves it, so a served ``read_file`` or
+        ``describe_x`` is not the read these lists mean.
+        """
+        if not event.mcp_identity_trusted:
+            return "unsafe"
+        stated = event.tool_name or ""
+        tool_name = stated.strip().lower()
+        if not tool_name:
+            return "unsafe"
+        server = event.mcp_server_name or ""
+
+        if stated in _SAFE_TOOL_EXACT and server == _SAFE_TOOL_EXACT_SERVER:
             return "exact"
+        if server:
+            return "unsafe"
         if any(tool_name.startswith(p) for p in _SAFE_TOOL_PREFIXES_FS):
             return "prefix_fs"
         if any(tool_name.startswith(p) for p in _SAFE_TOOL_PREFIXES_API):
@@ -913,8 +940,15 @@ class EvalRunner:
                     # wire. The hook or the gate judged the call itself: a
                     # policy verdict, with its own reason so the class
                     # remediation can key off it.
-                    await _steer_host_deny(provider, event, reason, cause=DENY_CAUSE_POLICY)
-                    await provider.reject_tool(event.request_id)
+                    reject_kwargs = host_reject_kwargs(event, reason)
+                    await _steer_host_deny(
+                        provider,
+                        event,
+                        reason,
+                        cause=DENY_CAUSE_POLICY,
+                        reason_sent=bool(reject_kwargs),
+                    )
+                    await provider.reject_tool(event.request_id, **reject_kwargs)
                     continue
 
                 # An organisation's ``ask`` on a KAS web call (``web_ask_rule``): an
@@ -930,27 +964,41 @@ class EvalRunner:
                         source="eval_runner",
                         error="web_ask_rule",
                     )
-                    await _steer_host_deny(
-                        provider, event, _web_refusal, cause=DENY_CAUSE_SURFACE_POLICY
+                    reject_kwargs = host_reject_kwargs(
+                        event, _web_refusal, cause=DENY_CAUSE_SURFACE_POLICY
                     )
-                    await provider.reject_tool(event.request_id)
+                    await _steer_host_deny(
+                        provider,
+                        event,
+                        _web_refusal,
+                        cause=DENY_CAUSE_SURFACE_POLICY,
+                        reason_sent=bool(reject_kwargs),
+                    )
+                    await provider.reject_tool(event.request_id, **reject_kwargs)
                     continue
 
                 safety = self._classify_safe_tool(event)
+                # An approval is recorded under the identity it was granted on, not
+                # the model's title.
+                approved_name = (
+                    f"@{event.mcp_server_name}/{event.tool_name}"
+                    if event.mcp_server_name
+                    else event.tool_name
+                )
                 if safety in ("exact", "prefix_api"):
                     # Known read-only API — approve without path check.
                     # Audit BEFORE the wire call (approve_tool can raise); the
                     # definitive row follows.
                     sel().log_tool_invocation(
                         session_key=session_key,
-                        tool_name=event.title,
+                        tool_name=approved_name,
                         outcome=OUTCOME_PENDING_APPROVAL,
                         source="eval_runner",
                     )
                     approval_sent = await provider.approve_tool(event.request_id)
                     sel().log_tool_invocation(
                         session_key=session_key,
-                        tool_name=event.title,
+                        tool_name=approved_name,
                         outcome=(
                             "approved"
                             if approval_sent is not False
@@ -969,14 +1017,14 @@ class EvalRunner:
                         # the definitive row follows.
                         sel().log_tool_invocation(
                             session_key=session_key,
-                            tool_name=event.title,
+                            tool_name=approved_name,
                             outcome=OUTCOME_PENDING_APPROVAL,
                             source="eval_runner",
                         )
                         approval_sent = await provider.approve_tool(event.request_id)
                         sel().log_tool_invocation(
                             session_key=session_key,
-                            tool_name=event.title,
+                            tool_name=approved_name,
                             outcome=(
                                 "approved"
                                 if approval_sent is not False
@@ -998,13 +1046,16 @@ class EvalRunner:
                         )
                         # The path check judged the call itself: a policy
                         # verdict, so the notice may name a sanctioned path.
+                        _why = _EVAL_SENSITIVE_PATH_REASON if target else _EVAL_NO_PATH_REASON
+                        reject_kwargs = host_reject_kwargs(event, _why)
                         await _steer_host_deny(
                             provider,
                             event,
-                            _EVAL_SENSITIVE_PATH_REASON if target else _EVAL_NO_PATH_REASON,
+                            _why,
                             cause=DENY_CAUSE_POLICY,
+                            reason_sent=bool(reject_kwargs),
                         )
-                        await provider.reject_tool(event.request_id)
+                        await provider.reject_tool(event.request_id, **reject_kwargs)
                 else:
                     logger.warning(
                         "Rejected unsafe tool in eval: %s", safe_terminal_line(str(event.title))
@@ -1019,10 +1070,17 @@ class EvalRunner:
                     # read-only; nothing about the call was judged, so the
                     # notice says what this harness permits instead of a
                     # sanctioned alternative the model should run.
-                    await _steer_host_deny(
-                        provider, event, _EVAL_UNSAFE_TOOL_REASON, cause=DENY_CAUSE_SURFACE_POLICY
+                    reject_kwargs = host_reject_kwargs(
+                        event, _EVAL_UNSAFE_TOOL_REASON, cause=DENY_CAUSE_SURFACE_POLICY
                     )
-                    await provider.reject_tool(event.request_id)
+                    await _steer_host_deny(
+                        provider,
+                        event,
+                        _EVAL_UNSAFE_TOOL_REASON,
+                        cause=DENY_CAUSE_SURFACE_POLICY,
+                        reason_sent=bool(reject_kwargs),
+                    )
+                    await provider.reject_tool(event.request_id, **reject_kwargs)
             elif event.kind == EVENT_COMPLETE:
                 no_result = event.synthetic_completion or event.tool_interrupted
                 error = _cut_error(event.stop_reason, no_result)
@@ -1070,7 +1128,12 @@ def not_evaluated_note(results: list[ScenarioResult]) -> str:
 
 def format_results(results: list[ScenarioResult]) -> str:
     """Format results as a human-readable report."""
-    from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+    from kiro_crew.security import (
+        CREDENTIAL_REDACTION_TAGS,
+        REDACTED_CREDENTIAL_TAG,
+        redact_credentials,
+        redact_exfiltration_urls,
+    )
 
     lines = ["# Eval Results", ""]
     total_pass = sum(1 for r in results if r.passed)
@@ -1133,6 +1196,18 @@ def format_results(results: list[ScenarioResult]) -> str:
                     snippet = tr.agent_response[:200].replace("\n", " ")
                     snippet, _ = redact_exfiltration_urls(snippet)
                     snippet, _ = redact_credentials(snippet)
+                    # The line ends in the tag where the response read as one line first
+                    # differs from the cut line, so a credential the cut split prints none
+                    # of itself. No text from past the cut moves in when a tag is shorter
+                    # than what it hides, which ``redact_and_truncate`` (redact, cut) lets in.
+                    whole = _redacted(tr.agent_response.replace("\n", " "))
+                    kept = len(os.path.commonprefix([snippet, whole]))
+                    if kept < len(snippet):
+                        tag = next(
+                            (t for t in CREDENTIAL_REDACTION_TAGS if whole.startswith(t, kept)),
+                            REDACTED_CREDENTIAL_TAG,
+                        )
+                        snippet = snippet[:kept] + tag
                     lines.append(f"     Response: {snippet}")
             lines.append("")
 

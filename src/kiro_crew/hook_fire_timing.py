@@ -4,8 +4,10 @@ When one hook's fire, matcher to verdict, takes ``SLOW_FIRE_WARN_MS`` or more,
 :meth:`HookFireTiming.warn_if_slow` logs one warning naming every phase. Each
 thread hop reads ``wait`` (until a pool worker started it), ``run`` (in the worker)
 and ``resume`` (until the event loop resumed the fire), so a saturated pool or a
-stalled event loop shows apart from slow work. ``other`` is the fire's time outside
-every phase; ``gc runs`` counts collections per generation (0/1/2) during the fire.
+stalled event loop shows apart from slow work. A hop that runs several checks in one
+worker call names, after it, each check it started before the hop ended, with its time
+in the worker up to that end (``run``). ``other`` is the fire's time outside every
+phase; ``gc runs`` counts collections per generation (0/1/2) during the fire.
 
 :class:`EventFireTiming` times one whole ``ScriptHookStore.fire`` call, so an event
 whose hooks are each under the threshold still logs when together they are not.
@@ -42,9 +44,9 @@ _T = TypeVar("_T")
 #: unless its only hook logged its own and the time outside that hook was under it.
 SLOW_FIRE_WARN_MS = 1000.0
 
-#: A healthy hop (a governance check, the deny-list vet, a matcher) takes
-#: milliseconds, so this bounds how many can be wedged at once, not throughput: a
-#: started call cannot be cancelled and keeps its worker.
+#: A healthy hop (a fire's gate checks, a matcher) takes milliseconds, so this
+#: bounds how many can be wedged at once, not throughput: a started call cannot be
+#: cancelled and keeps its worker.
 _MAX_HOOK_HOP_WORKERS = 8
 
 #: A sandbox prepare is tens of milliseconds of pure-Python path planning, and
@@ -153,16 +155,22 @@ def _gc_collections() -> list[int]:
 
 
 class FirePhase:
-    """One named step of a hook fire: its wall time and, for a hop, its worker span."""
+    """One named step of a hook fire: its wall time and, for a hop, its worker span.
 
-    __slots__ = ("name", "started", "ended", "worker_started", "worker_ended")
+    A hop that runs several checks in one worker call holds each check as one of its
+    *steps*. They are made on the loop before the hop, so the worker only stamps their
+    times while the loop may read them (:meth:`HookFireTiming.warn_if_slow` on a cancel).
+    """
 
-    def __init__(self, name: str) -> None:
+    __slots__ = ("name", "started", "ended", "worker_started", "worker_ended", "steps")
+
+    def __init__(self, name: str, steps: tuple[FirePhase, ...] = ()) -> None:
         self.name = name
         self.started = time.perf_counter()
         self.ended: float | None = None
         self.worker_started: float | None = None
         self.worker_ended: float | None = None
+        self.steps = steps
 
     def worker(self, fn: Callable[..., _T]) -> Callable[..., _T]:
         """Wrap *fn* so the thread that runs it records when it started and returned."""
@@ -177,15 +185,34 @@ class FirePhase:
         return run
 
     def describe(self, now: float) -> str:
+        """The phase as the line names it, counted up to its end (*now* while it is open).
+
+        A cancelled hop's worker runs on past that end, so its worker time, and each check
+        it ran, is counted only up to the end, and a check it started after is left out:
+        the line names what the fire waited for.
+        """
         end = self.ended if self.ended is not None else now
         text = f"{self.name}={_ms(end - self.started)}ms"
-        if self.worker_started is None:
+        if self.worker_started is None or self.worker_started > end:
             return text
-        worker_end = self.worker_ended if self.worker_ended is not None else now
+        worker_end = min(self.worker_ended if self.worker_ended is not None else now, end)
         wait = _ms(self.worker_started - self.started)
         run = _ms(worker_end - self.worker_started)
         resume = _ms(end - worker_end)
-        return f"{text} (wait {wait}, run {run}, resume {resume})"
+        ran = [
+            step.describe_step(end)
+            for step in self.steps
+            if step.worker_started is not None and step.worker_started <= end
+        ]
+        return ", ".join([f"{text} (wait {wait}, run {run}, resume {resume})", *ran])
+
+    def describe_step(self, end: float) -> str:
+        """This phase as a check inside a hop: it has only worker time, written as ``run``
+        so it does not read as time on the loop. Counted up to *end*, the hop's end."""
+        started = self.worker_started if self.worker_started is not None else end
+        finished = self.worker_ended if self.worker_ended is not None else end
+        run = _ms(min(finished, end) - started)
+        return f"{self.name}={run}ms (run {run})"
 
 
 class HookFireTiming:
@@ -202,8 +229,8 @@ class HookFireTiming:
         """Seconds since this hook's fire started."""
         return time.perf_counter() - self._started
 
-    def begin(self, name: str) -> FirePhase:
-        phase = FirePhase(name)
+    def begin(self, name: str, steps: tuple[FirePhase, ...] = ()) -> FirePhase:
+        phase = FirePhase(name, steps)
         self._phases.append(phase)
         return phase
 
@@ -218,13 +245,14 @@ class HookFireTiming:
         /,
         *args: Any,
         executor: ThreadPoolExecutor | None = None,
+        steps: tuple[FirePhase, ...] = (),
     ) -> _T:
         """Run ``fn(*args)`` on *executor* (:func:`hook_hop_executor` when omitted),
-        timed as the phase *name*.
+        timed as the phase *name*, with *steps* the checks *fn* stamps as it runs them.
 
         Like ``asyncio.to_thread``, the call runs in a copy of the caller's context.
         """
-        phase = self.begin(name)
+        phase = self.begin(name, steps)
         try:
             bound = functools.partial(copy_context().run, phase.worker(fn), *args)
             pool = executor if executor is not None else hook_hop_executor()

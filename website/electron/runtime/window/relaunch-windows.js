@@ -33,6 +33,9 @@ function isConnectionPort(port) {
 function createRelaunchWindows({ store }) {
   // Insertion order is open order, so windows come back in the order they were opened.
   const open = new Map();
+  // The successor handoffs in flight and the record the first of them found.
+  let handoffs = 0;
+  let found;
 
   /** Track a connection window on `port` until it closes. */
   function track(win, port) {
@@ -61,6 +64,32 @@ function createRelaunchWindows({ store }) {
     if (ports.length) store.set(STORE_KEY, ports);
   }
 
+  /**
+   * Before a successor handoff, whose `app.exit` skips `before-quit` (#62209):
+   * keep the open windows, after any list this launch has not restored yet, so
+   * neither is lost. Returns the undo for a handoff that fails, or null when
+   * nothing was written. Handoffs in flight at once share the record they
+   * found, so a second one does not count the open windows twice, and the
+   * record goes back as it was only once the last of them has failed.
+   */
+  function keepForSuccessor() {
+    if (handoffs === 0) found = store.get(STORE_KEY);
+    const unread = Array.isArray(found) ? found.filter(isConnectionPort) : [];
+    const ports = [...unread, ...openPorts()].slice(0, MAX_WINDOWS);
+    if (!ports.length) return null;
+    store.set(STORE_KEY, ports);
+    handoffs += 1;
+    let undone = false;
+    return () => {
+      if (undone) return;
+      undone = true;
+      handoffs -= 1;
+      if (handoffs > 0) return;
+      if (found === undefined) store.delete(STORE_KEY);
+      else store.set(STORE_KEY, found);
+    };
+  }
+
   /** The ports a relaunch left, read once: the record is cleared as it is read. */
   function takeRemembered() {
     const raw = store.get(STORE_KEY);
@@ -69,7 +98,7 @@ function createRelaunchWindows({ store }) {
     return raw.filter(isConnectionPort).slice(0, MAX_WINDOWS);
   }
 
-  return { track, openPorts, rememberOnQuit, takeRemembered };
+  return { track, openPorts, rememberOnQuit, keepForSuccessor, takeRemembered };
 }
 
 module.exports = { createRelaunchWindows, STORE_KEY, MAX_WINDOWS };

@@ -449,6 +449,7 @@ def _collect_server_rows() -> dict[str, dict[str, Any]]:
     # Imported here, not at module top, so the facade does not serve them.
     from kiro_crew.mcp_cleanup import mcp_entry_is_remote
     from kiro_crew.mcp_gateway.launch_approval import env_fingerprint
+    from kiro_crew.mcp_gateway.remote_share import shareable_entry
     from kiro_crew.mcp_gateway.secret_uri import secret_reference_keys
 
     rows: dict[str, dict[str, Any]] = {}
@@ -499,6 +500,13 @@ def _collect_server_rows() -> dict[str, dict[str, Any]]:
                 }
                 rows[name] = row
             row["agents"].add(str(agent_name))
+            if row["transport"] != "stdio":
+                # Every declaration of the name must be the edition's own shared one.
+                try:
+                    candidate = shareable_entry(name, entry)
+                except Exception:  # noqa: BLE001 - an unreadable provider shares nothing
+                    candidate = False
+                row["share_candidate"] = row.get("share_candidate", True) and candidate
             command = entry.get("command")
             if isinstance(command, str) and command:
                 args = entry.get("args")
@@ -668,7 +676,7 @@ async def api_mcp_gateway_servers(request: web.Request) -> web.Response:
     global switch (``mcp_gateway.enabled``), reported by the status endpoint.
     """
     from kiro_crew.config.loader import KiroCrewConfig  # noqa: F811
-    from kiro_crew.mcp_gateway import folder_use
+    from kiro_crew.mcp_gateway import folder_use, remote_share
     from kiro_crew.mcp_gateway.rewriter import (
         UNPOOLABLE_SERVERS,
         pool_identity_env_keys,
@@ -779,11 +787,17 @@ async def api_mcp_gateway_servers(request: web.Request) -> web.Response:
             identity_keys=identity_keys,
             probe_current=probe_current.get(name, True),
         )
+        # A remote server the gateway shares as one upstream session is a different
+        # thing from a stdio stub: ``can_stub`` stays false for it, and these two say
+        # that it is shareable (the opt-out is offered) and whether it is shared now.
+        remote_eligible = remote_share.row_shareable(name, row, edition_kept)
         result.append(
             {
                 "name": name,
                 "stub": stubbed,
                 "can_stub": can_stub,
+                "remote_share": remote_eligible,
+                "remote_shared": remote_eligible and remote_share.switches_allow(gw_cfg, name),
                 "in_allowlist": name in stub_set,
                 # The operator turned this server off by hand. Turning sharing
                 # on page-wide never re-enables it (it only enables servers
@@ -839,6 +853,7 @@ def mcp_sharing_can_turn_on() -> bool:
     """
     from kiro_crew.config.integration_sections import effective_cwd_answer
     from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
+    from kiro_crew.mcp_gateway import folder_use, remote_share
     from kiro_crew.mcp_gateway.rewriter import UNPOOLABLE_SERVERS
 
     try:
@@ -852,7 +867,15 @@ def mcp_sharing_can_turn_on() -> bool:
         cwd_use = getattr(gw_cfg, "cwd_use", None) or {}
         cwd_launch = getattr(gw_cfg, "cwd_use_launch", None) or {}
         refused = refused_servers()
-        for name, row in _collect_server_rows().items():
+        rows = _collect_server_rows()
+        kept = folder_use.edition_per_chat(tuple(rows))
+        for name, row in rows.items():
+            # An eligible remote server that was not opted out is shared once sharing
+            # is on, so it is a candidate like a stdio one (``autoShareCandidates``).
+            if remote_share.row_shareable(name, row, kept):
+                if overrides.get(name) is not False and cwd_use.get(name) != "uses_cwd":
+                    return True
+                continue
             if row["transport"] != "stdio" or name in UNPOOLABLE_SERVERS:
                 continue
             if overrides.get(name) is False or name in refused:

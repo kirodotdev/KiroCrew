@@ -1280,7 +1280,7 @@ the finding: an unnamed site records `user`.
 | `handlers/taskrunner` (plan, result) | a task-runner summary | `gateway` |
 | `mate_welcome.dispatch_hidden_turn` | a hidden gateway-composed prompt | `gateway`, or `app` from `app_bot_wake` |
 | `apps/chat_slot_sdk` | an app's own chat-slot turn | `app` |
-| `chat_turn/agent_started._on_agent_turn` | a turn the backend agent started on its own | `agent` |
+| `chat_turn/agent_started._spawn_agent_turn` | a turn the backend agent started on its own | `agent` |
 | `chat_turn/slash_commands` prompt expansion | the expanded `@prompt` re-entry | the carrying turn's actor |
 
 `api_chat` serves an app backend as well as a person and can tell them apart without
@@ -1559,9 +1559,19 @@ never the caller's `previous_sid`, which the latch refuses on a re-attach becaus
 may be this same one or an unrelated one still running; the file's value was written by an earlier
 attempt of that session's own opening entry, which verified it against the slot first. Gated on the
 slot being known, which loses nothing, since an edge is only written for two crew logs KNOWN to be
-one slot's and a session with no slot therefore has no durable edge to recover. Re-queued on every
-re-attach, because the repair closes nothing when the tail is already closed, and skipping it would
-need durable state saying the repair had run -- more cross-restart state than it saves.
+one slot's and a session with no slot therefore has no durable edge to recover. Gated on `resumed`
+too, because a warm turn owes no opening entry and so queues no repair: reading the edge there, or
+logging the recovery, would announce a repair that never runs. The predecessor walk records True in
+`_repair_walked` once that log's own tail scan succeeds (it closed the tail or found nothing open),
+and False when the scan refused a record it could not trust. Only True skips the rescan, so a
+refused repair is retried by the next resumed re-attach, as before; either value still stops later
+walks from traversing the slot's whole history again. A successful predecessor is not rescanned:
+an in-process `session/load` would otherwise rescan that whole file to close nothing (about 37 ms
+per MB on the writer thread). Only the walk on from it is queued (`_queue_predecessor_walk`, in its
+bucket), exactly as its repair would walk, so a lost hop further back is still retried. The mark is
+in memory only, so it needs no durable state: a restart starts with nothing marked and its first
+re-attach repairs. The recovery line is logged only where a repair is queued, after the append, so
+it is logged once.
 
 `resumed=True` is a BELIEF about a writer this process cannot see, and two things check it,
 because they see different populations. A live turn of OUR OWN contradicts the flag directly

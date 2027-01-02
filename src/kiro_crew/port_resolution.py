@@ -550,65 +550,17 @@ def _args_look_like_kirocrew(args: str) -> bool:
     # odd quote) so this best-effort check never raises. Win32_Process.CommandLine
     # (Windows WMI) is split by the C runtime's own rules instead.
     if platform_compat.IS_WINDOWS:
+        # Here, not at the top: every MCP helper loads this module, and most never get here.
+        from kiro_crew.windows_command_line import split_command_line
+
         # The C runtime separates on space and tab only; a read that ends in a
         # newline (``ps``-style output) must not glue it to the last argument.
-        return _argv_look_like_kirocrew(_windows_argv(args.strip()))
+        return _argv_look_like_kirocrew(split_command_line(args.strip()))
     try:
         tokens = shlex.split(args)
     except ValueError:
         tokens = args.split()
     return _argv_look_like_kirocrew(tokens)
-
-
-def _windows_argv(command_line: str) -> list[str]:
-    """*command_line* split the way the Microsoft C runtime builds ``argv``.
-
-    Spaces and tabs outside quotes separate arguments, and ``"`` toggles quoting
-    (an apostrophe is an ordinary character). A run of backslashes is literal
-    unless a ``"`` follows it: 2n backslashes then give n and the quote toggles,
-    2n+1 give n and a literal ``"``. Inside quotes ``""`` is a literal ``"``.
-    So ``"C:\\Program Files\\Python\\python.exe" "-Wignore:x y" -m kiro_crew``
-    gives the interpreter path, the one ``-W`` option and the module unquoted.
-    """
-    args: list[str] = []
-    current: list[str] = []
-    in_arg = in_quotes = False
-    index, length = 0, len(command_line)
-    while index < length:
-        char = command_line[index]
-        if char in " \t" and not in_quotes:
-            if in_arg:
-                args.append("".join(current))
-                current, in_arg = [], False
-            index += 1
-            continue
-        in_arg = True
-        if char == "\\":
-            run = index
-            while index < length and command_line[index] == "\\":
-                index += 1
-            count = index - run
-            if index < length and command_line[index] == '"':
-                current.append("\\" * (count // 2))
-                if count % 2:
-                    current.append('"')
-                    index += 1
-            else:
-                current.append("\\" * count)
-            continue
-        if char == '"':
-            if in_quotes and index + 1 < length and command_line[index + 1] == '"':
-                current.append('"')
-                index += 2
-                continue
-            in_quotes = not in_quotes
-            index += 1
-            continue
-        current.append(char)
-        index += 1
-    if in_arg:
-        args.append("".join(current))
-    return args
 
 
 def _argv_look_like_kirocrew(tokens: list[str]) -> bool:
@@ -736,9 +688,8 @@ def _is_kirocrew_process(pid: int) -> bool:
     already surfaces the tool-absent case, so this never needs to raise.
     """
     if platform_compat.IS_WINDOWS:
-        # Windows keeps one command-line string. ``process_argv`` splits it with
-        # ``shlex`` rules, which keep quotes and give up on an apostrophe; the
-        # string classifier splits it by the C runtime's rules (:func:`_windows_argv`).
+        # Windows keeps one command-line string; the classifier splits it as
+        # ``process_argv`` does (``windows_command_line.split_command_line``).
         return _args_look_like_kirocrew(platform_compat.process_command_line(pid))
     argv = platform_compat.process_argv(pid)
     if not argv:

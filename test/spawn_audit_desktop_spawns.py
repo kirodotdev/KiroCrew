@@ -36,7 +36,8 @@ BENIGN_DESKTOP_SPAWNS: frozenset[str] = frozenset(
         "stt/preflight.py::_run_probe_child",
         # Cursor Motion overlay renderer: `<this interpreter> -m
         # kiro_crew.computer_use.overlay_proc` on macOS, or `-m
-        # kiro_crew.computer_use.overlay_win_proc` on Windows (with no console), a
+        # kiro_crew.computer_use.overlay_win_proc` on Windows (with no console), or `-m
+        # kiro_crew.computer_use.annotation_proc` for the desktop agent's drawings, a
         # fixed argv built from sys.executable plus a module constant: no shell, no
         # PATH lookup, and nothing agent-supplied (pinned structurally by
         # test_computer_use_unsupported.py::test_overlay_spawn_is_a_fixed_module_launch).

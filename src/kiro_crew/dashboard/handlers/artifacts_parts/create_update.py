@@ -159,6 +159,17 @@ async def api_artifacts_create(request: web.Request) -> web.Response:
                 extra={"source_path": link_source_path},
             )
             return _err(perr)
+    if body.get("refuse_redacted") is True:
+        # An imported file is edited from what a read shows. Text a read would show as
+        # placeholders is refused here, before anything is stored: the promoted file's
+        # bytes when there are some, since those are what both writes below store.
+        imported = promoted_content if promoted_content is not None else body.get("content")
+        if isinstance(imported, str) and await asyncio.to_thread(_redact_text, imported) != (
+            imported
+        ):
+            reason = "the file holds credential-like text, so nothing was saved"
+            _audit(tool="artifact_save", request=request, outcome="denied", error=reason)
+            return web.json_response({"error": reason, "code": "content_redacted"}, status=400)
     if source_path:
         store = get_default_store()
         try:

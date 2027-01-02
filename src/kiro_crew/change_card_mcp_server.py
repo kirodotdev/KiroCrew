@@ -15,8 +15,8 @@ the page's kiro-cli toggle on (``kiroGlobal``), and the card names that file. An
 (``POST /api/mcp/project-file``), and the card names that file. With **Use in open chats now** checked
 (``use_now``, the default), ``POST /api/sessions/restart`` follows, so open chats
 load the change now; unchecked, new chats get it and open chats keep what they
-started with unless Apply restarts the broker or removes a served target. Those
-changes reset open chats when idle because subscribed stubs cannot reconnect.
+started with unless Apply shares the server or stops sharing it, which resets the open
+chats that need that change when idle.
 
 This module is pure: it validates the card's parameters and builds its preview
 from the snapshot the dashboard reader takes. It has no Undo
@@ -33,6 +33,7 @@ import re
 import shlex
 import string
 import urllib.parse
+from collections.abc import Iterable
 from typing import Any
 
 # The catalog's helpers are imported where they are used: ``change_card_catalog_kinds``
@@ -357,13 +358,8 @@ def params_schema() -> dict[str, Any]:
 
 def clean_params(p: dict[str, Any]) -> dict[str, Any]:
     """Normalize the card's parameters. Raises ``CardCatalogError``."""
-    from kiro_crew.change_card_catalog_kinds import (
-        _check_mcp_spec_shapes,
-        _clean_bool,
-        _fail,
-        _only,
-        valid_mcp_name,
-    )
+    from kiro_crew.change_card_catalog_kinds import _clean_bool, _fail, _only
+    from kiro_crew.change_card_catalog_params import _check_mcp_spec_shapes, valid_mcp_name
 
     _only(
         p,
@@ -562,6 +558,29 @@ def _env_changed(before: dict[str, Any] | None, after: dict[str, Any] | None) ->
     return (old if isinstance(old, dict) else {}) != (new if isinstance(new, dict) else {})
 
 
+#: An env or headers row's key naming each entry it touches and how: ``added``,
+#: ``changed`` or ``removed``. The row's ``add`` and ``remove`` keep the values for the
+#: owner's dashboard; a channel card, which everyone in the conversation reads, draws
+#: the names alone (``change_card_channel_rows``).
+PAIR_NAMES_KEY = "pair_names"
+
+
+def pair_names(added: Iterable[Any], removed: Iterable[Any]) -> list[dict[str, str]]:
+    """The ``PAIR_NAMES_KEY`` value for entries *added* and *removed*, sorted by name.
+
+    A name on both sides changed its value. Every env and headers row of every card
+    that lists entries builds it here, so a channel never needs a value to say one.
+    """
+    new, old = {str(k) for k in added}, {str(k) for k in removed}
+    return [
+        {
+            "name": k,
+            "change": "changed" if k in new and k in old else "added" if k in new else "removed",
+        }
+        for k in sorted(new | old)
+    ]
+
+
 def entry_rows(before: dict[str, Any] | None, after: dict[str, Any] | None) -> list[dict[str, Any]]:
     """The rows that show how one server entry changes, field by field.
 
@@ -597,13 +616,17 @@ def entry_rows(before: dict[str, Any] | None, after: dict[str, Any] | None) -> l
         added = [k for k in new if k not in old or new[k] != old[k]]
         if not removed and not added:
             continue
-        diff: dict[str, Any] = {"label": label}
+        diff: dict[str, Any] = {"label": label, PAIR_NAMES_KEY: pair_names(added, removed)}
         if added:
             diff["add"] = [_display(f"{k}{sep}{_plain(new[k])}") for k in sorted(added)]
         if removed:
             diff["remove"] = [_display(f"{k}{sep}{_plain(old[k])}") for k in sorted(removed)]
         rows.append(diff)
+    from kiro_crew.mcp_provenance import ASK_TOOLS_KEY, CHOSEN_TOOLS_KEY, MOUNT_ONLY_KEY
+
+    # The mount-only stamp and the page's tool lists are bookkeeping, not fields anyone typed.
     skip = {"command", "args", "url", "env", "headers"}
+    skip |= {MOUNT_ONLY_KEY, ASK_TOOLS_KEY, CHOSEN_TOOLS_KEY}
     for field in sorted((set(before or {}) | set(after or {})) - skip):
         old_v, new_v = (before or {}).get(field), (after or {}).get(field)
         if old_v == new_v:
@@ -706,7 +729,15 @@ def build_preview(p: dict[str, Any], snapshot: dict[str, Any], out: dict[str, An
 
         after: dict[str, Any] | None = _clean_spec(p["entry"])
         rows = entry_rows(None, after)
-        apply = [step("POST", "/api/mcp/custom", {"servers": {name: p["entry"]}, "enable": True})]
+        # Mount-only: the card shows a launch line, not an approval, so the
+        # rebuild withholds the whole-server grant a page add gets.
+        apply = [
+            step(
+                "POST",
+                "/api/mcp/custom",
+                {"servers": {name: p["entry"]}, "enable": True, "mount_only": True},
+            )
+        ]
         if p.get(PARAM_TARGET) == TARGET_KIRO_CLI:
             # The MCP page's own toggle: copy the entry just stored into kiro-cli's file.
             rows.append(dict(KIRO_CLI_FILE_ROW))
@@ -761,6 +792,21 @@ def build_preview(p: dict[str, Any], snapshot: dict[str, Any], out: dict[str, An
     out["title"] = _TITLES[action].format(name=name)
     out["changes"] = rows
     out["apply"] = apply
+
+
+def legacy_add_apply(apply: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*apply*, an add card's current plan, in the shape stored before ``mount_only``.
+
+    An ``mcp.server`` add card persisted before the add stamped its entry
+    mount-only carries the same ``POST /api/mcp/custom`` step without that key.
+    ``rebuild_record`` accepts exactly that shape so the card is not dropped.
+    """
+    legacy = copy.deepcopy(apply)
+    for s in legacy:
+        body = s.get("body")
+        if s.get("path") == "/api/mcp/custom" and isinstance(body, dict):
+            body.pop("mount_only", None)
+    return legacy
 
 
 def _build_project_preview(

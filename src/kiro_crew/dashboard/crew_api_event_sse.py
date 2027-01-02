@@ -60,9 +60,10 @@ from kiro_crew.dashboard.crew_api_errors import (
     error_type,
     request_id_for,
 )
-from kiro_crew.dashboard.crew_api_event_records import EventLog, Resync
+from kiro_crew.dashboard.crew_api_event_records import SCANNED, EventLog, Resync
 from kiro_crew.dashboard.crew_api_response_stream import writes
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
+from kiro_crew.dashboard.crew_api_stream_pool import stream_ask
 
 logger = logging.getLogger(__name__)
 
@@ -76,10 +77,6 @@ KEEPALIVE: Final = b": keepalive\n\n"
 BATCH: Final = 1000
 #: The frame name of an error inside a stream, as the Responses stream names its own.
 ERROR_EVENT: Final = "error"
-
-#: The page key of the last ``seq`` a filtered read looked at, when it is past the
-#: last event the page holds. Never sent as a field.
-SCANNED: Final = "scanned_seq"
 
 #: A page after a cursor, or ``None`` when the conversation is gone. Blocks.
 Reader = Callable[[str, int, int], "dict[str, Any] | None"]
@@ -242,7 +239,7 @@ async def serve(
             # Listening before the read, as the route does for the first page.
             listening = log.listen(conversation_id)
             try:
-                next_page = await asyncio.to_thread(read, conversation_id, cursor, BATCH)
+                next_page = await stream_ask(None, read, conversation_id, cursor, BATCH)
             except Resync as resync:
                 # Like every frame after the start, only on a credential that still holds.
                 if await still_valid():

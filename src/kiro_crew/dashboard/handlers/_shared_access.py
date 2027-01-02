@@ -230,12 +230,16 @@ def _caller_bounds(request: web.Request) -> tuple[dict[str, str], int]:
     token = published if isinstance(published, str) else ""
     carried: dict[str, str] = {}
     ttl_ceiling = MAX_SESSION_TTL_SECS
-    from kiro_crew.dashboard.origin import is_ssm_request
+    from kiro_crew.dashboard.origin import is_ssm_request, is_trusted_front_request
 
-    if request.get("auth_tailnet_direct") is True or is_ssm_request(request):
-        # A token-free direct tailnet or SSM request has no session to lend, and
-        # a bearer link minted from it would work without the daemon's whois or
-        # the invite, and outlive a revoke.
+    if (
+        request.get("auth_tailnet_direct") is True
+        or is_ssm_request(request)
+        or is_trusted_front_request(request)
+    ):
+        # A token-free direct tailnet, SSM or trusted-front request has no session
+        # to lend, and a bearer link minted from it would work without the daemon's
+        # whois, the invite or the front, and outlive a revoke.
         return {"no_refresh": "1"}, 0
     if not token:
         # Authenticated without a readable token (unexpected on this surface):
@@ -298,6 +302,15 @@ async def require_owner_dashboard_request(
     # *host_only*: the machine owner alone, for a step that runs on the owner's host
     # in the owner's name; a Shared Crew teammate is refused and audited the same way.
     if (is_host_owner_dashboard_request if host_only else is_owner_dashboard_request)(request):
+        return None
+    # The owner's own credential for another machine, on a route of its list alone.
+    from kiro_crew.dashboard.crew_api_owner_remote import admitted
+
+    if admitted(request) is not None:
+        return None
+    from kiro_crew.shared_crew.teammate_access import teammate_owns_target
+
+    if await teammate_owns_target(request):
         return None
 
     caller = str(request.get("user") or "unknown")
@@ -383,4 +396,6 @@ def _owner_denial_response(
     return web.json_response(
         {"error": error_message, "code": error_code},
         status=403,
+        # The code again, for a reader whose deadline cut the body.
+        headers={"X-Crew-Refusal": error_code},
     )

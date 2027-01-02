@@ -8,14 +8,16 @@
  * Every control carries its `configKey` (except Run with no window, the second
  * view of `browser.choice`, which anchors by label), so a `<SettingRef>` chip or
  * a command palette hit can land on it; More is a collapsible `SettingsSection`,
- * which opens itself when a deep link targets a row inside it. Every explanation
- * is a `hint` (an info tip), never a description line.
+ * which opens itself when a deep link targets a row inside it. A row explains
+ * itself only where a choice has a consequence; the rest is in the guide.
  *
  * `browser.choice` is split across two controls; `browserStatus.ts` defines the
  * mapping (`pickerValueOf`, `choiceFromPicker`, `choiceFromHeadless`).
  * `browser.live.mask_passwords` has no control: it stays on, and the CLI can still
  * change it.
  */
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
+import { OwnerOnlyNotice } from '../../components/OwnerOnly'
 import type { BrowserCredentialsStatus, BrowserStatusData } from '../../api/client'
 import { SettingsCard, SettingsSection, SettingsSelect, SettingsToggle } from '../../components/settings'
 import { i18nT } from '../../i18n/t'
@@ -50,9 +52,21 @@ const CHOICE_LABEL_KEY: Record<PickerChoice, string> = {
   kiro_chromium: 'pages.settings.browserPanel.choice_kiro_chromium',
 }
 
+/** What each browser may reach, on its row in the open menu. */
+const CHOICE_NOTE_KEY: Record<PickerChoice, string> = {
+  auto: 'pages.settings.browserPanel.choice_auto_note',
+  user_chrome: 'pages.settings.browserPanel.choice_user_chrome_note',
+  kiro_chromium: 'pages.settings.browserPanel.choice_kiro_chromium_note',
+}
+
 const ISOLATION_LABEL_KEY: Record<Isolation, string> = {
   shared: 'pages.settings.browserPanel.isolation_shared',
   per_session: 'pages.settings.browserPanel.isolation_per_session',
+}
+
+const ISOLATION_NOTE_KEY: Record<Isolation, string> = {
+  shared: 'pages.settings.browserPanel.isolation_shared_note',
+  per_session: 'pages.settings.browserPanel.isolation_per_session_note',
 }
 
 type SetConfig = (path: string, value: unknown) => void
@@ -84,51 +98,64 @@ export function BrowserMainControls({ view, credentials, disabled, setConfig }: 
   setConfig: SetConfig
 }) {
   const provider = credentials?.provider ?? null
+  const credentialStatus = credentials && provider ? credentialLine(credentials) : undefined
+  const held = useOwnerOnlyAction('config.security')
+  const live = (
+    <SettingsToggle
+      label={i18nT('pages.settings.browserPanel.live_enabled_label')}
+      configKey="browser.live.enabled"
+      checked={view.live.enabled}
+      onChange={v => setConfig('browser.live.enabled', v)}
+      disabled={disabled}
+    />
+  )
   return (
-    <SettingsCard>
-      <SettingsSelect
-        label={i18nT('pages.settings.browserPanel.choice_label')}
-        hint={i18nT('pages.settings.browserPanel.choice_desc')}
-        configKey="browser.choice"
-        value={pickerValueOf(view.choice)}
-        options={[...PICKER_CHOICES]}
-        optionLabels={PICKER_CHOICES.map(c => i18nT(CHOICE_LABEL_KEY[c]))}
-        onChange={v => {
-          const next = choiceFromPicker(view.choice, v)
-          if (next !== null) setConfig('browser.choice', next)
-        }}
-        disabled={disabled}
-      />
-      <SettingsSelect
-        label={i18nT('pages.settings.browserPanel.isolation_label')}
-        hint={i18nT('pages.settings.browserPanel.isolation_desc')}
-        configKey="browser.isolation"
-        value={isolationValueOf(view.isolation)}
-        options={[...ISOLATIONS]}
-        optionLabels={ISOLATIONS.map(m => i18nT(ISOLATION_LABEL_KEY[m]))}
-        onChange={v => setConfig('browser.isolation', v)}
-        disabled={disabled}
-      />
-      <SettingsToggle
-        label={i18nT('pages.settings.browserPanel.live_enabled_label')}
-        hint={i18nT('pages.settings.browserPanel.live_enabled_desc')}
-        configKey="browser.live.enabled"
-        checked={view.live.enabled}
-        onChange={v => setConfig('browser.live.enabled', v)}
-        disabled={disabled}
-      />
-      {credentials && provider && (
-        <SettingsToggle
-          label={i18nT('pages.settings.browserPanel.credentials_label', { provider })}
-          hint={i18nT('pages.settings.browserPanel.credentials_hint', { provider })}
-          description={credentialLine(credentials)}
-          configKey="browser.credentials.enabled"
-          checked={credentials.enabled}
-          onChange={v => setConfig('browser.credentials.enabled', v)}
-          disabled={disabled}
+    <>
+      {/* The one row here a teammate changes stands clear of the notice. */}
+      {held && <div className="mb-3"><SettingsCard>{live}</SettingsCard></div>}
+      {held && <OwnerOnlyNotice />}
+      <SettingsCard>
+        <SettingsSelect
+          label={i18nT('pages.settings.browserPanel.choice_label')}
+          configKey="browser.choice"
+          value={pickerValueOf(view.choice)}
+          options={[...PICKER_CHOICES]}
+          optionLabels={PICKER_CHOICES.map(c => i18nT(CHOICE_LABEL_KEY[c]))}
+          optionSublines={PICKER_CHOICES.map(c => i18nT(CHOICE_NOTE_KEY[c]))}
+          onChange={v => {
+            const next = choiceFromPicker(view.choice, v)
+            if (next !== null) setConfig('browser.choice', next)
+          }}
+          disabled={disabled || held}
         />
-      )}
-    </SettingsCard>
+        <SettingsSelect
+          label={i18nT('pages.settings.browserPanel.isolation_label')}
+          configKey="browser.isolation"
+          value={isolationValueOf(view.isolation)}
+          options={[...ISOLATIONS]}
+          optionLabels={ISOLATIONS.map(m => i18nT(ISOLATION_LABEL_KEY[m]))}
+          optionSublines={ISOLATIONS.map(m => i18nT(ISOLATION_NOTE_KEY[m]))}
+          onChange={v => setConfig('browser.isolation', v)}
+          disabled={disabled || held}
+        />
+        {!held && live}
+        {credentials && provider && (
+          <SettingsToggle
+            label={i18nT('pages.settings.browserPanel.credentials_label', { provider })}
+            description={
+              <>
+                <div>{i18nT('pages.settings.browserPanel.credentials_note')}</div>
+                {credentialStatus && <div>{credentialStatus}</div>}
+              </>
+            }
+            configKey="browser.credentials.enabled"
+            checked={credentials.enabled}
+            onChange={v => setConfig('browser.credentials.enabled', v)}
+            disabled={disabled || held}
+          />
+        )}
+      </SettingsCard>
+    </>
   )
 }
 
@@ -142,13 +169,13 @@ export function BrowserMoreSection({ view, status, disabled, setConfig, installi
   onInstall: () => void
   onRedownload: () => void
 }) {
+  const held = useOwnerOnlyAction('config.security')
   const fpsOptions = LIVE_MAX_FPS.map(String)
   return (
     <SettingsSection title={i18nT('pages.settings.browserPanel.more_title')} collapsible>
       <SettingsCard>
         <SettingsSelect
           label={i18nT('pages.settings.browserPanel.quality_label')}
-          hint={i18nT('pages.settings.browserPanel.quality_desc')}
           configKey="browser.live.quality"
           value={view.live.quality}
           options={[...LIVE_QUALITIES]}
@@ -158,7 +185,6 @@ export function BrowserMoreSection({ view, status, disabled, setConfig, installi
         />
         <SettingsSelect
           label={i18nT('pages.settings.browserPanel.max_fps_label')}
-          hint={i18nT('pages.settings.browserPanel.max_fps_desc')}
           configKey="browser.live.max_fps"
           value={String(view.live.maxFps)}
           options={fpsOptions}
@@ -168,14 +194,14 @@ export function BrowserMoreSection({ view, status, disabled, setConfig, installi
         />
         <BrowserLocalOrigins
           origins={view.localOrigins}
-          disabled={disabled}
+          disabled={disabled || held}
           onChange={next => setConfig('dashboard.browser_local_origins', next)}
         />
         {status.credentials?.provider && (
           <BrowserCredentialDomains
             domains={view.credentialDomains}
             provider={status.credentials.provider}
-            disabled={disabled}
+            disabled={disabled || held}
             onChange={next => setConfig('browser.credentials.domains', next)}
           />
         )}
@@ -188,13 +214,12 @@ export function BrowserMoreSection({ view, status, disabled, setConfig, installi
         />
         <SettingsToggle
           label={i18nT('pages.settings.browserPanel.headless_label')}
-          hint={i18nT('pages.settings.browserPanel.headless_hint')}
           // No configKey: this switch is a second view of `browser.choice`, and
           // the key anchors on the Which browser picker alone, so a key link or a
           // guide step for the key never lands here. The row anchors by label.
           checked={isHeadlessChoice(view.choice)}
           onChange={v => setConfig('browser.choice', choiceFromHeadless(v))}
-          disabled={disabled}
+          disabled={disabled || held}
         />
       </SettingsCard>
     </SettingsSection>

@@ -306,6 +306,59 @@ def isolated_git_home():
         platform_compat.rmtree_force(xdg)
 
 
+#: What a failed ``npm install`` under :func:`isolated_user_config` adds to its log line.
+NPMRC_NOT_READ_HINT = (
+    ". This install does not read ~/.npmrc: for a private registry, see "
+    '"Private package registries" in the Apps guide'
+)
+
+
+@contextlib.contextmanager
+def isolated_user_config(app_root: str):
+    """Yield env keys that keep a spawn off user-level config and caches a shell can write.
+
+    For a spawn that may write its own app folder *app_root* (``npm install``, a
+    lifecycle script, pip provisioning): a sandboxed shell can write ``~/.npmrc``, the
+    user ``pip.conf``, ``~/.gitconfig``, a user-site ``.pth``, the npm and pip caches
+    and the system temp folder, and that spawn would run what they hold. The real
+    ``HOME`` stays, so what a postinstall saves there (a puppeteer browser) is still
+    there for the backend. Only the config moves, by env: npm's user config, pip's
+    config file and git's global config are empty files, and Python skips the user
+    site; the npm and pip caches are fresh empty folders. All sit in one dot-folder
+    INSIDE *app_root* (removed after the block): this spawn may write there, while
+    every other sandboxed spawn sees the app folder read-only (``sandbox_app_seal``).
+    An existing ``PIP_CONFIG_FILE`` skips only the user ``pip.conf``: pip still reads
+    ``/etc/pip.conf`` and its other global and site files, and npm its global npmrc.
+
+    Native Windows yields no keys: the app seal is a POSIX sandbox layer, so there
+    is no app-folder exemption to protect, and the operator's npm user config (a
+    private registry) keeps working there.
+    """
+    if platform_compat.IS_WINDOWS:
+        yield {}
+        return
+    base = mkdtemp(prefix=".kirocrew-spawn-", dir=app_root)
+    try:
+        fresh = {"PYTHONNOUSERSITE": "1"}
+        for key, leaf in (("npm_config_cache", "npm-cache"), ("PIP_CACHE_DIR", "pip-cache")):
+            fresh[key] = os.path.join(base, leaf)
+            os.mkdir(fresh[key], 0o700)
+        for keys, leaf in (
+            (("NPM_CONFIG_USERCONFIG", "npm_config_userconfig"), "npmrc"),
+            (("PIP_CONFIG_FILE",), "pip.conf"),
+            (("GIT_CONFIG_GLOBAL",), "gitconfig"),
+        ):
+            path = os.path.join(base, leaf)
+            with open(path, "x", encoding="utf-8"):
+                pass
+            fresh.update(dict.fromkeys(keys, path))
+        yield fresh
+    finally:
+        # shortcut: a gateway killed mid-spawn leaves this dot-folder behind in the app
+        # folder; it is empty of secrets and the next update replaces the tree.
+        platform_compat.rmtree_force(base)
+
+
 @contextlib.contextmanager
 def transfer_home(owner_designated: bool):
     """The HOME/XDG overlay for a network TRANSFER, by credential posture.
@@ -378,6 +431,92 @@ def minimal_env(**extra: str) -> dict[str, str]:
     """
     env = {k: v for k, v in os.environ.items() if _is_safe_env_key(k)}
     env.update(extra)
+    return env
+
+
+def _gateway_site_dirs() -> list[str]:
+    """Existing install-scheme directories available with ``-s`` and no path env."""
+    import site
+    import sysconfig
+
+    paths = sysconfig.get_paths()
+    candidates = [paths.get("purelib"), paths.get("platlib")]
+    if sys.prefix != sys.base_prefix:
+        include_system_site = False
+        config_path = os.path.join(sys.prefix, "pyvenv.cfg")
+        with contextlib.suppress(OSError, UnicodeError):
+            with open(config_path, encoding="utf-8") as config:
+                for line in config:
+                    key, separator, value = line.partition("=")
+                    if separator and key.strip().casefold() == "include-system-site-packages":
+                        include_system_site = value.strip().casefold() == "true"
+                        break
+        if include_system_site:
+            base_paths = sysconfig.get_paths(
+                vars={"base": sys.base_prefix, "platbase": sys.base_exec_prefix}
+            )
+            candidates.extend([base_paths.get("purelib"), base_paths.get("platlib")])
+            for system_site in site.getsitepackages([sys.base_prefix, sys.base_exec_prefix]):
+                is_prefix = False
+                for prefix in (sys.base_prefix, sys.base_exec_prefix):
+                    with contextlib.suppress(OSError):
+                        if os.path.samefile(system_site, prefix):
+                            is_prefix = True
+                            break
+                if not is_prefix:
+                    candidates.append(system_site)
+    found: list[str] = []
+    for raw in candidates:
+        if not raw or not os.path.isdir(raw):
+            continue
+        duplicate = False
+        for existing in found:
+            with contextlib.suppress(OSError):
+                if os.path.samefile(raw, existing):
+                    duplicate = True
+                    break
+        if not duplicate:
+            found.append(raw)
+    return found
+
+
+def without_gateway_site_pythonpath(env: dict[str, str], cwd: str) -> dict[str, str]:
+    """Remove redundant interpreter site directories from *env*'s ``PYTHONPATH``.
+
+    An app backend can start a Python program of its own (an MCP server in its
+    own virtualenv, for example). Such a child inherits the backend's
+    ``PYTHONPATH``, and an entry naming the gateway interpreter's site-packages
+    can make it import the gateway's packages ahead of its own. Only install-
+    scheme directories that the backend interpreter receives without
+    ``PYTHONPATH`` and with its user site disabled are removed. Source-checkout
+    roots and user-site directories remain available when they are the backend's
+    only route to the SDK. Relative and empty entries are interpreted against
+    the backend's *cwd*. Unmatched entries are kept byte-for-byte and in order.
+    """
+    raw = env.get("PYTHONPATH")
+    if not raw:
+        # Python ignores an empty PYTHONPATH, so it names no directory to remove.
+        return env
+    site_dirs = _gateway_site_dirs()
+    kept: list[str] = []
+    for part in raw.split(os.pathsep):
+        candidate = part or os.curdir
+        if not os.path.isabs(candidate):
+            candidate = os.path.join(cwd, candidate)
+        matches_gateway = False
+        for site_dir in site_dirs:
+            with contextlib.suppress(OSError):
+                if os.path.samefile(candidate, site_dir):
+                    matches_gateway = True
+                    break
+        if not matches_gateway:
+            kept.append(part)
+    if not kept:
+        env.pop("PYTHONPATH", None)
+    elif kept == [""]:
+        env["PYTHONPATH"] = os.curdir
+    else:
+        env["PYTHONPATH"] = os.pathsep.join(kept)
     return env
 
 

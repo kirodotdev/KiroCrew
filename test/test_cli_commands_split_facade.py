@@ -53,10 +53,10 @@ assert OWNERS, "the facade names no owner"
 #: Names the test trees are known to patch through the facade, one or more per kind of
 #: seam: an import only owners read (``sel``, ``CronService``), an
 #: owner helper another owner function calls (``_internal_secret``, ``_gateway_send``,
-#: ``_locked_config_write``, ``_markdown_memory_store``), an owner constant, a module or
-#: class rebound on the module (``importlib``, ``Path``), and names only the telemetry and
-#: tailnet owners read (``beacon``, ``_marker_port``). The scan below must find all of them,
-#: so a scanner that stops matching goes red instead of passing over nothing.
+#: ``_locked_config_write``, ``_markdown_memory_store``), an owner constant, a class
+#: rebound on the module (``Path``), and names only the telemetry and tailnet owners read
+#: (``beacon``, ``_marker_port``). The scan below must find all of them, so a scanner that
+#: stops matching goes red instead of passing over nothing.
 _KNOWN_SEAMS = frozenset(
     {
         "sel",
@@ -69,7 +69,6 @@ _KNOWN_SEAMS = frozenset(
         "_EXPORT_EVENTS_LIMIT",
         "_interactive_terminal",
         "_memory_verb",
-        "importlib",
         "Path",
         "beacon",
         "_marker_port",

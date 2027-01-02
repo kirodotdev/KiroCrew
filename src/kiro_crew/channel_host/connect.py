@@ -7,8 +7,8 @@
 It reads the bot's action key from the host's owner-only key file and relays
 the session's MCP traffic to the channel server with
 :class:`kiro_crew.kas_http_bridge.Bridge`, which keeps the header local and
-follows no redirect (``facade_bridge.ChannelBridge`` also asks the ``channels``
-policy and scrubs each tool call's text first). The key never sits in the spec, the session's environment
+follows no redirect (``facade_bridge.ChannelBridge`` also asks the governance gates,
+for every server but Kiro bot messaging, and scrubs each tool call's text first). The key never sits in the spec, the session's environment
 or its arguments, and the chat app's own credential never leaves the server.
 
 A bot the server entry does not name gets no key, so the facade exits with a
@@ -62,10 +62,18 @@ def connect(server: str, bot: str, builtin: bool = False, only: str = "") -> int
     ):
         print("channel connect: the key file is not one this host wrote", file=sys.stderr)
         return 2
-    return _serve(url, key, server, member, session, only)
+    return _serve(url, key, server, member, session, only, builtin)
 
 
-def _serve(url: str, key: str, server: str, member: str, session: str, only: str = "") -> int:
+def _serve(
+    url: str,
+    key: str,
+    server: str,
+    member: str,
+    session: str,
+    only: str = "",
+    builtin: bool = False,
+) -> int:
     from kiro_crew.channel_host.facade_bridge import ChannelBridge
     from kiro_crew.config import KiroCrewConfig
     from kiro_crew.mcp_core_parts.governance import (
@@ -79,13 +87,21 @@ def _serve(url: str, key: str, server: str, member: str, session: str, only: str
     # kirocrew-core stdio server does.
     boot_platform(KiroCrewConfig.load())
 
-    def permitted() -> bool:
+    def refusal() -> str | None:
         # The same two gates the core send_message tool asks, for the BOT's own
         # session: its capabilities.messaging grant, then the channels member.
-        return (
-            _vet_messaging_governance(session, "channel_server") is None
-            and _vet_channel_governance(session, member, "channel_server") is None
-        )
+        # The first refusal's own reason is given. Kiro bot messaging (*builtin*, the
+        # server whose key file is in the host's own folder, never a name) is the
+        # core of the Bot chat, so neither rule applies to it: only a Bot with no
+        # chat session, an identity nobody can name, is refused.
+        if builtin:
+            from kiro_crew.channel_host.bot_messaging_boot import bot_messaging_refusal
+
+            return bot_messaging_refusal(session, member)
+        why = _vet_messaging_governance(session, "channel_server")
+        if why is not None:
+            return why
+        return _vet_channel_governance(session, member, "channel_server")
 
     bridge = ChannelBridge(
         url,
@@ -93,7 +109,7 @@ def _serve(url: str, key: str, server: str, member: str, session: str, only: str
         server=f"channel-{server}",
         out=sys.stdout.buffer,
         err=sys.stderr,
-        permitted=permitted,
+        refusal=refusal,
         redact=redact_exfiltration_urls_then_credentials,
         only_conversation=only,
     )

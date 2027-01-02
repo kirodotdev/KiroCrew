@@ -122,7 +122,7 @@ async function renderWith(count: number, route?: string) {
 // ArtifactsPageGallery.tsx.
 const src = () => readPageFamily('ArtifactsPage')
 // WidgetThumb and its THUMB_HEIGHT_SPACE key space were extracted into the
-// shared components/library/ArtifactThumbs.tsx module (so DrivePage can render
+// shared components/library/ArtifactThumbs.tsx module (so another page can render
 // identical previews); the thumbnail-height assertions below read it there.
 const thumbsSrc = () => readFileSync(join(__dirname, '..', 'components', 'library', 'ArtifactThumbs.tsx'), 'utf8')
 

@@ -137,7 +137,12 @@ def test_queue_is_bounded_and_reserves_space_for_interactive_queries(backend, mo
                 for i in range(emb._MAX_PENDING_EMBEDS - emb._INTERACTIVE_QUEUE_RESERVE)
             ]
             assert queued.wait(5)
-            assert backend.embed("overflow") is None
+            with emb.watch_queue_refusal() as refused:
+                assert backend.embed("overflow") is None
+                assert refused(), "a full queue tells its caller so"
+            with emb.watch_queue_refusal() as refused:
+                assert backend.embed("bulk overflow", priority=emb.PRIORITY_BULK) is None
+                assert refused()
             assert backend._jobs.qsize() == emb._MAX_PENDING_EMBEDS - emb._INTERACTIVE_QUEUE_RESERVE
             interactive = pool.submit(
                 backend.embed, "explicit recall", priority=emb.PRIORITY_INTERACTIVE
@@ -151,6 +156,18 @@ def test_queue_is_bounded_and_reserves_space_for_interactive_queries(backend, mo
         for job in pending:
             wait_until(job.done)
         assert all(job.result() == [1.0] for job in pending)
+
+
+def test_only_a_full_queue_reads_as_a_queue_refusal(backend):
+    """A closed backend also answers None, but it is not a queue to wait for."""
+    backend._llm = SimpleNamespace(create_embedding=lambda texts: {"data": []})
+    with emb.watch_queue_refusal() as refused:
+        assert backend.embed("empty answer") is None
+        assert not refused()
+    backend.close()
+    with emb.watch_queue_refusal() as refused:
+        assert backend.embed("closed") is None
+        assert not refused()
 
 
 def test_batch_work_is_split_before_native_inference(backend):
@@ -245,34 +262,39 @@ def test_full_pending_queue_enforces_interactive_reserve(backend, monkeypatch):
         return {"data": [{"embedding": [1.0]} for _ in texts]}
 
     backend._llm = SimpleNamespace(create_embedding=infer)
-    original = backend._jobs.put
-
-    def put(item):
-        original(item)
-        with condition:
-            condition.notify_all()
-
-    monkeypatch.setattr(backend._jobs, "put", put)
     bound = emb._MAX_PENDING_EMBEDS
     reserve = emb._INTERACTIVE_QUEUE_RESERVE
-    with ThreadPoolExecutor(max_workers=bound + 1) as pool:
+    interactive_bound = emb._MAX_INTERACTIVE_PENDING_EMBEDS
+    assert interactive_bound > bound
+    with ThreadPoolExecutor(max_workers=interactive_bound + 1) as pool:
         running = pool.submit(backend.embed, "running")
         jobs = []
         try:
             assert entered.wait(5)
+            # The first embed started the worker and replaced the queue: patch the live one.
+            original = backend._jobs.put
+
+            def put(item):
+                original(item)
+                with condition:
+                    condition.notify_all()
+
+            monkeypatch.setattr(backend._jobs, "put", put)
             jobs = [pool.submit(backend.embed, f"normal {i}") for i in range(bound - reserve)]
             with condition:
                 assert condition.wait_for(lambda: backend._jobs.qsize() == bound - reserve, 5)
             assert backend.embed("normal overflow") is None
+            # Interactive jobs wait in the queue past the normal bound, up to their own.
             jobs += [
                 pool.submit(backend.embed, f"interactive {i}", priority=emb.PRIORITY_INTERACTIVE)
-                for i in range(reserve)
+                for i in range(interactive_bound - (bound - reserve))
             ]
             with condition:
-                assert condition.wait_for(lambda: backend._jobs.qsize() == bound, 5)
+                assert condition.wait_for(lambda: backend._jobs.qsize() == interactive_bound, 5)
+            assert backend.embed("normal overflow again") is None
             assert backend.embed("interactive overflow", priority=emb.PRIORITY_INTERACTIVE) is None
             assert not running.done()
-            assert backend._jobs.qsize() == bound
+            assert backend._jobs.qsize() == interactive_bound
         finally:
             release.set()
         wait_until(running.done)

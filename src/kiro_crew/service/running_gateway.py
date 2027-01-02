@@ -13,6 +13,7 @@ from pathlib import Path
 
 from kiro_crew.config.paths import CONFIG_DIR_LEAF, KIRO_BASE_DIR_NAME, _is_unsafe_home
 from kiro_crew.gateway_lock import LockProbeError, lock_holder
+from kiro_crew.instances.run_marker import RUN_DIR_NAME, pid_start_token, read_pid_record_path
 from kiro_crew.service.common import SERVICE_NAME, service_environment
 
 
@@ -45,6 +46,18 @@ def in_system_unit(pid: int) -> bool:
     return not text or re.search(in_unit, text, re.MULTILINE) is not None
 
 
+def _port_of(data_home: Path, pid: int) -> str:
+    """The port that gateway *pid* recorded in *data_home*, or ``<port>`` when it has not yet."""
+    # A killed gateway leaves its record, and its pid can be used again: the start must match too.
+    start = pid_start_token(pid)
+    for path in sorted((data_home / RUN_DIR_NAME).glob("gateway-*.pid")):
+        port = path.stem.removeprefix("gateway-")
+        # Digits only, as in ``run_marker.marker_ports``: the name goes into a command to copy.
+        if start and port.isdigit() and read_pid_record_path(path) == (pid, start):
+            return port
+    return "<port>"
+
+
 def refusal(home: str, is_service: Callable[[int], bool], *, account: str = "") -> str | None:
     """Why the install must stop, or ``None`` when it can go on.
 
@@ -66,6 +79,6 @@ def refusal(home: str, is_service: Callable[[int], bool], *, account: str = "") 
         f"   (`--seed`), let it finish: stopping it leaves the home incomplete.\n"
         f"   Once it is a running gateway, stop it: quit the desktop app if it runs it,\n"
         f"   press Ctrl+C in its terminal, or run this{who}, with its port:\n\n"
-        f"     kirocrew stop --port <port>\n\n"
+        f"     kirocrew stop --port {_port_of(data_home, pid)}\n\n"
         f"   Then run `kirocrew service install` again."
     )

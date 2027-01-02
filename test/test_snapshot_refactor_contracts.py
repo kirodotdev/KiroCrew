@@ -30,7 +30,7 @@ from kiro_crew.cron_service.store import _CRONS_FILE
 REPO_SRC = Path(__file__).resolve().parents[1] / "src"
 
 #: Every attribute a caller may import or patch through ``kiro_crew.snapshot``; portability,
-#: the dashboard handlers, the AWS Control backup, the CLI and the tests reach these by this
+#: the dashboard handlers, the apps' host exports, the CLI and the tests reach these by this
 #: path. Derived by AST from ``src/kiro_crew/snapshot.py`` at 20ed6a1dc, the facade the
 #: owner modules were split from, and not chosen by hand: every module-level ``def``,
 #: ``class`` and assignment (the ``try``-bound ``_DASHBOARD_PORT`` included) plus every

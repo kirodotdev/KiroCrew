@@ -14,8 +14,10 @@ it fixes the parts an app must not choose:
   (``REJECT_ALL``). No method takes an approval policy, so an app cannot ask for
   auto-approval; the one exception is a pooled task an app that declares
   ``permissions.unattended`` runs unattended, whose calls are approved only within
-  its allowlist and work dir and never asked (``agent_turn_unattended``). A call the
-  gate neither denies nor grants goes to the owner's
+  its allowlist and work dir and never asked (``agent_turn_unattended``), and a turn an
+  app runs on its own Bot runs a call on its installed grant's ``turns.unattended`` list
+  unasked (``app_member_unattended``). A call the gate neither denies nor grants goes to
+  the owner's
   approval prompt, the one cron jobs use (:func:`set_turn_approver`), never to
   the caller-less default approve; under the gateway's ``auto`` approval mode that
   prompt approves it without asking, as a channel turn's does, but only when the
@@ -310,11 +312,63 @@ def _legacy_owner_denial(app: str, key: str) -> str | None:
     return None
 
 
-async def _turn_backend(sessions: Any, key: str) -> str | None:
-    """The backend the claim of *key* would run on (``apps.agent_launch.app_agent_turn_backend``)."""
+async def _turn_backend(sessions: Any, key: str, override: str | None = None) -> str | None:
+    """The backend the claim of *key* would run on (``apps.agent_launch.app_agent_turn_backend``).
+
+    *override* is the ``backend_override`` the claim is sent with (:func:`_unattended_backend`).
+    """
     from kiro_crew.apps.agent_launch import app_agent_turn_backend
 
-    return await app_agent_turn_backend(sessions, key)
+    return await app_agent_turn_backend(sessions, key, backend_override=override)
+
+
+async def _unattended_backend(sessions: Any, key: str) -> str | None:
+    """The backend an unattended task's claim of *key* is sent to, or None to keep its own.
+
+    A live session under *key* is reused as it is, judged by its own harness. A cold claim
+    on a harness whose permission requests are not known goes to KAS
+    (``agent_turn_unattended.unattended_backend_override``), so the task runs while every
+    chat stays on the owner's harness.
+    """
+    # Deferred: gateway boot imports this module.
+    from kiro_crew.apps.agent_turn_unattended import unattended_backend_override
+
+    get_provider = getattr(sessions, "get_provider", None)
+    if callable(get_provider) and get_provider(key) is not None:
+        return None
+    return unattended_backend_override(await _turn_backend(sessions, key))
+
+
+async def start_on_auto(provider: Any, key: str) -> None:
+    """Move a KAS session that started on a concrete model onto its Auto pin.
+
+    A start sends nothing for ``auto`` (``acp_effective_model`` reads it as nothing
+    pinned), so a KAS start inherits kiro-cli's ``chat.defaultModel``; a hand-off's slot
+    moves it back before its first prompt (``model_fallback._reassert_explicit_auto``).
+    Here too, only when the ids that judge the pick list ``auto`` (``session_lists_auto``).
+    Best effort: a failed switch leaves the turn on the model it has. A Side Chat turn and
+    a thread reply call it too (``dashboard.side_model_pick``).
+    """
+    from kiro_crew.agent_sdk.capabilities import capabilities_of
+    from kiro_crew.agent_sdk.kas_model_catalog import session_lists_auto
+    from kiro_crew.llm_helpers import provider_raw_model
+    from kiro_crew.platform import redact_log_via_context
+
+    if not capabilities_of(provider).model_auto_switches_in_place:
+        return
+    client = getattr(provider, "client", None)
+    running = provider_raw_model(client)
+    if not running or running == "auto" or not session_lists_auto(client):
+        return
+    try:
+        await provider.set_model("auto")
+    except Exception as exc:  # noqa: BLE001 - the turn runs on the model it has
+        logger.warning(
+            "Session %s is pinned to auto but stays on %s: %s",
+            key,
+            running,
+            redact_log_via_context(str(exc)),
+        )
 
 
 def _launch_plan(
@@ -344,6 +398,9 @@ def _claim_refusal(app: str, provider: Any, launch: str) -> str | None:
 
 async def _refuse_unsettled(_event: Any) -> bool:
     """The approver of a turn with no gateway prompt: a call nobody can ask about is refused."""
+    from kiro_crew.llm_helpers import note_host_declined
+
+    note_host_declined()
     return False
 
 
@@ -414,7 +471,7 @@ def _hooks_of(http_app: Any) -> Any:
 class AgentTurnSDK:
     """Run agent turns for one app, on sessions under that app's own key prefix."""
 
-    __slots__ = ("_app", "_sessions", "_hooks", "_data_dir")
+    __slots__ = ("_app", "_sessions", "_hooks", "_data_dir", "_bell")
 
     def __init__(
         self,
@@ -422,6 +479,7 @@ class AgentTurnSDK:
         sessions: Callable[[], Any],
         hooks: Callable[[], Any] = lambda: None,
         data_dir: Path | None = None,
+        bell: Callable[[], Any] = lambda: None,
     ) -> None:
         """*sessions* and *hooks* return the gateway's session manager and hook manager.
 
@@ -429,7 +487,8 @@ class AgentTurnSDK:
         keeps the always-enforced deny checks of ``stream_and_collect``, and every
         other call goes to the approver. *data_dir* is the app's own data directory,
         the only tree a pooled turn's work dir may sit in (:meth:`pool`); without it a
-        pooled turn takes no work dir.
+        pooled turn takes no work dir. *bell* returns the gateway state whose
+        bell takes the KAS notice, or ``None`` without one (``unattended_harness_notice``).
         """
         if not isinstance(app_name, str) or not app_name:
             raise ValueError("an agent turn SDK needs the app's name")
@@ -437,6 +496,7 @@ class AgentTurnSDK:
         self._sessions = sessions
         self._hooks = hooks
         self._data_dir = data_dir
+        self._bell = bell
 
     @classmethod
     def for_http_app(
@@ -448,6 +508,8 @@ class AgentTurnSDK:
             lambda: _state_attr(http_app, "sessions"),
             lambda: _hooks_of(http_app),
             data_dir=data_dir,
+            # Read only once a claim found its session manager on the same state.
+            bell=lambda: http_app.get("state"),
         )
 
     @property
@@ -570,7 +632,13 @@ class AgentTurnSDK:
         return running
 
     async def _require_launch(
-        self, sessions: Any, key: str, agent: str, *, unattended: bool = False
+        self,
+        sessions: Any,
+        key: str,
+        agent: str,
+        *,
+        unattended: bool = False,
+        backend_override: str | None = None,
     ) -> str:
         """The launch copy a turn on the app's own *agent* runs as (``""`` off kiro-cli's).
 
@@ -587,12 +655,13 @@ class AgentTurnSDK:
         binding is touched; one running *agent* that the claimed-session check would
         refuse (started under the bare name) is reset, so the claim cold-starts. Raises
         :class:`AgentTurnRefused` after one SEL denial row when the turn cannot launch.
+        *backend_override* is the backend the claim is sent with, if any.
         """
         from kiro_crew.apps.agent_launch import bind_session_app_agent
 
         # The copy is kiro-cli's alone, so the backend the claim lands on decides it,
         # read as the palette path reads it; the claimed session is checked again.
-        backend = await _turn_backend(sessions, key)
+        backend = await _turn_backend(sessions, key, backend_override)
         # Only an unattended task names its own copy; every other turn asks as before.
         own_copy = {"unattended": True} if unattended else {}
         refusal, launch = await asyncio.to_thread(
@@ -722,19 +791,31 @@ class AgentTurnSDK:
         # also a ``config.agents`` key that Bot's session (resolve_crew_identity).
         from kiro_crew.session_map_selection import AppConversationRefused
 
+        unattended = bool(controls is not None and controls.unattended)
         async with _claim_lock(key):
+            # Judged, launched and claimed on one harness: KAS when the selected one's
+            # permission requests are not known.
+            override = await _unattended_backend(sessions, key) if unattended else None
             launch = await self._require_launch(
-                sessions, key, asked, unattended=bool(controls is not None and controls.unattended)
+                sessions, key, asked, unattended=unattended, backend_override=override
             )
             if controls is not None and controls.needs_spec:
                 # The spec a task's limits are judged by is the one this turn launches,
                 # read once its copy is published and while the key's claim is held.
-                harness = await _turn_backend(sessions, key) if controls.unattended else None
+                harness = await _turn_backend(sessions, key, override) if unattended else None
                 over_limits = await asyncio.to_thread(
                     controls.spec_refusal, asked, launch, harness=harness, at_launch=True
                 )
                 if over_limits:
                     raise self._refuse(asked, over_limits, by="task limits")
+                # Not when a policy lands the claim on another harness than the note names.
+                if override is not None and harness == override:
+                    # Deferred: gateway boot imports this module.
+                    from kiro_crew.apps.unattended_harness_notice import NOTE_ID, deliver
+
+                    # Of first tasks that start together one tells it; the rest find its marker.
+                    async with _claim_lock(NOTE_ID):
+                        await deliver(self._bell(), self._app)
             # On kiro-cli the process runs the app's launch copy, from the empty launch
             # directory, while the session works in its own cwd (``apps.agent_launch``).
             try:
@@ -744,6 +825,7 @@ class AgentTurnSDK:
                     crew_agent="",
                     owning_app=self._app,
                     **({"app_launch_agent": launch} if launch else {}),
+                    **({"backend_override": override} if override is not None else {}),
                     **pool_options,
                 )
             except AppConversationRefused as exc:
@@ -811,6 +893,9 @@ class AgentTurnSDK:
         verify_open: Callable[[Any], Awaitable[None]],
         timeout_secs: float | None,
         cancel_ack_secs: float,
+        model: str = "",
+        reasoning_effort: str = "",
+        remote_mark: int | None = None,
     ) -> tuple[str, Any]:
         """The turn ``ctx.members.run`` runs for one of this app's own Bots; the reply and
         the ``TurnUsage`` the engine reported for it, read before the session ends.
@@ -821,7 +906,8 @@ class AgentTurnSDK:
         *agent* is the agent the Bot's work runs on (its worker), asked of the spawn
         ceiling under this app like any turn's agent but not held to the own-agent rule,
         since the app does not choose it. *cwd* is the folder the session works in (the
-        Bot's own workspace). *before_open* is awaited once the ceiling
+        Bot's own workspace). *model* and *reasoning_effort* are what the session starts
+        on (the Bot's worker pair), ``""`` the default. *before_open* is awaited once the ceiling
         permits it and before the session is acquired (the Bot's execution is bound
         there); *verify_open* is awaited with the session manager once the session is
         held, and a refusal there releases it. Each call has a session of its own: whatever
@@ -829,7 +915,10 @@ class AgentTurnSDK:
         mapped), and it is ended when the turn ends, whatever its outcome, so nothing one
         turn was granted or said reaches another. The hook gate judges every call under the Bot's name *bot* and the agent
         the session runs, the stricter verdict holding (``also_agent``), and a call it
-        does not settle asks the owner, never following the ``auto`` approval mode.
+        does not settle asks the owner, never following the ``auto`` approval mode,
+        unless it is on the ``turns.unattended`` list of the app's installed grant
+        (``app_member_unattended``): that call runs unasked, as a Crew API turn of that
+        grant runs it.
         """
         sessions = self._manager()
         asked = await self._require_spawn_permit(key, agent, own_only=False)
@@ -839,7 +928,13 @@ class AgentTurnSDK:
         await before_open()
         try:
             provider, _is_new, _resumed = await sessions.get_or_create(
-                key, agent=asked, crew_agent="", owning_app=self._app, cwd=cwd
+                key,
+                agent=asked,
+                crew_agent="",
+                owning_app=self._app,
+                cwd=cwd,
+                model=model or None,
+                reasoning_effort_override=reasoning_effort or None,
             )
         except BaseException:
             await self._end(sessions, key, release=False)
@@ -849,14 +944,26 @@ class AgentTurnSDK:
             if running != asked:
                 raise self._refuse(running, "the session does not run the Bot's worker")
             await verify_open(sessions)
+            if model == "auto":
+                await start_on_auto(provider, key)
         except BaseException:
             await self._end(sessions, key)
             raise
+        unattended = None
         try:
+            from kiro_crew.apps import app_member_unattended
+
+            unattended = await app_member_unattended.for_turn(
+                self._app,
+                session_key=key,
+                agent=bot,
+                hooks=self._hooks(),
+                remote_mark=remote_mark,
+            )
             # The session is this turn's alone (ended before it opened), so its billing
             # is this turn's: the total its usage row read, before the session ends. A
             # second read would find that total consumed and get the last attempt only.
-            return await self._drive(
+            result = await self._drive(
                 provider,
                 sessions,
                 key,
@@ -867,9 +974,24 @@ class AgentTurnSDK:
                 cancel_ack_secs=cancel_ack_secs,
                 gate_agent=bot,
                 release=False,
+                member_unattended=unattended,
             )
+        except BaseException:
+            try:
+                if unattended is not None:
+                    # An unattended approval in flight when the turn is cancelled or fails
+                    # is recorded as withdrawn, as a Crew API turn of the grant records it.
+                    # Awaited here, not in a task a stopping gateway could cancel unstarted.
+                    await unattended.settle(ended_early=True)
+            finally:
+                await self._end(sessions, key)
+            raise
+        try:
+            if unattended is not None:
+                await unattended.settle()
         finally:
             await self._end(sessions, key)
+        return result
 
     async def _end(self, sessions: Any, key: str, *, release: bool = True) -> None:
         """Release *key*'s lease (when held) and end its session. Never raises."""
@@ -899,6 +1021,7 @@ class AgentTurnSDK:
         release: bool = True,
         observer: Callable[[Any], Awaitable[None]] | None = None,
         controls: TaskControls | None = None,
+        member_unattended: Any = None,
     ) -> tuple[str, Any]:
         """Stream *text* on the held session *key* through the gate, admitted; the reply
         and the ``TurnUsage`` the turn's usage row read (the turn's whole billed total).
@@ -921,6 +1044,20 @@ class AgentTurnSDK:
             approver = _refuse_unsettled if hooks is None else None
         else:
             approver = _approver_for(app, own_agent=own_agent) or _refuse_unsettled
+        # A member turn of an app whose installed grant holds ``turns.unattended``: a
+        # listed call the gate left to the owner runs unasked, and the gate fails closed.
+        unattended_options: dict[str, Any] = {}
+        # Only on a transport that can withdraw an approval under its write lock.
+        if member_unattended is not None and getattr(
+            type(provider), "approval_withdrawable", False
+        ):
+            approver = member_unattended.approver(approver)
+            unattended_options = {
+                "unattended": True,
+                "turn_floor": member_unattended.floor,
+                "turn_withdrawal": member_unattended.withdrawal,
+                "turn_approval_answered": member_unattended.answered,
+            }
         also_agent = running if gate_agent and gate_agent != running else ""
 
         async def _run_turn() -> tuple[str, Any]:
@@ -958,6 +1095,7 @@ class AgentTurnSDK:
                     # The session agent's own spec PreToolUse hooks, asked first.
                     spec_hooks=SessionSpecGate(provider, key),
                     **(controls.stream_options() if controls is not None else {}),
+                    **unattended_options,
                 )
                 # A directive tool result the reply quotes is protocol, not reply text.
                 reply = "\n\n".join([*refusals, strip_quoted_markers(reply)])

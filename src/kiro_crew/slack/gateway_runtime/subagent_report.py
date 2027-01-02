@@ -114,6 +114,7 @@ def _compose_subagent_completion(info: SubagentInfo, *, _flush_only: bool) -> _S
     # gateway's module globals.
     from kiro_crew.preview_text import clip_preview
     from kiro_crew.subagent_ending import (
+        START_REJECTED_NOTE,
         STOPPED_AS_IT_FINISHED,
         STOPPED_BEFORE_COMPLETING,
         SubagentEnding,
@@ -179,7 +180,9 @@ def _compose_subagent_completion(info: SubagentInfo, *, _flush_only: bool) -> _S
             if result_path and info.result_truncated
             else _kept_result
         )
-    if info.user_stopped:
+    if getattr(info, "start_rejected", False) is True:
+        detail = START_REJECTED_NOTE
+    elif info.user_stopped:
         _partial = info.result or ""
         # Same origin as the status line above: a parent end or a row
         # chat Autopilot queued must not read as the user's own Stop in
@@ -319,6 +322,7 @@ def _compose_subagent_completion(info: SubagentInfo, *, _flush_only: bool) -> _S
         output_tokens=info.output_tokens,
         cached_read_tokens=info.cache_read_tokens,
         cached_write_tokens=info.cache_creation_tokens,
+        start_rejected=getattr(info, "start_rejected", False) is True,
     )
 
     if _flush_only:
@@ -445,6 +449,8 @@ def _subagent_wave_digest(
         _partial = info.ending is SubagentEnding.PARTIAL
         if _oc == "stopped":
             bp["stopped"] += 1
+            if getattr(info, "start_rejected", False) is True:
+                bp["start_rejected"] = bp.get("start_rejected", 0) + 1
         elif _oc == "failed":
             bp["err"] += 1
             if (info.error or "").startswith(NEVER_STARTED_MEMORY_PREFIX):
@@ -813,6 +819,7 @@ def _subagent_wave_digest(
                     partial=bp.get("partial", 0),
                     failed=bp["err"],
                     stopped=bp["stopped"],
+                    start_rejected=bp.get("start_rejected", 0),
                     total=bp["total"],
                     # This chunk's members only, not the whole wave.
                     credits=bp.get("chunk_credits", 0.0),

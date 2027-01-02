@@ -90,7 +90,7 @@ function createDeepLinkHandler({ deliver, desktopAgent = null, frontApp = async 
       return true;
     }
     pendingRoute = route;
-    log(`deep link: dashboard not ready, holding route ${JSON.stringify(route)}`);
+    log(`deep link: dashboard not ready, holding route kind=${routeKind(route)}`);
     return false;
   }
 
@@ -213,8 +213,11 @@ function createDeepLinkHandler({ deliver, desktopAgent = null, frontApp = async 
 // Names the route's first segment, a literal the resolver writes ("chat",
 // "apps", ...), or "bare": never a session id, a query value or a name.
 function applied(route) {
-  const kind = route === "" ? "bare" : route.split("?")[0].split("/")[1];
-  return `deep link: applied route kind=${kind}`;
+  return `deep link: applied route kind=${routeKind(route)}`;
+}
+
+function routeKind(route) {
+  return route === "" ? "bare" : route.split("?")[0].split("/")[1];
 }
 
 /**
@@ -312,20 +315,35 @@ function installDeepLinks({
  * created: the dashboard view exists before the window that owns it is
  * recorded as the main window.
  *
+ * A page the launch loads ahead of its gateway can still be given up, and a route
+ * sent to it would go with it, so its ack counts once that gateway serves it
+ * (`whenGatewayServes`: true then, false when the page was given up, nothing for
+ * every other page).
+ *
  * @param {object} deps
  * @param {import('electron').App} deps.app
  * @param {import('electron').IpcMain} deps.ipcMain
  * @param {ReturnType<typeof createDeepLinkHandler>} deps.handler
  * @param {(contents: object) => boolean} deps.isDashboardContents
+ * @param {() => (Promise<boolean> | undefined)} [deps.whenGatewayServes]
  * @returns {(contents: object) => boolean} whether the document that *contents*, any
- *   window's, shows now has acked. It loses that when another document commits, so a
- *   navigation that becomes a download keeps it.
+ *   window's, shows now can take a route: its ack counts. It loses that when another
+ *   document commits, so a navigation that becomes a download keeps it.
  */
-function installNavigateReady({ app, ipcMain, handler, isDashboardContents }) {
+function installNavigateReady({ app, ipcMain, handler, isDashboardContents, whenGatewayServes = () => undefined }) {
   const acked = new WeakSet();
-  ipcMain.on("navigate-ready", (event) => {
-    if (event && event.sender) acked.add(event.sender);
-    if (!event || !isDashboardContents(event.sender)) return;
+  // Counts documents: an ack that waited is worth nothing once its own is replaced.
+  let document = 0;
+  ipcMain.on("navigate-ready", async (event) => {
+    const sender = event && event.sender;
+    if (!sender) return;
+    if (!isDashboardContents(sender)) { acked.add(sender); return; }
+    const serves = whenGatewayServes();
+    if (serves) {
+      const asked = document;
+      if (await serves !== true || asked !== document) return;
+    }
+    acked.add(sender);
     handler.navigateReady();
   });
   app.on("web-contents-created", (_event, contents) => {
@@ -334,6 +352,7 @@ function installNavigateReady({ app, ipcMain, handler, isDashboardContents }) {
     contents.on("did-start-navigation", (_navEvent, _url, isInPlace, isMainFrame) => {
       if (isMainFrame !== true || isInPlace) return;
       if (!isDashboardContents(contents)) return;
+      document += 1;
       handler.navigationStarted();
     });
   });

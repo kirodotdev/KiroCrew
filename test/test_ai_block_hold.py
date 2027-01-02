@@ -39,6 +39,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 _SCRIPT = _REPO_ROOT / ".github" / "scripts" / "ai-block-hold.sh"
 _WORKFLOWS = _REPO_ROOT / ".github" / "workflows"
 _JOB = "lint-gate"
+_HELD_TESTS = "held-head-tests"
 _VARIABLE = "vars.CI_AI_BLOCK_HOLD"
 
 _REPO = "kirodotdev/KiroCrew"
@@ -266,6 +267,7 @@ class TestTheHoldFiresOnlyOnAPublishedBlock:
         summary = h.summary.read_text(encoding="utf-8")
         assert "heavy jobs held" in summary and "no test verdict" in summary
         assert "/ai-review override" in summary and "Re-run failed jobs" in summary
+        assert "what the job 'Related tests of a held head' of this run reports" in summary
 
     def test_enforce_names_both_lanes_when_both_blocked(self, tmp_path: Path) -> None:
         h = _Harness(
@@ -485,8 +487,10 @@ class TestTheWorkflowEdge:
             return [raw] if isinstance(raw, str) else list(raw)
 
         # Coverage Gate needs the gate only for its `hold` output and reports on
-        # every outcome, so it is not one of the jobs a hold skips.
-        return [job for job in ci["jobs"] if _LINT_GATE in needs(job) and job != "coverage-gate"]
+        # every outcome, and the held-head tests run only on a hold, so neither is
+        # one of the jobs a hold skips.
+        reads_the_hold = {"coverage-gate", _HELD_TESTS}
+        return [job for job in ci["jobs"] if _LINT_GATE in needs(job) and job not in reads_the_hold]
 
     @staticmethod
     def _step(ci: dict, step_id: str) -> dict:
@@ -507,6 +511,7 @@ class TestTheWorkflowEdge:
         assert len(heavy) >= 10
         assert results["backend-test"] == "success"
         assert results["backend-test-windows"] == "success"
+        assert results[_HELD_TESTS] == "skipped"
 
     def test_a_hold_skips_every_heavy_job_and_coverage_gate_still_reports(self, ci: dict) -> None:
         results = _simulate_pull_request(
@@ -521,6 +526,42 @@ class TestTheWorkflowEdge:
         # The held head is never green: the gate is red, and the one job that
         # reports for the skipped shards still runs.
         assert results["coverage-gate"] == "success"
+        # And its author still learns which related tests are red.
+        assert results[_HELD_TESTS] == "success"
+
+    def test_a_gate_that_failed_without_a_hold_runs_no_held_head_tests(self, ci: dict) -> None:
+        results = _simulate_pull_request(
+            ci, _MIXED, forced={"backend-lint": "failure"}, context=_SAME_REPO
+        )
+        assert results[_LINT_GATE] == "skipped"
+        assert results[_HELD_TESTS] == "skipped"
+
+    def test_the_held_head_tests_are_the_local_gate_within_a_budget(self, ci: dict) -> None:
+        job = ci["jobs"][_HELD_TESTS]
+        run = job["steps"][-1]["run"]
+        # The base is the merge commit's own first parent, never the event's base
+        # sha, which can lag main and would add main's commits to the diff.
+        assert "scripts/local-gate.py --base HEAD^1 --tree-scans --budget-minutes 40" in run
+        # What the shards deselect, this job deselects: a red here is this change's own.
+        shard = next(
+            s["run"]
+            for s in ci["jobs"]["backend-test"]["steps"]
+            if "-p scripts.ci_file_shards" in s.get("run", "")
+        )
+        for option in ("-p scripts.ci_main_red_skip", '-m "not ipv6_required and not real_venv'):
+            assert option in run and option in shard
+        assert (
+            job["steps"][-1]["env"]["CI_MAIN_RED_SKIP"]
+            == "${{ needs.changes.outputs.main_red_skip }}"
+        )
+        checkout = job["steps"][0]
+        assert checkout["uses"].startswith("actions/checkout@")
+        assert checkout["with"]["fetch-depth"] == 0
+        assert checkout["with"]["persist-credentials"] is False
+        # Nothing reads its result: it reports, and it can release nothing.
+        assert not [
+            name for name, spec in ci["jobs"].items() if _HELD_TESTS in str(spec.get("needs", ""))
+        ]
 
     def test_only_a_hold_it_read_fails_the_gate(self, ci: dict) -> None:
         checkout, read = (

@@ -9,6 +9,7 @@ reported "no trusted executable for 'npm'".
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
 from pathlib import Path
@@ -331,6 +332,26 @@ def test_xdg_data_home_is_honoured(isolated_home, tmp_path, monkeypatch):
     assert str(d) in env_mod.node_bin_dirs()
 
 
+@pytest.mark.parametrize("kind", ["relative", "splitting"])
+def test_an_unusable_xdg_data_home_leaves_mise_at_its_default(
+    isolated_home, tmp_path, monkeypatch, kind
+):
+    """A relative value must not put a cwd-relative mise dir on the Node PATH
+    (``find_node_tool`` returned a path that moved with the cwd); a PATH-splitting
+    one must not either. Both read as unset, as in :func:`_xdg_data_dir`."""
+    monkeypatch.chdir(tmp_path)
+    default = env_mod.mise_data_dirs(str(isolated_home))
+    value = "relative/share" if kind == "relative" else f"{tmp_path / 'a'}{os.pathsep}b"
+    monkeypatch.setenv("XDG_DATA_HOME", value)
+    if kind == "relative":
+        _fake_node_bin(Path(value) / "mise" / "installs" / "node" / "9.9.9" / "bin")
+
+    assert env_mod.mise_data_dirs(str(isolated_home)) == default
+    assert all(os.path.isabs(d) for d in env_mod.node_bin_dirs())
+    found = env_mod.find_node_tool("node", base_path="")
+    assert found is None or os.path.isabs(found)
+
+
 # --- PATH composition ---
 def test_node_augmented_path_prepends(isolated_home):
     """Prepended, not appended: a distro's node 18 must not shadow a managed 22."""
@@ -437,6 +458,25 @@ def nvm_home(isolated_home, tmp_path, monkeypatch):
     and which ``node_all_bin_dirs`` would append to the exact tuples below."""
     monkeypatch.setattr(env_mod, "_HOMEBREW_NODE_KEG_ROOT", str(tmp_path / "no-homebrew"))
     return isolated_home
+
+
+def test_a_node_the_gateway_start_installs_is_found_by_both_consumers(nvm_home, monkeypatch):
+    """A lookup made before the install ends is cached for the process, so the install
+    drops both answers: the specs and the app backends would never see the new Node."""
+    from kiro_crew import cli, cli_server
+
+    assert env_mod.find_node_tool("node", "") is None
+    assert env_mod.node_all_bin_dirs() == ()
+    installed = nvm_home / ".nvm" / "versions" / "node" / "v24.19.0" / "bin"
+    monkeypatch.setattr(cli, "_node_ok", lambda **_: False)
+    monkeypatch.setattr(cli, "_ensure_node", lambda **_: bool(_fake_node_bin(installed)))
+
+    asyncio.run(cli_server._ensure_supported_node())
+
+    found = env_mod.find_node_tool("node", "")
+    assert found is not None
+    assert Path(found).parent == installed
+    assert str(installed) in env_mod.node_all_bin_dirs()
 
 
 def test_xdg_default_nvm_root_is_found_by_both_consumers(nvm_home, monkeypatch):

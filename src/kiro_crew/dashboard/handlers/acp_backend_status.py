@@ -100,7 +100,7 @@ from aiohttp import web
 
 from kiro_crew import env_windows_path
 from kiro_crew.dashboard.handlers.kiro_prerequisite import _is_dashboard_owner
-from kiro_crew.env import extend_process_path
+from kiro_crew.env import extend_process_path, rescan_node_all_bin_dirs
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -187,7 +187,7 @@ def _row(state: Any, selectable: set) -> Dict[str, Any]:
         FLOOR_DENIED_REFUSAL,
         policy_denied_placeholder,
     )
-    from kiro_crew.agent_sdk.host_auth import sign_in_remedy
+    from kiro_crew.agent_sdk.host_auth import declaration_for, sign_in_remedy
 
     policy_denied = policy_denied_placeholder(state.backend)
     return {
@@ -220,6 +220,10 @@ def _row(state: Any, selectable: set) -> Dict[str, Any]:
         # (``BackendInstallState.found_version``); MISSING-only, like the
         # components it explains, so the panel shows "Wrong version" for it.
         "found_version": state.found_version if state.installed == MISSING else "",
+        # The release an installed binary must be when its own could not be read
+        # (``BackendInstallState.required_version``); INSTALLED-only, so the panel
+        # says that instead of "ready to use".
+        "required_version": state.required_version if state.installed == INSTALLED else "",
         # The harness's own CLI, found while its ACP adapter is the missing component
         # (``BackendInstallState.present_components``); MISSING-only, like the
         # components it sits beside, so the panel asks for the adapter by name.
@@ -243,13 +247,16 @@ def _row(state: Any, selectable: set) -> Dict[str, Any]:
         # harness nobody adds rows for must still show its remedy -- so an
         # untranslated remedy that is present beats a translated one that is missing.
         #
-        # Two fields, because two are read. The panel renders the remedy and
+        # Only what is read: the panel renders the remedy and the steps, and
         # branches on ``signs_in_separately``; the entitlement source's
         # identifier has no frontend reader and is not sent -- a field can
         # return with its first consumer.
         "auth": {
             "sign_in_remedy": sign_in_remedy(state.backend),
             "signs_in_separately": signs_in_separately(state.backend),
+            # What a person types to sign in: the command, then what to type inside
+            # it. Commands, so there is nothing to translate; empty for none.
+            "sign_in_steps": list(declaration_for(state.backend).sign_in_steps),
         },
         # The card. Every line is keyed by a machine id whose LABEL is the
         # panel's, phrased once per capability -- the opposite trade from
@@ -359,7 +366,10 @@ def _crewmate_harness() -> Dict[str, Any] | None:
     """BLOCKING. ``None`` on any failure: the readout is optional, the panel is not.
 
     Beside the harness and its source: the Bots with no pin that their own settings
-    keep on KAS (``kept_on_kas``), which the line names; and whether a Bot on KAS
+    keep on KAS (``kept_on_kas``), which the line names; the same with the pinned Bots
+    in (``inherits_kas``), which says what no pick would give each; each Bot's own pick
+    (``pins``) and the harnesses a Bot may be pinned to (``harnesses``), which the
+    panel's Bot list shows and offers; and whether a Bot on KAS
     cannot start for want of Kiro Crew's sign-in (``bots_need_sign_in``): the stored
     one lapsed (``kas_bundle.crew_sign_in_lapsed``), or its own route has none
     (``kas_bundle.bundle_route_lacks_sign_in``). False when unknown.
@@ -369,13 +379,23 @@ def _crewmate_harness() -> Dict[str, Any] | None:
         from kiro_crew.config.loader import KiroCrewConfig
         from kiro_crew.crewmate_harness import (
             bots_kept_on_kas,
+            crewmate_harnesses,
+            crewmate_pins,
             inherited_harness_source,
             kas_bot_route_pins,
+            worker_spec_forces_kas,
         )
 
         config = KiroCrewConfig.load()
         readout: Dict[str, Any] = inherited_harness_source(config).as_dict()
         readout["kept_on_kas"] = bots_kept_on_kas(config)
+        readout["inherits_kas"] = [
+            str(crew)
+            for crew in sorted(getattr(config, "agents", {}) or {})
+            if worker_spec_forces_kas(config, str(crew))
+        ]
+        readout["pins"] = crewmate_pins(config)
+        readout["harnesses"] = crewmate_harnesses(config)
         # Each Bot's start is routed by its own pin (``kas_route`` rule 2), so each
         # distinct pin of a Bot on KAS is asked once.
         pins = kas_bot_route_pins(config)
@@ -413,7 +433,8 @@ async def api_acp_backend_recheck(request: web.Request) -> web.Response:
     written into this process's probe cache on every request, so the check is what
     bounds that dict to the ids the build knows.
 
-    The clear happens HERE, inline on the event loop, and only the probe is offloaded.
+    The clear happens HERE, inline on the event loop; the folder scan before it and
+    the probe after it are offloaded.
     Reversing that is a defect rather than a preference: readers on the spawn path
     have no ``await`` between their check and their read, so they are atomic against
     other loop tasks and NOT against a worker thread. See
@@ -453,6 +474,9 @@ async def api_acp_backend_recheck(request: web.Request) -> web.Response:
             {"error": _UNKNOWN_BACKEND_MESSAGE, "code": _CODE_UNKNOWN_BACKEND},
             status=400,
         )
+
+    # Before the clear, so a poll that lands after it reads the new list too.
+    await asyncio.to_thread(rescan_node_all_bin_dirs)
 
     # Windows: a harness installed after this gateway started is on the PATH saved
     # in the registry, not on the one this process copied at start. Its new folders

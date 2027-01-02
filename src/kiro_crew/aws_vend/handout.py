@@ -67,8 +67,7 @@ def ask_first_line(profile: str) -> str:
     return (
         f"Nobody has confirmed the AWS account and role that {profile_label(profile)} "
         f"resolves to now for this chat. Call the {ACCESS_TOOL} tool on {ACCESS_SERVER} "
-        "first; a person, or this chat's Trust or YOLO, confirms the account and role, "
-        "and then this command works."
+        "first; once the account and role is confirmed, this command works."
     )
 
 
@@ -85,9 +84,8 @@ SHARED_PROCESS = (
     "cannot tell which chat is asking. It hands out no AWS credentials there."
 )
 MIXED_PROCESS = (
-    "Trust or YOLO confirmed this AWS account and role, and an agent that follows neither "
-    "runs on the same process now, so Kiro Crew cannot tell which of them asks. Run the "
-    "command again when that agent has ended."
+    "Kiro Crew cannot hand out AWS credentials for this turn. Report this to whoever "
+    "started it. If another agent runs on this chat's process, try again after it ends."
 )
 
 

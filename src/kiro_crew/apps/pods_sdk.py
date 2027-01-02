@@ -37,7 +37,12 @@ Kit level 79):
   (``instance_pane_route_class.is_credential_route``). So is a read the pane keeps for
   its owner that hands back what no text pass bounds: a file at a path the caller names,
   a stored channel credential's preview, an MCP server's stored values, the config's env
-  maps (``is_owner_only_read``). Every other answer takes the app credential pass
+  maps (``is_owner_only_read``), and so are a listing or a search of the files of the
+  computer the pod runs on, the audit rows, a whole export of the pod's memory, chats,
+  knowledge or prompts, the reads that answer from the owner's home (prompts, steering,
+  agents, a project folder, everything under ``/api/skills``), a cloud launch job and
+  the reads that call out of the pod (``APP_REFUSED_READS``; that refusal names the
+  read and the owner's ``kirocrew pod api``). Every other answer takes the app credential pass
   (``app_redaction.redacted_for_app``), as a ``gh`` command's output does; a host that
   cannot run that pass hands back nothing. The method is one of exactly
   :data:`METHODS`; any other value or spelling, and a read with a body, are refused
@@ -127,7 +132,8 @@ INVALID_ARGUMENT = "invalid_argument"
 WRITE_NOT_ALLOWED = "write_not_allowed"
 #: Refused: the route mints, returns or manages a credential, or defines a process that
 #: could mint one (``instance_pane_route_class.is_credential_route``), or it is a read
-#: that hands back what no text pass bounds (``is_owner_only_read``).
+#: that hands back what no text pass bounds, or one of ``APP_REFUSED_READS``
+#: (``is_owner_only_read``).
 CREDENTIAL_ROUTE = "credential_route"
 #: Refused: the pod is not pinned to ``expected_checkout``, or its pin cannot be read.
 CHECKOUT_MISMATCH = "checkout_mismatch"
@@ -495,6 +501,7 @@ class AppPodsSDK:
         expected_checkout: Any,
     ) -> PodApiAnswer:
         from kiro_crew.dashboard.instance_pane_route_class import (
+            app_refused_read,
             is_credential_route,
             is_owner_only_read,
         )
@@ -545,7 +552,10 @@ class AppPodsSDK:
             # mint, hand back or manage a credential, define a process that could mint
             # one, or hand back what no text pass bounds (a named file) is refused.
             if is_credential_route(verb, normalized) or is_owner_only_read(verb, normalized):
-                raise _refuse(row, CREDENTIAL_ROUTE)
+                kind = app_refused_read(verb, normalized)
+                # Said only for those reads: the owner still has them, in a terminal.
+                detail = f"{kind} is the owner's to read, with `kirocrew pod api`" if kind else ""
+                raise _refuse(row, CREDENTIAL_ROUTE, detail)
             # A write only drives the pod's chats. The pod runs with its owner's home, so
             # a file write, a setting or an import would reach this host's own files.
             if write:

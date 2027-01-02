@@ -10,8 +10,8 @@ whose conversation survived, instead of announcing it lost.
 Which restart resumes is the chats' rule, so the two never disagree: a planned
 restart (the dashboard Restart, Slack ``/kirocrew restart``) resumes, a stop
 resumes only when the next start runs another build (an update), a crash writes
-no record and resumes nothing, and a record older than 30 minutes is not this
-start's. A stop and start on the same build therefore keeps runaway runs ended.
+no record (:mod:`kiro_crew.subagent_crash_resume` builds its set), and a record older
+than 30 minutes is not this start's. A stop and start on one build keeps runs ended.
 
 A resumed run CONTINUES its conversation (``continue_conversation_async``, the
 path behind ``spawn_continue``): the session is loaded with every turn and tool
@@ -32,6 +32,7 @@ import json
 import logging
 import math
 import os
+import threading
 import time
 from collections.abc import Iterable
 from pathlib import Path
@@ -44,6 +45,8 @@ from kiro_crew.config.paths import config_dir
 logger = logging.getLogger(__name__)
 
 RECORD_NAME = "resume-subagents-after-restart.json"
+#: What a stop found in that record and this start had still to resume (:func:`write_record`).
+CARRIED_NAME = "resume-subagents-carried-over.json"
 COUNTS_NAME = "subagent-restart-resumes.json"
 #: How many times one conversation is resumed automatically across restarts.
 MAX_AUTOMATIC_RESUMES = 2
@@ -58,13 +61,19 @@ RESUME_TASK = (
     "[system] The gateway restarted while you were working on this task, which "
     "cut your last turn short. Your conversation so far is intact. The last tool "
     "call you started may or may not have finished: check the current state "
-    "before repeating it, and do not redo work that already completed. Continue "
+    "before repeating it, and do not redo work that already completed. An "
+    "approval card that was open is closed now and its call did not run: make "
+    "the call again if you still need it, which asks anew. Continue "
     "the task from where you stopped and finish it."
 )
 
 
 def record_path() -> Path:
     return config_dir() / RECORD_NAME
+
+
+def carried_path() -> Path:
+    return config_dir() / CARRIED_NAME
 
 
 def counts_path() -> Path:
@@ -109,18 +118,58 @@ def running_ids(subagents: Any, resumed_chats: frozenset[str] = frozenset()) -> 
     return sorted(ids)
 
 
-def write_record(ids: list[str], *, stop: bool, build: str) -> None:
+def write_record(ids: list[str], *, stop: bool, build: str, owed: bool = False) -> None:
     """Record *ids* for the next start. With none, an earlier record is left alone.
 
     A stop that finds no run, for example one that ends a start before its
     reconciliation took the restart's record, must not delete what that restart
     left: the record is taken once and bounded by its age, so it never acts twice.
+    *owed* says that this start has not taken its record yet. The runs it still had to
+    resume are then carried over, each judged by what cut it: into a restart's record,
+    which resumes on any build, beside a planned restart's own runs, or on their own
+    (:func:`carried_path`) beside the runs a stop cuts.
     """
     path = record_path()
     if not ids:
         return
+    found = _read_json(path) if owed else None
+    if found is not None and _resumes(*found, build=build):
+        if stop:
+            _carry_over(_ids_of(found[1]), found[0], build)
+        else:
+            ids = sorted({*_ids_of(found[1]), *ids})
     record = {"ids": ids, "kind": "stop" if stop else "restart", "build": build}
     atomic_write(path, json.dumps(record), restrict_to_owner=True)
+
+
+def _carry_over(ids: list[str], since: float, build: str) -> None:
+    """Keep *ids*, cut at *since*, for the next start on any build. BLOCKING."""
+    path = carried_path()
+    before = _read_json(path)
+    if before is not None and _resumes(*before, build=build):
+        ids = [*_ids_of(before[1]), *ids]
+        since = min(since, before[0])
+    record = {"ids": sorted(set(ids)), "kind": "restart", "build": build}
+    atomic_write(path, json.dumps(record), restrict_to_owner=True)
+    os.utime(path, (since, since))
+
+
+def _ids_of(record: object) -> list[str]:
+    ids = record.get("ids") if isinstance(record, dict) else None
+    return [i for i in ids if isinstance(i, str) and i] if isinstance(ids, list) else []
+
+
+def _resumes(mtime: float, record: object, *, build: str, now: float | None = None) -> bool:
+    """Whether a start on *build* resumes the runs *record* names."""
+    from kiro_crew.dashboard.restart_resume import record_resumes
+
+    if not isinstance(record, dict) or record.get("kind") not in ("restart", "stop"):
+        return False
+    stop_build = None
+    if record["kind"] == "stop":
+        recorded_build = record.get("build")
+        stop_build = recorded_build if isinstance(recorded_build, str) else ""
+    return record_resumes(mtime, stop_build=stop_build, build=build, now=now)
 
 
 def _read_json(path: Path) -> tuple[float, object] | None:
@@ -145,7 +194,10 @@ def take_record(build: str, *, now: float | None = None) -> frozenset[str]:
     not the build that stopped. Never raises: a record that cannot be read or
     deleted resumes nothing.
     """
-    path = record_path()
+    return _take(record_path(), build, now) | _take(carried_path(), build, now)
+
+
+def _take(path: Path, build: str, now: float | None) -> frozenset[str]:
     try:
         found = _read_json(path)
         if found is None:
@@ -154,23 +206,9 @@ def take_record(build: str, *, now: float | None = None) -> frozenset[str]:
     except OSError:
         logger.warning("Could not take the sub-agent resume record", exc_info=True)
         return frozenset()
-    mtime, record = found
-    if not isinstance(record, dict):
+    if not _resumes(*found, build=build, now=now):
         return frozenset()
-    from kiro_crew.dashboard.restart_resume import record_resumes
-
-    kind, recorded_build = record.get("kind"), record.get("build")
-    if kind not in ("restart", "stop"):
-        return frozenset()
-    stop_build = None
-    if kind == "stop":
-        stop_build = recorded_build if isinstance(recorded_build, str) else ""
-    if not record_resumes(mtime, stop_build=stop_build, build=build, now=now):
-        return frozenset()
-    ids = record.get("ids")
-    if not isinstance(ids, list):
-        return frozenset()
-    return frozenset(i for i in ids if isinstance(i, str) and i)
+    return frozenset(_ids_of(found[1]))
 
 
 async def take_for_boot() -> frozenset[str]:
@@ -185,6 +223,12 @@ async def take_for_boot() -> frozenset[str]:
     except Exception:
         logger.warning("Reading the sub-agent resume record failed", exc_info=True)
         return frozenset()
+
+
+#: Held over each read and each read-modify-write of the counts file: the boot sweep and
+#: the crash wake write it from worker threads at once, and two unlocked writers would
+#: each write back what they read and lose the other's count.
+_COUNTS_LOCK = threading.Lock()
 
 
 def _load_counts(now: float) -> dict[str, dict[str, float]]:
@@ -208,13 +252,19 @@ def _load_counts(now: float) -> dict[str, dict[str, float]]:
     return kept
 
 
-def resumes_so_far(conversation: str, *, now: float | None = None) -> int:
-    """How many times *conversation* was resumed automatically in the last day."""
+def resumes_so_far(
+    conversation: str, *, now: float | None = None, spent: int = MAX_AUTOMATIC_RESUMES
+) -> int:
+    """How many times *conversation* was resumed automatically in the last day.
+
+    *spent* is what an unreadable file answers: the cap of the caller's key.
+    """
     try:
-        entry = _load_counts(time.time() if now is None else now).get(conversation)
+        with _COUNTS_LOCK:
+            entry = _load_counts(time.time() if now is None else now).get(conversation)
     except OSError:
         # An unreadable count must not open the cap: read it as spent.
-        return MAX_AUTOMATIC_RESUMES
+        return spent
     return int(entry["count"]) if entry else 0
 
 
@@ -222,11 +272,12 @@ def note_resumes(conversations: Iterable[str], *, now: float | None = None) -> b
     """Count one more automatic resume for each of *conversations*. False when not written."""
     current = time.time() if now is None else now
     try:
-        counts = _load_counts(current)
-        for conversation in conversations:
-            prior = counts.get(conversation, {}).get("count", 0)
-            counts[conversation] = {"count": int(prior) + 1, "at": current}
-        atomic_write(counts_path(), json.dumps(counts), restrict_to_owner=True)
+        with _COUNTS_LOCK:
+            counts = _load_counts(current)
+            for conversation in conversations:
+                prior = counts.get(conversation, {}).get("count", 0)
+                counts[conversation] = {"count": int(prior) + 1, "at": current}
+            atomic_write(counts_path(), json.dumps(counts), restrict_to_owner=True)
     except OSError:
         logger.warning("Could not write the sub-agent resume counts", exc_info=True)
         return False

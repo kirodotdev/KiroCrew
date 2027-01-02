@@ -101,7 +101,7 @@ export const LOCATIONS = {
       },
     ],
   },
-  // The bell's inbox (NotificationInbox), drawn in the feed's place only while
+  // The inbox (NotificationInbox), drawn in the feed's place in both hosts only while
   // Smart notification is on: the list of what waits on the person.
   'notifications.inbox.list': {
     kind: 'list',
@@ -110,9 +110,28 @@ export const LOCATIONS = {
       en: ['what is waiting on me', 'pending approvals', 'questions waiting for me', 'answer from the bell'],
       'zh-CN': ['等我处理的事', '待审批', '等我回答的问题'],
     },
+    // The bell only: it is the one place the guide leads to (a second placement would
+    // leave it no single plan), and the page draws the same list.
     placements: [{
       surface: 'shell', parent: 'shell.notifications', entry: 'content',
       requires: [{ kind: 'condition', id: 'smart_notification_on' }],
     }],
+  },
+  'notifications.inbox.clear-all': {
+    kind: 'button',
+    terms: {
+      en: ['delete all notifications', 'clear what is waiting on me', 'empty the inbox'],
+      'zh-CN': ['删除所有通知', '清空通知', '清空收件箱'],
+    },
+    placements: [
+      {
+        surface: 'shell', parent: 'shell.notifications', entry: 'menu',
+        requires: [{ kind: 'condition', id: 'smart_notification_on' }],
+      },
+      {
+        surface: 'notifications', parent: 'page.notifications', entry: 'toolbar',
+        requires: [{ kind: 'condition', id: 'smart_notification_on' }],
+      },
+    ],
   },
 } as const satisfies UiLocationArea

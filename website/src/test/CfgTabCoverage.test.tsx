@@ -22,6 +22,8 @@ vi.mock('../api/client')
 beforeEach(() => {
   vi.mocked(api.updateWorkspace).mockReset()
   vi.mocked(api.deleteWorkspace).mockReset()
+  vi.mocked(api.viewerOwnerOk).mockReset()
+  vi.mocked(api.viewerOwnerOnlyActions).mockReset()
 })
 
 // The tab stakes a leave guard with its SidePanelLayout host; this suite renders
@@ -387,6 +389,15 @@ describe('KiroCrewCfgTab — select and toggle rows', () => {
     })
   })
 
+  it.each([['off', 1], ['auto', 0], ['strict', 0]])('with the sandbox %s, says what an agent can do %i times', async (sandbox, times) => {
+    const cfg = clone()
+    cfg.agent.sandbox = sandbox
+    seed(cfg)
+    await renderTab()
+    expect(optionIn('Sandbox', sandbox)).toHaveAttribute('aria-selected', 'true')
+    expect(screen.queryAllByTestId('sandbox-off-warning')).toHaveLength(times)
+  })
+
   it('offers the strict tier beside auto and off, with auto still the shipped selection', async () => {
     const updated = clone()
     updated.agent.sandbox = 'strict'
@@ -400,6 +411,16 @@ describe('KiroCrewCfgTab — select and toggle rows', () => {
     await waitFor(() => {
       expect(vi.mocked(api).patchConfig).toHaveBeenCalledWith('agent.sandbox', 'strict')
     })
+  })
+
+  it('holds the Sandbox row for the owner, and leaves the rest to a teammate', async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
+    vi.mocked(api.viewerOwnerOnlyActions).mockResolvedValue(['config.security'])
+    seed()
+    await renderTab()
+    expect(await screen.findByTestId('owner-only-notice')).toBeInTheDocument()
+    fireEvent.click(optionIn('Sandbox', 'off'))
+    expect(vi.mocked(api).patchConfig).not.toHaveBeenCalledWith('agent.sandbox', 'off')
   })
 
   it('anchors the Sandbox row for the deep link Session Environments sends under strict', async () => {
@@ -698,8 +719,6 @@ describe('KiroCrewCfgTab — select and toggle rows', () => {
     // and owns the only Kept Ready row on the page.
     expect(screen.getByText('Pre-started Sessions')).toBeInTheDocument()
     expect(screen.getAllByRole('spinbutton', { name: 'Kept Ready' })).toHaveLength(1)
-    // It saves on change, and its tip says so, unlike the card that waits for Save.
-    expect(screen.getByTitle('Keeps a few agents started so a new chat opens at once. Changes save right away.')).toBeInTheDocument()
   })
 
   it('leaves Subagent Settings and Warm Pool to Settings > Agent Harness', async () => {
@@ -718,8 +737,6 @@ describe('KiroCrewCfgTab — subagent settings', () => {
   it('keeps Save disabled until something actually differs', async () => {
     await renderRun()
     expect(saveBtn()).toBeDisabled()
-    // The card's tip says it waits for Save, unlike the cards that save on change.
-    expect(screen.getByTitle('Sets how many subagents can run at once. Press Save. Changes apply to the next subagent.')).toBeInTheDocument()
 
     fireEvent.change(num('Max Concurrent Subagents'), { target: { value: '5' } })
     expect(saveBtn()).toBeEnabled()

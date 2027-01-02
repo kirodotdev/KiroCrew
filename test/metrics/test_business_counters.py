@@ -297,6 +297,7 @@ class TestCallSitesAreWired:
         "MCP_RECONNECTS": "mcp_gateway/daemon/connection.py",
         "APPROVAL_DECISIONS": "hook_runtime/hook_types.py",
         "ADAPTIVE_DECISIONS": "adaptive/controller.py",
+        "SHARED_CREW_START_NOW": "shared_crew/admission_start_now.py",
         "SUBAGENT_DEPENDENCY_WAITS": "subagent_manager/run_yields.py",
         # Overload-resilience series (RFC §10). Sampled ones are emitted by the
         # structured health sampler; the recovery ones by the ladder; the
@@ -456,6 +457,8 @@ class TestWebhookRequests:
             "rejected_capacity",
             "unauthorized",
             "disabled",
+            "delivered",
+            "undelivered",
         ],
     )
     def test_each_recorded_outcome_is_exactly_one_increment(self, rec, store, outcome):

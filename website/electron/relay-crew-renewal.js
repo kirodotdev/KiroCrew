@@ -193,6 +193,17 @@ function createRelayCrewRenewal({ endpointId, mint, holder, onOutcome, log, rand
       hidden = !!h;
       if (!hidden && parked && !stopped) { parked = false; runMint(); }
     },
+    /** The dashboard's bell reads this Crew while its pane is hidden: renewal does not
+     *  park, and a parked one mints first. Resolves whether a token is there to use. */
+    async keepFresh() {
+      if (stopped) return false;
+      hiddenRenewals = 0;
+      // A mint already running may be replacing a token that has run out.
+      if (inFlight) return (await inFlight).ok;
+      if (!parked) return true;
+      parked = false;
+      return (await runMint()).ok;
+    },
     stop: () => finish(OUTCOME.STOPPED),
     isStopped: () => stopped,
   };

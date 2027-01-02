@@ -6,7 +6,7 @@ const {
   gatewayStillRunningError,
   markUserStop,
 } = require("../../gateway-stop");
-const { windowsProcessCommand, windowsTaskkill, windowsTaskkillTree } = require("../../windows-port");
+const { windowsTaskkillTree } = require("../../windows-port");
 const { waitForServiceRebind, waitForProcessExit } = require("../../gateway-recovery");
 const { secretCandidates } = require("../../home-dir");
 
@@ -20,9 +20,9 @@ const ADOPTED_UPDATE_STOP_TIMEOUT_MS = 30_000;
  * Stopping the gateway: the graceful stop of the child this app spawned (on
  * quit and before an update), the pre-update stop of an adopted gateway that
  * runs from this app's own bundle, and the two tree kills -- the Windows one
- * the graceful stop uses, with timeouts tightened to fit the shutdown
- * deadline, and the wedge kill (a descendant sweep on POSIX, a taskkill /T of
- * the spawned child on Windows, with no command-line identity read).
+ * the graceful stop uses, bounded to fit the shutdown deadline, and the wedge
+ * kill (a descendant sweep on POSIX, a taskkill /T on Windows). On Windows both
+ * act on the live spawned child, with no command-line identity read.
  *
  * Which occasion gets which stop is the supervisor's call. The graceful stop
  * clears the child slots once the child is gone.
@@ -61,7 +61,6 @@ function createShutdown({
   runGatewayStop,
   posixDescendantPids,
   psCommand,
-  isTrustedWindowsGatewayCommand,
   windowsTaskkillTreeFn = windowsTaskkillTree,
 }) {
   // The command a refused update names for stopping the adopted gateway by
@@ -93,21 +92,24 @@ function createShutdown({
   // that flag, while the child this app spawned is still live, and awaits both.
   let stopInFlight = null;
   let restartSent = false;
+  // The data home at the moment of the call: the gateway publishes its listener
+  // entries there.
+  const currentHome = () => path.dirname(secretCandidates({ env: processObj.env, path })[0]);
   async function stopGatewayGracefully(options = {}) {
     if (stopInFlight) {
       if (options.userStop && getGatewayOwnership() === "spawned") {
-        markUserStop({ kirocrewHome: path.dirname(secretCandidates()[0]), fsMod: fs, pathMod: path });
+        markUserStop({ kirocrewHome: currentHome(), fsMod: fs, pathMod: path });
       }
       const gateway = getGatewayProcess();
       if (options.restart && !restartSent && gateway && gateway.exitCode === null) {
         restartSent = true;
         const told = postShutdown({
           backendUrl: BACKEND_URL,
-          kirocrewHome: path.dirname(secretCandidates()[0]),
+          kirocrewHome: currentHome(),
           httpMod: http,
           fsMod: fs,
           pathMod: path,
-          restart: true,
+          restart: options.restart,
         });
         return Promise.all([stopInFlight, told.catch(() => false)]).then(() => {});
       }
@@ -118,35 +120,40 @@ function createShutdown({
     return stopInFlight;
   }
 
-  async function stopGatewayOnce({ timeoutMs = 15000, userStop = false, restart = false } = {}) {
+  async function stopGatewayOnce({
+    timeoutMs = 15000, userStop = false, restart = false, onAccepted = () => {},
+  } = {}) {
     const gateway = getGatewayProcess();
     if (!gateway || gateway.exitCode !== null) {
       // The gateway this app spawned is already gone (a crash not yet relaunched,
       // its child cleared): a Quit is still a stop the user chose, so its next boot
       // ends the grants. An adopted or remote gateway is not this Quit's to end.
       if (userStop && getGatewayOwnership() === "spawned") {
-        markUserStop({ kirocrewHome: path.dirname(secretCandidates()[0]), fsMod: fs, pathMod: path });
+        markUserStop({ kirocrewHome: currentHome(), fsMod: fs, pathMod: path });
       }
       setGatewayProcess(null);
       setSpawnedExecutablePaths([]);
       return;
     }
     glog("Stopping gateway gracefully...");
-    // Resolve the home at call time: the gateway publishes its listener entries
-    // there. postShutdown sends only the entry for the listener BACKEND_URL
-    // dials, never the home-wide `.local_secret`.
-    const currentHome = path.dirname(secretCandidates()[0]);
+    // postShutdown sends only the entry for the listener BACKEND_URL dials,
+    // never the home-wide `.local_secret`.
     await stopGatewayProcessGracefully(gateway, {
       backendUrl: BACKEND_URL,
-      kirocrewHome: currentHome,
+      kirocrewHome: currentHome(),
       timeoutMs,
       userStop,
       restart,
-      // 3s PowerShell + 2s WMIC + 5s taskkill fits inside this stop's own hard
-      // deadline, 18s (timeoutMs, 15s by default, plus the 3s safety net in
-      // gateway-stop.js). The tree sweep is awaited because taskkill can emit
+      onAccepted,
+      platform: processObj.platform,
+      // No command-line identity read, for the reason killGatewayProcessTree
+      // gives: gateway-stop.js calls this only while the child is live. The
+      // moment between that check and taskkill is no longer than the one the
+      // read left between its own answer and taskkill. 5s fits inside this stop's
+      // own hard deadline, 18s (timeoutMs, 15s by default, plus the 3s safety net
+      // in gateway-stop.js). The tree sweep is awaited because taskkill can emit
       // the parent's exit while descendants are still being reaped.
-      killTreeFn: killGatewayTreeOnWindowsBounded,
+      killTreeFn: (pid) => windowsTaskkillTreeFn(pid, { timeoutMs: 5000 }),
       log: glog,
       // POSIX: the child may be a launcher shim that forked the gateway. These
       // let the stop find and stop that gateway once the shim is gone.
@@ -199,7 +206,7 @@ function createShutdown({
     // listener BACKEND_URL dials, never the home-wide `.local_secret`.
     let accepted = await postShutdown({
       backendUrl: BACKEND_URL,
-      kirocrewHome: path.dirname(secretCandidates()[0]),
+      kirocrewHome: currentHome(),
       httpMod: http,
       fsMod: fs,
       pathMod: path,
@@ -243,17 +250,6 @@ function createShutdown({
       throw gatewayStillRunningError(PORT, adoptedGatewayStopCommand());
     }
     glog(`update: no gateway from this app's bundle holds :${PORT}`);
-  }
-
-  function killGatewayTreeOnWindowsBounded(pid) {
-    return windowsTaskkill(pid, {
-      isTrustedCommand: isTrustedWindowsGatewayCommand,
-      getCommandFn: (probePid) => windowsProcessCommand(probePid, {
-        powershellTimeoutMs: 3000,
-        wmicTimeoutMs: 2000,
-      }),
-      timeoutMs: 5000,
-    });
   }
 
   // Wedge recovery has no graceful endpoint: the loop serving it is frozen.

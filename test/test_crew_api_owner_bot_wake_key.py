@@ -98,10 +98,10 @@ async def test_a_refusal_after_the_record_is_written_frees_the_key(
     wakes = owner_wake.wakes_of(world.state)
     limit = owner_wake.app_bot_wake.MAX_PENDING_REFS
 
-    def refusing(*bot: str) -> bool:
+    async def refusing(*asked: Any) -> bool:
         if refusal == "changed":
             return False
-        admit(*bot)
+        await admit(*asked)
         if refusal == "stopping":
             wakes.stopping = True
         return True
@@ -152,25 +152,11 @@ async def test_a_request_the_stop_cancelled_is_not_run_again(
     """Cancelled before the ref waits (``_admit``) and after (the audit row)."""
     name = "_audit_soon" if queued else "_admit"
     _fail(monkeypatch, owner_wake, name, asyncio.CancelledError())
+    assert await _send(world, KEY) != 202
     if queued:
-        assert await _send(world, KEY) != 202
         await world.started()
         world.end()
         await world.over()
-    else:
-        # ``_admit`` runs on a thread, which cannot raise a cancellation into the handler.
-        async def cancelled(*args: Any) -> bool:
-            raise asyncio.CancelledError
-
-        real = asyncio.to_thread
-
-        async def to_thread(func: Any, *args: Any, **kwargs: Any) -> Any:
-            if func is owner_wake._admit:
-                return await cancelled()
-            return await real(func, *args, **kwargs)
-
-        monkeypatch.setattr(owner_wake.asyncio, "to_thread", to_thread)
-        assert await _send(world, KEY) != 202
     if restart:
         _restart(world)
     status, body, _ = await world.wake(headers=KEY)

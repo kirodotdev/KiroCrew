@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING
 
 from kiro_crew import cron_inflight, host_timezone, shutdown_event
 from kiro_crew.cron_service.model import CronJob
-from kiro_crew.cron_service.schedule import _TIMER_POLL_SECS, next_wake_secs
+from kiro_crew.cron_service.schedule import _TIMER_POLL_SECS, next_wake_secs, routine_time
 from kiro_crew.cron_service.service.stall_breaker import _cut_unsettled
 from kiro_crew.cron_service.store import CronStoreBusy
 from kiro_crew.cron_service.store_location import CronStoreMigrationError
@@ -202,6 +202,16 @@ def _reread_store(service: CronService) -> None:
         logger.warning("Cron timer tick: store re-read failed, using in-memory snapshot: %s", exc)
 
 
+def _fires_at_critical(job: CronJob) -> bool:
+    """Whether a due *job* fires while host memory is critical.
+
+    A cron-expression job is due only in its minute, so holding it would lose it. A
+    reminder (``notify_only``) sends its text and starts no agent, so holding it saves
+    no memory and only brings it late.
+    """
+    return job.schedule.kind == "cron" or job.notify_only
+
+
 async def _on_timer(self: CronService) -> None:
     """Fire due jobs as independent tasks (non-blocking).
 
@@ -246,7 +256,8 @@ async def _on_timer(self: CronService) -> None:
         # firings (verdict computed off-loop). Deferral is stateless: those
         # kinds stay due, so they fire on the first admitted tick. A
         # cron-expression job is due only in its minute and would be lost, so
-        # it runs anyway. Manual runs skip this scan. Fails open on unknown
+        # it runs anyway, and so does a reminder, which starts no agent.
+        # Manual runs skip this scan. Fails open on unknown
         # posture; the INFO log fires once per episode, then every 15 minutes.
         decision = await asyncio.to_thread(seams.admission_check)
 
@@ -275,15 +286,15 @@ async def _on_timer(self: CronService) -> None:
         ]
 
         if not decision.admitted:
-            deferred = [j for j in due if j.schedule.kind != "cron"]
-            due = [j for j in due if j.schedule.kind == "cron"]
+            deferred = [j for j in due if not _fires_at_critical(j)]
+            due = [j for j in due if _fires_at_critical(j)]
             now_mono = seams.time.monotonic()
             if not self._admission_deferring:
                 self._admission_deferring = True
                 self._admission_last_log = now_mono
                 logger.info(
                     "Cron: deferring interval/one-shot firings (%d deferred "
-                    "this tick; cron-expression jobs run normally) — %s "
+                    "this tick; cron-expression jobs and reminders run normally) — %s "
                     "(re-logged every 15 min while the episode lasts)",
                     len(deferred),
                     decision.reason,
@@ -316,6 +327,7 @@ async def _on_timer(self: CronService) -> None:
         # by it: see _run_job_isolated.
         for j in due:
             claim = self._claim_run(j.id, "scheduled")
+            claim.due_at = routine_time(j, now, since)
             claim.task = asyncio.create_task(self._run_job_isolated(j, claim))
     finally:
         self._on_timer_running = False

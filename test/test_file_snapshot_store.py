@@ -187,6 +187,28 @@ def test_the_least_recently_used_side_is_evicted_to_fit_the_budget(
     assert sum(p.stat().st_size for p in store.iterdir()) <= 3 * _MB
 
 
+def test_an_older_side_that_cannot_be_removed_never_costs_the_side_just_stored(
+    store: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows refuses to delete a blob a reader holds open."""
+    monkeypatch.setattr(blob_store, "budget_bytes", lambda: 3 * _MB)
+    held = blob_store.put_text(_text(2 * _MB, "held"))
+    assert held
+    os.utime(store / held, (1000, 1000))
+    real_unlink = os.unlink
+
+    def refuse_held(path: object, *args: object, **kwargs: object) -> None:
+        if Path(str(path)).name == held:
+            raise PermissionError(13, "held open by a reader", str(path))
+        real_unlink(path, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(blob_store.os, "unlink", refuse_held)
+    newer = blob_store.put_text(_text(2 * _MB, "newer"))
+    assert newer is not None
+    assert blob_store.open_blob(newer) is not None
+    assert sorted(p.name for p in store.iterdir()) == sorted([held, newer])
+
+
 def test_reading_a_side_makes_it_the_last_to_go(store: Path) -> None:
     a, b = blob_store.put_text(_text(_MB, "a")), blob_store.put_text(_text(_MB, "b"))
     assert a and b

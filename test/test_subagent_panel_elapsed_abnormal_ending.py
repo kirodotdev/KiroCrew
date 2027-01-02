@@ -40,7 +40,9 @@ def _started_ago(agent_root, agent_id: str, seconds: float):
     create_agent_folder(agent_id, task="audit the repo", parent_session="dashboard:chat-1")
     folder = agent_root / agent_id
     state = json.loads((folder / "state.json").read_text(encoding="utf-8"))
-    state["started"] = time.time() - seconds
+    # A whole even second: a stamp counted from it in even seconds is stored as it is
+    # by a volume that keeps mtimes in one- or two-second steps.
+    state["started"] = (time.time() - seconds) // 2 * 2
     (folder / "state.json").write_text(json.dumps(state), encoding="utf-8")
     return folder, state["started"]
 

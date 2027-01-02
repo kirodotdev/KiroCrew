@@ -939,7 +939,7 @@ class TestSpawnSubAgentsFailedChildTranscript:
         own = [c for c in final if c["source"] == "mcp_core"]
         assert len(own) == 1 and own[0]["outcome"] == "partial"
         assert own[0]["metadata"] == {
-            "spawned": 1, "completed": 0, "still_running": 0, "errored": 1,
+            "spawned": 1, "completed": 0, "still_running": 0, "errored": 1, "stopped": 0,
         }
         generic = [c for c in final if c["source"] == "mcp"]
         assert len(generic) == 1 and generic[0]["outcome"] == "completed"

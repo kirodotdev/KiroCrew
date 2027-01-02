@@ -45,12 +45,18 @@ from dataclasses import dataclass, field
 from itertools import chain
 from typing import Any, NamedTuple
 
+from kiro_crew.clear_command import CONVERSATION_RESET_KIND, CONVERSATION_RESET_ROLE
 from kiro_crew.constants import (
     _TRAILING_CONTROL_LINES_RE,
     OPTIONS_RE_LINE,
     _in_open_fence,
     _is_string_tag_line,
 )
+from kiro_crew.dashboard.gateway_notice import (
+    GATEWAY_NOTICE_BOT_CHAT_NOT_SAVED,
+    GATEWAY_NOTICE_CHAT_NOT_SAVED,
+)
+from kiro_crew.dashboard.run_yourself_fence import RUN_YOURSELF_LANG
 from kiro_crew.dashboard.slot_buffers import OPTION_ACTION_META_KEY, OPTION_ACTION_NOTE
 from kiro_crew.dashboard.system_notices import (
     is_file_changes_row,
@@ -60,6 +66,7 @@ from kiro_crew.dashboard.system_notices import (
     is_turn_row,
 )
 from kiro_crew.messaging.alternation_echo import is_stored_echo_row
+from kiro_crew.messaging.steer_ack import close_open_ack, strip_steering_acks
 from kiro_crew.option_marker_scan import option_labels
 from kiro_crew.preview_text import hidden_invisible_assistant_row
 
@@ -139,6 +146,9 @@ class RowSummary(NamedTuple):
     #: notice or a restart's Trust row.
     last_unread_ts: str = ""
     unread_failed: bool = False
+    #: The newest reply's time, when it may hand the owner a command; the owner's views of the
+    #: list read which (``run_yourself_fence``). Nothing of the reply is kept here.
+    run_yourself_ts: str | None = None
 
 
 def is_option_note_row(row: Any) -> bool:
@@ -360,6 +370,19 @@ def is_posted_note_row(row: Any) -> bool:
 #: A ``cls`` class list splits on ASCII whitespace only, as the DOM's does.
 _CLASS_LIST_SPLIT_RE = re.compile(r"[\t\n\f\r ]+")
 
+_NOT_SAVED_NOTICES = (GATEWAY_NOTICE_CHAT_NOT_SAVED, GATEWAY_NOTICE_BOT_CHAT_NOT_SAVED)
+
+
+def _nobody_wrote(role: object, meta: object) -> bool:
+    """A bookkeeping row that counts as neither activity nor unread."""
+    return is_restart_notice(role, meta) or (
+        isinstance(meta, dict)
+        and (
+            meta.get("notice") in _NOT_SAVED_NOTICES
+            or (role == CONVERSATION_RESET_ROLE and meta.get("kind") == CONVERSATION_RESET_KIND)
+        )
+    )
+
 
 def summarize_rows(
     rows: Sequence[Any],
@@ -397,7 +420,7 @@ def summarize_rows(
             message.get("ts", "")
             for message in reversed(rows)
             if message.get("role") not in transient_roles
-            and not is_restart_notice(message.get("role"), message.get("meta"))
+            and not _nobody_wrote(message.get("role"), message.get("meta"))
         ),
         "",
     )
@@ -405,6 +428,7 @@ def summarize_rows(
     has_options = False
     options_ts = ""
     options: list[str] = []
+    run_yourself_ts: str | None = None
     prompt_preview = ""
     last_conv_role = ""
     # When the session last moved: the newest durable row of any role that is
@@ -436,10 +460,11 @@ def summarize_rows(
             continue
         role = message.get("role")
         msg_meta = message.get("meta") or {}
-        # A boot's row about the chat's Trust: nobody wrote in the chat, so it is
-        # neither activity nor unread, and no other field reads a system row.
+        # A boot's row about the chat's Trust, or the line that says the chat is not
+        # saved: nobody wrote in the chat, so it is neither activity nor unread, and
+        # no other field reads such a row.
         # ``last_ts`` above still counts it, so the unread watermark covers it.
-        if is_restart_notice(role, msg_meta):
+        if _nobody_wrote(role, msg_meta):
             continue
         notice = is_system_notice(role, msg_meta)
         if role == "nudge" and not found_conv and not notice:
@@ -488,11 +513,16 @@ def summarize_rows(
                     found_conv = True
                     last_conv_role = role
                     if role == "assistant" and not cycle_after_reply and not note_answered:
+                        # A workflow's report is kept under this role too, and hands nothing over.
+                        if RUN_YOURSELF_LANG in text and is_speech_row(
+                            role, text, msg_meta, variants=message.get("variants")
+                        ):
+                            run_yourself_ts = str(message.get("ts") or "")
                         options = parse_options(text)
                         has_options = bool(options)
                         if has_options:
                             options_ts = str(message.get("ts") or "")
-                            stripped = redact(strip_options(text))
+                            stripped = redact(strip_steering_acks(strip_options(text)).strip())
                             prompt_preview = (
                                 stripped[:240] + "…" if len(stripped) > 240 else stripped
                             )
@@ -500,7 +530,9 @@ def summarize_rows(
                     # Stripped, redacted and cut by the caller, which strips
                     # before redacting so markdown cannot split a credential
                     # signature and then rejoin it on the wire.
-                    last_msg = last_message_preview(text)
+                    last_msg = last_message_preview(
+                        close_open_ack(text, choices_out=True) if role == "assistant" else text
+                    )
         elif not last_msg and is_posted_note_row(message):
             # Preview text only: a note is not the agent speaking, so it moves
             # neither ``last_conv_role`` nor the options ask.
@@ -525,6 +557,7 @@ def summarize_rows(
         last_reply_ts=last_reply_ts,
         last_unread_ts=last_unread_ts,
         unread_failed=unread_failed,
+        run_yourself_ts=run_yourself_ts,
     )
 
 

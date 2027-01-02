@@ -100,6 +100,9 @@ from kiro_crew.artifact_store import (  # noqa: F401 - loads owner
     dashboard_refresh as _dashboard_refresh,
 )
 from kiro_crew.artifact_store import (  # noqa: F401 - loads owner
+    dashboard_summaries as _dashboard_summaries,
+)
+from kiro_crew.artifact_store import (  # noqa: F401 - loads owner
     dashboard_widgets as _dashboard_widgets,
 )
 from kiro_crew.artifact_store import records as _records

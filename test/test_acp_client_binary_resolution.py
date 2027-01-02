@@ -507,8 +507,7 @@ class TestSelfServedCommand:
             and ACP_BACKEND_LAUNCH[backend].install_command.startswith("npm i -g ")
         }
         assert {ACP_BACKEND_COPILOT, ACP_BACKEND_OPENCODE} <= set(npm_rows)
-        # Strands keeps its launcher: on Windows it lets the launcher pick its Node
-        # (``pi_node.choose_pi_node``).
+        # Strands has its own mapping, the one pi uses (``pi_node.choose_pi_node``).
         assert sorted(b for b, row in npm_rows.items() if not row.npm_bin_entries) == [
             ACP_BACKEND_STRANDS
         ]
@@ -921,6 +920,8 @@ class TestResolveKiroBinEnvOverride:
             "strip_python_env": True,
             "is_kiro_cli": True,
             "forward_ssh_auth_sock_out": [sys.platform != "win32"],
+            # Where the wrap reports the tier it built; this stand-in reports none.
+            "applied_tier_out": [],
             **({} if sys.platform == "win32" else {"forward_ssh_auth_sock": True}),
             # The session folder, whose project MCP files the wrap seals.
             "project_folder": str(client._work_dir),

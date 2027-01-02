@@ -1,93 +1,6 @@
 {
   "reason": "Test files whose tests carried a mock answer into later tests when the carried-mock-answer ratchet landed. Remove an entry once its file keeps the answer per test.",
   "files": {
-    "src/apps/aws-control/AwsControlPage.test.tsx": [
-      "awsControlApi.accounts",
-      "awsControlApi.reconnectPlan",
-      "awsControlApi.registerProfiles",
-      "awsControlApi.unregisterProfiles"
-    ],
-    "src/apps/aws-control/ConsoleView.test.tsx": [
-      "awsControlApi.costs",
-      "awsControlApi.drive",
-      "awsControlApi.driveBootstrapConfirm",
-      "awsControlApi.driveBootstrapPreview",
-      "awsControlApi.iamPolicy",
-      "awsControlApi.reconnectPlan",
-      "copyCode"
-    ],
-    "src/apps/aws-control/DrivePage.backup.test.tsx": [
-      "awsControlApi.backup",
-      "awsControlApi.backupNightly",
-      "awsControlApi.backupRestore",
-      "awsControlApi.backupRun",
-      "awsControlApi.installLabel",
-      "awsControlApi.shareForget",
-      "awsControlApi.shares"
-    ],
-    "src/apps/aws-control/DrivePage.errorSurfaces.test.tsx": [
-      "awsControlApi.backup",
-      "awsControlApi.backupNightly",
-      "awsControlApi.backupNightlySessions",
-      "awsControlApi.backupRestore",
-      "awsControlApi.driveDelete",
-      "awsControlApi.driveList",
-      "awsControlApi.driveShare",
-      "awsControlApi.shareForget",
-      "awsControlApi.shares"
-    ],
-    "src/apps/aws-control/DrivePage.fileActions.test.tsx": [
-      "awsControlApi.driveDelete",
-      "awsControlApi.driveDownload",
-      "awsControlApi.driveFolderDelete",
-      "awsControlApi.driveList",
-      "awsControlApi.driveMove",
-      "awsControlApi.driveSearch",
-      "awsControlApi.driveShare",
-      "awsControlApi.driveUpload",
-      "awsControlApi.library"
-    ],
-    "src/apps/aws-control/DrivePage.library.test.tsx": [
-      "awsControlApi.driveDelete",
-      "awsControlApi.driveList",
-      "awsControlApi.driveShare",
-      "awsControlApi.library",
-      "awsControlApi.libraryPush",
-      "awsControlApi.libraryRemove"
-    ],
-    "src/apps/aws-control/DrivePage.libraryFocus.test.tsx": [
-      "awsControlApi.libraryPush"
-    ],
-    "src/apps/aws-control/DrivePage.loadMoreFocus.test.tsx": [
-      "awsControlApi.driveList",
-      "awsControlApi.library"
-    ],
-    "src/apps/aws-control/DrivePage.previewSearch.test.tsx": [
-      "awsControlApi.driveDelete",
-      "awsControlApi.driveDownload",
-      "awsControlApi.driveList",
-      "awsControlApi.driveMove",
-      "awsControlApi.drivePreview",
-      "awsControlApi.driveSearch"
-    ],
-    "src/apps/aws-control/DrivePage.test.tsx": [
-      "awsControlApi.backup",
-      "awsControlApi.backupRun",
-      "awsControlApi.driveDelete",
-      "awsControlApi.driveDownload",
-      "awsControlApi.driveFolderCreate",
-      "awsControlApi.driveFolderDelete",
-      "awsControlApi.driveList",
-      "awsControlApi.driveShare",
-      "awsControlApi.driveUpload",
-      "awsControlApi.shares"
-    ],
-    "src/apps/aws-control/DrivePage.viewState.test.tsx": [
-      "awsControlApi.driveList"
-    ],
-    "src/apps/aws-control/shared.test.tsx": [
-      "copyToClipboard"
-    ],
     "src/apps/mochi/mochiLanguage.coverage.test.tsx": [
       "getMochiConfig"
     ],
@@ -1215,14 +1128,6 @@
       "mocks.instancesApprovalState",
       "mocks.instancesCapabilities"
     ],
-    "src/test/CrewCompanionGallery.coverage.test.tsx": [
-      "api.petdexFetch"
-    ],
-    "src/test/CrewCompanionPackEditor.coverage.test.tsx": [
-      "api.galleryGetPackDetail",
-      "api.galleryImportFile",
-      "api.gallerySavePack"
-    ],
     "src/test/CrewEditorNextDialog.test.tsx": [
       "leaveSpy",
       "mockKit.get"
@@ -1510,14 +1415,6 @@
       "api.prepareMarketInstall",
       "api.setMarketRegistries"
     ],
-    "src/test/McpBrowserModal.test.tsx": [
-      "mockApi.mcpDiscoverInstall"
-    ],
-    "src/test/McpCustomServerModal.test.tsx": [
-      "mockedApi.mcpCustomAdd",
-      "mockedApi.mcpCustomGet",
-      "mockedApi.mcpCustomUpdate"
-    ],
     "src/test/McpInfoButton.test.tsx": [
       "api.kirocrewConfig",
       "api.mcpActive"
@@ -1529,28 +1426,18 @@
       "api.mcpGatewayLaunchPreview",
       "api.mcpGatewayStatus"
     ],
-    "src/test/McpOAuthBanner.relay.test.tsx": [
-      "api.mcpProbe"
-    ],
     "src/test/McpRowSignIn.test.tsx": [
       "mockApi.connectionsMint",
       "mockApi.connectionsMintServer",
       "mockApi.connectionsMintServerState",
       "mockApi.connectionsMintState",
-      "mockApi.mcpOAuthRelay",
-      "mockApi.mcpProbe"
+      "mockApi.mcpOAuthRelay"
     ],
     "src/test/McpShareRefusedNotice.test.tsx": [
       "mockApi.mcpGatewayStatus"
     ],
     "src/test/McpTab.kasSignInUnsupported.test.tsx": [
       "mockApi.acpBackends"
-    ],
-    "src/test/McpTab.test.tsx": [
-      "mockApi.mcpProbe",
-      "mockApi.mcpProbeOne",
-      "mockApi.mcpResetProbeFailures",
-      "mockCopy"
     ],
     "src/test/MemberMemoryIdentity.test.tsx": [
       "calls.update"
@@ -2220,11 +2107,6 @@
     ],
     "src/test/resumeRespectsSwitchAway.test.ts": [
       "mocks.resumeChatSlot"
-    ],
-    "src/test/scrollCueBrowserModals.test.tsx": [
-      "mockApi.discoverSkills",
-      "mockApi.mcpDiscover",
-      "mockApi.previewDiscoveredSkill"
     ],
     "src/test/sessionControlStatus.turnRefresh.test.tsx": [
       "mockStatus"

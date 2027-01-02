@@ -49,6 +49,7 @@ from kiro_crew.acp.mcp_ref_guard import (
     warn_unresolved_server_refs,
     warn_unset_env_placeholders,
 )
+from kiro_crew.acp.mcp_relay_launch import relay_elements, relayed_remotes
 from kiro_crew.acp.mcp_startable import PrunedServer
 from kiro_crew.acp.runtime_start import _SESSION_NEW_TIMEOUT, _resolve_start_collect_timeout
 from kiro_crew.acp.session_handle import AcpRuntimeError, AcpSessionHandle
@@ -306,7 +307,9 @@ def withheld_not_delivered(
     With no *spec* (a mirror that withheld its whole array) the withdrawal is not
     coded: the stubs went with the array, under the code the mirror gave it.
     """
+    from kiro_crew import mcp_server_policy
     from kiro_crew.acp.mcp_session_report import (
+        WITHHELD_POLICY,
         WITHHELD_REGISTRY,
         WITHHELD_STUB_WITHDRAWN,
         WITHHELD_SWITCHED_OFF,
@@ -329,6 +332,8 @@ def withheld_not_delivered(
         entry = entries.get(name)
         if not isinstance(entry, dict):
             codes.setdefault(name, WITHHELD_STUB_WITHDRAWN)
+        elif mcp_server_policy.refusal(name, entry):
+            codes.setdefault(name, WITHHELD_POLICY)
         elif mcp_entry_is_muted(entry) or mcp_server_alias(name) in scope_muted:
             codes.setdefault(name, WITHHELD_SWITCHED_OFF)
         elif not mcp_entry_is_registry_governed(entry):
@@ -363,16 +368,18 @@ class _MirroredSessionMcp(NamedTuple):
     ``denied_tools`` is the driver obligation: the ``(server, tool)`` pairs this
     session's spec switched off, spelled as the backend registers them, refused at
     the approval request because this transport has no wire channel for a per-tool
-    restriction. ``stub_token`` names this session's brokered servers to gatewayd.
-    ``derived_spec_snapshot`` is the generation the array was built from, typed
-    loosely so this module stays clear of :mod:`kiro_crew.agent` and its config
-    import chain.
+    restriction. ``hidden_tools`` is the part of them Crew's relay keeps out of the
+    harness's reach (:func:`_as_sent`). ``stub_token`` names this session's brokered
+    servers to gatewayd. ``derived_spec_snapshot`` is the generation the array was built
+    from, typed loosely so this module stays clear of :mod:`kiro_crew.agent` and its
+    config import chain.
     """
 
     servers: list[dict[str, Any]]
     denied_tools: frozenset[tuple[str, str]]
     stub_token: str
     derived_spec_snapshot: Any
+    hidden_tools: frozenset[tuple[str, str]] = frozenset()
     ref_spec: Any = None
     """The agent spec as the unresolved-ref detector reads it, or ``None``.
 
@@ -471,15 +478,25 @@ def _ensure_unbound_session_workspace(path: str | Path | None) -> None:
     never created here; it is logged so the failure that follows is
     attributable. Every error is swallowed: this is a guard in
     front of the existing start path, never a new way for it to fail.
+
+    A session starting here first takes back a reclaim an earlier run's
+    shutdown deferred (``session_work_dir.take_back_deferred_reclaim``), so the
+    hourly retry never removes the directory under this one.
     """
     if not path:
         return
     candidate = Path(path)
     try:
+        from kiro_crew.session_work_dir import (
+            _is_disposable_dir_name,
+            mark_run_dir,
+            take_back_deferred_reclaim,
+        )
+
+        take_back_deferred_reclaim(candidate)
         if candidate.is_dir():
             return
         from kiro_crew.config.loader_locations import workspace_root
-        from kiro_crew.session_work_dir import _is_disposable_dir_name, mark_run_dir
 
         root = Path(os.path.realpath(workspace_root(create=False)))
         parent = Path(os.path.realpath(candidate.parent))
@@ -667,22 +684,35 @@ async def _kas_custom_agents(
     remote: dict[str, Any] = (
         {} if getattr(self, "_remote_workspace", None) is None else {"remote_workspace": True}
     )
-    extras = await self._harness.session_extras(
-        agent,
-        work_dir=getattr(self, "_work_dir", None),
-        mcp_gateway_overlay=self._mcp_gateway_overlay,
-        member_dispatch=member_dispatch,
-        crew_panel=crew_panel,
-        session_key=session_key,
-        # What the engine announced, and what Crew knows from its version alone.
-        engine_features=kas_engine_features.advertised(getattr(self, "_agent_capabilities", {}))
-        | kas_engine_features.harness_version_features(self._harness),
-        session_cwd=session_cwd,
-        ssh_auth_sock_forwarded=getattr(self, "_ssh_auth_sock_forwarded", False),
-        governance_app=governance_app,
-        **worker,
-        **remote,
+    # The tier the running process was wrapped at, for the share scope of a harness that
+    # takes it (``takes_sandbox_tier``); every other host's call is unchanged.
+    tier: dict[str, Any] = (
+        {"sandbox_tier": confinement_mode(self)}
+        if getattr(self._harness, "takes_sandbox_tier", False)
+        else {}
     )
+    from kiro_crew.acp.session_mcp_env_refs import session_env
+
+    # A ${VAR} only this process's own extra env holds is relayed by name, for the
+    # engine to fill from that same env (``kas_agents_mcp_servers``).
+    with session_env(getattr(self, "_extra_env", None)):
+        extras = await self._harness.session_extras(
+            agent,
+            work_dir=getattr(self, "_work_dir", None),
+            mcp_gateway_overlay=self._mcp_gateway_overlay,
+            member_dispatch=member_dispatch,
+            crew_panel=crew_panel,
+            session_key=session_key,
+            # What the engine announced, and what Crew knows from its version alone.
+            engine_features=kas_engine_features.advertised(getattr(self, "_agent_capabilities", {}))
+            | kas_engine_features.harness_version_features(self._harness),
+            session_cwd=session_cwd,
+            ssh_auth_sock_forwarded=getattr(self, "_ssh_auth_sock_forwarded", False),
+            governance_app=governance_app,
+            **worker,
+            **remote,
+            **tier,
+        )
     # Judged HERE, on the payload, so every path that builds one -- session/new
     # and session/load alike -- is covered, and a host that builds none (kiro:
     # ``custom_agents`` is None) never reaches the check.
@@ -918,6 +948,8 @@ async def _mirrored_session_mcp(
     # mounts the unprojected broker stubs this whole method exists to withhold.
     # There is no degraded-but-running option worth having for that class, so the
     # state is made unrepresentable instead of handled.
+    from kiro_crew.mcp_file_save import HalfSaved
+
     mirror = mirror_for(self.acp_backend)
     if mirror is None:
         return None
@@ -932,6 +964,8 @@ async def _mirrored_session_mcp(
             # one agent file rather than two.
             **overlay_project_scope(self.acp_backend, work_dir),
         )
+    except (HalfSaved, BlockingIOError):
+        raise
     except Exception:
         # Same direction as the AcpClient path: an empty set re-declares a stubbed
         # server, where the session-level injection still outranks it, rather than
@@ -1009,9 +1043,29 @@ async def _mirrored_session_mcp(
         snapshot = without_idle_mate_server(snapshot, active_agent, session_key)
         return projection, snapshot, withdrawn, dropped
 
-    projection, ref_spec, withdrawn, spec_dropped = await asyncio.to_thread(_project_and_snapshot)
+    from kiro_crew.acp.session_mcp_env_refs import session_env
+
+    # A server's ${VAR} also resolves from this process's own extra env, which every
+    # session on it shares (the sharing key holds it); to_thread carries the scope.
+    with session_env(getattr(self, "_extra_env", None)):
+        projection, ref_spec, withdrawn, spec_dropped = await asyncio.to_thread(
+            _project_and_snapshot
+        )
     servers = projection.params.get("mcpServers") or []
-    servers = _drop_withdrawn_stubs(list(servers) if isinstance(servers, list) else [], withdrawn)
+    if self.acp_backend == ACP_BACKEND_CODEX:
+        # circular import: the mirror reads this package.
+        from kiro_crew.providers.mirrors.codex import _stub_registered_servers
+
+        # The array holds each stub under the name codex registers, which another server may
+        # have taken. The stub's own launch still says which server it is.
+        gone_stubs = frozenset(
+            str(e["name"])
+            for e in servers
+            if withdrawn.intersection(_stub_registered_servers(e.get("args")) or ())
+        )
+    else:
+        gone_stubs = withdrawn
+    servers = _drop_withdrawn_stubs(list(servers) if isinstance(servers, list) else [], gone_stubs)
     # Nor the element the spec declares for it.
     servers = without_idle_mate_elements(servers, active_agent, session_key)
     # Before the app-tools and seed-lag steps below, which withhold for reasons of
@@ -1037,7 +1091,12 @@ async def _mirrored_session_mcp(
     if self.acp_backend == ACP_BACKEND_CODEX:
         # After the bridge: its shim is a stdio element under the server's own name.
         servers, left_out = await asyncio.to_thread(
-            drop_config_transport_clashes, servers, self._extra_env
+            drop_config_transport_clashes,
+            servers,
+            self._extra_env,
+            relayed_remotes(
+                servers, backend=self.acp_backend, hidden_tools=projection.hidden_tools
+            ),
         )
         # A left-out shim's bridge goes now: its name is no Connection of this session.
         gone = [
@@ -1128,6 +1187,7 @@ async def _mirrored_session_mcp(
     return _MirroredSessionMcp(
         servers=servers,
         denied_tools=projection.denied_tools,
+        hidden_tools=projection.hidden_tools,
         stub_token=stub_token,
         derived_spec_snapshot=projection.derived_spec_snapshot,
         ref_spec=ref_spec,
@@ -1137,6 +1197,24 @@ async def _mirrored_session_mcp(
         builtin_tools=projection.builtin_tools,
         spec_dropped=spec_dropped,
         withheld=withheld,
+    )
+
+
+def _as_sent(
+    runtime: AcpRuntime, servers: list[dict[str, Any]], mirrored: _MirroredSessionMcp
+) -> list[dict[str, Any]]:
+    """*servers*, a mirrored host's finished array, as it goes on the wire.
+
+    Create and resume call it once, after the member entries are appended, which replace
+    same-name projected ones: each element gets its agent-socket pickup, then Crew's relay
+    goes in front of the ones that need it (:mod:`kiro_crew.acp.mcp_relay_launch`), as the
+    client path does.
+    """
+    return relay_elements(
+        _with_runtime_ipc_pickups(runtime, servers, mirrored.stub_token),
+        backend=runtime.acp_backend,
+        hidden_tools=mirrored.hidden_tools,
+        session=mirrored.stub_token,
     )
 
 
@@ -1592,6 +1670,7 @@ def _guard_unresolved_mcp_refs(
             backend=self.acp_backend,
             agent=agent or "",
             child_env=self._child_env_names,
+            session_env=getattr(self, "_extra_env", None),
         )
         if env_refs:
             handle.mcp_session_report().record_env_placeholder_refs(env_refs, env_omitted)

@@ -129,7 +129,8 @@ async def test_a_changed_store_is_read_again(
     first = await service.current_identity_fingerprint()
     if change == "rewrite":
         _write_store(store, start_url="https://other.awsapps.com/start")
-        _restamp(store, store.stat().st_mtime_ns + 1_000_000_000)
+        # Two seconds, so the stamp also moves on a volume that stores two-second stamps.
+        _restamp(store, store.stat().st_mtime_ns + 2_000_000_000)
     else:
         Path(f"{store}-wal").write_bytes(b"")
     service._identity_cache_at = 0.0

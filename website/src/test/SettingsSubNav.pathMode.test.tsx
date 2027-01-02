@@ -52,7 +52,12 @@ function renderSubNav(url: string, basePath?: string) {
   return render(
     <MemoryRouter initialEntries={[url]}>
       <SettingsSubNav items={ITEMS} listLabel="Chat channels" backLabel="Channels" basePath={basePath}>
-        {active => <div data-testid="pane">{active ?? 'none'}</div>}
+        {(active, select) => (
+          <>
+            <div data-testid="pane">{active ?? 'none'}</div>
+            {active === 'slack' && <button onClick={() => select('discord')}>open discord</button>}
+          </>
+        )}
       </SettingsSubNav>
       <Probe />
     </MemoryRouter>,
@@ -85,6 +90,15 @@ describe('SettingsSubNav path mode — write path and pop semantics', () => {
     fireEvent.click(screen.getByRole('button', { name: /Channels/ }))
     // POP, not REPLACE: a replace-write here would leave [list, list] twins
     // and the next platform back-swipe would visibly do nothing.
+    expect(probe()).toBe('/settings/channels|POP|unmarked')
+  })
+
+  it('a page opened from another page takes its place, so back still leads to the list', () => {
+    renderSubNav('/settings/channels', '/settings')
+    fireEvent.click(screen.getByText('Slack'))
+    fireEvent.click(screen.getByText('open discord'))
+    expect(probe()).toBe('/settings/channels/discord|REPLACE|marked')
+    fireEvent.click(screen.getByRole('button', { name: /Channels/ }))
     expect(probe()).toBe('/settings/channels|POP|unmarked')
   })
 

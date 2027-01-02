@@ -941,6 +941,7 @@ async def _build_board(state: DashboardState, requested: str, key: str, caller: 
     rows: list[dict[str, Any]] = []
     for item in items:
         row = item.to_dict()
+        row.pop("wake_ref", None)  # the owner's alone (``member_goals.wake_spend``)
         row["orphaned"] = work_ledger.is_orphaned(item, conductor_slot_exists=conductor_alive)
         running, closed, looping, held = work_ledger.item_liveness(
             key,
@@ -1260,13 +1261,17 @@ async def api_work_ledger_board_action(request: web.Request) -> web.Response:
     # Deferred, matching ``session_control.stop_target``'s own import: importing
     # ``chat_handlers`` at module scope closes an import cycle back through
     # ``server``.
+    from kiro_crew import crew_pause
     from kiro_crew.dashboard.chat_handlers import stop_slot_turn
 
     # ``escalate=False`` for the same reason ``stop_target`` passes it: a browser
     # whose request timed out re-sends it, and an escalation would discard the
     # worker's queue and pending steers for what is a retry rather than a second
     # decision. A repeat that finds the worker running still stops it.
-    result = await stop_slot_turn(state, slot, source=_STOP_SOURCE, escalate=False)
+    # A person's Stop: Resume all does not continue this turn.
+    result = await crew_pause.stop_for_person(
+        slot, stop_slot_turn(state, slot, source=_STOP_SOURCE, escalate=False)
+    )
 
     # The audit outcome comes from the result, not from having reached this line.
     # The delegate answers 200 with ``ok: False`` when it cannot reach the worker's

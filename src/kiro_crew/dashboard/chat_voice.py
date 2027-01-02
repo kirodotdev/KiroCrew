@@ -51,7 +51,6 @@ from kiro_crew.voice_reply import (
     _validate_rate,
     iter_registered_chunks,
     join_audio,
-    list_system_voices,
     registered_voice_config,
     resolve_polly_cli,
     resolve_system_tts_async,
@@ -59,6 +58,7 @@ from kiro_crew.voice_reply import (
     streaming_voice_reply,
     strip_markdown,
     synthesize_speech,
+    system_voices,
     valid_providers,
     validated_config_bool,
     validated_config_string,
@@ -536,6 +536,13 @@ def _response_code(resp: web.Response) -> object:
     return body.get("code") if isinstance(body, dict) else None
 
 
+def _reading(text: str) -> str:
+    """*text* as an English voice reads it, for the client's echo check."""
+    from kiro_crew.spoken_match import in_words  # with the first request, as duplex_voice loads it
+
+    return in_words(text)
+
+
 async def _synthesize_request(
     state: DashboardState,
     body: dict,
@@ -601,6 +608,7 @@ async def _synthesize_request(
                     **identity,
                     "index": idx,
                     "sentence": sentence,
+                    "words": _reading(sentence),
                     "audio": base64.b64encode(mp3_bytes).decode(),
                     "audioMime": "audio/mpeg",
                 },
@@ -653,7 +661,7 @@ async def _synthesize_request(
         # the fallback voices placeholders (not raw code/markup) without
         # re-implementing strip_markdown.
         fallback = code in _CLIENT_FALLBACK_CODES
-        extra = {"speakable": speakable} if fallback else {}
+        extra = {"speakable": speakable, "words": _reading(speakable)} if fallback else {}
         state.broadcast_ws(
             "voice_error",
             {**identity, "error": err_msg, "code": code, **extra},
@@ -668,6 +676,7 @@ async def _synthesize_request(
                 "code": code,
                 "request_id": request_id,
                 "speakable": speakable if fallback else None,
+                "words": extra.get("words"),
             },
             status=502,
         )
@@ -717,6 +726,7 @@ async def _synthesize_registered_stream(
                     **identity,
                     "index": len(chunks) - 1,
                     "sentence": sentence if isinstance(sentence, str) else "",
+                    "words": _reading(sentence) if isinstance(sentence, str) else "",
                     "audio": base64.b64encode(audio).decode("ascii"),
                     "audioMime": chunk.mime,
                 },
@@ -786,7 +796,11 @@ async def _synthesize_nonstreaming(
             # On voice_unavailable the client speaks locally, so hand it the
             # cleaned (strip_markdown) text rather than letting it read raw
             # markdown/code/widget markup.
-            extra = {"speakable": speakable} if code == "voice_unavailable" else {}
+            extra = (
+                {"speakable": speakable, "words": _reading(speakable)}
+                if code == "voice_unavailable"
+                else {}
+            )
             state.broadcast_ws("voice_error", {**identity, "error": msg, "code": code, **extra})
             # Literal body + literal `code` (the error-code ratchet treats a
             # `**spread` body as opaque). `speakable` is read only on
@@ -798,6 +812,7 @@ async def _synthesize_nonstreaming(
                     "code": code,
                     "request_id": identity["request_id"],
                     "speakable": speakable if code == "voice_unavailable" else None,
+                    "words": extra.get("words"),
                 },
                 status=502,
             )
@@ -810,6 +825,7 @@ async def _synthesize_nonstreaming(
                 **identity,
                 "index": 0,
                 "sentence": speakable,
+                "words": _reading(speakable),
                 "audio": audio_b64,
                 "audioMime": "audio/wav",
             },
@@ -851,9 +867,6 @@ _voices_cache_ts: float = 0.0
 _voices_cache_key: tuple[str, str] | None = None
 _VOICES_CACHE_TTL_SECS = 3600
 
-_system_voices_cache: list[dict[str, str]] | None = None
-_system_voices_cache_ts: float = 0.0
-
 
 async def api_voice_system_voices(request: web.Request) -> web.Response:
     """GET /api/voice/system-voices — the host engine's voices (cached 1h).
@@ -863,19 +876,11 @@ async def api_voice_system_voices(request: web.Request) -> web.Response:
     Linux box without espeak-ng and needs an install, the second is a working
     engine the user simply cannot pick a voice on.
     """
-    global _system_voices_cache, _system_voices_cache_ts
-
     if await resolve_system_tts_async() is None:
         return web.json_response({"available": False, "voices": []})
 
-    now = time.time()
-    if (
-        _system_voices_cache is not None
-        and (now - _system_voices_cache_ts) < _VOICES_CACHE_TTL_SECS
-    ):
-        return web.json_response({"available": True, "voices": _system_voices_cache})
     try:
-        voices = await list_system_voices()
+        voices = await system_voices()
     except SystemVoiceProbeError:
         # Named rather than swallowed by the broad catch below: this is the one
         # failure the panel can act on, and the code it returns claims exactly
@@ -891,10 +896,6 @@ async def api_voice_system_voices(request: web.Request) -> web.Response:
             {"error": "Failed to retrieve voices", "code": "system_voices_probe_failed"},
             status=502,
         )
-    # Cached even when empty: the answer is stable for the life of the install,
-    # and re-probing on every panel open costs a subprocess per visit.
-    _system_voices_cache = voices
-    _system_voices_cache_ts = now
     return web.json_response({"available": True, "voices": voices})
 
 

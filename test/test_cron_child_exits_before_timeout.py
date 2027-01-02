@@ -14,8 +14,10 @@ import gc
 import logging
 import shlex
 import subprocess
+import threading
 import weakref
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -23,10 +25,11 @@ from cron_script_helpers import (  # noqa: F401 -- the autouse fixtures register
     _cron_caller_is_named,
     _crons_dir_tracks_patched_home,
 )
-from spawn_test_helpers import kill_leftovers
+from spawn_test_helpers import await_gone, kill_leftovers
 
 from kiro_crew import cron_script, platform_compat
 from kiro_crew.cron_script import run_command_sandboxed, run_script_sandboxed
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import wait_until
 
 # The runner cases start real children (the shell, the script launcher): one worker
@@ -105,6 +108,70 @@ def test_a_script_that_returned_is_ok_though_a_process_it_started_holds_its_outp
 
     assert result["status"] == "ok", result
     assert platform_compat.pid_exists(int(leftover)), "the process the script started was stopped"
+
+
+def test_a_cancel_after_the_shell_ended_stops_what_it_left_in_its_group(
+    unwrapped, leftovers, tmp_path
+):
+    # The shell exits at once and leaves two processes. The first starts with SIGTERM
+    # ignored and holds no pipe; the second holds the pipes, so the run is still reading
+    # and has not collected the shell when the cancel arrives. A cancel that sent only
+    # SIGTERM would end the second, and with it the run, and leave the first running.
+    command = (
+        "trap '' TERM; sleep 60 >/dev/null 2>&1 & echo $! > left; "
+        "trap - TERM; sleep 60 & echo $! >> left"
+    )
+    result: dict = {}
+    run = threading.Thread(
+        target=lambda: result.update(
+            run_command_sandboxed(
+                command,
+                timeout=60,
+                job_id="late-cancel",  # flake-ok: bounds a run nothing cancelled
+            )
+        ),
+        daemon=True,
+    )
+    run.start()
+    try:
+        shell = wait_until(
+            lambda: cron_script._RUNNING_PROCS.get("late-cancel"),
+            describe=lambda: f"the run never registered its shell: {result}",
+        )
+        wait_until(
+            lambda: platform_compat.pid_is_zombie(shell.pid),
+            describe=lambda: f"the shell (pid {shell.pid}) never ended",
+        )
+        leftovers += map(int, (tmp_path / "left").read_text(encoding="utf-8").split())
+        accepted = cron_script.kill_running_process("late-cancel")
+        stopped = [await_gone(pid) for pid in leftovers]
+    finally:
+        # Still registered only when the run has not returned: end its whole group.
+        if (left_running := cron_script._RUNNING_PROCS.get("late-cancel")) is not None:
+            cron_script._kill_proc_group(left_running)
+        kill_leftovers(leftovers)
+        run.join(timeout=30)
+
+    assert not run.is_alive(), "the cancelled run never returned"
+    assert accepted is True
+    assert stopped == [True, True], "a process the shell left in its group outlived the cancel"
+    assert result == {"status": "cancelled", "output": "Cancelled by user", "exit_code": 0}
+
+
+@pytest.mark.parametrize(("returncode", "expected"), [(None, UNALLOCATABLE_PID), (0, None)])
+def test_an_ended_child_getpgid_refuses_is_its_own_group_until_collected(
+    monkeypatch, returncode, expected
+):
+    # What macOS answers for a child that has ended and is not collected yet.
+    def getpgid(pid):
+        if pid:
+            raise ProcessLookupError(pid)
+        return 900
+
+    monkeypatch.setattr(cron_script.os, "getpgid", getpgid)
+    proc = SimpleNamespace(pid=UNALLOCATABLE_PID, returncode=returncode)
+
+    assert cron_script._resolve_safe_pgid(proc) == expected
 
 
 def test_past_the_held_limit_the_pipes_are_closed(unwrapped, leftovers, monkeypatch, caplog):

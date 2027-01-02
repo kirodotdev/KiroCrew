@@ -515,7 +515,7 @@ class TestDefaults:
     ) -> None:
         # The real validator, not the fixture's stub: only the live catalogs are
         # faked, one per harness, so the result depends on the backend it is given.
-        from kiro_crew.dashboard.handlers import core_config_models
+        from kiro_crew.dashboard import core_config_models
 
         catalogs = {"codex": ["codex-only-model"], None: ["claude-opus-4.8"]}
         monkeypatch.setattr(

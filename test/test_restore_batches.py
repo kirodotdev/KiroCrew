@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from chat_test_helpers import _make_state
 from open_slots_persistence_helpers import _seed_session
+from restore_window_helpers import no_pause_between_tries
 
 from kiro_crew.dashboard import channel_slots, chat_persistence
 from kiro_crew.dashboard import server as srv
@@ -49,17 +50,19 @@ def test_each_restored_chat_can_be_sent_with_the_count(tmp_path, monkeypatch):
     frames = _slot_frames(state, monkeypatch)
     counters: list[int] = []
 
-    def _publish() -> None:
+    async def _publish(_key: str) -> None:
         assert state.publish_restored_slots() is True
         counters.append(state._slot_counter)
 
     async def _restore() -> None:
         state.begin_slot_list_rebuild()
-        with state.suspend_slots_push():
-            await chat_persistence.restore_open_slots_async(state, on_restored=_publish)
+        await chat_persistence.restore_open_slots_async(state, on_restored=_publish)
+        state._do_slots_broadcast()
 
     asyncio.run(_restore())
 
+    # No list but the paced ones: what a build itself asks for is dropped.
+    assert len(frames) == 4
     sent = frames[:3]
     assert [len(_keys(f)) for f in sent] == [1, 2, 3]
     assert _keys(sent[0]) == [NAMES[0]]
@@ -68,9 +71,7 @@ def test_each_restored_chat_can_be_sent_with_the_count(tmp_path, monkeypatch):
     # The first list already counts past the tab still owed: a chat made now cannot
     # take its number.
     assert counters[0] >= 9
-    # The block's own push still goes out. The passes after the open tabs still add
-    # chats, so it says the restore runs, with no count.
-    assert len(frames) == 4
+    # The passes after the open tabs still add chats: the restore runs, with no count.
     assert tuple(frames[3]["slotsRestoring"]) == (0, 0)
 
 
@@ -88,8 +89,7 @@ def test_a_chat_that_cannot_be_read_does_not_keep_the_restore_open(tmp_path, mon
 
     async def _restore() -> None:
         state.begin_slot_list_rebuild()
-        with state.suspend_slots_push():
-            await chat_persistence.restore_open_slots_async(state)
+        await chat_persistence.restore_open_slots_async(state)
         state.replace_channel_slot_holds((), hold_channels=False)
         state.finish_slot_list_rebuild()
         state.end_restore_progress()
@@ -110,12 +110,10 @@ def test_another_open_block_holds_the_batch(tmp_path, monkeypatch):
     # A create or fork in flight holds a half-built slot in its own block.
     state = _restoring_state(tmp_path, monkeypatch)
     frames = _slot_frames(state, monkeypatch)
-    assert state.publish_restored_slots() is False
     with state.suspend_slots_push():
-        with state.suspend_slots_push():
-            assert state.publish_restored_slots() is False
-        assert frames == []
-        assert state.publish_restored_slots() is True
+        assert state.publish_restored_slots() is False
+    assert frames == []
+    assert state.publish_restored_slots() is True
     assert len(frames) == 1
 
 
@@ -315,14 +313,15 @@ async def test_without_channel_surfacing_the_restore_ends_with_its_own_pass(
 
 
 @pytest.mark.asyncio
-async def test_a_restore_that_raises_ends_the_restore(boot_state, monkeypatch):
+async def test_a_restore_that_failed_does_not_say_every_chat_is_back(boot_state, monkeypatch):
+    no_pause_between_tries(monkeypatch, tries=1)
     monkeypatch.setattr(
         srv.chat, "restore_open_slots_async", AsyncMock(side_effect=RuntimeError("died"))
     )
     boot_state.begin_slot_list_rebuild()
     with pytest.raises(RuntimeError):
         await srv._restore_dashboard_sessions(boot_state, _boot_cfg())
-    assert boot_state.restore_progress is None
+    assert boot_state.restore_progress == (0, 0)
 
 
 def test_a_call_outside_the_restore_names_no_restore(tmp_path, monkeypatch):

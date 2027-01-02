@@ -138,6 +138,11 @@ async def _turn_kas_workflows(
         # The turn that reads a run's end inherits the run's origin; read before
         # the token is spent.
         _run_origin = get_kas_workflow_router().observe_from_channel(message)
+        # The teammates whose turn started the run: this turn runs their work, so each
+        # call asks again whether they are still admitted (``contributors_admitted``).
+        from kiro_crew.shared_crew.turn_sender import reached
+
+        reached(slot, get_kas_workflow_router().observe_senders(message))
         _observe_refusal = observe_kas_workflow_from_turn(
             slot.key, message, client, is_new=is_new and not observes_run_parent
         )
@@ -154,10 +159,11 @@ async def _turn_kas_workflows(
             slot._turn_run_from_channel = True
             # A run no mode answers for hands that on to one this turn starts.
             slot._turn_foreign_steered = _run_origin is RunOrigin.OUTSIDE
-            from kiro_crew.dashboard.deny_override import mark_wake_foreign
+            from kiro_crew.dashboard.deny_override import mark_others_wrote, mark_wake_foreign
 
             # Nor does the wake of a job it starts (``background_tasks``).
-            slot._others_wrote = slot._wake_card_wrote = True
+            slot._wake_card_wrote = True
+            mark_others_wrote(slot)
             mark_wake_foreign(slot)
     # An ordinary turn on a chat whose workflow run lost its Kiro Agent process
     # (a restart) re-attaches the run in the background; a no-op otherwise.

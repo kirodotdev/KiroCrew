@@ -742,7 +742,12 @@ class TestConnectionsWarmLifecycle:
     def test_both_gateway_modes_register_the_same_lifecycle(self) -> None:
         registration = "_register_connections_warm_lifecycle(app, state)"
         kick = "_kick_connections_warm_scavenge(state)"
-        for entrypoint in (srv.start_dashboard, srv.start_api_server):
+        # The dashboard hands its kicks to the restore, which runs them after its passes.
+        assert kick in inspect.getsource(srv._start_beside_tabs)
+        for entrypoint, kick in (
+            (srv.start_dashboard, "_run_start_passes, state"),
+            (srv.start_api_server, kick),
+        ):
             source = inspect.getsource(entrypoint)
             assert registration in source
             assert kick in source

@@ -56,6 +56,7 @@ def test_a_browser_forward_whose_ipv6_hold_fails_opens_nothing(monkeypatch) -> N
 
     monkeypatch.setattr(ssm.socket, "socket", _no_descriptor)
     lane = _LoopbackLane()
+    # Port 0: the IPv4 hold binds whatever port is free, so no picked number can be taken.
     with pytest.raises(tr.TransportFailed, match=r"\[::1\] could not be held"):
-        tr.open_browser_forward(lane, tr.free_loopback_port(), "kc-pod-1.localhost:1")
+        tr.open_browser_forward(lane, 0, "kc-pod-1.localhost:1")
     assert lane.calls == []

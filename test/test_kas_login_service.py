@@ -8,12 +8,15 @@ scripted fake aiohttp session, so no test touches the real auth service.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import aiohttp
 import pytest
 
+from kiro_crew.auth import service as service_mod
 from kiro_crew.auth.login import device
 from kiro_crew.auth.login.device import DeviceAuthorization
 from kiro_crew.auth.service import (
@@ -31,6 +34,7 @@ class _FakeResp:
     def __init__(self, status: int, payload):
         self.status = status
         self._payload = payload
+        self.headers: dict[str, str] = {}
 
     async def __aenter__(self):
         return self
@@ -42,7 +46,8 @@ class _FakeResp:
         return self._payload
 
     async def text(self):
-        return str(self._payload)
+        # The wire form: a dict payload is a JSON body, as the issuer sends it.
+        return json.dumps(self._payload) if isinstance(self._payload, dict) else str(self._payload)
 
 
 class _FakeSession:
@@ -861,6 +866,44 @@ async def test_begin_idc_sends_an_instance_named_portal_with_no_path(tmp_path, m
     canonical = "https://ssoins-0123456789abcdef.us-west-2.portal.amazonaws.com"
     assert result["_seen"]["start_url"] == canonical
     assert service._pending[result["login_id"]].start_url == canonical
+
+
+@pytest.mark.parametrize(
+    "typed, region, used",
+    [
+        ("ssoins-0123456789abcdef.us-gov-west-1.portal.amazonaws.com", "", "us-gov-west-1"),
+        ("https://ssoins-0123456789abcdef.portal.us-gov-east-1.app.aws/", "", "us-gov-east-1"),
+        ("https://ssoins-0123456789abcdef.eu-west-1.portal.amazonaws.com", "", "eu-west-1"),
+        ("https://start.us-gov-east-1.us-gov-home.awsapps.com/directory/x", "", "us-gov-east-1"),
+        ("https://start.us-gov-home.awsapps.com/directory/x", "", "us-gov-west-1"),
+        ("https://start.us-gov-home.awsapps.com/directory/x", "us-gov-east-1", "us-gov-east-1"),
+        ("https://example.com/start.us-gov-home.awsapps.com", "", "us-east-1"),
+        # A Region the person typed wins, and any other host names none.
+        ("ssoins-0123456789abcdef.us-gov-west-1.portal.amazonaws.com", "us-east-1", "us-east-1"),
+        ("https://acme.awsapps.com/start", "", "us-east-1"),
+        ("https://ssoins-0123456789abcdef.nowhere.portal.amazonaws.com", "", "us-east-1"),
+        ("https://us-gov-west-1.portal.amazonaws.com.example.com", "", "us-east-1"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_begin_idc_with_no_region_uses_the_one_the_portal_host_names(
+    tmp_path, monkeypatch, typed, region, used
+):
+    service, _ = _service(tmp_path)
+    result = await _begin_oidc(service, monkeypatch, "idc", start_url=typed, region=region)
+    assert result["_seen"]["region"] == used
+    assert service._pending[result["login_id"]].region == used
+
+
+def test_the_region_field_shows_the_region_the_gateway_uses():
+    """The company sign-in form shows this Region while the URL is typed; the same rows
+    run against the form in ``website/src/components/KasSsoRegionField.test.tsx``."""
+    rows = json.loads(
+        (Path(__file__).parent / "fixtures" / "sso_portal_regions.json").read_text("utf-8")
+    )
+    for row in rows:
+        used = service_mod._portal_region(service_mod._canonical_start_url(row["url"]))
+        assert used == row["region"], row["url"]
 
 
 @pytest.mark.parametrize(

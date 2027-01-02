@@ -18,6 +18,7 @@ import TranscriptScrollShell from '../TranscriptScrollShell'
 import TurnNavigationMinimap from '../TurnNavigationMinimap'
 import WelcomeView from '../../../components/WelcomeView'
 import { useMarkTranscriptShown } from '../../../hooks/useAckCronNotesInView'
+import { useFirstChatShown } from '../../../lib/firstScreen'
 import { ChatProjectDirCtx, ChatRunsHereCtx } from '../../../components/markdown/contexts'
 import { useChatRunsHere } from '../../../components/sessionEnvironmentHooks'
 import CrewModeWelcome from '../../../components/CrewModeWelcome'
@@ -28,7 +29,7 @@ import { preparingCaption } from '../../../components/chat/preparingCaption'
 import PreparingReplyBubble from '../../../components/chat/PreparingReplyBubble'
 import type { ChatConfig } from '../ChatSettings'
 import TurnBlock from '../TurnBlock'
-import { RowLiveCards } from '../ComputerUseLiveCard'
+import { RowLiveCards } from '../lazyLiveCards'
 import type { TurnLive } from '../turnLiveCards'
 import type { ThinkingTipRowValue } from '../ThinkingTip'
 import { lazyRetry } from '../../../components/lazyRetry'
@@ -156,6 +157,8 @@ export default function ChatTranscriptView({
   // the choice of start screen, Crew Mode page or transcript, so it outlives each.
   const [moreIdeasOpenIn, setMoreIdeasOpenIn] = useState<readonly string[]>([])
   useMarkTranscriptShown(activeSlot, !slotLoading && !virt.restoreGate && !isWelcomeState && renderedDisplayItems.length > 0, () => scrollerRef.current)
+  // An empty chat counts: its welcome is what the person was waiting for.
+  useFirstChatShown(!!activeSlot && !slotLoading && !virt.restoreGate)
   // Exploratory tips beside "Thinking…" (ThinkingTip.tsx): the dashboard chat
   // on a desktop or a phone. Embedded and popped-out chats, crew worker chats
   // (no ghost loader) and temporary sessions show none.
@@ -297,7 +300,7 @@ export default function ChatTranscriptView({
         {liveFoot}
         {/* Footer */}
         {thinkingTipController}
-        <ChatFooter statusLabel={environmentStart} admissionQueued={!!currentSlot?.admission_queued} running={slotRunning} stopping={slotStopping} state={slotState} lastRole={lastRole} streamTick={streamTick} regenerating={regenerating} stopState={currentSlot?.stop_state} sendUnconfirmed={sendUnconfirmed} browserSessionKey={activeSlot} activityKey={footerActivityKey} sentHere={footerSentHere} toolsReturned={footerToolsReturned} waitingOnUser={!!currentSlot?.pending_approval || !!currentSlot?.needs_input} thinkingTipRow={thinkingTipRow} />
+        <ChatFooter statusLabel={environmentStart} sessionStarting={!!currentSlot?.session_starting} admissionQueued={!!currentSlot?.admission_queued} running={slotRunning} stopping={slotStopping} state={slotState} lastRole={lastRole} streamTick={streamTick} regenerating={regenerating} stopState={currentSlot?.stop_state} sendUnconfirmed={sendUnconfirmed} browserSessionKey={activeSlot} activityKey={footerActivityKey} sentHere={footerSentHere} toolsReturned={footerToolsReturned} waitingOnUser={!!currentSlot?.pending_approval || !!currentSlot?.needs_input} thinkingTipRow={thinkingTipRow} />
         {/* The warm catch-up being prepared outside a turn: the gateway's
             caption inside a reply bubble, where the welcome then lands. */}
         <PreparingReplyBubble caption={preparingCaption(currentSlot)} shown={!!currentSlot?.preparing && !slotRunning} testId="chat-preparing-catch-up" />

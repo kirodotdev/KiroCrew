@@ -405,10 +405,13 @@ _CONTROLS: tuple[PostureControl, ...] = (
         label="Sensitive path blocking",
         unit="credential paths",
         summary=(
-            "Paths agent file tools cannot read or write. Enforced at the PreToolUse gate "
-            "on the resolved target, so a symlink into a blocked directory is refused too. "
-            "From a shell, each leaf's sandbox disposition decides: a READONLY leaf stays "
-            "readable by design, and a VISIBLE leaf rests on this tool gate alone."
+            (
+                "Paths agent file tools cannot read or write. The PreToolUse gate "
+                "checks the resolved target, and it refuses a symlink into a blocked "
+                "directory too. From a shell, each leaf's sandbox disposition decides: "
+                "a READONLY leaf stays readable by design, and a VISIBLE leaf rests on "
+                "this tool gate alone."
+            )
         ),
         source="src/kiro_crew/security/paths.py",
         items_fn=_sensitive_path_items,
@@ -507,10 +510,13 @@ _CONTROLS: tuple[PostureControl, ...] = (
         label="SEL audit logging",
         unit="session-key surfaces",
         summary=(
-            f"{_AUDIT_CHAIN_CLAIM} Redaction is applied on the forward path, and on-disk "
-            "records are redacted by each caller before `log`. Listed below are the "
-            "surfaces SEL infers from a session key; a call site may also stamp a "
-            "more specific source of its own, so this is a floor, not a total."
+            (
+                f"{_AUDIT_CHAIN_CLAIM} Redaction is applied on the forward path, and "
+                "each caller redacts its on-disk records before `log`. Listed below are"
+                " the surfaces SEL infers from a session key. A call site may also "
+                "stamp a more specific source of its own, and this list is a floor, not"
+                " a total."
+            )
         ),
         source="src/kiro_crew/sel.py",
         items_fn=_audit_surface_items,

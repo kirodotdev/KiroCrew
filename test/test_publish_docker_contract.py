@@ -210,6 +210,16 @@ def test_channel_alias_moves_only_for_new_version_tags() -> None:
     assert any(
         line.strip() == "if: steps.existing.outputs.exists == 'false'" for line in body
     ), "the channel alias must never move on the existing-tag re-run path"
+    # An rc of an older line is a fresh build too, so the feed guard decides
+    # before any alias write. test_insider_follows_stable.py runs the step.
+    guard = _step_index(lines, "Check whether the channel alias may move")
+    # A lookup that fails after the version tag is published would leave the
+    # alias stale for good: the retry finds the tag and skips the alias step.
+    for publish in ("Build and push (version tag)", "Record promoted immutable version tag"):
+        assert guard < _step_index(lines, publish) < alias
+    assert "check_feed_advance.py" in "\n".join(_step_body(lines, guard))
+    text = "\n".join(body)
+    assert text.index("ALIAS_HELD") < text.index("imagetools create -t")
 
 
 def test_rerun_reconcile_only_converges_latest_toward_owned_stable() -> None:
@@ -249,7 +259,10 @@ def test_promotion_fails_closed_unless_stable_alias_matches_recorded_digest() ->
     text = "\n".join(body)
     assert any(line.strip() == "if: inputs.promote" for line in body)
     assert 'EXPECTED_DIGEST="$PROMOTE_DIGEST"' in text
-    assert 'imagetools inspect "${IMAGE}:stable"' in text
+    # The version tag stands in only when a newer release holds the alias.
+    assert "TAG=stable" in text
+    assert text.index("ALIAS_HELD") < text.index('TAG="$VERSION"')
+    assert 'imagetools inspect "${IMAGE}:${TAG}"' in text
     assert '"$STABLE_DIGEST" != "$EXPECTED_DIGEST"' in text
     assert "exit 1" in text, "a stale or missing stable alias must fail promotion"
 

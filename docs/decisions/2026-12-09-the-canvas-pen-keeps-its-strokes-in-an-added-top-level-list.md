@@ -1,5 +1,6 @@
 # The canvas pen keeps its strokes in an added top-level list
 
+Summary: The canvas pen is built as its issue describes, and its strokes are saved in an added top-level `strokes` list beside `freeLines`, so a board without strokes saves exactly as it did before.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-09
 

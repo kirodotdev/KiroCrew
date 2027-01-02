@@ -16,7 +16,6 @@ from __future__ import annotations
 import json
 import os
 import queue
-import shutil
 import stat
 import subprocess
 import sys
@@ -25,6 +24,7 @@ import time
 from pathlib import Path
 
 import pytest
+from node_vm_child import require_node
 
 from kiro_crew.acp import node_compile_cache as ncc
 from kiro_crew.acp.kas_transport import build_kas_bundle_argv
@@ -53,10 +53,13 @@ def _engine() -> tuple[str, str] | None:
 _ENGINE = _engine()
 needs_engine = pytest.mark.skipif(_ENGINE is None, reason="no agent engine on this host")
 
-#: The fake-engine confinement tests need only a Node binary, not the full engine,
-#: so they can run in CI (where the real engine is absent) wherever node is on PATH.
-_NODE = _ENGINE[0] if _ENGINE is not None else shutil.which("node")
-needs_node = pytest.mark.skipif(_NODE is None, reason="no node on this host")
+
+def _node() -> str:
+    """The Node for a fake-engine confinement test, which needs no full engine: the
+    installed engine's own, else the one on ``PATH``, so CI (where no engine is installed)
+    runs them too."""
+    return _ENGINE[0] if _ENGINE is not None else require_node()
+
 
 #: The ``--require`` bootstrap confines Node's POSIX home global folders
 #: (``$HOME/.node_modules``, ``$HOME/.node_libraries``), which Node populates from
@@ -255,11 +258,9 @@ def _run_engine(node: str, main: Path, bootstrap: Path | None, home: Path) -> No
     )
 
 
-@needs_node
 @needs_posix
 def test_the_bootstrap_confines_parent_and_home_modules(tmp_path):
-    assert _NODE is not None
-    node = _NODE
+    node = _node()
 
     def layout(base: Path) -> tuple[Path, Path, list[Path]]:
         root, main = _fake_main(base, ["parentmod", "homemod", "libmod"])
@@ -290,11 +291,9 @@ def test_the_bootstrap_confines_parent_and_home_modules(tmp_path):
     assert not any(m.exists() for m in markers), "the bootstrap let a planted module load"
 
 
-@needs_node
 @needs_posix
 def test_the_prewarm_does_not_load_a_module_planted_above_the_bundle(tmp_path, monkeypatch):
-    assert _NODE is not None
-    node = _NODE
+    node = _node()
 
     # This test exercises the --require bootstrap (the second layer) with the real
     # node, so it bypasses the OS sandbox (the first layer, covered by

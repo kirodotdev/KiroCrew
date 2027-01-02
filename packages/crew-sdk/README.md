@@ -118,6 +118,11 @@ The samples leave these cases to the caller:
   `response.incomplete`, or with `StreamClosedError` when the chat leaves the list before its
   turn ends. Read `GET /v1/crew/chats` again to see which chats are open.
 
+The machine owner closes a chat with `closeChat` (`close_chat` in Python and Rust) and opens it
+again with `reopenChat`. The chat keeps its id and its history. No route lists the closed chats,
+so keep the id. Closing a chat that manages workers closes them too, and the
+answer names them in `closed_workers`.
+
 A cron job's scheduled run in a chat's tab sends no `chat.turn.started`, so these loops do not
 see it. `streamChat` still follows such a run when it has a stream; a run without one is the
 `404 turn_not_running` above.
@@ -138,11 +143,42 @@ hours does not send it twice. When a retry answers `404 idempotency_result_gone`
 can still wait in the chat, where the chat's items do not show it: within the 24 hours retry
 with the same key, not with a new one. After them the same key sends the message again.
 
+A message sent while a turn runs joins that turn. With `when_busy: 'queue'` in the body it waits
+for a later turn instead. `listQueuedChatMessages` shows what waits, `deleteQueuedChatMessage`
+takes one message back, and `runQueuedChatMessage` runs one now, which stops the running turn.
+After a restart of the gateway a waiting message is `held`: it runs once you run it.
+Resume all or Continue also runs the first one, when Pause all had stopped the chat's turn and
+nothing newer waits. On a Shared Crew gateway with Fair Admission on, a message
+that waited normally runs by itself after the restart.
+
+To stop the running turn, use `cancelChatTurn` (`cancel_chat_turn` in Python and Rust) with
+`{ response_id }`; the chat's stream says how the turn ended.
+
+To let a program send text to one chat or Bot, the machine owner makes an inbound webhook with
+`createInboundWebhook`:
+
+```ts
+const { webhook, token } = await createInboundWebhook({
+  client: crew.client,
+  body: { label: "CI", target: { kind: "chat", id: chatId } },
+});
+```
+
+The token is in this answer and the answer of `rotateInboundWebhook` alone, also when the request
+carried an `Idempotency-Key`: a retry is `404 idempotency_result_gone`. The program needs no SDK and
+no Crew API credential: `curl -H "Authorization: Bearer $TOKEN" -d "the build failed" $URL`, with
+`webhook.url` as the address.
+
+A machine owner's client that answers waiting questions reads the whole list, in one request, every 20 to 30
+seconds; each language's README has the example ([TypeScript](typescript/README.md#waiting-questions),
+[Python](../kirocrew-client-py/README.md#waiting-questions), [Rust](rust/README.md#waiting-questions)).
+
 ## Names
 
 Each operation's function name is a verb and a noun (snake case in Python, `list_models`), set in `tools/operation_names.json`. The
 verbs are `list`, `get`, `create`, `update`, `delete`, `decide` (answer a waiting request),
-`revoke`, `cancel` (stop a running turn) and `resume` (`POST /v1/crew/owner/grants/{grant_id}/resume`,
+`answer` (answer a waiting question, `answer_owner_question`),
+`revoke`, `rotate` (replace a secret), `cancel` (stop a running turn), `run`, `search`, `close` and `reopen` (a chat) and `resume` (`POST /v1/crew/owner/grants/{grant_id}/resume`,
 which sets a paused or throttled grant's `status` back to `active`). Owner operations put `Owner` before the
 noun. `build_spec.py` refuses a name outside this rule and an operation with no name.
 
@@ -159,8 +195,9 @@ It writes the spec and every client's generated code. On first use it installs t
 generators pinned in `tools/requirements-gen.txt` into `tools/.venv`, and the pinned
 cargo-typify into `tools/.cargo`.
 
-`test/test_crew_sdk_spec.py` (backend suite) and `.github/workflows/crew-sdk.yml` fail when the
-checked-in client is not what the OpenAPI gives. Never edit generated files by hand.
+The `crew-sdk-drift` job in `.github/workflows/ci.yml` runs `--check` and fails when the spec or a
+checked-in client is not what the OpenAPI gives; `test/test_crew_sdk_spec.py` (backend suite) checks
+the spec alone. Never edit generated files by hand.
 
 ## Test
 
@@ -184,7 +221,7 @@ The live tests call a real gateway with the owner's Bearer credential and are sk
 
 ## Version
 
-`1.0.0-preview.2` (TypeScript), `1.0.0-preview.0` (Rust) and `1.0.0a1` (Python). The first two numbers
+`1.0.0-preview.3` (TypeScript), `1.0.0-preview.1` (Rust) and `1.0.0a2` (Python). The first two numbers
 follow the Crew API version; the third is the client's own fixes.
 
 `@aws/kiro-crew` is released to npm by `.github/workflows/publish-crew-sdk-ts.yml`
@@ -196,12 +233,11 @@ handles a revoked grant.
 
 `kirocrew-client` is released to PyPI by `.github/workflows/publish-client-py.yml`
 when a maintainer pushes a `kirocrew-client-v<version>` tag that matches `pyproject.toml`;
-install it with `pip install kirocrew-client==1.0.0a1`. To use changes that are not
+install it with `pip install kirocrew-client==1.0.0a2`. To use changes that are not
 released, install it from `../kirocrew-client-py/`.
 
 `kiro-crew` is released to crates.io by `.github/workflows/publish-crew-sdk-rs.yml`
 when a maintainer pushes a `kiro-crew-rs-v<version>` tag that matches `Cargo.toml`;
 Cargo picks a pre-release only when asked for it by name, so depend on it with
-`kiro-crew = "=1.0.0-preview.0"`. Until that version is on crates.io, or to use
-changes that are not released, depend on it with
+`kiro-crew = "=1.0.0-preview.1"`. To use changes that are not released, depend on it with
 `kiro-crew = { git = "https://github.com/kirodotdev/KiroCrew" }`.

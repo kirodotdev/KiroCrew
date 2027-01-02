@@ -144,6 +144,7 @@ class TestClosedConversations:
             _request({}, conversation_log=log), _cost("chat-1-1")
         )
         assert out["conversations"][0]["title"] == "Telemetry cost page"
+        assert out["conversations"][0]["closed"] is True
 
     @pytest.mark.asyncio
     async def test_a_channel_conversation_resolves_through_the_real_mapping(self, tmp_path):
@@ -169,6 +170,20 @@ class TestClosedConversations:
             _request(slots, conversation_log=log), _cost("chat-1-1")
         )
         assert out["conversations"][0]["title"] == "New name"
+        assert "closed" not in out["conversations"][0]
+
+    @pytest.mark.asyncio
+    async def test_an_open_chat_named_from_its_transcript_is_not_closed(self, tmp_path):
+        # The mark follows the slot, not where the title came from.
+        log = ConversationLog(tmp_path)
+        await asyncio.to_thread(log.set_title, slot_transcript_key("chat-1-1"), "Saved name")
+        slots = {"chat-1-1": SimpleNamespace(display_title=NEW_SESSION_TITLE)}
+
+        out = await _with_conversation_titles(
+            _request(slots, conversation_log=log), _cost("chat-1-1")
+        )
+        assert out["conversations"][0]["title"] == "Saved name"
+        assert "closed" not in out["conversations"][0]
 
     @pytest.mark.asyncio
     async def test_a_transcript_without_an_explicit_title_yields_none(self, tmp_path):

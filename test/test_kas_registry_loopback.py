@@ -139,6 +139,7 @@ def test_a_load_the_host_refused_leaves_no_record_beside_its_replacement():
         _session_activity_at={},
         _mcp_sign_in_ended_hooks={},
         _mcp_consent_hooks={},
+        _mcp_sign_in_offers={},
         _routed_requests={},
         _turn_active_sessions=set(),
         _announced_children={},

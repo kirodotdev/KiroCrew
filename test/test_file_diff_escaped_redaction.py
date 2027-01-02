@@ -12,13 +12,14 @@ from __future__ import annotations
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 from push_guard_helpers import _fixture_git_env
 
 from kiro_crew.dashboard.file_diff import engine, formats_stream, wide_text
 from kiro_crew.security import redact
-from kiro_crew.testing.synthetic_credentials import github_classic
+from kiro_crew.testing.synthetic_credentials import ALNUM, github_classic, synth
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git not available")
@@ -184,6 +185,135 @@ def test_a_hex_view_refuses_a_utf8_credential_the_byte_pass_cannot_read(repo: Pa
         "unsupported",
         "wide_credential_detected",
     ), s
+
+
+#: ``security.redaction._DECODED_TEXT_MAX``.
+_BOUND = 256 * 1024
+#: ASCII lines past the bound: one more than it holds, 64 bytes each.
+_PAST_BOUND = (b"x" * 63 + b"\n") * (_BOUND // 64 + 1)
+#: Binary bytes a hex view is chosen for, 48 of them: three whole dump rows.
+_BIN = b"\x00\x01\x02BIN" + bytes(range(6, 48))
+
+
+def _shared_line(seed: int) -> tuple[str, bytes]:
+    """A token only the decoded reading masks: right after a JSON escape."""
+    token = "hf_" + synth(34, ALNUM, seed)
+    return token, b'{"out": "ok\\n' + token.encode() + b'"}\n'
+
+
+def _changed(s: dict) -> list[str]:
+    page = engine.hunks_page(s["diff_id"], 0, 50)
+    assert page is not None
+    lines = "\n".join(h["patch"] for h in page["hunks"]).splitlines()
+    return [ln[1:] for ln in lines if ln[:1] in "+-" and ln[:3] not in ("+++", "---")]
+
+
+@pytest.mark.parametrize("grows", [True, False], ids=["working-copy-over", "base-over"])
+@pytest.mark.parametrize("past", [True, False], ids=["one-side-over", "both-under"])
+def test_a_line_both_sides_hold_reads_alike_on_both(repo: Path, grows: bool, past: bool) -> None:
+    # One reading for both sides (``redact_stream.reading``): with either side over the
+    # bound both read as written, as on main, and under it both read decoded and mask it.
+    token, shared = _shared_line(6)
+    short = b"head\n" + shared
+    long = short + (_PAST_BOUND if past else b"tail\n")
+    f = _commit(repo, "a.log", short if grows else long)
+    f.write_bytes(long if grows else short)
+
+    s = engine.compute(engine.DiffRequest(path=str(f), redactor=redact))
+
+    assert s.get("reason") is None and s["status"] == "modified", s
+    assert set(_changed(s)) == ({"x" * 63} if past else {"tail"})
+    assert past or token not in _served(s)
+
+
+@pytest.mark.parametrize("grows", [True, False], ids=["working-copy-over", "base-over"])
+@pytest.mark.parametrize("past", [True, False], ids=["one-side-over", "both-under"])
+def test_a_hex_row_both_sides_hold_reads_alike_on_both(repo: Path, grows: bool, past: bool) -> None:
+    # The byte pass, its vet and its read-back (of bytes outside ASCII) read both sides
+    # alike, so the rows of the bytes both hold are no change (at most the shorter side's
+    # last, partial row is): as written past the bound, masked on both under it.
+    _token, shared = _shared_line(7)
+    shared = "\u00e9".encode() * 8 + shared + b" " * (-len(shared) % 16)
+    short = _BIN + shared  # whole rows: a later byte adds rows
+    long = short + (_PAST_BOUND if past else b"tail\n")
+    f = _commit(repo, "a.db", short if grows else long)
+    f.write_bytes(long if grows else short)
+
+    s = engine.compute(engine.DiffRequest(path=str(f), view="hex", redactor=redact))
+
+    assert s.get("reason") is None and s["view"] == "hex", s
+    assert s["stats"]["deletions" if grows else "additions"] <= 1, s["stats"]
+    assert past or s["redacted_count"] > 0
+
+
+@pytest.mark.parametrize("grows", [True, False], ids=["working-copy-over", "base-over"])
+@pytest.mark.parametrize("past", [True, False], ids=["one-side-over", "both-under"])
+def test_a_media_pair_is_vetted_in_one_reading(repo: Path, grows: bool, past: bool) -> None:
+    # The media checks read both sides as their streams do, in the pool thread too: past
+    # the bound as written, so a value only the decoded reading finds refuses neither side,
+    # as on main; under it both read decoded and the pair is refused.
+    _token, shared = _shared_line(8)
+    short = _PNG + shared
+    long = short + (_PAST_BOUND if past else b"tail\n")
+    f = _commit(repo, "a.png", short if grows else long)
+    f.write_bytes(long if grows else short)
+
+    s = engine.compute(engine.DiffRequest(path=str(f), redactor=redact))
+
+    assert s["view"] == "media", s
+    assert s.get("reason") == (None if past else "unsupported"), s
+
+
+def test_the_pass_over_both_views_reads_both_as_written_when_one_is_past_the_bound(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A hex dump is about five times its bytes: both sides are under the bound, so the
+    # byte pass reads both decoded, and one dump is past it, so the pass over the dumps
+    # reads both as written (``redact_stream.reading``), within the dump's deadline.
+    from kiro_crew.dashboard.file_diff import redact_stream
+    from kiro_crew.security.redaction_structured.readings import JSON_READING
+
+    seen: list[tuple[str, bool]] = []
+    for fn in ("redact_bytes_file", "redact_file"):
+
+        def recorded(*args: Any, _real: Any = getattr(redact_stream, fn), **kwargs: Any) -> Any:
+            seen.append((_real.__name__, JSON_READING.get()))
+            return _real(*args, **kwargs)
+
+        monkeypatch.setattr(redact_stream, fn, recorded)
+    f = _commit(repo, "a.db", _BIN * 16)
+    f.write_bytes(_BIN * (_BOUND // 4 // len(_BIN)))
+
+    s = engine.compute(engine.DiffRequest(path=str(f), view="hex", redactor=redact))
+
+    assert s.get("reason") is None and s["view"] == "hex", s
+    assert seen == [("redact_bytes_file", True)] * 2 + [("redact_file", False)] * 2
+
+
+def test_a_side_over_the_decoded_bound_is_normalized_as_its_stream_reads(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A workbook's cells and an archive's names are masked while a side is normalized
+    # (``formats_stream.Sink``): when one side is that long, as written only for both, as
+    # their streams are read (``redact_stream.reading``), in the pool thread too.
+    from kiro_crew.dashboard.file_diff import formats
+    from kiro_crew.security.redaction_structured.readings import JSON_READING
+
+    decoded: list[bool] = []
+    normalize = formats.normalize_to_file
+
+    def recorded(*args: Any, **kwargs: Any) -> Any:
+        decoded.append(JSON_READING.get())
+        return normalize(*args, **kwargs)
+
+    monkeypatch.setattr(formats, "normalize_to_file", recorded)
+    f = _commit(repo, "a.csv", b"a,b\nx,y\n")
+    f.write_bytes(b"a,b\n" + b"x,z\n" * (_BOUND // 4 + 1))
+
+    s = engine.compute(engine.DiffRequest(path=str(f), view="cells", redactor=redact))
+
+    assert s.get("reason") is None and s["view"] == "cells", s
+    assert decoded == [False, False]
 
 
 _WIDE_CASES = [

@@ -274,8 +274,13 @@ async def test_stale_not_ready_does_not_reject_a_side_turn(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_side_turn_surfaces_the_actionable_auth_message(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("backend", "latched"), [("", 1), ("codex", 0)])
+async def test_side_turn_surfaces_the_actionable_auth_message(
+    tmp_path, monkeypatch, backend, latched
+):
     """A signed-out CLI must reach the side panel as its own message.
+
+    Only a harness on Kiro's own sign-in latches Kiro as signed out.
 
     The side panel has no other channel to tell the user what to do, so the
     generic "(side conversation failed — see server logs)" is not good enough:
@@ -290,7 +295,7 @@ async def test_side_turn_surfaces_the_actionable_auth_message(tmp_path, monkeypa
     parent._side.last_run_id = "run-auth"
 
     async def exploding_stream(*_a, **_k):
-        raise AcpAuthRequired("kiro-cli is not logged in.")
+        raise AcpAuthRequired("kiro-cli is not logged in.", backend=backend)
         yield  # pragma: no cover — generator shape only
 
     client = MagicMock()
@@ -304,8 +309,12 @@ async def test_side_turn_surfaces_the_actionable_auth_message(tmp_path, monkeypa
         "kiro_crew.dashboard.handlers.side.broadcast_side_result",
         lambda state, **kw: broadcasts.append(kw),
     )
+    latch = MagicMock()
+    monkeypatch.setattr("kiro_crew.dashboard.chat_runner._mark_kiro_signed_out", latch)
 
     await _run_side_turn(state, parent, "run-auth", _SIDE_QUESTION, is_first_turn=True)
+
+    assert latch.call_count == latched
 
     errors = [b for b in broadcasts if b.get("is_error")]
     assert errors, broadcasts

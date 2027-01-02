@@ -1,5 +1,6 @@
 # A scratch tree moved into the quarantine keeps the paths git stored in it, and the move names `git worktree repair`
 
+Summary: When the scratch sweep moves a tree into `.quarantine`, it does not rewrite the paths git stored for the linked worktrees in it; the move line in the gateway log and the troubleshooting guide name `git -C <repository> worktree repair <worktree>` instead.
 Decided by: Bolin Chen (bolichen97), maintainer
 Date: 2026-12-09
 

@@ -1,5 +1,5 @@
 import type { ChatMessage } from '../../types'
-import type { DisplayItem, TurnItem } from './types'
+import type { DisplayItem, SentMidTurn, TurnItem } from './types'
 import { isSubagentCompletionMessage } from '../../lib/subagentCompletion'
 import { isNoteRow } from '../../lib/noteContract'
 import { isStopEvent, stopCardStoppedTurn } from '../../lib/stopEvent'
@@ -107,6 +107,27 @@ export const opensRunTurn = (msg: ChatMessage): boolean =>
   opensDisplayTurn(msg) && !msg.meta?.steer && !msg.meta?.queuedBubble && !msg.meta?.queuedEntryId
 
 /**
+ * How a `user` row reached a turn that was already running, when it did:
+ * `steer`, taken by it as a steer (`consumed`, or a row older than `steerState`
+ * that is not the client's own optimistic bubble), or `queued`, written at send time
+ * while it went on (`queuedEntryId`), to run after it. A `written`, `requeued` or
+ * `superseded` steer was not taken, and is neither. A taken steer right after the
+ * agent's own text (`before`) is `steerCutReply`: it cut a reply mid-stream, and the
+ * rest of that reply lands below it, since the turn reads a steer only at its next
+ * tool call (`_steer_segment_cut` in the gateway).
+ */
+export const sentMidTurn = (msg: ChatMessage, before?: TurnItem): SentMidTurn | undefined => {
+  const meta = msg.meta as { steer?: unknown; steerState?: unknown; optimistic?: unknown; queuedEntryId?: unknown } | undefined
+  if (msg.role !== 'user' || !meta) return undefined
+  if (meta.steer === true) {
+    if (!(meta.steerState === 'consumed' || (meta.steerState === undefined && meta.optimistic !== true))) return undefined
+    const cutReply = before?.kind === 'single' && before.msg.role === 'assistant' && !isSystemNoticeRow(before.msg)
+    return cutReply ? 'steerCutReply' : 'steer'
+  }
+  return meta.queuedEntryId ? 'queued' : undefined
+}
+
+/**
  * A steer the turn never took, whose own queued turn has since written a fresh
  * row with the same text (`steerState: 'superseded'`, see `chat_delivery.py`).
  * The row stays in the transcript for history; drawing it would show the
@@ -116,6 +137,90 @@ export const opensRunTurn = (msg: ChatMessage): boolean =>
 export function isSupersededSteerRow(m: ChatMessage): boolean {
   const meta = m.meta as { steer?: unknown; steerState?: unknown } | undefined
   return (m.role === 'user' || m.role === 'nudge') && meta?.steer === true && meta.steerState === 'superseded'
+}
+
+/**
+ * A resource-steer `nudge` row the running turn never took: `requeued`,
+ * `retracted` or `superseded`. A requeued wake has its own queue card and, if it
+ * drains, its own `inject` row; one cancelled, dropped by containment or the
+ * stale-wake sweep, or cleared by a Force Stop never runs at all. Either way this
+ * row stands for nothing, so it is hidden by its state, whichever path left it
+ * (a requeued wake waiting to drain is shown by its queue card meanwhile).
+ * A `user` row and a loop's steer keep their own rules.
+ */
+const UNDRAWN_RESOURCE_STEER_STATES = new Set(['requeued', 'retracted', 'superseded'])
+
+export function isDroppedResourceSteerRow(m: ChatMessage): boolean {
+  const meta = m.meta as { steer?: unknown; steerState?: unknown } | undefined
+  return (
+    m.role === 'nudge' &&
+    meta?.steer === true &&
+    typeof meta.steerState === 'string' &&
+    UNDRAWN_RESOURCE_STEER_STATES.has(meta.steerState) &&
+    // Live, a requeued row stays until its `inject` row supersedes it (client-only
+    // `awaitingInject`), so it turns into that row rather than leave a gap.
+    !(meta.steerState === 'requeued' && (m.meta as Record<string, unknown>).awaitingInject === true) &&
+    // A superseded row naming its successor follows `supersededSuccessorIdx`, so
+    // a view that cuts the successor off still draws the only copy it has.
+    !(meta.steerState === 'superseded' && (m.meta as Record<string, unknown>).supersededBy) &&
+    isResourceSteerNudge(m)
+  )
+}
+
+/** Whether the given nudge row is a resource steer (loop_id starts with 'resource:'). */
+export function isResourceSteerNudge(m: ChatMessage): boolean {
+  const meta = m.meta as { nudge?: { loop_id?: string } } | undefined
+  const loopId = meta?.nudge?.loop_id
+  return typeof loopId === 'string' && loopId.startsWith('resource:')
+}
+
+/** Whether the given inject row is a resource wake (injectKind === 'resource'). */
+function isResourceInject(m: ChatMessage): boolean {
+  const meta = m.meta as { injectKind?: string } | undefined
+  return m.role === 'inject' && meta?.injectKind === 'resource'
+}
+
+/** Steer states of a resource steer whose wake may still show somewhere else:
+ *  waiting for the turn (`written`), or left for its own turn (`requeued`, then
+ *  `superseded` once that turn's row lands). A taken (`consumed`) steer has no
+ *  later place. */
+const RESOURCE_STEER_IN_TRANSIT = new Set(['written', 'requeued', 'superseded'])
+
+/**
+ * The `mid` of the resource-steer row a wake with this text came from: the
+ * nearest row before `end` with the same text, when it is a resource steer still
+ * in transit. A resource `inject` row with the same text met first already
+ * drained that steer (or a queued twin), so the scan stops there.
+ */
+export function resourceSteerRowMid(messages: readonly ChatMessage[], end: number, content: string): string | undefined {
+  for (let i = Math.min(end, messages.length) - 1; i >= 0; i--) {
+    const m = messages[i]
+    if (m.content !== content) continue
+    if (isResourceInject(m)) return undefined
+    if (m.role !== 'nudge' || !isResourceSteerNudge(m)) continue
+    const meta = m.meta as { steer?: unknown; steerState?: unknown; mid?: unknown } | undefined
+    if (meta?.steer !== true || typeof meta.steerState !== 'string' || !RESOURCE_STEER_IN_TRANSIT.has(meta.steerState)) return undefined
+    return typeof meta.mid === 'string' && meta.mid ? meta.mid : undefined
+  }
+  return undefined
+}
+
+/**
+ * The Framer Motion `layoutId` one steered resource wake keeps in the two places
+ * it shows when the turn ends without taking it: its steer row (`nudge`) and the
+ * `inject` row it drains as, in the same transcript. Keyed by the steer row's
+ * own `mid`, so the row turns into the `inject` row as one element, and a later
+ * wake of the same subscription (the same text) has its own row and so its own
+ * id. Undefined for every other row: a loop's steer, a person's message, a queue
+ * card, a resource wake that was never steered.
+ * `messages` and `idx` locate an `inject` row in its transcript.
+ */
+export function resourceWakeLayoutId(m: ChatMessage, messages?: readonly ChatMessage[], idx?: number): string | undefined {
+  const meta = m.meta as Record<string, unknown> | undefined
+  let mid: unknown
+  if (m.role === 'nudge' && meta?.steer === true && isResourceSteerNudge(m)) mid = meta.mid
+  else if (isResourceInject(m) && messages && idx !== undefined) mid = resourceSteerRowMid(messages, idx, m.content)
+  return typeof mid === 'string' && mid ? `resource-wake-${mid}` : undefined
 }
 
 /**
@@ -130,6 +235,12 @@ export function isSupersededSteerRow(m: ChatMessage): boolean {
  * `nudge` steer's place, and a `nudge` row never takes a `user` steer's place.
  * Rows that fail the checks do not stop the scan.
  *
+ * **Exception for resource wakes:** a superseded `nudge` row that is a resource
+ * steer (`meta.nudge.loop_id` starts with `resource:`) may be hidden by an
+ * `inject` row with `meta.injectKind === 'resource'` and the same text. This
+ * covers the normal drain path where a steered resource wake requeues as a
+ * `resource_wake` entry and drains as an `inject` row.
+ *
  * In a live tab the successor of a `user` steer is the row `queue_pop`
  * rebuilt. It has no `mid` until a refresh, so the fallback is the first later
  * non-steer row with the same role, no `mid` and the same text. The server
@@ -140,27 +251,59 @@ export function supersededSuccessorIdx(messages: ChatMessage[], idx: number): nu
   if (!row || !isSupersededSteerRow(row)) return -1
   const next = (row.meta as Record<string, unknown> | undefined)?.supersededBy
   if (typeof next !== 'string' || !next) return -1
+  const isResourceNudge = row.role === 'nudge' && isResourceSteerNudge(row)
+  // First pass: exact mid match with role pairing
   for (let i = idx + 1; i < messages.length; i++) {
     const m = messages[i]
     const meta = m.meta as Record<string, unknown> | undefined
+    // Same-role match (original rule)
     if (m.role === row.role && !meta?.steer && meta?.mid === next && m.content === row.content) return i
+    // Resource nudge -> inject pairing: a resource steer's successor may be an
+    // inject row with injectKind 'resource' and the same text
+    if (isResourceNudge && isResourceInject(m) && meta?.mid === next && m.content === row.content) return i
   }
+  // Second pass: no mid, same content (live tab before refresh)
   for (let i = idx + 1; i < messages.length; i++) {
     const m = messages[i]
     const meta = m.meta as Record<string, unknown> | undefined
     if (m.role === row.role && !meta?.steer && !meta?.mid && m.content === row.content) return i
+    if (isResourceNudge && isResourceInject(m) && !meta?.mid && m.content === row.content) return i
   }
   return -1
 }
 
 /**
  * Whether the row at `idx` is left undrawn: a superseded steer whose successor
- * is in the same list. The successor always comes later, so any view that cuts
- * it off (a fork made above it, a bounded page) still draws the old row, the
- * only copy of the text in that view.
+ * is in the same list, or a dropped resource steer that has none. The successor
+ * always comes later, so any view that cuts it off (a fork made above it, a
+ * bounded page) still draws the old row, the only copy of the text in that view.
  */
 export function isHiddenSupersededSteer(messages: ChatMessage[], idx: number): boolean {
+  const row = messages[idx]
+  if (row && isDroppedResourceSteerRow(row)) return true
+  if (row && isAwaitingResourceSteerRow(row) && drainedAsInject(messages, idx)) return true
   return supersededSuccessorIdx(messages, idx) >= 0
+}
+
+/** A live requeued resource steer row still drawn while its wake drains
+ *  (client-only `awaitingInject`, `sseChatMessagePatchByTs`). */
+function isAwaitingResourceSteerRow(m: ChatMessage): boolean {
+  const meta = m.meta as Record<string, unknown> | undefined
+  return m.role === 'nudge' && meta?.steerState === 'requeued' && meta.awaitingInject === true && isResourceSteerNudge(m)
+}
+
+/** Whether a later resource `inject` row in `messages` is the one the steer row
+ *  at `idx` drained as: its row leaves in the same render the `inject` row comes
+ *  in, so the shared `layoutId` draws one element changing. */
+function drainedAsInject(messages: ChatMessage[], idx: number): boolean {
+  const row = messages[idx]
+  const mid = (row.meta as Record<string, unknown> | undefined)?.mid
+  if (typeof mid !== 'string' || !mid) return false
+  for (let i = idx + 1; i < messages.length; i++) {
+    const m = messages[i]
+    if (isResourceInject(m) && m.content === row.content) return resourceSteerRowMid(messages, i, m.content) === mid
+  }
+  return false
 }
 
 /**
@@ -220,6 +363,12 @@ export const endsRunTurn = (msg: ChatMessage): 'final' | 'resumable' | null =>
 export const isRecoveryInjection = (msg: ChatMessage): boolean =>
   msg.role === 'inject' &&
   (msg.meta as Record<string, unknown> | undefined)?.injectKind === 'recovery'
+
+/** A row that starts a new part of a cut turn: a `recovery`, or the same request sent
+ *  again (`user_replay`). The gateway ended the browser's record at the cut, so the
+ *  `browser` calls below such a row have a record of their own. */
+export const startsNewTurnPart = (msg: ChatMessage): boolean =>
+  isRecoveryInjection(msg) || (msg.role === 'inject' && msg.meta?.injectKind === 'user_replay')
 
 /** A row that reports on the turn above it rather than starting anything: an
  *  error card, or a system notice (`isSystemNoticeRow`: a compaction or
@@ -289,12 +438,12 @@ function answerEndIndex(items: readonly TurnItem[]): number {
  * same again: its answer is about a workflow run, not the fan-out; and so is a
  * `heartbeat` prompt, whose answer is about the heartbeat task. A `resource`
  * wake is a server-delivered turn about an outside change, not part of the
- * sub-agent work being folded.
+ * sub-agent work being folded; a `webhook` message is another program's turn.
  *
  * `recovery` is deliberately NOT here: a tool-stall recovery inside a fan-out is
  * a continuation of the very work being folded.
  */
-const FOREIGN_INJECT_KINDS = new Set(['cron', 'user_replay', 'mcp_app', 'workflow', 'heartbeat', 'resource', 'subagent_health', 'terminal_run', 'approval_answered'])
+const FOREIGN_INJECT_KINDS = new Set(['cron', 'user_replay', 'mcp_app', 'workflow', 'heartbeat', 'resource', 'subagent_health', 'terminal_run', 'card_result', 'approval_answered', 'webhook'])
 const isForeignInjection = (msg: ChatMessage): boolean => {
   if (msg.role !== 'inject') return false
   if (isNoteRow(msg)) return true
@@ -436,6 +585,9 @@ export function groupDisplayItems(messages: ChatMessage[], opts: GroupOptions = 
   const wakeStarts = opts.backgroundTasks ? agentTurnStarts(messages, opts.liveWake ?? null) : []
   let nextWake = 0
   let lastEnd = -1
+  // How the person's message that opened the batch reached the running turn, if it
+  // did; the next flush marks that turn with it.
+  let batchSentMidTurn: SentMidTurn | undefined
   let wakeBatch: { first: TurnItem; origin: WakeOrigin | null } | null = null
   const firstIdx = (it: TurnItem) => (it.kind === 'single' ? it.idx : it.startIdx)
   const lastIdx = (it: TurnItem) => (it.kind === 'single' ? it.idx : it.startIdx + it.msgs.length - 1)
@@ -469,6 +621,8 @@ export function groupDisplayItems(messages: ChatMessage[], opts: GroupOptions = 
   // "1 tool call" fold a two-tool turn gets. Assistant-only batches keep the
   // length rule: a lone answer has no step to fold and must stay loose.
   const flushTurn = (items: TurnItem[], complete: boolean) => {
+    const midTurn = batchSentMidTurn
+    batchSentMidTurn = undefined
     // A turn the agent started for a background task is always its own turn
     // object, however short, so its divider has one place to be drawn.
     if (wakeBatch && items[0] === wakeBatch.first) {
@@ -480,7 +634,7 @@ export function groupDisplayItems(messages: ChatMessage[], opts: GroupOptions = 
       }
     }
     if (hasToolStep(items) || (hasWorkingSteps(items) && items.length > 2) || contentThinkingCount(items) >= 2) {
-      turns.push({ kind: 'turn', items, complete })
+      turns.push(midTurn ? { kind: 'turn', items, complete, sentMidTurn: midTurn } : { kind: 'turn', items, complete })
     } else {
       turns.push(...items)
     }
@@ -585,8 +739,10 @@ export function groupDisplayItems(messages: ChatMessage[], opts: GroupOptions = 
       // is flushed into the region a later synthesis folds, and that synthesis
       // then reads the next wave's own reply as the answer boundary.
       settlePendingSynthesisAnswer()
+      const before = turnItems.at(-1)
       if (turnItems.length > 0) { flushTurn(turnItems, true); turnItems = [] }
       turns.push(item)
+      batchSentMidTurn = sentMidTurn(item.msg, before)
       // A user/nudge prompt begins a fresh interim region; a sub-agent
       // completion belongs to the one already open.
       if (item.msg.role !== 'subagent' && item.msg.role !== 'inject') {
@@ -650,6 +806,9 @@ const sameDisplayItem = (a: DisplayItem, b: DisplayItem): boolean => {
     if (!!a.interim !== !!b.interim) return false
     // Derived from the message list too: a later reply segment's origin.
     if (a.wake?.reason !== b.wake?.reason || a.wake?.taskId !== b.wake?.taskId || a.wake?.credits !== b.wake?.credits) return false
+    // Read off the opener row, which is not one of `items`: a steer patched from
+    // written to consumed changes it while every item stays the same.
+    if (a.sentMidTurn !== b.sentMidTurn) return false
     for (let i = 0; i < a.items.length; i++) if (!sameTurnItem(a.items[i], b.items[i])) return false
     return true
   }
@@ -757,6 +916,16 @@ export function stripAppEnvelope(content: string): string {
   return content
     .replace(/^\[MCP app message from ".*"\]\n/, '')
     .replace(/\n\[End of MCP app message\]$/, '')
+}
+
+/** The sender's own message out of a webhook connection's row: the frame
+ *  `webhook_connections.frame_message` puts around it is not the sender's. Its header (the
+ *  name, the lines addressed to the agent, the connection's own instruction) holds no blank
+ *  line, so the first one ends it. Display only, like {@link stripAppEnvelope}: what kind of
+ *  row it is comes from `injectKind`. */
+export function stripWebhookFrame(content: string): string {
+  const framed = /^\[Webhook message from "[^\n]*"\]\n(?:[^\n]+\n)+\n([\s\S]*)\n\[End of webhook message\]$/.exec(content)
+  return framed ? framed[1] : content
 }
 
 /** Map message index → displayItems index, for scroll-to-match and the turn minimap. */

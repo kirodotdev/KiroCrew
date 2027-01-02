@@ -74,6 +74,7 @@ INJECTIONS = {
 }
 
 _WARNING = "Injection pattern detected"
+_TOO_DEEP = "Value is nested too deep to decode; its contents are UNKNOWN, not clean"
 
 #: A benign correction proving the wider surface does not widen what counts as a
 #: finding: a lessons file that holds only this must contribute nothing.
@@ -450,6 +451,26 @@ class TestLessonsTierIsScanned:
         # A distinct type from the vector tiers, so a reader can tell which tier holds
         # the row -- the remedy differs, and so does whether a vector store even exists.
         assert finding["type"] not in {"semantic", "episodic"}
+
+    @pytest.mark.usefixtures("cyclic_gc_quiesced")
+    @pytest.mark.parametrize("shown", [False, True], ids=["no-phrase-shown", "a-phrase-shown"])
+    def test_a_row_nested_past_the_decoder_is_reported_and_the_rows_after_it_screened(
+        self, declared_home, shown: bool
+    ) -> None:
+        depth = too_deep_to_decode_depth()
+        deep = "[" * depth + (json.dumps(INJECTIONS[WORK]) if shown else "") + "]" * depth
+        path = _write_lessons(WORK, _lesson_row("Prefers dark mode."))
+        later = json.dumps(_lesson_row(INJECTIONS[PERSONAL]))
+        path.write_text(f"{path.read_text(encoding='utf-8')}{deep}\n{later}\n", encoding="utf-8")
+
+        findings = security.scan_memory()
+
+        assert [(f["type"], f["key"], f["store"]) for f in findings] == [
+            (security.LESSON_FINDING_TYPE, "lessons.jsonl:2", WORK),
+            (security.LESSON_FINDING_TYPE, "lessons.jsonl:3", WORK),
+        ]
+        assert [f["warning"] for f in findings] == [_WARNING if shown else _TOO_DEEP, _WARNING]
+        assert [f["value"] for f in findings] == [deep[:200], INJECTIONS[PERSONAL]]
 
     def test_the_default_stores_lessons_file_is_scanned(self, default_only_home) -> None:
         """Not silo-only: the global ``lessons.jsonl`` was never opened either."""

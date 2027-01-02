@@ -1,5 +1,6 @@
 ---
 title: The owner's yes on a dashboard card writes the Dev Fleet grant an older install never got
+summary: "Nothing built on main; acceptance requested from a maintainer. Verified at `1cc29c6434`: `grant_host_exec` (`src/kiro_crew/apps/host_exec_grants.py`) is called only from `enable_app` and `register_external_app`, and an install enabled before #30816 gets `app_not_enabled` from every agent pod tool (`agent_pod_api.enabled_refusal`). Proposes a third writer: a person-only approval card in the calling chat whose grant is written only when the card's shared-decision responder is the owner (`is_owner_principal`)."
 status: draft
 author: iamwhatever
 created: 2026-12-08

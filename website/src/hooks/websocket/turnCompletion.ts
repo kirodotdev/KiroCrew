@@ -13,6 +13,7 @@ import { shouldNotifyOnChatComplete } from '../chatCompleteNotify'
 import { appsMutingSessions, isSlotMuted } from '../sessionMute'
 import { dndActive, NOTIFICATION_DND_KEY, type NotificationDnd } from '../useNotificationDnd'
 import { quietsWorkerChat } from '../quietWorkerChats'
+import { hostDndActive } from '../hostDnd'
 import { takeTurnErrored, turnErrorRowTs } from '../turnError'
 import { isMemberThreadSlot, takeMemberThreadSpoke } from '../unreadOnAttention'
 import { postNativeNotification } from '../../lib/nativeNotify'
@@ -111,7 +112,9 @@ export function useTurnCompletion({ dispatch, queryClient, reconnectingRef }: Tu
         // The gateway's Do Not Disturb (timed or manual) quiets a routine finish
         // the same way, on every session, with the same two exemptions. It
         // silences the alert only; the unread badge below is history and still marks.
-        const dndSuppresses = dndActive(queryClient.getQueryData<NotificationDnd>(NOTIFICATION_DND_KEY), Date.now())
+        // In a crew pane the hub's own Do Not Disturb quiets it too: the sound plays there.
+        // Both quiet a reply that ended in `[OPTIONS:]` too, Smart notification on or off.
+        const dndSuppresses = (dndActive(queryClient.getQueryData<NotificationDnd>(NOTIFICATION_DND_KEY), Date.now()) || hostDndActive())
           && !completionNeedsInput && !turnErrored
         // A Crew Mode worker's finished turn is its conductor's to read: no chime
         // and no toast for the person. Gated like the mute above: a worker that

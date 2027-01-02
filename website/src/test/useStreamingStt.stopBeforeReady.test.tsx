@@ -25,6 +25,7 @@ vi.mock('../hooks/mic', () => ({
   createLevelMeter: () => () => {},
   setPreferredMicId: () => {},
   activeDeviceId: () => 'dev-1',
+  watchTrackHealth: () => () => {},
 }))
 
 const trackStops: ReturnType<typeof vi.fn>[] = []
@@ -755,6 +756,19 @@ describe('streaming errors reach the user', () => {
     expect(shown.length).toBeGreaterThan(0)
   })
 
+  it('a registered provider that did not start says its reason and what to sign in to', async () => {
+    const { onError } = await startWithHandlers()
+    const ws = lastSocket()
+    await act(async () => {
+      ws.onmessage?.({
+        data: JSON.stringify({ type: 'error', code: 'stt_provider_unavailable', message: 'Not signed in to Acme.', account: 'Acme account' }),
+      })
+    })
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      'Not signed in to Acme. Sign in with your Acme account to use it.', 'stt_provider_unavailable',
+    )
+  })
+
   it('keeps the error visible when the backend closes right after it', async () => {
     const { onError, onFinal } = await startWithHandlers()
     const ws = lastSocket()
@@ -913,6 +927,32 @@ describe('a dictation that stops on its own is announced', () => {
     await act(async () => {
       for (let i = 0; i < 600; i++) node.speak(3200)
     })
+    expect(kinds).toEqual(['dictation'])
+  })
+
+  it('when the gateway asks it to stop, once, with the reason and with all that was said', async () => {
+    const { useStreamingStt } = await import('../hooks/useStreamingStt')
+    const onFinal = vi.fn()
+    const onError = vi.fn()
+    const hook = renderHook(() => useStreamingStt({ onPartial: vi.fn(), onFinal, onError }))
+    await act(async () => { hook.result.current.start() })
+    await waitFor(() => expect(lastNode()).toBeTruthy())
+    const ws = lastSocket()
+    const ask = JSON.stringify({ type: 'stop', code: 'stt_max_duration_exceeded' })
+    await act(async () => {
+      ws.becomeReady()
+      lastNode().speak()
+      ws.onmessage?.({ data: ask })
+      ws.onmessage?.({ data: ask })
+    })
+    expect(hook.result.current).toMatchObject({ recording: false, draining: true })
+    expect(ws.kinds()).toEqual(['audio', 'stop'])
+    await act(async () => {
+      ws.onmessage?.({ data: JSON.stringify({ type: 'final', text: 'all of it' }) })
+      ws.close()
+    })
+    expect(onFinal).toHaveBeenCalledExactlyOnceWith('all of it', expect.anything())
+    expect(onError).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('length limit'), 'stt_max_duration_exceeded')
     expect(kinds).toEqual(['dictation'])
   })
 

@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -217,6 +218,31 @@ async def test_a_call_that_raises_still_gets_the_generic_answer(state, monkeypat
         status, body = await _answer(client, "cron_list", {})
     assert (status, body) == (503, _GENERIC_503)
     # The call's own TimeoutError is not read as the pool's start wait.
+    assert [r for r in caplog.records if r.name == _POOL_LOGGER] == []
+
+
+async def test_a_call_whose_pool_is_refused_a_thread_is_recorded_and_never_runs(
+    state, ran, monkeypatch, caplog
+) -> None:
+    rows: list[dict[str, Any]] = []
+    recorder = SimpleNamespace(log_tool_invocation=lambda **fields: rows.append(fields))
+    monkeypatch.setattr(mcp_shared, "sel", lambda: recorder)
+    monkeypatch.setattr(cron_tools_pool, "_pool", None)
+    real_start = threading.Thread.start
+
+    def _refuse_grower(thread: threading.Thread) -> None:
+        if thread.name == "mc-crontools_grow":
+            raise RuntimeError("can't start new thread")
+        real_start(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", _refuse_grower)
+    async with TestClient(TestServer(_app(state))) as client:
+        assert await _answer(client, "cron_list", {}) == (503, _GENERIC_503)
+    assert ran == []
+    assert [(r["tool_name"], r["outcome"], r["session_key"]) for r in rows] == [
+        ("cron_list", "failed", _KEY)
+    ]
+    # Not reported as a wait for a worker.
     assert [r for r in caplog.records if r.name == _POOL_LOGGER] == []
 
 

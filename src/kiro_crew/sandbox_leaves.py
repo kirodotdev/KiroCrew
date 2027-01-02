@@ -182,9 +182,9 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # ``transfer-staging`` reason.
     "file-diff-cache",
     "file-snapshots",
-    # The staging leaf the AWS Control app's own copies stage under, with exactly the
-    # disposition above, so a host that holds files there keeps them masked. It stays
-    # until a later change confirms no host still holds data under it.
+    # The staging leaf releases 0.1.2 to 0.1.8 of the AWS Control app stage under, with
+    # exactly the disposition above. A host that adopted one keeps running it until its
+    # owner updates the app, and a file left there stays masked.
     "aws-control-staging",
     # Kiro Space store sign-ins (``apps.market_registries.MARKET_REGISTRIES_LEAF``):
     # one folder per added store holding that store's CLI config and credential file,
@@ -198,6 +198,13 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # unsandboxed gateway reads or writes it. Deliberately NOT under ``trust/``,
     # which stays read-write for the SEL log.
     "vouched-executions",
+    # The direct tailnet listener's TLS certificate and private key
+    # (``dashboard/tailnet_direct_tls``): ``tailscale cert`` writes them and the gateway
+    # loads them, outside any sandbox. The key is valid for every port of the machine's
+    # MagicDNS name, so a same-UID agent or app backend that read it could impersonate
+    # the dashboard; mode 0600 does not separate two processes of one user. A TOP-LEVEL
+    # leaf for the ``transfer-staging`` reason: a mask covers the leaf, not its ancestors.
+    "tailnet-tls",
     # Quarantine markers for Auto-Improvement app clones whose provisional rollback AND
     # retirement both failed. Each marker is the only durable record that a clone still
     # carrying a REFUSED, unscanned commit must never be reused, and the process it has to
@@ -233,6 +240,13 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # restores. Nothing in-sandbox reads them, so the directory is HIDDEN rather
     # than merely READONLY. The whole directory covers its lock and write temps.
     "mcp-resource-subscriptions",
+    # The Event service's rows (``events/events.db``), the MCP event holders'
+    # Registers (``events/mcp-event-holders.json``) and the pull request watches' kept
+    # turn ends (``events/mcp-watch-turn-ends.jsonl``): a row picks which session/server
+    # holder the unsandboxed gateway restores, a Register carries a server's launch
+    # environment, and a kept end is replayed onto its row. Only the gateway reads or
+    # writes them, so the whole directory is HIDDEN, as the resource-subscription store is.
+    "events",
     # The durable task queue (``tasks/tasks.db`` + SQLite siblings). Fenced
     # from agent file tools by ``security._CREW_SECRET_LEAVES``; masked here so
     # a spawned shell's ``sqlite3`` cannot read other sessions' task prompts or
@@ -377,6 +391,11 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # it would reorder for must not rewrite it on disk. Gateway-only reader and
     # writer, like tag-grants above.
     "pinned-order",
+    # The owner's standing grants for apps' owner actions
+    # (``owner_actions.grants``): a copy written back would restore a revoked grant or
+    # spent uses. Gateway-only reader and writer, like tag-grants above. Whole
+    # directory, so the ``atomic_write`` temp is covered too.
+    "owner-action-grants",
     "agentcore-inbound",
     "routing",
     "webhooks",
@@ -438,6 +457,13 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # so it is in ``_CREW_PRECREATE_HIDDEN_DIR_LEAVES`` too, and in
     # ``_CREW_NO_ALIAS_LEAVES``.
     "kept-grants",
+    # A Bot's open decision cards (``dashboard/decision_cards.py``), hidden at the
+    # operator's request. Only the gateway writes and reads it; a Bot reaches its cards
+    # through its tools and the ``/api/agent-decision`` routes, so the raw file has no
+    # in-sandbox reader. Whole directory (``atomic_write`` temp sibling). Created on the
+    # first card, so it is in ``_CREW_PRECREATE_HIDDEN_DIR_LEAVES`` too, and in
+    # ``_CREW_NO_ALIAS_LEAVES``.
+    "decision-cards",
     # Crewmate teams (``crew_teams.py``): which crewmates are on which team. The
     # same shape as ``crew-panels`` and for the same reason it is not under
     # ``trust/``: a team is the OWNER's grouping, so the crewmates it groups must
@@ -494,6 +520,10 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # Masked, not read-only, like ``.vault``: an agent that could read the policy
     # learns the allowlist, and one that could write it could plant entries.
     _SECRET_REQUEST_POLICY_LEAF,
+    # Earlier versions of ``config.json`` (``config.config_history``), each with whatever
+    # secret the file held then, one the owner has since removed included. Hidden, unlike
+    # ``config-provenance``: no in-sandbox loader reads a copy. Whole directory: names change.
+    "config-history",
     # No producer and no consumer left in the tree; masked so a backup restore that
     # resurrects a stale file cannot make it readable either.
     ".kiro_cli_binary_trust.json",
@@ -560,6 +590,10 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     # ``.kiro/agents/<launch name>.json`` here would choose the spec kiro-cli runs.
     # Read-only rather than hidden: kiro-cli itself must enter and list it.
     "app-agent-launch",
+    # The adoption ledgers, staged archives and pre-heal copies, all written by the
+    # gateway. A ledger reading ``adopted`` lets ``builtin_adoption_heal`` adopt the app
+    # again, so a sandboxed writer must not choose it.
+    "app-adoption",
     # Gateway-owned run records restore app authorization on cold continuation.
     # Keep results readable, but agent code must not rewrite its app owner.
     # The second root holds the same authority for retained V1 runs only.
@@ -859,8 +893,8 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     # extend, or rewrite a grant no matter how the toggle is spelled (the
     # deny-list's text/argv tiers can be evaded by runtime construction —
     # ``$(printf ...)`` — but a Seatbelt/namespace write denial cannot). The
-    # gateway ensures the file exists at startup (see apply_dev_mode's
-    # reconcile) because the Linux launcher can only seal an EXISTING target.
+    # Linux launcher creates it when absent (``sandbox_precreate``), because it
+    # can only seal an EXISTING target.
     "apps/.dev-grants.json",
     # Host-exec authorization grants (``apps/host_exec_grants.py``). A top-level
     # directory holding one marker per app whose ENABLED state authorizes running
@@ -1127,6 +1161,9 @@ _CREW_CHILD_WITHHELD_LEAVES: tuple[str, ...] = (
     # Approved per-template MCP server entries: an entry's ``env`` or ``headers`` can
     # carry a credential, and no foreign child reads the record.
     "template-mcp-additions",
+    # Adoption state and the pre-heal copies of an app's files, which can hold a person's own
+    # settings. No foreign child reads it.
+    "app-adoption",
     # The SEL trust root and the audit key inside it.
     "trust",
     "sel_hmac.key",

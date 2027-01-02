@@ -49,6 +49,7 @@ if TYPE_CHECKING:
         _run_path_probe,
         _sel,
         _validate_dashboard_path,
+        _write_all,
         data_home,
         ensure_directory,
         is_owner_only_target,
@@ -119,17 +120,55 @@ def _inside_upload_dir(dest: Path, root: Path) -> bool:
     return dest.resolve().is_relative_to(root.resolve())
 
 
+def _remove_upload(path: str | Path, expect: tuple[int, int] | None = None) -> None:
+    """Remove one stored upload, waiting on Windows for a program that has it open.
+
+    A name that is gone is fine, and a file that stays is logged, never raised. With
+    *expect*, a file's ``(st_dev, st_ino)``, any other file at *path* is kept.
+    """
+    try:
+        platform_compat.remove_with_retry(
+            path,
+            retry_hint="Delete it by hand once nothing has it open.",
+            file_only=True,
+            expect=expect,
+        )
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        logger.warning("upload.file cleanup left %s behind: %s", path, exc)
+
+
 def _write_file_restricted(path: Path, data: bytes) -> None:
-    """Write file with owner-only permissions (0o600)."""
+    """Write *data* whole to *path* with owner-only permissions (0o600), or leave no file.
+
+    A write that fails, a disk that cuts it short among them, removes the file this call
+    made before it raises, while the name still holds that file: a cancelled request's
+    worker thread runs on to here with no handler left to clean up after it. A file the
+    disk cannot identify is kept and logged.
+    """
     fd = os.open(
         str(path),
         os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0),
         0o600,
     )
+    made: os.stat_result | None = None
     try:
-        os.write(fd, data)
-    finally:
-        os.close(fd)
+        try:
+            made = os.fstat(fd)
+            _write_all(fd, data, path)
+            os.fsync(fd)  # a disk that takes the bytes late reports that it is full here
+        except OSError:
+            made = made or os.fstat(fd)  # a passing error usually answers the second time
+            raise
+        finally:
+            os.close(fd)
+    except BaseException as exc:
+        if made is None:
+            logger.warning("upload.file cleanup left %s behind: %s", path, exc)
+        else:
+            _remove_upload(path, expect=(made.st_dev, made.st_ino))
+        raise
 
 
 def _log_upload_diagnostic(dest: Path, data: bytearray, ext: str, safe_name: str) -> None:
@@ -337,16 +376,7 @@ async def api_upload_file(request: web.Request) -> web.Response:
 
         def _rm() -> None:
             for p in targets:
-                try:
-                    platform_compat.remove_with_retry(
-                        p,
-                        retry_hint="Delete it by hand once nothing has it open.",
-                        file_only=True,
-                    )
-                except FileNotFoundError:
-                    continue
-                except OSError as exc:
-                    logger.warning("upload.file cleanup left %s behind: %s", p, exc)
+                _remove_upload(p)
 
         await asyncio.to_thread(_rm)
 
@@ -419,10 +449,16 @@ async def api_upload_file(request: web.Request) -> web.Response:
             fname = part.filename or "upload"
             # Sanitize: strip path components to prevent traversal
             safe_name = _safe_upload_name(Path(fname).name)
-            ext = Path(safe_name).suffix.lower()
+            if platform_compat.IS_WINDOWS:
+                # Windows drops trailing dots, so "pic.png." is stored, checked and
+                # handled as pic.png.
+                safe_name = safe_name.rstrip(".") or "upload"
             # A browser sends any length; past the file-system's name limit the
             # open below would refuse it with "File name too long".
             safe_name = _fit_stored_name(safe_name, name_max)
+            # Read from the name as stored ("<uuid>_<name>", shortened): a bare
+            # ".png", or a long name cut down to one ending ".png", is a .png.
+            ext = Path("_" + safe_name).suffix.lower()
             # Any file type is accepted. Nothing here runs or renders an upload:
             # it is stored 0o600 with no exec bit, file-read serves text/plain,
             # file-download is attachment + nosniff, and file-raw content-sniffs.
@@ -542,8 +578,10 @@ async def api_upload_file(request: web.Request) -> web.Response:
             # rather than refused: the content passed the same allowlist, only
             # the filename lied, and the stored suffix must tell the truth for
             # everything downstream that infers the mime from the path.
+            # Only the head is copied: a second whole body doubles the memory.
+            head = bytes(data[:SNIFF_BYTES])
             if ext in _RASTER_EXT_MIME:
-                true_ext = _resolve_raster_ext(ext, bytes(data))
+                true_ext = _resolve_raster_ext(ext, head)
                 content_ok = true_ext is not None
                 if true_ext is not None and true_ext != ext:
                     logger.info(
@@ -558,7 +596,7 @@ async def api_upload_file(request: web.Request) -> web.Response:
                     tail = Path(dest.name[_STORED_NAME_PREFIX_BYTES:]).with_suffix(true_ext).name
                     dest = dest.with_name(prefix + _fit_stored_name(tail, name_max))
             else:
-                content_ok = _content_matches_ext(ext, bytes(data))
+                content_ok = _content_matches_ext(ext, head)
             if not content_ok:
                 await _cleanup()
                 _sel().log_api_access(
@@ -570,17 +608,18 @@ async def api_upload_file(request: web.Request) -> web.Response:
                 )
                 return web.json_response(
                     {
-                        "error": _content_mismatch_message(ext, bytes(data)),
+                        "error": _content_mismatch_message(ext, head),
                         "code": "content_mismatch",
                     },
                     status=400,
                 )
             try:
-                await asyncio.to_thread(_write_file_restricted, dest, bytes(data))
+                await asyncio.to_thread(_write_file_restricted, dest, data)
             except Exception as exc:
                 if (refused := await _refuse_path_too_long(exc, fname, dest)) is not None:
                     return refused
-                await _cleanup(dest)
+                # The writer removes its own file on a failure, and the name is not
+                # this request's to remove: another file may hold it.
                 raise
             # Register the stored file for cleanup BEFORE the next await: a
             # request cancelled during the diagnostic below must remove it.
@@ -942,10 +981,10 @@ async def api_directory_upload(request: web.Request) -> web.Response:
                 413,
                 resources=filename,
             )
-    raw = bytes(data)
+    raw = memoryview(data)  # no second copy: a slice of it copies nothing either
     if not raw:
         return _denied("empty_upload", "no file content received", 400, resources=filename)
-    if not _content_matches_ext(ext, raw):
+    if not _content_matches_ext(ext, bytes(raw[:SNIFF_BYTES])):
         return _denied(
             "content_signature_mismatch",
             f"File content does not match its type: {ext}",

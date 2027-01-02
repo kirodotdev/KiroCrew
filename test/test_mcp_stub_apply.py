@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from kiro_crew.config.integration_sections import McpResourceSubscriptionsConfig
 from kiro_crew.slack.gateway import GatewayOrchestrator
 from kiro_crew.testing.wait import finished, until_parked
 
@@ -25,7 +26,9 @@ from kiro_crew.testing.wait import finished, until_parked
 def _cfg(stub: list[str]) -> SimpleNamespace:
     """A config whose read found both files whole, as ``live.load_last_valid`` checks."""
     return SimpleNamespace(
-        mcp_gateway=SimpleNamespace(stub_servers=list(stub)),
+        mcp_gateway=SimpleNamespace(
+            stub_servers=list(stub), resource_subscriptions=McpResourceSubscriptionsConfig()
+        ),
         _base_unreadable=False,
         _overlay_unreadable=False,
     )

@@ -12,11 +12,12 @@
         "image": true
       },
       "sessionCapabilities": {
+        "close": {},
         "delete": {},
         "list": {}
       }
     },
-    "agent_version": "0.0.35",
+    "agent_version": "0.0.36",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -142,6 +143,17 @@
   },
   {
     "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      42707,
+      128000
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
     "events": [
       {
         "kind": "text_chunk",
@@ -161,10 +173,10 @@
       {
         "is_shell": true,
         "kind": "tool_call",
-        "title": "sleep 4 && echo done",
+        "title": "bash",
         "tool_call_id": "call_bash_2",
         "tool_kind": "execute",
-        "wire_title": "sleep 4 && echo done"
+        "wire_title": "bash"
       }
     ],
     "frame": "session/update",
@@ -182,6 +194,27 @@
         "wire_title": "sleep 4 && echo done"
       }
     ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "tool_call_update",
+        "title": "sleep 4 && echo done",
+        "tool_call_id": "call_bash_2",
+        "tool_kind": "execute",
+        "wire_title": "sleep 4 && echo done"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [],
     "frame": "session/update",
     "session_update": "tool_call_update"
   },
@@ -224,6 +257,23 @@
     "action": "update",
     "events": [],
     "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      43904,
+      128000
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
     "session_update": "tool_call_update"
   },
   {
@@ -250,16 +300,27 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": "{\"kiro-crew-steer\":1,\"nonce\":\"e89a06c2b65c4ceab588ff7da6526714\",\"seq\":1}"
+        "text": "{\"kiro-crew-steer\":1,\"nonce\":\"710ee476a99e42f2a9da3ff67d0086db\",\"seq\":1}"
       }
     ],
     "frame": "session/update",
     "pi_steer_consumed": 1,
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "{\"kiro-crew-steer\":1,\"nonce\":\"e89a06c2b65c4ceab588ff7da6526714\",\"seq\":1}",
+      "text": "{\"kiro-crew-steer\":1,\"nonce\":\"710ee476a99e42f2a9da3ff67d0086db\",\"seq\":1}",
       "thinking": false
     }
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      43914,
+      128000
+    ],
+    "usage_cost": null
   },
   {
     "action": "update",
@@ -282,7 +343,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      43780,
+      43986,
       128000
     ],
     "usage_cost": null

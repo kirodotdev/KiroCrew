@@ -695,8 +695,10 @@ jobs:
       # `gh pr view ... > <path>`, letting text an untrusted contributor injected
       # into the diff redirect over this job's own input files -- including
       # authentic.patch, the sha-pinned diff this review is built on.
+      # It runs under a human override too: the lane then remembers which goal the person
+      # released, and judges again when that goal changes.
       - name: Capture the PR intent (untrusted data file)
-        if: steps.human_override.outputs.active != 'true' && (steps.pr.outputs.obsolete != 'true')
+        if: steps.pr.outputs.obsolete != 'true'
         id: intent
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -725,17 +727,50 @@ jobs:
           [ -r "$DESIGN_EVIDENCE" ] && printf 'pathlist:%s\n' "$DESIGN_EVIDENCE" >> "$EVIDENCE_LIST" || :
           . "$GITHUB_WORKSPACE/.github/scripts/pr-description-capture.sh"
 
+      # What this lane judged before, and so whether this run judges again. A pass stays
+      # until the pull request is a different change: its goal text changed, or much of
+      # the patch did. review_rounds.py decides, from the BASE commit. A base without
+      # `round_carry` gets the full review every time, as before. See
+      # docs/ci/ci-and-reviews.md, "Review rounds".
+      - name: Plan the review round
+        id: round
+        if: steps.pr.outputs.obsolete != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR: ${{ steps.pr.outputs.pr }}
+          HEAD: ${{ steps.pr.outputs.head_sha }}
+          BASE_SHA: ${{ steps.pr.outputs.base_sha }}
+          RANGE: ${{ steps.authentic.outputs.merge_base }}..${{ steps.pr.outputs.head_sha }}
+          HUMAN_OVERRIDE: ${{ steps.human_override.outputs.active }}
+        run: |
+          set -uo pipefail
+          round="$RUNNER_TEMP/review-round"
+          rm -rf "$round"
+          mkdir "$round"
+          for f in scripts/review-round.sh scripts/review_rounds.py scripts/review-merge-base.sh; do
+            git show "$BASE_SHA:.github/$f" > "$round/${f##*/}" 2>/dev/null || true
+          done
+          if ! grep -q '^round_carry()' "$round/review-round.sh"; then
+            echo "::warning::The base commit ($BASE_SHA) has no memory for this lane; this run reviews the whole change and remembers nothing."
+            rm -rf "$round"
+            exit 0
+          fi
+          . "$round/review-round.sh"
+          round_plan "$round" design "<!-- design-review -->" "$RUNNER_TEMP/pr-intent.txt" || exit 1
+          round_carry "$round" design
+
       # Mint short-lived, Bedrock-only creds immediately before the model call,
       # via the SAME dedicated least-privilege role the same-repo design reviewer
       # uses. No dependabot special-casing: forks never run as dependabot[bot].
       - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
-        if: steps.human_override.outputs.active != 'true' && (steps.pr.outputs.obsolete != 'true')
+        if: steps.human_override.outputs.active != 'true' && (steps.pr.outputs.obsolete != 'true' && steps.round.outputs.mode != 'carry')
         with:
           role-to-assume: ${{ secrets.AWS_BEDROCK_ROLE_ARN }}
           aws-region: us-west-2
 
       - name: Design review (Opus 5.5)
-        if: steps.human_override.outputs.active != 'true' && (steps.pr.outputs.obsolete != 'true')
+        if: steps.human_override.outputs.active != 'true' && (steps.pr.outputs.obsolete != 'true' && steps.round.outputs.mode != 'carry')
         id: review
         # We deliberately do NOT set continue-on-error, but this reviewer is
         # ADVISORY: the finalize step below resolves an errored/incomplete run to
@@ -1121,7 +1156,7 @@ jobs:
         id: verdict
         if: always() && steps.pr.outputs.obsolete != 'true'
         env:
-          EXEC_FILE: ${{ steps.review.outputs.execution_file }}
+          EXEC_FILE: ${{ steps.round.outputs.exec_file || steps.review.outputs.execution_file }}
           HEAD: ${{ steps.pr.outputs.head_sha }}
         run: |
           set -uo pipefail
@@ -1286,13 +1321,18 @@ jobs:
           VERDICT: ${{ steps.verdict.outputs.verdict }}
           UNSUBSTANTIATED: ${{ steps.verdict.outputs.unsubstantiated }}
           REVIEW_OUTCOME: ${{ steps.review.outcome }}
-          DESCRIPTION_DIGEST: ${{ steps.intent.outputs.description_digest }}
+          # A carried verdict read no description, so it names none.
+          DESCRIPTION_DIGEST: ${{ steps.round.outputs.mode != 'carry' && steps.intent.outputs.description_digest || '' }}
           EVIDENCE_COUNT: ${{ steps.intent.outputs.evidence_count }}
         run: |
           set -uo pipefail
           [ -z "${PR:-}" ] && { echo "no PR resolved; skipping comment"; exit 0; }
           f="$RUNNER_TEMP/design-review-output.md"
           MARKER="<!-- design-review -->"
+          # This lane's memory goes on the comment's second line; see review-round.sh.
+          round="${RUNNER_TEMP:-/tmp}/review-round"
+          round_save() { :; }
+          [ ! -f "$round/review-round.sh" ] || . "$round/review-round.sh"
           case "${VERDICT:-UNKNOWN}" in
             PASS)
               badge="✅ PASS"
@@ -2031,14 +2071,16 @@ jobs:
               echo "$MARKER"
               echo "## Design Review (Opus 5.5, fork) — ✅ human override accepted"
               echo
-              echo "_@$OVERRIDE_ACTOR overrode this lane for \`$HEAD\` ([the recorded decision](https://github.com/$REPO/pull/$PR#issuecomment-$OVERRIDE_SOURCE), this commit only); the model review was skipped._"
+              echo "_@$OVERRIDE_ACTOR overrode this lane for \`$HEAD\` ([the recorded decision](https://github.com/$REPO/pull/$PR#issuecomment-$OVERRIDE_SOURCE); later pushes keep it until the goal or most of the patch changes); the model review was skipped._"
               echo
               echo "[DESIGN-OVERRIDE] $HEAD"
             } > "$RUNNER_TEMP/design-comment.md"
             echo "verdict=OVERRIDE" >> "$GITHUB_OUTPUT"
+            round_save "$round" design "$MARKER" override "$RUNNER_TEMP/design-comment.md"
             guarded_comment_upsert "$MARKER" "[DESIGN-OVERRIDE]" "Fork Design Review" "$RUNNER_TEMP/design-comment.md"
             exit 0
           fi
+          round_save "$round" design "$MARKER" "${VERDICT:-UNKNOWN}" "$RUNNER_TEMP/design-comment.md"
           guarded_comment_upsert "$MARKER" "[DESIGN-REVIEWED]" "Fork Design Review" "$RUNNER_TEMP/design-comment.md"
 
       # Finalize the "Design Review" check-run, keyed to head_sha. ADVISORY
@@ -2115,7 +2157,7 @@ jobs:
           if [ "${HUMAN_OVERRIDE:-}" = "true" ]; then
             VERDICT="OVERRIDE"
             conclusion="success"; title="human override accepted"
-            summary="Human judgment by @${OVERRIDE_ACTOR:-} overrides this lane for $HEAD via \`/ai-review override\` (this commit only), so the model review was skipped."
+            summary="Human judgment by @${OVERRIDE_ACTOR:-} overrides this lane for $HEAD via \`/ai-review override\` (later pushes keep it until the goal or most of the patch changes), so the model review was skipped."
           fi
           # complete <check-run id> <conclusion> <title> — one retry, because a
           # single transient 5xx here is what strands the run: the check-run stays

@@ -1,12 +1,13 @@
 ---
 title: Background compaction for KAS chats — write the summary early, switch at a turn start
+summary: "Answers [#54458](https://github.com/kirodotdev/KiroCrew/issues/54458). The owner answered its four questions on 2026-12-17 (section 7): switch on a warm cache, only between two turns; the summary on the chat's own model; every KAS dashboard chat except cron, first behind the `background_compaction` Feature Preview (default off) and, by the owner's 2026-12-25 decision 9, on by default now on every channel with LTS included, as the setting `session.background_compaction` (Settings > Chat > Advanced; an old preview value is not carried over), with context-cap chats keeping their cap; switch at the autocompact setting held at 80%, start 10 points below; only at a setting of 50% or more and a window of 400K tokens or more; the seed held to half the switch line, with no new attempt until the reading grows 10 points past a switch's landing; a default-on bar of two weeks' attempt logs, superseded by decision 9. Phase 1 landed in [#54693](https://github.com/kirodotdev/KiroCrew/pull/54693); the default-on change is [#59524](https://github.com/kirodotdev/KiroCrew/pull/59524), not yet on main. Verified at `0f99788055a`: on KAS, `_gate_rung` in `session_compaction.py` declines Crew's threshold at the global setting and KAS summarizes mid-turn at about 80%; the only Crew-owned switch is the context cap (`dashboard/chat_turn/context_cap.py`)."
 status: in-progress
 author: zejiangg
 created: 2026-12-16
 last-audited: 2026-12-17
 audited-at: 0f99788055a
 doc-pr: 54463
-implementation-prs: [54693]
+implementation-prs: [54693, 59524]
 tracking-issues: [54458]
 supersedes: []
 superseded-by: []
@@ -15,9 +16,12 @@ superseded-by: []
 # RFC: Background compaction for KAS chats
 
 **Status:** in-progress. The owner answered the four open questions and ruled on four more points on 2026-12-17
-(section 7), and phase 1 is built behind the `background_compaction` Feature Preview
-(default off) in [#54693](https://github.com/kirodotdev/KiroCrew/pull/54693); nothing of it is on
-main yet. It answers
+(section 7), and phase 1 landed behind the `background_compaction` Feature Preview
+(default off) in [#54693](https://github.com/kirodotdev/KiroCrew/pull/54693). On 2026-12-25 the
+owner ruled it on by default now, before the section 5 bar, on every channel with LTS
+builds included, with its switch moved to Settings > Chat as
+`session.background_compaction` (decision 9, superseding decision 8); the code is
+[#59524](https://github.com/kirodotdev/KiroCrew/pull/59524). It answers
 [#54458](https://github.com/kirodotdev/KiroCrew/issues/54458). Crew claims were checked
 at `origin/main` `75d361d9695` (and first at `8db22383377`; nothing between them touches
 compaction). Citations name a file and a symbol. Numbers marked *measured* come from one
@@ -44,7 +48,8 @@ main. Every other harness is out of scope and keeps today's path unchanged.
 | `codex` | codex | yes, `/compact`, inline | only with `model_auto_compact_token_limit` set | inferred | no | out of scope |
 | `opencode`, `goose`, `pi`, `copilot`, `mimocode` | the harness | yes, inline | not recorded | inferred | no | out of scope |
 | `deepseek` | nobody | no | no | yes: Crew recycles it (`ACP_BACKENDS_CONTEXT_RECYCLE`) with a text replay and no summary | recycle only | out of scope |
-| `strands`, `antigravity` | in no compaction set | no | unknown | unknown | no | out of scope |
+| `strands` | Crew's gate module inside the Strands worker | yes, inline | the project's own context manager, not recorded | inferred | no | out of scope |
+| `antigravity` | in no compaction set | no | unknown | unknown | no | out of scope |
 
 On every out-of-scope backend, and on KAS whenever any condition in section 4.3 fails,
 compaction is exactly today's: Crew's threshold `/compact`, the harness's own
@@ -216,6 +221,7 @@ summary for larger inputs is phase 3.
 | The delta is huge | The seed cap in section 4.1: rows alone over it return that session to today's compaction; summary + rows over it drop the summary, and the next turn end starts one from the current row. |
 | A turn is running at switch time | No switch. The check runs only at a turn start, and `discard_conversation(skip_if_busy=True)` refuses under the same lock as the pop. |
 | A Kiro Workflows run or a background job holds the session | No switch: the discard refuses under the same lock while `slot_retention.kas_run_held` answers True. |
+| A job ended and the turn its end starts is on its way or unread | No switch: that turn runs in the session the switch would end, and nothing starts it again. The discard refuses while `background_tasks.jobs_held` answers True; the ready summary waits for the next turn start. |
 | An Incognito or Temporary chat | No summary is derived from it (the chat learns nothing): its session keeps today's compaction, and the transcript read is the guarded one, which withholds a private transcript. |
 | A very large or unreadable transcript | The summary, digest and delta read at most 64 MiB of transcript files, checked before any row is parsed; over it, or on a read error, the summary is declined (today's compaction) or the cold start replays the ordinary tail. |
 | The summary fails or times out | Drop it and log one line. That session gets today's compaction back for a 10-minute cooldown (Crew's threshold gate opens for it), then is covered again. |
@@ -241,9 +247,11 @@ summary for larger inputs is phase 3.
 
 ## 5. Migration plan
 
-**Phase 1 — switch with a summary, KAS, default off.** The `background_compaction`
+**Phase 1 — switch with a summary, KAS.** Built behind the `background_compaction`
 Feature Preview (`dashboard.feature_previews.background_compaction`, default off;
-Settings > Developer > Feature previews). Start at a turn end, switch at a turn start,
+Settings > Developer > Feature previews). Since decision 9 the switch is the regular
+setting `session.background_compaction` (default on; Settings > Chat > Advanced,
+beside Auto-compact), and the preview is gone. Start at a turn end, switch at a turn start,
 for every KAS dashboard chat (session key `dashboard:...`) except cron chats (owner
 decision 3). A context-cap chat (a conductor, a Bot's chat, a worker behind
 `session.worker_context_cap`) keeps its cap: the cap runs first at the turn start, and
@@ -274,7 +282,10 @@ charged to the chat. *Exit criteria:* the "Default on when" bar below.
 
 ### Default on when
 
-The `background_compaction` preview stays default off until all of these hold:
+Superseded by decision 9: the owner turned it on by default before this bar was
+measured, LTS builds included. The attempt log line stays, so the bar's numbers can
+still be read. The bar as first written: the preview stays default off until all of
+these hold:
 
 - at least 2 weeks of use on the owner's host;
 - at least 90% of attempts switch before KAS's own 80% summary (outcome `switched`,
@@ -284,7 +295,8 @@ The `background_compaction` preview stays default off until all of these hold:
   measured host).
 
 Then a follow-up PR flips the default to on, keeps the off switch for one release, and
-the release after that removes the preview.
+the release after that removes the preview. (Under decision 9 the off switch stays for
+good, as the regular setting.)
 
 **Phase 3 — rolling summary** for transcripts larger than the background model's window.
 *Blocked on* phase 2 showing that one call does not fit often enough to matter.
@@ -294,8 +306,13 @@ the release after that removes the preview.
 
 ## 6. Backward compatibility, security, alternatives
 
-**Backward compatibility.** Off by default. With it off, no code path changes. No
-persisted format changes in phase 1 (the record is in memory).
+**Backward compatibility.** On by default since decision 9, on every channel, LTS
+builds included. With `session.background_compaction` off, no code path changes. A
+`dashboard.feature_previews.background_compaction` value an older build saved is not
+read: the new key is unset on upgrade and so reads as on, including for an owner who
+had switched the preview off; turning it off again is one switch in Settings > Chat.
+An unreadable value reads as the default, on. No persisted format changes in phase 1
+(the record is in memory).
 
 **Security.** The summary call is tool-free (`run_bg_oneliner` rejects every permission
 request and SEL-logs it). It reads the same chat's own transcript and writes only into the
@@ -329,7 +346,8 @@ The four open questions (1-4) were answered, and 5-8 ruled, by the owner, zejian
 2. **Summary model.** Follow the model today's compaction uses, the chat's own model;
    not `agent.role_models.background` (Haiku on the measured host).
 3. **Chats in scope.** Every KAS chat except cron chats, behind a new Feature Preview
-   (default off) that swaps normal compaction for background compaction. Context-cap
+   (default off; since decision 9 the setting `session.background_compaction`, default
+   on) that swaps normal compaction for background compaction. Context-cap
    chats (conductor, Bot) keep the context cap; the two coexist. Non-KAS harnesses are
    unchanged. Phase 1 reads "chat" as a dashboard chat (session key `dashboard:...`),
    whose turn start is where the switch runs; a channel thread's turns run outside it.
@@ -351,3 +369,27 @@ The four open questions (1-4) were answered, and 5-8 ruled, by the owner, zejian
    slider hint for a setting over 80% on KAS is out of scope for phase 1.
 8. **Default.** The preview stays default off until the "Default on when" bar in
    section 5 is met; each attempt writes one structured log line to measure it.
+   Superseded by decision 9.
+
+### Owner decision 9 (2026-12-25)
+
+9. **On by default now, a regular setting, LTS included.** The owner, zejiangg
+   (maintainer `iamwhatever`), ruled on 2026-12-25 that background compaction is on by
+   default now, without waiting for the section 5 bar, and that its switch leaves
+   Feature previews for Settings > Chat > Advanced, beside Auto-compact, as
+   `session.background_compaction` (default `true`). The same default holds on every
+   channel, LTS builds included, with no LTS-specific gate; decision 8 did not address
+   LTS, where every preview read as off. The scope stays as decisions 3-6 set it (KAS
+   dashboard chats, not cron, Incognito or Temporary chats, the two floors). An older
+   build's preview value is not carried over: the retired
+   `dashboard.feature_previews.background_compaction` key is ignored and the new key
+   simply defaults on; anyone who wants it off turns it off once in Settings > Chat.
+   The attempt log line stays. Recorded on the pull request:
+   https://github.com/kirodotdev/KiroCrew/pull/59524#issuecomment-8076858626 (on by
+   default, switch in Settings > Chat),
+   https://github.com/kirodotdev/KiroCrew/pull/59524#issuecomment-8077531460 (LTS builds
+   on by default too) and
+   https://github.com/kirodotdev/KiroCrew/pull/59524#issuecomment-8082596907
+   (2026-12-26: no carry-over; this supersedes the "carried over once" line of
+   8076858626). Decision entry:
+   [2026-12-25](../decisions/2026-12-25-background-compaction-is-on-by-default-in-settings-chat.md).

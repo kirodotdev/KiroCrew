@@ -240,7 +240,6 @@ _LIMIT_INPUT_APPS = {
         "ops-mission-control",
     },
     limits.SEAMS: {
-        "aws-control",
         "design-critique",
     },
     limits.HOST_GRANTS: {
@@ -384,10 +383,9 @@ def _builtin_identifiers() -> set[str]:
 
     The pinned names keep the census whole once a wheel copy is deleted and its pin row kept.
     """
-    from kiro_crew.apps.builtins import BUILTIN_NAMES
     from kiro_crew.apps.execution import _shipped_builtin_apps
 
-    names = set(BUILTIN_NAMES)
+    names: set[str] = set()
     for root, name in _shipped_builtin_apps():
         names |= {name, root.name}
     document = json.loads((_SRC / "apps" / "adoption-pins.json").read_text(encoding="utf-8"))
@@ -730,6 +728,30 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
         ({"permissions": {"pullRequests": "true"}}, {}, {}),
         ({"permissions": {"hosts": True}}, {}, {"app.json permissions.hosts": 105}),
         ({"permissions": {"hosts": "true"}}, {}, {}),
+        (
+            {"permissions": {"connectionCalls": {"atlassian": ["getJiraIssue"]}}},
+            {},
+            {"app.json permissions.connectionCalls": 127},
+        ),
+        ({"permissions": {"connectionCalls": {}}}, {}, {}),
+        (
+            {},
+            {
+                "backend/_host.py": "async def f(ctx):\n    return await ctx.connection_call('atlassian', 'getJiraIssue', {})\n"
+            },
+            {"ctx.connection_call": 127},
+        ),
+        (
+            {"permissions": {"webhookConnections": True}},
+            {},
+            {"app.json permissions.webhookConnections": 112},
+        ),
+        ({"permissions": {"webhookConnections": "true"}}, {}, {}),
+        (
+            {},
+            {"backend/_host.py": "def f(ctx):\n    return ctx.webhook_connections.list()\n"},
+            {"ctx.webhook_connections": 112},
+        ),
         (
             {},
             {
@@ -1259,6 +1281,7 @@ def test_the_pin_tool_keeps_level_one_for_a_tree_without_newer_seams(monkeypatch
     assert _measure_tree(monkeypatch, tmp_path, tool, {}, 1)["minAppSdkLevel"] == 1
 
 
+# One past the running level, so the case stays out of reach as the level grows.
 @pytest.mark.parametrize("level", [0, APP_SDK_LEVEL + 1])
 def test_the_pin_tool_refuses_a_level_this_build_cannot_run_before_any_git_call(monkeypatch, level):
     tool = _pin_tool(monkeypatch)

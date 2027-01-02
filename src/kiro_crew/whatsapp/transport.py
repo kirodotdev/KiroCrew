@@ -307,8 +307,8 @@ class WhatsAppTransport(MessagingTransport):
         the agent's own speech), so the gate is rebuilt only when the coerced
         rules actually differ.
 
-        ``whatsapp.db_path`` is not reloadable at all: the device store is opened
-        once at connect and holds the account's credential.
+        ``whatsapp.db_path`` moves nothing: the device store always opens at
+        ``<data home>/whatsapp/session.db``, once at connect.
         """
         policy = getattr(section, "dm_policy", None)
         if not isinstance(policy, str):

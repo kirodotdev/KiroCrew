@@ -1,5 +1,6 @@
 ---
 title: Resumable Subagent Sessions
+summary: "Phase 0 ran and **redirected the design**: continuable conversations shipped instead of the record-store ladder"
 status: partial
 author: zezhexu
 created: 2026-07-28

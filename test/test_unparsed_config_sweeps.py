@@ -333,10 +333,10 @@ def _shape_overlay(monkeypatch: pytest.MonkeyPatch, home: Path, shape: str) -> N
         local.write_text('{"memory": {"backup_keep": 30}}', encoding="utf-8")
         real_read = loader_locations.read_config_text
 
-        def refuse_overlay(path: Path) -> str:
+        def refuse_overlay(path: Path, **how: bool) -> str:
             if Path(path).name == "config.local.json":
                 raise PermissionError(13, "Permission denied", str(path))
-            return real_read(path)
+            return real_read(path, **how)
 
         monkeypatch.setattr(loader, "read_config_text", refuse_overlay)
         _invalidate_config_cache()

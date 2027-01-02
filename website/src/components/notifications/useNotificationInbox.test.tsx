@@ -86,6 +86,39 @@ describe('useNotificationInbox', () => {
     expect(await screen.findByRole('button', { name: 'Frontend' })).toHaveAttribute('aria-pressed', 'true')
   })
 
+  it.each([
+    ['conductor', { crew_mode_root: true }],
+    ['Bot', { mode: 'member' }],
+  ])("a %s's recorded question is answered in place: its chat gets the work item and the pick, and it leaves", async (_who, kind) => {
+    const ask = { item_id: 'it_1', worker: 'w', title: 'Release notes', what: 'Ship on Monday or Friday?', why: 'The date is a promise.', pick: 'Monday', pick_why: 'Tests are green.', written_at: '2026-12-26T09:00:00+00:00', options: [{ label: 'Monday', outcome: 'Before the holiday.' }, { label: 'Friday', outcome: '' }] }
+    const send = vi.spyOn(transport, 'sendTurn').mockResolvedValue({ status: 'dispatched', body: {} } as never)
+    const dismiss = vi.spyOn(api, 'dismissInboxItems').mockImplementation(async ids => ({ dismissed: [...ids], refused: 0 }))
+    setup({ slots: [{ key: 's1', title: 'Launch', messages: 1, running: false, ...kind, person_asks: [ask] } as ChatSlot] })
+    expect(await screen.findAllByText('The date is a promise.')).not.toHaveLength(0)
+    expect(rows()).toHaveLength(1)
+    expect(screen.getByText('Before the holiday.')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /^Friday/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Send answer' }))
+    await waitFor(() => expect(dismiss).toHaveBeenCalledWith(['ledger-ask:s1:it_1:2026-12-26T09:00:00+00:00']))
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ slot: 's1', message: 'About "Release notes" (it_1): Friday' }))
+    await waitFor(() => expect(document.querySelectorAll('[data-inbox-item]:not([data-inbox-leaving])')).toHaveLength(0))
+  })
+
+  it('a hold on a recorded question also takes off the reply that passed it on, and a later reply is listed', async () => {
+    const ask = { item_id: 'it_1', worker: '', title: 'Release', what: 'Ship it?', why: '', pick: '', pick_why: '', written_at: '2026-12-26T09:00:00+00:00', options: [{ label: 'Yes', outcome: '' }, { label: 'No', outcome: '' }] }
+    const row = { key: 's1', title: 'Launch', messages: 1, running: false, person_asks: [ask], has_options: true, options: ['Yes', 'No'], options_ts: '2' } as ChatSlot
+    vi.spyOn(transport, 'sendTurn').mockResolvedValue({ status: 'dispatched', body: {} } as never)
+    const dismiss = vi.spyOn(api, 'dismissInboxItems').mockImplementation(async ids => ({ dismissed: [...ids], refused: 0 }))
+    const { store } = setup({ slots: [row] })
+    const listed = () => document.querySelectorAll('[data-inbox-item]:not([data-inbox-leaving])')
+    fireEvent.change(await screen.findByLabelText('Custom answer'), { target: { value: 'wait' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send answer' }))
+    await waitFor(() => expect(dismiss).toHaveBeenCalledWith(['ledger-ask:s1:it_1:2026-12-26T09:00:00+00:00', 'options:s1:2']))
+    await waitFor(() => expect(listed()).toHaveLength(0))
+    act(() => { store.dispatch(sseSlots([{ ...row, options_ts: '3' }])) })
+    await waitFor(() => expect(listed()).toHaveLength(1))
+  })
+
   it('Up and Down reach a reply that offers several choices', async () => {
     setup({ slots: [OPTIONS_ROW, { ...OPTIONS_ROW, key: 's3', title: 'Docs' }] })
     await screen.findByText('Docs')
@@ -120,7 +153,7 @@ describe('useNotificationInbox', () => {
       await waitFor(() => expect(screen.queryByTestId('notification-inbox-card')).toBeNull())
       expect(listed()).toHaveLength(0)
       expect(composer()).toBe('')
-      expect(screen.queryByText(/so your answers weren't sent/)).toBeNull()
+      expect(screen.queryByText(/Your answers are in (the|that session's) composer/)).toBeNull()
     })
 
     it.each([
@@ -130,7 +163,7 @@ describe('useNotificationInbox', () => {
       const { store, client } = setup(waits)
       await type('Only the parser')
       await end(store, client)
-      expect(await screen.findByText(/so your answers weren't sent/)).toBeInTheDocument()
+      expect(await screen.findByText(/Your answers are in (the|that session's) composer/)).toBeInTheDocument()
       expect(composer()).toBe('Only the parser')
       expect(listed()).toHaveLength(0)
     })
@@ -141,7 +174,7 @@ describe('useNotificationInbox', () => {
       fireEvent.click(await screen.findByRole('button', { name: 'Frontend' }))
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Send answer/ })) })
       await end(store, client)
-      expect(await screen.findByText(/so your answers weren't sent/)).toBeInTheDocument()
+      expect(await screen.findByText(/Your answers are in (the|that session's) composer/)).toBeInTheDocument()
       expect(composer()).toBe('Frontend')
     })
 
@@ -157,7 +190,7 @@ describe('useNotificationInbox', () => {
       await end(store, client)
       await act(async () => { sent({ status: 'dispatched', body: {} }) })
       expect(composer()).toBe('')
-      expect(screen.queryByText(/so your answers weren't sent/)).toBeNull()
+      expect(screen.queryByText(/Your answers are in (the|that session's) composer/)).toBeNull()
     })
 
     it('puts nothing back while the answer that ended it is still being sent', async () => {
@@ -171,7 +204,7 @@ describe('useNotificationInbox', () => {
       await end(store, client)
       await act(async () => { sent({ status: 'dispatched', body: {} }) })
       expect(composer()).toBe('')
-      expect(screen.queryByText(/so your answers weren't sent/)).toBeNull()
+      expect(screen.queryByText(/Your answers are in (the|that session's) composer/)).toBeNull()
       expect(listed()).toHaveLength(0)
     })
   })
@@ -619,7 +652,7 @@ describe('useNotificationInbox', () => {
     // Another window's answer ended the wait, so this one is refused.
     act(() => { store.dispatch(sseSlots([{ ...row, has_options: false, options: [], running: true }])) })
     await act(async () => { sent({ status: 'refused', body: { code: 'wait_over' }, reason: 'gateway text' }) })
-    expect(await screen.findByText(/so your answers weren't sent/)).toBeInTheDocument()
+    expect(await screen.findByText(/Your answers are in (the|that session's) composer/)).toBeInTheDocument()
     expect((loadDrafts() as Record<string, string | undefined>).s1).toBe('Only the parser')
   })
 

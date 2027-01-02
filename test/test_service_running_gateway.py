@@ -22,6 +22,7 @@ from service_helpers import (  # noqa: F401 -- fixtures are found by name
 
 from kiro_crew import gateway_lock, platform_compat
 from kiro_crew.gateway_cutover import service as cutover_service
+from kiro_crew.instances import run_marker
 from kiro_crew.service import apparmor, controller, linger_keep
 from kiro_crew.service import linux as svc_linux
 from kiro_crew.service import macos as svc_macos
@@ -190,6 +191,21 @@ def test_a_real_lock_refuses_until_it_is_released(tmp_path, monkeypatch):
     with gateway_lock.GatewayLock(tmp_path):
         text = running_gateway.refusal(str(tmp_path), lambda _pid: False)
         assert text is not None and f"(pid {os.getpid()})" in text
+        assert "kirocrew stop --port <port>\n" in text
+        run, start = tmp_path / "run", run_marker.pid_start_token(os.getpid())
+        run.mkdir()
+        # Not a port, a killed gateway that had this pid, a record with no start, this gateway.
+        records = [("1 and more", start), ("5470", "earlier"), ("5471", ""), ("5477", start)]
+        for port, recorded in records:
+            assert "kirocrew stop --port <port>\n" in text
+            (run / f"gateway-{port}.pid").write_text(f"{os.getpid()}\n")
+            (run / f"gateway-{port}.start").write_text(recorded)
+            text = running_gateway.refusal(str(tmp_path), lambda _pid: False)
+            assert text is not None
+        assert "kirocrew stop --port 5477\n" in text
+        monkeypatch.setattr(running_gateway, "pid_start_token", lambda _pid: "")
+        text = running_gateway.refusal(str(tmp_path), lambda _pid: False)
+        assert text is not None and "kirocrew stop --port <port>\n" in text
     assert running_gateway.refusal(str(tmp_path), lambda _pid: False) is None
 
 

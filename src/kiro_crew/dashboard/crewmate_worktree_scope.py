@@ -61,7 +61,12 @@ import logging
 import os
 import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+from dataclasses import replace
+from pathlib import PurePath
 from typing import Any
+
+from kiro_crew import crewmate_worktree as cw
+from kiro_crew.config import loader
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +78,9 @@ _EXITS = "_worker_exits"
 #: the map share until a cleanup of that worker with a folder of its own, or a deletion
 #: of its Bot that closed the worker, holds its key.
 _OPEN_EXITS = "_worker_open_exits"
+#: The state attribute mapping each worker slot, held weakly, to the :func:`_settled_place`
+#: its last lookup found it in; memory only.
+_SETTLED = "_worktree_settled"
 
 
 class _Exit:
@@ -150,15 +158,42 @@ def resolve_worker_project(
         if found is None:
             continue
         if moved_rel is not None and candidate == moved_from_repo:
-            return cw.CrewmateWorktree(
-                found.repo, found.path, found.branch, _folder_in(found.path, moved_rel)
-            )
+            return replace(found, cwd=_folder_in(found.path, moved_rel))
         real_project = os.path.realpath(project) if project else ""
         if real_project and cw._contains(found.path, real_project):
             # Already in this worktree: a path of the same repository moves nothing.
-            return cw.CrewmateWorktree(found.repo, found.path, found.branch, project)
+            return replace(found, cwd=project)
         return found
     return None
+
+
+def _settled_place(config: Any, name: str, project: str, message: str) -> tuple | None:
+    """What a lookup's answer rests on; ``None`` when *message* names a path in a checkout. Blocking.
+
+    *project*, the nearest ``.git`` entry above it by its place, kind and identity, and
+    the real path of the Bot's workspace: a worktree made again, a repository made in it
+    or in its place, or a Bot whose workspace is another folder, reads otherwise.
+    ``None`` too when *project* is gone.
+    """
+    try:
+        # One at a time: a path after the first in a checkout may be on a mount that hangs.
+        for path in cw.paths_in(message):
+            if cw._git_can_discover(cw._nearest_dir(os.path.realpath(os.path.expanduser(path)))):
+                return None
+        if not os.path.isdir(project):
+            return None
+        real = PurePath(os.path.realpath(project))
+    except (OSError, ValueError):
+        return None
+    checkout = None
+    for folder in (real, *real.parents):
+        with contextlib.suppress(OSError):
+            git = os.lstat(folder / ".git")
+            checkout = folder, git.st_mode, git.st_dev, git.st_ino
+            break
+    record = config.agents.get(name)
+    workspace = loader.workspace_dir_for(getattr(record, "workspace", "") or None)
+    return name, os.path.realpath(workspace), project, checkout
 
 
 def _moved_relpath(repo: str, project: str) -> str | None:
@@ -203,15 +238,25 @@ async def scope_worker_turn(
             # made or moved into now might have no cleanup left to remove it.
             return ""
         _take_moved_project(state, slot)
-        await hold.in_thread(
-            _rebuild_in_place,
-            config,
-            name,
-            slot.key,
-            getattr(slot, "project", "") or "",
-            getattr(state, "conversation_log", None),
-            _history_key(slot),
-        )
+        settled_places = _weak_table(state, _SETTLED, weakref.WeakKeyDictionary)
+        last = settled_places.pop(slot, None)
+        here = getattr(slot, "project", "") or ""
+        # An answer that stands was a worktree present and prepared: no git probe to rebuild it.
+        # A picked project reads no path of the message, which may be on a mount that hangs.
+        if (
+            last is None
+            or getattr(slot, "_project_picked", False)
+            or last != await hold.in_thread(_settled_place, config, name, here, message or "")
+        ):
+            await hold.in_thread(
+                _rebuild_in_place,
+                config,
+                name,
+                slot.key,
+                here,
+                getattr(state, "conversation_log", None),
+                _history_key(slot),
+            )
         # The worker runs again, so it owes no close cleanup a crash cut short.
         await hold.in_thread(
             _clear_cleanup_pending, getattr(state, "conversation_log", None), _history_key(slot)
@@ -224,17 +269,33 @@ async def scope_worker_turn(
         # refreshes its binding only for a project this returns.
         settled = _take_project(state, slot, project) if project != before else ""
 
-        def lookup() -> Any:
+        def lookup() -> tuple[tuple | None, Any]:
+            """The place to remember, if any, and the worktree a lookup found."""
             from kiro_crew.dashboard.chat_utils import slot_history_key
 
+            # A lookup starts 16 sandboxed processes, so its last answer stands. By choice it
+            # rests on the place alone, whatever else changes: a worker the edition's layout
+            # hook failed for stays in the shared worktree, a valid place to work, until the
+            # place changes or a message names a path in a checkout.
+            place = _settled_place(config, name, project, message or "")
+            if place is not None and place == last:
+                return place, None
             moved_from = _moved_checkout_repo(
                 getattr(state, "conversation_log", None), slot_history_key(slot), project
             )
-            return resolve_worker_project(
+            found = resolve_worker_project(
                 config, name, project, message or "", slot.key, moved_from
             )
+            # git steps over a half-made ``.git``: the nearest one has to be the worktree's own.
+            nearest = place[-1] if place else None
+            if not (nearest and found and found.cwd == project):
+                return None, found
+            own = str(nearest[0]) == os.path.realpath(found.path)
+            return (place if own and found.prepared else None), found
 
-        found = await hold.in_thread(lookup)
+        place, found = await hold.in_thread(lookup)
+        if place is not None:
+            settled_places[slot] = place
         if found is None or found.cwd == project:
             return settled
         if getattr(slot, "_project_picked", False):

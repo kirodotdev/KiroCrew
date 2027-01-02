@@ -68,7 +68,6 @@ ALLOWLIST: dict[str, str] = {
     "prompt:reports_as_data": "a crewmate's worker also wakes its thread with [Worker report] turns (page line, capability gaps, Bots without the ledger); conductor.patrol puts every dispatched task in the ledger",
     "prompt:never_do_work": "a crewmate may do a quick command or small edit itself (conductor.operating_mode), so it keeps the default built-ins",
     "prompt:shell_scope": "states why the root conductor's shell exists; a crewmate's conductor has the default shell for any work",
-    "prompt:dispatch_in_one_call": "work_dispatch requires `agent`, which a crewmate's session_create overrides to kirocrew-mate-worker; the crewmate runs the four calls",
     "prompt:dispatch_session_create": "names an explicit `agent`; a crewmate's session_create forces kirocrew-mate-worker, so its step 2 is worded in conductor.patrol",
     "prompt:which_agent": "a crewmate's session_create always opens kirocrew-mate-worker (session_create.py), so there is no agent to choose",
     "prompt:patrol_refused": "a crewmate whose arm is refused keeps its [Worker report] turns as the patrol instead of a blocking `wait`, worded in conductor.patrol",
@@ -82,7 +81,7 @@ ALLOWLIST: dict[str, str] = {
     "prompt:dispatched_by_a_conductor": "a crewmate's conductor is never dispatched onto a parent's ledger item",
     "prompt:sealed_crew_paths": "a crewmate's conductor runs on the default contract, config/prompt.md, which states the same sealed-path rule",
     "prompt:tool_inventory": "lists the root conductor's narrowed tool set; a crewmate has the default tools and its member pieces name the crewmate-only ones",
-    "prompt:first_step": "the four calls share a step because they are in the root conductor's tool list (tool_search.JOB_TOOLS); a crewmate's are behind a load, a single task of its needs no goal, and its thread keeps its ledger for years",
+    "prompt:first_step": "a new conductor-mode chat's first step makes four calls together; a crewmate's thread keeps its ledger for years, so it has no first step of a new goal",
     "prompt:goal_changes": "round-boundary goal changes; a crewmate's goal is set through set_goal (member pieces)",
     "prompt:patrol_reply": "a person watches a conductor-mode chat live, so a patrol wake there gets one line; a Bot's thread is read once or twice a day, so conductor.patrol carries its own rule: a wake with no news says nothing",
     "prompt:tracker": "a tracker is for a fleet one compact read cannot hold; a crewmate's ledger is one level on one machine and its [Worker report] turns carry each worker's state",
@@ -632,8 +631,8 @@ def test_the_render_check_sees_a_rule_lost_on_one_side(
 
     real = member.ledger_rules_block
 
-    def dropped(key: str) -> str:
-        return real(key).replace(agent._LEDGER_CONDUCTOR_RULES["wake_check"].strip(), "")
+    def dropped(key: str, **kw: bool) -> str:
+        return real(key, **kw).replace(agent._LEDGER_CONDUCTOR_RULES["wake_check"].strip(), "")
 
     monkeypatch.setattr(member, "ledger_rules_block", dropped)
     with pytest.raises(AssertionError, match="kirocrew-mate-conductor: wake_check"):
@@ -900,8 +899,8 @@ def test_the_conducting_worker_render_check_sees_a_lost_rule(
 
     real = member.ledger_rules_block
 
-    def dropped(key: str) -> str:
-        return real(key).replace(agent._LEDGER_CONDUCTOR_RULES["wake_check"].strip(), "")
+    def dropped(key: str, **kw: bool) -> str:
+        return real(key, **kw).replace(agent._LEDGER_CONDUCTOR_RULES["wake_check"].strip(), "")
 
     monkeypatch.setattr(member, "ledger_rules_block", dropped)
     with pytest.raises(AssertionError, match="wake_check"):
@@ -962,7 +961,9 @@ def test_the_worker_reuse_check_sees_a_bot_without_the_rule(
 
     real = member.ledger_rules_block
     rule = agent._LEDGER_CONDUCTOR_RULES["reuse_worker"].strip()
-    monkeypatch.setattr(member, "ledger_rules_block", lambda key: real(key).replace(rule, ""))
+    monkeypatch.setattr(
+        member, "ledger_rules_block", lambda key, **kw: real(key, **kw).replace(rule, "")
+    )
     with pytest.raises(AssertionError, match="kirocrew-mate-conductor lacks the reuse_worker"):
         test_the_worker_reuse_rule_reaches_every_conductor(specs, tmp_path, monkeypatch)
 

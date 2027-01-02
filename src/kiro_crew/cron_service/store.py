@@ -31,6 +31,7 @@ from kiro_crew import platform_compat
 from kiro_crew.cron_service.model import (
     _ALERT_AFTER_DEFAULT,
     _AUTO_PAUSE_THRESHOLD,
+    ROUTINE_CHANGED_NOTE,
     CronJob,
     CronSchedule,
     parked_by_its_run,
@@ -123,6 +124,17 @@ class CronStoreBusy(TimeoutError):
     sweep, timer tick, read-path degrade) still catch it. Public boundaries turn
     it into a retryable error (HTTP 409, an MCP ``Error:`` string, a Slack "store
     busy" reply): contention is transient, so callers retry.
+    """
+
+
+class CronStoreHeld(CronStoreBusy, CronStoreUnreadable):
+    """The latest read of the store found another program holding it open (GH-58955).
+
+    Raised by :meth:`CronService.raise_if_store_unreadable` from the first hold a sync's
+    read sees until a read confirms the cache or a load installs its jobs, so a reader
+    that refuses an unreadable store refuses this one too rather than act on the
+    cache. Busy as well: a caller that tests :class:`CronStoreBusy` first answers
+    retry, and the store itself is healthy.
     """
 
 
@@ -355,6 +367,8 @@ def _job_from_record(j: dict[str, Any], *, warn_on_coercion: bool = True) -> Cro
     if _cron_expr is not None and not isinstance(_cron_expr, str):
         raise TypeError("cron record schedule field 'cron_expr' must be a string")
 
+    # Builds before ``routine_ended`` wrote the reason over the last run's error.
+    ended_before = j.get("last_error") == ROUTINE_CHANGED_NOTE
     job = CronJob(
         id=_required_str(j, "id"),
         name=_required_str(j, "name"),
@@ -383,7 +397,7 @@ def _job_from_record(j: dict[str, Any], *, warn_on_coercion: bool = True) -> Cro
         auto_paused=j.get("auto_paused", False),
         last_run_ts=_guard_num("last_run_ts", None),
         last_status=_guard_opt_str("last_status"),
-        last_error=_guard_opt_str("last_error"),
+        last_error=None if ended_before else _guard_opt_str("last_error"),
         last_error_kind=_guard_str("last_error_kind"),
         created_ts=_guard_num("created_ts", 0.0),
         delete_after_run=j.get("delete_after_run", False),
@@ -421,15 +435,19 @@ def _job_from_record(j: dict[str, Any], *, warn_on_coercion: bool = True) -> Cro
         header=_guard_opt_str("header"),
         session_key=_guard_str("session_key"),
         person_owner_key=_guard_str("person_owner_key"),
+        works_in_apps=j.get("works_in_apps") is True,
+        routine_ended=_record_user_paused(j)
+        and (ended_before or j.get("routine_ended", -1) == (j.get("user_pause_generation") or 0)),
         released_app_origin=_guard_str("released_app_origin"),
         owner_member_id=_guard_str("owner_member_id"),
         owner_approval_mode=_guard_str("owner_approval_mode"),
+        creator_agents=_str_list("creator_agents"),
         last_posted_hash=_guard_str("last_posted_hash"),
         consecutive_dupes=_guard_num("consecutive_dupes", 0),
         last_posted_at=_guard_num("last_posted_at", 0.0),
         last_failure_hash=_guard_str("last_failure_hash"),
         last_failure_at=_guard_num("last_failure_at", 0.0),
-        consecutive_failures=_guard_num("consecutive_failures", 0),
+        consecutive_failures=0 if ended_before else _guard_num("consecutive_failures", 0),
         limit_hold_until=_guard_num("limit_hold_until", 0.0),
         usage_hold_until=_guard_num("usage_hold_until", 0.0),
         usage_hold_account=_guard_str("usage_hold_account"),
@@ -452,6 +470,7 @@ def _job_from_record(j: dict[str, Any], *, warn_on_coercion: bool = True) -> Cro
         run_generation=_guard_num("run_generation", 0),
         user_pause_generation=_guard_num("user_pause_generation", 0),
         user_pause_requested=j.get("user_pause_requested") is True,
+        enabled_at=_guard_num("enabled_at", 0.0),
         agent_sequence=_str_list("agent_sequence"),
         env=j.get("env", {}),
         timeout_secs=_guard_num("timeout_secs", seams._JOB_TIMEOUT_SECS),
@@ -464,6 +483,7 @@ def _job_from_record(j: dict[str, Any], *, warn_on_coercion: bool = True) -> Cro
         wait_for_host_sign_in=j.get("wait_for_host_sign_in") is not False,
         script=_selector_str("script"),
         command=_selector_str("command"),
+        hook=_selector_str("hook"),
         timeout=_guard_num("timeout", 0),
         secret_env=j.get("secret_env", {}),
         secret_env_pin=_guard_str("secret_env_pin"),
@@ -681,6 +701,8 @@ def job_record(j: CronJob) -> dict[str, Any]:
         record["usage_hold_account"] = j.usage_hold_account
     if j.user_pause_requested:
         record["user_pause_requested"] = True
+    if j.enabled_at:
+        record["enabled_at"] = j.enabled_at
     # The optional ownership keys follow the same compatibility rule. An older
     # build reads a newer store's extra key and writes it back.
     if j.managed_by:
@@ -697,11 +719,21 @@ def job_record(j: CronJob) -> dict[str, Any]:
         record["crew_api_status"] = j.crew_api_status
     if j.person_owner_key:
         record["person_owner_key"] = j.person_owner_key
+    if j.works_in_apps:
+        record["works_in_apps"] = True
+    if j.routine_ended:
+        # The pause it caused. An earlier build keeps this field, and a pause of its own after a
+        # resume is another one.
+        record["routine_ended"] = j.user_pause_generation
+    if j.hook:
+        record["hook"] = j.hook
     if j.released_app_origin:
         record["released_app_origin"] = j.released_app_origin
     if j.owner_member_id or j.owner_approval_mode:
         record["owner_member_id"] = j.owner_member_id
         record["owner_approval_mode"] = j.owner_approval_mode
+    if j.creator_agents:
+        record["creator_agents"] = j.creator_agents
     # The per-entry ack ids follow the same rule: a job whose acks carry no id
     # (every ack before this key, and every Slack ack) writes nothing new.
     if any(j.acked_item_ids):
@@ -748,8 +780,8 @@ def job_record(j: CronJob) -> dict[str, Any]:
 
 #: Every key :func:`job_record` can write, read off the encoder itself so the two
 #: cannot drift: a job that sets each conditionally written key
-#: (``user_pause_generation``, ``user_pause_requested``, ``managed_by``, ``app_manifest_digest``,
-#: ``crew_api_conversation``, ``crew_api_response``, ``crew_api_run_at``, ``crew_api_status``, ``person_owner_key``, ``released_app_origin``, ``owner_member_id`` with ``owner_approval_mode``,
+#: (``user_pause_generation``, ``user_pause_requested``, ``enabled_at``, ``managed_by``, ``app_manifest_digest``,
+#: ``crew_api_conversation``, ``crew_api_response``, ``crew_api_run_at``, ``crew_api_status``, ``person_owner_key``, ``works_in_apps``, ``routine_ended``, ``released_app_origin``, ``owner_member_id`` with ``owner_approval_mode``,
 #: ``acked_item_ids`` with ``acked_item_ids_digest``, ``ack_receipts``,
 #: ``project_path``, ``new_chat_per_run``, ``notify_only``, ``secret_env_resurfaced_pin``,
 #: ``on_tab_close``, ``header``, ``channel_type`` with ``target_id``, ``last_error_kind``,
@@ -769,6 +801,7 @@ _KNOWN_JOB_KEYS = frozenset(
             schedule=CronSchedule(kind="cron"),
             user_pause_generation=1,
             user_pause_requested=True,
+            enabled_at=1.0,
             limit_hold_until=1.0,
             usage_hold_until=1.0,
             usage_hold_account="-",
@@ -779,8 +812,11 @@ _KNOWN_JOB_KEYS = frozenset(
             crew_api_run_at=1.0,
             crew_api_status="-",
             person_owner_key="-",
+            works_in_apps=True,
+            routine_ended=True,
             released_app_origin="-",
             owner_member_id="-",
+            creator_agents=["-"],
             project_path="-",
             new_chat_per_run=True,
             notify_only=True,

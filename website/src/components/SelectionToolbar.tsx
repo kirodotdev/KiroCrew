@@ -475,11 +475,11 @@ function dockAnchorRect(container: HTMLElement | null): DOMRect | null {
   return best
 }
 
-/** `env(safe-area-inset-bottom)` in px, read through a probe (JS cannot read env() directly). */
+/** The bottom safe-area inset (`--safe-area-bottom`) in px, read through a probe (JS cannot read env() directly). */
 function safeAreaBottomPx(): number {
   const probe = document.createElement('div')
   // Out of flow but never pinned to an edge: it only measures its own height.
-  probe.className = 'pointer-events-none invisible fixed h-[env(safe-area-inset-bottom,0px)]'
+  probe.className = 'pointer-events-none invisible fixed h-[var(--safe-area-bottom)]'
   document.body.appendChild(probe)
   const h = probe.getBoundingClientRect().height
   probe.remove()

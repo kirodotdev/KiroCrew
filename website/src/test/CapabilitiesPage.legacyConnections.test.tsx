@@ -55,7 +55,7 @@ describe('old Customize Connections links', () => {
 
   it('replace the Connections tab with Settings → Connections', async () => {
     mount(['/capabilities?tab=mcp&provider=github'])
-    await waitFor(() => expect(where()).toBe('/settings/connections?provider=github'))
+    await waitFor(() => expect(where()).toBe('/settings/connections/connections?provider=github'))
   })
 
   it('leave every other tab alone', async () => {

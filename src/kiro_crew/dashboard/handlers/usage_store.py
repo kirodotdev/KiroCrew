@@ -36,6 +36,8 @@ from kiro_crew.usage_rows import (  # noqa: F401 - the usage facade and its owne
     _usage_number,
     is_session_slot,
     usage_channel_of,
+    usage_day,
+    usage_zone,
 )
 
 # The facade's logger, so a log filter or capture keyed on the usage handler's name
@@ -119,12 +121,14 @@ def _token_usage_dir() -> Path:
 
 
 def _shard_path_for(ts: datetime) -> Path:
-    """Return the daily shard path for the local-day component of ``ts``.
+    """Return the daily shard path for the usage day of ``ts`` (:func:`usage_zone`).
 
-    Shards are partitioned by the user's local date so the file boundary
-    matches the day boundary the dashboard chart renders against.
+    Shards are partitioned by the user's day so the file boundary matches the
+    day boundary the dashboard chart renders against. A shard written before
+    the ``timezone`` setting was read keeps the process zone's name, and the
+    window reader allows for it.
     """
-    return _token_usage_dir() / f"{ts.astimezone().strftime('%Y-%m-%d')}.jsonl"
+    return _token_usage_dir() / f"{usage_day(ts, usage_zone()).isoformat()}.jsonl"
 
 
 def _shards_in_window(days: float, until: float | None = None) -> list[Path]:

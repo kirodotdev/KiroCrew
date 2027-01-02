@@ -603,11 +603,13 @@ async def test_a_turn_the_stop_lands_on_before_its_dispatch_keeps_the_hold():
     ends the turn before the gate that ends the hold, so the hold is the Stop's."""
     from turn_harness import TurnScript, run_turn
 
+    from kiro_crew import crew_pause
     from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, STOP_REASON_END_TURN, AcpEvent
 
     seen: dict[str, Any] = {}
 
     def _stop_while_it_prepares(ctx: Any) -> None:
+        crew_pause.load()
         acquire = ctx.state.sessions.get_or_create.side_effect
         ctx.state.sessions.stop_turn = AsyncMock(return_value="idle")
         ctx.state.sessions.is_compacting = MagicMock(return_value=False)
@@ -626,7 +628,18 @@ async def test_a_turn_the_stop_lands_on_before_its_dispatch_keeps_the_hold():
                 app=application,
             )
             request["app"] = ""
-            seen["stop"] = (await chat_handlers.api_chat_slot_stop(request)).status
+            # A request of its own, as a person's is: the Stop cancels the turn's task, which
+            # takes that once the Stop has answered.
+            stop = asyncio.create_task(chat_handlers.api_chat_slot_stop(request))
+            cancelled = False
+            while not stop.done():
+                try:
+                    await asyncio.wait({stop})
+                except asyncio.CancelledError:
+                    cancelled = True
+            seen["stop"] = stop.result().status
+            if cancelled:
+                asyncio.current_task().cancel()
             return await acquire(*args, **kwargs)
 
         ctx.state.sessions.get_or_create.side_effect = _acquire
@@ -740,6 +753,7 @@ async def test_a_clear_drops_the_reports_held_for_the_conversation_it_discards(
     held report is not run: the discard lands at once and takes the report with it."""
     state, slot, started, spawn, run_chat = await _hold_one_report(tmp_path)
     slot._pending_discard_conversation_key = slot.key
+    slot._desktop_run = ({"content": "what a fast desktop run did"},)
     discarded: list[str] = []
 
     async def _discard(*_a: Any, **_k: Any) -> bool:
@@ -760,6 +774,7 @@ async def test_a_clear_drops_the_reports_held_for_the_conversation_it_discards(
 
     await asyncio.gather(*state._background_tasks)
     assert discarded == ["discard"]
+    assert slot._desktop_run == ()
     settled.assert_called_once()
     assert settled.call_args.args[2] == [REPORT]
     slot.queue_append("next task")

@@ -7,17 +7,18 @@
 // rather than only bring its window forward. A link carries the same target as
 // the dashboard's own browser URL (`/chat?sid=<slot key>`, `/apps/detail/<name>`,
 // `/settings/instances`, `/members?member=<name>`) and is delivered through the same `navigate` IPC the
-// Crew Companion overlay's "Open session" uses inside the process.
+// app window's "Open session" uses inside the process.
 //
 // This module owns the one decision that matters for a scheme handler: which
 // URLs are allowed to drive navigation. The string comes from the OS, which
 // hands the app whatever any other program asked LaunchServices (or the
 // Windows/Linux registration) to open, so it is untrusted input. The rule is an
-// allowlist of seven shapes -- raise the window, open one session, open one
+// allowlist of eight shapes -- raise the window, open one session, open one
 // session on a remote crew, show one app's detail page, fill in the Remote
-// Crew add form, open the Bots page on one Bot, or show the desktop agent's
-// panel (the Ask app's link) -- mirroring `external-scheme.js`'s stance on
-// outbound schemes: a deny-by-default shape, never a pass-through.
+// Crew add form, open the Bots page on one Bot, show the desktop agent's
+// panel (the Ask app's link), or open one provider's connect page --
+// mirroring `external-scheme.js`'s stance on outbound schemes: a
+// deny-by-default shape, never a pass-through.
 //
 // Electron-free on purpose (like display-media.js and external-scheme.js) so
 // the parsing and the allowlist are unit-tested without a live app;
@@ -55,7 +56,7 @@ function deepLinkFromArgv(argv) {
 /**
  * Resolve a kirocrew:// URL to the dashboard route it may open.
  *
- * Exactly seven forms are accepted:
+ * Exactly eight forms are accepted:
  *
  *   kirocrew://                              -> { route: "" }           (raise the window)
  *   kirocrew://chat?sid=<slot key>           -> { route: "/chat?sid=<encoded key>", slotKey }
@@ -70,6 +71,8 @@ function deepLinkFromArgv(argv) {
  *                                               (the desktop agent's panel; see resolveAsk)
  *   kirocrew://ask/quit                      -> { desktopAgent: "ask-quit", route: "" }
  *                                               (the Ask app quit; the route is never read)
+ *   kirocrew://connect/<provider>?n=<nonce>  -> { route: "/connect/<provider>?n=<nonce>" }
+ *                                               (one provider's connect page; see resolveConnect)
  *
  * A crew link's route carries no `sid`, so an older dashboard never opens a
  * same-named LOCAL session. A `crew` that is not a crew id routes to the
@@ -155,7 +158,39 @@ function resolveDeepLink(raw) {
 
   if (host === "ask") return resolveAsk(raw);
 
+  if (host === "connect") return resolveConnect(segments, url);
+
   return refuse("unknown route");
+}
+
+// A connect link opens one provider's connect page, which shows what would be
+// connected and does nothing until the user presses its button. The nonce is a
+// one-time id the provider issued for that one attempt, not a credential: the
+// page's own handler decides what it may redeem, and with which sign-in.
+//
+// The query must be exactly `?n=<nonce>` as written, so a percent-encoded,
+// repeated or extra value refuses the link instead of being decoded or dropped.
+// The provider uses the app-name grammar, capped shorter, so it needs no URL
+// encoding and can key the page's handler as it stands.
+const CONNECT_PROVIDER_MAX_LENGTH = 64;
+const CONNECT_NONCE_RE = /^[A-Za-z0-9_-]{16,128}$/;
+
+/**
+ * @param {string[]} segments the link's path segments
+ * @param {URL} url the parsed link
+ */
+function resolveConnect(segments, url) {
+  if (segments.length !== 1) return refuse("unknown route");
+  const provider = segments[0];
+  // `segments` drops empty parts, so `connect//demo` or `connect/demo/` would pass.
+  if (url.pathname !== `/${provider}`) return refuse("unknown route");
+  if (provider.length > CONNECT_PROVIDER_MAX_LENGTH || !isAppName(provider)) return refuse("invalid provider");
+  const keys = [...url.searchParams.keys()];
+  if (keys.length === 0) return refuse("missing nonce");
+  if (keys.length !== 1 || keys[0] !== "n") return refuse("unknown query parameter");
+  const nonce = url.search.slice("?n=".length);
+  if (!CONNECT_NONCE_RE.test(nonce)) return refuse("invalid nonce");
+  return { ok: true, route: `/connect/${provider}?n=${nonce}`, slotKey: "" };
 }
 
 // What `kirocrew://ask` opens when the desktop agent is not offered: its card.

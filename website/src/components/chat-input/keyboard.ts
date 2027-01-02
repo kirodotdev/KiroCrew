@@ -8,6 +8,7 @@ import type { SendMode } from '../../pages/chat/ChatSettings'
 import { isRawPasteChord } from '../composerPastePolicy'
 import type { ComposerControl } from '../composerControl'
 import type { ComposerVoiceInputProps } from '../../chat-core/composer/Composer'
+import { isOwnInput, isTypedInput } from '../../chat-core/composer/ownDraft'
 import type { usePromptHistory } from './draftHistory'
 import type { PromptHistoryItem } from '../composerPromptHistory'
 import type { PasteBlock } from '../../utils/pasteTokens'
@@ -112,7 +113,7 @@ export function useComposerFocus({ autoFocusKey, disabled, isMobile, composerCon
 
 const MODIFIER_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta'])
 
-export function useComposerKeyDown({ rawPasteRef, handleUndoKey, endUndoBurst, handleTokenKey, onMentionKey, promptOptimizer, connected, optimizePrompt, sendOnEnter, onChange, onPasteBlocksChange, valueFromUserRef, optimizingRef, fireComposer, ime, sentMessages, onEditLastRequest, anyPickerOpenRef, promptHistory, valueRef, inputRef, pasteBlocksRef, escapeKey }: {
+export function useComposerKeyDown({ rawPasteRef, handleUndoKey, endUndoBurst, handleTokenKey, onMentionKey, promptOptimizer, connected, optimizePrompt, sendOnEnter, onChange, onOwnEdit, onPasteBlocksChange, valueFromUserRef, optimizingRef, fireComposer, ime, sentMessages, onEditLastRequest, anyPickerOpenRef, promptHistory, valueRef, inputRef, pasteBlocksRef, escapeKey }: {
   rawPasteRef: React.MutableRefObject<boolean>
   handleUndoKey: (e: React.KeyboardEvent<HTMLTextAreaElement>) => boolean
   endUndoBurst: () => void
@@ -123,6 +124,8 @@ export function useComposerKeyDown({ rawPasteRef, handleUndoKey, endUndoBurst, h
   optimizePrompt: () => void
   sendOnEnter: SendMode
   onChange: (v: string) => void
+  /** `onChange` for what the person writes themselves (`ownDraft.ts`): a line break. */
+  onOwnEdit: (v: string) => void
   onPasteBlocksChange?: (blocks: PasteBlock[]) => void
   valueFromUserRef: React.MutableRefObject<boolean>
   optimizingRef: React.MutableRefObject<boolean>
@@ -256,7 +259,7 @@ export function useComposerKeyDown({ rawPasteRef, handleUndoKey, endUndoBurst, h
       const start = ta.selectionStart
       const end = ta.selectionEnd
       const val = ta.value
-      onChange(val.slice(0, start) + '\n' + val.slice(end))
+      onOwnEdit(val.slice(0, start) + '\n' + val.slice(end))
       requestAnimationFrame(() => { ta.selectionStart = ta.selectionEnd = start + 1 })
       return
     }
@@ -316,7 +319,7 @@ export function useComposerKeyDown({ rawPasteRef, handleUndoKey, endUndoBurst, h
       e.metaKey || e.ctrlKey || e.altKey || e.shiftKey
     ) return
     promptHistory.recall(e, { sentMessages, current: valueRef.current, blocks: pasteBlocksRef.current ?? [], onChange, onBlocksChange: onPasteBlocksChange, inputRef })
-  }, [rawPasteRef, handleUndoKey, endUndoBurst, handleTokenKey, onMentionKey, promptOptimizer, connected, optimizePrompt, sendOnEnter, onChange, onPasteBlocksChange, valueFromUserRef, optimizingRef, fireComposer, ime, sentMessages, onEditLastRequest, anyPickerOpenRef, promptHistory, valueRef, inputRef, pasteBlocksRef, escapeKey])
+  }, [rawPasteRef, handleUndoKey, endUndoBurst, handleTokenKey, onMentionKey, promptOptimizer, connected, optimizePrompt, sendOnEnter, onChange, onOwnEdit, onPasteBlocksChange, valueFromUserRef, optimizingRef, fireComposer, ime, sentMessages, onEditLastRequest, anyPickerOpenRef, promptHistory, valueRef, inputRef, pasteBlocksRef, escapeKey])
 }
 
 /** The `beforeinput` inputTypes the mention value-change seam handles: a
@@ -333,7 +336,8 @@ const EDIT_INPUT_TYPES = new Set([
  *  open whichever picker the text at the caret calls for, and publish the
  *  caret the dictation splice reads. */
 export function useEditorInput({ onChange, valueFromUserRef, openPickersForText, recordCaret, lexicalControlRef, voiceCaretRef, mentionEditRange, inputRef }: {
-  onChange: (v: string) => void
+  /** `own`: the person made the change; `typing`: by typing it (`ownDraft.ts`). */
+  onChange: (v: string, own: boolean, typing?: boolean) => void
   valueFromUserRef: React.MutableRefObject<boolean>
   openPickersForText: (text: string, before: string) => void
   recordCaret: () => void
@@ -448,14 +452,14 @@ export function useEditorInput({ onChange, valueFromUserRef, openPickersForText,
         // and now; do not arm the pending-caret record (no commit will clear
         // it). onChange is still called so pickers/caret bookkeeping run.
         inputRef.current?.setSelectionRange(caret, caret)
-        onChange(next)
+        onChange(next, true)
       } else {
         // The value changes, so React will commit: hand it the controlled value
         // and record a pending {value, caret}; the layout effect above applies
         // the caret once the DOM value equals `next`, synchronously before the
         // next keystroke's handler. (Replaces a requestAnimationFrame that
         // raced interleaved keystrokes.)
-        onChange(next)
+        onChange(next, true)
         pendingSeamCaretRef.current = { value: next, caret }
       }
       openPickersForText(next, next.slice(0, caret))
@@ -467,13 +471,13 @@ export function useEditorInput({ onChange, valueFromUserRef, openPickersForText,
   const handleTextareaChange = useCallback((e: React.ChangeEvent<HTMLTextAreaElement>) => {
     valueFromUserRef.current = true // real DOM edit, not a parent-driven draft restore
     const val = e.target.value
-    onChange(val)
+    onChange(val, isOwnInput(e.nativeEvent), isTypedInput(e.nativeEvent))
     openPickersForText(val, val.slice(0, e.target.selectionStart ?? val.length))
     recordCaret()
   }, [onChange, openPickersForText, recordCaret, valueFromUserRef])
-  const handleLexicalChange = useCallback((nextValue: string) => {
+  const handleLexicalChange = useCallback((nextValue: string, own = false) => {
     valueFromUserRef.current = true
-    onChange(nextValue)
+    onChange(nextValue, own)
     const selection = lexicalControlRef.current?.getSelection()
     const caret = selection?.start ?? nextValue.length
     openPickersForText(nextValue, nextValue.slice(0, caret))

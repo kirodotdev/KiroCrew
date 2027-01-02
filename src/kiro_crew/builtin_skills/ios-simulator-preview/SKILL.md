@@ -22,9 +22,14 @@ preview marker (see the `web-preview` skill).
   and stop — do not attempt a fallback.
 - Xcode with an iOS platform installed, and the license accepted. `xcrun simctl
   list devices` must work.
-- Node/`npx`. The launcher pins `--registry=https://registry.npmjs.org` because
-  a local npm config may default to an authenticated internal registry (which
-  401s on a public package). The `serve-sim` version is **pinned** in the
+- Node/`npx`. Every npm and npx call runs in your home directory, so the
+  registry comes from your own npm config, never a project's `.npmrc`. When
+  that config names a registry of your own, the launcher first asks it for
+  `serve-sim` (15 s at most) and, if it answers, npx uses it from your config;
+  your registry URL is never put on a command line. Otherwise npx gets
+  `--registry=https://registry.npmjs.org`, because a local
+  npm config may point at an authenticated internal registry (which 401s on a
+  public package). The `serve-sim` version is **pinned** in the
   launcher (`SERVE_SIM_VERSION`) rather than floated, so a start never
   auto-executes an unreviewed release; bumping it is a deliberate change.
 - First `start` takes a couple of minutes (npx download + device boot); the
@@ -58,8 +63,9 @@ python3 "$SKILL_DIR/scripts/sim_mirror.py" start
 Use the bundled launcher, **not** a bare `npx serve-sim`. It handles the parts
 that silently break otherwise: detaching the server so it survives your turn
 ending (a turn-scoped child gets reaped at turn end), device
-selection/creation/boot, scoped stale-mirror cleanup, per-UDID pidfiles, and
-refusing any non-loopback URL.
+selection/creation/boot, scoped stale-mirror cleanup, per-UDID pidfiles,
+taking the address only from serve-sim's own start line (npm's fetch lines stay
+out of the log), and refusing any non-loopback URL.
 
 Optional `--device "<udid-or-name>"` targets a specific simulator (e.g. the one
 your `xcodebuild` destination used). Without it: prefers an already-booted
@@ -79,9 +85,9 @@ This is the only reliable auto-open path — a bare URL in prose merely pre-fill
 the tab. Name the mirrored device in prose too.
 
 Do NOT reach for the `browser` MCP tool here: its `navigate` op refuses loopback,
-private and link-local targets outright, so the mirror URL is unreachable that
-way unless the user listed that exact origin in Settings → Browser. The marker
-is the path.
+private and link-local targets, so the mirror URL is unreachable that way unless
+the owner of this computer wrote that exact `host:port` in this chat or listed it in Settings →
+Browser. The marker is the path.
 
 **A loaded page is not proof the stream is healthy.** Confirm real frames are
 arriving (see Failure modes) before telling the user it works.

@@ -1,5 +1,6 @@
 ---
 title: Sandboxed callers reach the gateway through a connection-bound capability
+summary: "Phase 1 in flight before acceptance (its section 10 records how the code changed it); nothing on main yet. Verified at `ccf5db72ff`: one gateway credential from `dashboard/server.py` is both `X-Internal-Secret` and `X-Local-Secret`, written to `run/gateway-<port>.secret` and `.local_secret`, both in `_CREW_SANDBOX_VISIBLE_LEAVES` (`sandbox_leaves.py`); the dashboard socket sits unmasked in the data-home root, and `loopback_urlopen` does not fall back on `PermissionError`, so denying that socket would break in-sandbox MCP. Proposes splitting the credential and hiding `.local_secret` (#9175), a masked `ipc/` leaf for privileged sockets, and an agent socket whose capability is redeemed once from a per-server pickup and bound to the peer pid, in five phases. Tracks [#9175](https://github.com/kirodotdev/KiroCrew/issues/9175), [#11988](https://github.com/kirodotdev/KiroCrew/issues/11988) and [#13862](https://github.com/kirodotdev/KiroCrew/issues/13862)."
 status: draft
 author: bolichen97
 created: 2026-11-05
@@ -38,7 +39,7 @@ do that it needs two things the shell can also reach today.
 The one credential is two authorities. `X-Internal-Secret` admits the internal
 routes (`internal_path_matches` in `dashboard/token_auth.py`), and
 `X-Local-Secret` on `/api/token/local` mints an owner dashboard token
-(`dashboard/handlers/core_local_token.py`). Both compare against the same
+(`dashboard/local_secret_routes.py`). Both compare against the same
 `app["local_secret"]`. Issue #9175 records the consequence: a sandboxed shell
 that reads either file can mint an owner token.
 

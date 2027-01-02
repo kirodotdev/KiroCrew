@@ -71,12 +71,15 @@ import io
 import logging
 import os
 import stat
+import subprocess
+import sys
 import tarfile
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 from typing import Any
 
+from kiro_crew import platform_compat
 from kiro_crew.apps.host_data_grants import (
     EXPORT_CONVERSATIONS,
     EXPORT_SESSIONS,
@@ -101,6 +104,63 @@ MAX_DEPTH = 32
 MAX_ATTACHMENTS_BYTES = 4 * 1024 * 1024 * 1024
 #: The transcript a session's pictures folder is paired with by stem (``history``).
 _TRANSCRIPT_SUFFIX = ".jsonl"
+
+
+def _run_snapshot(home: str, argv: list[str], scratch: Path) -> None:
+    """:func:`_snapshot_apart`'s child: the exit code is ``snapshot_main``'s."""
+    # The home the gateway itself uses: an override that is a link, moved since the gateway
+    # started, would resolve to another one here.
+    os.environ["KIROCREW_HOME"] = home
+    from kiro_crew.sel import sel
+    from kiro_crew.snapshot import snapshot_main
+
+    try:
+        sys.exit(snapshot_main(argv, scratch_dir=scratch))
+    finally:
+        sel().flush()
+
+
+def _snapshot_apart(argv: list[str], scratch: Path) -> int:
+    """``snapshot_main`` in a process of its own; its exit code.
+
+    The snapshot opens and closes every file it copies, and on POSIX closing any
+    descriptor of a file drops every record lock this process holds on it. Run here, it
+    would take the locks off each database the gateway has open, and another program's
+    close could then delete the ``-wal`` the gateway still writes to.
+    """
+    from kiro_crew.config.paths import config_dir
+
+    program = (
+        "import os, sys; from pathlib import Path;"
+        "from kiro_crew.apps.host_exports_sdk import _run_snapshot;"
+        "_run_snapshot(os.environ['KIROCREW_HOME'], sys.argv[2:], Path(sys.argv[1]))"
+    )
+    child = subprocess.Popen(
+        platform_compat.isolated_python_argv("-P", "-c", program, str(scratch), *argv),
+        cwd=scratch,
+        env={**os.environ, "KIROCREW_HOME": str(config_dir())},
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        encoding="utf-8",
+        errors="replace",
+        creationflags=platform_compat._SUBPROCESS_NO_WINDOW,
+    )
+    output = ""
+    try:
+        output, _ = child.communicate()
+    except BaseException:
+        if child.poll() is None:
+            child.kill()
+        output, _ = child.communicate()
+        raise
+    finally:
+        if output:
+            logger.info("app snapshot output: %s", output.rstrip())
+    if child.returncode != 0:
+        logger.warning("the app snapshot's process exited with %s", child.returncode)
+    return 1 if child.returncode is None else child.returncode
+
 
 SNAPSHOT_FAILED = "snapshot_failed"
 REDACTION_FAILED = "redaction_failed"
@@ -171,6 +231,7 @@ def _redacted_text(raw: bytes, *, raster_exempt: bool = False) -> bytes | None:
 
 def _add_file(tar: tarfile.TarFile, fd: int, arcname: str, counts: _Counts) -> None:
     from kiro_crew.bounded_read import bounded_read_fd  # noqa: PLC0415
+    from kiro_crew.history_late_results import file_copy  # noqa: PLC0415
 
     info = os.fstat(fd)
     if info.st_nlink != 1 or info.st_size > MAX_FILE_BYTES or not _redacted_name(arcname):
@@ -181,7 +242,7 @@ def _add_file(tar: tarfile.TarFile, fd: int, arcname: str, counts: _Counts) -> N
         # It grew past the bound after it was inspected: a cut-off copy is no copy.
         counts.left_out += 1
         return
-    body = _redacted_text(raw)
+    body = _redacted_text(file_copy(raw))
     if body is None:
         counts.left_out += 1
         return
@@ -361,11 +422,14 @@ def _add_sessions(
 
     A ``<stem>.attachments`` folder is carried (*attachments*) only for a transcript this
     walk archived and whose header may travel, so the pictures go with exactly the
-    sessions whose transcript went; every other one is left out and counted.
+    sessions whose transcript went; every other one is left out and counted. The turn
+    state beside the transcripts says only what this gateway is running now, so it is
+    not part of a copy.
     """
     from kiro_crew.chat_attachments import ATTACHMENTS_DIR_SUFFIX  # noqa: PLC0415
+    from kiro_crew.history_turn_state import TURN_STATE_DIR  # noqa: PLC0415
 
-    names = _listed(root_fd, counts) or []
+    names = [name for name in _listed(root_fd, counts) or [] if name != TURN_STATE_DIR]
     folders = [name for name in names if name.endswith(ATTACHMENTS_DIR_SUFFIX)]
     for name in names:
         if not name.endswith(ATTACHMENTS_DIR_SUFFIX):
@@ -476,8 +540,8 @@ class HostExportsSDK:
                 try:
                     # No ``--allow-unpinned-staging``: where the snapshot cannot stage
                     # through descriptors (Windows) it refuses, and so does this export.
-                    code = snapshot_mod.snapshot_main(
-                        [str(stage), "--keep", "1", "--components", carried], scratch_dir=scratch
+                    code = _snapshot_apart(
+                        [str(stage), "--keep", "1", "--components", carried], scratch
                     )
                 except Exception:  # noqa: BLE001 - a snapshot that raises exports nothing
                     logger.warning("app %s: the snapshot build raised", self._app, exc_info=True)

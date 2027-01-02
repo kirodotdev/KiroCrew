@@ -4,7 +4,7 @@
  * When a cached gateway credential must be re-resolved before the gateway
  * would refuse it.
  *
- * The shell's credential chain (main.js fetchMochiGatewayAuth) answers a minted
+ * The shell's credential chain (main.js resolveGatewayAuth) answers a minted
  * LINK token for a local-secret or SSH credential (`viaCookie: false`). The
  * gateway accepts one sent as `?token=` for LINK_WINDOW_SECS (300 s) after it
  * was minted, then refuses it with 403 `token expired`. Each refusal is a

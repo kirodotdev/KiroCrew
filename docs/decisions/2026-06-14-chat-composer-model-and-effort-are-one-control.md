@@ -1,5 +1,6 @@
 # The chat composer offers model and reasoning effort as one control, never two
 
+Summary: The chat composer offers model and reasoning effort as one control, never two.
 Decided by: Zezhen Xu (maintainer, @CrysisDeu)
 Date: 2026-06-14
 

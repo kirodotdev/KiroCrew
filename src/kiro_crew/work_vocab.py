@@ -136,6 +136,10 @@ WORK_EVENT_KINDS: tuple[str, ...] = (
     "ask",
     "release",
 )
+#: The ``steer`` text written when a person answers a tool approval in the chat of a
+#: worker whose last report waits on an approval. Fixed words, never the tool's title
+#: or command, so nothing from the tool call reaches the ledger.
+APPROVAL_ANSWERED_TEXT = "The person answered a tool approval in this crew member's chat."
 #: Item records the ``work`` fold may hold for one board at once: a memory bound on
 #: the fold, not on the board's life. The fold holds the open items (at most 32) plus
 #: :data:`WORK_CLOSED_WINDOW` closed ones, so a board the store admits never reaches
@@ -204,6 +208,9 @@ def coerce_dispatch_tags(raw: object) -> tuple[str, ...]:
                 break
     return tuple(out)
 
+
+#: Longest wake ref an item keeps; the wake route accepts nothing longer.
+WORK_MAX_WAKE_REF_CHARS: int = 64
 
 #: Fields a conductor action may set on an item. What the write route logs from
 #: the committed item is what the fold applies to the rebuilt one; the two read

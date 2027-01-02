@@ -197,7 +197,8 @@ def _submodule_hook_names(
     own working tree (``git -C <dir> config``), covering absorbed and non-absorbed layouts alike.
     A submodule with no checked-out working tree, or any git error running IN it, is skipped: no
     child git runs there on ``status``/``diff``, so there is nothing to disable (a recursive
-    fetch/checkout, which could reach a deinitialized gitdir, is pinned off separately). The walk
+    fetch/checkout, which could reach a deinitialized gitdir, is pinned off separately). A git
+    that runs out of time there RAISES instead: it started, so the real call's can too. The walk
     bounds the repositories RETAINED (scanned + pending) by :data:`_MAX_SUBMODULE_REPOS`,
     deduping and cycle-guarding by real path, and RAISES rather than returning a partial list
     when the bound (or a name rule) is exceeded.
@@ -212,6 +213,10 @@ def _submodule_hook_names(
             return run(argv)
         except ConfigHookScanError:
             raise
+        except subprocess.TimeoutExpired as exc:
+            # git started there and did not answer in time: the real call's git can run
+            # there too, so a missing answer is a refusal, never "no hooks".
+            raise ConfigHookScanError(f"git hook listing timed out in {argv[2]!r}") from exc
         except (OSError, subprocess.SubprocessError, RuntimeError):
             return None
 

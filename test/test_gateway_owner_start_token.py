@@ -31,7 +31,7 @@ def _flag_values(argv: list[str], flag: str) -> list[str]:
     return [argv[i + 1] for i, arg in enumerate(argv) if arg == flag]
 
 
-async def _spawn_argv(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
+async def _spawn_argv(monkeypatch: pytest.MonkeyPatch, sock_dir: Path) -> list[str]:
     launched: list[list[str]] = []
 
     async def launch(*argv: str, **_kwargs: Any) -> SimpleNamespace:
@@ -39,8 +39,8 @@ async def _spawn_argv(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[s
         return SimpleNamespace(returncode=None)
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
-    m = mgr.GatewayManager(mgr.GatewaySpec(socket_path=tmp_path / "gw.sock"))
-    monkeypatch.setattr(m, "_gatewayd_log_path", lambda: tmp_path / "logs" / "mcp-gatewayd.stdout")
+    m = mgr.GatewayManager(mgr.GatewaySpec(socket_path=sock_dir / "gw.sock"))
+    monkeypatch.setattr(m, "_gatewayd_log_path", lambda: sock_dir / "logs" / "mcp-gatewayd.stdout")
     monkeypatch.setattr(m, "_host_memory_mb", lambda: 2048.0)
     monkeypatch.setattr(m, "_credential_watch_paths", lambda: [])
     await m._spawn_once()
@@ -50,13 +50,13 @@ async def _spawn_argv(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[s
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("token", "flag"), [("own-token", ["own-token"]), (None, [])])
 async def test_the_manager_hands_the_daemon_its_own_start_token(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, token: Any, flag: list[str]
+    monkeypatch: pytest.MonkeyPatch, short_sock_dir: Path, token: Any, flag: list[str]
 ) -> None:
     me = os.getpid()
     monkeypatch.setattr(
         platform_compat, "get_process_start_id", lambda pid: token if pid == me else "other"
     )
-    argv = await _spawn_argv(monkeypatch, tmp_path)
+    argv = await _spawn_argv(monkeypatch, short_sock_dir)
     assert _flag_values(argv, "--owner-pid") == [str(me)]
     assert _flag_values(argv, "--owner-start") == flag
 

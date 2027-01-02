@@ -7,7 +7,7 @@
  * this module never imports it.
  */
 import TabCloseMenu, { openTabCloseMenu } from '../../components/TabCloseMenu'
-import type { ReactNode } from 'react'
+import { useId, type ReactNode } from 'react'
 import { useLongPressReorder } from '../../hooks/useLongPressReorder'
 import { Reorder } from 'framer-motion'
 import { X } from 'lucide-react'
@@ -15,6 +15,8 @@ import type { PanelTab } from '../../hooks/usePanelTabs'
 import { isEditionPanelTabKind, isPanelTabKind, usePanelTabDescriptors } from '../../hooks/panelTabRegistry'
 import { appRegistryPrefetchHandlers } from '../../components/appRegistryPrefetch'
 import { i18nT } from '../../i18n/t'
+import { usePaneOnline } from '../../lib/offlineReading'
+import { offlineProps } from '../../utils/offline'
 import { forwardUiLocation } from '../../uiLocations/uiLocation'
 import { iconForKind } from './SidePanelTabIcons'
 import { TAB_CHIP_ID_ATTR, TerminalTabTitle } from './SidePanelTabNav'
@@ -52,6 +54,9 @@ function DraggableTabItem({ tab, active, separator, instantLayout, onSelect, onC
     <Reorder.Item
       value={tab}
       {...itemProps}
+      // The close menu's trigger: a menu press anywhere on it starts a guarded
+      // close, so an open thread popover leaves it to that guard.
+      data-tab-menu-trigger=""
       // The ring is the only feedback a press-and-hold gets before the finger
       // moves; without it an armed drag looks identical to a missed one.
       className={`relative shrink-0 list-none rounded-t-md rounded-b-none ${dragging ? 'ring-1 ring-accent' : ''}`}
@@ -92,8 +97,11 @@ function TabChip({ chipId, tab, active, onSelect, onClose, closable = true, pinn
 }) {
   // App-tab glyphs come from the manifest descriptor (resolved by name); a built-in
   // reads KIND_ICON. Reuses the shared ['apps'] query, so no extra fetch.
+  const badgeId = useId()
   const panelTabDescriptors = usePanelTabDescriptors()
   const glyph = icon ?? (tab.kind ? iconForKind(tab.kind, panelTabDescriptors) : null)
+  const paneOnline = usePaneOnline()
+  const liveTerminal = tab.kind === 'terminal' && !!tab.sessionId
   // Every chip shows its label, pinned views (Changes / Artifacts / Files)
   // included: an icon-only pinned chip leaves a first-time user guessing which
   // glyph is Files. On a strip too narrow for three labels an inactive pinned
@@ -131,6 +139,7 @@ function TabChip({ chipId, tab, active, onSelect, onClose, closable = true, pinn
       // Pinned and host chips carry an explicit accessible name, so a badge
       // after the label never becomes part of the tab's name.
       aria-label={pinned || host ? tab.title : undefined}
+      aria-describedby={host && badge != null ? badgeId : undefined}
       // Labeled chips CSS-truncate at max-w-[240px], so the hover tooltip is
       // the only way to read a long title in full (e.g. an MCP app's
       // server/tool identity).
@@ -165,15 +174,19 @@ function TabChip({ chipId, tab, active, onSelect, onClose, closable = true, pinn
           : tab.title}
       </span>
       {badge != null && (
-        <span className="side-tab-badge shrink-0" data-testid={testId ? `${testId}-badge` : undefined}>{badge}</span>
+        <span id={badgeId} className="side-tab-badge shrink-0" data-testid={testId ? `${testId}-badge` : undefined}>{badge}</span>
       )}
       {closable && (
         <div className="flex items-center gap-0.5 shrink-0">
+          {/* A terminal tab's close stops its shell on the gateway, so an
+              embedded pane offline holds it; other tabs close locally. */}
           <button
             onClick={(e) => { e.stopPropagation(); onClose() }}
+            data-guarded-close=""
             className={`shrink-0 -ml-0.5 flex items-center justify-center w-[18px] h-[18px] rounded-full transition-all bg-transparent border-none cursor-pointer text-muted hover:text-text hover:bg-bg-hover ${active ? 'opacity-70' : 'opacity-0 group-hover:opacity-70 [@media(hover:none)]:opacity-70 group-focus-within:opacity-70'}`}
             title={i18nT('pages.chat.sidePanel.close_tab')}
             aria-label={i18nT('pages.chat.sidePanel.close_tab')}
+            {...(liveTerminal && !paneOnline ? offlineProps(false, i18nT('utils.offline.close_sessions')) : {})}
           >
             <X size={12} />
           </button>

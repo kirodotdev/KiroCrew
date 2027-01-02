@@ -67,12 +67,15 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (
 from kiro_crew.cli_commands_usage import _MONEY_DECIMALS, _UNATTRIBUTED_LABEL, _figure
 from kiro_crew.config.sections import TASK_KINDS
 from kiro_crew.jsonl_util import bounded_records
+from kiro_crew.terminal_safe import safe_terminal_line
 from kiro_crew.usage_rows import (
     _effort_of,
     _parse_row_day,
     _parse_row_ts,
     _usage_number,
+    first_shard_day,
     shards_in_window,
+    usage_zone,
 )
 
 #: The ``surface`` a sub-agent's usage row carries.
@@ -207,8 +210,10 @@ def read_rows(days: int, today: date) -> list[dict[str, Any]]:
     ``ts`` names no local day are skipped, as the usage series reader skips them.
     """
     oldest, last_day = first_day(days, today), today.isoformat()
+    zone = usage_zone()
+    shards_from = first_shard_day(oldest)
     rows: list[dict[str, Any]] = []
-    for path in sorted(p for p in shards_in_window(days) if p.stem >= oldest):
+    for path in sorted(p for p in shards_in_window(days) if p.stem >= shards_from):
         try:
             with path.open("rb") as fh:
                 for line in bounded_records(fh, path, label="usage"):
@@ -220,7 +225,7 @@ def read_rows(days: int, today: date) -> list[dict[str, Any]]:
                         isinstance(obj, dict)
                         and obj.get("_type") == "tokens"
                         and obj.get("surface") == SUBAGENT_SURFACE
-                        and oldest <= (_parse_row_day(obj.get("ts")) or "") <= last_day
+                        and oldest <= (_parse_row_day(obj.get("ts"), zone) or "") <= last_day
                     ):
                         rows.append(obj)
         except (OSError, UnicodeDecodeError):
@@ -264,8 +269,11 @@ def print_view(
         + (["Limit"] if by_tier else [])
         + ["Credits", "Per clean", "Median"]
     )
+    # A stored model name can carry terminal control codes: it prints on one line with none of
+    # them live, and a tab in it shows as \x09, so the columns after it stay in place. An effort
+    # has the shape of a level, and a kind and a tier are on closed lists.
     table = [header] + [
-        [row["model"] or _UNATTRIBUTED_LABEL]
+        [safe_terminal_line(row["model"] or _UNATTRIBUTED_LABEL).replace("\t", "\\x09")]
         + ([row["effort"] or _UNATTRIBUTED_LABEL] if by_effort else [])
         + ([row["task_kind"] or _UNATTRIBUTED_LABEL] if by_kind else [])
         + ([row["routed_tier"] or _UNATTRIBUTED_LABEL] if by_tier else [])

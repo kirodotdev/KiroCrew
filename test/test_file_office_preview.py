@@ -34,6 +34,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from dashboard_owner_helpers import as_owner
 from named_cases_helpers import named_cases
+from office_parse_helpers import office_in_process  # noqa: F401 - fixture
 from ooxml_fixtures import docx_para, docx_table, write_docx
 from redaction_structured_cases import github_classic
 
@@ -42,6 +43,8 @@ from kiro_crew.dashboard.handlers import files as files_mod
 from kiro_crew.dashboard.handlers.files import _MAX_UPLOAD_BYTES, _OFFICE_PREVIEW_CAP
 from kiro_crew.messaging.attachments import _clean_text
 from kiro_crew.testing.synthetic_credentials import synth
+
+pytestmark = pytest.mark.usefixtures("office_in_process")
 
 #: A synthetic GitHub classic token (40 chars, valid checksum) the plan redacts.
 _SECRET = github_classic(seed=7)

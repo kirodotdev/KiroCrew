@@ -99,7 +99,7 @@ from kiro_crew.acp.kas_pin import (  # noqa: F401 - the default pin is re-export
     host_pin_version,
     pinned_version,
 )
-from kiro_crew.atomic_write import replace_with_retry
+from kiro_crew.atomic_write import fsync_dir, replace_with_retry
 from kiro_crew.config.paths import data_home
 from kiro_crew.constants import BUNDLED_KAS_DIR_ENV
 
@@ -653,6 +653,16 @@ def _open_tar(path: Path) -> Iterator[tarfile.TarFile]:
         raise KasBundleError(f"{path.name}: zstd exited with status {returncode}")
 
 
+def _bundle_member_filter(member: tarfile.TarInfo, dest: str) -> tarfile.TarInfo | None:
+    """The "data" filter, plus a link target that is rooted or drive-qualified in
+    either spelling: Windows reads "C:outside" against drive C's current folder."""
+    if member.issym() or member.islnk():
+        target = PureWindowsPath(member.linkname)
+        if target.drive or target.root:
+            raise tarfile.AbsoluteLinkError(member)
+    return tarfile.data_filter(member, dest)
+
+
 def _extract_archive(archive: Path, into: Path) -> None:
     """Unpack *archive* under *into*, refusing members that would land outside it."""
     into.mkdir(parents=True, exist_ok=True)
@@ -672,7 +682,7 @@ def _extract_archive(archive: Path, into: Path) -> None:
         with _open_tar(archive) as tf:
             # "data" refuses absolute names, traversal and links out of the tree and
             # strips setuid/setgid; owner exec bits survive, which node needs.
-            tf.extractall(into, filter="data")
+            tf.extractall(into, filter=_bundle_member_filter)
     except tarfile.TarError as exc:
         raise KasBundleError(f"{archive.name}: {exc}") from exc
 
@@ -874,6 +884,8 @@ def sweep_stale_staging(root: Path) -> None:
             if p.name.startswith(_STAGING_PREFIX)
             and not p.name.startswith((_RETIRED_STAGING_PREFIX, _LIPO_STAGING_PREFIX))
         ]
+    except FileNotFoundError:
+        return  # No engine was ever put here; the one in use comes with the package.
     except OSError as exc:
         logger.warning("could not list %s for stale KAS staging trees: %s", root, exc)
         return
@@ -986,8 +998,20 @@ def install_bundle(
                 "node_sha256": node_ref.sha256,
                 "acp_server": acp_server.relative_to(staging).as_posix(),
                 "node_bin": node_bin.relative_to(staging).as_posix(),
+                "acp_server_size": acp_server.stat().st_size,
             },
         )
+        # On disk before the version's name points at it: a power cut soon after would
+        # leave a cut-off Node there, which reads as installed and never starts.
+        # Deferred: only an install needs it, and every start imports this module.
+        from kiro_crew.apps.tree_sync import sync_tree
+
+        try:
+            sync_tree(staging)
+        except OSError as exc:
+            raise KasBundleError(
+                f"KAS {manifest.version} could not be put on disk under {root}: {exc}"
+            ) from exc
         # Only now, with the replacement fetched, verified and probed, does an
         # existing directory at this version go, and only on --force: a fetch,
         # extraction or probe failure above leaves the working engine untouched.
@@ -1022,6 +1046,9 @@ def install_bundle(
             if retired is not None and not final.exists():
                 os.rename(retired, final)
             raise
+        # The new name too, before the old engine goes. Published already, so a disk that
+        # refuses is logged and not reported as a failed install.
+        fsync_dir(root, best_effort=True)
         if retired is not None:
             shutil.rmtree(retired, ignore_errors=True)
     except BaseException:
@@ -1366,6 +1393,26 @@ def engine_roots() -> tuple[Path, Path, Path | None]:
     return packaged_kas_root(), kas_engines_root(), bundled_kas_root()
 
 
+def _looks_whole(acp_server: Path, node_bin: Path) -> bool:
+    """Whether the engine's two files can be what they claim: neither is empty, and on
+    Windows a ``.exe`` Node starts with the ``MZ`` header every Windows program has.
+
+    An empty file or a ``node.exe`` that is not a program (a cut-off copy, a
+    quarantined file) cannot start, so it reads as incomplete rather than installed,
+    and the next root is asked. Raises ``OSError`` for a file that cannot be stat'd.
+    """
+    if acp_server.stat().st_size == 0 or node_bin.stat().st_size == 0:
+        return False
+    if platform_compat.IS_WINDOWS and node_bin.suffix.lower() == ".exe":
+        try:
+            with open(node_bin, "rb") as head:
+                return head.read(2) == b"MZ"
+        except OSError:
+            # Execute without read (an ACL, a scanner holding it): judged as on main.
+            return True
+    return True
+
+
 def _stays_inside(rel: str) -> bool:
     """Whether the record entry *rel*, joined onto its version directory, stays in it.
 
@@ -1401,7 +1448,14 @@ def _read_installed(
             return None
         acp_server = home / acp_rel
         node_bin = home / node_rel
-        if not acp_server.is_file() or not platform_compat.is_executable_file(node_bin):
+        if (
+            not acp_server.is_file()
+            or not platform_compat.is_executable_file(node_bin)
+            or not _looks_whole(acp_server, node_bin)
+            # Absent in a record an older release wrote. Node's size is not recorded:
+            # the Mac app's signing changes it.
+            or record.get("acp_server_size", acp_server.stat().st_size) != acp_server.stat().st_size
+        ):
             logger.warning("KAS bundle %s at %s is incomplete; ignoring it", version, home)
             return None
         return InstalledKasBundle(

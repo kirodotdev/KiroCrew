@@ -217,13 +217,19 @@ def _await_memory_recovery(client: _Client, *, secs: float = 60, interval: float
 
 @contextlib.contextmanager
 def _booted(
-    fixture: str, launcher: Callable[[Path], Path] | None = None, *, headless: bool = False
+    fixture: str,
+    launcher: Callable[[Path], Path] | None = None,
+    *,
+    headless: bool = False,
+    before_spawn: Callable[[dict[str, str], Path], None] | None = None,
 ) -> Iterator[tuple[Any, _Client]]:
     """Boot one gateway whose agent binary is the packaged fake ACP backend.
 
     ``launcher`` writes another agent binary into the directory it is given and
     returns its path, for a module whose cases need the fake backend wrapped.
     ``headless`` boots ``gateway --headless``: the API alone, on 127.0.0.1.
+    ``before_spawn`` is handed to ``spawn_feature_gateway``: it runs on the seeded
+    home before the gateway starts.
 
     The binary reaches the gateway as ``kas_backend``: the fake KAS engine root's
     launcher starts it, so it is this gateway's alone and nothing in
@@ -258,6 +264,7 @@ def _booted(
             approval="reads",
             headless=headless,
             kas_backend=build(Path(launcher_dir)),
+            before_spawn=before_spawn,
         ) as handle:
             try:
                 client = _Client(handle.port, handle.token)

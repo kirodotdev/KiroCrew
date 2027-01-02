@@ -417,6 +417,30 @@ class TestScenarioStepPromptWithGit:
         assert "handler.py" in prompt
         assert "Git Log" not in prompt
 
+    @pytest.mark.asyncio
+    async def test_prompt_names_the_reviewer_the_step_gets(self, tmp_path: Path) -> None:
+        """The step is told who reviews it: a fresh session of the agent its run uses."""
+        sessions = _make_mock_sessions()
+        sessions.get_or_create = AsyncMock(return_value=(_make_provider(), True, False))
+        runner = TaskRunner(sessions=sessions, auto_test=False, work_dir=tmp_path)
+        run = TaskRun(spec_path="/t.md", spec_content="s", agent="builder")
+        run.branch_name = "kirocrew/task/test"
+        step = Step(index=1, title="Current", description="do the thing")
+        run.tasks = [step]
+
+        with (
+            patch("kiro_crew.git_coord.get_state_summary", return_value=""),
+            patch("kiro_crew.git_coord.get_step_diff", return_value="+x = 1"),
+            patch("kiro_crew.task_executor.stream_and_collect_json", return_value={"ok": True}),
+        ):
+            prompt = await runner._build_task_prompt(run, step, attempt=1)
+            assert await runner.self_review(run, step) is True
+
+        [opened] = sessions.get_or_create.call_args_list
+        assert opened.args[0].endswith(":review") and opened.kwargs["agent"] == "builder"
+        assert "A fresh session of this run's agent will review your work" in prompt
+        assert "separate review agent" not in prompt
+
 
 # ═══════════════════════════════════════════════════════════════════════
 # Scenario 14: Failure in parallel group triggers replan

@@ -2,16 +2,17 @@ import { useCallback, useEffect, useState, type MutableRefObject } from 'react'
 import type { NavigateFunction } from 'react-router-dom'
 
 import { api } from '../../../api/client'
+import { readsOfflineNow } from '../../../lib/offlineReading'
 import { apiErrorCode } from '../../../api/apiError'
 import { settingsPath } from '../../../components/settingsPath'
 import { useContinuePress } from '../../../hooks/useContinuePress'
 import { SETTINGS_DEFAULT_MODEL_ID, SETTINGS_TURN_TIME_LIMIT_HIGHLIGHT } from '../../../hooks/settingHighlightIds'
-import { useAppSelector } from '../../../store'
+import { store, useAppSelector } from '../../../store'
 import { i18nT } from '../../../i18n/t'
 import { selectContinuable, selectResumeInterrupted, selectTrailingSendUnconfirmed } from '../../../store/chatSlice'
 import type { ChatMessage } from '../../../types'
 import { KIRO_SIGN_IN_PATH } from '../../developer/kiroSignInLink'
-import { memberCapabilitiesLink, type CapabilityFix, type FreshSessionState, type RepairImagesState } from '../ErrorCard'
+import { memberCapabilitiesLink, type CapabilityFix, type FreshSessionState, type RepairImagesState } from '../errorCardKinds'
 import { authRequiredIsNewest, newestErrorOwnsRecovery } from '../transcriptRenderers'
 
 /** A slot's repair-images state and the error row it was pressed for. */
@@ -178,7 +179,7 @@ export function useTurnRecovery({
   }, [])
   const freshSession: FreshSessionState = (activeSlot && freshSessionBySlot[activeSlot]) || 'idle'
   const handleFreshSession = useCallback(() => {
-    if (!activeSlot || freshSession !== 'idle' || slotRunning) return
+    if (!activeSlot || freshSession !== 'idle' || slotRunning || readsOfflineNow(store.getState().dashboard)) return
     const slot = activeSlot
     setSlotFreshSession(slot, 'pending')
     api.resetConversation(slot).then(
@@ -219,7 +220,7 @@ export function useTurnRecovery({
   const repairEntry = activeSlot ? repairImagesBySlot[activeSlot] : undefined
   const repairImages: RepairImagesState = repairEntry && repairEntry.row === newestErrorRow ? repairEntry.state : 'idle'
   const handleRepairImages = useCallback(() => {
-    if (!activeSlot || repairImages !== 'idle' || slotRunning) return
+    if (!activeSlot || repairImages !== 'idle' || slotRunning || readsOfflineNow(store.getState().dashboard)) return
     const slot = activeSlot
     const row = newestErrorRow
     setSlotRepairImages(slot, 'pending', row)

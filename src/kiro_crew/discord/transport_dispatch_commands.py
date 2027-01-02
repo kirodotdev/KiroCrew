@@ -34,6 +34,8 @@ from kiro_crew.messaging.commands import (
     COMPACT_ACCOUNT_CHANGED_TEXT,
     compact_unsupported_backend,
     compact_unsupported_reply,
+    keeps_session_on_unhelpful_compaction,
+    start_compaction,
 )
 from kiro_crew.messaging.link import rebind_conversation_location, release_conversation_location
 from kiro_crew.safety_override import describe_grant_lifetime, safety_override
@@ -317,7 +319,7 @@ async def _handle_compact(
             # nested inside another timeout, or the graceful "timed out"
             # branch is unreachable and a slow-but-healthy session gets
             # destroyed by the outer TimeoutError.
-            await asyncio.wait_for(provider.compact(), timeout=120)
+            await start_compaction(provider)
             cr = await provider.wait_for_compaction(
                 timeout=self.sessions.compact_wait_budget_secs()
             )
@@ -338,13 +340,16 @@ async def _handle_compact(
             # ``destroy`` would silently unlink a mirrored conversation.
             # Housekeeping never unlinks (see ``SessionMap.prune`` and
             # ``SessionManager._recycle_held``).
-            try:
-                await self.sessions.discard_conversation(session_key)
-            except Exception:
-                logger.debug(
-                    "Discord: discard after compact failure failed",
-                    exc_info=True,
-                )
+            # Not on a backend that keeps its session: ``start_compaction`` ended
+            # the turn, so nothing is wedged and the conversation stays.
+            if not keeps_session_on_unhelpful_compaction(provider):
+                try:
+                    await self.sessions.discard_conversation(session_key)
+                except Exception:
+                    logger.debug(
+                        "Discord: discard after compact failure failed",
+                        exc_info=True,
+                    )
 
         final = result_text or "✅ Context compacted."
         # The status line is only a placeholder: when it cannot be edited (deleted

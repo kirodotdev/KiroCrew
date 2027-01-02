@@ -13,7 +13,7 @@ Manager fields written: none.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable
 
 if TYPE_CHECKING:
     from kiro_crew.subagent import (
@@ -288,8 +288,13 @@ def _inherited_memory_store(self: SubagentManager, conv_id: str) -> str:
     return self._continuation._inherited_memory_store_impl(conv_id)
 
 
-async def steer_run(self: SubagentManager, agent_id: str, message: str) -> tuple[bool, str]:
-    return await self._continuation.steer_run_impl(agent_id, message)
+async def steer_run(
+    self: SubagentManager,
+    agent_id: str,
+    message: str,
+    before_delivery: Callable[[], None] | None = None,
+) -> tuple[bool, str]:
+    return await self._continuation.steer_run_impl(agent_id, message, before_delivery)
 
 
 async def follow_up_run(self: SubagentManager, agent_id: str, message: str) -> tuple[bool, str]:

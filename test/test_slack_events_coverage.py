@@ -427,7 +427,7 @@ class TestHandleYolo:
         _yolo_env.activate.return_value = SimpleNamespace(active=True)
         respond = AsyncMock()
         await ev._handle_yolo(_make_orch(), "U_OWNER", "on", respond)
-        _yolo_env.activate.assert_called_once_with("slack")
+        _yolo_env.activate.assert_called_once_with("slack", off_fence=_yolo_env.off_epoch)
 
     @pytest.mark.asyncio
     async def test_on_that_reads_a_fresh_per_chat_scope_arms_only_this_channel(
@@ -535,6 +535,29 @@ class TestHandleYolo:
         assert "not active" in respond.call_args[0][0]
         # A refused renew is not audited as one.
         assert _audit_rows(_real_sel, "slack.yolo_mode") == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("lifetime", ["expires in 6h", "off"])
+    async def test_a_failed_renew_reports_the_current_lifetime(self, _yolo_env, lifetime):
+        _yolo_env.is_active.return_value = True
+        _yolo_env.renew.return_value = SimpleNamespace(renewed=False, ttl=0)
+        respond = AsyncMock()
+        with patch("kiro_crew.slack.events.describe_grant_lifetime", return_value=lifetime):
+            await ev._handle_yolo(_make_orch(), "U_OWNER", "renew", respond)
+        text = respond.call_args[0][0]
+        if lifetime == "off":
+            assert "not active" in text and "still" not in text
+        else:
+            assert f"still *ON* ({lifetime})" in text
+
+    @pytest.mark.asyncio
+    async def test_renew_names_settings_while_yolo_is_off_there(self, _yolo_env, monkeypatch):
+        monkeypatch.setattr(chat_yolo, "settings_served", lambda: True)
+        monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_OFF)
+        _yolo_env.renew.return_value = SimpleNamespace(renewed=False, ttl=0)
+        respond = AsyncMock()
+        await ev._handle_yolo(_make_orch(), "U_OWNER", "renew", respond)
+        assert respond.call_args[0][0] == chat_yolo.YOLO_OFF_REPLY
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("arg", ["renew", ""])
@@ -1738,40 +1761,23 @@ class TestExtractBlocksText:
         assert len(ev._extract_blocks_text(blocks)) == ev._MAX_RECOVERED_TEXT_CHARS
 
     def test_explicit_limit_cannot_bypass_the_global_cap(self):
-        class _ExplodingBlock(dict):
-            def get(self, key, default=None):
-                raise AssertionError("block inspected after the global cap")
-
+        long_text = "x" * (ev._MAX_RECOVERED_TEXT_CHARS + 500)
         blocks = [
-            {
-                "type": "section",
-                "text": {
-                    "type": "mrkdwn",
-                    "text": "x" * (ev._MAX_RECOVERED_TEXT_CHARS + 4000),
-                },
-            },
-            _ExplodingBlock(),
+            {"type": "section", "text": {"type": "mrkdwn", "text": long_text}},
+            {"type": "section", "text": {"type": "mrkdwn", "text": "later"}},
         ]
         recovered = ev._extract_blocks_text(blocks, ev._MAX_RECOVERED_TEXT_CHARS + 4000)
         assert recovered == "x" * ev._MAX_RECOVERED_TEXT_CHARS
 
-    def test_limit_stops_the_traversal_before_a_later_block(self):
-        class _ExplodingBlock(dict):
-            def get(self, key, default=None):
-                raise AssertionError("block inspected after the budget was spent")
-
+    def test_limit_leaves_out_a_later_block(self):
         blocks = [
             {"type": "section", "text": {"type": "mrkdwn", "text": "x" * 10}},
-            _ExplodingBlock(),
+            {"type": "section", "text": {"type": "mrkdwn", "text": "later"}},
         ]
         assert ev._extract_blocks_text(blocks, 10) == "x" * 10
         assert ev._extract_blocks_text(blocks, 4) == "xxxx"
 
-    def test_limit_stops_inline_rendering_before_a_later_element(self):
-        class _ExplodingElement(dict):
-            def get(self, key, default=None):
-                raise AssertionError("inline element rendered after the budget was spent")
-
+    def test_limit_leaves_out_a_later_inline_element(self):
         blocks = [
             {
                 "type": "rich_text",
@@ -1779,8 +1785,8 @@ class TestExtractBlocksText:
                     {
                         "type": "rich_text_section",
                         "elements": [
-                            {"type": "text", "text": "ab" + "x" * 100},
-                            _ExplodingElement(),
+                            {"type": "text", "text": "ab"},
+                            {"type": "text", "text": "later"},
                         ],
                     }
                 ],

@@ -7,7 +7,7 @@
  * edited files, an App Kit page's file tree) fronts a read only until one has
  * landed; its poll keeps the ordinary line.
  *
- * The line is forced full by holding four reads open; time moves only by fake
+ * The line is forced full by holding a read open in every place; time moves only by fake
  * timers. Nothing waits on real time.
  */
 import type { ReactNode } from 'react'
@@ -15,7 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { render, renderHook } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { api } from './client'
-import { READ_GATE_WIDTH, __resetReadGateForTests } from './readGate'
+import { FRONT_READ_GATE_WIDTH, READ_GATE_WIDTH, __resetReadGateForTests, asFrontRead } from './readGate'
 import { BROWSE_FILES_TIMEOUT_MS } from './client/files'
 import { crewCapabilitiesApi, crewWorkerKitApi } from './crewCapabilities'
 import { SESSION_FILES_POLL_MS, useSessionFiles } from '../pages/chat/SessionFilesList'
@@ -46,10 +46,12 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-/** Four slow background reads out, `queued` more waiting behind them. */
+/** Every place held by a slow background read, the one kept for a front read
+ *  included, and `queued` more waiting behind them. */
 function fillGate(queued: number) {
   const lists = Array.from({ length: READ_GATE_WIDTH + queued }, (_, i) => api.crewWorkers(`root-${i}`).catch(() => undefined))
-  expect(calls.length).toBe(READ_GATE_WIDTH)
+  void asFrontRead(() => api.crewWorkers('front').catch(() => undefined))
+  expect(calls.length).toBe(FRONT_READ_GATE_WIDTH)
   return lists
 }
 

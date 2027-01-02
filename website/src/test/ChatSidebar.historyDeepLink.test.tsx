@@ -64,6 +64,7 @@ Object.defineProperty(window, 'matchMedia', {
 globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve({}) }) as unknown as typeof fetch
 
 import ChatSidebar from '../pages/ChatSidebar'
+import { historyPaneIsOpen } from '../hooks/historyPaneOpen'
 import type { ChatSlot, ChatHistoryItem } from '../types'
 import type { RootState } from '../store'
 
@@ -140,6 +141,8 @@ describe('ChatSidebar — arriving with ?history=1', () => {
     renderSidebar()
 
     expect(disclosure().getAttribute('aria-expanded')).toBe('true')
+    // A pushed `history` refresh re-reads the list only while a pane says that it is open.
+    expect(historyPaneIsOpen()).toBe(true)
     // Open is not enough: the toggle is what normally fetches, so a pane opened
     // by the URL has to fetch on its own or it shows "no older sessions" over a
     // history that exists.
@@ -153,6 +156,7 @@ describe('ChatSidebar — arriving with ?history=1', () => {
     // Mirrors ChatPage.lazyHistoryFetch: history is lazy, and this change must
     // not turn it into an unconditional fetch on every sidebar mount.
     expect(sessionsMock).not.toHaveBeenCalled()
+    expect(historyPaneIsOpen()).toBe(false)
     expect(screen.queryByText(ARCHIVED_TITLE)).toBeNull()
   })
 

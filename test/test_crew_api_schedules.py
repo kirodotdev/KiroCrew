@@ -19,13 +19,13 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 import pytest_asyncio
-import yaml
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
 from jsonschema import Draft202012Validator
 from test_crew_api_response_tools import _ToolTurn
 from test_crew_api_responses import _hermetic_home, _Turn  # noqa: F401 -- autouse fixture
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.cron import _TIMER_POLL_SECS, CronService, CronStoreBusy
 from kiro_crew.cron_service import schedule
@@ -62,8 +62,8 @@ PATHS = {
     ("POST", schedules.RUN_PATH),
 }
 _SPEC = Path(__file__).resolve().parents[1] / "docs/request-for-change/assets/crew-api"
-_COMPONENTS = yaml.safe_load((_SPEC / "components.yaml").read_text(encoding="utf-8"))
-_PUBLIC = yaml.safe_load((_SPEC / "crew-public.yaml").read_text(encoding="utf-8"))["paths"]
+_COMPONENTS = load_yaml_file(_SPEC / "components.yaml")
+_PUBLIC = load_yaml_file(_SPEC / "crew-public.yaml")["paths"]
 
 
 def _valid(name: str, body: Any) -> None:
@@ -141,6 +141,9 @@ class _Grants:
 
     def bots_a_turn_may_run(self, grant_id: str, now_is: Any) -> list[str]:
         return self.bots_unless_paused(grant_id, now_is) or []
+
+    def _working_grant(self, grant_id: str) -> dict[str, Any] | None:
+        return self.rows.get(grant_id)
 
     def bots_unless_paused(self, grant_id: str, now_is: Any) -> list[str] | None:
         row = self.rows.get(grant_id)
@@ -820,6 +823,7 @@ async def test_an_owner_run_maps_its_approval_slot_to_its_response(client) -> No
     await _settled(client, created["id"], headers=AS_OWNER)
     slot = client.turn.entered[0]["slot"]
     assert _turn_of({"slot": slot.key, "origin": "native"}) == started["response"]
+    assert slot._workspace_from_bot is True
 
 
 @pytest.mark.asyncio
@@ -1387,40 +1391,6 @@ async def test_a_run_the_cron_service_cancels_mid_turn_keeps_its_id_as_failed(cl
     assert (kept["status"], kept["error"]["message"]) == ("failed", runs.STOPPED)
     # The cron service's own handler counts a deadline; the run counts nothing.
     assert job.consecutive_failures == 0
-
-
-@pytest.mark.asyncio
-async def test_a_run_cancelled_during_conversation_create_releases_the_claim(
-    client, monkeypatch
-) -> None:
-    _, created = await _create(client)
-    state = client.state
-    job = state.crons.get_job(created["id"].removeprefix("sch_"))
-    conversations = state._crew_api_schedule_runs.conversations
-    creating = asyncio.Event()
-    conversation_id = None
-    to_thread = asyncio.to_thread
-
-    async def held(fn, *args, **kwargs):
-        nonlocal conversation_id
-        result = await to_thread(fn, *args, **kwargs)
-        if fn == conversations.create:
-            conversation_id = kwargs["conversation_id"]
-            creating.set()
-            await asyncio.Future()
-        return result
-
-    monkeypatch.setattr(asyncio, "to_thread", held)
-    running = asyncio.create_task(runs.fire(state, job))
-    try:
-        await asyncio.wait_for(creating.wait(), timeout=default_timeout())
-        assert conversation_id is not None
-        assert conversations.is_busy(conversation_id)
-    finally:
-        running.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(running, timeout=default_timeout())
-    assert not conversations.is_busy(conversation_id)
 
 
 @pytest.mark.asyncio

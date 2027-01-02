@@ -46,6 +46,22 @@ MAX_RUN_WAKES = 60
 #: The stop reason a cron run's wake turn holds until its own completion replaces it.
 WAKE_UNFINISHED = "error: a background job's turn did not finish"
 
+#: How long to wait after a job's turn failed before the prompt that goes on from it: KAS
+#: hands back what the turn did not read (``steering_cleared``) just after the turn's end,
+#: and the prompt carries it (``held_job_notices.carry_owed``).
+FAILED_WAKE_SETTLE_SECS = 2.0
+#: What goes on from a turn a job's end started that failed. The notice that opened the
+#: turn is in the session's history, so the prompt names no job.
+FAILED_WAKE_PROMPT = (
+    "[Background job turn failed]\n"
+    "Kiro Crew started this turn, not the user. A turn that began for a background job "
+    "failed before you finished it, for example on a rate limit or a lost connection. Read "
+    "each job notification in this conversation that you have not acted on yet, tell the "
+    "result of each job that ended and go on with the task. Do not start a job again that ended or "
+    "still runs, and do not repeat a step you finished. If nothing is left to do, say so in "
+    "one line."
+)
+
 _LOCK = threading.Lock()
 #: Session keys whose run reads its own jobs, with how many runs admitted each.
 _ADMITTED: dict[str, int] = {}
@@ -156,6 +172,12 @@ def provider_for_session(session_id: str) -> Any:
     return None if found is None else found[1]
 
 
+def run_key(session_id: str) -> str:
+    """The key of the admitted run whose session is *session_id*, or ``""``."""
+    found = _run_of_session(session_id)
+    return "" if found is None else found[0]
+
+
 def run_jobs(session_key: str) -> tuple[Any, list[bt.BackgroundTask]]:
     """``(provider, jobs)`` of the run that holds *session_key* now, else ``(None, [])``.
 
@@ -236,7 +258,8 @@ async def awake_bounded(aw: Any, secs: float) -> Any:
     return box[0]
 
 
-def _pending(provider: Any) -> bool:
+def turn_pending(provider: Any) -> bool:
+    """Whether a turn the engine started waits to be read."""
     probe = getattr(provider, "agent_turn_pending", None)
     try:
         return callable(probe) and probe() is True
@@ -261,19 +284,19 @@ def begin_wake(session_key: str, provider: Any) -> None:
     """The run starts reading a turn its jobs started: the oldest queued wake is it.
 
     Taken off the session's record as a dashboard chat's wake turn takes it
-    (``chat_runner._note_kas_wake``), so the next one keeps its own origin; the job
-    whose end started it is accounted for.
+    (``chat_runner._note_kas_wake``), so the next one keeps its own origin; each job
+    whose end it tells of is accounted for.
     """
     session_id = bt.provider_session(provider)[0]
     if not session_id:
         return
     bt.STORE.take_wake(session_id)
-    task_id = bt.STORE.wake_task_id(session_id)
-    task = bt.STORE.get(session_id, task_id) if task_id else None
     # A turn for a job still running (a check-in) is not its end: that stays to read.
-    if task_id and not (task is not None and task.live):
-        with _LOCK:
-            _SEEN.setdefault(session_key, set()).add(task_id)
+    running = {t.id for t in bt.STORE.tasks(session_id) if t.live}
+    with _LOCK:
+        _SEEN.setdefault(session_key, set()).update(
+            i for i in bt.STORE.wake_ended_ids(session_id) if i not in running
+        )
 
 
 def _all_ended_seen(session_key: str, session_id: str) -> None:
@@ -308,7 +331,7 @@ async def next_wake(session_key: str, provider: Any, until: float) -> str:
         bt.STORE.bind(session_id, session_key, None)
     idle_since: float | None = None
     while True:
-        if _pending(provider):
+        if turn_pending(provider):
             return WAKE
         now = awake()
         if bt.STORE.running(session_id):
@@ -343,8 +366,9 @@ async def stop_running(
 
     *only*: the one job id a person's Stop names; every other job runs on.
     *results*: when given, gets each asked job's id with how its stop ended:
-    ``confirmed``, ``refused`` (the engine itself answered with an error) or
-    ``unanswered``, so a person's Stop can say which, job by job.
+    ``confirmed``, ``unconfirmed`` (the engine took the stop and did not say that the
+    job ended), ``refused`` (the engine itself answered with an error) or ``unanswered``,
+    so a person's Stop can say which, job by job.
 
     Each list holds job descriptions. Recorded first as Kiro Crew's own stop (*reason*,
     ``run_deadline``) with *notice*, then asked of KAS, every job at once within one
@@ -359,12 +383,13 @@ async def stop_running(
         return [], []
     running = [t for t in bt.STORE.running(session_id) if only is None or t.id == only]
     # Marked only when a stop is sent, and never over a stop already in progress (a
-    # trust expiry, the job cap): this request owns only the marks it makes.
+    # trust expiry, the run-time limit): this request owns only the marks it makes.
     owned = {t.id for t in running if t.stop_reason is None} if timeout > 0 else set()
     for task in running:
         if reason is not None and task.id in owned:
             bt.STORE.mark_crew_stop(session_id, task.id, reason, notice)
     confirmed: set[str] = set()
+    unconfirmed: set[str] = set()
     refused: set[str] = set()
 
     async def stop(task: bt.BackgroundTask) -> None:
@@ -379,8 +404,8 @@ async def stop_running(
             logger.warning("background job %s: the run's stop failed", task.id, exc_info=True)
         if answer is None:
             unanswered.add(task.id)
-        elif _confirmed(answer, task.id):
-            confirmed.add(task.id)
+        elif (said := _confirmed(answer, task.id)) is not None:
+            (confirmed if said else unconfirmed).add(task.id)
 
     unanswered = {t.id for t in running} if timeout <= 0 else set()
     if timeout > 0:
@@ -400,6 +425,8 @@ async def stop_running(
                 results[t.id] = "confirmed"
             elif t.id in refused:
                 results[t.id] = "refused"
+            elif t.id in unconfirmed:
+                results[t.id] = "unconfirmed"
             else:
                 results[t.id] = "unanswered"
     names = [(t.id in confirmed, t.description or t.id) for t in running]
@@ -472,13 +499,16 @@ def stopped_note(
     return " ".join(parts)
 
 
-def _confirmed(answer: dict[str, Any], task_id: str) -> bool:
-    """Whether KAS's ``_kiro/job/cancel`` *answer* says *task_id*'s work ended."""
+def _confirmed(answer: dict[str, Any], task_id: str) -> bool | None:
+    """Whether KAS's ``_kiro/job/cancel`` *answer* says *task_id*'s work ended, ``None``
+    when it says nothing of the job."""
     rows = answer.get("results") if isinstance(answer.get("results"), list) else answer.get("jobs")
-    return any(
-        isinstance(row, dict) and row.get("jobId") == task_id and row.get("confirmed") is True
+    said = [
+        row.get("confirmed") is True
         for row in (rows if isinstance(rows, list) else ())
-    )
+        if isinstance(row, dict) and row.get("jobId") == task_id
+    ]
+    return any(said) if said else None
 
 
 def has_work(session_key: str, provider: Any) -> bool:
@@ -488,7 +518,7 @@ def has_work(session_key: str, provider: Any) -> bool:
         return False
     return (
         bool(bt.STORE.running(session_id))
-        or _pending(provider)
+        or turn_pending(provider)
         or _unread_end(session_key, session_id)
     )
 
@@ -657,11 +687,14 @@ __all__ = [
     "awake",
     "awake_bounded",
     "DEADLINE",
+    "FAILED_WAKE_PROMPT",
+    "FAILED_WAKE_SETTLE_SECS",
     "IDLE",
     "MAX_RUN_WAKES",
     "WAKE",
     "WAKE_GRACE_SECS",
     "WAKE_UNFINISHED",
+    "run_key",
     "admit",
     "admitted",
     "begin_wake",
@@ -678,4 +711,5 @@ __all__ = [
     "stop_after_run",
     "stopped_note",
     "track",
+    "turn_pending",
 ]

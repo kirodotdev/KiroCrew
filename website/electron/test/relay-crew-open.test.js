@@ -213,7 +213,7 @@ test("a window that can't open stops renewal and answers UNAVAILABLE", async () 
   assertNoSecrets([r, ...s.logs]);
 });
 
-test("the preload bridge carries only the endpoint ID, a rect and its viewport, or a flag, and closeAll carries nothing", () => {
+test("the preload bridge carries only the endpoint ID, a rect and its viewport, a flag, Do Not Disturb or a bell request, and closeAll carries nothing", () => {
   const src = require("node:fs").readFileSync(require("node:path").join(__dirname, "..", "preload.js"), "utf8");
   const block = src.match(/exposeInMainWorld\("relayCrewAPI", \{([\s\S]*?)\n\}\);/);
   assert.ok(block, "preload.js exposes relayCrewAPI");
@@ -227,6 +227,10 @@ test("the preload bridge carries only the endpoint ID, a rect and its viewport, 
       + '  setPaneOverlay: (endpointId, active) => ipcRenderer.invoke("relay-crew:pane-overlay", String(endpointId || ""), !!active),\n'
       + '  setPaneInactive: (endpointId, inactive) => ipcRenderer.invoke("relay-crew:pane-inactive", String(endpointId || ""), !!inactive),\n'
       + '  closePane: (endpointId) => ipcRenderer.invoke("relay-crew:pane-close", String(endpointId || "")),\n'
+      + '  // What waits on the person on an open pane\'s Crew, for the bell: one request from a\n'
+      + '  // closed list main checks. Resolves { status, body }, never a token or an address.\n'
+      + '  inbox: (endpointId, method, path, body) => ipcRenderer.invoke("relay-crew:inbox", String(endpointId || ""), String(method || ""), String(path || ""), body),\n'
+      + '  setPaneDnd: (endpointId, until, manual) => ipcRenderer.invoke("relay-crew:pane-dnd", String(endpointId || ""), until, manual === true),\n'
       + '  // This shell sends a pane\'s `loaded` event, so the dashboard may wait for it.\n'
       + '  paneLoadEvents: true,\n'
       + '  onPaneEvent: (cb) => {\n'

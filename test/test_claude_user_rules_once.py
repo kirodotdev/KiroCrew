@@ -586,7 +586,8 @@ def test_a_rule_taken_out_and_put_back_keeps_crews_copy(
     if moved == "ctime":
         change_times[str(path)] = 2
     elif moved == "mtime":
-        os.utime(path, ns=(before + 1_000_000_000,) * 2)
+        # Two seconds, so the stamp also moves on a volume that stores two-second stamps.
+        os.utime(path, ns=(before + 2_000_000_000,) * 2)
     assert _turn(tmp_path, provider, fresh=False).count(RULE) == 1
 
 

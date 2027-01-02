@@ -33,6 +33,7 @@
 const { BrowserWindow, ipcMain } = require("electron");
 const path = require("path");
 const { mochiPageUrl } = require("./pageUrl");
+const { registerTunnelDocument } = require("../permission-handler");
 
 // Geometry aligned to the original gallery window (galleryWindowManager.ts):
 // 800x600, min 600x400. The earlier 620x680 was invented for the port.
@@ -155,6 +156,10 @@ function openAvatarWindow(baseUrl, opts = {}) {
     // Opaque: it holds real UI over the desktop.
     backgroundColor: "#0f1117",
     // Matches the original gallery — a modal decision that stays in front.
+    // Not fullscreenable: a fullscreenable window created while the app is in native
+    // full screen gets a full-screen Space of its own on macOS, and the display
+    // switches to it, hiding the main window. snipWindow.js does the same.
+    fullscreenable: false,
     alwaysOnTop: true,
     show: false,
     webPreferences: {
@@ -173,6 +178,7 @@ function openAvatarWindow(baseUrl, opts = {}) {
   // `?token=` rather than a cookie: the auth cookie name is port-scoped
   // (mc_token_<port>) and can't be reliably constructed from the shell.
   const url = mochiPageUrl(baseUrl, "avatar.html", lastToken);
+  registerTunnelDocument(win.webContents, baseUrl);
   win.loadURL(url);
 
   // Reveal on either signal — `ready-to-show` has proven unreliable for these

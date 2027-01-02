@@ -177,8 +177,8 @@ class TestHandleClassifies:
     @pytest.mark.parametrize(
         "text",
         [
-            "src/kiro_crew/mcp_gateway/pool.py:41:class BackendGone(RuntimeError):",
-            "docs/x.md:12: if the backend is gone, the stub retries",
+            "src/kiro_crew/mcp_gateway/admission.py:41:class SpawnGateTimeout(RuntimeError):",
+            "docs/x.md:12: if the gateway daemon is unavailable, the stub retries",
             "test.py:3: ERR = -32001  # MCP gateway at capacity",
         ],
     )
@@ -201,9 +201,15 @@ class TestHandleClassifies:
     def test_gateway_recoverable_infra_marker(self):
         h = _handle()
         h._handle_update(_tool_call("t1"))
-        h._handle_update(_tool_result("t1", "BackendGone: the pooled backend exited"))
+        h._handle_update(_tool_result("t1", "spawn queue timed out after 600s"))
         assert h.last_infra_error is not None
         assert h.last_infra_error.error_class == lad.CLASS_RECOVERABLE_INFRA
+
+    def test_a_server_that_died_during_the_call_is_an_ordinary_failure(self):
+        h = _handle()
+        h._handle_update(_tool_call("t1"))
+        h._handle_update(_tool_result("t1", "MCP error -32000: backend gone: exit rc=-9"))
+        assert h.last_infra_error is None
 
 
 class _BareProvider(LLMProvider):
@@ -378,7 +384,19 @@ class TestRunnerBranch:
         # The happy-path reset only runs when a cycle COMPLETES, so each arm that
         # ENDS the turn clears it too — otherwise the slot reads "recovering" on
         # the health panel until some later turn happens to land.
-        assert src.count("slot._infra_retries = 0") == src.count("slot._transient_5xx_retries = 0")
+        #
+        # One reset is left out, because it ends no turn: a refusal by Kiro's per-user
+        # limit after output queues a continue, and its 5xx count starts over so that the
+        # next refusal waits a full window. The slot is still recovering there.
+        continues = re.compile(
+            r"if request_limit_gate\.paces\(exc\) or slot\._transient_ladder_paced:\n"
+            r"(?:[ \t]*#.*\n)*[ \t]*slot\._transient_5xx_retries = 0\n"
+        )
+        exits, left_out = continues.subn("", src)
+        assert left_out == 1
+        assert src.count("slot._infra_retries = 0") == exits.count(
+            "slot._transient_5xx_retries = 0"
+        )
 
     def test_first_turn_history_debt_arms_only_on_a_fresh_non_resumed_claim(self, src):
         # Armed from the FRESH observation; a natively-resumed session replayed

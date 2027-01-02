@@ -53,7 +53,7 @@ from kiro_crew.apps.manifest import (
     AppManifest,
 )
 from kiro_crew.atomic_write import replace_with_retry
-from kiro_crew.platform_compat import first_linked_ancestor, is_link_or_junction
+from kiro_crew.platform_compat import IS_WINDOWS, first_linked_ancestor, is_link_or_junction
 from kiro_crew.terminal_safe import safe_terminal_line
 from kiro_crew.user_json import loads_user_json
 
@@ -490,7 +490,12 @@ def find_plugin_manifest(root: Path) -> tuple[Path, str]:
     # traverses one. The offending ancestor is deliberately left out of the message:
     # which ancestor is a link is filesystem layout, and the caller supplied the
     # path, so naming it adds nothing the caller cannot see.
-    if first_linked_ancestor(root) or is_link_or_junction(root):
+    #
+    # The ANCESTOR walk runs on Windows only, where resolving a junction to a share
+    # connects to it. On Linux and macOS a linked ancestor (a home at /home/u ->
+    # /data/u) is the machine owner's layout and resolving it is harmless, the same
+    # rule ``memory_files`` applies; the leaf test still refuses a linked package.
+    if (IS_WINDOWS and first_linked_ancestor(root)) or is_link_or_junction(root):
         raise PluginImportError(
             "source_not_a_directory", f"the source root is a link, not a directory: {root}"
         )

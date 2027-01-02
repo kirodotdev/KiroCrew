@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import InfoTip from '../../components/InfoTip'
+import ErrorNotice from '../../components/ErrorNotice'
 import { SettingsToggle, SettingsSelect } from '../../components/settings'
 import { WATCHING_LOOP_SETTING_ID } from '../../components/commandPalette/settingsSearchCore'
 import {
@@ -46,6 +46,8 @@ export interface DecisionsPointPanelProps {
   name: string
   /** One line of what it decides. */
   what: string
+  /** The address is on this machine, so no key is sent to it. */
+  keyless: boolean
   /** Label, description and tip for the scope it needs, keyed by the keystone's spelling. */
   scopeLabel: string | undefined
   scopeDescription: ReactNode
@@ -107,6 +109,7 @@ export function DecisionsPointPanel({
   row,
   name,
   what,
+  keyless,
   scopeLabel,
   scopeDescription,
   scopeHint,
@@ -153,9 +156,17 @@ export function DecisionsPointPanel({
     jev: i18nT('pages.developer.featurePreviewsTab.decisions_judge_provider_jev_desc'),
     llm: i18nT('pages.developer.featurePreviewsTab.decisions_judge_provider_llm_desc'),
   }
+  /** Why the model last failed this point, and what to do about it. */
+  const FAILURE: Record<string, string> = {
+    key_refused: keyless
+      ? i18nT('pages.developer.featurePreviewsTab.decisions_custom_loopback_no_key')
+      : i18nT('pages.developer.featurePreviewsTab.decisions_failure_key_refused'),
+    quota_used: i18nT('pages.developer.featurePreviewsTab.decisions_failure_quota_used'),
+    no_key: i18nT('pages.developer.featurePreviewsTab.decisions_failure_no_key'),
+  }
   return (
     <>
-      <div className="flex items-baseline justify-between gap-3 text-[13px]">
+      <div className="text-[13px]">
         {/* `title` as well as the text: the list track caps at 20rem and the longest
             point name is cut off there, so the full name has to be reachable on hover
             and to assistive tech from the heading too — a reader who cannot finish
@@ -163,12 +174,6 @@ export function DecisionsPointPanel({
         <span className="font-semibold text-text-strong" title={name}>
           {name}
         </span>
-        {/* The identifier stays untranslated: it is the string a reader greps the
-            decision log for, so the tip names it with the prefix that says so. In a
-            tip rather than the heading, where the token reads as a second name. */}
-        <InfoTip
-          text={`${i18nT('pages.developer.featurePreviewsTab.decisions_point_logged_as')} ${row.id}`}
-        />
       </div>
       <p className="text-[12px] text-text m-0">{what}</p>
       {/* The administrator's policy refuses this point's requests. Said before its switch,
@@ -178,6 +183,9 @@ export function DecisionsPointPanel({
           {i18nT('pages.developer.featurePreviewsTab.decisions_point_refused')}
         </p>
       )}
+      {/* No hand-off: the card's history box may hold a typed draft, and asking the agent
+          unmounts it. The line itself says what puts the failure right. */}
+      <ErrorNotice variant="inline" testId="decisions-point-failure" message={FAILURE[row.status]} />
       {/* Which control the overview's "needs your OK" chip meant. The chip is on the
           row and the switch is one level down, so without this line a reader is left to
           guess that opening the row was the way to give it — and that guess is the
@@ -305,9 +313,6 @@ export function DecisionsPointPanel({
           )}
           <SettingsSelect
             label={i18nT('pages.developer.featurePreviewsTab.decisions_judge_provider')}
-            hint={i18nT(
-              'pages.developer.featurePreviewsTab.decisions_judge_provider_desc',
-            )}
             description={PROVIDER_DESC[judgeProvider]}
             // A literal: the settings registry reads only literal props.
             configKey="decisions.nudge_wake.provider"
@@ -319,7 +324,7 @@ export function DecisionsPointPanel({
           />
           <SettingsSelect
             label={i18nT('pages.developer.featurePreviewsTab.decisions_judge_model')}
-            hint={i18nT('pages.developer.featurePreviewsTab.decisions_judge_model_desc')}
+            description={i18nT('pages.developer.featurePreviewsTab.decisions_judge_model_desc')}
             // A literal: the settings registry reads only literal props.
             configKey="decisions.nudge_wake.llm_model"
             value={judgeModel}

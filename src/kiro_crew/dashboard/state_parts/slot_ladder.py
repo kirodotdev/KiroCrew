@@ -7,7 +7,7 @@ The chat runner reads and writes these; this module declares their defaults.
 Instance fields of ``_ChatSlot`` this module reads and writes:
 
 Writes: ``_acp_pipe_death_retries``, ``_active_fallback_model``, ``_batch_rejected``,
-``_batch_rejected_cause``, ``_carried_ttft_clock``, ``_compact_command_turn``,
+``_asked_words``, ``_typed_for_check``, ``_batch_rejected_cause``, ``_carried_ttft_clock``, ``_compact_command_turn``,
 ``_compaction_continue_retries``,
 ``_compaction_fail_cooldown_until``, ``_compaction_fail_streak``,
 ``_compaction_failed_retries``, ``_empty_episode_productive``, ``_empty_episode_refused``,
@@ -25,7 +25,8 @@ Writes: ``_acp_pipe_death_retries``, ``_active_fallback_model``, ``_batch_reject
 ``_refusal_client_pick_epoch``, ``_refusal_fallback_attempted``,
 ``_refusal_fallback_candidate``, ``_refusal_fallback_primary``,
 ``_refusal_fallback_session_key``, ``_refusal_pick_gen``, ``_retry_wait_until``, ``_reports_held``, ``_held_reports``,
-``_deferred_flush_dirty``, ``_deferred_flush_task``, ``_deferred_steer_delivered``, ``_deferred_steer_injected``,
+``_person_stops``,
+``_answers_kept``, ``_answers_saving``, ``_deferred_flush_dirty``, ``_deferred_flush_task``, ``_deferred_steer_delivered``, ``_deferred_steer_injected``,
 ``_deferred_steer_ended_gen``, ``_deferred_steer_receipts``, ``_deferred_steers``,
 ``_session_not_found_retry_used``, ``_stale_recovery_exhausted_emitted``,
 ``_stale_recovery_retries``, ``_steer_act_now``, ``_steer_admissions``,
@@ -35,15 +36,19 @@ Writes: ``_acp_pipe_death_retries``, ``_active_fallback_model``, ``_batch_reject
 ``_steer_decision_strips``, ``_steer_delivery_ids``, ``_steer_owner_origin``,
 ``_steer_possibly_delivered``,
 ``_steer_retract``, ``_steer_rpc_in_flight``, ``_steer_segment_cut``, ``_steer_send_ids``,
+``_steer_teammate_origin``,
 ``_steer_user_origin``, ``_subagent_deliveries_inflight``,
 ``_subagents_inline_collected``, ``_synthesis_armers``,
 ``_synthesis_completion_turns``, ``_synthesis_final_turn_ran``, ``_synthesis_inflight``,
 ``_synthesis_recheck``, ``_synthesis_rechecks``,
 ``_tool_stall_exhausted_emitted``, ``_tool_stall_retries``, ``_transient_5xx_retries``,
-``_transient_ladder_started``, ``_turn_agent_started``, ``_turn_channel_narrowed``,
-``_turn_channel_origin``, ``_turn_owner_sent``, ``_turn_retries``, ``_turn_row``,
-``_turn_run_from_channel``, ``_turn_steered``,
-``_turn_user_sent``, ``_run_automation_started``, ``_turn_wrote_text``,
+``_transient_ladder_paced``, ``_transient_ladder_started``, ``_turn_agent_started``,
+``_turn_channel_narrowed``,
+``_turn_channel_origin``, ``_turn_out_of_memory``, ``_turn_owner_sent``, ``_turn_retries``,
+``_turn_row``, ``_turn_run_from_channel``, ``_turn_steered``, ``_turn_teammate_sent``,
+``_turn_teammate_who``, ``_turn_contributors``, ``_row_senders``, ``_turn_steer_holds``,
+``_turn_pre_steer``,
+``_turn_user_sent``, ``_turn_person_asked``, ``_run_automation_started``, ``_turn_wrote_text``,
 ``_wait_contested``, ``_wait_last_ping``,
 ``_wait_queue_seen``, ``_wait_state``, ``_wait_steer_baseline``, ``replays``.
 """
@@ -115,6 +120,9 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # (``dashboard/stop_report_hold.py``).
     self._reports_held = False
     self._held_reports = []
+    # How many Stops of a person this Bot thread has had, the ones that found it held
+    # too: a restart's own Stop is told from a later one by it (``crew_api_owner_bot_restart``).
+    self._person_stops = 0
     # IDs of sub-agents whose results were already delivered inline via the
     # blocking spawn_sub_agents MCP tool.  _subagent_done skips injection
     # for these to prevent a duplicate turn that clobbers [OPTIONS:] buttons.
@@ -146,10 +154,17 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # ConnectionReset) retries on the interactive stream path. Distinct
     # budget from prompt-busy / pipe-death; reset on a completed turn.
     self._transient_5xx_retries = 0
+    # The turn a crash cut, as a Resume's prompt carries it, until such a prompt lands
+    # (``cut_turn``). In memory only: a restarted gateway builds it again.
+    self._owed_cut_turn = ("", "")
     # time.monotonic() at the current transient ladder's first retry, the
     # start of the network-drop recovery window. Re-stamped whenever the
     # ladder starts from zero, so it needs no reset of its own.
     self._transient_ladder_started = 0.0
+    # True once the request limit gate paced a retry of the current ladder (a
+    # Kiro per-user throttle). Only such a ladder's re-send has a wait expiry at
+    # the gate. Set again whenever the ladder starts from zero, as above.
+    self._transient_ladder_paced = False
     # time.monotonic() when the latest scheduled retry wait ends (``retry_wait``),
     # read by session health so that a wait is not counted as a stall.
     self._retry_wait_until = 0.0
@@ -287,6 +302,9 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # the same reason as that verdict.
     self._last_turn_model_refused_loop_id = ""
     self._last_turn_model_refused_loop_gen = 0
+    # What ended the last turn, for any turn (``recovery.cycle_failure_kind``, a refusal):
+    # a pull request watch's wake turn reads it when it ends. Cleared like the pair above.
+    self._last_turn_cause = ""
     # Poisoned-conversation escalation (cross-cycle). Both cells below are
     # written only through ``poisoned_escalation.PoisonedConversationEscalation``,
     # the recovery-replay ledger's refund included. A cycle that EXHAUSTS
@@ -304,6 +322,8 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # outage gets at most one fresh-conversation attempt, never a
     # discard loop.
     self._poisoned_reset_used = False
+    # The automatic continuation takes images out once until a turn lands.
+    self._overflow_images_stripped = False
     # One-shot guard for the lost-backend-session recovery: a live backend
     # answering 'Session not found' gets ONE fresh process that re-loads the
     # mapped id and one retry of the turn. Re-armed only by a LANDED turn,
@@ -450,6 +470,11 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # that turn may read a peer crew's sessions (`_turn_owner_sent` below).
     # Absent means NOT the owner, which fails closed.
     self._steer_owner_origin = {}
+    # Who, when a Shared Crew teammate's own dashboard request sent it (the owner
+    # gate admitted it, the machine owner did not send it; `turn_sender.Senders`), in
+    # the same lockstep. The requeue reads it for `directive_teammate_origin`. Absent
+    # or empty means not a teammate, which fails closed.
+    self._steer_teammate_origin = {}
     # Whether a CHANNEL steer has been admitted into the turn this slot is
     # running. Set by `steer_into_running_turn(channel_origin=True)` at
     # admission -- before its RPC, since the client can inject the text and the
@@ -463,6 +488,14 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # the turn, a declined or requeued steer included (narrowing is the direction
     # that cannot be wrong); the turn resets it at its end and at the next start.
     self._turn_channel_narrowed = False
+    # Whether a webhook message opened the running turn, so nothing of it may reach
+    # memory (`external_turns`). Set at the turn's start, reset beside
+    # `_turn_channel_narrowed`.
+    self._turn_out_of_memory = False
+    # Whether the app's running turn is no app's from here: the owner's steer joined it, or
+    # its Crew API record passed its bound (``crew_api_chat_stream``). Every row it writes
+    # from then until it ends is marked. Reset at the turn's open and close.
+    self._app_rows_end = False
     # Whether an app's text, or under the Shared Crew preview a teammate's, was
     # steered into the turn this slot runs (`steer_into_running_turn`): it then stops
     # following the chat's mode (`deny_override.turn_follows_chat_mode`). So does one
@@ -472,20 +505,39 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # Whether any text at all was steered into it, the owner's included: a card's late
     # answer then has no one asker (`approval_opener.opener_of`). Reset with it too.
     self._turn_steered = False
+    # Whether the running turn's prompt was a sub-agent completion and so may take
+    # another completion steered into it (`completion_steer`); set at the turn's start,
+    # cleared at its end beside `_turn_steered`.
+    self._turn_takes_completion_steer = False
+    # The completions steered into the running turn and not yet settled.
+    self._completion_steers = []
+    # Whether a completion steered into the running turn carried the batch's final
+    # note: that turn's reply is then the one the synthesis gate judges. Reset at the
+    # turn's start.
+    self._turn_took_final_completion_steer = False
     # Whether the running turn's opener lets it follow the chat's mode: its own YOLO,
     # and its deny-rule refusals (`deny_override.turn_opens_in_chat_mode`); set at the
     # turn's start, cleared with `_turn_owner_sent` at every exit.
     self._turn_mode_opener = False
+    # The running turn itself, for a grant answer read outside its stream (an owner
+    # action an app's tool asks for: ``owner_actions.modes``); set at the turn's start
+    # and cleared with `_turn_owner_sent` at every exit.
+    self._running_turn = None
     # Whether a turn that did not follow the chat's mode ran here, or such text was
     # steered in, since the slot was made. Read only under the Shared Crew preview,
     # where a teammate may stand behind it (`deny_override.others_may_steer`). In
     # memory only; a restored slot starts True.
     self._others_wrote = False
+    self._yolo_creator = None
     # Whether anyone but the owner and the chat's verified creator
     # (`background_tasks.creator_vouches`) wrote here: read only by a job's wake
     # under the Shared Crew preview (`background_tasks.wake_withholds_grants`). In
     # memory only, as `_others_wrote` is.
     self._wake_foreign_wrote = False
+    # The ``cron:<job id>`` key of the script cron that minted this chat in this process:
+    # its own sends leave the wake mark as it is (`deny_override.note_turn_opener`).
+    # Never restored: ``created_by`` is read back from an editable file.
+    self._cron_opener = ""
     # True only from a restore (`metadata_codec`) until a writer marks the chat
     # (`deny_override.mark_wake_foreign`): the boot restore of a kept Trust may then
     # give back the clean mark its signed kept-grant record holds
@@ -530,6 +582,11 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # that is not the user's clears it (`chat_delivery`), so the guide routes
     # that act for the user refuse them.
     self._turn_user_sent = False
+    # Whether the running turn holds a request of the person: it is user-sent, or a steer
+    # of theirs went into it. Unlike `_turn_user_sent` it is no authority, so another
+    # session's steer never clears it. A conductor's close reads it
+    # (`person_message_open`). Reset beside `_turn_user_sent`.
+    self._turn_person_asked = False
     # Sound provenance fails toward the chime. It stays True only while every
     # turn (`turn_entry._turn_open`) and steer (`chat_delivery`) in the run is
     # positively known automation. The run's final `chat_done` reports it as
@@ -552,12 +609,29 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # session reads (`handlers_instances_crew_reads`), whose peer transcripts
     # only the owner may see.
     self._turn_owner_sent = False
+    # Whether the RUNNING turn is a Shared Crew teammate's in a session (not a
+    # Bot's chat): it gets the owner's turn rights (`deny_override.turn_is_owners`,
+    # the decision record "a Shared Crew teammate gets the owner's permission settings and turn rights in a session")
+    # but not `_turn_owner_sent`, so a crew-scoped read and `crew=` dispatch stay the
+    # owner's. Set and cleared exactly where `_turn_owner_sent` is, with who sent it
+    # (`_turn_teammate_who`), which each tool call checks is still admitted.
+    self._turn_teammate_sent = False
+    self._turn_teammate_who = ()
+    # Every teammate whose words the running turn runs, whoever opened it.
+    self._turn_contributors = ()
+    # Who each row's turn rested on, by the row's ``mid`` (``turn_sender.note_row``):
+    # a Continue or Regenerate of the row runs their words again.
+    self._row_senders = {}
+    # The running turn's steers not refused so far (``turn_sender.steer_reached``).
+    self._turn_steer_holds = {}
+    self._turn_pre_steer = None
     # One of a Bot's own check-ins; set at the turn's open, cleared at every exit.
     self._turn_goal_checkin = False
     # Set by every outermost turn's open, so it describes the turn running now.
     self._turn_agent_started = False
     self._turn_kas_wake_sid = ""
     self._kas_typed_mark = None
+    self._job_wake_read = None
     # Whether the turn running now has streamed reply text. Reset by every
     # outermost turn's open and exit, set by the text-chunk handler.
     self._turn_wrote_text = False
@@ -565,6 +639,8 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # behind the turn can own the newest user row). Set at every outermost open;
     # cleared by the outermost exit tail, which a handed-off turn does not run.
     self._turn_row = None
+    self._asked_words = ""
+    self._typed_for_check = None
     # The containment that held when an in-flight steer was AUTHORIZED, keyed by
     # the same message text and kept in the same LOCKSTEP. The requeue stamps it
     # on the queue entry instead of reading the slot again: its own moment is the
@@ -649,6 +725,8 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # boundary of the running turn (``dashboard.deferred_steer``), and the settled
     # ones' receipts. The list is emptied by the turn's hand-off or a hard stop.
     self._deferred_steers = []
+    self._answers_saving = []
+    self._answers_kept = {}
     self._deferred_steer_receipts = {}
     self._deferred_steer_delivered = {}
     self._deferred_steer_injected = {}

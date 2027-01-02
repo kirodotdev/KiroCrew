@@ -213,7 +213,7 @@ class TestWrite:
             "compaction": False,
             consent.STATE_KEY_MEMORY_TEXT: False,
             consent.STATE_KEY_NUDGE_EVIDENCE: False,
-            "desktop_text": False,
+            "desktop_app_text": False,
             # Neither browser scope is written: both are on by default, so an enable
             # that does not mention them leaves them absent.
         }
@@ -236,7 +236,7 @@ class TestWrite:
             "compaction": False,
             consent.STATE_KEY_MEMORY_TEXT: False,
             consent.STATE_KEY_NUDGE_EVIDENCE: False,
-            "desktop_text": False,
+            "desktop_app_text": False,
         }
         assert consent.permits(CUSTOM) is False
 
@@ -253,7 +253,7 @@ class TestWrite:
             "compaction": False,
             consent.STATE_KEY_MEMORY_TEXT: False,
             consent.STATE_KEY_NUDGE_EVIDENCE: False,
-            "desktop_text": False,
+            "desktop_app_text": False,
         }
 
     def test_records_the_history_ceiling_it_was_given(self, keystone):
@@ -490,7 +490,7 @@ class TestHandler:
             "compaction": False,
             "memory_text": False,
             "nudge_evidence": False,
-            "desktop_text": False,
+            "desktop_app_text": False,
             # Both browser scopes read TRUE when absent (on by default once consent
             # stands).
             "browser": True,
@@ -1518,7 +1518,7 @@ class TestPointProjection:
             consent.SCOPE_MEMORY_TEXT,
             consent.SCOPE_NUDGE_EVIDENCE,
             consent.STATE_KEY_BROWSER,
-            consent.STATE_KEY_DESKTOP_TEXT,
+            consent.STATE_KEY_DESKTOP_APP_TEXT,
         }
 
     @pytest.mark.asyncio
@@ -1543,6 +1543,7 @@ class TestPointProjection:
                     "enabled": True,
                     "endpoint": DEFAULT_ENDPOINT,
                     consent.STATE_KEY_GRANTED_ENDPOINT: DEFAULT_ENDPOINT,
+                    consent.STATE_KEY_DESKTOP_APP_ENDPOINT: DEFAULT_ENDPOINT,
                     **{
                         _stored_key(key): True
                         for key in set(_gate_module().POINT_SCOPE_KEYS.values())
@@ -1687,6 +1688,7 @@ class TestPointProjection:
         for key in set(_gate_module().POINT_SCOPE_KEYS.values()):
             granted[_stored_key(key)] = True
         granted[consent.STATE_KEY_GRANTED_ENDPOINT] = DEFAULT_ENDPOINT
+        granted[consent.STATE_KEY_DESKTOP_APP_ENDPOINT] = DEFAULT_ENDPOINT
         keystone.write_text(json.dumps(granted), encoding="utf-8")
         rows = json.loads((await _get()).text)["points"]
         assert _keystone_statuses(rows) == {"active"}

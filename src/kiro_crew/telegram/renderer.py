@@ -1527,6 +1527,7 @@ class TelegramRenderer(Renderer):
 
     # Bound from renderer_status: typing, stall marks, footers.
     on_turn_start = _renderer_status.on_turn_start
+    on_person_wait = _renderer_status.on_person_wait
     _typing_loop = _renderer_status._typing_loop
     _stop_typing = _renderer_status._stop_typing
     _note_progress = _renderer_status._note_progress

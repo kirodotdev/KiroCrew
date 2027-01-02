@@ -14,10 +14,9 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
 
 import pytest
-from node_vm_child import NodeVmChild
+from node_vm_child import NodeVmChild, require_node
 
 from kiro_crew import dashboard_frame
 
@@ -100,8 +99,7 @@ def _bootstrap_agentic_cells(read: dict, names: list[str]) -> list[str]:
 
 def test_the_bootstrap_marks_the_bot_written_cell() -> None:
     """The reference: the scripted page marks exactly the one agentic cell it filled."""
-    if shutil.which("node") is None:  # pragma: no cover - CI builds the website
-        pytest.skip("node is needed to execute the frame bootstrap")
+    require_node()
     assert _bootstrap_agentic_cells(_read(), ["verdict", "boards", "owner"]) == ["verdict"]
 
 

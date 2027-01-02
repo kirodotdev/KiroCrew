@@ -97,6 +97,7 @@ def copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return home / "skills" / "artifact-deploy"
 
 
+LOCK = ".inject-switch.lock"
 OLD = {
     deploy._MANAGED_MARKER: "",
     "SKILL.md": "old",
@@ -123,7 +124,7 @@ def _tree(root: Path) -> dict[str, str]:
 def _assert_only(copy: Path, tree: dict[str, str]) -> None:
     """*copy* holds *tree*, and nothing else is left in ``skills`` or beside it."""
     assert _tree(copy) == tree
-    assert os.listdir(copy.parent) == [copy.name]
+    assert sorted(os.listdir(copy.parent)) == [LOCK, copy.name]
     assert os.listdir(copy.parent.parent) == ["skills"]
 
 
@@ -203,7 +204,7 @@ def test_a_name_that_is_taken_is_left_alone(copy: Path, monkeypatch: pytest.Monk
 
     assert _tree(copy) == NEW
     assert [_tree(folder) for folder in kept] == [OLD, OLD]
-    assert sorted(os.listdir(copy.parent)) == sorted([copy.name, *(f.name for f in kept)])
+    assert sorted(os.listdir(copy.parent)) == sorted([LOCK, copy.name, *(f.name for f in kept)])
 
 
 def test_any_other_rename_error_ends_the_start_and_changes_nothing(
@@ -297,8 +298,7 @@ def test_an_old_copy_that_cannot_go_back_is_named_and_the_next_start_recovers(
 
     with monkeypatch.context() as patch:
         _fill_disk(patch)  # so only the finished copy can fill the name
-        with pytest.raises(OSError, match="disk full"):
-            deploy._register_core_skills()
+        deploy._register_core_skills()
     assert _tree(copy) == NEW
 
 
@@ -417,7 +417,7 @@ def test_a_full_disk_after_a_kill_between_the_renames_leaves_a_managed_copy(
     deploy._register_core_skills()
 
     assert _tree(copy) == NEW
-    assert sorted(os.listdir(copy.parent)) == [".old-aaaa", copy.name]
+    assert sorted(os.listdir(copy.parent)) == [LOCK, ".old-aaaa", copy.name]
 
 
 def test_a_finished_copy_that_cannot_be_moved_does_not_end_the_start(
@@ -544,7 +544,7 @@ def test_an_unreadable_marker_keeps_the_name_free_only_for_a_users_folder(
 
     deploy._register_core_skills()
 
-    assert _tree(copy) == ({"SKILL.md": "mine"} if users else NEW)
+    assert _tree(copy) == ({"SKILL.md": "mine"} if users else INSTALLED)
 
 
 @pytest.mark.parametrize("name", [deploy._MANAGED_MARKER, "SKILL.md"])
@@ -606,7 +606,7 @@ def test_a_folder_that_takes_the_name_between_the_renames_is_not_removed(
         deploy._register_core_skills()
 
     assert _tree(copy) == {"SKILL.md": "mine"}
-    (aside,) = copy.parent.glob(".*")
+    (aside,) = copy.parent.glob(".old-*")
     assert _tree(aside) == OLD
 
 
@@ -653,8 +653,12 @@ def test_a_kill_at_any_step_leaves_a_folder_the_next_start_refreshes(
         assert not live.exists() or _tree(live) in (OLD, NEW)
         with monkeypatch.context() as patch:
             _fill_disk(patch)
-            with pytest.raises(OSError, match="disk full"):
+            try:
                 deploy._register_core_skills()
+            except OSError as failed:
+                assert "disk full" in str(failed)
+            else:
+                assert _tree(live) == NEW  # already there, or a finished copy took the name
         assert _tree(live) in (OLD, NEW)
         deploy._register_core_skills()
         assert _tree(live) == NEW

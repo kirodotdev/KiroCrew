@@ -418,6 +418,29 @@ class TestExtractionOnKas:
         assert "nothing was added" in str(caught.value)
 
     @pytest.mark.asyncio
+    async def test_an_organization_that_blocks_kiro_stops_the_batch(self, monkeypatch, toolless):
+        from kiro_crew.acp.transport_errors import AcpError
+
+        blocked = AcpError("Your organization's settings block Kiro.")
+        blocked.organization_blocked = True
+
+        async def _refuse(sessions, prompt, **kwargs):
+            raise blocked
+
+        monkeypatch.setattr("kiro_crew.llm_helpers.run_bg_oneliner", _refuse)
+        pool = LLMPool(pool_size=2, sessions=lambda: FakeSessions(KAS))
+        try:
+            with pytest.raises(KnowledgeHarnessUnavailable) as caught:
+                await EntityExtractor(pool=pool).extract_batch(["a", "b", "c"])
+        finally:
+            await pool.shutdown()
+        assert str(caught.value) == (
+            "Couldn't add the document because your organization's security settings are blocking "
+            "Kiro. If you're not on your organization's network or VPN, connect and try again. If "
+            "that doesn't help, ask your admin to allow Kiro."
+        )
+
+    @pytest.mark.asyncio
     async def test_a_memory_critical_host_fails_the_batch_instead_of_storing_it_empty(
         self, monkeypatch, toolless
     ):

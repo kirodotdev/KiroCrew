@@ -3,7 +3,8 @@
 Spawned as::
 
     <interpreter> -I -S -c <this file's source> [--rlimits=SPEC] [--oom-bias]
-        [--nice=N] [--chdir-fd=N] [--ctty-fd=N] [--group-anchor-fd=N] -- argv...
+        [--nice=N] [--chdir-fd=N] [--ctty-fd=N] [--group-anchor-fd=N]
+        [--start-fd=N] [--unsealed-marker=PATH] -- argv...
 
 and replaces itself with ``argv`` via ``execv``, so the PID, process group,
 session, inherited fds, and exit status the caller observes are all the child's
@@ -61,6 +62,7 @@ _NICE_FLAG = "--nice="
 _CHDIR_FD_FLAG = "--chdir-fd="
 _CTTY_FD_FLAG = "--ctty-fd="
 _GROUP_ANCHOR_FD_FLAG = "--group-anchor-fd="
+_START_FD_FLAG = "--start-fd="
 # The anchor's reader. The caller writes lines on the anchor's pipe: a probe is an
 # empty line, which the loop skips, and the line ``release``, written once the run
 # sends no more signals, makes it leave quietly. End of file with no release line
@@ -75,6 +77,9 @@ _SETSID_FLAG = "--setsid"
 _CHDIR_FLAG = "--chdir="
 _CLOSE_FDS_FLAG = "--close-fds"
 _ARGV_SEPARATOR = "--"
+# The sticky marker a command started outside Kiro Crew's seal leaves, written here, once
+# this launcher runs and before the command does (``sandbox_wrap.UnsealedLaunch``).
+_UNSEALED_MARKER_FLAG = "--unsealed-marker="
 # Shell convention for "command found but could not be executed", so a caller
 # that only sees the exit status can still tell an exec failure from the
 # command's own nonzero exit.
@@ -260,6 +265,25 @@ def _acquire_controlling_tty(fd: int) -> bool:
     return True
 
 
+def _wait_for_start(fd: int) -> bool:
+    """Hold the command until the caller lets it run. False when it never will.
+
+    *fd* is the read end of a pipe whose write end the caller alone keeps. One
+    byte says the caller has this process on record. End of file says the caller
+    let go of it, or died, before that: nothing would ever stop the command then,
+    so it is not started.
+    """
+    try:
+        go = os.read(fd, 1)
+    except OSError:
+        go = b""
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+    return bool(go)
+
+
 def _close_inherited_fds() -> None:
     """Close every descriptor above stderr, as ``Popen(close_fds=True)`` would.
 
@@ -420,6 +444,20 @@ def _reignore_signals(signums: list[int]) -> None:
             continue
 
 
+def _write_unsealed_marker(path: str) -> None:
+    """Create the marker at *path*, never through a link nor truncating one; a failure is
+    reported and the command still runs, as the gateway's own write does."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        try:
+            os.close(os.open(path, flags, 0o600))
+        except FileExistsError:
+            pass
+    except OSError as exc:
+        sys.stderr.write(f"spawn shim: could not write {path!r}: {exc.strerror}\n")
+
+
 def main(argv: list[str] | None = None) -> int:
     """Parse the shim's own options, then ``exec`` the command after ``--``.
 
@@ -433,9 +471,11 @@ def main(argv: list[str] | None = None) -> int:
     chdir_fd: int | None = None
     ctty_fd: int | None = None
     anchor_fd: int | None = None
+    start_fd: int | None = None
     want_setsid = False
     chdir_path: str | None = None
     want_close_fds = False
+    unsealed_marker: str | None = None
     while args and args[0] != _ARGV_SEPARATOR:
         item = args.pop(0)
         if item.startswith(_RLIMIT_FLAG):
@@ -459,6 +499,8 @@ def main(argv: list[str] | None = None) -> int:
             want_close_fds = True
         elif item.startswith(_CHDIR_FLAG):
             chdir_path = item[len(_CHDIR_FLAG) :]
+        elif item.startswith(_UNSEALED_MARKER_FLAG) and len(item) > len(_UNSEALED_MARKER_FLAG):
+            unsealed_marker = item[len(_UNSEALED_MARKER_FLAG) :]
         elif item.startswith(_CTTY_FD_FLAG):
             raw_fd = item[len(_CTTY_FD_FLAG) :]
             try:
@@ -479,6 +521,15 @@ def main(argv: list[str] | None = None) -> int:
                 anchor_fd = -1
             if anchor_fd < 0:
                 sys.stderr.write(f"spawn shim: bad {_GROUP_ANCHOR_FD_FLAG}{raw_fd!r}\n")
+                return _EXEC_FAILED
+        elif item.startswith(_START_FD_FLAG):
+            raw_fd = item[len(_START_FD_FLAG) :]
+            try:
+                start_fd = int(raw_fd)
+            except ValueError:
+                start_fd = -1
+            if start_fd < 0:
+                sys.stderr.write(f"spawn shim: bad {_START_FD_FLAG}{raw_fd!r}\n")
                 return _EXEC_FAILED
         elif item.startswith(_CHDIR_FD_FLAG):
             raw_fd = item[len(_CHDIR_FD_FLAG) :]
@@ -516,6 +567,9 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write("spawn shim: command argv is not encodable\n")
         return _EXEC_FAILED
 
+    if start_fd is not None and not _wait_for_start(start_fd):
+        return _EXEC_FAILED
+
     # The posix_spawn start's stand-ins for Popen's child-side setup, in Popen's
     # order: new session, then the working directory, then the descriptors.
     # Looked up like ``os.login_tty`` above: the shim only ever runs on POSIX.
@@ -545,6 +599,8 @@ def main(argv: list[str] | None = None) -> int:
     if ctty_fd is not None and not _acquire_controlling_tty(ctty_fd):
         return _EXEC_FAILED
 
+    if unsealed_marker is not None:
+        _write_unsealed_marker(unsealed_marker)
     _apply_rlimits(pairs)
     if want_oom_bias:
         _bias_oom_score()

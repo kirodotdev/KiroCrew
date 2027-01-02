@@ -94,13 +94,24 @@ class TestClassifyInfraError:
 
     def test_gateway_recoverable_infra_markers(self):
         for text in (
-            "BackendGone: pooled backend exited before the reply",
             "spawn queue timed out after 600s",
             "reconnect budget exhausted; gateway daemon unavailable",
         ):
             got = lad.classify_infra_error(text)
             assert got is not None, text
             assert got.error_class == lad.CLASS_RECOVERABLE_INFRA
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {"code": -32000, "message": "backend gone: exit rc=-9"},
+            "MCP error -32000: backend gone: stdout EOF",
+            "BackendGone: pooled backend exited before the reply",
+        ],
+    )
+    def test_a_server_that_died_during_a_call_is_not_retried(self, payload):
+        # The call had started, so asking for it again could act twice.
+        assert lad.classify_infra_error(payload) is None
 
     def test_ordinary_failures_are_not_infra(self):
         for text in (
@@ -114,7 +125,7 @@ class TestClassifyInfraError:
         assert lad.classify_infra_error(None) is None
 
     def test_a_document_quoting_a_marker_is_not_an_error(self):
-        doc = "log line about a BackendGone incident\n" * 200
+        doc = "log line about a SpawnGateTimeout incident\n" * 200
         assert len(doc) > lad._INFRA_TEXT_MAX_CHARS
         assert lad.classify_infra_error(doc) is None
 
@@ -452,15 +463,15 @@ class TestConfigureDefaultLadder:
         installed = lad.configure_default_ladder(KiroCrewConfig())
         assert installed.table() == lad.RecoveryLadder().table()
 
-    def test_the_snapshot_is_one_shot_and_keeps_its_counts(self):
-        """Both keys are restart=True: a second call must not hot-reload."""
+    def test_a_later_call_adopts_the_new_schedule_and_keeps_its_counts(self):
+        """The gateway's applier calls it again on a saved change of either key."""
         cfg = _cfg(7.0, 300.0)
         first = lad.configure_default_ladder(cfg)
         first.observe_failure(lad.L1_TOOL_CALL, "unit-a")
         cfg.agent.recovery_backoff_base_secs = 30.0
         again = lad.configure_default_ladder(cfg)
         assert again is first
-        assert first.layer_policy(lad.L1_TOOL_CALL).base_secs == 7.0
+        assert first.layer_policy(lad.L1_TOOL_CALL).base_secs == 30.0
         assert first.attempts(lad.L1_TOOL_CALL, "unit-a") == 1
 
     def test_a_ladder_built_before_the_snapshot_adopts_it(self):

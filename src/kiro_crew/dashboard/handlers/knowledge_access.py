@@ -148,10 +148,13 @@ async def destination_reader(request: web.Request, slot: str | None) -> Knowledg
         return reader
     if not slot:
         return audience.GLOBAL_ONLY
+    from kiro_crew.dashboard import tab_waits
     from kiro_crew.dashboard.chat_utils import slot_history_key
     from kiro_crew.dashboard.state import _normalize_slot_key
     from kiro_crew.execution_context import ExecutionContext, read_session_execution
 
+    # Right after a restart the chat may still be on its way back.
+    await tab_waits.hold_for_chat(request, _normalize_slot_key(slot))
     state = request.app.get("state")
     live = state.get_slot(_normalize_slot_key(slot)) if state is not None else None
     if live is None:

@@ -14,7 +14,7 @@ import pytest
 
 import kiro_crew
 from kiro_crew.skills import _SHORT_DESC_CHARS, SkillsLoader
-from kiro_crew.skills_body_reads import KAS_SKILL_READ_CAPACITY
+from kiro_crew.skills_body_reads import SKILL_READ_CAPACITY, kas_read_capacity
 from kiro_crew.trigger_match import MIN_TRIGGER_OVERLAP, trigger_score, words_of
 
 BUILTIN = Path(kiro_crew.__file__).resolve().parent / "builtin_skills"
@@ -50,7 +50,7 @@ def _rows(skill: str, rows: list) -> list:
 
 @pytest.mark.parametrize("skill", [BEST_OF_N, FIND_SOURCES])
 def test_the_body_fits_one_read(skill: str) -> None:
-    assert len(_text(skill)) < KAS_SKILL_READ_CAPACITY
+    assert len(_text(skill)) < kas_read_capacity(skill, SKILL_READ_CAPACITY)
 
 
 @pytest.mark.parametrize(

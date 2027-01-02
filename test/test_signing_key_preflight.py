@@ -20,6 +20,7 @@ import pytest
 
 from conftest import requires_symlinks
 from kiro_crew import sandbox as kc_sandbox
+from kiro_crew import signing_key_preflight as preflight
 from kiro_crew.dashboard import token_secret as ts
 from kiro_crew.doctor_checks import access as doctor_access
 from kiro_crew.slack import gateway
@@ -630,7 +631,7 @@ class TestBootPreflight:
         import inspect
 
         src = inspect.getsource(gateway.GatewayOrchestrator.run)
-        signing = src.index("signing_key_preflight")
+        signing = src.index("refuse_unusable_signing_key")
         cleanup = src.index("cleanup_orphaned_sessions")
         assert signing < cleanup
 
@@ -648,12 +649,13 @@ class TestPreflightNeverRunsOnTheEventLoop:
         orch = gateway.GatewayOrchestrator.__new__(gateway.GatewayOrchestrator)
         orch._background_tasks = set()
         orch._headless = False
+        orch._listener = None
         monkeypatch.setattr(gateway.crash_guard, "install_loop_handler", MagicMock())
         monkeypatch.setattr(gateway.platform_compat, "raise_nofile_soft_limit", MagicMock())
         monkeypatch.setattr(gateway, "data_home", lambda: tmp_path)
 
         inline: list[str] = []
-        monkeypatch.setattr(gateway, "signing_key_preflight", lambda: inline.append("ran"))
+        monkeypatch.setattr(preflight, "signing_key_preflight", lambda: inline.append("ran"))
 
         def _no_thread(self) -> None:
             raise RuntimeError("can't start new thread")
@@ -679,6 +681,7 @@ class TestPreflightHasABootDeadline:
         orch = gateway.GatewayOrchestrator.__new__(gateway.GatewayOrchestrator)
         orch._background_tasks = set()
         orch._headless = False
+        orch._listener = None
         monkeypatch.setattr(gateway.crash_guard, "install_loop_handler", MagicMock())
         monkeypatch.setattr(gateway.platform_compat, "raise_nofile_soft_limit", MagicMock())
         monkeypatch.setattr(gateway, "data_home", lambda: tmp_path)
@@ -700,7 +703,7 @@ class TestPreflightHasABootDeadline:
             raise TimeoutError
 
         monkeypatch.setattr(gateway.asyncio, "wait_for", _deadline_after_entry)
-        monkeypatch.setattr(gateway, "signing_key_preflight", _stuck)
+        monkeypatch.setattr(preflight, "signing_key_preflight", _stuck)
         try:
             with pytest.raises(SystemExit) as exit_info:
                 await orch.run()
@@ -717,16 +720,16 @@ class TestPreflightHasABootDeadline:
         def _refuse() -> None:
             raise SystemExit(1)
 
-        monkeypatch.setattr(gateway, "signing_key_preflight", _refuse)
+        monkeypatch.setattr(preflight, "signing_key_preflight", _refuse)
         with pytest.raises(SystemExit) as exit_info:
-            await gateway._run_signing_key_preflight_bounded(timeout=5)
+            await preflight._run_bounded(timeout=5)
         assert exit_info.value.code == 1
 
     @pytest.mark.asyncio
     async def test_a_passing_preflight_returns(self, monkeypatch) -> None:
         ran: list[str] = []
-        monkeypatch.setattr(gateway, "signing_key_preflight", lambda: ran.append("ok"))
-        await gateway._run_signing_key_preflight_bounded(timeout=5)
+        monkeypatch.setattr(preflight, "signing_key_preflight", lambda: ran.append("ok"))
+        await preflight._run_bounded(timeout=5)
         assert ran == ["ok"]
 
 

@@ -13,7 +13,7 @@ import { CopyCommand } from './agentHarness'
 import ErrorNotice from './ErrorNotice'
 import SetupSettingsExit from './KiroPrerequisiteSettingsExit'
 import { i18nT } from '../i18n/t'
-import { signInSentence } from '../api/signInCommand'
+import { sessionSignInAdvice } from '../api/signInCommand'
 import { isUnansweredRead } from '../api/queryClient'
 import { isRelayCrewPane, isRelayCrewWindow, offlineCover } from '../utils/offlineReason'
 import { QUIET_RECONNECT_GRACE_MS } from '../utils/reconnectBackoff'
@@ -103,7 +103,7 @@ export function SetupShell({
             )}
           </div>
           {footer ? (
-            <div data-testid="gate-footer" className={`${PINNED_FOOTER_CLASS} shrink-0 border-t border-border px-6 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-10 sm:pb-4`}>{footer}</div>
+            <div data-testid="gate-footer" className={`${PINNED_FOOTER_CLASS} shrink-0 border-t border-border px-6 pt-4 pb-[max(1rem,var(--safe-area-bottom))] sm:px-10 sm:pb-4`}>{footer}</div>
           ) : null}
         </section>
       </div>
@@ -246,7 +246,7 @@ export function SessionSignInRequired() {
       </h1>
       <ErrorNotice
         className="mt-3 max-w-lg text-left"
-        message={signInSentence(i18nT('api.client.session_expired_sign_in_again'))}
+        message={sessionSignInAdvice(false)}
         testId="kiro-gate-session-sign-in"
         noHandoffReason="this gate stands between the user and the chat the hand-off would open, and the dashboard sign-in that chat needs is the credential the gateway just refused"
       />

@@ -78,6 +78,7 @@ const UNMAPPED_PANELS: Record<string, string> = {
   'ChannelDisabledPanel.tsx': 'informational placeholder (locked/loading/error states), zero controls',
   'ChannelFolderBackfill.tsx': 'one action button shared by the channel panels; files existing conversations into the folder the OWNING panel configures, and holds no setting of its own',
   'CustomSoundsSection.tsx': 'the Notifications tab\'s add-a-sound form (name + tones) and the list of saved sounds; it creates entries rather than holding settings, and the sounds it saves are chosen through the per-category pickers NotificationsPanel already indexes',
+  'CustomThemeRow.tsx': "one row of the Display tab's Appearance > Custom & Installed Themes list: a theme's name and its Edit, Refresh and Delete actions; it acts on one theme and holds no setting",
   'FeatureTipsList.tsx': "the Chat tab's Discovery list of every curated tip, each with its own action button that navigates to the tip's setting; it reads the tip pool and holds no setting",
   'FollowDefaultModelAction.tsx': 'one action button under the Chat tab\'s Default Model that counts, then clears, the model older chats keep; it holds no setting of its own',
   'ChannelsPanel.tsx': 'list-detail shell routing to per-channel panels; carries no controls of its own',
@@ -114,10 +115,12 @@ const UNMAPPED_PANELS: Record<string, string> = {
   'SlackUnsavedMark.tsx': 'the two status marks the Slack panel draws at a control ("Not saved yet" at an edited field, "Saved." at a flipped switch); text only, no setting',
   'SlackManifestUpdate.tsx': "the Slack Code section's update-your-Slack-app panel (install status, copy manifest, App Manifest link, Check again); it reports and acts on the installed app and holds no setting",
   'SlackOwnerClaim.tsx': "the Slack Identity & access card's Claim in Slack block (open window, candidates, This is me, Clear owner); it acts on the owner the Owner Slack member ID setting beside it already indexes, and holds no setting of its own",
-  'SttRetentionNote.tsx': "read-only \"Is my audio kept?\" line under SttSettings' provider picker; an info tip and a docs link, zero controls",
+  'SttRetentionNote.tsx': "read-only line under SttSettings' provider picker on where the audio goes; a docs link, zero controls",
   'ThemeDroppedRulesNotice.tsx': 'informational notice, zero controls',
+  'WatchesSection.tsx': "the Webhooks tab's list of watches, each a record with its own switch, Test and Delete; no control writes a config path",
+  'NewWatchDialog.tsx': 'the New watch form the Webhooks tab opens; it creates one watch record and holds no setting',
+  'WatchTestOutcome.tsx': 'what a test check of one watch found; read-only text, zero controls',
   'TranslucentPanelsPreview.tsx': 'aria-hidden illustration under the Translucent panels switch (registry id display.translucent-panels, on DisplayPanel); it holds no control of its own',
-  'WebhooksPanel.tsx': 'status summary card; the real controls live on the /webhooks page',
 }
 
 describe('settings coverage gate — PANEL_TAB_MAP completeness', () => {
@@ -256,6 +259,10 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
   'PromptInstructionsEditor.tsx': {
     counts: { textarea: 1 },
     reason: "PromptInstructionsEditor's text box — part of a composite the extractor indexes whole from each use (chat.optimize-prompt-instructions, chat.title-instructions)",
+  },
+  'ChatPanelSessionFavoritesEditor.tsx': {
+    counts: { Input: 1, SearchableSelect: 2, SimpleSelect: 2 },
+    reason: "SessionFavoritesEditor's draft form (label, agent, model, effort, memory mode) — part of a composite the extractor indexes whole (chat.favorite-sessions); nothing is written until the form's Save",
   },
   'DecisionsCard.tsx': {
     counts: { input: 1 },
@@ -456,6 +463,22 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
       'the invite form (emails, reusable, alias, picture) and the Tailscale API key ' +
       'field are inputs to one-shot actions, not persistent settings: nothing here ' +
       'writes a config path, so there is no row for settings search to find',
+  },
+  'WebhooksPanel.tsx': {
+    counts: { Toggle: 1 },
+    reason:
+      'the per-connection on/off switch rendered once per saved connection, a field of that ' +
+      'connection\'s record, not a global setting',
+  },
+  'WatchesSection.tsx': {
+    counts: { Toggle: 1 },
+    reason:
+      'the per-watch on/off switch rendered once per saved watch, a field of that ' +
+      'watch\'s record, not a global setting',
+  },
+  'NewWatchDialog.tsx': {
+    counts: { Checkbox: 1, Input: 2, SearchableSelect: 5, SegmentedControl: 1, Textarea: 2 },
+    reason: 'the New watch form: it creates one watch record, so its fields are not persistent settings',
   },
   'WhatsAppPanel.tsx': {
     counts: { SimpleSelect: 1 },

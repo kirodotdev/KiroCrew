@@ -6,7 +6,7 @@
 import { describe, it, expect } from 'vitest'
 import { render, screen, within } from '@testing-library/react'
 import { i18nT } from '../../i18n/t'
-import { CrewApiScopeList, crewApiScopeLine } from './crewApiScopes'
+import { CrewApiScopeList, crewApiInstallEntries, crewApiScopeLine } from './crewApiScopes'
 
 const INSTALLED_SCOPES = [
   'responses:write', 'conversations:read', 'instance:read', 'bots:chat', 'bots:read',
@@ -20,7 +20,7 @@ describe('Crew API scope lines', () => {
       expect(line, scope).not.toBe(scope)
       expect(line, scope).not.toMatch(/crew_api_scope_/)
     }
-    expect(crewApiScopeLine('bots:chat')).toBe(i18nT('components.appstore.trustAppModal.crew_api_scope_bots_chat'))
+    expect(crewApiScopeLine('bots:chat')).toBe(i18nT('components.appstore.trustAppModal.crew_api_scope_bots_chat', { card: i18nT('pages.appDetailPage.bots_title') }))
   })
 
   it('says what an unattended built-in does, in plain words', () => {
@@ -63,8 +63,49 @@ describe('Crew API scope lines', () => {
     }
   })
 
+  it('says apart what runs unasked in work the App gives its own Bots', () => {
+    const line = crewApiScopeLine('turns.unattended.bots:fs_read')
+    const action = i18nT('components.appstore.trustAppModal.crew_api_unattended_fs_read')
+    expect(line).toBe(i18nT('components.appstore.trustAppModal.crew_api_unattended_bots_line', { action }))
+    expect(line).not.toBe(crewApiScopeLine('turns.unattended:fs_read'))
+    expect(line.split('without asking you').length - 1).toBe(1)
+  })
+
+  it('does not say every call of a ticked Bot asks once a tool runs unasked', () => {
+    const line = (scopes: string[], approved?: string[]) => {
+      const { unmount } = render(<CrewApiScopeList scopes={scopes} approved={approved} testId="scopes" />)
+      const text = within(screen.getByTestId('scopes')).getAllByRole('listitem')[0].textContent || ''
+      unmount()
+      return text
+    }
+    expect(line(['bots:chat'])).toContain('each call waiting for your answer')
+    for (const text of [line(['bots:chat', 'turns.unattended.bots:fs_read']), line(['bots:chat'], ['turns.unattended:fs_read'])]) {
+      expect(text).toContain("Give work to the Bots you tick under “Bots this app can reach” on this App's page")
+      expect(text).not.toContain('waiting for your answer')
+      expect(text).toContain('Tools this App may use without asking run without asking there too')
+    }
+  })
+
+  it('lists the tools again for the Bots of an App that has its own', () => {
+    const declared = ['bots:chat', 'turns.unattended:fs_read']
+    expect(crewApiInstallEntries(declared, false)).toEqual(declared)
+    expect(crewApiInstallEntries(declared, true)).toEqual([...declared, 'turns.unattended.bots:fs_read'])
+  })
+
   it('shows an unknown scope as written', () => {
     expect(crewApiScopeLine('future:scope')).toBe('future:scope')
+  })
+
+  it('shows a scope or tool named like an object property as written, not as the property', () => {
+    // A publisher writes these; none is a scope or built-in this build knows.
+    for (const name of ['__proto__', 'constructor', 'toString', 'hasOwnProperty']) {
+      expect(crewApiScopeLine(name)).toBe(name)
+      expect(crewApiScopeLine(`turns.unattended:${name}`)).toBe(
+        i18nT('components.appstore.trustAppModal.crew_api_unattended_line', {
+          action: i18nT('components.appstore.trustAppModal.crew_api_unattended_other', { tool: name }),
+        }),
+      )
+    }
   })
 
   it('lists each scope as its line with the id beside it', () => {

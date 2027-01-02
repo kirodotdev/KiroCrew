@@ -166,6 +166,15 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "error surfaces as a 500 rather than an un-redacted board.",
     ),
     (
+        "Questions for you on a chat's row",
+        "dashboard/crew_work.py",
+        "The open questions a conductor or a Bot recorded for the person "
+        "(`person_asks`), on their way to the notification bell and the inbox route: "
+        "the question, the reason, and each option with its outcome. An AGENT writes "
+        "all of it. It passes the Board's recursive pass above before it is put on the "
+        "row, and a pass that cannot run leaves the questions out.",
+    ),
+    (
         "Chat titles and kept models in the Settings follow-default confirm",
         "dashboard/chat_follow_default.py",
         "The titles of the first five chats the Settings follow-default count names, "
@@ -254,7 +263,7 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
     ),
     (
         "Member capability editor responses",
-        "agent_capabilities.py",
+        "agent_capabilities_masking.py",
         "Owner-facing capability rows, Parent-change previews and impact summaries. "
         "safe_view applies redact_via_context before serialization and masks credential "
         "map values while preserving their structure. A Bot's in-place editor "
@@ -557,7 +566,7 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "Off-host backup uploads (opt-in)",
         "snapshot_redact.py",
         "The copy of a backup bundle that leaves the machine for object storage. The "
-        "destination is not this module's business: the AWS Control app owns the bucket, "
+        "destination is not this module's business: the app that uploads it owns the bucket, "
         "its hardening, the consent grant and the transport, and refuses to send at all "
         "if that posture is missing or unreadable. What lives here is the one thing a "
         "hardened destination does not do -- rewriting the bytes that leave -- because a "
@@ -571,21 +580,6 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "cannot complete refuses the send rather than falling through to an unredacted "
         "one. The LOCAL archive is never redacted either way: it does not cross the "
         "boundary, and rewriting it would damage the only copy that restores complete.",
-    ),
-    (
-        "Off-host backup pushes (the boundary itself)",
-        "apps/builtins/aws_control/backend/backup.py",
-        "Where a bundle actually leaves the machine. This module runs no scanner itself: "
-        "the only redaction it performs is the call into `snapshot.prepare_redacted_copy`, "
-        "which runs the full credential chain (inside URLs too) in `snapshot_redact.py` "
-        "(the row above). It is named here anyway because the call ORDER is the control -- "
-        "redaction runs before the upload is authorized and before any bytes reach the "
-        "transport, so a redaction that raises stops the push instead of letting it "
-        "proceed unredacted, and this module pushes whatever the seam returns: the "
-        "redacted copy when the operator opted in, the original when they did not. "
-        "Reversing those two steps would leave the guarantee intact on paper while "
-        "sending the secrets anyway, which is why the boundary gets its own row rather "
-        "than being left implicit in the module that computes the copy.",
     ),
     (
         "Session intent summaries",
@@ -653,6 +647,15 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "session-memory titles below.",
     ),
     (
+        "Short session list",
+        "dashboard/short_list.py",
+        "Each open session's title and last line, served by `GET /api/chat/short-list` "
+        "before the live list and kept on disk for the next start "
+        "(`sessions/.index/open_rows.json`). Conversation content, so both are redacted "
+        "in full whatever the owner's setting: the file outlives that setting, and one "
+        "answer serves the owner and a Shared Crew teammate alike.",
+    ),
+    (
         "Workflow management responses",
         "dashboard/handlers/workflows.py",
         "Authored workflow source, reusable definitions, revision lineage, and run output "
@@ -689,6 +692,14 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "A workflow step's (or a chat's own Kiro Agent) question text, answer labels "
         "and plan task text, shown on the run view, the chat's permission card and a "
         "channel approval card. Redacted where the question is parsed.",
+    ),
+    (
+        "Kiro Workflows step transcript frame",
+        "dashboard/kas_workflow_triggers.py",
+        "The run id and step id the kas_step_transcript_changed frame sends to owner "
+        "sockets over /api/ws when a step's transcript changes. Kiro Agent "
+        "and the recipe author name them, so they pass through _redact_obj, the chain "
+        "the Kiro Workflows routes' bodies pass through.",
     ),
     (
         "Kiro Workflows step chat",
@@ -770,6 +781,17 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "redactor. Allowlist-reshaped to the fields the sidebar reads, then every "
         "string run through the peer-text sink (scrub before clamp, so a "
         "credential cannot survive by sitting past the length limit).",
+    ),
+    (
+        "Relay crew inbox",
+        "dashboard/handlers/relay_viewer.py",
+        "What waits on a crew reached over the Kiro relay, answered by "
+        "POST /api/relay-viewer/redact to the desktop app before the owner's "
+        "dashboard gets any of it. The desktop app reads the crew, so the reply "
+        "never passed this gateway's peer proxy: it is untrusted remote JSON holding "
+        "MODEL-AUTHORED text from the other machine. It goes whole through the peer "
+        "proxy's own redactor, and a reply that cannot be redacted is refused, never "
+        "returned.",
     ),
     (
         "Profile artifact",
@@ -1003,11 +1025,29 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
     (
         "Crew API chat list",
         "dashboard/crew_api_chat_rows.py",
-        "The title of each chat served by GET /v1/crew/chats, to the owner and to an app "
-        "that holds chats:list. It passes the exfiltration-URL scanner, then the "
-        "credential scanner, and is then cut to its length cap; a grant with titles off "
+        "The title of each chat served by GET /v1/crew/chats, to the owner, to a Shared Crew "
+        "teammate and to an app that holds chats:list. It passes the exfiltration-URL "
+        "scanner, then the credential scanner, and is then cut to its length cap; a grant with titles off "
         "gets null. Every other field of a row is an id, a time, a model name or a fixed "
         "value, never text written in the chat.",
+    ),
+    (
+        "Crew API inbound webhooks",
+        "dashboard/crew_api_inbound_webhooks.py",
+        "/v1/crew/inbound-webhooks, to the machine owner. The only text from a chat it "
+        "serves is the title of the one a webhook sends to, which passes the chat list's "
+        "own title redaction: the exfiltration-URL scanner, then the credential scanner. The "
+        "label and the instruction are served as stored: the owner's as written, and those of an "
+        "agent or an app with credentials masked before they were stored; the "
+        "secret is served once, by the create and the rotate that made it.",
+    ),
+    (
+        "Watch test results",
+        "dashboard/handlers/event_watches.py",
+        "POST /api/watches/test, to the machine owner: the ID, title, status and link of the "
+        "items a check found, and the error of a check that failed. Each text passes the "
+        "exfiltration-URL scanner and the credential scanner, and is then cut to its length "
+        "cap. A saved watch's own error is redacted before it is stored.",
     ),
     (
         "Crew API chat change",
@@ -1023,14 +1063,17 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "Crew API chat items",
         "dashboard/crew_api_chat_items.py",
         "The text of each message item served by GET /v1/crew/chats/{chat_id}/items to "
-        "the machine owner, user text included, and each mcp_call item's tool name, "
+        "the machine owner and to a Shared Crew teammate, user text included, and each "
+        "mcp_call item's tool name, "
         "server label, arguments, output and refusal text. For the owner's own dashboard "
         "(the owner however the dashboard signed in, not an Authorization credential, not an "
         "app or a teammate, and not pane-relayed) each gets only "
         "the dashboard's own display pass for the same field, which follows the owner's "
         "redaction setting and leaves the user's own text as the slot detail shows it; for "
         "every other caller each passes the exfiltration-URL scanner, then the credential "
-        "scanner in full, whatever the setting.",
+        "scanner in full, whatever the setting. Each saved row is redacted on its own. A "
+        "teammate gets no tool arguments or output, and any other text of a tool call that "
+        "was, or may have been, cut before it was saved is given to them as a cut mark alone.",
     ),
     (
         "Crew API knowledge search",
@@ -1040,6 +1083,14 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "knowledge redactor (exfiltration URLs, then credentials) before the snippet is "
         "cut to its length cap. The score is a number and source_id an id; the query is "
         "never logged or audited.",
+    ),
+    (
+        "Crew API Bot MCP servers",
+        "dashboard/crew_api_owner_bot_mcp.py",
+        "Each server row served by /v1/crew/owner/bots/{slug}/mcp-servers to the machine "
+        "owner: an environment variable or header is its redacted name and whether it is "
+        "set, never its value; the command, arguments and URL pass the Capabilities page's "
+        "view, which masks a credential it recognizes. An error is logged by its type alone.",
     ),
     (
         "Crew API Kiro bot messaging timeline",
@@ -1172,6 +1223,14 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "credential scanner then runs over the text, cut to 300 characters.",
     ),
     (
+        "App Connection call error bodies",
+        "apps/connection_calls.py",
+        "A Connection's own MCP error message, passed back to the app that made the call "
+        "in `error` and `upstream.message`. The vendor can echo request headers, so the "
+        "token the call sent is replaced first (a bare token matches no secret pattern) "
+        "and the credential scanner then runs over the text, cut to 300 characters.",
+    ),
+    (
         "Managed-environment service error text",
         "managed_env/client.py",
         "The managed-environment service's own error message, kept on the client's "
@@ -1291,6 +1350,14 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "passes `redacted_for_app` before the app reads it.",
     ),
     (
+        "The pods' key on an attached host",
+        "apps/host_pods_key.py",
+        "Why a removal of the pods' Kiro API key from an attached host failed, kept on the "
+        "host's record as `key_remove_error` and shown to the app through `ctx.hosts` "
+        "(App Kit seam level 114). The text passes `redacted_for_app` (through "
+        "`hosts_sdk._redacted`); the key itself never leaves the sealed pack.",
+    ),
+    (
         "An app's workflow runs",
         "apps/workflows_sdk.py",
         "The status, events and result of a Dynamic Workflow run an app started through "
@@ -1406,11 +1473,59 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "before it is put on one line, and again before it is cut.",
     ),
     (
+        "The desktop agent's text on the screen",
+        "computer_use/desktop_agent/drawing.py",
+        "The text a desktop agent chat writes on the Mac's screen with `screen_draw`. A "
+        "model writes it, so it can carry a credential it read: the whole text passes the "
+        "credential and exfiltration-URL redactors (`redact_via_context`) before it is cut "
+        "to three lines and drawn. A redaction that fails draws nothing.",
+    ),
+    (
         "Chat context in the notification inbox",
         "dashboard/inbox_context.py",
         "The newest request and reply of the chat a Smart notification inbox item "
         "belongs to, on their way to the browser through `GET /api/notifications/inbox`. "
         "Each text passes the chat display redactors (`_redact_for_display`) before "
         "it is cut to its cap.",
+    ),
+    (
+        "The KAS engine install and status lines",
+        "cli_kas.py",
+        "The engine mirror URL `kirocrew kas install` and `kirocrew kas status` "
+        "print to the terminal. Only the URL cut runs: scheme and host (`redact_url`) before "
+        "it is printed, as the installer's error paths already do, because a "
+        "private mirror can carry a token in its userinfo, path or query.",
+    ),
+    (
+        "A Bot's decision cards",
+        "dashboard/decision_card_open.py",
+        "The title, subtitle, answer labels and replies, and the page, backdrop and answer "
+        "pictures a Bot puts on a decision card, on their way to the owner's dashboard and, "
+        "for a reply, into the Bot's own thread. Each string passes the exfiltration-URL and "
+        "credential redactors before the card is stored, and an SVG that holds a hit refuses "
+        "the open. The bytes of a raster image are checked as an image, not read for text.",
+    ),
+    (
+        "The page and pictures a Bot draws on a decision card",
+        "dashboard/decision_card_page.py",
+        "The HTML, inline SVG and pictures of a decision card as it opens. The source passes "
+        "the redactors, and so does the page as a browser decodes it: a hit that shows only "
+        "there, in its CSS or in an SVG picture refuses the open.",
+    ),
+    (
+        "An answered decision card in its chat",
+        "dashboard/decision_card_face.py",
+        "The card an answer's row keeps, in the frame that draws the row and in the reply that "
+        "reads a long page back. It runs only the credential scan a chat read uses, inside a "
+        "link and out of one: the card's own words passed both scanners as it opened.",
+    ),
+    (
+        "A decision card's words and its answer's tag",
+        "decision_cards_tag.py",
+        "The title, subtitle, answer labels and replies of a Bot's decision card, before "
+        "the card is stored and shown on the owner's dashboard, and the title inside the "
+        "`[Decision card: ...]` tag that the answer opens with in the Bot's own thread. "
+        "`bot_text` passes each string through the exfiltration-URL and credential "
+        "redactors.",
     ),
 )

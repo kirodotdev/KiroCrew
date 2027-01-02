@@ -9,7 +9,8 @@ chat has:
 * ``!jobs stop all`` stops every running job.
 
 A stop is KAS's own ``_kiro/job/cancel``, sent through
-``agent_sdk.background_settle.stop_running``, so KAS records it as a person's stop.
+``dashboard.background_stop_notices.stop_for_person``, which tells the model that a person
+stopped the job.
 The dispatcher in :mod:`kiro_crew.slack.handler_runtime.commands` admits exactly the
 people it admits to ``!stop`` (the owner, an allowed user, and a shared user on a
 session that is not a code channel's), because a person who may stop the thread's
@@ -25,8 +26,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from kiro_crew.agent_sdk import background_settle
 from kiro_crew.agent_sdk import background_tasks as bt
+from kiro_crew.dashboard.background_stop_notices import stop_for_person
 
 #: Most ended jobs one ``!jobs`` reply lists; the rest are counted. Every running job
 #: is listed, so each one's id is there for ``!jobs stop <id>``.
@@ -43,24 +44,28 @@ NONE_TEXT = "This thread has no background jobs."
 NO_RUNNING_TEXT = "No background job is running in this thread."
 
 
-def _slack_display(text: str) -> str:
-    """*text* redacted against what Slack renders (``messaging.renderer.display_safe``,
+def slack_display(text: str) -> str:
+    """*text* redacted against what Slack renders (``messaging.renderer.display_safe_for``,
     so a key split by emphasis or a link is caught), less its ``@`` defang.
+    The active platform policy's credential patterns apply (``redact_via_context``).
 
     Every piece this command interpolates escapes ``<``, ``>`` and ``&``, so no
     ``<!channel>`` or ``<@user>`` survives to ping anyone, and a bare ``@`` does not
     ping from a bot message. The defang's zero-width space would instead split a
     command's ``user@host`` once ``one_line`` makes it a space.
     """
-    from kiro_crew.messaging.renderer import display_safe
+    from kiro_crew.messaging.renderer import display_safe_for
+    from kiro_crew.platform.context import redact_via_context
+    from kiro_crew.slack.transport import SLACK_CAPABILITIES
 
-    return display_safe(text).replace("@\u200b", "@")
+    shown = display_safe_for(text, SLACK_CAPABILITIES, redactor=redact_via_context)
+    return shown.replace("@\u200b", "@")
 
 
 def _slack_safe(text: str) -> str:
-    """*text* as one plain line (:func:`_slack_display`), shown as inline code so its
+    """*text* as one plain line (:func:`slack_display`), shown as inline code so its
     markup characters stay literal."""
-    clean = bt.one_line(_slack_display(text), _DESCRIPTION_MAX)
+    clean = bt.one_line(slack_display(text), _DESCRIPTION_MAX)
     # Inside inline code Slack shows `_ * ~` as typed, so a command reads as it ran;
     # only a backtick, which would end the code span, is changed.
     clean = clean.replace("`", "'").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
@@ -107,10 +112,10 @@ def _stopped_text(tasks: list[bt.BackgroundTask], results: dict[str, str]) -> st
     id (two jobs can run the same command) and its description."""
     by_id = {t.id: t for t in tasks}
 
-    def named(end: str) -> list[str]:
+    def named(*ends: str) -> list[str]:
         out = []
         for job_id, got in results.items():
-            if got != end:
+            if got not in ends:
                 continue
             task = by_id.get(job_id)
             what = _slack_safe(task.description) if task and task.description else ""
@@ -124,7 +129,7 @@ def _stopped_text(tasks: list[bt.BackgroundTask], results: dict[str, str]) -> st
         parts.append(
             f"The engine refused to stop {len(refused)} background job(s): {', '.join(refused)}."
         )
-    if pending := named("unanswered"):
+    if pending := named("unanswered", "unconfirmed"):
         parts.append(
             f"Asked to stop {len(pending)} background job(s), but the engine did not "
             f"confirm it yet: {', '.join(pending)}."
@@ -135,7 +140,7 @@ def _stopped_text(tasks: list[bt.BackgroundTask], results: dict[str, str]) -> st
 async def handle(args: str, *, sessions: Any, session_key: str, linked: bool) -> tuple[str, str]:
     """:func:`_handle`, its reply passed through the display-form redaction once more."""
     reply, outcome = await _handle(args, sessions=sessions, session_key=session_key, linked=linked)
-    return _slack_display(reply), outcome
+    return slack_display(reply), outcome
 
 
 async def _handle(args: str, *, sessions: Any, session_key: str, linked: bool) -> tuple[str, str]:
@@ -161,14 +166,12 @@ async def _handle(args: str, *, sessions: Any, session_key: str, linked: bool) -
     if target.lower() == "all":
         if not bt.STORE.running(session_id):
             return NO_RUNNING_TEXT, "not_running"
-        results: dict[str, str] = {}
-        await background_settle.stop_running(provider, "", reason=None, results=results)
+        results = await stop_for_person(provider)
         return _stopped_text(tasks, results), _outcome(results)
     task = next((t for t in tasks if t.id == target), None)
     if task is None:
         return f"No background job `{_id_safe(target)}` in this thread.", "not_running"
     if task.status != bt.STATUS_RUNNING:
         return f"Background job `{_id_safe(target)}` is not running.", "not_running"
-    one: dict[str, str] = {}
-    await background_settle.stop_running(provider, "", reason=None, only=task.id, results=one)
+    one = await stop_for_person(provider, only=task.id)
     return _stopped_text(tasks, one), _outcome(one)

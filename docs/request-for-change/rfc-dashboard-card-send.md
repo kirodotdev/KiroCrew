@@ -1,5 +1,6 @@
 ---
 title: A Dashboard card can send its reply in one click
+summary: "Shipped in [#33203](https://github.com/kirodotdev/KiroCrew/pull/33203), merged 2026-11-09, whose approving review by maintainer bolichen97 signed the direction; the first attempt, [#22379](https://github.com/kirodotdev/KiroCrew/pull/22379), closed unmerged. Verified at `cdb601611f`: a page's `kirocrew-dashboard:send` is handled by `src/kiro_crew/dashboard/card_send.py`, which lets the reply through as a turn in the crewmate's own idle thread, with no open decision, only while that crewmate's `dashboard_card_send` setting is on; a refusal falls back to filling the composer."
 status: implemented
 author: chenmingwei23
 created: 2026-10-20
@@ -278,7 +279,12 @@ layer) answers 403 `card_turn_delegation_refused`, written to the SEL, when the 
 `X-Session-Key` names a session that runs a card turn. The routes it names are a table
 in `card_send.py` pinned by a test:
 
-- session control: create, fork, send, broadcast, continue, retry, revive;
+- session control: create, fork, send, broadcast, continue, retry, revive, run-queued,
+  set-note (its text joins the session's next turn), adopt, handoff. Listing and moving a
+  session's queue share one route, `POST /api/session-control/queue`, so its handler
+  checks the action instead: `list` passes, every other action is refused. A test holds
+  every session-control write route to one of these, or to its list of routes that hand
+  no work on;
 - workflows: run, run_intent, run of a saved definition, promote, rerun;
 - the task runner: every mutating route (plan, from-chat, start, execute, retry, task
   edits) except the two that only stop a run and the pause route;

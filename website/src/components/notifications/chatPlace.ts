@@ -6,7 +6,7 @@
  */
 import { isMemberThreadSlot } from '../../hooks/unreadOnAttention'
 import { appNavTarget } from '../../appNav'
-import { isChatPageSurface } from '../../utils/channelOrigin'
+import { isChatPageSurface, slotChannelNamespace } from '../../utils/channelOrigin'
 import type { InstalledApp } from '../appstore/types'
 
 /** The Members page that shows a note's mate thread, or null for a note from any
@@ -39,4 +39,21 @@ export function hiddenChatAppPage(
   if (!mode || isChatPageSurface(mode)) return null
   const app = apps?.find(a => a.name === mode && a.manifest?.permissions?.hiddenSessions === true)
   return app ? appNavTarget(app)?.route ?? null : null
+}
+
+/** What reopens the closed chat a note names: its tab, its transcript, and no
+ *  title, since the note's own is not the chat's. An app writes its note's fields
+ *  itself, so the transcript it names opens under its own name, never as another
+ *  tab. A note stored without `history_key` gets the key its tab's name implies: a
+ *  channel tab is named after its transcript, a job's tab `cron-<job id>` runs on
+ *  `cron:<job id>` (the gateway's `slot_transcript_key`), any other chat's
+ *  transcript is `dashboard:<slot>`.
+ *  shortcut: a Task Runner result or one run's own cron tab cannot be told by its
+ *  name, so such an older note still opens empty. */
+export function noteResumeTarget(slot: string, note: { history_key?: string; source?: string }): { key: string; slot: string; title: string } {
+  const named = note.history_key
+  if (named) return { key: named, slot: note.source?.startsWith('app:') ? named : slot, title: '' }
+  if (slotChannelNamespace(slot)) return { key: slot, slot, title: '' }
+  const isJobTab = /^cron-[0-9a-f]{8}$/.test(slot)
+  return { key: isJobTab ? slot.replace('cron-', 'cron:') : `dashboard:${slot}`, slot, title: '' }
 }

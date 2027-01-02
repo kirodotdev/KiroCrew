@@ -6,14 +6,28 @@ could be the start of a credential (the ``_STREAM_HOLDBACK_*`` bounds, a
 private-key block, a key name waiting for its value) and joins it to the next
 chunk, so a credential that crosses a chunk boundary is masked whole. Memory
 stays bounded by one chunk plus that hold-back, whatever the side's size.
+
+When either side of a diff is longer, in characters, than a whole text that is also
+read as its JSON strings decode (``security.redaction._DECODED_TEXT_MAX``), both sides
+are read as written only, for every pass (``readings.escapes_as_written``), as a whole
+text that long is: one decision per diff, before either side is read (:func:`reading`),
+so a line both sides hold reads alike on both. The pass over the view's text of both
+sides, which a view can make longer than its source (a hex dump, a workbook's cells),
+also reads as written when either of those texts is over the bound: one more decision
+for both. The file diff keeps this bound off the event loop too, because a diff runs against a deadline on a pool of two workers, so a
+large pair is read as main reads it.
 """
 
 from __future__ import annotations
 
+import contextlib
+import os
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
+from typing import ContextManager
 
+from kiro_crew.bounded_read import bounded_read
 from kiro_crew.dashboard.file_diff import safe_open
 
 #: Characters read per chunk.
@@ -22,6 +36,28 @@ CHUNK_CHARS = 1 << 20
 
 class RedactionTimeout(Exception):
     """The deadline passed before the whole side was redacted."""
+
+
+def reading(sides: Iterable[Path | None]) -> ContextManager[None]:
+    """The one reading every pass over both *sides* runs in (the module docstring).
+
+    A side is its path (None: no bytes); only one larger than the bound in bytes is
+    counted in characters.
+    """
+    from kiro_crew.security.redaction import _DECODED_TEXT_MAX
+    from kiro_crew.security.redaction_structured.readings import escapes_as_written
+
+    def over(path: Path | None) -> bool:
+        if path is None:
+            return False
+        with safe_open.open_read(
+            path, "r", encoding="utf-8", errors=safe_open.KEEP_BYTES, newline=""
+        ) as fin:
+            if os.fstat(fin.fileno()).st_size <= _DECODED_TEXT_MAX:
+                return False  # a character is one byte or more
+            return len(bounded_read(fin, _DECODED_TEXT_MAX + 1)) > _DECODED_TEXT_MAX
+
+    return escapes_as_written() if any(map(over, sides)) else contextlib.nullcontext()
 
 
 def redact_file(
@@ -37,7 +73,8 @@ def redact_file(
 
     A byte of *src* that is not UTF-8 reaches *redactor* as a lone surrogate and
     is written back as that byte (``safe_open.KEEP_BYTES``), so the pass
-    changes nothing but what it masks.
+    changes nothing but what it masks. It reads *src* in the reading its caller
+    opened for the pair (:func:`reading`).
 
     Raises :class:`RedactionTimeout` once ``time.monotonic()`` passes *deadline*,
     and ``safe_open.WriteCapExceeded`` before *dst* would pass *limit* bytes;

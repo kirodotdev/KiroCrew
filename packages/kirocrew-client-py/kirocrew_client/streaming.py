@@ -22,7 +22,7 @@ from pydantic import BaseModel, ValidationError
 
 from ._errors import CrewApiError, CrewResponseError, StreamClosedError
 from ._generated import models as m
-from ._transport import AsyncTransport, Transport
+from ._transport import AsyncTransport, Transport, _body
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -30,7 +30,7 @@ _DONE = "[DONE]"  # the stock OpenAI stream ends this way; harmless if never sen
 
 
 def _create(body: m.CreateResponseRequest | dict[str, Any], idempotency_key: str | None) -> dict[str, Any]:
-    payload = body.model_dump(mode="json", exclude_unset=True, by_alias=True) if isinstance(body, BaseModel) else dict(body)
+    payload = _body(body) if isinstance(body, BaseModel) else dict(body)
     payload["stream"] = True
     return {
         "method": "POST",

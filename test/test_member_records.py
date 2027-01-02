@@ -35,6 +35,7 @@ from kiro_crew.dashboard import (
     crew_api_idempotency,
     crew_api_response_records,
     local_authorization,
+    mate_pending_reports,
     session_import_keys,
 )
 from kiro_crew.testing.links import make_dir_link
@@ -122,6 +123,7 @@ def test_the_leaf_is_masked_precreated_and_never_aliased() -> None:
 
 def test_the_spelled_names_match_their_owners() -> None:
     from kiro_crew.apps import app_slack_posts, app_turn_transcripts, protected_app_ui
+    from kiro_crew.dashboard import remote_woken
 
     assert member_records.RECORD_KINDS == (
         members.RULES_DIR_NAME,
@@ -148,6 +150,9 @@ def test_the_spelled_names_match_their_owners() -> None:
         crew_api_file_records.FILES_KIND,
         crew_api_conversations.WORK_FOLDERS_KIND,
         session_import_keys.KIND,
+        mate_pending_reports.KIND,
+        protected_app_state.APP_UPDATE_TREES_KIND,
+        remote_woken.KIND,
     )
     assert member_records.MIGRATED_KINDS == (
         members.RULES_DIR_NAME,

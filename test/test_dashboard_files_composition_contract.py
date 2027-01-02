@@ -118,7 +118,7 @@ _BASE_NAMES = frozenset("""
         _redact_value _repo_filter_refusal_cause _resolve_diff_path _resolve_project_git
         _resolve_project_relative _resolve_raster_ext _resolve_search_root
         _resolve_session_target _resolve_ws_dir _run_git_bounded _run_path_probe
-        _scan_completion_dir _screenshot_dir _sel _sheet_cell_json _sheet_formula_text
+        _scan_completion_dir _screenshot_dir _sel _sheet_cell_json
         _slot_project_snapshot _sniff_media_type _stream_media_part
         _subagent_parent_session_key _subsequence_run _upload_dir
         _validate_dashboard_path _vet_zip_eocd _worktree_probe_failure_is_empty_scope
@@ -190,7 +190,9 @@ _OWNER_DEFS: dict[str, tuple[str, ...]] = {
 _OWNER_CONSTANTS = {"git_panel": ("_GIT_PANEL_STDOUT_CAP",)}
 
 #: Definitions that stay in the facade file: the seams the owners share -- the SEL
-#: accessor, the file-send audit, the sub-agent session mapping and the request-body
+#: accessor, the Slack post sender (``slack.sent_log`` loaded on first use, not at
+#: boot), the paths of the library and the task store (``snapshot`` and ``taskq`` loaded
+#: on first use, too), the file-send audit, the sub-agent session mapping and the request-body
 #: error code -- the search walk's clock, the file viewer's owner-view verdict, whose
 #: body-scope ``source_providers`` import is the sibling-gate idiom the handlers
 #: package's modules cite by this file's name, and the two directory-picker routes,
@@ -198,6 +200,8 @@ _OWNER_CONSTANTS = {"git_panel": ("_GIT_PANEL_STDOUT_CAP",)}
 _FACADE_DEFS = (
     "_subagent_parent_session_key",
     "_sel",
+    "_slack_post_sender",
+    "_library_and_task_store",
     "_audit_file_send",
     "_body_err_code",
     "_walk_monotonic",

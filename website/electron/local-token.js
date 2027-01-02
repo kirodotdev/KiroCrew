@@ -1,5 +1,7 @@
 "use strict";
 
+const os = require("node:os");
+
 /**
  * The literal-loopback origin of `backendUrl` and the port it addresses.
  *
@@ -70,6 +72,27 @@ function dialTarget(backendUrl) {
 }
 
 /**
+ * Whether this host has no IPv6 address on any interface that is up, `::1`
+ * included.
+ *
+ * With IPv6 switched off (`net.ipv6.conf.all.disable_ipv6=1`, or
+ * `ipv6.disable=1` at boot) the kernel holds no `::1`, so no process can listen
+ * there and the gateway cannot publish an entry for it. One IPv6 address
+ * anywhere keeps the answer at false: `::1` alone missing does not prove the
+ * family is off. So does a host whose interfaces cannot be read, or that lists
+ * none.
+ */
+function hostHasNoIPv6(networkInterfaces) {
+  try {
+    const addresses = Object.values(networkInterfaces()).flat();
+    return addresses.length > 0
+      && addresses.every((entry) => entry.family === "IPv4" || entry.family === 4);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * The secrets it is safe to send to `target`, or `null` meaning refuse.
  *
  * THE PREDICATE, and the whole security argument of this change now rests here.
@@ -92,15 +115,23 @@ function dialTarget(backendUrl) {
  * a v6-bound gateway already pays, and it is paid by refusing rather than by
  * guessing which listener answered.
  *
+ * One family needs no entry: v6, for a name, on a host with no IPv6 at all
+ * (`hostHasNoIPv6`). Nothing can hold `::1` there, so the name reaches only v4.
+ * The host is read on every call, so IPv6 switched on later is seen by the next
+ * one. A v6 literal still needs its own entry.
+ *
  * Reading only local disk keeps the peer out of it: a process that merely holds
  * the port, whatever it presents itself as, is never consulted and never
  * believed.
  *
  * @returns {string[] | null} secrets to try in order, or null to refuse
  */
-function listenerSecretsFor({ target, home, path, fs }) {
+function listenerSecretsFor({ target, home, path, fs, networkInterfaces = os.networkInterfaces }) {
+  const families = target.families.length > 1 && hostHasNoIPv6(networkInterfaces)
+    ? target.families.filter((family) => family !== "v6")
+    : target.families;
   const perFamily = [];
-  for (const family of target.families) {
+  for (const family of families) {
     const candidates = [];
     for (const bindAddress of LOOPBACK_FAMILY_BINDS[family]) {
       let secret = "";
@@ -266,10 +297,10 @@ async function requestLocalToken(http, dialedOrigin, secret) {
  * @returns {Promise<string>} the minted token, or `""` for a miss and for every
  *   refusal alike, so a caller treats an absent credential as one case.
  */
-async function mintLocalToken({ backendUrl, resolveHome, path, fs, http }) {
+async function mintLocalToken({ backendUrl, resolveHome, path, fs, http, networkInterfaces }) {
   const target = dialTarget(backendUrl);
   if (!target) return "";
-  const secrets = listenerSecretsFor({ target, home: resolveHome(), path, fs });
+  const secrets = listenerSecretsFor({ target, home: resolveHome(), path, fs, networkInterfaces });
   // `null` is a REFUSAL, not a miss: some family this host resolves to has no
   // sidecar, so the gateway does not demonstrably hold every listener the name
   // can reach, and a co-resident could be holding one of them. Sending nothing
@@ -302,10 +333,10 @@ async function mintLocalToken({ backendUrl, resolveHome, path, fs, http }) {
  *
  * @returns {string}
  */
-function internalSecretFor({ gatewayUrl, home, path, fs }) {
+function internalSecretFor({ gatewayUrl, home, path, fs, networkInterfaces }) {
   const target = dialTarget(gatewayUrl);
   if (!target) return "";
-  const secrets = listenerSecretsFor({ target, home, path, fs });
+  const secrets = listenerSecretsFor({ target, home, path, fs, networkInterfaces });
   if (!secrets) return "";
   if (secrets.length === 1) return secrets[0];
   const newest = new Map(secrets.map((secret) => [secret, -Infinity]));

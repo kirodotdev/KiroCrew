@@ -77,6 +77,7 @@ a regression. All entry points return a result and warn; they do not raise.
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import re
@@ -86,8 +87,12 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from kiro_crew import platform_compat
+
+if TYPE_CHECKING:
+    from kiro_crew.platform.wheel_engine_layout import ManagedVenvLayout
 
 logger = logging.getLogger(__name__)
 
@@ -154,7 +159,7 @@ def _resolve_trusted(name: str) -> str | None:
             ):
                 continue  # symlink escaped the trusted set
             info = resolved.stat()
-        except OSError:
+        except (OSError, RuntimeError):  # RuntimeError: a symlink loop before 3.13
             continue
         if info.st_uid != 0:
             continue  # not root-owned
@@ -202,7 +207,12 @@ def parser_version(parser: str) -> tuple[int, int] | None:
     """``(major, minor)`` of ``apparmor_parser``, or None if it cannot be read."""
     try:
         proc = subprocess.run(
-            [parser, "--version"], capture_output=True, text=True, encoding="utf-8", timeout=10
+            [parser, "--version"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",  # a stray byte must not crash status or install
+            timeout=10,
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -212,10 +222,43 @@ def parser_version(parser: str) -> tuple[int, int] | None:
     return (int(match.group(1)), int(match.group(2)))
 
 
+class BlockedReason(str):
+    """A ``should_install`` reason for a host that needs the profile but cannot get it."""
+
+
+def parser_remedy(then: str = "run the same command again") -> str:
+    """The fix for an unusable parser.
+
+    It names no command: the operator may have used the bundled CLI path, a port
+    override or an app path that needs checking, so the caller says what to do next.
+    """
+    return (
+        "Install or upgrade the apparmor package (apparmor_parser 4.x or newer), "
+        f"then {then}."
+    )
+
+
+_STATUS_REMEDY = parser_remedy("install the launcher profile")
+
+
+def skipped_outcome(reason: str) -> ProfileOutcome:
+    """The outcome for ``should_install`` saying no: not needed, or needed but blocked."""
+    if isinstance(reason, BlockedReason):
+        return ProfileOutcome(
+            False,
+            f"AppArmor profile cannot be installed: {reason}. {parser_remedy()}",
+            ok=False,
+        )
+    return ProfileOutcome(False, f"AppArmor profile not needed: {reason}")
+
+
 def should_install() -> tuple[bool, str]:
     """Whether this host needs the profile, plus a reason to print either way.
 
     Ordered cheapest-first so a non-Ubuntu host does no subprocess work at all.
+    A host that restricts user namespaces but has no usable parser returns a
+    :class:`BlockedReason`, so callers can tell "needed but cannot be done" from
+    "not needed".
     """
     if not apparmor_is_active():
         return (False, "AppArmor is not an active LSM on this kernel")
@@ -227,15 +270,17 @@ def should_install() -> tuple[bool, str]:
         )
     parser = parser_path()
     if parser is None:
-        return (False, "apparmor_parser is not installed")
+        return (False, BlockedReason("apparmor_parser is not installed"))
     version = parser_version(parser)
     if version is None:
-        return (False, f"could not read the version of {parser}")
+        return (False, BlockedReason(f"could not read the version of {parser}"))
     if version[0] < _MIN_PARSER_MAJOR:
         return (
             False,
-            f"apparmor_parser {version[0]}.{version[1]} is older than "
-            f"{_MIN_PARSER_MAJOR}.x, which the 'userns' rule requires",
+            BlockedReason(
+                f"apparmor_parser {version[0]}.{version[1]} is older than "
+                f"{_MIN_PARSER_MAJOR}.x, which the 'userns' rule requires"
+            ),
         )
     return (True, f"AppArmor {version[0]}.{version[1]} with userns restricted")
 
@@ -514,7 +559,7 @@ def install(
     """
     needed, reason = should_install()
     if not needed:
-        return ProfileOutcome(False, f"AppArmor profile not needed: {reason}")
+        return skipped_outcome(reason)
     parser = parser_path()
     version = parser_version(parser) if parser else None
     if parser is None or version is None:  # pragma: no cover - should_install covers
@@ -561,6 +606,45 @@ def install(
         "kirocrew launcher path (the service's ExecStart, and any launch that "
         "resolves to a file it matches), and enforcement is confirmed",
     )
+
+
+def _administrator_command(parser: str, profile_path: Path, text: str) -> str:
+    """The shell line that writes *text* to *profile_path* and loads it, for an administrator.
+
+    Pasted maybe much later, it runs no file of this user, replaces no file, and leaves
+    none when it fails, so that it can be pasted again.
+    """
+    # -r, as in install(): a profile of this name that is loaded with no file on disk
+    # is an old one of ours. -a would refuse then, and leave this launcher without one.
+    return (
+        """sudo /bin/sh -c 'umask 022; set -C; : > "$0" || exit; printf %s "$2" >| "$0" """
+        """&& "$1" -r -W "$0" || { /bin/rm "$0"; exit 1; }' """
+        f"{shlex.join([str(profile_path), parser, text])}"
+    )
+
+
+def without_sudo_advice(exec_path: str, expected_uid: int) -> str:
+    """What a user whom sudo refused is told where the profile is needed; "" if there is one."""
+    ours = any(map(os.path.lexists, (PROFILE_PATH, LAUNCHER_PROFILE_PATH)))
+    if ours or conflicting_attachment(Path(os.path.realpath(exec_path))):
+        return ""
+    head = (
+        "   The AppArmor profile for this launcher is missing. Its agents cannot run in their\n"
+        "   sandbox without one, under tmux too.\n"
+    )
+    resolved, problem = validate_exec_path(exec_path, expected_uid=expected_uid)
+    if resolved is not None:
+        attachment = service_attachment(resolved, expected_uid=expected_uid)
+        text = _render_attached_profile(detect_abi(), PROFILE_NAME, attachment, "# By Kiro Crew\n")
+        parser = parser_path() or ""
+        valid, problem = validate(parser, text)
+        if valid:
+            return (
+                f"{head}   An administrator must run this one command (copy all of it):\n\n"
+                f"{_administrator_command(parser, PROFILE_PATH, text)}\n\n"
+                "   After that, restart the gateway. Without a service, keep it under tmux or screen."
+            )
+    return f"{head}   {problem}"
 
 
 def uninstall(sudo_run) -> ProfileOutcome:
@@ -798,32 +882,14 @@ def _substitutable_by_others(
         return f"{resolved} could not be inspected (its path could not be walked component by component)"
     if walked[-1] != resolved:
         return f"{resolved} could not be inspected (the path resolved inconsistently)"
+    writable: list[tuple[Path, os.stat_result]] = []
     for component in reversed(walked):
         try:
             info = component.stat()
         except OSError as exc:
             return f"{component} could not be inspected ({exc})"
-        mode = info.st_mode
-        if mode & 0o022:
-            what = "file" if component == resolved else "directory"
-            if expected_uid is None:  # the AppImage launcher case
-                remedy = (
-                    "Move the AppImage under a directory only you and root can write "
-                    f"to (for example ~/Applications), or tighten the permissions on {component}."
-                )
-            else:  # the service case: a venv launcher
-                remedy = (
-                    "If the venv was made under umask 002 (pip and `python -m venv` "
-                    "follow the umask), run `chmod -R g-w <venv>` on the venv that "
-                    f"holds {resolved}; otherwise tighten the permissions on {component}. "
-                    "Then re-run `kirocrew service install`."
-                )
-            return (
-                f"the {what} {component} is group- or world-writable (mode "
-                f"{mode & 0o7777:04o}), so another local user could put their own "
-                f"executable at {resolved} and inherit the unprivileged userns "
-                f"grant this profile carries. {remedy}"
-            )
+        if info.st_mode & 0o022:
+            writable.append((component, info))
         # A directory's OWNER can rename or replace entries inside it no matter
         # what the 0o022 bits say — owner-write is a different bit, and the walk
         # above only rules out group/other write. So an ancestor owned by some
@@ -833,7 +899,7 @@ def _substitutable_by_others(
         # file. Root-owned ancestors are trusted for the same reason the
         # root-owned system chain under / and /home is: root can already edit
         # /etc/apparmor.d directly.
-        if (
+        elif (
             component != resolved
             and check_uid is not None
             and info.st_uid not in (0, check_uid)
@@ -847,7 +913,51 @@ def _substitutable_by_others(
                 "inherit the unprivileged userns grant this profile carries. "
                 "Move the executable under a chain owned by you and root only."
             )
-    return None
+    return _writable_problem(resolved, writable, check_uid, launcher=expected_uid is None)
+
+
+def _writable_problem(
+    resolved: Path,
+    writable: list[tuple[Path, os.stat_result]],
+    check_uid: int | None,
+    *,
+    launcher: bool,
+) -> str | None:
+    """Every component others can write, in one refusal with one fix; None when none.
+
+    All at once: under umask 0002 (stock Ubuntu) both an AppImage and the folder made
+    for it are group-writable, and one at a time costs a run of the command each.
+    """
+    if not writable:
+        return None
+    named = [
+        f"the {'file' if path == resolved else 'directory'} {path}" for path, _info in writable
+    ]
+    modes = [f"(mode {info.st_mode & 0o7777:04o})" for _path, info in writable]
+    more = "".join(f", and so is {name} {mode}" for name, mode in zip(named[1:], modes[1:]))
+    if not launcher:  # the service case: a venv launcher
+        remedy = (
+            "If the venv was made under umask 002 (pip and `python -m venv` "
+            "follow the umask), run `chmod -R g-w <venv>` on the venv that "
+            f"holds {resolved}; otherwise tighten the permissions on "
+            f"{' and '.join(str(path) for path, _info in writable)}. "
+            "Then re-run `kirocrew service install`."
+        )
+    elif all(info.st_uid == check_uid for _path, info in writable):
+        paths = shlex.join(str(path) for path, _info in writable)
+        remedy = f"Run `chmod go-w {paths}`, then install the profile again."
+    else:  # somebody else's shared folder: not this user's to change
+        remedy = (
+            "Move the AppImage under a directory only you and root can write "
+            "to (for example ~/Applications)"
+        )
+        # A move keeps the file's own mode.
+        remedy += ", then run `chmod go-w` on it there." if writable[0][0] == resolved else "."
+    return (
+        f"{named[0]} is group- or world-writable {modes[0]}{more}, so another local "
+        f"user could put their own executable at {resolved} and inherit the "
+        f"unprivileged userns grant this profile carries. {remedy}"
+    )
 
 
 def validate_exec_path(raw: str, expected_uid: int | None = None) -> tuple[Path | None, str]:
@@ -874,11 +984,34 @@ def validate_exec_path(raw: str, expected_uid: int | None = None) -> tuple[Path 
         return (None, f"{candidate} is not an absolute path")
     try:
         resolved = candidate.resolve(strict=True)
-    except OSError as exc:
+    except (OSError, RuntimeError) as exc:  # RuntimeError: a symlink loop, up to Python 3.12
         return (None, f"{candidate} could not be resolved ({exc})")
     if not resolved.is_file():
         return (None, f"{resolved} is not a regular file")
     text = str(resolved)
+    try:
+        # The profile is a UTF-8 file, so it names the path by its UTF-8 bytes:
+        # those must be the real name's. A raw byte that is not UTF-8 decodes to a
+        # lone surrogate (the write would raise) or, under a non-UTF-8 filesystem
+        # encoding, to another character whose UTF-8 bytes name a different file.
+        utf8_ok = text.encode("utf-8") == os.fsencode(text)
+    except UnicodeEncodeError:
+        utf8_ok = False
+    if not utf8_ok:
+        name_bytes = os.fsencode(text)
+        try:
+            name_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            why = (
+                "it is not valid UTF-8. Rename the file or move it to a path that is "
+                "valid UTF-8."
+            )
+        else:
+            why = (
+                f"this process reads file names as {sys.getfilesystemencoding()}, not "
+                "UTF-8. Run it with PYTHONUTF8=1."
+            )
+        return (None, f"{name_bytes!r} cannot be named in an AppArmor profile: {why}")
     for bad in _UNSAFE_EXEC_PARENTS:
         if text.startswith(bad):
             return (
@@ -946,18 +1079,38 @@ def service_attachment(resolved: Path, expected_uid: int | None = None) -> str:
     back at that venv, and a unit installed from it starts its launcher through
     the link (``linux_unit._unit_program``). Either way the profile follows every
     tree the link can name. Otherwise the installer's venv keeps its exact
-    resolved path, as does any launcher outside the layout.
+    resolved path, as does any launcher outside the layout. The layout is the
+    service account's (:func:`kiro_crew.service.common.service_venv_layout`), so
+    an install run under ``sudo -H`` attaches what the account's own would, except
+    that it keeps the exact path when its unit cannot follow the link
+    (:func:`kiro_crew.service.common.profile_follows_link`).
     """
+    from kiro_crew.service import common
+
+    exact = str(resolved)
+    if resolved.name != "kirocrew" or resolved.parent.name != "bin":
+        return exact
+    managed = _managed_update_attachment(resolved, expected_uid)
+    if managed is not None:
+        return managed
+    layout = common.service_venv_layout()
+    stable = str(layout.stable_link / "bin" / "kirocrew")
+    if not common.profile_follows_link(stable, exact, common._service_account_layout()):
+        return exact
+    return layout_attachment(resolved, layout, expected_uid)
+
+
+def layout_attachment(
+    resolved: Path, layout: ManagedVenvLayout, expected_uid: int | None = None
+) -> str:
+    """The widest attachment *layout* allows for *resolved*, by the ownership rules in
+    :func:`service_attachment`, whichever program the unit names."""
     from kiro_crew.platform import wheel_engine
 
     exact = str(resolved)
     tree = resolved.parent.parent
     if resolved.name != "kirocrew" or resolved.parent.name != "bin":
         return exact
-    managed = _managed_update_attachment(resolved, expected_uid)
-    if managed is not None:
-        return managed
-    layout = wheel_engine.managed_venv_layout()
     prefix = f"{layout.legacy.name}-"
     in_installer_venv = Path(os.path.realpath(layout.legacy)) == tree
     if not in_installer_venv:
@@ -1070,22 +1223,27 @@ def conflicting_attachment(resolved: Path) -> str | None:
     A hand-written profile attached to the same AppImage is common — it is the
     workaround people find first. Two
     profiles claiming one attachment is an ambiguous load, so the caller warns.
-    Best effort by design: a literal scan of the top-level files, no policy
-    parsing, and any unreadable file is skipped rather than failing the install.
+    Best effort by design: a scan of the top-level files for a profile head that
+    names the literal path, no policy parsing, and any unreadable file is skipped
+    rather than failing the install.
     """
-    needle = f'"{resolved}"'
+    # A profile's head alone: a comment or another profile's rule may name the path too.
+    gap = r"(?:\s|#.*\n)"  # a comment may stand wherever a space may
+    head = rf'^[ \t]*(?:profile{gap}+(?:(?:"[^"\n]*"|[^\s"#]+){gap}+)?)?"?'
+    head += re.escape(str(resolved))
+    head += rf'"?(?:{gap}+(?:\w+\s*(?:=\s*)?)?\([^)]*\))*{gap}*(?:\{{|\Z)'
     try:
         entries = sorted(LAUNCHER_PROFILE_PATH.parent.iterdir())
     except OSError:
         return None
     for entry in entries:
-        if entry.name == LAUNCHER_PROFILE_NAME or not entry.is_file():
-            continue
         try:
+            if entry.name == LAUNCHER_PROFILE_NAME or not entry.is_file():
+                continue
             body = entry.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        if needle in body or f" {resolved} " in body or body.rstrip().endswith(str(resolved)):
+        if re.search(head, body, re.MULTILINE):
             return str(entry)
     return None
 
@@ -1178,7 +1336,7 @@ def service_profile_attachment(
     (a moved install, or an update under a profile attached to one tree's exact
     path) reads as ``None`` until ``kirocrew service install`` re-renders the
     profile. Shared by ``kirocrew doctor`` and the update engine's re-attach
-    question, so the two can never disagree.
+    question.
 
     *profile_path*/*profile_name* default to the service profile, resolved in
     the body so a test's ``monkeypatch.setattr(apparmor, "PROFILE_PATH", ...)``
@@ -1231,7 +1389,7 @@ def install_launcher(
     """
     needed, reason = should_install()
     if not needed:
-        return ProfileOutcome(False, f"AppArmor profile not needed: {reason}")
+        return skipped_outcome(reason)
 
     target = exec_path or default_exec_path()
     if not target:
@@ -1261,15 +1419,32 @@ def install_launcher(
         )
 
     conflict = conflicting_attachment(resolved)
+    written = False
     try:
         sudo_install_file(text, LAUNCHER_PROFILE_PATH)
+        written = True
         sudo_run(parser, "-r", "-W", str(LAUNCHER_PROFILE_PATH))
     except Exception as exc:  # noqa: BLE001 - any failure here is non-fatal
+        # An administrator's command replaces no file, so one that is there goes first.
+        old = LAUNCHER_PROFILE_PATH if os.path.lexists(LAUNCHER_PROFILE_PATH) else conflict
+        if written:
+            advice = ""
+        elif old:
+            advice = (
+                f" The AppArmor profile {old} is there already. Without sudo rights, ask an "
+                "administrator to remove it if nobody needs it, then run this command again."
+            )
+        else:
+            advice = (
+                " Without sudo rights, ask an administrator to run this one command (copy "
+                "all of it), then restart the app:\n\n"
+                f"{_administrator_command(parser, LAUNCHER_PROFILE_PATH, text)}\n"
+            )
         return ProfileOutcome(
             False,
             f"AppArmor profile could not be installed ({exc}). The app will still "
             "start, but the agent sandbox cannot be built, so spawns will fail "
-            "closed until this is resolved.",
+            f"closed until this is resolved.{advice}",
             ok=False,
         )
 
@@ -1317,6 +1492,14 @@ def uninstall_launcher(sudo_run) -> ProfileOutcome:
     return ProfileOutcome(True, f"AppArmor profile removed from {LAUNCHER_PROFILE_PATH}")
 
 
+def _parser_blocker() -> str:
+    """``should_install``'s reason, read only when status is about to give advice.
+
+    The parser check runs a subprocess, so a covered launch never pays for it.
+    """
+    return should_install()[1]
+
+
 def launcher_status(exec_path: str | None = None) -> tuple[bool, str]:
     """Whether the current launch is covered by the launcher profile, plus detail.
 
@@ -1331,11 +1514,23 @@ def launcher_status(exec_path: str | None = None) -> tuple[bool, str]:
     target = exec_path or default_exec_path()
     if attached is None:
         if not target:
+            # The service profile needs the same parser, so name it first.
+            first = (
+                f"The AppArmor profile cannot be installed yet: {blocked}. "
+                "Install or upgrade the apparmor package (apparmor_parser 4.x or newer) first. "
+                if isinstance(blocked := _parser_blocker(), BlockedReason)
+                else ""
+            )
             return (
                 False,
                 "no launcher profile is installed, and $APPIMAGE is not set so this "
-                "is not an AppImage launch. Use `kirocrew service install` to "
+                f"is not an AppImage launch. {first}Use `kirocrew service install` to "
                 "confine the gateway as a systemd unit.",
+            )
+        if isinstance(blocked := _parser_blocker(), BlockedReason):
+            return (
+                False,
+                f"no launcher profile can be installed: {blocked}. {_STATUS_REMEDY}",
             )
         return (
             False,
@@ -1343,10 +1538,37 @@ def launcher_status(exec_path: str | None = None) -> tuple[bool, str]:
             "agent sandbox cannot be built. Run `kirocrew sandbox install-profile`.",
         )
     if not target:
-        return (True, f"launcher profile is installed and attached to {attached}")
+        # A terminal names no app, so the attached file is all there is to check.
+        try:
+            stale = os.path.realpath(attached, strict=True) != attached
+        except (OSError, ValueError) as exc:
+            # Gone, or a link to itself. A path that cannot be looked at speaks for nothing:
+            # one in a folder without rights, or a damaged one (ValueError: a NUL byte).
+            gone = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP)
+            stale = isinstance(exc, OSError) and exc.errno in gone
+        if stale:
+            return (
+                False,
+                f"the installed launcher profile attaches to {attached}, but the app is no "
+                f"longer there, so the profile does not apply. Run `{bundled_cli()} sandbox "
+                "install-profile --path` with the app's file to re-point it.",
+            )
+        return (
+            True,
+            f"launcher profile is installed and attached to {attached}. It covers no other "
+            "file: check one with --path.",
+        )
     resolved, problem = validate_exec_path(target)
     current = str(resolved) if resolved is not None else target
     if attached != current:
+        if isinstance(blocked := _parser_blocker(), BlockedReason):
+            return (
+                False,
+                f"the installed launcher profile attaches to {attached}, but this app is "
+                f"running from {current}, so the profile does not apply"
+                + (f" ({problem})" if problem else "")
+                + f", and a new one cannot be installed: {blocked}. {_STATUS_REMEDY}",
+            )
         return (
             False,
             f"the installed launcher profile attaches to {attached}, but this app "

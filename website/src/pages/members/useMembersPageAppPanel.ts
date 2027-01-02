@@ -12,12 +12,9 @@ import { mcpAppKey } from '../../store/chatSlice'
 
 const NO_APPS: readonly McpAppRenderPayload[] = []
 
-export function useMembersPageAppPanel({ slot, hold, openApp, reveal }: {
+export function useMembersPageAppPanel({ slot, openApp, reveal }: {
   /** The confirmed thread's slot; empty while there is none. */
   slot: string
-  /** The page shows the chat read only, or does not know its view yet: a new
-   *  app waits, unopened, until this ends, since opening it runs it. */
-  hold: boolean
   openApp: ReturnType<typeof usePanelTabs>['openApp']
   /** Bring the side panel on screen. */
   reveal: () => void
@@ -42,7 +39,7 @@ export function useMembersPageAppPanel({ slot, hold, openApp, reveal }: {
   }, [store, slot, openApp, reveal])
 
   useEffect(() => {
-    if (appInPanel === 'pending' || hold) return
+    if (appInPanel === 'pending') return
     // An app placed in the chat spends its claim too: turning the setting on later does not move it.
     // Claimed by render, so a later app under the same call ID opens again.
     for (const app of apps) {
@@ -50,12 +47,12 @@ export function useMembersPageAppPanel({ slot, hold, openApp, reveal }: {
       if (appInPanel) open(app.tool_call_id, true)
       else placeAppInline(app.spool_id)
     }
-  }, [appInPanel, hold, slot, apps, open])
+  }, [appInPanel, slot, apps, open])
 
   const revealAppInPanel = useCallback((id: string) => open(id, false), [open])
   // The setting was never read, and this thread has an app it would place.
   const settingUnread = isError && !data && apps.length > 0
   // The panel binds only a confirmed thread, so until then the control cannot open one.
   // `startSlot`: a tab that outlived its frame (a visit to Settings) starts it again only for this chat.
-  return { appInPanel, settingUnread, revealAppInPanel: slot ? revealAppInPanel : undefined, startSlot: hold ? '' : slot }
+  return { appInPanel, settingUnread, revealAppInPanel: slot ? revealAppInPanel : undefined, startSlot: slot }
 }

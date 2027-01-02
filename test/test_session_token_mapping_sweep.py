@@ -163,16 +163,22 @@ def test_the_prune_reads_age_and_unlinks_under_the_publication_lock(
 
 
 def test_publication_writes_under_the_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from kiro_crew import atomic_write as atomic_write_mod
     from kiro_crew import session_token_sig
 
     held: list[bool] = []
+    real = atomic_write_mod.atomic_write
 
-    def write(path: Any, content: str, **_kw: Any) -> None:
+    def write(path: Any, content: str, **kw: Any) -> None:
+        # The patch sits on the owner module, which every lazy importer in the worker
+        # reads, so only this test's mapping write is recorded.
+        if Path(path).parent != tmp_path / session_token_sig.SESSION_TOKEN_DIR:
+            return real(path, content, **kw)
         held.append(session_token_sig.MAPPING_WRITE_LOCK.locked())
 
     monkeypatch.setattr(session_token_sig, "config_dir", lambda: tmp_path)
     monkeypatch.setattr(session_token_sig, "_load_hmac_key", lambda: b"k" * 32)
-    monkeypatch.setattr(session_token_sig, "atomic_write", write)
+    monkeypatch.setattr(atomic_write_mod, "atomic_write", write)
 
     session_token_sig.publish_session_token("tok", "dashboard:abc")
 

@@ -44,7 +44,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
@@ -53,6 +54,7 @@ __all__ = [
     "deadline_expired",
     "http_error_reason",
     "loopback_urlopen",
+    "nothing_sent",
     "stale_socket_refused",
     "unix_socket_urlopen",
 ]
@@ -60,6 +62,46 @@ __all__ = [
 # (cli_server._owner_verified_secret_urlopen), which imports it by name. Keeping
 # it off __all__ avoids advertising a secret-bearing TCP sender as public API
 # until a second caller justifies the surface.
+
+
+# The attribute ``_connect_phase`` sets on an exception raised while connecting.
+_CONNECT_FAILED_ATTR = "_kiro_crew_connect_failed"
+
+
+@contextmanager
+def _connect_phase() -> Iterator[None]:
+    """Mark any exception raised inside as a connect-phase failure, then re-raise it.
+
+    ``urllib`` wraps a failed connect and a failed send in the same ``URLError``
+    (``do_open`` catches ``OSError`` around ``h.request``), so the exception's type
+    cannot tell "never connected" from "connected and part of the request written".
+    Every connection class here dials inside this block, before writing a byte.
+    """
+    try:
+        yield
+    except Exception as exc:
+        try:
+            setattr(exc, _CONNECT_FAILED_ATTR, True)
+        except AttributeError:  # an exception class with __slots__ cannot carry it
+            pass
+        raise
+
+
+def nothing_sent(exc: BaseException) -> bool:
+    """Whether a loopback request failed before any byte of it was written.
+
+    Then the gateway cannot have taken it: a refused or missing socket, a failed
+    name lookup, and any other failure while connecting through this module's
+    connections (``EACCES``, ``ENOTSOCK``, a connect timeout, a ``verify_peer``
+    hook's refusal). A failure after the connect (an
+    HTTP status, a send or read timeout, a reset) is not this case: the gateway may
+    have the request. *exc* is what the send raised; urllib's ``URLError.reason``
+    is read through.
+    """
+    reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+    if isinstance(reason, (FileNotFoundError, ConnectionRefusedError, socket.gaierror)):
+        return True
+    return getattr(reason, _CONNECT_FAILED_ATTR, False) is True
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -155,6 +197,10 @@ class _AsciiHostHTTPConnection(http.client.HTTPConnection):
     def __init__(self, *args: Any, **kwargs: Any) -> None:  # noqa: D107 -- contract inherited
         super().__init__(*args, **kwargs)
         self._create_connection = ascii_host_connection
+
+    def connect(self) -> None:  # noqa: D102 -- contract inherited
+        with _connect_phase():
+            super().connect()
 
 
 class _AsciiHostHTTPHandler(urllib.request.HTTPHandler):
@@ -270,24 +316,25 @@ class _UnixHTTPConnection(http.client.HTTPConnection):
         self._deadline = deadline
 
     def connect(self) -> None:  # noqa: D102 -- contract inherited
-        if self._deadline is None:
-            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        else:
-            sock = _DeadlineSocket(socket.AF_UNIX, socket.SOCK_STREAM, deadline=self._deadline)
-        if self.timeout is not None:
-            sock.settimeout(self.timeout)
-        try:
-            sock.connect(self._socket_path)
-            if self._verify_peer is not None:
-                # Between connect() and the first send: a peer that fails
-                # verification must never see the request line, let alone the
-                # credential headers behind it. The callback raising is the
-                # refusal; BaseException so even an interrupt cannot leak the
-                # connected fd.
-                self._verify_peer(sock)
-        except BaseException:
-            sock.close()
-            raise
+        with _connect_phase():
+            if self._deadline is None:
+                sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            else:
+                sock = _DeadlineSocket(socket.AF_UNIX, socket.SOCK_STREAM, deadline=self._deadline)
+            try:
+                if self.timeout is not None:
+                    sock.settimeout(self.timeout)
+                sock.connect(self._socket_path)
+                if self._verify_peer is not None:
+                    # Between connect() and the first send: a peer that fails
+                    # verification must never see the request line, let alone the
+                    # credential headers behind it. The callback raising is the
+                    # refusal; BaseException so even an interrupt cannot leak the
+                    # connected fd.
+                    self._verify_peer(sock)
+            except BaseException:
+                sock.close()
+                raise
         self.sock = sock
 
 
@@ -368,17 +415,18 @@ class _TCPVerifyHTTPConnection(http.client.HTTPConnection):
             self._create_connection = partial(_deadline_tcp_connection, deadline=deadline)
 
     def connect(self) -> None:  # noqa: D102 -- contract inherited
-        super().connect()
-        if self._verify_peer is not None:
-            try:
-                # Between connect() and the first send: a peer that fails
-                # verification must never see the request line, let alone the
-                # credential headers. BaseException so even an interrupt cannot
-                # leak the connected fd.
-                self._verify_peer(self.sock)
-            except BaseException:
-                self.close()
-                raise
+        with _connect_phase():
+            super().connect()
+            if self._verify_peer is not None:
+                try:
+                    # Between connect() and the first send: a peer that fails
+                    # verification must never see the request line, let alone the
+                    # credential headers. BaseException so even an interrupt cannot
+                    # leak the connected fd.
+                    self._verify_peer(self.sock)
+                except BaseException:
+                    self.close()
+                    raise
 
 
 class _TCPVerifyHTTPHandler(urllib.request.HTTPHandler):
@@ -576,7 +624,10 @@ def gateway_socket_kwargs(port: int) -> dict[str, "os.PathLike[str]"]:
 
 
 def stale_socket_refused(exc: BaseException) -> bool:
-    """Whether a unix-socket send failed at ``connect()``, so nothing was sent.
+    """Whether a unix-socket send found no listener at ``connect()``: a stale socket file.
+
+    The narrow case of :func:`nothing_sent` that licenses a retry over TCP; use
+    :func:`nothing_sent` to ask whether the gateway can have taken a request.
 
     A socket file a dead gateway left behind refuses (``ConnectionRefusedError``)
     or has vanished (``FileNotFoundError``) at connect time, before any byte of
@@ -637,3 +688,32 @@ def http_error_reason(err: urllib.error.HTTPError) -> str:
     if len(reason) > _ERROR_REASON_MAX_CHARS:
         reason = reason[: _ERROR_REASON_MAX_CHARS - 3].rstrip() + "..."
     return reason
+
+
+def loopback_dial_host(port: int) -> str:
+    """The loopback literal a caller on this host dials to reach the gateway on *port*.
+
+    ``::1`` when the gateway that spawned this process exported
+    ``KIROCREW_BOUND_HOST=::1`` (an IPv6 loopback or wildcard bind, which
+    ``127.0.0.1`` may not reach) AND *port* is the ``KIROCREW_BOUND_PORT`` it
+    exported with it; else ``127.0.0.1``. The host is evidence about that one
+    listener, so a call aimed at a sibling gateway on another port keeps the IPv4
+    default. Always a literal, never ``localhost``, so a credential-bearing request
+    reaches the listener its peer proof and listener secret were checked against.
+    Any other exported value is a specific-interface bind, which loopback does not
+    reach at either literal, so it keeps the IPv4 default too.
+    """
+    bound_port = os.environ.get("KIROCREW_BOUND_PORT", "").strip()
+    if (
+        os.environ.get("KIROCREW_BOUND_HOST", "").strip() == "::1"
+        and bound_port.isdigit()
+        and int(bound_port) == int(port)
+    ):
+        return "::1"
+    return "127.0.0.1"
+
+
+def loopback_url_host(port: int) -> str:
+    """:func:`loopback_dial_host` spelled for a URL: an IPv6 literal is bracketed (RFC 3986)."""
+    host = loopback_dial_host(port)
+    return f"[{host}]" if ":" in host else host

@@ -78,6 +78,13 @@ def _snap(app: AppRef = TEXTEDIT, **kw: Any) -> Snapshot:
 # ── the identity a pass is recorded for ──
 
 
+@pytest.fixture(autouse=True)
+def _the_title_of_the_window_passes(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """These cases are about the capture; ``test_computer_use_other_space_macos.py`` has the title."""
+    elsewhere = capture_macos.other_space_macos
+    _floor_monkeypatch.setattr(elsewhere, "target_may_be_driven", lambda *_: True)
+
+
 class TestTheCheckIsKeyedByTheInstall:
     @pytest.mark.parametrize(("flag", "host"), [("1", "desktop_app"), ("", "process")])
     def test_names_the_host_the_interpreter_and_the_macos_major(

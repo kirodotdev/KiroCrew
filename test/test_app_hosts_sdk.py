@@ -26,7 +26,7 @@ from typing import Any, Callable, Optional
 import pytest
 
 from kiro_crew.apps import backend_sdk as sdk
-from kiro_crew.apps import hosts_grant
+from kiro_crew.apps import hosts_attach, hosts_grant
 from kiro_crew.apps import hosts_sdk as hosts
 from kiro_crew.apps import point_grants
 from kiro_crew.apps.builtin_adoption_baseline import GrantBaseline
@@ -124,6 +124,8 @@ def _home(tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch) -> None:
     (tmp_path / "home").mkdir()
     _floor_monkeypatch.setattr(hc.sys, "platform", "linux")
     profiles.save_registry({"profiles": [profiles.make_entry(PROFILE, REGION)], "default": PROFILE})
+    # An installed app has a gateway secret; a launch is refused without its identity.
+    _floor_monkeypatch.setattr(hosts_attach, "current_install", lambda _app: "install-one")
 
 
 @pytest.fixture()
@@ -387,6 +389,7 @@ def test_a_launch_runs_the_owners_launch_stamped_with_the_app_and_an_expiry(
         "error_source",
         "counts_against_limit",
         "forget_allowed_at",
+        "may_remain",
         "live",
         "error",
         "pods",
@@ -984,14 +987,14 @@ def test_overview_is_one_read_and_one_row(granted, rows, limits, state) -> None:
         "label",
         "short_label",
         "pods",
-        "carries_pods",
         "bills",
         "sizes",
-        "default_size",
         "attach",
         "removal",
         "profile",
         "api_key_sign_in",
+        "billing",
+        "shapes",
     }
     assert set(answer["limits"]) == {
         "max_live_per_app",
@@ -1013,8 +1016,8 @@ def test_overview_is_one_read_and_one_row(granted, rows, limits, state) -> None:
     first = rows[0]
     assert (first["operation"], first["outcome"]) == ("hosts.overview", "allowed")
     assert (
-        first["resources"] == "providers=2 hosts=1"
-    )  # the built-in lane and core's own attach lane
+        first["resources"] == "providers=3 hosts=1"
+    )  # the built-in lane, the Lightsail lane and core's own attach lane
     assert [r["operation"] for r in rows] == [
         "hosts.overview",
         "hosts.providers",
@@ -1282,17 +1285,16 @@ def test_a_launch_runs_the_apps_due_removal_check_before_it_counts(
 
 
 def test_both_gateway_entrypoints_start_the_lifetime_sweep():
-    """The dashboard and the API-only server each start the sweep once they own a loop."""
+    """The dashboard starts the sweep with the jobs of its start, the API-only server itself."""
     import ast
     import inspect
 
-    from kiro_crew.dashboard import server
-    from kiro_crew.dashboard.server_runtime import api_entrypoint
+    from kiro_crew.dashboard.server_runtime import api_entrypoint, start_around_tabs
 
     starters = set()
-    source = inspect.getsource(server) + "\n" + inspect.getsource(api_entrypoint)
+    source = inspect.getsource(start_around_tabs) + "\n" + inspect.getsource(api_entrypoint)
     for fn in ast.walk(ast.parse(source)):
-        if not isinstance(fn, ast.AsyncFunctionDef):
+        if not isinstance(fn, (ast.AsyncFunctionDef, ast.FunctionDef)):
             continue
         for call in ast.walk(fn):
             func = getattr(call, "func", None)
@@ -1303,7 +1305,7 @@ def test_both_gateway_entrypoints_start_the_lifetime_sweep():
                 and getattr(func.value, "id", None) == "cloud_app_hosts_sweep"
             ):
                 starters.add(fn.name)
-    assert starters == {"start_dashboard", "start_api_server"}
+    assert starters == {"_start_beside_tabs", "start_api_server"}
 
 
 def test_a_removal_that_finds_the_launch_finished_removes_the_host(
@@ -1857,7 +1859,7 @@ def test_providers_offer_no_size_while_the_limits_cannot_be_read(
 ) -> None:
     limits["cfg"] = None
     answer = _run(_sdk(state).providers())
-    assert answer and all(r["sizes"] == [] and r["default_size"] == "" for r in answer)
+    assert answer and all(r["sizes"] == [] for r in answer)
     # overview() reads the lanes through the same helper, and still answers.
     view = _run(_sdk(state).overview())
     assert view["providers"] == answer and view["limits"]["sizes"] == []

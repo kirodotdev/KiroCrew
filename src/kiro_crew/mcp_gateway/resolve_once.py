@@ -77,6 +77,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Mapping, Optional
 
+from kiro_crew import platform_compat
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.constants import KIROCREW_SPAWN_INSTANCE_ENV
 from kiro_crew.platform_compat import SIGKILL, kill_and_reap
@@ -636,7 +637,9 @@ _GROUP_REAP_SECS = 2.0
 _GROUP_REAP_PAUSE_SECS = 0.02
 
 
-def _kill_group_until_empty(pgid: int, instance: str) -> tuple[dict, dict]:
+def _kill_group_until_empty(
+    pgid: int, instance: str, *, pinned_only: bool = False
+) -> tuple[dict, dict]:
     """SIGKILL the spawn's vouched members until none is left, or the time runs out.
 
     Each pass re-reads the group, so a child forked after the previous read, or a
@@ -648,7 +651,9 @@ def _kill_group_until_empty(pgid: int, instance: str) -> tuple[dict, dict]:
     killed: dict = {}
     deadline = time.monotonic() + _GROUP_REAP_SECS
     while True:
-        vouched, signalled = signal_orphaned_spawn_group(pgid, SIGKILL, instance)
+        vouched, signalled = signal_orphaned_spawn_group(
+            pgid, SIGKILL, instance, pinned_only=pinned_only
+        )
         killed.update(signalled)
         if not vouched or time.monotonic() >= deadline:
             return vouched, killed
@@ -830,7 +835,8 @@ async def install(
         # handshake deadline, which killpg's for exactly this.
         spawn_kwargs: dict[str, Any] = dict(
             env=spawn_env,
-            start_new_session=True,
+            start_new_session=platform_compat.IS_POSIX,
+            creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,

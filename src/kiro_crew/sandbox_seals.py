@@ -12,7 +12,6 @@ import contextlib
 import errno
 import logging
 import os
-import shlex
 import stat
 import tempfile
 from pathlib import Path
@@ -28,12 +27,15 @@ from kiro_crew.sandbox_precreate import (
     _CREW_PRECREATE_READONLY_DIR_LEAVES,
     _CREW_PRECREATE_READONLY_FILE_LEAVES,
     _EMPTY_CEILING_DOCUMENT,
+    _ceiling_document,
+    _make_nested_ceiling_parent,
+    _move_into_place,
 )
 from kiro_crew.sandbox_tiers import _resolved_mate_ledger_targets
 from kiro_crew.terminal_safe import safe_terminal_line
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
 # Logged under the sandbox's name, which operator log filters, level settings
 # and the tests' caplog scopes key on.
@@ -211,6 +213,52 @@ def _default_kiro_hooks_dirs() -> list[str]:
     return list(dict.fromkeys(spellings))
 
 
+def _configured_kiro_hooks_dirs() -> list[str]:
+    """The safe seal targets for the configured hooks folder.
+
+    A setting whose text contains a ``..`` segment is rejected. For an accepted
+    setting, the reader follows links and the seal targets both its absolute written
+    spelling and, last, the resolved folder the reader validated. A fallback whose sensitive-path check could not finish
+    in time is not a rejection: its accepted path-rules result is sealed fail-closed.
+    Never raises.
+    """
+    try:
+        from kiro_crew import agent  # call time, as in _default_kiro_hooks_dirs
+        from kiro_crew.config.paths import (
+            kiro_hooks_dir_as_written,
+            kiro_hooks_dir_has_parent_segment,
+        )
+
+        # One snapshot for both forms, so a change between two reads cannot pair one
+        # setting's resolved folder with another setting's written path.
+        config = agent._load_json(agent._mc_config_path()) or {}
+        resolved = os.path.normpath(str(agent.resolved_kiro_hooks_dir(config)))
+        value = (config.get("agent") or {}).get("kiro_hooks_dir")
+        if not (isinstance(value, str) and value):
+            return []
+        if kiro_hooks_dir_has_parent_segment(value):
+            return []
+        written_path = kiro_hooks_dir_as_written(value)
+        written = str(written_path)
+        if resolved in _default_kiro_hooks_dirs() and os.path.realpath(written) != resolved:
+            # The reader also falls back when its sensitive-path check could not finish
+            # in time. Unless the same check now finds the folder sensitive, apply the
+            # reader's other path rules and seal their link-first result fail-closed.
+            from kiro_crew import security  # call time: the security package is heavy
+
+            reason = security.sensitive_path_refusal(written)
+            if reason is not None and not security.is_unverifiable_path_refusal(reason):
+                return []
+            within = agent.kiro_hooks_dir_within_path_rules(written_path)
+            if within is None:
+                return []
+            resolved = os.path.normpath(str(within))
+        return list(dict.fromkeys([written, resolved]))
+    except Exception:  # pragma: no cover - defensive; a spawn must not fail on this
+        logger.debug("could not resolve the configured hooks dir for sealing", exc_info=True)
+        return []
+
+
 def _resolved_kiro_hooks_targets() -> list[str]:
     """The user's hook registrations, sealed read-only as directories.
 
@@ -220,7 +268,9 @@ def _resolved_kiro_hooks_targets() -> list[str]:
     ``PreToolUse`` gate off from the next turn. The default spellings, each with its
     resolved path beside it for Seatbelt, which matches that one. Read stays open; only
     the person writes these, outside every sandbox. Not part of the agents targets, so
-    the delegated-workspace guard is unchanged. Never raises.
+    the delegated-workspace guard is unchanged. The configured folder
+    (:func:`_configured_kiro_hooks_dirs`) is sealed with the project files instead, so
+    it never refuses an operator write exception that holds it. Never raises.
     """
     spellings = _default_kiro_hooks_dirs()
     for spelling in tuple(spellings):
@@ -274,6 +324,7 @@ def _linked_kiro_hook_files(
     *,
     broken_names: list[str] | None = None,
     refuse_hard_links: bool = False,
+    through_links: bool = True,
 ) -> tuple[list[str], list[str], list[str]]:
     """The names outside the hooks *folders* that a hook file in them reaches by a link.
 
@@ -338,6 +389,7 @@ def _linked_kiro_hook_files(
 
     Raises :class:`SandboxCeilingUnsealable` for such a hard-linked regular file on Linux
     when *refuse_hard_links* is true. A name that cannot be read is left to the readers.
+    With *through_links* false a link in a folder is not followed, sealed or checked.
     """
     # Call-time import, so the facade's census of this module's names is unchanged.
     from kiro_crew.project_mcp_files import _sealable
@@ -488,7 +540,7 @@ def _linked_kiro_hook_files(
             try:
                 info = os.lstat(path)
                 access_path = path
-                follow_links = stat.S_ISLNK(info.st_mode)
+                follow_links = through_links and stat.S_ISLNK(info.st_mode)
                 if follow_links:
                     text = os.readlink(path)
                     written = os.path.normpath(os.path.join(folder, text))
@@ -701,20 +753,26 @@ def _broken_hook_link_seals(
     return candidates, absent
 
 
-def _materialize_kiro_hooks_dirs() -> list[str]:
-    """Create an absent default hooks directory so the Linux seal has one to bind.
+def _materialize_kiro_hooks_dirs(configured_hooks_dirs: Sequence[str] | None = None) -> list[str]:
+    """Create an absent default or configured hooks directory so the Linux seal has one to bind.
 
     The namespace launcher seals only a name that exists, and an absent hooks directory
     could be created from inside the sandbox with a hook of the agent's own in it. Only
-    the default spellings, each made 0o700 under a parent directory that exists; any
-    other existing name is left alone. A dangling link is kept, and its absent referent
-    is created (like the MCP registry's, with ``_registry_chain_end``) only when the
-    referent's parent is a real directory. Never raises, like the MCP registry: a
-    directory that cannot be created is logged and left unsealed for this spawn, and
-    the file tools stay refused on it either way.
+    the default spellings, each made 0o700 under a parent directory that exists, and the
+    configured folder; any other existing name is left alone. A dangling default link is
+    kept, and its absent referent is created (like the MCP registry's, with
+    ``_registry_chain_end``) only when the referent's parent is a real directory. The
+    configured folder, unless it is a default spelling, is made with any missing parents
+    by a walk that follows no link (``pinned_fs``), as the reader resolved and
+    validated it: never through a link it became, and never by pathname. Never raises,
+    like the MCP registry: a directory that cannot be created is logged and left
+    unsealed for this spawn, and the file tools stay refused on it either way.
+    *configured_hooks_dirs* is the configured folder as the launch already read it;
+    ``None`` reads it here.
     """
     created: list[str] = []
-    for target in _default_kiro_hooks_dirs():
+    defaults = _default_kiro_hooks_dirs()
+    for target in defaults:
         try:
             link_value = os.readlink(target)
         except OSError:
@@ -753,7 +811,51 @@ def _materialize_kiro_hooks_dirs() -> list[str]:
             )
             continue
         created.append(target)
-    return created
+    return created + _materialize_configured_kiro_hooks_dir(configured_hooks_dirs)
+
+
+def _materialize_configured_kiro_hooks_dir(configured: Sequence[str] | None = None) -> list[str]:
+    """The configured half of :func:`_materialize_kiro_hooks_dirs`, all the Seatbelt
+    launcher calls: no default folder, and nothing with the setting unset."""
+    configured = list(_configured_kiro_hooks_dirs() if configured is None else configured)
+    # Only the reader's resolved folder is made: the written spelling names the same
+    # folder through links, and resolving it again here would follow one re-pointed since.
+    if not configured or configured[-1] in _default_kiro_hooks_dirs():
+        return []
+    target = configured[-1]
+    # Anything already there is left alone, a link included: the walk below follows none.
+    if os.path.lexists(target):
+        return []
+    # Its parents may not exist yet, unlike the default's (``~/.kiro`` always does): make
+    # each missing one 0o700, so the folder is present and sealed before a sandbox could.
+    missing = [target]
+    while not os.path.lexists(os.path.dirname(missing[-1])):
+        missing.append(os.path.dirname(missing[-1]))
+    existing_parent = os.path.dirname(missing[-1])
+    if not os.path.isdir(existing_parent):
+        return []
+    # Call time: the helper servers that load this module never create a folder.
+    from kiro_crew import pinned_fs
+
+    try:
+        if not pinned_fs.supports_pinned_walk():
+            raise pinned_fs.PinnedPathRefusal("no descriptor-relative walk here")
+        # Opened in the folder above, following no link and never by pathname.
+        fd = pinned_fs.pin_parent(existing_parent, what="hooks folder", traverse_only=True)
+        try:
+            for name in reversed(missing):
+                child = pinned_fs.create_and_open_dir_at(fd, os.path.basename(name), what="hooks")
+                os.close(fd)
+                fd = child
+        finally:
+            os.close(fd)
+    except (OSError, pinned_fs.PinnedPathRefusal):
+        logger.warning(
+            "could not create %s; hooks left unsealed for this spawn",
+            safe_terminal_line(target),
+        )
+        return []
+    return [target]
 
 
 #: What an absent kiro-cli MCP registry is created with: the same "no servers" every
@@ -799,10 +901,10 @@ def _materialize_kiro_mcp_registry() -> list[str]:
     link is read once with ``readlink`` and the referent comes from that value, so no
     link screen is followed by a second resolve of the same name.
 
-    Published through ``_publish_empty_ceiling`` (a 0o600 sibling temp, then ``os.link``),
+    Published through ``_publish_empty_ceiling`` (a 0o600 sibling temp, moved into place),
     so the name appears only once the whole document is in it: a full disk, a short write
     or a kill mid-write leaves no file rather than an empty one that every later spawn
-    would skip and every reader would call corrupt. ``os.link`` never overwrites and never
+    would skip and every reader would call corrupt. That move never overwrites and never
     follows the target name, so an existing file, or a link the person put there, is
     never touched.
 
@@ -1000,12 +1102,15 @@ def _warn_unsealed_ceiling(target: str, exc: "OSError | None") -> None:
 #:   ``kirocrew stop``, with the same link hazard: a sandboxed process unlinks it and
 #:   drops a directory of its own, where the user-stop mark a stop writes is lost and
 #:   the grants it should end are kept.
+#: * ``decision-cards`` -- written and read only by the GATEWAY, same link hazard: a
+#:   sandboxed process could swap in cards the gateway then answers into a Bot's chat.
 #:
 #: So for these, a link is refused: the disposition must attach to the same name the
 #: reader uses, and following a link is exactly the gap that voids it.
 _CREW_NO_ALIAS_LEAVES: frozenset[str] = frozenset(
     {
         "crew-panels",
+        "decision-cards",
         "kept-grants",
         "member-records",
         "panel-dismissals",
@@ -1415,18 +1520,17 @@ def _require_real_file_nofollow(
 def _publish_empty_ceiling(
     target: str, parent: str, content: bytes = _EMPTY_CEILING_DOCUMENT
 ) -> bool:
-    """Write *content* (default: the empty document) to a sibling temp, then link it in.
+    """Write *content* (default: the empty document) to a temp, then move it into place.
 
-    Two steps rather than ``open(target, O_CREAT | O_EXCL)`` followed by a write,
-    because the one-step form publishes the NAME before the BYTES: a crash, a full
-    disk, or a signal in between leaves a zero-length file at the ceiling path, and
-    zero length is not valid JSON — the reader would see corrupt where this function
-    means absent. Here the target only ever appears once its content is complete.
+    Two steps rather than ``open(target, O_CREAT | O_EXCL)`` and a write: that form
+    publishes the NAME before the BYTES, so a crash, a full disk or a signal in between
+    leaves a zero-length file, which a reader refuses as corrupt. The temp is synced
+    first, so a power cut cannot do the same. The directory is not: a lost name is absent.
 
-    ``os.link`` is the publish because it is the no-clobber one: unlike ``os.replace``
-    it fails with ``EEXIST`` instead of overwriting, so a racing spawn — or an operator
-    writing the real document in the same instant — keeps its file. That is also why
-    the ``os.path.exists`` pre-check upstream is an optimisation and not the guard.
+    :func:`_move_into_place` is the publish because it is the no-clobber one: unlike
+    ``os.replace`` it fails with ``EEXIST`` instead of overwriting, so a racing spawn — or
+    an operator writing the real document in the same instant — keeps its file. That is
+    also why the ``os.path.exists`` pre-check upstream is an optimisation and not the guard.
 
     ``mkstemp`` creates the temp file 0o600 before the first byte, so no separate
     lockdown call is needed (and none may be added: a lockdown applied after content
@@ -1453,9 +1557,10 @@ def _publish_empty_ceiling(
             if written <= 0:
                 raise OSError(errno.EIO, "short write to a ceiling temp file", tmp)
             view = view[written:]
+        os.fsync(fd)
         os.close(fd)
         fd = -1
-        os.link(tmp, target)
+        _move_into_place(tmp, target)
         return True
     except OSError:
         return False
@@ -1563,8 +1668,8 @@ def _materialize_sealable_ceilings(established: list[str] | None = None) -> list
     Three states trigger it:
 
     * a **missing parent** for a ceiling path. Creating the parents would build
-      a writable ancestor the agent could rename through, so the safe answer is
-      to refuse rather than scaffold;
+      a writable ancestor the agent could rename through, so it refuses instead. The
+      one folder it does make is ``apps``, which the gateway makes at every start;
     * a **dangling symlink** squatting a ceiling path. ``os.path.exists`` follows
       symlinks, so it reads as absent to this function AND to the launcher's guard,
       while ``os.link`` refuses the name as ``EEXIST`` — the sandboxed process's write
@@ -1658,25 +1763,23 @@ def _materialize_sealable_ceilings(established: list[str] | None = None) -> list
             # whose alias would choose the container a launch hands the model credential to,
             # and ``require_unaliased_launch_state`` from ``LaunchState.load`` for the launch
             # record, whose alias would choose the stack a ``destroy --yes`` deletes.
-            # The seal is defence in depth here, not the property the design rests on.
-            #
-            # The warn still fires, because the alias really is outside the read-only bind:
-            # a silent skip would leave the log claiming a seal that another name reaches.
+            # The seal is defence in depth here. The warn still fires, because the alias
+            # really is outside the read-only bind.
             _warn_if_alias_backed(target)
             continue
+        _make_nested_ceiling_parent(target)
         if not os.path.isdir(parent):
             _warn_unsealed_ceiling_parent_missing(target, "publish")
             raise SandboxCeilingUnsealable(
                 f"cannot publish the governance ceiling {target}: its parent is "
                 "not a directory; it would stay writable inside the sandbox"
             )
-        if _publish_empty_ceiling(target, parent):
+        if _publish_empty_ceiling(target, parent, content=_ceiling_document(target)):
             created.append(target)
             _note_established(established, target)
         elif not os.path.exists(target):
             # Absent after a failed publish, so nothing won the race: the seal really
-            # did not apply. ``exists`` rather than a plumbed-through errno because the
-            # publish is two syscalls and only the OUTCOME decides whether this matters.
+            # did not apply. Only the OUTCOME decides whether this matters, not an errno.
             _warn_unsealed_ceiling(target, None)
             raise SandboxCeilingUnsealable(
                 f"cannot publish the governance ceiling {target}; it would stay writable "
@@ -1732,168 +1835,3 @@ def _warn_aliased_strict_leaves() -> None:
     """
     for leaf in _CREW_NOFOLLOW_READONLY_FILE_LEAVES:
         _warn_if_alias_backed(os.path.join(str(config_dir()), leaf))
-
-
-def require_unaliased_cloud_config() -> None:
-    """Refuse an aliased ``cloud.json`` at the point a launch consumes it.
-
-    PUBLIC, and called from ``platform.defaults.DefaultRemoteProvisionerProvider`` where the
-    saved block becomes a `FargateLaunchEngine`. That is the only place the alias matters: a
-    write through an unsealed second name picks the container image a launch runs, and the
-    task's execution role delivers the model credential into it.
-
-    Placed here rather than on the spawn path so the refusal costs one lane's launch instead
-    of every sandboxed spawn on a host whose files legitimately carry a second name. It is
-    still unconditional on CONTENT -- an agent that can write through an alias does not need
-    to swap a block it can create -- and reads no file contents, only ``lstat``.
-
-    Platform-independent, and that is why it is one function rather than a check inside each
-    launcher: the refusal is a fact about the NAME and never depended on the sealing
-    mechanism, so a per-launcher copy would only give the two platforms something to drift
-    on. Both mechanisms are name-based and neither follows a link -- a read-only bind seals a
-    mount, a Seatbelt ``deny file-write*`` matches a pathname -- so in each case the alias
-    reaches the same inode by a name the rule does not cover.
-    """
-    for leaf in _CREW_NOFOLLOW_READONLY_FILE_LEAVES:
-        _require_real_file_nofollow(
-            os.path.join(str(config_dir()), leaf),
-            harm=(
-                "choose the container image a Fargate launch runs, which is what the task's "
-                "execution role delivers the model credential into"
-            ),
-            remedy=(
-                "Make the path a lone regular file: replace a link with a regular file, or "
-                "break the extra hardlink."
-            ),
-        )
-
-
-def _delete_file_command(target: str, *, windows: "bool | None" = None) -> str:
-    """The command an operator runs to delete *target*, in the shell they are actually in.
-
-    A refusal's whole value is that the person reading it can act on it, so the remedy has to
-    be a command that exists on their box. ``rm`` is not one on Windows outside PowerShell, and
-    POSIX single quotes are not quoting characters to ``cmd`` at all -- so ``shlex.quote`` on a
-    ``C:\\...`` path produces ``rm 'C:\\Users\\...'``, which names a command they do not have,
-    quoted in a way their shell would not accept, for a file they do have.
-
-    ``del`` is the one spelling that works in both shells a Windows operator is plausibly in:
-    a ``cmd`` builtin, and a PowerShell alias for ``Remove-Item``. Double quotes are what both
-    accept, and a Windows path cannot contain ``"``, so no escaping question arises.
-
-    *windows* defaults to this host and exists as a PARAMETER so BOTH renderings are
-    exercisable from one platform. Every platform defect in this area came from the same shape:
-    a string written once, verified where it was written, and asserted as general. A default-only
-    reading of ``IS_WINDOWS`` would leave the Windows branch measurable on Windows alone, which
-    is how this one reached CI.
-    """
-    on_windows = platform_compat.IS_WINDOWS if windows is None else windows
-    if on_windows:
-        return f'del "{target}"'
-    return f"rm {shlex.quote(target)}"
-
-
-def require_unaliased_launch_state(path: str, *, fd: "int | None" = None) -> None:
-    """Refuse an alias-backed launch record at the point a command consumes its tag.
-
-    PUBLIC, and called from ``cloud.launch_state.LaunchState.load`` -- the one read every
-    tag-consuming verb goes through, and the read ``cloud destroy`` resolves its target
-    from. The harm is narrower than ``cloud.json``'s and just as unrecoverable: a write
-    through an unsealed second name puts any tag in the record, and ``cloud destroy --yes``
-    deletes the stack it names. ``cloud launch`` re-attaching to a forged tag is the same
-    substitution, quieter.
-
-    The record is sealed against agent writes on three layers already -- the file-write
-    gate, the kernel read-only seal, and pre-creation so an absent name cannot be squatted
-    -- and every one of those covers a PATH. An alias reaches the same inode by a name none
-    of them names, which is exactly the gap this refuses; the layers are what keep an agent
-    from creating the alias in the first place, and this is what stops a tag being consumed
-    from one that already exists.
-
-    Takes the path being READ rather than deriving it, so the file this checks and the file
-    the caller goes on to consume cannot be two different files.
-
-    *fd* is how the check stops being a check-then-use. Without it this ``lstat``s the NAME
-    and the caller opens that name again, so the judged inode and the consumed inode are two
-    resolutions with a window between them. ``LaunchState.load`` therefore calls this twice:
-    once by name, which is what refuses a symlinked leaf and names the remedy, and once on
-    the DESCRIPTOR the record's bytes were actually read from, after the read. The second
-    call is what ties the answer to the inode that was consumed, so content that was never
-    judged cannot be put in front of a caller by swapping the name in between.
-
-    What that does NOT close, stated because the guard's value depends on it: an alias that
-    existed EARLIER, was written through in place, and was unlinked before this read leaves a
-    lone regular file holding forged bytes, and no ``lstat`` or ``fstat`` rule can see that
-    an inode once had a second name. Closing that shape needs the tag verified through a
-    channel the sandbox cannot reach, or the unbounded verb requiring an explicit ``--tag``;
-    both are design choices for the launch lane rather than something this seam can decide.
-    So this remains one layer of several -- what it now guarantees is that the layer answers
-    about the right inode.
-
-    NOT added to :data:`_CREW_NOFOLLOW_READONLY_FILE_LEAVES`. That list is walked where a
-    spawn is prepared, so a leaf in it refuses every sandboxed spawn on a host whose files
-    legitimately carry a second name (stow, chezmoi, ``rsync --link-dest``) -- the whole box
-    for one command's exposure, and the regression a review already blocked once. The warn
-    on the spawn path stays a warn.
-    """
-    _require_real_file_nofollow(
-        path,
-        harm=(
-            "choose which stack `kirocrew cloud destroy --yes` deletes, and a deleted stack "
-            "and its data do not come back"
-        ),
-        remedy=(
-            f"Remove the aliased name with `{_delete_file_command(path)}`; `kirocrew cloud list` "
-            "finds your instance again."
-        ),
-        fd=fd,
-    )
-
-
-def require_unaliased_model_file(path: str, *, fd: int) -> None:
-    """Refuse an alias-backed loader file at the point a loader is about to trust it.
-
-    PUBLIC, and called from ``embeddings._model_file_stamp_unaliased`` before llama.cpp maps
-    the bundled GGUF, and from ``stt.models.ModelStore._verified_on_disk`` -- the single gate
-    for "there is already a usable file here", which hashes the file and then hands its PATH
-    to a native loader that reopens it. That gap is the whole exposure: a second name on the
-    same inode is a writable handle onto bytes the digest already blessed, and the ``models``
-    seal covers paths, so no mount or Seatbelt rule names the alias. The GGUF has no
-    digest at load, which makes the same alias worse rather than harmless: nothing else
-    stands between a write through it and the next load.
-
-    Takes a DESCRIPTOR and nothing else, which is what makes this a check rather than a
-    check-then-use. The judgement lands on the inode the digest was computed from, so a swap
-    at the name between the hash and this call cannot put un-judged content in front of the
-    loader. There is deliberately no by-name mode: ``O_NOFOLLOW`` on the loader's own open
-    already refuses a symlinked leaf, reported as this same exception, and the loader's own
-    walk (:func:`require_real_model_path`) is what refuses a symlink or junction at the
-    directory components above it.
-
-    Refuses the LOAD, not the spawn. The blast radius of refusing here is one model load on a
-    host whose weights carry a second name; refusing on the spawn path would cost every
-    sandboxed spawn on that host, which is the whole box for one file's exposure.
-
-    What this does NOT close: an alias that existed earlier, was written through, and was
-    unlinked before the check leaves a lone regular file holding forged bytes, and no
-    ``fstat`` rule can see that an inode once had a second name; the whisper digest catches
-    those bytes, and the GGUF has no digest at load. Nor does it see a descriptor opened
-    through such an alias and still held. The whisper verifier judges before its first read
-    and refuses an inode stamp that moves during the read, but a write through a held
-    descriptor after the hash and before the native loader reopens the path is not seen.
-    The seal and the file-write gate are what keep the agent from creating the alias at
-    all; this is what stops bytes being consumed through one that already exists.
-    """
-    _require_real_file_nofollow(
-        path,
-        harm=(
-            "replace the verified weights with bytes no digest covered, which the loader "
-            "then reopens by name and uses for every later request"
-        ),
-        remedy=(
-            "Replace the link with a plain copy: copy it to a temporary name in the same "
-            "directory, then rename that copy over this path."
-        ),
-        fd=fd,
-        subject="verified model file",
-    )

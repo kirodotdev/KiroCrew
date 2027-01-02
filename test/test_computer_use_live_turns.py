@@ -679,8 +679,7 @@ def test_a_walk_the_next_turn_overtook_is_not_its_snapshot(registry, overtaken) 
     """Also while that turn has read nothing: the model holds the indices of an older walk."""
     backend = FakeComputerUseBackend()
     svc = ComputerUseService(backend=backend, idx=SnapshotIndex())
-    seen = _walk()
-    seen.captured_at = time.monotonic()
+    seen = Snapshot(app=APP, captured_at=time.monotonic())
     svc.index.put(seen, session_key=SESSION, turn=registry.turn_of(SESSION))
 
     def slow(_app: AppRef, _req: Any) -> Any:

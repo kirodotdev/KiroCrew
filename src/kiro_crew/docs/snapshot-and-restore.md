@@ -33,7 +33,7 @@ default, the guard also checks the default (5476, or `KIROCREW_PORT` as read whe
 the command started), so a gateway still on the default port is seen too. Pass
 `--force` only if you know the gateway on those ports is not this instance.
 
-Both commands refuse to run on a platform that cannot open a directory relative to a file descriptor, because every component would then be re-opened by name and an ancestor swapped mid-walk could redirect the copy into a credential store. `--allow-unpinned-staging` accepts that by-name traversal instead; a snapshot taken that way records the weaker staging mode in its `MANIFEST.json`.
+Both commands refuse to run on a platform that cannot open a directory relative to a file descriptor, Windows for one, because every component would then be re-opened by name and an ancestor swapped mid-walk could redirect the copy into a credential store. `--allow-unpinned-staging` accepts that by-name traversal instead; a snapshot taken that way records the weaker staging mode in its `MANIFEST.json`.
 
 ### Installs larger than 4 GiB
 
@@ -70,7 +70,9 @@ declares more than the free space where it extracts.
 | members | `members/` directory: each Bot's `briefing.md` and Dashboard tab — `--mode replace` only |
 | app-data | each installed app's `apps/<name>/data/` folder (its items, settings and records; not the app's code) — an app the target has not installed keeps its folder until it is. A data folder holding files Kiro Crew hides from its agents (AWS Control's, a folder with an app's declared credential files) is not carried and a restore leaves it as it is; copy it by hand |
 | named-workspaces | named workspace folders at `workspace-<name>/` in the data home — **opt-in**: only when `--components` names it |
+| *(not included)* | the tools, MCP servers and skills each Bot was given, in `~/.kiro/mates/` — set them again for each Bot, see below |
 | *(not included)* | a named workspace folder placed anywhere else (an absolute `dir`, or a relative one not named `workspace-<name>`) — copy by hand, see below |
+| *(not included)* | chat history and the wake-ups set in chats — set the wake-ups again on the new machine |
 
 **Named workspace folders ride only when you ask.** A workspace made with `kirocrew
 workspace create <name>` keeps its files in `workspace-<name>/` under the data home. One
@@ -114,6 +116,20 @@ No component carries chat history (`sessions/*.jsonl`, the dashboard's chats).
 Creating a bundle that carries `config` prints a notice that chat history is not
 in it, while the source machine is still there, and restoring `config` prints a
 warning that chats from the source machine will not appear.
+
+No component carries what you gave each Bot either: its own tools, MCP servers and skills
+are files in `~/.kiro/mates/`, outside the data home. On another machine the restored Bots
+come back without them, and without the record of the approvals you took back. Set both
+again for each Bot. Do not copy the folder by hand: its files name the data home they were
+made for, and a Bot under another data home then refuses to save a change.
+
+Both commands say so when `config`, which carries the Bots themselves, is in the bundle or
+the restore.
+
+No component carries webhook connections, their tokens or your watches (`webhooks/`),
+and both commands say so too. On a new machine make the connections and watches again,
+and give each program that posts to a connection its new token, and its new signing
+secret if the connection asks for signatures.
 
 A chat an app's schedule opened belongs to that app and schedule, by name, so the
 same schedule reaches it on another machine where the app's install gave it a new id.
@@ -302,6 +318,12 @@ When it is on:
 - Only the OUTBOUND copy is rewritten. The local archive is never touched: it sits on the
   machine that already holds these secrets, and redacting it would damage the only copy
   that restores complete.
+- Some files also lose values by their kind: a credential column of a `.csv` or `.tsv` file,
+  a credential member of a `.json` file (`auth` only inside `auths`), and the password of a
+  `.pgpass` or `pgpass.conf` line. A file of page texts with `"password": "Password"` loses
+  that word in the copy. In a file of `name,value` lines without a header, the names on other
+  lines can be masked too, and a header below a comment line is not seen. Redaction is a
+  pattern match, so a value in some other shape or file can still ride.
 - Databases are rewritten value-by-value through SQL rather than over their bytes, and
   every outbound database is rebuilt afterwards so no old value survives in page slack.
 - A Python cache file (`.pyc`) is left out when its script stands beside its folder. It
@@ -377,8 +399,7 @@ component was being replaced.
 
 A replace keeps this install's live `config.json`, `config.local.json` and
 `hooks.json` unless you pass `--include-config`, because a running gateway applies
-them within seconds (`agent.approval_mode`, `agent.jail` and
-`agent.dangerously_skip_permissions` need a restart). The command prints which of the
+them within seconds (`agent.jail` needs a restart). The command prints which of the
 three it kept; `--dry-run` prints the same notice. A file that does not exist yet is
 still installed from the bundle, and the notice names it, except `config.local.json`
 while `config.json` is kept: that overlay outranks `config.json`, so the notice names it
@@ -646,6 +667,11 @@ whose bucket held it.
 Other `.db` files inside a restored folder are only checked when they open as a
 database at all, so a file that was never SQLite — a Windows `Thumbs.db`, say —
 does not block a restore.
+
+On Windows a file that names one of the databases above in another case, such as
+`workspace/knowledge/KNOWLEDGE.DB` or `memory_stores/Alpha/memory.db`, is checked
+as that database, because Windows opens it under that name. On Linux and macOS
+only the lower-case name is checked this way.
 
 `merge` mode validates its own source before importing rows and skips a component
 whose incoming database is unsound, rather than failing the whole command: a merge

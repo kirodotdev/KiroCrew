@@ -309,6 +309,148 @@ all of them.
 If nothing is left, leave the slot empty. An empty `description` is better than
 a filler sentence.
 
+#### Settings pages: a name and a control
+
+A Settings page is stricter than the rest of the app. A person comes to change
+one thing, so the page shows names, controls and states, and the guide explains.
+
+- **Count what is visible before the reader opens or points at anything**, on
+  the page and in each group, before and after a change. Text from an info icon
+  goes to the guide, not onto the row, so no group gets longer. The one exception
+  is a consequence (the fourth point) that was not visible before.
+- **A row is a name and a control.** A good name needs no description. When a
+  row seems to need one, first try a better name ("Show words while I speak", not
+  "Streaming" and a line).
+- **A description is one line of about 10 words**, only where the name cannot
+  say it, in the person's words. No internals and no list of exceptions.
+- **What costs money, sends data out, deletes something or lowers protection is
+  that line.** It stays visible at the control where the person decides, never in
+  a tip, and only while it is true: a line about one provider shows while that
+  provider is picked.
+- **A choice of modes that changes protection** (an approval mode, which browser
+  the agent uses) shows one short line per option inside the open menu
+  (`optionSublines`), not on the page.
+- **An info icon is only for a choice that costs something when it is wrong**, in
+  one sentence. It is not where a cut paragraph goes: the guide is.
+- **One "Learn more" (`SettingsLearnMore`) at the foot of the page** opens the
+  guide in `src/kiro_crew/docs/`. What leaves the page is in the guide first.
+- **A state is one or two words** ("On", "Ready", "Needs sign-in"). An error says
+  what to do next.
+- **Options few people can judge sit in one closed group** ("More", "Advanced").
+  So do readings that only answer "why is it slow".
+
+Where question 2 above says to move an explanation to `hint`, a Settings page
+moves it to the guide unless the fourth or fifth point applies.
+
+#### How to write UI text
+
+For anyone who writes text that users see on a screen: buttons, settings, tips, empty pages, notifications, confirmations and errors. AI agents follow it too.
+
+The examples come from Kiro Crew. "Before" is the text we started from, and "After" is the better one.
+
+##### Before you write
+
+**Know the situation.** Answer these first. If you can't, look at the product before you write.
+
+- Who sees this text: everyone, or only a few users? What did they just do?
+- In which situations does it show?
+- What can users do next, in each situation?
+
+Then write for the users who really see it. Example: a note that shows only to users who edited a settings file may name that file. Most other texts shouldn't.
+
+**Ask if the text is needed at all.** Removing it is often the best edit.
+
+- Before: "Finish the sign-in in a browser on this computer." on a sign-in form.
+- After: no text.
+- Why: It was noise for most users, and an error already explains the problem to the few it affects.
+
+**Know when words aren't enough.** If you need a long explanation, or a text can't be true in every situation, the product may need to change. Say so, instead of writing around it.
+
+##### Write the text
+
+**1. Use the shortest, clearest wording.** Remove every word that doesn't help users understand or act. Don't say what users will see anyway after the next click.
+
+- Where: a line in the list of chats, when a message ended with an error.
+- Before: "Turn interrupted · Resume"
+- After: "Message failed"
+- Why: Users open the chat to see what happened, and the details are there.
+
+**2. Start with what users already know.** Use familiar words and the names on the screen. Leave out how the product works inside. Introduce a new concept only if users need it here, and explain it in a few words the first time.
+
+- Where: a file that users open and edit.
+- Before: "Only part of this file was loaded (it could not be read as UTF-8 and some characters were replaced). It can't be saved over the file on disk."
+- After: "You can't save changes to this file because some of its characters couldn't be read."
+- Why: Users know files, characters and saving. Most don't know UTF-8.
+
+**If users don't need a name for something, don't give it one.**
+
+- Where: a notification about a reminder that was due while its chat was closed.
+- Before: "Wake-up waiting in 'Team lunch'"
+- After: "Open 'Team lunch' to continue"
+- Why: "Wake-up" is a word from inside the product. Users only need to know what to do.
+
+**3. Make the text fit this place and moment.** For a simple action, say only the result. If something continues on another page, window or app, say what is done and what is left.
+
+- Before: "Sign-in approved. You can close this window and go back to Kiro Crew."
+- After: "Your company account is confirmed. You can close this window and go back to Kiro Crew to finish signing in."
+- Why: "Sign-in approved" sounds finished, but one step is left.
+
+**If a text stays on the screen, it must still be true later.** "Trying once more…" is wrong as soon as the retry is over. Such a text should change or go away.
+
+**4. Say each thing once.** Read the whole screen first. Repeat something only for a reason.
+
+- Before: one settings row explained the Claude Code sign-in in four places.
+- After: once, at the top of the row.
+
+**5. Be exact, and true every time the text shows.** State a cause only if you are sure. Don't use one vague error for many problems.
+
+- Before: "Your organization's security settings are blocking Kiro."
+- After: "Your message failed because your organization's security rules don't allow this connection to Kiro."
+- Why: "Blocking Kiro" doesn't say what is blocked. It sounds as if nothing works.
+
+Also:
+- **Say everything users will lose** when they are about to delete something. "Programs that use this connection won't be able to send messages anymore. Any messages they sent that the agent hasn't read yet will be deleted. This can't be undone."
+- **Don't write "it" or "this" if users can't tell what you mean.** In "It comes when you open the chat", nobody knows what "it" is.
+- **Say whose thing it is** when two products are on one screen: "If Claude Code's Auto mode is on…", not "In Auto mode…".
+
+**6. Give a next step that users can take from here.** Name the step: "try again", not "next steps". Put what users can do alone first. Mention an admin last, and only if they may have one.
+
+- Where: the settings page of a messaging channel that the organization turned off.
+- Before: "Your organization's security policy disables this channel. Its settings are unavailable and any configuration here would not take effect."
+- After: "You can't set up Discord because your organization turned it off. Use a different channel, or ask your admin to turn it on."
+
+**Check that the step really helps.** "Choose another way to sign in" is no help if the other ways don't work for these users. Name the one that does.
+
+**7. Speak to the user who is reading.** Say "you". If only some users can do something, say when it applies to them.
+
+- Before: "The Crew's owner can also do this in the Terminal panel here, if it's turned on."
+- After: "If you have access to this Crew's Terminal panel, you can run it there."
+
+**8. Start an error with what the user was trying to do.** Then say why it failed, if you are sure, and what to do next.
+
+- After: "Your message failed because your Kiro profile is no longer available. Choose another profile, then press Retry."
+
+**9. Make buttons and choices say what will happen.**
+
+- Where: buttons under a bot's notification that decide how later ones arrive.
+- Before: "Next time: Sooner | Later | Not needed"
+- After: "Next time, for notifications like this: Alert me | Show quietly | Hide"
+- Why: "Sooner" and "Later" sound like a time, but the time never changes.
+
+Also:
+- **Use the same word on the button and in the text.** If the button says "Retry", the text says "press Retry".
+- **Use the word the product already uses most.** Most of our buttons say "Retry", so a new one doesn't say "Try again".
+- **Say where a value comes from** if users can't see it: "Default (Kiro Agent)", "Inherited from config.json (Claude Code)".
+
+**10. Change texts that belong together.** A button, the line that confirms it, its setting and its tip use the same words. If you change one, change them all.
+
+##### Check the text
+
+1. **Look at it on the real screen,** in every situation where it shows.
+2. **Ask someone who hasn't seen it before,** and show them only the screen. Can they say what happened and what to do now? If not, rewrite it.
+
+#### Show, don't describe: the layout
+
 The layout follows the same rule:
 
 - **One job, one control.** A surface does not offer two controls for one job.
@@ -323,9 +465,11 @@ The layout follows the same rule:
   ("Last checked 5 min ago") only on a surface whose result it describes.
 
 `src/i18n/uiCopyLength.test.ts` fails when an English catalog value is longer
-than 40 words and is not in `src/i18n/uiCopyLength.baseline.json`. The baseline
-lists the values that were already longer, and it only shrinks. Delete a key
-from the baseline when its value is gone or is 40 words or fewer. Never add a
+than 40 words, or longer than 20 on a Settings page (`pages.settings.*` and
+`desktopAgent.card.*`), and is not in `src/i18n/uiCopyLength.baseline.json`,
+which has one list per cap. The lists hold the values that were already longer,
+and they only shrink. Delete a key from a list when its value is gone or is
+within that cap. Never add a
 key. When an edit renames a baselined key, bring that value under the cap. Move
 optional background to a doc, and keep what must stay visible on the screen.
 Text that goes to an agent instead of a reader is exempt: a schedule preset's
@@ -347,10 +491,11 @@ and every other concern has one owner under `components/markdown/`.
 | Owner | Holds |
 |---|---|
 | `MarkdownRenderer.tsx` | the ordered remark and rehype chains, and the parser built from them that the source repairs read (`AUTOLINK_PARSER`); `MD_COMPONENTS`, the element-to-renderer map, with the fence `code` override and the link overrides `MdAnchor` / `MdParagraph`; the per-block source passes and their order (`MarkdownBlock`); fence dispatch (`BlockRenderer`); the root component and its providers |
-| `markdown/remarkBase.ts` | the parse-side remark plugins (`REMARK_BASE_PLUGINS`: depth bound, CJK-friendly emphasis, GFM, CJK-friendly strikethrough, in that order) that the renderer and the rich-text copy share |
+| `markdown/remarkBase.ts` | the parse-side remark plugins (`REMARK_BASE_PLUGINS`: depth bound, CJK-friendly emphasis, GFM, CJK-friendly strikethrough, GFM alert callouts, in that order) that the renderer and the rich-text copy share; `REMARK_SOURCE_PLUGINS` is the same list without the callout pass, for the processors that write Markdown back out and for `PeerMarkdown`, which keeps a `> [!NOTE]` quote a quote |
 | `markdown/contexts.ts` | every context the pipeline's modules share, each created once; the facade re-exports the six public ones (`MediaApprovedCtx` stays private to `markdown/remoteMedia.tsx`, which both provides and reads it) |
 | `markdown/linkTargets.ts`, `markdown/pathReferences.ts` | what a link or code span points at: artifact routes, unfurl eligibility, open sessions, sidebar folder paths (folder-chip resolution); path candidates, `file:line` suffixes, probe resolution and activation |
 | `markdown/linkAddressTip.tsx` | a link's address bubble: which links show their address (`linkAddress`), the hover pause, and stepping aside for an app's link-preview card |
+| `markdown/filePeek.tsx`, `markdown/filePeekRead.ts` | a file link's hover peek, behind `dashboard.feature_previews.link_peeks`: the hover panel (opens on a resting mouse or keyboard focus, never on a press; the pointer can cross into it), the lines around the `:line` reference as plain text with the path as footer, and the one windowed `/api/file-read` behind it (`filePeekWindow`, the react-query key and the read's deadline) |
 | `markdown/sanitize.ts` | the tag and attribute allowlist (`rehypeSanitize`) and `remarkVerbatimUnknownTags` |
 | `markdown/contentDirection.ts` | semantic direction for sanitized prose and technical text, and direction/language attributes forwarded by styled overrides |
 | `markdown/treeTransforms.ts` | fenced-code marking, block unwrapping, soft breaks, source positions, position-stable root keys |
@@ -433,6 +578,7 @@ so the panel's effects keep one order.
 | `useMarkdownPanelFileState.ts` | the file's knowledge-library and artifact-library state |
 | `MarkdownPanelBody.tsx` | the body's blocks: comment hint, missing-file banner, empty-diff notice, diff view, comment overlay, find bar |
 | `markdownPanelSourcePos.ts` | where a selection sits in the source (`resolveSourcePos`, `findCoords`) |
+| `markdownPanelFrontmatterAnchor.ts` | where a comment sits relative to the frontmatter strip: the part (and the strip field) a new comment records, and where a saved comment's quote is found again |
 | `useMarkdownPanelFind.ts` | the CSS Custom Highlight registry and preview find (Cmd+F) |
 | `useMarkdownPanelDisk.ts` | the disk truth (the panel's reads, the catch-up latch, the watch, the missing-file retry, the last-copy rescue) and the working-tree diff against HEAD |
 | `useImageBoxComments.tsx` | image box comments: the box draft and its typed text (`useImageBoxDraft`), and the host the rendered images read plus the box composer (`useImageBoxHost`) |
@@ -766,7 +912,9 @@ prose enters its tree only through `rehype-raw`. In the chain
 the two passes between `rehype-raw` and `rehypeSanitize` only mark and restructure
 the tree; they add no attribute the sanitizer would not judge. Every pass that injects
 elements of its own (the streaming effects, the redaction markers, the stable
-root keys) is appended after sanitize. Two fences take other paths: a widget
+root keys) is appended after sanitize. In a person's own message (`renderUserContent`) no raw
+HTML reaches that chain: `remarkLiteralHtml` turns it into the text that was
+typed. Two fences take other paths: a widget
 renders in `WidgetFrame`'s sandboxed iframe, and `MermaidBlock` inserts the SVG
 mermaid drew under `securityLevel: 'strict'`. The allowlist and the verbatim pass
 below live in `components/markdown/sanitize.ts`; the facade re-exports both, so a
@@ -923,6 +1071,35 @@ Query keys are arrays whose first element names the resource, kebab-case:
 `['mcp-servers']`, `['agents-installed']`, `['agent-detail', name]`. Append the
 parameters a fetch varies on, so a stale entry cannot serve a different subject.
 
+Reads take turns at the read gate (`src/api/readGate.ts`), so they cannot hold every
+connection a send needs. The read that fills what a person just opened goes ahead of
+the background re-reads: write the `queryFn` of a page's or a panel's own list as
+`ctx => frontUntilRead(ctx, () => api.things())`, which fronts the read until the query
+holds data and puts every re-read under it in the ordinary line. A list drawn in
+folders fronts its folder read too, or the rows are drawn flat and then regrouped. A
+read that only decorates rows already on screen waits for them instead
+(`pages/chat/page/transcriptPainted.ts`). A module that calls the browser's own `fetch`
+for a `GET` takes no place at the gate: use the transport, or `gatedRead`.
+
+A load of the chat page puts the session list and the open chat on screen before
+anything else is asked (`src/lib/firstScreen.ts`): meanwhile the gate keeps back every read
+that is not marked `asFirstScreenRead`. While the gateway is still starting no other read would
+be answered, and it would take the connection of a chat the person opens. Mark one only if that
+screen is wrong without it. A `withDeadline` around a read that is kept back starts when the read
+goes out.
+A layer nobody can use before then mounts inside `AfterFirstScreen`.
+
+A request about a chat that a starting gateway has not brought back yet is answered
+`409 session_loading`. The transport asks again for up to a minute, a read by itself and the
+changes to one chat in the order they were made (`src/api/sessionLoading.ts`; session.md
+"Requests naming a tab the startup restore still owes"), so a caller keeps its skeleton or its
+optimistic row, does not retry, and takes a rejection as final. An approval and an approval
+mode are asked once; a caller whose address does not say it carries one sends it inside
+`askedOnce`, and so does a read whose caller would rather go on without the answer. A query
+that reads a chat, or every chat, hands its `signal` to the read
+(`queryFn: ({ signal }) => api.sessionSummary(slot, signal)`): without it the read is asked
+again after the last reader has left, and holds back the reads of the page they are on.
+
 Real-time updates arrive on a single WebSocket at `/api/ws`, read through
 `useWebSocket`, which reconnects with capped exponential backoff (1s doubling to a
 10s ceiling) and re-fetches state through Redux on reconnect instead of reloading
@@ -1027,6 +1204,13 @@ What a merge has to hold:
   shared `jsonEqual` (`utils/structuralEqual.ts`) rather than writing a second
   comparator — it already holds both properties, and a private copy is a second
   set of guarantees to keep in sync.
+- **Pay for an unchanged row once.** A delta hands on the rows it did not change
+  as the same objects, so remember by that object the row it is shown as: a list
+  with one new row then copies and compares one (`store/dashboard/listRows.ts`).
+  When only one of two writers sends a field, its empty value stays off the row
+  (`owner_drafting: false`), or each writer's list changes every row back. Its
+  other values stay on, because a reader can compare every field of a row
+  (`useLaunchedDraftDiscard`).
 
 `applySlots` in `dashboardSlice.ts` is the reference implementation, driving both
 authoritative writers (`sseSlots` and the `fetchSlots` refetch);
@@ -1041,7 +1225,7 @@ than a counterexample: `sseStatus` replaces `state.status` as a whole object tha
 several panels subscribe to entirely. Converting it is worthwhile but is its own
 change: its consumers need narrowing first, or the merge buys nothing.
 
-Four habits belong to the same concern:
+Five habits belong to the same concern:
 
 - **Subscribe narrowly.** A selector returning a whole map re-renders its
   component on any write to any member; pass `shallowEqual` when the component
@@ -1070,6 +1254,10 @@ Four habits belong to the same concern:
 - **Pass a memoized row only what it reads.** A row behind `memo` re-renders
   whenever any prop changes, so a host value the row ignores is not passed at
   all.
+- **Find a row by its key in the index.** `slotRowByKey` (`src/store/slotIndex.ts`)
+  answers in a selector, and `slotDraftByKey` beside it in a reducer, where a
+  `find` makes a draft of every row it passes. A frame can name every row, and a
+  scan for each is the square of the list.
 
 ## Animations
 

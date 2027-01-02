@@ -1,5 +1,6 @@
 ---
 title: Knowledge sources for one bot, next to the Global library every bot reads
+summary: "Accepted 2026-12-17 by maintainer bolichen97 in [the sign-off on #55012](https://github.com/kirodotdev/KiroCrew/pull/55012). Nothing built: [#53649](https://github.com/kirodotdev/KiroCrew/pull/53649) is open, not merged. A knowledge source is for Global (every bot) or one bot; the gateway reads the caller's bot from its session and every read path returns Global plus that bot's own. Answers [#53268](https://github.com/kirodotdev/KiroCrew/issues/53268). Verified at `c97315ecdd`."
 status: accepted
 author: the owner
 created: 2026-12-15

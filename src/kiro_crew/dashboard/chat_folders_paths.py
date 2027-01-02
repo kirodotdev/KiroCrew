@@ -27,10 +27,11 @@ from kiro_crew.hooks import (
     _share_of,
     is_unc_shape,
     unc_probe_allowed,
+    unc_root_refused,
     validate_file_path,
 )
 from kiro_crew.sandbox import voice_runtime_workspace_conflict
-from kiro_crew.sandbox_probe import is_wsl
+from kiro_crew.sandbox_probe import is_docker_container, is_wsl
 from kiro_crew.security import canonical_path_refusal, is_unverifiable_path_refusal
 from kiro_crew.sel import sel
 
@@ -38,6 +39,14 @@ logger = logging.getLogger("kiro_crew.dashboard.chat_folders")
 
 _WSL_SHARE = re.compile(r"\\\\(?:wsl\.localhost|wsl\$)\\([^\\]+)(\\.*)?", re.IGNORECASE)
 _DRIVE = re.compile(r"([A-Za-z]):(\\.*)?")
+
+
+def _wsl_interop() -> bool:
+    """Whether WSL interop runs here: a WSL distro has it, a plain container does not."""
+    return bool(os.environ.get("WSL_INTEROP")) or any(
+        os.path.exists(f"/proc/sys/fs/binfmt_misc/{name}")
+        for name in ("WSLInterop", "WSLInterop-late")
+    )
 
 
 def wsl_spelling_hint(raw: str) -> str:
@@ -48,15 +57,18 @@ def wsl_spelling_hint(raw: str) -> str:
     ``\\\\wsl$\\<distro>\\...`` or ``D:\\...``. Lexical: nothing is resolved or
     accepted here, the caller still refuses the text, and the person retries with
     the spelling named. A share of another distro names no folder this gateway
-    can see, so it gets no hint.
+    can see, so it gets no hint. A container on a WSL 2 kernel reads as WSL
+    through ``/proc/version`` but is no WSL distro and has no ``/mnt/<drive>``,
+    so it gets no hint either, unless WSL interop is there (a distro imported
+    from a ``docker export`` keeps ``/.dockerenv``).
     """
-    if not raw or not is_wsl():
+    if not raw or not is_wsl() or (is_docker_container() and not _wsl_interop()):
         return ""
     text = raw.strip().replace("/", "\\")
     share = _WSL_SHARE.fullmatch(text)
     if share:
         distro = os.environ.get("WSL_DISTRO_NAME", "")
-        if distro and share.group(1).casefold() != distro.casefold():
+        if not distro or share.group(1).casefold() != distro.casefold():
             return ""
         linux = (share.group(2) or "\\").replace("\\", "/")
     else:
@@ -137,10 +149,22 @@ def _drive_spelling(raw: str) -> str | None:
         return None
     for drive, remote in _mapped_drives().items():
         linked = ntpath.normpath(remote).rstrip("\\").split("\\")
-        head = parts[: len(linked)]
-        if [ntpath.normcase(p) for p in head] == [ntpath.normcase(p) for p in linked]:
+        if _comparable(parts[: len(linked)]) == _comparable(linked):
             return drive + "\\" + "\\".join(parts[len(linked) :])
     return None
+
+
+def _comparable(parts: list[str]) -> list[str]:
+    r"""The components of a share path as :func:`_drive_spelling` compares them.
+
+    ``\\wsl$`` and ``\\wsl.localhost`` name one host, and folders inside a WSL
+    distro differ by case, so below the distro the case is kept.
+    """
+    exact = len(parts)
+    if parts[2:3] and parts[2].lower() in ("wsl.localhost", "wsl$"):
+        parts = [*parts[:2], "wsl.localhost", *parts[3:]]
+        exact = 4
+    return [ntpath.normcase(p) for p in parts[:exact]] + parts[exact:]
 
 
 def _resolve_project_dir(raw: str) -> tuple[str, str | None]:
@@ -177,6 +201,23 @@ def _share_as_drive(raw: str) -> str:
     if os.name == "nt" and is_unc_shape(raw) and not unc_probe_allowed(raw):
         return _drive_spelling(raw) or raw
     return raw
+
+
+def _wsl_share_without_drive(raw: str) -> bool:
+    r"""Whether *raw* is a WSL distro folder the project gate admits and the file gate refuses.
+
+    On Windows ``hooks.unc_root_refused`` admits ``\\wsl.localhost\<distro>\...`` and
+    ``\\wsl$\<distro>\...`` as a project, while ``validate_file_path`` refuses them as a
+    share unless a drive letter is linked to them (:func:`_share_as_drive`). Lexical:
+    nothing is opened, and a caller told ``True`` still may not read there.
+    """
+    if os.name != "nt" or unc_root_refused(raw) or unc_probe_allowed(raw):
+        return False
+    try:
+        text = ntpath.normpath(raw)
+    except ValueError:  # a NUL byte in the path
+        return False
+    return bool(_WSL_SHARE.fullmatch(text)) and _drive_spelling(raw) is None
 
 
 def _with_hint(refusal: str, hint: str) -> str:

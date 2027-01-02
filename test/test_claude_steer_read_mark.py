@@ -1125,3 +1125,25 @@ async def test_a_question_asked_after_the_message_was_read_stays_open(chat) -> N
         for c in chat.state.clear_question_pending.call_args_list
         if c.kwargs == {"blocking": False}
     ] == []
+
+
+@pytest.mark.asyncio
+async def test_a_decision_cards_steered_answer_reads_consumed_and_counts_as_delivered(chat) -> None:
+    """A card's answer steered on claude reaches ``consumed``, the one state that settles a card."""
+    from kiro_crew.dashboard.decision_cards_delivery import _reached_the_turn
+
+    marks = {"decisionCardId": "c" * 32, "decisionCardOpen": "o1"}
+    send = asyncio.ensure_future(
+        steer_into_running_turn(chat.state, chat.slot, TEXT, user_origin=True, card_meta=marks)
+    )
+    [steer_id] = await async_wait_until(chat.wire.steering_ids)
+    chat.wire.feed({"jsonrpc": "2.0", "id": steer_id, "result": {"outcome": "injected"}})
+    assert await await_until(send, what="the send") == STEER_STEERED
+    assert not _reached_the_turn(_steer_row(chat.slot)["meta"])
+
+    chat.wire.feed(CYCLE_RESULT, _text("On it."))
+    await chat.wire.seen(EVENT_TEXT_CHUNK)
+    await async_wait_until(lambda: _steer_row(chat.slot)["meta"]["steerState"] == "consumed")
+    meta = _steer_row(chat.slot)["meta"]
+    assert {k: meta.get(k) for k in marks} == marks
+    assert _reached_the_turn(meta)

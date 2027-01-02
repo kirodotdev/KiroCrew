@@ -200,3 +200,33 @@ async def test_a_form_whose_controls_are_named_like_a_shadow_root_stops_no_reade
         assert read["ok"] and "Go" in read["content"]
         assert SECRET not in json.dumps([outline, read])
         assert (await tab.js(f"({_overlay_namer()})(document.querySelector('.t'))")) == ""
+
+
+BOXES = {
+    '<input type="checkbox" role="switch" checked aria-label="Box">': (True, "true"),
+    '<input type="checkbox" role="switch" aria-label="Box">': (False, "false"),
+    '<input type="checkbox" role="switch" aria-checked="true" aria-label="Box">': (
+        False,
+        "false",
+    ),
+    '<input type="checkbox" checked aria-label="Box">': (True, "true"),
+    '<div role="checkbox" tabindex="0" aria-checked="true">Box</div>': (True, "true"),
+    '<div role="switch" tabindex="0" aria-checked="true">Box</div>': (True, "true"),
+    '<input type="button" role="switch" aria-checked="true" value="Box">': (True, "true"),
+    '<div role="switch" tabindex="0" aria-checked="false">Box</div>': (
+        False,
+        "false",
+    ),
+}
+
+
+@pytest.mark.parametrize("html", BOXES)
+async def test_a_switch_that_is_on_says_so(
+    tmp_path: Path, ports: tuple[int, int], html: str  # noqa: F811
+) -> None:
+    """A native check box with the role of a switch read as off, whatever it was."""
+    async with _tab(tmp_path) as tab:
+        await tab.open(_url(ports, "top", html), 0)
+        [line] = (await ops.run_op("snapshot", {}, tab.ctx))["snapshot"].splitlines()
+        [row] = (await ops._page(tab.ctx, "observe", {"table": True}))["elements"]
+        assert ("[checked]" in line, row.get("checked")) == BOXES[html], line

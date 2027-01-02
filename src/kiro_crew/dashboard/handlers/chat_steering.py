@@ -114,8 +114,10 @@ def _plan_blocking(
         _redact_meta,
         list_steering_blocking,
     )
+    from kiro_crew.steering_budget import loader_budget_omitted
+    from kiro_crew.steering_off import honoured_for as steering_off_honoured
     from kiro_crew.steering_off import steering_off_for
-    from kiro_crew.steering_plan import chat_steering_plan
+    from kiro_crew.steering_plan import chat_steering_plan, claude_user_memory_files
 
     # A crewmate's essentials envelope decides the steering of every chat whose turns
     # carry it: its DM (``prompt_assembly``'s ``member=``), and any chat a crewmate owns.
@@ -172,30 +174,45 @@ def _plan_blocking(
         if user_memory_loaded is None
         else claude_loaded_user_files(provider_type, project, user_memory_loaded=user_memory_loaded)
     )
+    documents = list(
+        steering_resource_documents(
+            project,
+            harness_reads_agents_md=harness_reads_agents_md(
+                provider_type, project, loads_project_memory=loads_project_memory
+            ),
+            claude_memory=crew_loads_claude_memory(
+                provider_type, project, loads_project_memory=loads_project_memory
+            ),
+            claude_local_memory=crew_loads_claude_local_memory(
+                provider_type, project, local_memory_held=local_memory_held
+            ),
+        )
+        if ctx.acp_driver.crew_loads_spec_steering(provider_type)
+        else ()
+    )
     loader = [
         (_redact_meta(_display_path(path)), resolved, body is not None)
-        for path, resolved, body in (
-            steering_resource_documents(
-                project,
-                harness_reads_agents_md=harness_reads_agents_md(
-                    provider_type, project, loads_project_memory=loads_project_memory
-                ),
-                claude_memory=crew_loads_claude_memory(
-                    provider_type, project, loads_project_memory=loads_project_memory
-                ),
-                claude_local_memory=crew_loads_claude_local_memory(
-                    provider_type, project, local_memory_held=local_memory_held
-                ),
-            )
-            if ctx.acp_driver.crew_loads_spec_steering(provider_type)
-            else ()
-        )
+        for path, resolved, body in documents
     ]
+    # The budget the turn's load applies, over the documents it sends: without the
+    # files this chat switched off (where honoured) and those the harness loads. With
+    # no session yet, those are the user rules a session starting now would load,
+    # the same prediction the plan makes.
+    honoured = steering_off_honoured(provider_type)
+    native = (
+        harness_loaded
+        if harness_loaded is not None
+        else (claude_user_memory_files(project) if honoured else frozenset())
+    )
+    loader_omitted = loader_budget_omitted(
+        documents, [*(steering_off if honoured else ()), *native]
+    )
     return chat_steering_plan(
         listed=listed,
         folder_documents=folder,
         folder_cut=folder_cut,
         loader_documents=loader,
+        loader_omitted=loader_omitted,
         folder_resolved=folder_resolved,
         steering_off=steering_off,
         provider_type=provider_type,

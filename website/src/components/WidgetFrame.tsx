@@ -11,6 +11,7 @@ import { isRelayedPane, withoutPaneBase } from '../lib/basePath'
 import { analyzeWidgetComplexity } from '../lib/widgetComplexity'
 import { useWidgetArtifact, WidgetArtifactTitle, WidgetStarButton } from './WidgetArtifact'
 import ErrorNotice from './ErrorNotice'
+import StatusNotice from './StatusNotice'
 import { isDesktopAppPane } from '../lib/hostRelay'
 import { openPopout as openArtifactPopout } from '../utils/artifactPopout'
 
@@ -22,14 +23,12 @@ import { useFrameLinkBridge } from '../hooks/useFrameLinkBridge'
 import { blockedLinkFor, type BlockedLink } from './blockedLinkRecords'
 import { useSilentLoadWatch } from '../hooks/useSilentLoadWatch'
 import { useNearViewport } from '../hooks/useNearViewport'
-import { sliceCodePoints } from '../utils/codePoints'
+import { useWidgetKit } from '../hooks/useWidgetKit'
+import { htmlUsesKit } from '../lib/widgetKit'
+import { offerWidgetAction } from '../lib/widgetAction'
+import { htmlNamesIcons, useWidgetIconInliner } from '../hooks/useWidgetIconInliner'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
 
-// Upper bound on the text a single widget action may pre-fill into the
-// composer. A malicious LLM-emitted <script> can postMessage
-// directly, so cap the dispatched text to keep it reviewable and prevent a
-// widget from stuffing the composer with an oversized payload.
-const MAX_WIDGET_ACTION_TEXT = 4000
 // Height shrinks are deferred this long. A reload / Tailwind JIT reflow briefly
 // reports a smaller height before the content settles; applying it immediately
 // collapses-then-regrows the row, which accumulates into a growing gap at the
@@ -153,6 +152,7 @@ function WidgetDocumentFrame({ html, title = 'Widget', slug, messageTs, slotKey,
   // Why the last "Open in new tab" showed nothing: the window was refused, or
   // its document could not be minted.
   const [popoutNotice, setPopoutNotice] = useState<'blocked' | 'failed' | null>(null)
+  const [actionTaken, setActionTaken] = useState<ReturnType<typeof offerWidgetAction>>(null)
   // Two-stage reveal. The IntersectionObserver marks the widget "near" the
   // viewport; the expensive iframe build (Tailwind CDN runtime + JIT, on the
   // parent's main thread) is normally done as soon as it's near — cheap for a
@@ -204,8 +204,15 @@ function WidgetDocumentFrame({ html, title = 'Widget', slug, messageTs, slotKey,
   // Analyze widget complexity to decide rendering path. Cached per html content.
   const complexity = useMemo(() => analyzeWidgetComplexity(html), [html])
 
+  // A widget that names Lucide icons waits for the on-demand icon module, and a
+  // fragment with the `kc` root class waits for the kit chunk (lib/widgetKit.ts),
+  // so its frame is built once, with both in it.
+  const icons = useWidgetIconInliner(useMemo(() => htmlNamesIcons(html), [html]))
+  const widgetKit = useWidgetKit(useMemo(() => htmlUsesKit(html), [html]))
+  const buildable = visible && icons.ready && widgetKit.ready
+
   const srcdoc = useMemo(
-    () => visible ? buildSrcdoc({
+    () => buildable ? buildSrcdoc({
       html,
       themeVars,
       mode: theme,
@@ -221,16 +228,18 @@ function WidgetDocumentFrame({ html, title = 'Widget', slug, messageTs, slotKey,
       loadingLabel: i18nT('components.widgetFrame.rendering'),
       // Answers the host's ping, so a reload onto the spent url is re-minted.
       aliveReply: true,
+      inlineIcons: icons.inline,
+      widgetKit: widgetKit.kit,
     }) : '',
-    [html, themeVars, theme, visible, complexity.needsProgressIndicator, policy],
+    [html, themeVars, theme, buildable, complexity.needsProgressIndicator, policy, icons.inline, widgetKit.kit],
   )
 
-  // Blob URL — only created when visible
+  // Blob URL — only created once the frame can be built
   // See hooks/useSandboxDoc.ts: the frame loads a gateway-served document
   // rather than a `blob:` URL, and the previous document survives both an
   // in-flight and a failed re-mint.
   const { url: blobUrl, failed: mintFailed, pending: mintPending, retry: retryMint } = useSandboxDoc(
-    visible ? srcdoc : null,
+    buildable ? srcdoc : null,
   )
   // Later documents replace the first in place (hooks/useFrameSrc.ts).
   const frameSrc = useFrameSrc(iframeRef, blobUrl)
@@ -302,24 +311,7 @@ function WidgetDocumentFrame({ html, title = 'Widget', slug, messageTs, slotKey,
         }
       }
       // A welcome widget never reaches the composer (widgetFrameProfile.ts).
-      if (e.data?.type === 'mc-widget-action' && policy.widgetActions) {
- // SECURITY: a widget action can ONLY pre-fill the composer
-        // (see the mc-widget-send handler in ChatPage) — it can never submit a
-        // user-role turn on its own. We still validate/sanitize the shape here
-        // because LLM-emitted <script> can postMessage directly (bypassing the
-        // in-iframe isTrusted click guard), so an action must not be able to
-        // inject a malformed or oversized payload into the composer.
-        const action = typeof e.data.action === 'string' ? e.data.action.slice(0, 64) : ''
-        if (!action) return
-        const payload = e.data.payload && typeof e.data.payload === 'object' && !Array.isArray(e.data.payload)
-          ? (e.data.payload as Record<string, unknown>)
-          : {}
-        let text = Object.keys(payload).length > 0
-          ? `[UI] ${action}: ${JSON.stringify(payload)}`
-          : `[UI] ${action}`
-        if (text.length > MAX_WIDGET_ACTION_TEXT) text = sliceCodePoints(text, 0, MAX_WIDGET_ACTION_TEXT) + '…'
-        window.dispatchEvent(new CustomEvent('mc-widget-send', { detail: { text, action } }))
-      }
+      if (e.data?.type === 'mc-widget-action' && policy.widgetActions) setActionTaken(offerWidgetAction(e.data))
     }
     window.addEventListener('message', handler)
     return () => {
@@ -420,9 +412,9 @@ function WidgetDocumentFrame({ html, title = 'Widget', slug, messageTs, slotKey,
     <div
       ref={containerRef}
       data-fills-bubble=""
-      className={`group my-2 transition-colors ${expanded ? 'fixed inset-4 z-[100] flex flex-col rounded-xl border border-border bg-card overflow-hidden shadow-2xl' : ''}`}
+      className={`mc-md-chrome group my-2 transition-colors ${expanded ? 'fixed inset-4 z-[100] flex flex-col rounded-xl border border-border bg-card overflow-hidden shadow-2xl' : ''}`}
     >
-      {!visible ? (
+      {!buildable ? (
         /* Skeleton — mirrors the visible layout (same header bar + a reserved
            body of the cached iframe height) so the row keeps EXACTLY the same
            height when the iframe later mounts. Reserving only the iframe height
@@ -461,6 +453,16 @@ function WidgetDocumentFrame({ html, title = 'Widget', slug, messageTs, slotKey,
           message={i18nT(popoutNotice === 'blocked' ? 'components.widgetFrame.popout_blocked' : 'components.widgetFrame.popout_failed')}
           onDismiss={() => setPopoutNotice(null)}
         />
+      )}
+
+      {actionTaken === false && (
+        <StatusNotice tone="info" className="mx-3 my-2" onDismiss={() => setActionTaken(null)}
+          message={i18nT('components.artifactBody.widget_action_no_composer')} />
+      )}
+      {/* No hand-off: a form in the widget would be lost. */}
+      {actionTaken === 'failed' && (
+        <ErrorNotice className="mx-3 my-2" onDismiss={() => setActionTaken(null)}
+          message={i18nT('components.artifactBody.widget_action_no_composer')} />
       )}
 
       {mintFailed && <div className="px-3 py-2 flex items-center gap-3 text-text">

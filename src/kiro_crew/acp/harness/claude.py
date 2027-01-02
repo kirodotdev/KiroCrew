@@ -218,6 +218,48 @@ def is_stdin_settings_refusal(error: BaseException) -> bool:
     return CLAUDE_SETTINGS_FLAG_CONFLICT in text or CLAUDE_SETTINGS_STDIN_UNKNOWN in text
 
 
+#: The latest refusing file at each real path; a refusal at a new path past the cap
+#: drops the oldest, which then just tries stdin once more.
+_STDIN_SETTINGS_REFUSED: dict[str, tuple[int, int, int, int]] = {}
+_STDIN_SETTINGS_REFUSED_CAP = 64
+
+
+def claude_cli_identity(path: str | None) -> tuple[str, int, int, int, int] | None:
+    """The file behind the Claude CLI at *path*: its real path, device, inode, size and
+    mtime. ``None`` when no path is named (the adapter's SDK runs its own binary) or it
+    cannot be read. Blocking (one ``stat``)."""
+    if not path:
+        return None
+    try:
+        real = os.path.realpath(path)
+        st = os.stat(real)
+    except OSError:
+        return None
+    return (real, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+def note_stdin_settings_refused(identity: tuple[str, int, int, int, int] | None) -> None:
+    """Record that the CLI with *identity* refused settings over stdin; a no-op for
+    ``None``. It replaces the file last recorded at the same path. Logged once per file."""
+    if identity is None or stdin_settings_refused(identity):
+        return
+    real, stamp = identity[0], identity[1:]
+    _STDIN_SETTINGS_REFUSED.pop(real, None)
+    if len(_STDIN_SETTINGS_REFUSED) >= _STDIN_SETTINGS_REFUSED_CAP:
+        del _STDIN_SETTINGS_REFUSED[next(iter(_STDIN_SETTINGS_REFUSED))]
+    _STDIN_SETTINGS_REFUSED[real] = stamp
+    logger.info(
+        "Claude Code at %s refused settings over stdin; later sessions that start it "
+        "pass settings that fit the command line in --settings",
+        identity[0],
+    )
+
+
+def stdin_settings_refused(identity: tuple[str, int, int, int, int] | None) -> bool:
+    """Whether the CLI with *identity* refused settings over stdin in this process."""
+    return identity is not None and _STDIN_SETTINGS_REFUSED.get(identity[0]) == identity[1:]
+
+
 #: How the name of every claude session Crew creates starts, and the whole name of one
 #: Crew has no label for (:func:`session_title`).
 CLAUDE_SESSION_TITLE = "Kiro Crew"
@@ -583,6 +625,8 @@ class ClaudeProcessSession(ProcessSession, Protocol):
     _claude_config_dir: Path | None
     _claude_keeps_commands_in_own_sandbox: bool
     _claude_process_loads_user_memory: bool
+    _claude_cli_named: bool
+    _claude_cli_identity: tuple[str, int, int, int, int] | None
 
     async def _seed_session_settings(self) -> None:
         """Seed the session's own settings file, best-effort."""
@@ -753,13 +797,19 @@ class ClaudeLaunch(ProcessAdapter):
         and records on the session whether a settings file keeps its commands in
         Claude Code's own sandbox (:func:`_settings_keep_commands_in_own_sandbox`):
         Crew's sandbox wrap is already decided when this runs. Whether this environment
-        lets Claude Code load the user's memory files is recorded beside it.
+        lets Claude Code load the user's memory files, whether it names the CLI
+        (``_claude_cli_named``) and the named CLI's file (``_claude_cli_identity``) are
+        recorded beside it.
         """
         _apply_claude_env_defaults(env, self.backend, self._work_dir, chat=self._serves_chat)
         self.prompt_cache_lifetime_secs = claude_prompt_cache_lifetime(env)
         loads_user_memory = _name_claude_code(env, self._pinned_claude_code)
         if self._session is not None:
             self._session._claude_process_loads_user_memory = loads_user_memory
+            self._session._claude_cli_named = bool(env.get("CLAUDE_CODE_EXECUTABLE"))
+            self._session._claude_cli_identity = claude_cli_identity(
+                env.get("CLAUDE_CODE_EXECUTABLE")
+            )
             self._session._claude_keeps_commands_in_own_sandbox = (
                 _settings_keep_commands_in_own_sandbox(
                     self._session, self._work_dir, claude_config_dir(env, work_dir=self._work_dir)
@@ -1060,6 +1110,12 @@ class ClaudeHarness(MembershipHarness):
     #: Whether the process's environment lets its sessions load the user's memory files,
     #: recorded by :meth:`apply_spawn_env` and handed to each in :meth:`session_meta`.
     _process_loads_user_memory: bool = False
+    #: Whether the process's environment names the Claude CLI, recorded and handed on
+    #: as above (``client_claude_file_asks._refuse_settings_past_arg_limit``).
+    _process_names_cli: bool = False
+    #: The adapter package's version when this process was launched, for a handshake
+    #: that reports none: the package on disk can be replaced while the process runs.
+    _launched_version: str | None = None
 
     #: What an ended session's raw SDK state keeps for the next session of the
     #: same id (``raw_sdk_tasks.forget_tasks``): a reload after an MCP change ends
@@ -1105,6 +1161,7 @@ class ClaudeHarness(MembershipHarness):
             await _refuse_claude_without_node(argv, ctx.extra_env)
         except AcpError as exc:
             raise AcpRuntimeError(str(exc)) from exc
+        self._launched_version = await asyncio.to_thread(_claude_adapter_installed_version, argv)
         # The process's own directory, which decides whether a Claude Code
         # settings file there decides thinking (``_apply_claude_env_defaults``).
         self._work_dir = Path(ctx.work_dir) if ctx.work_dir is not None else None
@@ -1132,6 +1189,7 @@ class ClaudeHarness(MembershipHarness):
         self.prompt_cache_lifetime_secs = claude_prompt_cache_lifetime(env)
         self._child_config_dir = claude_config_dir(env)
         self._process_loads_user_memory = _name_claude_code(env)
+        self._process_names_cli = bool(env.get("CLAUDE_CODE_EXECUTABLE"))
 
     @property
     def verifies_agent_activation(self) -> bool:
@@ -1201,7 +1259,8 @@ class ClaudeHarness(MembershipHarness):
         *options* carry the chat's own ``permission_mode``, ``side_read_only`` and
         ``include_memory``, the three a per-chat client takes at construction, and
         its ``model``, which wins over the runtime's *model*. ``restored`` is the
-        runtime's own, set for a ``session/load``: that session keeps its title.
+        runtime's own, set for a ``session/load``: that session keeps its title. So is
+        ``agent_version``, the running adapter's.
 
         On a process-per-session client the seed is written at spawn, which on a
         shared process would seed only the first session: a later one, in another
@@ -1219,6 +1278,7 @@ class ClaudeHarness(MembershipHarness):
         # session tree is the founder's (``ChatRuntimeKey`` leaves it unkeyed).
         model = str(chosen.pop("model", "") or "") or model
         restored = bool(chosen.pop("restored", False))
+        running_version = str(chosen.pop("agent_version", "") or "") or self._launched_version
         # The spec freshness gate the spawn runs for the founder's agent, run for
         # THIS session's agent too: its spec is read per session, not per process.
         try:
@@ -1242,7 +1302,7 @@ class ClaudeHarness(MembershipHarness):
             state._claude_config_dir = Path(work_dir) / self._child_config_dir
         argv = await _resolve_claude_argv()
         try:
-            await state.prepare(argv)
+            await state.prepare(argv, running_version)
         except BaseException:
             await self.end_session(state)
             raise
@@ -1310,6 +1370,7 @@ class ClaudeHarness(MembershipHarness):
             )
         state._claude_held_asks = tuple(dict.fromkeys(held_asks))
         state._claude_process_loads_user_memory = self._process_loads_user_memory
+        state._claude_cli_named = self._process_names_cli
         state._shared_title_advertised = self._advertises_session_title
         meta = state._harness_session_meta(mcp_servers)
         identity = state.session_identity_env(stub_token)
@@ -1515,6 +1576,10 @@ class ClaudeHarness(MembershipHarness):
             state._claude_config_dir or self._child_config_dir,
         )
 
+    def placed_mcp_servers(self, state: Any) -> tuple[str, ...]:
+        """Read live off the session's own client state, so an MCP re-send is seen."""
+        return tuple(state._harness_mcp_server_names()) if state is not None else ()
+
     def bind_session_handle(self, state: Any, handle: Any) -> None:
         """Stamp the spec's ``toolsSettings`` shell and write allowlists on the handle,
         and record the agent prompt the envelope carried as a native document, with what
@@ -1543,7 +1608,9 @@ class ClaudeHarness(MembershipHarness):
         """None: claude-agent-acp asks Crew for no connection-level callback."""
         return ()
 
-    async def answer_request(self, method: str) -> dict[str, Any]:
+    async def answer_request(
+        self, method: str, *, rejected_digest: str | None = None
+    ) -> dict[str, Any]:
         """Never called: :attr:`host_answered_methods` is empty."""
         raise NotImplementedError(
             f"claude harness answers no inbound request, including {method!r}"

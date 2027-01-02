@@ -295,15 +295,30 @@ def test_only_the_owners_focus_frame_starts_a_read() -> None:
     from kiro_crew.dashboard import ws
 
     lines = inspect.getsource(ws._serve_ws).splitlines()
-    calls = [i for i, line in enumerate(lines) if "read_skills_ahead(" in line]
-    assert len(calls) == 1
-    indent = len(lines[calls[0]]) - len(lines[calls[0]].lstrip())
-    guard = next(
-        line.strip()
-        for line in reversed(lines[: calls[0]])
-        if line.strip() and len(line) - len(line.lstrip()) < indent
-    )
-    assert guard == "if owner_request:"
+
+    def _guards(call: str) -> list[str]:
+        """The line each use of *call* is nested in."""
+        found = []
+        for at, line in enumerate(lines):
+            if call not in line or line.strip().startswith("def "):
+                continue
+            indent = len(line) - len(line.lstrip())
+            found.append(
+                next(
+                    before.strip()
+                    for before in reversed(lines[:at])
+                    if before.strip() and len(before) - len(before.lstrip()) < indent
+                )
+            )
+        return found
+
+    # A focus on a chat a start still brings back reads once more when it is back, and only
+    # the owner's frame arms that (``_arm_owed_focus``).
+    assert _guards("read_skills_ahead(") == [
+        "if state._foreground_slots.get(id(ws)) == slot_key:",
+        "if owner_request:",
+    ]
+    assert _guards("_arm_owed_focus(") == ["if owner_request:"]
 
 
 def _build(rig: _Rig, key: str, **kwargs: Any) -> str:

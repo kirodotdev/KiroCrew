@@ -16,14 +16,22 @@ What these routes serve:
   answer a name no workflow has. The body is ``workflow`` and, optionally, ``args``
   and ``input``. ``budget_total`` is not served yet: any request that sends it,
   including null, is ``400 invalid_request`` naming it. Any other field is also refused.
-  ``Idempotency-Key`` is honoured.
+  ``Idempotency-Key`` is honoured: the key and the run's id are on disk before the run
+  starts (``crew_api_idempotency.keep_first``), so one key starts one run, a restart
+  included. A retry whose first request got no answer names that run while this gateway
+  holds it, and is ``404 idempotency_result_gone`` otherwise. A key that cannot be
+  written starts nothing (``503``).
+  An app is judged a last time after that write (``_started``): one that lost access
+  starts nothing, and the key keeps nothing.
 * An app's run carries its grant as the app of its execution context
   (``ExecutionContext.app``, ``local-grant:<grant>``, read through
   ``apps.app_workflows.run_app``). Every app run is ``temporary``, reading and
   writing no memory regardless of the grant's memory setting. It is not kept on disk, so a
   gateway restart ends the run and its id then answers 404.
 * ``GET`` lists and reads, and ``POST .../cancel`` cancels, only the runs of the
-  caller's own grant; the owner, every run. Any other run is ``404 not_found``.
+  caller's own grant; the owner, every run. Any other run is ``404 not_found``. A cancel
+  always takes effect; an app that may not read the run as the answer leaves gets
+  its id and status, without its result and error text.
 * A run is the contract's ``WorkflowRun``: the id is ``wfr_`` and the run's number
   (``wf_<n>`` in the workflow service), the status is the service's, with a paused
   run reading ``running``; ``result`` is sent once it finished, ``error`` once it
@@ -113,6 +121,10 @@ _STATUSES: Final = {
 
 class _NoSuchRun(Exception):
     """No run of that id that this caller may see."""
+
+
+class _AccessWent(Exception):
+    """The app lost what a start needs before its run started."""
 
 
 class _BadField(_Invalid):
@@ -331,7 +343,37 @@ async def _start(request: web.Request) -> web.StreamResponse:
     except _BadField as bad:
         return await _refused(request, op, 400, "invalid_request", str(bad), param=bad.param)
     # After the checks above, so they answer a retry as they answer any request.
-    return await idempotency.run_once(request, fields, lambda: _started(request, fields, grant_id))
+    return await idempotency.run_once(
+        request,
+        fields,
+        lambda: _started(request, fields, grant_id),
+        replay=lambda again, run_id, _stream: _started_before(again, grant_id, run_id),
+    )
+
+
+async def _started_before(
+    request: web.Request, grant_id: str | None, run_id: str
+) -> web.Response | None:
+    """The answer to a retry whose first request kept none: the run it started, as it reads
+    now, or ``None`` when this gateway does not hold it. Starts nothing."""
+    svc = _service(request)
+    if svc is None:
+        raise idempotency.ResultUnreadable  # its runs are not loaded yet
+    handle = svc.registry.get(run_id)
+    if handle is None or not _visible(handle, grant_id):
+        return None
+    if handle.status == "paused" and handle.driver == "taskrunner":
+        runner = getattr(request.app["state"], "task_runner", None)
+        if runner is None or handle.task_id not in runner._runs:
+            # The gateway stopped between the plan's two records: nothing can resume it.
+            return None
+    answer = await _answer(served(handle, with_result=False), status=202)
+    # It reads the run now, so an app must still be let in now, as for any read.
+    denied = None if grant_id is None else await _start_refusal(request, grant_id)
+    if denied is not None:
+        return denied
+    await _audit(request, START_OPERATION, f"workflow_run={run_id}")
+    return answer
 
 
 async def _started(
@@ -356,6 +398,19 @@ async def _started(
             await asyncio.to_thread(capture_execution), app=LOCAL_GRANT_APP_PREFIX + grant_id
         ).with_mode(APP_MEMORY_MODE)
     begun: dict[str, Any] = {}
+    named = ""
+    refused: web.Response | None = None
+
+    async def before_start(run_id: str) -> None:
+        nonlocal named, refused
+        await idempotency.keep_first(request, run_id)
+        named = run_id
+        if grant_id is not None:
+            # Everything since the check above was awaited, the key's write included: judged
+            # again last. Raising starts no run and gives the admitted slot back.
+            refused = await _start_refusal(request, grant_id)
+            if refused is not None:
+                raise _AccessWent
 
     async def start() -> dict[str, Any]:
         nonlocal begun
@@ -366,6 +421,7 @@ async def _started(
             budget_total=None,
             execution_context=execution,
             apps_only=grant_id is not None,
+            before_start=before_start,
         )
         return begun
 
@@ -383,9 +439,16 @@ async def _started(
             request_key=False,
         )
     except Exception as exc:
+        if refused is not None:
+            return refused  # No run started: the refusal frees the key as well.
         if "run_id" not in begun:
             logger.warning("Crew API workflow run did not start: %s", type(exc).__name__)
-            return await _unavailable(request, op)
+            if named and svc.registry.get(named) is not None:
+                # A saved task plan that could not be taken back: the key still names it.
+                idempotency.leave_unfinished(request)
+            return await _refused(
+                request, op, 503, "instance_unavailable", "the workflow run did not start"
+            )
         # The run is registered but its admission is not recorded: it is cancelled below.
         logger.warning("Crew API workflow run was not recorded: %s", type(exc).__name__)
         out, stop = begun, True
@@ -410,6 +473,8 @@ async def _started(
         )
     handle = svc.registry.get(str(out["run_id"]))
     if handle is None:
+        # It started and its record is gone: the key must not start another.
+        idempotency.leave_unfinished(request)
         return await _unavailable(request, op)
     if not stop and grant_id is not None:
         stop = await _start_refusal(request, grant_id) is not None
@@ -492,7 +557,13 @@ async def _cancel(request: web.Request) -> web.Response:
     # A run that ended already answers as it is, so a second call answers as the first.
     await _cancel_and_settle(svc, handle)
     await _audit(request, op, f"workflow_run={handle.run_id}")
-    return await _answer(served(handle))
+    answer = await _answer(served(handle))
+    if grant_id is None or await route_refusal_now(request, READ_KEY, expired_ok=True) is None:
+        return answer
+    # The cancel is made, so it is answered; the run's own text the app may not read now.
+    run = served(handle, with_result=False)
+    run["error"] = None
+    return await _answer(run)
 
 
 #: How long a cancel waits for the run to reach its end before it answers.

@@ -389,6 +389,7 @@ def test_an_unexpectedly_passing_strict_xfail_is_not_proof(tmp_path: Path) -> No
     plugin = _load_reporter_plugin(tmp_path)
 
     class _Report:
+        nodeid = "test_mod.py::test_flips"
         when = "call"
         outcome = "failed"
         wasxfail = "reason: strict xfail passed"

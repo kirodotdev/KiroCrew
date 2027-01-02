@@ -4,7 +4,7 @@ The interactive approval that races the dashboard prompt against the Slack DM, t
 check for an attached dashboard client, and the heartbeat's read-only gate.
 
 Orchestrator fields read: ``_approval_mode``, ``_cfg``, ``_owner_id``,
-``autonudge_svc``, ``dashboard_state``, ``sessions``, ``slack``.
+``_background_tasks``, ``autonudge_svc``, ``dashboard_state``, ``sessions``, ``slack``.
 Orchestrator fields written: none.
 
 Composed by :mod:`kiro_crew.slack.gateway`, whose globals its functions run on;
@@ -134,7 +134,7 @@ def _interactive_approval(
     under a held Bot limit, a low-fidelity child request and a host whose policy
     denies ``trust`` still go to the prompt. The gateway sets it only for an app
     turn whose session runs one of that app's own agents. Resolved when the
-    callback is made; the mode takes effect at restart, as it does for every channel.
+    callback is made, from the live config, as every channel resolves it per turn.
     """
 
     is_background = source in _BACKGROUND_APPROVAL_SOURCES
@@ -175,6 +175,10 @@ def _interactive_approval(
         def _by_host(approved: bool, cause: str = "") -> bool:
             if on_host_decision is not None:
                 on_host_decision(request_id, cause)
+            if not approved:
+                from kiro_crew.llm_helpers import note_host_declined
+
+                note_host_declined(cause)
             return approved
 
         def _by_mode(mode: str) -> bool:
@@ -197,6 +201,8 @@ def _interactive_approval(
             if approved and not by and (session_yes or said_here) and _mode_slot is not None:
                 session_approvals.remember(_mode_slot, _kinds)
             person_ask.answered_by_mode(event, by)
+            if approved and not by:
+                note_persons_yes()
             return approved
 
         # Low-fidelity CHILD request: the structured security context is
@@ -240,6 +246,7 @@ def _interactive_approval(
             ANSWERED_BY_YOLO,
             on_trust,
         )
+        from kiro_crew.late_approvals import note_persons_yes
         from kiro_crew.messaging import owner_grants
         from kiro_crew.subagent_backend_guards import BackendGuardHold
 
@@ -344,6 +351,7 @@ def _interactive_approval(
             **({"person_only": True} if _person_term and not _mode_answers else {}),
             **person_ask.aws_card_mark(_person_term),
             **await person_ask.soft_card_mark(_person_term, event, _allowed),
+            **person_ask.flagged_mark(event),
         }
         # Under the chat's Trust a yes to a held limit or a dangerous cloud command
         # covers its kind for the chat's session, as on the chat's own card.
@@ -359,6 +367,13 @@ def _interactive_approval(
                 _covers = session_approvals.card_value(_kinds)
                 _person_only.update(person_only=True, session_allow=_covers)
 
+        async def _show(slack: Any, channel: str, ts: str, text: str) -> None:
+            """Put *text* in place of an ended Slack card, best effort."""
+            try:
+                await slack.update_message(channel, ts, text=text)
+            except Exception:
+                logger.debug("Slack approval card not updated", exc_info=True)
+
         def _answered_with() -> Any:
             # A yes to the same kinds on another card of the chat answers this one.
             # Never a start held for a backend guard too, which only its own yes answers.
@@ -370,6 +385,7 @@ def _interactive_approval(
             )
 
         from kiro_crew.subagent_backend_guards import guard_hold_in
+        from kiro_crew.subagent_manager.admission.spawn_preview import whole_text
 
         # A start held for a backend guard: a bulk Trust or YOLO change is not a
         # person's answer to it, and its card offers a one-time answer only.
@@ -777,6 +793,7 @@ def _interactive_approval(
                 if not channel:
                     channel = await self.slack.open_dm(self._owner_id)
                     thread_ts = None
+                from kiro_crew.late_approvals import card_secs
                 from kiro_crew.slack.handler import (
                     _build_approval_blocks,
                     _pending_approvals,
@@ -785,6 +802,7 @@ def _interactive_approval(
 
                 # The prompt says what a yes on it covers, as the dashboard's button does.
                 _risk = person_ask.soft_card_text(_person_only)
+                _flag = person_ask.FLAG_NOTICE if person_ask.flagged(event) else ""
                 _scope = session_approvals.scope_line(_person_only.get("session_allow", ""))
                 # A start held for a backend guard, or a card whose yes covers the
                 # session, which no other grant's press may stand for: no Trust button.
@@ -793,7 +811,7 @@ def _interactive_approval(
                     event,
                     is_dm=is_dm and not _no_trust,
                     source=source,
-                    notice="\n".join(filter(None, [_risk, _scope and f"{_scope}."])),
+                    notice="\n".join(filter(None, [_risk, _flag, _scope and f"{_scope}."])),
                 )
                 if requester_md:
                     blocks.append(
@@ -801,7 +819,8 @@ def _interactive_approval(
                     )
                 title_safe, _ = redact_exfiltration_urls(event.title)
                 title_safe, _ = redact_credentials(title_safe)
-                fallback = f"🔐 [{source}] Approve: {title_safe}?"
+                title_safe = escape_mrkdwn(title_safe)
+                fallback = f"🔐 [{escape_mrkdwn(source)}] Approve: {title_safe}?"
                 if requester_safe:
                     fallback += f" ({requester_safe})"
                 approval_ts = await self.slack.post_blocks(
@@ -828,7 +847,7 @@ def _interactive_approval(
                             approval_id,
                             source,
                             event.title,
-                            tool_input=event.tool_input,
+                            tool_input=event.tool_input or whole_text(),
                             tool_purpose=stated_reason(event),
                             slot=prompt_slot,
                             is_background=is_background,
@@ -849,15 +868,14 @@ def _interactive_approval(
 
                 # Wait for either Slack or dashboard approval. Background
                 # sources (no human present) deny-fast on a short window
-                # instead of burning the full 2h human window.
-                approval_timeout = (
+                # instead of burning the full 2h human window, unless the run goes on.
+                approval_timeout = card_secs(
                     DashboardState._BACKGROUND_APPROVAL_TIMEOUT_SECS
                     if is_background
                     else DashboardState._APPROVAL_TIMEOUT
                 )
-                # Read by the cleanup below even when the wait is cancelled,
-                # so a cancelled caller is not turned into a dashboard wait.
-                outcome = "expired"
+                # Read by the cleanup below, which runs on a cancelled wait too.
+                outcome = "cancelled"
                 _on_slack = False
                 try:
                     with _answered_with():
@@ -885,29 +903,35 @@ def _interactive_approval(
                             logger.debug("autonudge.notify_approval_stalled failed", exc_info=True)
                 finally:
                     _pending_approvals.pop(key, None)
-                    # Resolve dashboard approval if Slack responded first
-                    if self.dashboard_state:
+                    # Resolve dashboard approval if Slack responded first. A wait that
+                    # ended unanswered decides nothing: its card is retired below.
+                    if self.dashboard_state and outcome in ("approved", "rejected"):
                         self.dashboard_state.resolve_approval(approval_id, outcome == "approved")
                     if dashboard_future and not dashboard_future.done():
                         dashboard_future.cancel()
-
-                # Clean up Slack message
-                try:
-                    status = "✅ Approved" if outcome == "approved" else "🚫 Rejected"
                     # The answered card keeps who asked: it is the record the
                     # user scrolls back to.
+                    status = {"approved": "✅ Approved", "cancelled": "Closed"}.get(
+                        outcome, "🚫 Rejected"
+                    )
                     resolved = f"🔐 *{title_safe}* — {status}"
                     if requester_md:
                         resolved += f"\n{requester_md}"
-                    await self.slack.update_message(channel, approval_ts, text=resolved)
-                except Exception:
-                    pass
+                    # Beside the answer, which the network does not hold up, and shown
+                    # for a cancelled wait too: its buttons answer nothing now.
+                    shown = asyncio.ensure_future(_show(self.slack, channel, approval_ts, resolved))
+                    held = getattr(self, "_background_tasks", None)
+                    if isinstance(held, set):
+                        held.add(shown)
+                        shown.add_done_callback(held.discard)
 
                 if outcome == "expired":
-                    from kiro_crew.llm_helpers import note_approval_expired
-
-                    note_approval_expired()
                     return _by_host(False, DENY_CAUSE_APPROVAL_TIMEOUT)
+                if pending.answer_failed:
+                    # An Approve or Trust press that broke before it was carried out.
+                    from kiro_crew.deny_notice import DENY_CAUSE_ANSWER_FAILED
+
+                    return _by_host(False, DENY_CAUSE_ANSWER_FAILED)
                 return _by_person(outcome == "approved", said_here=_on_slack)
             except Exception:
                 logger.debug("Slack approval failed, falling back to dashboard", exc_info=True)
@@ -927,7 +951,7 @@ def _interactive_approval(
                     approval_id,
                     source,
                     event.title,
-                    tool_input=event.tool_input,
+                    tool_input=event.tool_input or whole_text(),
                     tool_purpose=stated_reason(event),
                     slot=prompt_slot,
                     is_background=is_background,
@@ -939,6 +963,12 @@ def _interactive_approval(
                         else lambda cause: on_host_decision(request_id, cause)
                     ),
                 )
+            waiting = asyncio.current_task()
+            if not approved and waiting is not None and waiting.cancelling():
+                # The wait answers ``False`` when its turn is cancelled: nobody said it.
+                from kiro_crew.deny_notice import DENY_CAUSE_TURN_ENDED
+
+                return _by_host(False, DENY_CAUSE_TURN_ENDED)
             return _by_person(approved)
         if _child_lf or _held_call:
             # No human surface answered and none of the (skipped)
@@ -1017,6 +1047,8 @@ async def _heartbeat_approval(
         )
 
     from kiro_crew import person_ask
+    from kiro_crew.constants import DENY_CAUSE_AUDIT_UNAVAILABLE
+    from kiro_crew.llm_helpers import note_host_declined
 
     _person_term = await person_ask.needs_person(event)
     if _person_term:
@@ -1029,6 +1061,7 @@ async def _heartbeat_approval(
                 "SEL audit failed on heartbeat person-hold deny path — tool was still rejected",
                 exc_info=True,
             )
+        note_host_declined(why="only a person may approve this call, and a heartbeat has none")
         return False
 
     if _is_heartbeat_safe_tool(event):
@@ -1064,6 +1097,7 @@ async def _heartbeat_approval(
                         "tool was still rejected",
                         exc_info=True,
                     )
+                note_host_declined(why=f"a heartbeat cannot run this: {_ng_refusal.log_text}")
                 return False
         # Fail-closed: if SEL is down we cannot record the auto-approve
         # decision, and unattended sessions must not run tools without
@@ -1085,6 +1119,7 @@ async def _heartbeat_approval(
                 "denying tool to preserve audit-or-deny invariant",
                 exc_info=True,
             )
+            note_host_declined(DENY_CAUSE_AUDIT_UNAVAILABLE)
             return False
         return True
 
@@ -1123,4 +1158,11 @@ async def _heartbeat_approval(
             "Heartbeat blocked tool call: %s (not on the heartbeat allowlist)",
             safe_title or "<unknown>",
         )
+    note_host_declined(
+        why=(
+            "a heartbeat runs only tools it can identify, and this backend named none it can trust"
+            if untrusted
+            else "a heartbeat runs only its own read-only tools, and this call is not one of them"
+        )
+    )
     return False

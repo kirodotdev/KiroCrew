@@ -33,9 +33,17 @@ from typing import Any, BinaryIO
 
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.channel_host.mcp_http import ChannelServerError, McpHttpClient
+from kiro_crew.channel_host.proof_channel import PROOF_FD_ENV, ProofChannel, open_channel
 from kiro_crew.channel_host.routing import Delivery, Routes
-from kiro_crew.channel_host.settings import BotSpec, ServerSpec
-from kiro_crew.channel_host.shim import DROPPED, SECRET_BYTES, CursorStore, EventsShim
+from kiro_crew.channel_host.settings import (
+    GROUPS_NEED_LIST,
+    BotSpec,
+    ServerSpec,
+    is_direct_message,
+)
+from kiro_crew.channel_host.shim import DROPPED, SECRET_BYTES, CursorStore, EventsShim, Joined
+from kiro_crew.http_proxy import _PROXY_ENV_VARS
+from kiro_crew.owner_only_files import ensure_directory
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +59,11 @@ _INHERITED_ENV = (
     "TMP",
     "TMPDIR",
 )
+#: Chat apps whose server reaches its platform through the gateway's own proxy
+#: setting: the WeCom server runs the built-in WeCom client, which reads it.
+_PROXY_MEMBERS = frozenset({"wecom"})
+#: The gateway's own proxy variables, and the hosts that bypass them.
+_PROXY_ENV = (*_PROXY_ENV_VARS, "NO_PROXY", "no_proxy")
 #: Extra environment the upload gate (``file_gate``) gets on top of the server's.
 #: ``KIROCREW_WORKSPACE`` too: without it the gate judges against the default workspace
 #: root, not this gateway's (a pod's is under its own home).
@@ -142,15 +155,6 @@ def _free_loopback_port() -> int:
         return int(s.getsockname()[1])
 
 
-#: The server's environment name for the descriptor it hands its secret over.
-PROOF_FD_ENV = "CHANNEL_PROOF_FD"
-#: Whether a server here can keep a secret from another process of its own user:
-#: Linux, where it can close its memory and descriptors to them (non-dumpable).
-#: shortcut: Linux only; elsewhere no server is asked for a secret, so no message
-#: is the owner's. Add a platform once a server there can prove the same.
-_HANDS_SECRET = sys.platform == "linux"
-
-
 async def _wait_listening(port: int, proc: asyncio.subprocess.Process, budget: float) -> bool:
     """Whether *proc*'s server listens on *port*, as this OS user, within *budget* seconds.
 
@@ -203,8 +207,20 @@ class ServerProcess:
         permitted: Callable[[str], Awaitable[bool]] | None = None,
         bot_permitted: Callable[[str, str], Awaitable[bool]] | None = None,
         host_env: dict[str, str] | None = None,
+        builtin: bool = False,
+        bot_id_holder: Callable[[str, str], str] | None = None,
     ):
         self.spec = spec
+        #: Kiro bot messaging's own server: no ``channels`` rule, its posture's
+        #: conversation list included, governs it, so its gate is told so.
+        self.builtin = builtin
+        #: ``(this server, WeCom Bot ID)`` -> another server that started on that id,
+        #: or ``""`` (``ChannelHost.bot_id_holder``).
+        self.bot_id_holder = bot_id_holder
+        #: The WeCom Bot ID this server's running child was started on, as resolved
+        #: then: it is this server's until that child is gone (or never launched),
+        #: whatever its reference reads now. ``""`` while no child runs.
+        self.signed_in_as = ""
         #: ``CHANNEL_*`` values the gateway sets for this server beside the host's own
         #: (the relay door's address and key, ``channel_host.slack_relay``).
         self.host_env = dict(host_env or {})
@@ -224,7 +240,7 @@ class ServerProcess:
         self.proc: asyncio.subprocess.Process | None = None
         self.ready = asyncio.Event()
         #: Counts this server's starts and stops: a poll answer is believed only
-        #: while the number it was asked under still stands (``EventsShim._vouched``).
+        #: while the number it was asked under still stands (``EventsShim._stream``).
         self.start = 0
         #: The secret the running start's server made and handed over
         #: (:meth:`_take_secret`), empty for none. Under it the server vouches for
@@ -369,6 +385,8 @@ class ServerProcess:
         from kiro_crew.config.loader import _session_work_dir
 
         env = {k: os.environ[k] for k in _INHERITED_ENV if k in os.environ}
+        if self.spec.policy_member in _PROXY_MEMBERS:
+            env.update({k: os.environ[k] for k in _PROXY_ENV if k in os.environ})
         env.update(self.resolve_env(self.spec.env))
         gate_env = _gate_env()
         env.update(
@@ -419,6 +437,7 @@ class ServerProcess:
                             "posture",
                             "--member",
                             self.spec.policy_member,
+                            *(["--builtin"] if self.builtin else []),
                         ],
                         "env": gate_env,
                     }
@@ -429,12 +448,25 @@ class ServerProcess:
             env["CHANNEL_CONVERSATIONS"] = json.dumps(
                 {b.name: list(b.allow_conversations) for b in self.spec.bots}
             )
+        if self.spec.policy_member in GROUPS_NEED_LIST:
+            # The Bot's group list, so the server fetches and keeps nothing from a
+            # group it does not take (``settings.GROUPS_NEED_LIST``).
+            env["CHANNEL_GROUP_LISTS"] = json.dumps(
+                {
+                    b.name: [
+                        c
+                        for c in b.allow_conversations
+                        if not is_direct_message(c, self.spec.policy_member)
+                    ]
+                    for b in self.spec.bots
+                }
+            )
         env.update(self.host_env)
         return env
 
     def _open_log(self) -> BinaryIO:
         folder = server_dir(self.state_root, self.spec.name)
-        folder.mkdir(parents=True, exist_ok=True)
+        ensure_directory(folder)
         # Not followed through a link: the server runs outside the agents' sandbox,
         # and an agent can plant one at this path in the data home.
         flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
@@ -456,6 +488,14 @@ class ServerProcess:
         if not self.port:
             self.port = _free_loopback_port()
         env = await asyncio.to_thread(self._child_env)
+        if self.spec.policy_member == "wecom":
+            bot_id = env.get("WECOM_BOT_ID", "")
+            holder = self.bot_id_holder(self.spec.name, bot_id) if self.bot_id_holder else ""
+            if bot_id and holder:
+                # WeCom keeps one connection per bot: this start would sign the other out.
+                env.clear()
+                raise OSError(f"{holder} runs on the same WeCom Bot ID")
+            self.signed_in_as = bot_id
         log = await asyncio.to_thread(self._open_log)
         if self._started_keys != self.keys_version:
             # Replaced during the two waits above: nothing is spawned from a mix of
@@ -465,13 +505,11 @@ class ServerProcess:
             raise OSError("the server's settings changed before it was spawned")
         self._retire()
         start = self.start
-        # One socket pair per start, never a path, a pipe or the environment: a
-        # sandboxed chat shares the process table and the data home, and can open
-        # another process's pipes and files through ``/proc`` but not its sockets.
-        # The server writes its secret to its end; only this process holds the other.
-        mine, theirs = socket.socketpair() if _HANDS_SECRET else (None, None)
-        if theirs is not None:
-            env[PROOF_FD_ENV] = str(theirs.fileno())
+        # One private channel per start: the server writes its secret to its end, and
+        # only this process holds the other.
+        channel = open_channel()
+        if channel is not None:
+            env[PROOF_FD_ENV] = channel.name
         try:
             proc = await asyncio.create_subprocess_exec(
                 *self.spec.command,
@@ -480,19 +518,19 @@ class ServerProcess:
                 stdout=log,
                 stderr=log,
                 start_new_session=IS_POSIX,
-                pass_fds=() if theirs is None else (theirs.fileno(),),
+                **({} if channel is None else channel.spawn_args),
             )
         except BaseException:
-            if mine is not None:
-                mine.close()
+            if channel is not None:
+                channel.close()
             await asyncio.shield(asyncio.to_thread(log.close))
             raise
         finally:
-            if theirs is not None:
-                theirs.close()  # the server holds its own copy
+            if channel is not None:
+                channel.close_theirs()  # the server holds its own copy
             env.clear()  # the resolved credential stays in the child only
-        if mine is not None:
-            self._secret_task = asyncio.create_task(self._take_secret(mine, proc, start))
+        if channel is not None:
+            self._secret_task = asyncio.create_task(self._take_secret(channel, proc, start))
         try:
             # Inside the reap guard: a stop during this close still reaps the child.
             await asyncio.to_thread(log.close)
@@ -511,9 +549,7 @@ class ServerProcess:
         try:
             for b in self.spec.bots:
                 await asyncio.to_thread(
-                    runtime_file(self.state_root, self.spec.name, b.name).parent.mkdir,
-                    parents=True,
-                    exist_ok=True,
+                    ensure_directory, runtime_file(self.state_root, self.spec.name, b.name).parent
                 )
                 await asyncio.to_thread(
                     atomic_write,
@@ -556,30 +592,23 @@ class ServerProcess:
             self._secret_task = None
 
     async def _take_secret(
-        self, sock: socket.socket, proc: asyncio.subprocess.Process, start: int
+        self, channel: ProofChannel, proc: asyncio.subprocess.Process, start: int
     ) -> None:
-        """Read the secret the server of start *start* made, from this start's socket pair.
+        """Read the secret the server of start *start* made, from this start's channel.
 
-        The server writes it only once it has closed its memory and descriptors to
-        other processes of its user, then closes its end. Exactly
-        ``SECRET_BYTES`` bytes and then the end of the stream count: a short read,
+        The server writes it once, on Linux only after it closed its memory and
+        descriptors to other processes of its user, then closes its end. Exactly
+        ``SECRET_BYTES`` bytes, as ``ProofChannel.read_secret`` ends, count: a short read,
         a longer one, or none within the start wait leaves this start without a
         secret, as does a start that another has replaced by then.
         """
-        loop = asyncio.get_running_loop()
-        got = b""
         try:
-            sock.setblocking(False)
             async with asyncio.timeout(START_WAIT_SECS):
-                while len(got) <= SECRET_BYTES:
-                    chunk = await loop.sock_recv(sock, SECRET_BYTES + 1 - len(got))
-                    if not chunk:
-                        break
-                    got += chunk
+                got = await channel.read_secret()
         except (OSError, TimeoutError):
             return
         finally:
-            sock.close()
+            channel.close()
         if len(got) == SECRET_BYTES and self.start == start and proc.returncode is None:
             self.secret = got
 
@@ -594,7 +623,8 @@ class ServerProcess:
         """Tell the server which of its bots the policy lets post now.
 
         Asked per bot, for its own session: its ``capabilities.messaging`` grant and
-        its ``channels`` member. The server refuses a bot's tool calls until told
+        its ``channels`` member (Kiro bot messaging asks neither, only that the bot
+        has a session: ``bot_messaging_boot.bot_posts_permitted``). The server refuses a bot's tool calls until told
         yes, so a bot that calls it without the facade is held to the same answer.
         A bot's answer is sent under its own lock and only for the key it was asked
         for, so none is sent once :meth:`remove_bot` says no. One this gave up on (a
@@ -669,6 +699,8 @@ class ServerProcess:
                 try:
                     self.proc = await self._start()
                 except Exception as exc:  # noqa: BLE001
+                    # No child runs on the id this start resolved.
+                    self.signed_in_as = ""
                     logger.warning(
                         "channel host: server %r failed to start: %r", self.spec.name, exc
                     )
@@ -685,6 +717,7 @@ class ServerProcess:
                         # once and it respawns. Its key files go with it, so a next
                         # start that never listens does not read as connected.
                         await self._reap(self.proc)
+                        self.signed_in_as = ""
                         try:
                             await asyncio.to_thread(self._drop_key_files)
                         except OSError as exc:
@@ -704,6 +737,8 @@ class ServerProcess:
                         await asyncio.shield(self._reap(self.proc))  # no second writer
                     self.ready.clear()
                     self._retire()
+                    # Its child is gone: the id is free until the next start resolves it.
+                    self.signed_in_as = ""
                     logger.warning(
                         "channel host: server %r exited (%s); restarting", self.spec.name, code
                     )
@@ -716,6 +751,7 @@ class ServerProcess:
             try:
                 if self.proc is not None:
                     await asyncio.shield(self._reap(self.proc))
+                self.signed_in_as = ""
             finally:
                 await asyncio.shield(asyncio.to_thread(self._drop_key_files))
 
@@ -734,6 +770,13 @@ class ChannelHost:
         pre_route: Callable[[str, dict[str, Any]], Awaitable[bool | str]] | None = None,
         turn: Callable[[str], asyncio.Future[Any] | None] | None = None,
         host_env: dict[str, dict[str, str]] | None = None,
+        builtin: bool = False,
+        bot_id_outside: Callable[[str], str] | None = None,
+        may_stop: Callable[[str, str, str], Awaitable[bool]] | None = None,
+        deliver_group: (
+            Callable[[str, str, str, list[dict[str, Any]]], Awaitable[Joined]] | None
+        ) = None,
+        join: Callable[[str], int] | None = None,
     ):
         """*routed* names the servers whose events are routed per session, each with its routes.
 
@@ -746,6 +789,20 @@ class ChannelHost:
         again when that turn ends.
 
         *host_env* is ``{server name: CHANNEL_* values}`` set for that server too.
+
+        *builtin*: this host runs Kiro bot messaging's own server, which no
+        ``channels`` rule governs (:class:`ServerProcess`'s ``builtin``).
+
+        *bot_id_outside(bot_id)* names what outside the host signs in on WeCom *bot_id*
+        now (the built-in WeCom channel), ``""`` for nothing: no server starts on it.
+
+        *may_stop(server, bot, conversation)* answers whether *stop* would act on a Stop
+        from there, for the one that takes a waiting message off the queue instead.
+
+        *deliver_group(server, bot, session, events)* starts one turn with the front of
+        the messages that waited (``boot.deliver_group``), and *join(server)* is how
+        many one turn may take now (1 or less: one per turn). A routed server's
+        events are never joined.
         """
         self.state_root = state_root
         self.deliver = deliver
@@ -753,9 +810,22 @@ class ChannelHost:
         self._cursor_stores: dict[str, CursorStore] = {}
         #: Cancels the turn running in a session, for a chat app's Stop press.
         self.stop = stop
+        self.may_stop = may_stop
+        self.deliver_group = deliver_group
+        self.join = join
         self._server = lambda spec: ServerProcess(
-            spec, state_root, resolve_env, permitted, bot_permitted, (host_env or {}).get(spec.name)
+            spec,
+            state_root,
+            resolve_env,
+            permitted,
+            bot_permitted,
+            (host_env or {}).get(spec.name),
+            builtin,
+            bot_id_holder=self.bot_id_holder,
         )
+        #: Servers removed but not yet reaped: their Bot ID stays theirs till then.
+        self._stopping: list[ServerProcess] = []
+        self._bot_id_outside = bot_id_outside
         self.servers = [self._server(s) for s in specs]
         #: ``{(server, bot): its shim's ``taking`` lock}``, held while it delivers a page.
         self._taking: dict[tuple[str, str], asyncio.Lock] = {}
@@ -792,6 +862,24 @@ class ChannelHost:
 
     def server(self, name: str) -> ServerProcess | None:
         return next((s for s in self.servers if s.spec.name == name), None)
+
+    def bot_id_holder(self, name: str, bot_id: str) -> str:
+        """What signs in on WeCom *bot_id* now besides server *name*: another server
+        whose child runs on it, or what *bot_id_outside* names; ``""`` for nothing."""
+        if bot_id and self._bot_id_outside is not None and (held := self._bot_id_outside(bot_id)):
+            return held
+        return next(
+            (
+                s.spec.name
+                for s in (*self.servers, *self._stopping)
+                if s.spec.name != name and bot_id and s.signed_in_as == bot_id
+            ),
+            "",
+        )
+
+    def signed_in(self) -> dict[str, str]:
+        """``{server: the WeCom Bot ID its last start was given}`` for each it runs."""
+        return {s.spec.name: s.signed_in_as for s in self.servers if s.signed_in_as}
 
     def _shim(self, server: ServerProcess, bot: str, session_key: str) -> EventsShim:
         routes = self.routed.get(server.spec.name)
@@ -852,6 +940,20 @@ class ChannelHost:
             # it started no turn.
             return DROPPED if taken is DROPPED else bool(taken)
 
+        async def may_stop(event: dict[str, Any]) -> bool:
+            conversation = str(event["data"].get("conversation_id") or "")
+            return self.may_stop is None or await self.may_stop(server.spec.name, bot, conversation)
+
+        async def take_group(events: list[dict[str, Any]]) -> Joined:
+            if not server.ready.is_set() or self.deliver_group is None:
+                return Joined(0, (), True)
+            try:
+                return await self.deliver_group(server.spec.name, bot, session_key, events)
+            except Exception:  # noqa: BLE001 - the messages stay unacked and are tried again
+                logger.exception("channel host: delivery to %r failed", session_key)
+                return Joined(0, (), True)
+
+        join = self.join if routes is None and self.deliver_group is not None else None
         return EventsShim(
             server.spec.name,
             bot,
@@ -861,6 +963,10 @@ class ChannelHost:
             take,
             proof=lambda: (server.start, server.secret),
             turn=lambda: self.turn(session_key) if self.turn is not None else None,
+            stops=server.spec.stops,
+            may_stop=may_stop,
+            join=(lambda: join(server.spec.name)) if join is not None else None,
+            deliver_group=take_group if join is not None else None,
         )
 
     def _cursor_store(self, server: str) -> CursorStore:
@@ -927,10 +1033,15 @@ class ChannelHost:
             run = self._server_tasks.pop(name, None)
             if server is not None:
                 self.servers.remove(server)
-            if run is not None:
-                # Its own ``finally`` reaps the process and drops the key files.
-                run.cancel()
-                await asyncio.gather(run, return_exceptions=True)
+                self._stopping.append(server)
+            try:
+                if run is not None:
+                    # Its own ``finally`` reaps the process and drops the key files.
+                    run.cancel()
+                    await asyncio.gather(run, return_exceptions=True)
+            finally:
+                if server is not None:
+                    self._stopping.remove(server)
             return
         if server is None:
             server = self._server(spec)
@@ -970,10 +1081,22 @@ class ChannelHost:
         async with McpHttpClient(server.url, server.ui_key) as client:
             return await client.call_tool(tool, args, timeout=30)
 
+    async def bot_call(
+        self, server_name: str, bot: str, tool: str, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Call one of *server_name*'s tools as *bot* itself, with the action key its
+        facade holds: the server's own checks (posting, conversation policy, reply
+        grants) judge it as they judge the bot's own call."""
+        server = self.server(server_name)
+        if server is None or not server.ready.is_set() or bot not in server.action_keys:
+            raise OSError(f"channel server {server_name!r} is not running for {bot!r}")
+        async with McpHttpClient(server.url, server.action_keys[bot]) as client:
+            return await client.call_tool(tool, args, timeout=30)
+
     async def run(self) -> None:
-        await asyncio.to_thread(self.state_root.mkdir, parents=True, exist_ok=True)
+        await asyncio.to_thread(ensure_directory, self.state_root)
         if self.routed:
-            await asyncio.to_thread((self.state_root / "queues").mkdir, parents=True, exist_ok=True)
+            await asyncio.to_thread(ensure_directory, self.state_root / "queues")
         try:
             async with asyncio.TaskGroup() as tg:
                 self._tg = tg

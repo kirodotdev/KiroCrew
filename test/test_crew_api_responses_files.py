@@ -167,8 +167,13 @@ async def test_an_input_file_part_takes_a_file_id_string_only(client, part) -> N
 
 
 @pytest.mark.asyncio
-async def test_a_files_text_counts_toward_the_input_limit(client) -> None:
-    file_id = await _upload(client, "big.txt", b"a" * (100 * 1024))
+async def test_a_files_text_counts_toward_the_input_limit(client, monkeypatch) -> None:
+    file_id = await _upload(client, "big.txt", b"a" * (100 * 1024 + 1))
+
+    def _reads(*_args: Any) -> Any:
+        raise AssertionError("a file past the limit was read")
+
+    monkeypatch.setattr(records.FileStore, "content", _reads)
     response, body = await _ask(client, _with_file(file_id))
     _contract_error(response, body, 413, "payload_too_large")
     assert client.turn.entered == []
@@ -227,7 +232,7 @@ def test_an_unreadable_file_store_is_503(tmp_path, monkeypatch) -> None:
 
 
 def test_capabilities_report_text_and_file_inputs() -> None:
-    assert instance._agent()["input_modalities"] == ["text", "file"]
+    assert instance._agent(True)["input_modalities"] == ["text", "file"]
 
 
 @pytest.mark.asyncio

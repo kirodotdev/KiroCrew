@@ -1,5 +1,6 @@
 # Every task a Bot hands to a worker goes into its work ledger, a single task too
 
+Summary: Where a Bot has the work ledger, every task it hands to a worker gets an item, a single task too, bound before the seed; a single task needs no goal; the worker reads its item with `work_brief` and reports with `work_report`, as Ultra Mode already does.
 Decided by: Joe Guo (maintainer, @iamwhatever)
 Date: 2026-11-06
 

@@ -12,7 +12,8 @@ commands these callers run (git 2.47):
 * ``filter.<name>.clean``/``.smudge`` bound by an in-tree ``.gitattributes`` --
   ``status``, a worktree ``diff``, ``archive`` and ``reset``. No environment pin
   reaches a repo-named key, so these callers REFUSE (or fall back) instead.
-* ``diff.<name>.textconv`` -- a content ``diff``/``show``.
+* ``diff.<name>.textconv`` -- a content ``diff``/``show``, and from git 2.46 on a
+  ``diff --quiet`` that allows external diffs.
 
 POSIX only: the markers are shell scripts.
 """
@@ -34,6 +35,7 @@ from cloud_staging_walk_helpers import (  # noqa: F401 -- the fixture registers 
     host_directories_out_of_the_staging_walk,
 )
 from git_maintenance_helpers import git_maintenance_off_entries
+from git_version_helpers import git_version
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -898,7 +900,12 @@ class TestCliUpdate:
         (proj / ".git" / "info" / "attributes").write_text("* diff=pwn\n")
         _g(proj, "config", "diff.pwn.textconv", shlex.quote(str(prog)))
         _g(proj, "fetch", "-q", "origin")
-        _prove_planted_vector_fires(proj, marker, "diff", "HEAD", "origin/main", "--quiet")
+        # Every git runs the driver for a content diff, so the fixture is live on any
+        # host. The updater's own diff is `--quiet`, which a git older than 2.46 answers
+        # from the object ids, reading no content.
+        _prove_planted_vector_fires(proj, marker, "diff", "HEAD", "origin/main")
+        if git_version() >= (2, 46):
+            _prove_planted_vector_fires(proj, marker, "diff", "HEAD", "origin/main", "--quiet")
         self._arm(monkeypatch, proj)
         monkeypatch.setattr(
             "kiro_crew.platform.update_governance.repo_exec_config_reason",

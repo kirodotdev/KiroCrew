@@ -898,11 +898,12 @@ class TestGitCoord:
         precious.write_text("branch owner's data")
 
         assert await git_coord.workspace_is_valid(run) is False
-        assert await git_coord.reinit_workspace_for_retry(run) is False
-        assert precious.read_text() == "branch owner's data"
-
-        await git_coord._git(str(worktree_dir), "checkout", run.branch_name)
+        assert await git_coord.reinit_workspace_for_retry(run) is True
+        assert Path(run.worktree_path) != worktree_dir
         await git_coord.finalize(run)
+        assert precious.read_text() == "branch owner's data"
+        branch = await git_coord._git(str(worktree_dir), "branch", "--show-current")
+        assert branch.strip() == "someone-elses-branch"
 
     @pytest.mark.asyncio
     async def test_reinit_never_deletes_a_tree_with_a_forged_worktree_pointer(

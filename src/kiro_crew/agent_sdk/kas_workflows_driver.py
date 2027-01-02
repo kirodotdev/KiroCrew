@@ -106,6 +106,22 @@ def reject_option_id(params: dict) -> str | None:
     return _reject_option_id(params)
 
 
+def host_reject_meta(
+    params: dict, option_id: str, reason: str, cause: str
+) -> dict[str, Any] | None:
+    """The response ``_meta`` telling KAS's model why Crew itself refused a step's call.
+
+    None unless *option_id* is the request's one-time Deny.
+    """
+    from kiro_crew.acp._dispatch import rejects_once
+    from kiro_crew.acp.types import rejection_reason_meta
+    from kiro_crew.deny_notice import host_reject_reason
+
+    if not rejects_once(params, option_id):
+        return None
+    return rejection_reason_meta(host_reject_reason(reason, cause=cause))
+
+
 def step_permission_event(params: dict) -> Any | None:
     """The permission event a chat turn builds from this request, or None when unreadable.
 

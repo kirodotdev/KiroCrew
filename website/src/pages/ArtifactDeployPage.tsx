@@ -24,6 +24,7 @@ import { fmtNumber, fmtRelative } from '../i18n/format'
 import { ApiError, statusErrText, toApiError } from '../api/apiError'
 import { errMessage } from '../utils/thunkError'
 import { apiTransport } from '../api/apiTransport'
+import { useOwnerOnlyAction } from '../hooks/sharedCrew/useOwnerOnlyAction'
 const BASE = '/api/deploy'
 
 // Shared copy affordance for this page's three copy sites. `code` routes a
@@ -271,6 +272,7 @@ export default function ArtifactDeployPage() {
     },
     onError: (e) => setFailure((errMessage(e) || i18nT('components.errorBoundary.something_went_wrong'))),
   })
+  const profilesHeld = useOwnerOnlyAction('saved_credentials.write')
   const setDefaultProfile = useMutation({
     mutationFn: (name: string) => jsend<{ error?: string }>(`/profiles/${encodeURIComponent(name)}`, { default: true }, 'PUT'),
     onSuccess: () => {
@@ -588,7 +590,7 @@ export default function ArtifactDeployPage() {
             {i18nT('pages.artifactDeployPage.aws_profiles_count', { count: profiles.length })} <InfoTip text={i18nT('pages.artifactDeployPage.aws_profiles_tip')} />
           </CardTitle>
           <span style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-            <Btn aria-expanded={showNewProfile} onClick={() => setShowNewProfile((v) => !v)}><Plus size={12} /> {i18nT('pages.artifactDeployPage.new_profile')}</Btn>
+            <Btn disabled={profilesHeld} aria-expanded={showNewProfile} onClick={() => setShowNewProfile((v) => !v)}><Plus size={12} /> {i18nT('pages.artifactDeployPage.new_profile')}</Btn>
             <SimpleSelect
               options={['static', 'fullstack']}
               value={policyTier}
@@ -626,6 +628,7 @@ export default function ArtifactDeployPage() {
                 <tr key={p.name} className="hover:bg-bg-hover transition-colors">
                   <td className="px-2.5 py-2 border-b border-border">
                     <Btn
+                      disabled={profilesHeld}
                       title={p.name === defaultProfile ? i18nT('pages.artifactDeployPage.default_profile') : i18nT('pages.artifactDeployPage.make_default')}
                       aria-label={p.name === defaultProfile
                         ? i18nT('pages.artifactDeployPage.is_the_default_profile', { name: p.name })
@@ -654,7 +657,7 @@ export default function ArtifactDeployPage() {
                         className="aria-disabled:opacity-30 aria-disabled:cursor-default"
                         onClick={() => { if (!verifying.has(p.name)) verify.mutate(p.name) }}
                       ><ShieldCheck size={11} /> {i18nT('pages.artifactDeployPage.verify')}</Btn>
-                      <Btn aria-label={i18nT('pages.artifactDeployPage.remove_from_registry', { name: p.name })}
+                      <Btn disabled={profilesHeld} aria-label={i18nT('pages.artifactDeployPage.remove_from_registry', { name: p.name })}
                         onClick={async () => {
                           if (await confirm({
                             title: i18nT('pages.artifactDeployPage.remove_profile_title'),
@@ -675,7 +678,7 @@ export default function ArtifactDeployPage() {
           <div style={{ marginTop: 10, fontSize: 12, color: 'var(--muted)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
             <span>{i18nT('pages.artifactDeployPage.found_in_your_aws_config')}</span>
             {availableProfiles.slice(0, 8).map((n) => (
-              <Btn key={n} onClick={() => addProfile.mutate({ name: n, region: 'us-west-2' })}>
+              <Btn key={n} disabled={profilesHeld} onClick={() => addProfile.mutate({ name: n, region: 'us-west-2' })}>
                 <Plus size={10} /> {n}
               </Btn>
             ))}

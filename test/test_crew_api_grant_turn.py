@@ -12,7 +12,7 @@ import asyncio
 import json
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 import pytest_asyncio
@@ -27,7 +27,7 @@ from test_crew_api_responses import (  # noqa: F401 -- the autouse fixture regis
     _valid,
 )
 
-from kiro_crew.dashboard import crew_api_grant_turn
+from kiro_crew.dashboard import crew_api_grant_turn, crew_api_instance
 from kiro_crew.dashboard import crew_api_responses as responses
 from kiro_crew.dashboard import local_authorization as la
 from kiro_crew.dashboard.chat_delivery import COMMANDS_OFF_META_KEY, EXPANSIONS_OFF_META_KEY
@@ -92,7 +92,9 @@ async def _identity(request: web.Request, handler: Any) -> web.StreamResponse:
 @pytest.fixture
 def grants(monkeypatch) -> Mock:
     """The grant store: grant ``GRANT`` may run ``BOT``, with memory setting ``read``."""
-    store = Mock(spec=["bots_a_turn_may_run", "memory_setting", "holds_scope", "verify", "grant"])
+    names = ["bots_a_turn_may_run", "memory_setting", "holds_scope", "verify", "grant"]
+    store = Mock(spec=[*names, "_working_grant"])
+    store._working_grant.return_value = {"kind": "local", "status": "active"}
     store.verify.side_effect = _verify
     store.holds_scope.return_value = True
     store.grant.return_value = {"status": "active"}
@@ -103,6 +105,10 @@ def grants(monkeypatch) -> Mock:
     monkeypatch.setattr(la, "gateway_local_authorization", lambda: store)
     monkeypatch.setattr(crew_api_grant_turn, "_bot_identities", lambda cfg: dict(ROSTER))
     monkeypatch.setattr(crew_api_grant_turn.KiroCrewConfig, "load", lambda: object())
+    # ``test_crew_api_result_agents.py`` reads the agents' specs.
+    can_answer = AsyncMock(return_value=frozenset())
+    monkeypatch.setattr(crew_api_instance, "without_result_tool_off_loop", can_answer)
+    monkeypatch.setattr(responses, "without_result_tool_off_loop", can_answer)
     return store
 
 
@@ -163,6 +169,7 @@ async def test_an_app_runs_a_turn_with_a_bot_of_its_grant(client) -> None:
     slot = entered["slot"]
     assert slot.key == "resp-g-" + body["id"].removeprefix("resp_")
     assert (slot._app, slot.agent, slot.memory_mode) == (f"local-grant:{GRANT}", BOT, "incognito")
+    assert (slot.workspace, slot._workspace_from_bot) == ("default", False)
     assert [key for key in client.state._slots if key.startswith("resp-")] == []
     # At its admission, at its lease's first check and before its answer: one same question.
     asked = [call.args for call in client.grants.bots_a_turn_may_run.call_args_list]
@@ -219,6 +226,7 @@ async def test_the_owners_turn_is_as_it_was(client) -> None:
     slot = client.turn.entered[0]["slot"]
     assert slot.key == "resp-" + body["id"].removeprefix("resp_")
     assert (slot._app, slot.memory_mode) == ("", "persistent")
+    assert slot._workspace_from_bot is True
     record = await asyncio.to_thread(client.app[STORE_KEY].load, body["id"])
     assert record["created_by_grant"] is None
     client.grants.bots_a_turn_may_run.assert_not_called()
@@ -423,11 +431,11 @@ async def test_a_running_turn_is_named_only_by_the_caller_that_started_it(
     conversations = SimpleNamespace(kept_turn=lambda _store, _id, _caller: None)
 
     if found:
-        named = await responses._conversation_of(store, conversations, response_id, caller)
+        named = await responses._conversation_of({}, store, conversations, response_id, caller)
         assert named == "conv_" + "1" * 32
     else:
         with pytest.raises(responses.Refusal) as refused:
-            await responses._conversation_of(store, conversations, response_id, caller)
+            await responses._conversation_of({}, store, conversations, response_id, caller)
         assert (refused.value.status, refused.value.code) == (404, "not_found")
 
 

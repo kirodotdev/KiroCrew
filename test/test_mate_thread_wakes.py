@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import threading
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -469,6 +470,75 @@ def test_a_send_from_the_creator_and_only_the_creator_witnesses_the_link(tmp_pat
 
     assert own._reports_to_creator is True
     assert other._reports_to_creator is False
+
+
+def test_a_send_from_the_creator_lifts_its_workers_hand_over_fence(tmp_path, monkeypatch):
+    # The Bot that adopted a deleted Bot's store sends to one of that Bot's workers:
+    # the worker now works for the adopting Bot, so its reports reach it.
+    from chat_test_helpers import _make_state
+
+    from kiro_crew.dashboard import session_control as sc
+    from kiro_crew.dashboard.chat_utils import slot_history_key
+
+    monkeypatch.setattr(sc, "session_control_enabled", lambda: True)
+    monkeypatch.setattr(wakes.mate_pending_writer, "changed", lambda state: 1)
+    monkeypatch.setattr(wakes.mate_pending_writer, "written", AsyncMock(return_value=True))
+    state = _make_state(tmp_path)
+    state._mate_wakes_taken_back = True
+    caller = state.get_or_create_slot("chat-1")
+    own = state.get_or_create_slot("chat-2")
+    own._created_by = "chat-1"
+    other = state.get_or_create_slot("chat-3")
+    other._created_by = "chat-9"
+    wakes._fenced_workers(state).update({"chat-2", "chat-3"})
+
+    async def _fake_run_chat(_state, slot, prompt):
+        return None
+
+    monkeypatch.setattr("kiro_crew.dashboard.chat_runner._run_chat", _fake_run_chat)
+
+    async def _drive():
+        for target in ("chat-2", "chat-3"):
+            await sc.send_to_target(
+                state, caller_session_key=slot_history_key(caller), target=target, message="go"
+            )
+
+    asyncio.run(_drive())
+
+    assert wakes._fenced_workers(state) == {"chat-3"}
+
+
+@pytest.mark.asyncio
+async def test_a_refused_creator_send_keeps_its_workers_hand_over_fence(tmp_path, monkeypatch):
+    from chat_test_helpers import _make_state
+    from session_control_helpers import _busy, _key, _peer_target, _slot
+
+    from kiro_crew.dashboard import deferred_steer
+    from kiro_crew.dashboard import session_control as sc
+
+    state = _make_state(tmp_path)
+    state._mate_wakes_taken_back = True
+    monkeypatch.setattr(sc, "session_control_enabled", lambda: True)
+    caller = _slot(state, "chat-1")
+    target = _busy(_peer_target(state, "chat-2", caller))
+    target._created_by = caller.key
+    wakes._fenced_workers(state).add(target.key)
+    durable_fence = getattr(wakes, "_durable_fenced_workers", None)
+    if durable_fence is not None:
+        durable_fence(state).add(target.key)
+    monkeypatch.setattr(deferred_steer, "hold", lambda *args, **kwargs: deferred_steer.FULL)
+
+    with pytest.raises(sc.SessionControlError) as error:
+        await sc.send_to_target(
+            state,
+            caller_session_key=_key(caller),
+            target=target.key,
+            message="use the fixed branch",
+            steer=True,
+        )
+
+    assert error.value.code == "steer_pending_full"
+    assert target.key in wakes._fenced_workers(state)
 
 
 def test_every_top_level_turn_end_reaches_the_wake_path(tmp_path, monkeypatch):

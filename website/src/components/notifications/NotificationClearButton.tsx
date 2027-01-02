@@ -12,6 +12,7 @@ const NOTIF_CONTROL_WIDTH = 'w-[26px]'
 /** The same glass capsule surface as `MAC_ACTION_BTN_CLASS`. The bracketed
  *  `bg-[…]` token leads for the i18n lint (see that constant). */
 const CLEAR_SURFACE = 'bg-[color-mix(in_srgb,var(--bg-hover)_80%,transparent)] backdrop-blur border border-[color-mix(in_srgb,var(--border)_45%,transparent)] transition-colors hover:bg-bg-hover'
+const QUESTION_SURFACE = 'bg-[color-mix(in_srgb,var(--accent)_22%,var(--bg-elevated))] border border-accent'
 
 export interface NotificationClearButtonProps {
   /** Visible idle text, passed as children so the UI location index reads it
@@ -24,6 +25,10 @@ export interface NotificationClearButtonProps {
   'aria-label'?: string
   /** Text the armed capsule shows ("Clear", "Clear all"). */
   confirmText: string
+  /** Nothing is lost by it: the control never takes the danger color, and armed it takes
+   *  the accent color. It is always as wide as its longer text, so the first press moves
+   *  neither it nor a neighbour from under the next one. */
+  harmless?: boolean
   /** Runs on the second press, never the first. */
   onClick: () => void
   /** Keeps the idle ⓧ visible at rest instead of on the host's hover. */
@@ -48,13 +53,14 @@ export interface NotificationClearButtonProps {
  * control is focused, and stay visible on touch screens and while armed.
  */
 const NotificationClearButton = forwardRef<HTMLButtonElement, NotificationClearButtonProps>(function NotificationClearButton({
-  children, icon = 'x', 'aria-label': ariaLabel, confirmText, onClick, alwaysVisible = false, className = '', ...rest
+  children, icon = 'x', 'aria-label': ariaLabel, confirmText, harmless = false, onClick, alwaysVisible = false, className = '', ...rest
 }, ref) {
   const [armed, setArmed] = useState(false)
   const reduceMotion = useReducedMotion()
   const hintId = useId()
   const iconOnly = !children
   const glyph = icon === 'trash' ? <Trash2 className="lucide-inline" /> : icon === 'x' ? <X className="lucide-inline" /> : null
+  const asks = armed && harmless
   const hideAtRest = !armed && !alwaysVisible && iconOnly
   return (
     <>
@@ -87,13 +93,19 @@ const NotificationClearButton = forwardRef<HTMLButtonElement, NotificationClearB
         // Set inline so `layout` animates it: the ⓧ is a circle, the armed
         // capsule takes Show less's 8 px (`rounded-lg`) corner.
         style={{ borderRadius: iconOnly && !armed ? 999 : 8 }}
-        className={`${CLEAR_SURFACE} inline-flex items-center justify-center gap-1 whitespace-nowrap text-[12px] font-medium leading-none ${NOTIF_CONTROL_HEIGHT} ${armed
+        className={`${asks ? QUESTION_SURFACE : CLEAR_SURFACE} inline-flex items-center justify-center gap-1 whitespace-nowrap text-[12px] font-medium leading-none ${NOTIF_CONTROL_HEIGHT} ${armed && !harmless
           ? 'px-3 text-text hover:text-danger-text'
           : iconOnly
             ? `${NOTIF_CONTROL_WIDTH} text-muted hover:text-text`
-            : 'px-2.5 text-muted hover:text-danger-text'}`}
+            : asks ? 'px-2.5 text-text-strong' : `px-2.5 text-muted ${harmless ? 'hover:text-text' : 'hover:text-danger-text'}`}`}
       >
-        {armed ? confirmText : iconOnly ? glyph : glyph ? <>{glyph} {children}</> : children}
+        {harmless
+          // Both texts share one cell, and the one not shown still takes its width.
+          ? <span className="inline-grid justify-items-center">
+            <span className="[grid-area:1/1]" style={asks ? { visibility: 'hidden' } : undefined}>{children}</span>
+            <span className="[grid-area:1/1]" style={asks ? undefined : { visibility: 'hidden' }}>{confirmText}</span>
+          </span>
+          : armed ? confirmText : iconOnly ? glyph : glyph ? <>{glyph} {children}</> : children}
       </motion.span>
     </button>
     {/* Outside the button: inside, it would join the accessible name. */}

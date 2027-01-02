@@ -14,7 +14,6 @@ from typing import Any
 import pytest
 import test_crew_api_app_credential as kit
 import test_crew_api_bots as botkit
-import yaml
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 from crew_api_published_credential import (  # noqa: F401 -- autouse fixture
@@ -22,6 +21,7 @@ from crew_api_published_credential import (  # noqa: F401 -- autouse fixture
 )
 from jsonschema import Draft202012Validator
 from token_auth_helpers import clear_nonces  # noqa: F401 -- autouse fixture
+from yaml_helpers import load_yaml_file
 
 from kiro_crew import artifacts as artifacts_mod
 from kiro_crew import member_goals
@@ -34,11 +34,8 @@ from kiro_crew.dashboard.handlers import members_app
 from kiro_crew.dashboard.handlers.core import _SENSITIVE_MASK
 
 audit, clock, store = kit.audit, kit.clock, kit.store
-_PATHS = yaml.safe_load(
-    (
-        Path(__file__).resolve().parents[1]
-        / "docs/request-for-change/assets/crew-api/crew-public.yaml"
-    ).read_text(encoding="utf-8")
+_PATHS = load_yaml_file(
+    Path(__file__).resolve().parents[1] / "docs/request-for-change/assets/crew-api/crew-public.yaml"
 )["paths"]
 
 OWNER = botkit.OWNER

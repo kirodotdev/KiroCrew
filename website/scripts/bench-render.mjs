@@ -118,10 +118,11 @@ async function runOnce(browser, base, name) {
   await cdp.send('Performance.enable')
   await page.goto(`${base}/chat?sid=${scen.active}`, { waitUntil: 'load' })
   // Wait on the store, not the sidebar DOM: on mobile the sidebar is a closed
-  // drawer, so no session row is mounted.
+  // drawer, so no session row is mounted. The status is the page's own first read: a
+  // status frame sent before that answer would be stored over, and the next one counted.
   await page.waitForFunction(() => {
     const s = window.__kcStore?.getState()
-    return s && s.dashboard.slots.length > 0 && s.chat.messages.length > 0
+    return s && s.dashboard.slots.length > 0 && s.chat.messages.length > 0 && s.dashboard.status != null
   }, null, { timeout: 30000 })
   if (!ws) throw new Error('the dashboard never opened its websocket')
   // The gateway pushes a status frame every 5 s, and the client's silence

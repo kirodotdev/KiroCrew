@@ -1187,6 +1187,7 @@ def replace_legacy_app_secret(app_name: str) -> str:
     """
     # circular import: apps.protected_app_state -> member_records -> config
     from kiro_crew.apps import protected_app_state
+    from kiro_crew.apps.tree_sync import sync_record
 
     stored = read_app_secret(app_name)
     if stored:
@@ -1201,6 +1202,8 @@ def replace_legacy_app_secret(app_name: str) -> str:
                 return ""
             secret = generate_app_secret()
             protected_app_state.write_secret(app_name, secret)
+            # On disk before the folder's copy goes: with neither, the app never gets one.
+            sync_record(protected_app_state.secret_path(app_name))
         except (OSError, UnicodeDecodeError, ValueError):
             logger.warning("could not move an app secret out of the app's folder", exc_info=True)
             return ""

@@ -27,6 +27,8 @@ from kiro_crew.slack import events
 
 #: How long a restart gets to reach its exec or exit.
 _REACHES_END_SECS = 10.0
+#: The ceiling on a restart with nothing held, which only a hang reaches.
+_RESTART_HANG_SECS = 30.0
 
 
 class _Restart:
@@ -36,9 +38,12 @@ class _Restart:
         self.order: list[str] = []
         self.held = held
         self.released = asyncio.Event()
+        self.cut = asyncio.Event()
+        self.slots: dict[str, SimpleNamespace] = {}
 
     async def close_all(self, *_args, **_kwargs) -> None:
         self.order.append("close_all")
+        self.cut.set()
 
     async def cancel_all(self) -> None:
         self.order.append("cancel_all")
@@ -53,7 +58,7 @@ class _Restart:
 
     def state(self) -> SimpleNamespace:
         return SimpleNamespace(
-            _slots={},
+            _slots=self.slots,
             _gateway_restart_in_progress=False,
             push_update_progress=Mock(),
             sessions=SimpleNamespace(close_all=self.close_all),
@@ -117,3 +122,50 @@ async def test_a_restart_stops_the_sub_agent_runs_after_closing_the_sessions(
         ), messages
     else:
         assert any(message.startswith("Restart: sub-agent runs stopped in") for message in messages)
+
+
+@pytest.mark.parametrize(
+    "run, order",
+    [
+        pytest.param(
+            _dashboard_restart,
+            ["close_all", "save", "drain", "cancel_all", "broker", "exec"],
+            id="dashboard",
+        ),
+        pytest.param(
+            _slack_restart, ["close_all", "save", "drain", "cancel_all", "exit"], id="slack"
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_restart_drains_pending_worker_reports_after_the_cut_turns(run, order, monkeypatch):
+    """Both in-place restarts skip the shutdown tail, so each drains the reports itself."""
+    from kiro_crew.dashboard import mate_thread_wakes, restart_resume
+
+    monkeypatch.setattr(dashboard_chat, "save_all_slots_to_history", lambda _state: None)
+    monkeypatch.setattr(restart_resume, "record_running_slots", AsyncMock())
+    restart = _Restart(held=False)
+
+    async def cut_turn() -> None:
+        # A turn close_all() cut: it records its save only after a few more loop
+        # passes, so a drain that does not wait for it runs first.
+        await restart.cut.wait()
+        for _ in range(3):
+            await asyncio.sleep(0)
+        restart.order.append("save")
+
+    turn = asyncio.ensure_future(cut_turn())
+    restart.slots["chat"] = SimpleNamespace(task=turn)
+
+    async def drain(_state: object) -> bool:
+        restart.order.append("drain")
+        return True
+
+    monkeypatch.setattr(mate_thread_wakes, "drain_pending_writes", drain)
+    try:
+        # Nothing here is held, so the restart runs to its end on its own; the
+        # bound only names a hang.
+        await asyncio.wait_for(run(restart, monkeypatch), timeout=_RESTART_HANG_SECS)
+    finally:
+        turn.cancel()
+    assert restart.order == order

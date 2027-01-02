@@ -34,7 +34,7 @@ function renderInbox(attention: AttentionItem[], extras: Record<string, InboxIte
   const items = buildInboxItems({ attention, notes: [], marks: { retiredApprovals: {}, dismissFailed: {} }, slots: SLOTS })
   const inbox: NotificationInboxData = {
     items, extras: new Map(Object.entries(extras)), loading: false, stale: false,
-    onQuestionDraftChange: () => {}, onQuestionSend: () => {}, questionDraft: () => undefined, restoredQuestionNotices: [], dismissRestoredQuestionNotice: () => {}, extrasFailed: false, settleNote: () => {}, settleFailed: {},
+    onQuestionDraftChange: () => {}, onQuestionSend: () => {}, questionDraft: () => undefined, crewGaps: [], restoredQuestionNotices: [], dismissRestoredQuestionNotice: () => {}, extrasFailed: false, settleNote: () => {}, settleFailed: {},
   }
   const store = createTestStore({ dashboard: { slots: SLOTS } } as never)
   return render(<QueryClientProvider client={new QueryClient()}><Provider store={store}><MemoryRouter>

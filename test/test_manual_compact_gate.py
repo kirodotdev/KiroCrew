@@ -37,6 +37,7 @@ from kiro_crew.acp_backends import (
     ACP_BACKEND_MIMOCODE,
     ACP_BACKEND_OPENCODE,
     ACP_BACKEND_PI,
+    ACP_BACKEND_STRANDS,
     ACP_BACKENDS_COMPACT,
     ACP_BACKENDS_KNOWN,
 )
@@ -67,6 +68,8 @@ class TestCompactCapabilitySet:
                 ACP_BACKEND_PI,
                 ACP_BACKEND_COPILOT,
                 ACP_BACKEND_MIMOCODE,
+                # Served by Crew's gate module (``test_strands_compact``).
+                ACP_BACKEND_STRANDS,
             }
         )
         # deepseek is the one known harness outside the set: its ACP surface carries

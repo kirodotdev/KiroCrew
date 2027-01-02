@@ -21,7 +21,7 @@ from typing import Any, Literal
 
 from aiohttp import web
 
-from kiro_crew import conductor_patrol, session_ledger, work_ledger
+from kiro_crew import conductor_patrol, session_ledger, work_bar_path, work_ledger
 from kiro_crew.constants import env_file_display
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.crew_log.errors import CrewLogError
@@ -31,6 +31,7 @@ from kiro_crew.dashboard import (
     session_control_replay,
     session_managers,
     trace_binding,
+    wake_lineage,
 )
 from kiro_crew.dashboard.handlers.work_ledger_caller import (
     _caller_key,
@@ -40,11 +41,7 @@ from kiro_crew.dashboard.handlers.work_ledger_caller import (
     _refuse_non_internal,
     _refuse_unattested,
 )
-from kiro_crew.dashboard.handlers.work_ledger_read import (
-    _MAX_EVENT_TAIL,
-    _published_payload,
-    worker_holds_open_item,
-)
+from kiro_crew.dashboard.handlers.work_ledger_read import _MAX_EVENT_TAIL, _published_payload
 from kiro_crew.dashboard.handlers.work_ledger_recording import (
     _WIDEST_COUNTER,
     _WIDEST_EVENT_TEXT,
@@ -83,13 +80,14 @@ from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.metrics import work as work_metrics
 from kiro_crew.tracing import work as trace_work
 from kiro_crew.validation import WORK_LEDGER_RECORD_SCHEMA, ValidationError, validate_tool_args
-from kiro_crew.work_ledger import WorkLedgerError
+from kiro_crew.work_ledger import WorkLedgerError, worker_holds_open_item
 from kiro_crew.work_vocab import (
     WORK_CONDUCTOR_FIELDS,
     WORK_MAX_ARTIFACT_VALUE_CHARS,
     WORK_MAX_DEPTH_MAX,
     WORK_MAX_DEPTH_MIN,
     WORK_MAX_RETIRE_REASON_CHARS,
+    WORK_MAX_WAKE_REF_CHARS,
 )
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.work_ledger")
@@ -223,6 +221,7 @@ async def _record_conductor_write(
         verdict=cleaned.get("verdict"),
         state="abandoned",
         fails=_WIDEST_COUNTER,
+        wake_ref="0" * WORK_MAX_WAKE_REF_CHARS,
         event=_WIDEST_EVENT_TEXT,
         event_kind="decision",
         event_id=_WIDEST_HEX_ID,
@@ -339,8 +338,11 @@ async def _record_conductor_write(
             if lrefusal is not None:
                 return lrefusal
 
+        # Asked on every action: a close early in a patrol turn must not hide the wake the
+        # turn is for from a create later in it.
+        wake_ref = await wake_lineage.turn_wake(state, _worker_slot(state, key), key)
         try:
-            result = await asyncio.to_thread(_write, key, action, cleaned)
+            result = await asyncio.to_thread(_write, key, action, cleaned, wake_ref)
         except WorkLedgerError as exc:
             _audit(key, operation, "denied", resources=action, error=exc.code)
             return _refuse_store_error(exc)
@@ -422,6 +424,9 @@ async def _record_conductor_write(
                     getattr(item, "pending_wake_at", None) if action == "verdict" else None
                 ),
                 ask=getattr(item, "ask", None) if "ask" in sets else None,
+                wake_ref=(
+                    getattr(item, "wake_ref", None) if action in ("create", "close") else None
+                ),
             ),
         )
         if not landed:
@@ -490,6 +495,7 @@ async def _record_conductor_write(
         payload: dict[str, Any] = {"ok": True, "action": action}
         if item is not None:
             payload["item"] = item.to_dict()
+            payload["item"].pop("wake_ref", None)
         if action == "bind":
             # A dispatched worker must have a patrol reading its reports. After the
             # bind committed, arm the default one when this conductor has no
@@ -592,6 +598,10 @@ async def _work_ledger_record(request: web.Request) -> web.Response:
     except crew_log_emit.WorkFieldError as exc:
         return _refuse_400(work_ledger.CODE_INVALID_VALUE, str(exc))
     if dispatch and cleaned.get("action") == "create":
+        scratch = await asyncio.to_thread(work_bar_path.scratch_refusal, cleaned.get("acceptance"))
+        if scratch:
+            _audit(key, "work_dispatch", "denied", error=work_bar_path.CODE_BAR_IN_SCRATCH)
+            return _refuse_400(work_bar_path.CODE_BAR_IN_SCRATCH, scratch)
         grefusal = await _dispatch_guidance(request, key, dispatch_extra, cleaned)
         if grefusal is not None:
             return grefusal
@@ -1389,7 +1399,7 @@ def _ensure(key: str, depth: int, parent_item: str | None) -> work_ledger.Conduc
     return work_ledger.ensure_conductor(key, depth=depth, parent_item=parent_item)
 
 
-def _write(key: str, action: str, cleaned: dict[str, Any]) -> dict[str, Any]:
+def _write(key: str, action: str, cleaned: dict[str, Any], wake_ref: str = "") -> dict[str, Any]:
     """Route one validated action to the store call that owns it."""
     if action == "destroy":
         # Reached only from the hub's own close of a retired peer slot.
@@ -1466,6 +1476,7 @@ def _write(key: str, action: str, cleaned: dict[str, Any]) -> dict[str, Any]:
         new_goal=cleaned.get("new_goal"),
         pending_wake_at=cleaned.get("pending_wake_at"),
         guidance=cleaned.get("guidance") if action == "create" else None,
+        wake_ref=wake_ref,
     )
 
 
@@ -1480,9 +1491,10 @@ def _refuse_release(worker: str, why: str) -> web.Response:
     return web.json_response(
         {
             "error": (
-                "This chat is the worker of an open work-board item, and that item could "
-                f"not be released ({why}), so the chat was not deleted. Deleting it now "
-                "would let a later chat with the same key report into that item. Try again."
+                (
+                    "This chat is the worker of an open work-board item, and that item "
+                    f"could not be released ({why}). Try again."
+                )
             ),
             "code": CODE_WORKER_RELEASE_UNRECORDED,
         },

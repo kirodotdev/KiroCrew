@@ -242,6 +242,18 @@ class TestCollectRecentSessions:
         assert len(row["msgs"]) == 5
         assert row["msgs"][-1]["content"] == "m19"
 
+    def test_a_reply_has_the_last_word_a_later_row_carries(self, sess_dir):
+        text = {"role": "assistant", "at": 6, "text": "ran."}
+        late = {"late": [{"mid": "m-r", "meta": {"row_text": text}}]}
+        rows = [
+            {"role": "assistant", "content": "It is ", "meta": {"mid": "m-r"}},
+            {"role": "tool", "content": "Tool: run", "meta": {"mid": "m-t", "crew_tool": late}},
+        ]
+        path = sess_dir / "dashboard_chat-1.jsonl"
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+        [row] = _collect_recent_sessions(None)
+        assert row["msgs"] == [{"role": "assistant", "content": "It is ran."}]
+
     def test_skips_symlinks(self, sess_dir, tmp_path):
         real = tmp_path / "real.jsonl"
         _write_jsonl(real, title="real", messages=[("user", "x")])
@@ -1318,7 +1330,15 @@ class TestWithMessagesBoundsTheRead:
                 used_read_text.append(True)
             return real_read_text(self, *a, **kw)
 
+        real_read_bytes = pathlib.Path.read_bytes
+
+        def _spy_bytes(self):
+            if self == path:
+                used_read_text.append(True)
+            return real_read_bytes(self)
+
         monkeypatch.setattr(pathlib.Path, "read_text", _spy)
+        monkeypatch.setattr(pathlib.Path, "read_bytes", _spy_bytes)
         rows = sv._collect_recent_sessions(None, limit=5, sessions_dir=d, with_messages=False)
 
         assert not used_read_text, "with_messages=False must not read the whole transcript"
@@ -1352,18 +1372,19 @@ class TestBoundedTranscriptReads:
         for i in range(count):
             p = sess_dir / f"{prefix}{i}.jsonl"
             _write_jsonl(p, title=f"session {i}", messages=[("user", f"msg {i}")])
-            os.utime(p, (base + i, base + i))
+            # Two seconds apart, so the order also holds on a volume that stores two-second stamps.
+            os.utime(p, (base + 2 * i, base + 2 * i))
 
     def test_reads_only_the_limit_newest_transcripts(self, sess_dir):
         self._seed_many(sess_dir, 30)
         opened: list[str] = []
-        real_read_text = Path.read_text
+        real_read_bytes = Path.read_bytes
 
-        def counting_read_text(self, *args, **kwargs):
+        def counting_read_bytes(self, *args, **kwargs):
             opened.append(self.name)
-            return real_read_text(self, *args, **kwargs)
+            return real_read_bytes(self, *args, **kwargs)
 
-        with patch.object(Path, "read_text", counting_read_text):
+        with patch.object(Path, "read_bytes", counting_read_bytes):
             rows = _collect_recent_sessions(None, limit=10)
 
         # Output is identical to a full scan: the 10 newest, mtime-descending.
@@ -1375,13 +1396,13 @@ class TestBoundedTranscriptReads:
         self._seed_many(sess_dir, 5, prefix="dashboard_chat-")
         self._seed_many(sess_dir, 5, prefix="cron_job-")
         opened: list[str] = []
-        real_read_text = Path.read_text
+        real_read_bytes = Path.read_bytes
 
-        def counting_read_text(self, *args, **kwargs):
+        def counting_read_bytes(self, *args, **kwargs):
             opened.append(self.name)
-            return real_read_text(self, *args, **kwargs)
+            return real_read_bytes(self, *args, **kwargs)
 
-        with patch.object(Path, "read_text", counting_read_text):
+        with patch.object(Path, "read_bytes", counting_read_bytes):
             rows = _collect_recent_sessions(None, limit=10, kind=_SESSION_KIND_DASHBOARD)
 
         assert len(rows) == 5
@@ -1398,7 +1419,8 @@ class TestBoundedTranscriptReads:
         for i in (10, 11):
             p = sess_dir / f"dashboard_chat-{i}.jsonl"
             p.write_text("", encoding="utf-8")
-            os.utime(p, (base + i, base + i))
+            # Two seconds apart, so the order also holds on a volume that stores two-second stamps.
+            os.utime(p, (base + 2 * i, base + 2 * i))
 
         rows = _collect_recent_sessions(None, limit=10)
 

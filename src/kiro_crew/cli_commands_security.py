@@ -23,7 +23,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
-from kiro_crew.cli_commands_memory import _finding_store_suffix
+from kiro_crew.cli_commands_memory import _finding_store_suffix, _marked_cut
 from kiro_crew.config import config_dir
 from kiro_crew.config.loader import read_config_text
 from kiro_crew.security import (  # noqa: F401 -- BUILTIN_DENIED_RULES stays a facade name
@@ -283,7 +283,7 @@ def _security(args: argparse.Namespace) -> None:
                     f"  [{f['type']}] {safe_terminal_line(f['key'])}"
                     f"{_finding_store_suffix(f)}: {f['warning']}"
                 )
-                print(f"    {safe_terminal_line(f['value'][:120])}\n")
+                print(f"    {safe_terminal_line(_marked_cut(f['value']))}\n")
         elif not findings:
             pass
         else:
@@ -612,6 +612,17 @@ def _control_text(control: object) -> str:
     return safe_terminal_line(str(control))
 
 
+#: ``policy show``, ``validate`` and ``explain`` read the policy themselves, so a gateway
+#: that runs may have an older one. True with and without a central source. A refresh does
+#: not rebuild what a gateway decides at its start, such as the selectable agent backends.
+_POLICY_RESTART_NOTE = (
+    "   This command read the policy itself. "
+    "A gateway already running keeps the policy it started with until it is restarted "
+    "or refreshes from a central source.\n"
+    "   Some controls, such as agent_backend, change only at a restart, even after a refresh."
+)
+
+
 def _policy(args: argparse.Namespace) -> None:
     """Governance policy + profile inspection (read-only; safe to expose to LLM).
 
@@ -629,6 +640,7 @@ def _policy(args: argparse.Namespace) -> None:
     if action == "show":
         if ceiling is None:
             print("No enterprise security policy is active (editable secure-defaults).")
+            print(_POLICY_RESTART_NOTE)
             _print_denied_command_summary(ids=getattr(args, "ids", False))
             return
         # Report the PROVEN provenance, not the claimed one: printing a bare
@@ -636,6 +648,7 @@ def _policy(args: argparse.Namespace) -> None:
         # distinguishes verified / signed-but-unverified / unsigned so an operator
         # can tell an established issuer from a decorative one.
         print(f"🛡️  Security policy v{ceiling.version}")
+        print(_POLICY_RESTART_NOTE)
         print(f"   provenance: {ceiling.signature_summary()}")
         print(
             f"   boot: require_sandbox={ceiling.boot.require_sandbox} "
@@ -678,6 +691,7 @@ def _policy(args: argparse.Namespace) -> None:
                     "      Omission does not deny. Name each row explicitly "
                     "(enabled true or false) if you meant to decide it."
                 )
+        print(_POLICY_RESTART_NOTE)
         # Force-load every profile; the store records invalid ones as deny-all.
         from kiro_crew.platform.governance_profiles import (
             _STORE,
@@ -692,7 +706,8 @@ def _policy(args: argparse.Namespace) -> None:
         # reads as "no profiles" while every profile is dropped. Under a policy
         # ceiling the boot gate refuses that entry, so validate fails with it; a
         # standalone host runs policy-only on it, so validate only warns.
-        if any(name.startswith("<dir:") for name in _STORE.unrecoverable_files()):
+        unrecoverable = frozenset(_STORE.unrecoverable_files())
+        if any(name.startswith("<dir:") for name in unrecoverable):
             if ceiling is not None:
                 print(
                     f"   profiles directory {pdir}: INVALID (cannot be listed; "
@@ -714,7 +729,13 @@ def _policy(args: argparse.Namespace) -> None:
                     or prof.name.startswith("_deny")
                     or f.stem in fallback_profile_names()
                 )
-                status = "INVALID→deny-all" if failed else "OK"
+                if not failed:
+                    status = "OK"
+                elif f.name in unrecoverable:
+                    # No bind was recovered: the deny-all governs nothing.
+                    status = "INVALID, unbound (no bind recovered on this load)"
+                else:
+                    status = "INVALID→deny-all"
                 if status != "OK":
                     ok = False
                 print(f"   profile {f.name}: {status}")
@@ -725,7 +746,7 @@ def _policy(args: argparse.Namespace) -> None:
             print("   (no profiles directory)")
         if not ok:
             # Exit non-zero so a config-management run can gate on it, like `policy fetch`.
-            print("⚠️  some profiles failed validation (fell back to deny-all)", file=sys.stderr)
+            print("⚠️  some profiles failed validation", file=sys.stderr)
             raise SystemExit(1)
         print("✅ valid")
 
@@ -757,6 +778,7 @@ def _policy(args: argparse.Namespace) -> None:
         print(f"   rule/layer     : {record['rule']} / {record['layer'] or '—'}")
         print(f"   reason         : {record['reason']}")
         print(f"   gate verdict   : {record['gate_verdict']} ({record['gate_reason']})")
+        print(_POLICY_RESTART_NOTE)
 
     elif action == "profile":
         from kiro_crew.config.paths import data_home_display

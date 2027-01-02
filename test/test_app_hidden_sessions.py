@@ -701,7 +701,7 @@ def test_delete_all_in_older_sessions_skips_what_the_list_hides(monkeypatch) -> 
     log.list_sessions_indexed.return_value = [dict(r) for r in _ROWS]
     log.get_metadata_status.return_value = ({}, True)
     monkeypatch.setattr(
-        "kiro_crew.dashboard.handlers.sessions._open_row_test", lambda state: lambda key: False
+        "kiro_crew.dashboard.handlers.sessions._open_row_test", lambda state, **_: lambda key: False
     )
     clearable, _skipped, _unreadable = delete_routes._clearable_history_keys(
         MagicMock(), log, user_only=True

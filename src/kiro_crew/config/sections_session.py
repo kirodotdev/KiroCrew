@@ -154,6 +154,19 @@ class SessionConfig:
             "Context usage percentage at which auto-compaction triggers (5-90).",
         ),
     )
+    background_compaction: bool = field(
+        default=True,
+        metadata=_meta(
+            "Background Compaction",
+            "On a Kiro Agent dashboard chat (not a scheduled job's chat) whose Auto-Compact "
+            "Threshold is 50% or more and whose model window is 400K tokens or more, write "
+            "the summary in the background while the chat keeps working, starting 10 points "
+            "below the lower of the threshold and 80%, and move the chat to a new session "
+            "seeded with it between two turns, instead of stopping a turn to compact. Other "
+            "chats keep the usual "
+            "compaction. Read at each turn, so a change needs no restart.",
+        ),
+    )
     context_cap: bool = field(
         default=True,
         metadata=_meta(
@@ -398,6 +411,27 @@ class SessionConfig:
             "chat recycled in the last 24 hours.",
         ),
     )
+    pressure_recycle: bool = field(
+        default=False,
+        metadata=_meta(
+            "Idle Session Pressure Recycle",
+            "When memory pressure holds and the memory guard finds no tool process to "
+            "stop, recycle long-idle sessions one at a time. Never a busy, persistent "
+            "or channel session.",
+        ),
+    )
+    pressure_recycle_hold_secs: int = field(
+        default=60,
+        metadata=_meta("Pressure Recycle Hold (s)", "Pressure must hold this long first."),
+    )
+    pressure_recycle_min_idle_secs: int = field(
+        default=1800,
+        metadata=_meta("Pressure Recycle Idle Floor (s)", "Only sessions idle this long."),
+    )
+    pressure_recycle_stop_psi: float = field(
+        default=5.0,
+        metadata=_meta("Pressure Recycle Stop Bar (%)", "Stops when the stall falls to this."),
+    )
     watchdog_end_leftovers_mid_turn: bool = field(
         default=False,
         metadata=_meta(
@@ -458,6 +492,17 @@ class KiroCrewAgentConfig:
     member_id: str = field(
         default="",
         metadata=_meta("Member ID", "Immutable identity assigned when member memory is created."),
+    )
+    bot_id: str = field(
+        default="",
+        metadata=_meta(
+            "Bot ID",
+            "This Bot's own id (bot_ and a UUID v4), which owns its event subscriptions. "
+            "Written when the Bot "
+            "is created (or at the first event subscription of a Bot made before it), kept "
+            "through a rename and never reused: a Bot that adopts this one's kept memory "
+            "gets its own. Not a Slack or WeCom bot id.",
+        ),
     )
     kiro_agent: str = field(
         default="",

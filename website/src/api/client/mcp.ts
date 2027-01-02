@@ -9,8 +9,14 @@ import type { McpApplyChange, McpServer } from '../../types'
 import type { ClientTransport } from './transport'
 
 /** GET/POST /api/security/tool-grants: the grants in force, and for the named
- *  server the code that refuses its grants ('' when they may be given). */
-export interface McpToolGrants { grants: { ref: string }[]; server?: string; refusal?: string }
+ *  server the code that refuses its grants ('' when they may be given), the tools a
+ *  new chat runs without asking for another reason ('*' is every tool), the ones of
+ *  them that cannot be set to Ask, the files or settings to change for that (none where
+ *  Kiro Crew or an app decides), a code when that is all of them, whether a tool it
+ *  gains later asks first (null where this page does not decide it), the owner's own
+ *  patterns that can approve one all the same and where they are written, and whether its
+ *  saved tool choices are damaged. */
+export interface McpToolGrants { grants: { ref: string }[]; server?: string; refusal?: string; agentAllows?: string[]; askLocked?: string[]; askLockedBy?: string[]; askRefusal?: string; askLater?: boolean | null; laterAllowedBy?: string[]; laterAllowedIn?: string[]; choicesUnreadable?: boolean }
 
 /** One machine-readable ground for a sharing verdict.
  *
@@ -76,6 +82,13 @@ export type McpManagedServer = {
   agents: string[]         // agent configs that declare this server
   transport: string        // "stdio" (stubbable) or "http" (no stdio pipe to interpose on)
   denylisted: boolean      // in UNPOOLABLE_SERVERS — can never be pooled
+  // A remote (url) server the gateway shares as one upstream session: the same
+  // per-server opt-out as a stub applies (`mcp_gateway.stub_overrides`), though
+  // `can_stub` stays false. `remote_share`: eligible; `remote_shared`: shared now
+  // (false once the operator opted out or sharing is off). Optional: an older
+  // gateway does not send them.
+  remote_share?: boolean
+  remote_shared?: boolean
   // The operator turned this server off by hand. Turning page-wide sharing on
   // enables only servers nobody chose for, so it never re-enables this one.
   // Optional: an older gateway does not send it.
@@ -131,7 +144,7 @@ export type McpGatewayFootprint = {
   stale_chats: string[]
 }
 
-export function createMcpEndpoints({ get, post, put, j, jfetch: fetch }: ClientTransport) {
+export function createMcpEndpoints({ get, post, put, patch, del, j, jfetch: fetch }: ClientTransport) {
   const probeCache = {
     mcpProbeCache: () => fetch('/api/mcp/probe').then(j),
   }
@@ -141,7 +154,7 @@ export function createMcpEndpoints({ get, post, put, j, jfetch: fetch }: ClientT
     mcpServers: () => fetch('/api/mcp').then(j),
     mcpGlobalScopes: () => fetch('/api/mcp/scopes').then(j),
     /** The MCP config files the servers list skipped because they are saved as UTF-16 or UTF-32. */
-    mcpUnreadableFiles: () => get('/api/mcp/unreadable').then(j) as Promise<{ files: import('../../types').McpUnreadableFile[] }>,
+    mcpUnreadableFiles: () => get('/api/mcp/unreadable').then(j) as Promise<import('../../types').McpUnreadableFiles>,
     /** Multi-provider MCP server discovery (official registry, plus the
      *  edition capability provider when one is installed). A query
      *  shorter than 2 chars returns {results: [], providers: [...]} without
@@ -152,9 +165,21 @@ export function createMcpEndpoints({ get, post, put, j, jfetch: fetch }: ClientT
     /** Full description + install-plan preview for one discovered server. */
     mcpDiscoverDetail: (provider: string, id: string) =>
       get(`/api/mcp/discover/detail?provider=${encodeURIComponent(provider)}&id=${encodeURIComponent(id)}`).then(j) as Promise<import('../../types').McpDiscoverDetail>,
-    /** Install a discovered MCP server. Throws ApiError(409) on name collision. */
-    mcpDiscoverInstall: (provider: string, id: string) =>
-      post('/api/mcp/discover/install', { provider, id }).then(j) as Promise<import('../../types').McpDiscoverInstallResult>,
+    /** Install a discovered MCP server. Throws ApiError(409) on name collision.
+     *  `enable` turns it on, which needs `expected`: the launch the person was shown,
+     *  so an entry that changed since is refused (409 `plan_changed`), not run. `env`
+     *  carries values for the entry's own `required_env` names only. */
+    mcpDiscoverInstall: (provider: string, id: string, opts?: { enable: boolean; expected?: import('../../types').McpInstallPlan['spec']; env?: Record<string, string> }) =>
+      post('/api/mcp/discover/install', { provider, id, ...opts }).then(j) as Promise<import('../../types').McpDiscoverInstallResult>,
+
+    /** The places Browse searches: built in, added by the edition, or by the user. */
+    mcpSources: () => get('/api/mcp/sources').then(j) as Promise<{ sources: import('../../types').McpSource[] }>,
+    /** Adds a registry after the gateway has read it. `key` is write-only. */
+    mcpSourceAdd: (source: { name: string; url: string; key?: string }) =>
+      post('/api/mcp/sources', source).then(j) as Promise<{ source: import('../../types').McpSource }>,
+    mcpSourceUpdate: (id: string, patchBody: { name?: string; url?: string; key?: string; enabled?: boolean }) =>
+      patch(`/api/mcp/sources/${encodeURIComponent(id)}`, patchBody).then(j) as Promise<{ source: import('../../types').McpSource }>,
+    mcpSourceRemove: (id: string) => del(`/api/mcp/sources/${encodeURIComponent(id)}`).then(j) as Promise<{ ok: boolean }>,
 
     mcpCustomAdd: (servers: Record<string, import('../../types').McpCustomSpec>, enable: boolean) =>
       post('/api/mcp/custom', { servers, enable }).then(j) as Promise<{ ok: boolean; added: string[]; enabled: boolean; agent_spec_rewritten?: boolean }>,
@@ -189,6 +214,8 @@ export function createMcpEndpoints({ get, post, put, j, jfetch: fetch }: ClientT
       get(`/api/security/tool-grants?server=${encodeURIComponent(server)}`).then(j) as Promise<McpToolGrants>,
     mcpToolGrantSet: (ref: string, on: boolean) =>
       post(on ? '/api/security/tool-grants' : '/api/security/tool-grants/remove', { ref }).then(j) as Promise<McpToolGrants>,
+    mcpToolGrantsLater: (server: string, ask: boolean) =>
+      post('/api/security/tool-grants/later', { server, ask }).then(j) as Promise<McpToolGrants>,
     mcpToggleAll: (enabled: boolean) => post('/api/mcp/toggle-all', { enabled }).then(j),
     mcpRemove: (name: string) => post('/api/mcp/remove', { name }).then(j),
     /** Stores an MCP server's OAuth client secret in Crew's MCP sign-in vault. The
@@ -214,7 +241,7 @@ export function createMcpEndpoints({ get, post, put, j, jfetch: fetch }: ClientT
     // is written against and is present only when every command could be shown.
     mcpGatewayLaunchPreview: (name: string) => fetch(`/api/mcp-gateway/servers/launch?name=${encodeURIComponent(name)}`).then(j) as Promise<{ name: string; commands: string[][]; envs: string[][]; complete: boolean; expected_launch?: string }>,
     mcpGatewayLaunchPreviews: (names: string[]) => post('/api/mcp-gateway/servers/launch', { names }).then(j) as Promise<{ launches: Record<string, { name: string; commands: string[][]; envs: string[][]; complete: boolean; expected_launch?: string }>; errors: Record<string, string> }>,
-    // `deferApply` records the write without restarting the broker; one
+    // `deferApply` records the write without changing the broker; one
     // `mcpGatewayApplyStubs` later applies every write deferred before it.
     mcpGatewaySetStub: (name: string, stub: boolean, expectedLaunch?: string, resolveEligibility = false, cwdUse?: McpCwdUse, trustChanges = false, deferApply = false) => post('/api/mcp-gateway/servers/stub', { name, stub, ...(expectedLaunch ? { expected_launch: expectedLaunch } : {}), ...(resolveEligibility ? { resolve_eligibility: true } : {}), ...(cwdUse ? { cwd_use: cwdUse } : {}), ...(trustChanges ? { trust_changes: true } : {}), ...(deferApply ? { defer_apply: true } : {}) }).then(j) as Promise<{ ok: boolean; name: string; stub: boolean; stubbed?: string[]; skipped?: Array<{ name: string; reason: string }>; sharing_on?: boolean; enabled?: boolean; applied?: boolean; restart_required?: boolean; apply_deferred?: boolean; stub_servers?: string[] }>,
     mcpGatewayApplyStubs: () => post('/api/mcp-gateway/servers/stub', { apply: true }).then(j) as Promise<{ ok: boolean; applied?: boolean; restart_required?: boolean; stub_servers?: string[] }>,

@@ -594,6 +594,16 @@ def test_a_unit_retention_removes_mid_rebuild_stops_the_rebuild_before_any_write
             "summary": "only in the worker's log",
         },
     )
+
+    def _recorded_here(unit: str) -> list[str]:
+        handle = projection.open_session_log(unit)
+        assert handle is not None
+        entries = handle.iter_from(1, known=projection.KNOWN_TYPES)
+        return [e.data["action"] for e in entries if e.type == "work/recorded"]
+
+    # In this test's own data home: the parametrized runs share unit ids.
+    assert _recorded_here(board_unit) == ["goal", "create"]
+    assert _recorded_here(reported_unit) == ["report"]
     before = wl.read_work_item(CONDUCTOR, item_id)
 
     naming_board = projection.work_slots_naming_board

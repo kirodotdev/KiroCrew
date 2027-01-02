@@ -1,6 +1,6 @@
-"""The Windows harness mask: Codex, OpenCode, Copilot CLI and Strands behind a credential mask.
+"""The Windows harness mask: Codex, OpenCode, Copilot CLI, Pi and Strands behind a credential mask.
 
-Native Windows has no sandbox backend, so an enforced harness was refused there. Four
+Native Windows has no sandbox backend, so an enforced harness was refused there. Five
 harnesses now start through ``kiro_crew.sandbox_windows_launcher``: a standard user at
 Low integrity, with the credential mask labelled unreadable from below Medium. These
 tests pin the launcher's plan and label rules, the predicate every surface reads, the
@@ -42,9 +42,11 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_GOOSE,
     ACP_BACKEND_KIRO,
     ACP_BACKEND_OPENCODE,
+    ACP_BACKEND_PI,
     ACP_BACKEND_STRANDS,
 )
 from kiro_crew.mcp_gateway import session_confinement
+from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.links import make_dir_link
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
@@ -65,9 +67,15 @@ def _host(monkeypatch: pytest.MonkeyPatch, *, windows: bool, verdict: str | None
 # ── Which harnesses, and the predicate every surface reads ──
 
 
-def test_the_four_harnesses_are_the_ones_driven_live() -> None:
+def test_the_masked_harnesses_are_the_ones_driven_live() -> None:
     assert MASKED == sorted(
-        [ACP_BACKEND_CODEX, ACP_BACKEND_COPILOT, ACP_BACKEND_OPENCODE, ACP_BACKEND_STRANDS]
+        [
+            ACP_BACKEND_CODEX,
+            ACP_BACKEND_COPILOT,
+            ACP_BACKEND_OPENCODE,
+            ACP_BACKEND_PI,
+            ACP_BACKEND_STRANDS,
+        ]
     )
     assert all(gate.is_enforced(backend) for backend in MASKED)
 
@@ -169,7 +177,7 @@ def test_the_program_folder_is_left_unlabelled(tmp_path) -> None:
 def test_other_state_is_every_masked_harness_but_this_one() -> None:
     other = gate.windows_mask_other_state(ACP_BACKEND_CODEX)
     assert not any(recipe in other for recipe in gate.WINDOWS_MASK_STATE_FOLDERS[ACP_BACKEND_CODEX])
-    for backend in (ACP_BACKEND_COPILOT, ACP_BACKEND_OPENCODE, ACP_BACKEND_STRANDS):
+    for backend in (ACP_BACKEND_COPILOT, ACP_BACKEND_OPENCODE, ACP_BACKEND_PI, ACP_BACKEND_STRANDS):
         assert all(recipe in other for recipe in gate.WINDOWS_MASK_STATE_FOLDERS[backend])
 
 
@@ -460,6 +468,43 @@ def test_mask_argv_writes_a_plan_the_launcher_accepts(monkeypatch, tmp_path) -> 
     assert plan["set_env"]["KIROCREW_SANDBOX_ACTIVE"] == "1"
 
 
+def _mask_plan(monkeypatch, tmp_path) -> dict:
+    """The plan ``mask_argv`` writes for the launcher, which reads nothing else."""
+    run_dir = tmp_path / "run"
+    run_dir.mkdir(exist_ok=True)
+    monkeypatch.setattr(sandbox_windows, "_ensure_run_dir", lambda: str(run_dir))
+    monkeypatch.setattr(sandbox_windows, "config_dir", lambda: tmp_path / "data")
+    _argv, plan_path = sandbox_windows.mask_argv(
+        ["codex"], mode="auto", hidden=[str(tmp_path / "home" / ".aws")], state=()
+    )
+    return launcher.load_plan(plan_path)
+
+
+def test_an_unpacked_update_is_the_program_too(monkeypatch, tmp_path) -> None:
+    """What waits in ``.0`` to ``.9`` of the desktop install runs after the next restart,
+    so the plan names those folders and no session gets one as its project folder."""
+    from kiro_crew.platform import desktop_installer_update as desktop
+
+    install = tmp_path / "Programs" / "App"
+    monkeypatch.setattr(desktop, "install_dir", lambda start=None: install)
+    plan = _mask_plan(monkeypatch, tmp_path)
+    folders = [os.path.realpath(install / f".{n}") for n in range(10)]
+    assert [path for path in plan["program"] if path in folders] == folders
+
+    def refusal(folder: Path) -> str:
+        return launcher.project_refusal(
+            str(folder), plan["home"], plan["data_home"], program=plan["program"]
+        )
+
+    for folder in (install / ".3", install / ".9" / "resources" / "backend-dist"):
+        assert "Kiro Crew program" in refusal(folder)
+    assert not refusal(tmp_path / "Programs" / "Other")
+
+    monkeypatch.setattr(desktop, "install_dir", lambda start=None: None)
+    program = _mask_plan(monkeypatch, tmp_path)["program"]
+    assert not set(program) & set(folders), "not a desktop install"
+
+
 def test_a_plan_that_cannot_be_written_is_not_left_half_written(monkeypatch, tmp_path) -> None:
     run_dir = tmp_path / "run"
     run_dir.mkdir()
@@ -561,6 +606,24 @@ def test_strands_state_is_the_strands_home(tmp_path) -> None:
     ]
 
 
+def test_pi_state_is_its_agent_folder_its_session_folder_and_pi_acp(tmp_path) -> None:
+    home = str(tmp_path / "home")
+    moved = str(tmp_path / "moved")
+    sessions = str(tmp_path / "sessions")
+    recipes = gate.WINDOWS_MASK_STATE_FOLDERS[ACP_BACKEND_PI]
+    assert all(launcher._is_recipe(dict(recipe)) for recipe in recipes)
+    assert launcher.state_folders(recipes, {}, home) == [
+        os.path.join(home, ".pi", "agent"),
+        os.path.join(home, ".pi", "pi-acp"),
+    ]
+    environ = {"PI_CODING_AGENT_DIR": moved, "PI_CODING_AGENT_SESSION_DIR": sessions}
+    assert launcher.state_folders(recipes, environ, home) == [
+        moved,
+        sessions,
+        os.path.join(home, ".pi", "pi-acp"),
+    ]
+
+
 def test_a_project_that_is_or_holds_a_protected_folder_is_refused(tmp_path) -> None:
     home = str(tmp_path / "users" / "me")
     data = str(tmp_path / "users" / "me" / ".kiro" / "crew")
@@ -639,7 +702,7 @@ def test_exposure_is_read_from_the_plans_never_from_a_label(tmp_path) -> None:
         )
     (run / f"{launcher.PLAN_PREFIX}4_d{launcher.PLAN_SUFFIX}").write_text("{", encoding="utf-8")
     (run / "other.json").write_text(json.dumps({"expose": [str(tmp_path / "x")]}), "utf-8")
-    assert launcher.exposed_by_plans(str(run)) == {os.path.normcase(mine), os.path.normcase(theirs)}
+    assert launcher.exposed_by_plans(str(run)) == {mine, theirs}
     assert launcher.exposed_by_plans(str(tmp_path / "absent")) == set()
     assert launcher.PLAN_PREFIX == sandbox_run_dir._SANDBOX_ARTIFACT_PREFIX
     assert launcher.PLAN_SUFFIX == sandbox_run_dir._WINDOWS_MASK_PLAN_SUFFIX
@@ -817,6 +880,27 @@ def test_a_write_folder_on_the_mask_is_refused(monkeypatch, tmp_path) -> None:
     mask, written, home = _keeper(monkeypatch, tmp_path, refuse=set())
     with pytest.raises(OSError, match="credential mask"):
         mask.label_writable(str(home / ".aws" / "sso"))
+    assert written == []
+
+
+def test_a_write_folder_swapped_for_a_link_to_a_kiro_folder_is_refused(
+    monkeypatch, tmp_path
+) -> None:
+    """A write folder passed the rules, then became a link to the folder Kiro loads
+    agents from before it was labelled. The folder the label walk holds is judged
+    again, so the agents folder is not made writable."""
+    agents = tmp_path / "home" / ".kiro" / "agents"
+    agents.mkdir(parents=True)
+    (agents / "default.json").write_text("{}", encoding="utf-8")
+    project = tmp_path / "home" / "project"
+    project.mkdir()
+    mask, written, _home = _keeper(
+        monkeypatch, tmp_path, refuse=set(), write=[str(project)], kiro_cli=[str(agents)]
+    )
+    project.rmdir()
+    make_dir_link(project, agents)
+    with pytest.raises(OSError, match="Kiro loads"):
+        mask.label_writable(str(project))
     assert written == []
 
 
@@ -999,6 +1083,30 @@ def test_the_child_s_temp_folder_and_environment_block(monkeypatch, tmp_path) ->
     launcher._remove_temp(str(project))
     assert not project.exists()
     assert launcher._environment_block({"b": "2", "A": "1"}) == "A=1\x00b=2\x00\x00"
+
+
+@pytest.mark.parametrize("held_for", [0.0, 0.1, 60.0])
+def test_a_temp_folder_an_ended_process_still_holds_goes_too(
+    monkeypatch, tmp_path, held_for
+) -> None:
+    """Windows refuses to delete a folder until every process that had it open is torn
+    down, and the launcher ends the harness's own processes right before."""
+    folder = tmp_path / "kirocrew-mask-x"
+    folder.mkdir()
+    clock = ManualClock()
+    clock.install(monkeypatch, launcher)
+    began, real = clock.monotonic(), shutil.rmtree
+
+    def rmtree(path: str, ignore_errors: bool) -> None:
+        assert ignore_errors
+        if clock.monotonic() - began >= held_for:
+            real(path)
+
+    monkeypatch.setattr(launcher, "shutil", SimpleNamespace(rmtree=rmtree))
+    launcher._remove_temp(str(folder))
+    assert folder.exists() is (held_for == 60.0)
+    assert clock.monotonic() - began <= launcher._LET_GO_SECS + 0.1
+    launcher._remove_temp(None)
 
 
 def test_one_busy_entry_does_not_leave_the_rest_unvisited(monkeypatch, tmp_path) -> None:
@@ -1248,6 +1356,73 @@ def test_a_masked_child_cannot_read_a_planted_secret(masked_home, tmp_path) -> N
     assert _label(outside) is None, "the junction's target was labelled"
 
 
+_WRITER = """
+import os, sys
+project = sys.argv[1]
+for name in sys.argv[2:]:
+    try:
+        path = os.path.join(project, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a") as handle:
+            handle.write("x")
+        print(name, "OK")
+    except OSError:
+        print(name, "DENIED")
+sys.exit(7)
+"""
+
+
+def test_a_masked_child_cannot_write_the_kiro_folders_its_project_holds(
+    masked_home, tmp_path
+) -> None:
+    """A repository holding its ``KIRO_HOME`` starts, and the harness can write the
+    rest of it but neither add nor change a hook, an agent spec or a setting Kiro
+    loads from that home's hooks, agents and settings folders, the settings folder
+    included while it is absent at the start (the child creates it when it can)."""
+    home, project = str(masked_home), str(masked_home / "project")
+    kiro = masked_home / "project" / ".kiro"
+    for name in ("hooks", "agents", "skills"):
+        (kiro / name).mkdir(parents=True)
+    for name in ("hooks/guard.json", "agents/dev.json"):
+        (kiro / name).write_text("{}", encoding="utf-8")
+    script = masked_home / "project" / "writer.py"
+    script.write_text(_WRITER, encoding="utf-8")
+    plan = _plan(
+        tmp_path,
+        hide=[str(masked_home / ".aws")],
+        write=[project],
+        grant=[home],
+        project=project,
+        home=home,
+        kiro_cli=[os.path.realpath(str(kiro / name)) for name in ("agents", "hooks", "settings")],
+        kiro_home=[os.path.realpath(str(kiro))],
+    )
+    names = [
+        ".kiro/hooks/guard.json",
+        ".kiro/hooks/new.json",
+        ".kiro/agents/dev.json",
+        ".kiro/agents/new.json",
+        ".kiro/settings/mcp.json",
+        ".kiro/settings/new.json",
+        ".kiro/skills/new.md",
+        ".kiro/new.txt",
+        "out.txt",
+    ]
+    code, out, err = _run_masked(plan, [sys.executable, str(script), project, *names], project)
+    assert code == 7, err
+    assert out.split("\n")[:-1] == [
+        ".kiro/hooks/guard.json DENIED",
+        ".kiro/hooks/new.json DENIED",
+        ".kiro/agents/dev.json DENIED",
+        ".kiro/agents/new.json DENIED",
+        ".kiro/settings/mcp.json DENIED",
+        ".kiro/settings/new.json DENIED",
+        ".kiro/skills/new.md OK",
+        ".kiro/new.txt OK",
+        "out.txt OK",
+    ]
+
+
 _WATCHER = """
 import os, sys, time
 home, project, budget = sys.argv[1], sys.argv[2], float(sys.argv[3])
@@ -1345,6 +1520,7 @@ def test_nothing_the_harness_started_outlives_the_launcher(masked_home, tmp_path
     )
     lines = dict(line.split(" ", 1) for line in out.splitlines())
     left = [int(value) for value in lines.values() if value.isdigit()]
+    gone = False
     try:
         assert code == 0, err
         assert lines["running"] == "True" and lines["background"].isdigit(), out
@@ -1352,9 +1528,12 @@ def test_nothing_the_harness_started_outlives_the_launcher(masked_home, tmp_path
             lambda: not any(platform_compat.pid_exists(pid) for pid in left),
             timeout=FALLBACK_TIMEOUT_SECS,
         )
+        gone = True
     finally:
-        for pid in left:
-            with contextlib.suppress(OSError):  # Gone already, as it should be.
+        # Never once they are gone: Windows gives a free number to the next process, and
+        # that can be another test's launcher.
+        for pid in () if gone else left:
+            with contextlib.suppress(OSError):
                 platform_compat.kill_process_tree(pid, platform_compat.SIGKILL)
 
 

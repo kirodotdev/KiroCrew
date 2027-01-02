@@ -10,12 +10,12 @@ Bot roster (the full list, Owner view).
 
 | About | This endpoint |
 |---|---|
-| Status | Available now: owner only |
+| Status | Available now: owner and remote owner credential |
 | Tier | Owner |
 | Stability | experimental |
-| Callers the API defines | The owner, with the owner's own sign-in. |
+| Callers the API defines | The owner, with the owner's own sign-in. The owner's own program, with a remote owner credential that holds `owner:read`. |
 
-The full roster as the owner sees it: one row per global Bot, with its private chat with the owner (slot_key, last_message), its configuration (model, workspace, memory store) and its live state. It returns the same data as GET /api/members, from the same handler. The Public GET /v1/crew/bots is the cut-down view apps get: only id, name, description, avatar, status and has_goal, only the grant's Bot range, and never private chat, briefing or rules. While the gateway is still tidying the Bot roster it answers 503 prune_in_progress. The response keeps the members field because it wraps the body of the existing GET /api/members unchanged.
+The full roster as the owner sees it: one row per global Bot, with its private chat with the owner (slot_key, last_message), its configuration (model, workspace, memory store) and its live state. It returns the same data as GET /api/members, from the same handler. The Public GET /v1/crew/bots is the cut-down view apps get: only id, name, description, avatar, status and has_goal, only the grant's Bot range, and never private chat, briefing or rules. While the gateway is still tidying the Bot roster it answers 503 prune_in_progress. The response keeps the members field because it wraps the body of the existing GET /api/members unchanged. Accepted amendment, 2026-12-22: a remote owner credential (RFC, "Remote owner credential") is served too, with owner:read.
 
 Request headers:
 
@@ -43,8 +43,9 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 
 | Status | Codes | Notes |
 |---|---|---|
-| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. |
-| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. |
+| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. |
+| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused. |
+| 429 | `rate_limited`, `concurrency_limit`, `quota_exhausted`, `notification_limited` | 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers. |
 | 500 | `internal_error` | 500: internal_error. For embed-credential endpoints: no quota headers. |
 | 503 | `instance_unavailable`, `prune_in_progress` | 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers. |
 
@@ -54,12 +55,12 @@ One Bot's configuration (Owner view).
 
 | About | This endpoint |
 |---|---|
-| Status | Available now: owner only |
+| Status | Available now: owner and remote owner credential |
 | Tier | Owner |
 | Stability | experimental |
-| Callers the API defines | The owner, with the owner's own sign-in. |
+| Callers the API defines | The owner, with the owner's own sign-in. The owner's own program, with a remote owner credential that holds `owner:read` or `bots:manage`. |
 
-Proposed amendment, 2026-12-18. One Bot's configuration: its row of GET /api/members, the roster GET /v1/crew/owner/bots also serves, from the same handler, with acp_backend and session_color added, which that row leaves out. It carries every field PATCH can change: the model, reasoning effort, worker settings, approval mode, workspace, template (kiro_agent), display name, description and face. When the Bot stores a starter the roster masks, starters is left out and starters_masked is true, since the list shown would not be the stored one. 404 not_found when no Bot has the slug; 409 ambiguous_slug when several do and member does not pick one. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+Proposed amendment, 2026-12-18. One Bot's configuration: its row of GET /api/members, the roster GET /v1/crew/owner/bots also serves, from the same handler, with acp_backend and session_color added, which that row leaves out. It carries every field PATCH can change: the model, reasoning effort, worker settings, approval mode, workspace, template (kiro_agent), display name, description and face. When the Bot stores a starter the roster masks, starters is left out and starters_masked is true, since the list shown would not be the stored one. 404 not_found when no Bot has the slug; 409 ambiguous_slug when several do and member does not pick one. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only. Accepted amendment, 2026-12-22: a remote owner credential (RFC, "Remote owner credential") is served too, with owner:read or bots:manage. A Bot it made has its grant id in source here; the roster shows package there.
 
 Path parameters:
 
@@ -118,10 +119,11 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 
 | Status | Codes | Notes |
 |---|---|---|
-| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. |
-| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. |
+| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. |
+| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused. |
 | 404 | `not_found`, `model_not_found` | 404: not_found, model_not_found. For embed-credential endpoints: no quota headers. |
 | 409 | `response_in_progress`, `approval_already_resolved` | 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers. |
+| 429 | `rate_limited`, `concurrency_limit`, `quota_exhausted`, `notification_limited` | 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers. |
 | 500 | `internal_error` | 500: internal_error. For embed-credential endpoints: no quota headers. |
 | 503 | `instance_unavailable`, `prune_in_progress` | 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers. |
 
@@ -131,12 +133,12 @@ Register a Bot by name, once (Owner view).
 
 | About | This endpoint |
 |---|---|
-| Status | Available now: owner only |
+| Status | Available now: owner and remote owner credential |
 | Tier | Owner |
 | Stability | experimental |
-| Callers the API defines | The owner, with the owner's own sign-in. |
+| Callers the API defines | The owner, with the owner's own sign-in. The owner's own program, with a remote owner credential that holds `bots:manage`. |
 
-Proposed amendment, 2026-12-21. Makes sure a Bot of this name exists, so a script that starts a headless gateway can call it on every start. When no Bot has the name it runs the handler of the dashboard's POST /api/agents with name set to the path value, so the Bot gets its memory, workspace and identity as a Bot made in the dashboard does, and answers 201 with created true. When a Bot has it, nothing is written: 200 with created false, name and slug. A Bot changed since it was registered is never put back; PATCH changes it. kiro_agent is required on a create, as on POST /api/agents, and that route's refusals keep their codes in the contract error body. A field the body names that is not in OwnerBotRegister is 400 invalid_request with the field in param. An approval_mode above normal, or an unset one, which opens the Bot in trust, is recorded in the audit log before the Bot is made, and the Bot is not made when that record cannot be written. 409 ambiguous_slug when the path value names more than one Bot, by slug or by config name. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+Proposed amendment, 2026-12-21. Makes sure a Bot of this name exists, so a script that starts a headless gateway can call it on every start. When no Bot has the name it runs the handler of the dashboard's POST /api/agents with name set to the path value, so the Bot gets its memory, workspace and identity as a Bot made in the dashboard does, and answers 201 with created true. When a Bot has it, nothing is written: 200 with created false, name and slug. A Bot changed since it was registered is never put back; PATCH changes it. kiro_agent is required on a create, as on POST /api/agents, and that route's refusals keep their codes in the contract error body. A field the body names that is not in OwnerBotRegister is 400 invalid_request with the field in param. An approval_mode above normal, or an unset one, which opens the Bot in trust, is recorded in the audit log before the Bot is made, and the Bot is not made when that record cannot be written. 409 ambiguous_slug when the path value names more than one Bot, by slug or by config name. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only. Accepted amendment, 2026-12-22: a remote owner credential (RFC, "Remote owner credential") is served too, with bots:manage. It sets display_name, description, model and approval_mode alone, so it leaves kiro_agent out and the Bot gets the standard one, and it must send approval_mode normal. Any other field is 403 insufficient_scope.
 
 Path parameters:
 
@@ -155,7 +157,7 @@ Request body fields (`application/json`), [OwnerBotRegister](schemas.md#ownerbot
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `kiro_agent` | string | no | The agent the Bot boots from. Required when the Bot is created. |
+| `kiro_agent` | string | no | The agent the Bot boots from. Required when the Bot is created. A remote owner credential is the exception and may not send it (accepted amendment, 2026-12-22). |
 | `model` | string | no |  |
 | `reasoning_effort` | string | no |  |
 | `approval_mode` | string | no |  |
@@ -209,9 +211,10 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 | Status | Codes | Notes |
 |---|---|---|
 | 400 | `invalid_request`, `unsupported_parameter`, `unsupported_tool_type` | 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers. |
-| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. |
-| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. |
+| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. |
+| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused. |
 | 409 | `response_in_progress`, `approval_already_resolved` | 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers. |
+| 429 | `rate_limited`, `concurrency_limit`, `quota_exhausted`, `notification_limited` | 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers. |
 | 500 | `internal_error` | 500: internal_error. For embed-credential endpoints: no quota headers. |
 | 503 | `instance_unavailable`, `prune_in_progress` | 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers. |
 
@@ -221,12 +224,12 @@ Change one Bot's configuration (Owner view).
 
 | About | This endpoint |
 |---|---|
-| Status | Available now: owner only |
+| Status | Available now: owner and remote owner credential |
 | Tier | Owner |
 | Stability | experimental |
-| Callers the API defines | The owner, with the owner's own sign-in. |
+| Callers the API defines | The owner, with the owner's own sign-in. The owner's own program, with a remote owner credential that holds `bots:manage`. |
 
-Proposed amendment, 2026-12-18. Changes the fields the body names and leaves every other field as it is. It runs the handler of the Bot profile's PUT /api/agents/{name}, with the same checks and the same body; its refusals keep their codes in the contract error body (invalid_model, approval_mode_conflict, mode_disabled_by_policy and the others). expected_approval_mode, sent beside approval_mode, makes a write a compare-and-set: 409 approval_mode_conflict when the stored mode is no longer the one sent; without approval_mode it is 400 invalid_request. expected_kiro_agent does the same for a PATCH whose only change is kiro_agent (409 stale_binding); beside any other field it is 400 invalid_request. A compare field and the field it guards must be plain strings: null, or a value that still holds the roster's mask, is 400 invalid_request. Any other field whose value still holds the mask is kept as it is when the value is the one GET shows, and is otherwise 400 invalid_request with the field in param. A starters list for a Bot whose GET answers starters_masked is 409 starters_masked with param starters: the list replaces the stored one and would delete the starter GET does not show. A field the body names that is not in OwnerBotConfigUpdate is 400 invalid_request with the field in param, and nothing is written. The save writes the Global memory line the profile's save writes. A Bot with a member id made again under the same name since its slug was read is not changed (409 changed_since_apply). A Bot that config.local.json sets at all, one field or the whole Bot, is not changed here: the PATCH is 409 config_overlay_owned and nothing is written, because that file overrides config.json; change the Bot in that file instead. GET still reads it. Every changed field files one audit row with the caller, the Bot, the field and its value before and after; a change that can give the Bot more trust (approval_mode trust_reads or trust, worker_conducts turned on) is recorded before it is made, and is not made (503 audit_unavailable) when the record cannot be written. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is read or written. A write must come over loopback or carry an allowed Origin or Referer: the gateway's cross-site check refuses any other write with a plain-text 403 before it reads the credential.
+Proposed amendment, 2026-12-18. Changes the fields the body names and leaves every other field as it is. It runs the handler of the Bot profile's PUT /api/agents/{name}, with the same checks and the same body; its refusals keep their codes in the contract error body (invalid_model, approval_mode_conflict, mode_disabled_by_policy and the others). expected_approval_mode, sent beside approval_mode, makes a write a compare-and-set: 409 approval_mode_conflict when the stored mode is no longer the one sent; without approval_mode it is 400 invalid_request. expected_kiro_agent does the same for a PATCH whose only change is kiro_agent (409 stale_binding); beside any other field it is 400 invalid_request. A compare field and the field it guards must be plain strings: null, or a value that still holds the roster's mask, is 400 invalid_request. Any other field whose value still holds the mask is kept as it is when the value is the one GET shows, and is otherwise 400 invalid_request with the field in param. A starters list for a Bot whose GET answers starters_masked is 409 starters_masked with param starters: the list replaces the stored one and would delete the starter GET does not show. A field the body names that is not in OwnerBotConfigUpdate is 400 invalid_request with the field in param, and nothing is written. The save writes the Global memory line the profile's save writes. A Bot with a member id made again under the same name since its slug was read is not changed (409 changed_since_apply). A Bot that config.local.json sets at all, one field or the whole Bot, is not changed here: the PATCH is 409 config_overlay_owned and nothing is written, because that file overrides config.json; change the Bot in that file instead. GET still reads it. Every changed field files one audit row with the caller, the Bot, the field and its value before and after; a change that can give the Bot more trust (approval_mode trust_reads or trust, worker_conducts turned on) is recorded before it is made, and is not made (503 audit_unavailable) when the record cannot be written. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is read or written. A write must come over loopback or carry an allowed Origin or Referer: the gateway's cross-site check refuses any other write with a plain-text 403 before it reads the credential. Accepted amendment, 2026-12-22: a remote owner credential (RFC, "Remote owner credential") is served too, with bots:manage. It sets display_name, description, model and approval_mode alone, approval_mode to normal alone, and only on a Bot it made. Any other field or Bot is 403 insufficient_scope.
 
 Path parameters:
 
@@ -301,10 +304,11 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 | Status | Codes | Notes |
 |---|---|---|
 | 400 | `invalid_request`, `unsupported_parameter`, `unsupported_tool_type` | 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers. |
-| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. |
-| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. |
+| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. |
+| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused. |
 | 404 | `not_found`, `model_not_found` | 404: not_found, model_not_found. For embed-credential endpoints: no quota headers. |
 | 409 | `response_in_progress`, `approval_already_resolved` | 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers. |
+| 429 | `rate_limited`, `concurrency_limit`, `quota_exhausted`, `notification_limited` | 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers. |
 | 500 | `internal_error` | 500: internal_error. For embed-credential endpoints: no quota headers. |
 | 503 | `instance_unavailable`, `prune_in_progress` | 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers. |
 
@@ -314,12 +318,12 @@ Remove one Bot (Owner view).
 
 | About | This endpoint |
 |---|---|
-| Status | Available now: owner only |
+| Status | Available now: owner and remote owner credential |
 | Tier | Owner |
 | Stability | experimental |
-| Callers the API defines | The owner, with the owner's own sign-in. |
+| Callers the API defines | The owner, with the owner's own sign-in. The owner's own program, with a remote owner credential that holds `bots:manage`. |
 
-Proposed amendment, 2026-12-18. Removes the Bot as the dashboard's DELETE /api/agents/{name} does, from the same handler: its memory store and crew log stay. The default agent cannot be removed (409), and a Bot made again under the same name since its slug was read is kept (409 changed_since_apply). A Bot that config.local.json sets at all is kept (409 config_overlay_owned) and nothing is removed: that file overrides config.json, so remove the Bot there instead. GET still reads it. A second call answers 404 not_found, so a retry is safe without an Idempotency-Key. The removal files an audit row with the caller and the Bot, and writes the Global memory line the dashboard's removal writes. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is removed. A write must come over loopback or carry an allowed Origin or Referer: the gateway's cross-site check refuses any other write with a plain-text 403 before it reads the credential.
+Proposed amendment, 2026-12-18. Removes the Bot as the dashboard's DELETE /api/agents/{name} does, from the same handler: its memory store and crew log stay. The default agent cannot be removed (409), and a Bot made again under the same name since its slug was read is kept (409 changed_since_apply). A Bot that config.local.json sets at all is kept (409 config_overlay_owned) and nothing is removed: that file overrides config.json, so remove the Bot there instead. GET still reads it. A second call answers 404 not_found, so a retry is safe without an Idempotency-Key. The removal files an audit row with the caller and the Bot, and writes the Global memory line the dashboard's removal writes. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is removed. A write must come over loopback or carry an allowed Origin or Referer: the gateway's cross-site check refuses any other write with a plain-text 403 before it reads the credential. Accepted amendment, 2026-12-22: a remote owner credential (RFC, "Remote owner credential") is served too, with bots:manage, for a Bot it made. Any other Bot is 403 insufficient_scope.
 
 Path parameters:
 
@@ -359,10 +363,11 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 
 | Status | Codes | Notes |
 |---|---|---|
-| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. |
-| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. |
+| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. |
+| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused. |
 | 404 | `not_found`, `model_not_found` | 404: not_found, model_not_found. For embed-credential endpoints: no quota headers. |
 | 409 | `response_in_progress`, `approval_already_resolved` | 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers. |
+| 429 | `rate_limited`, `concurrency_limit`, `quota_exhausted`, `notification_limited` | 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers. |
 | 500 | `internal_error` | 500: internal_error. For embed-credential endpoints: no quota headers. |
 | 503 | `instance_unavailable`, `prune_in_progress` | 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers. |
 
@@ -426,8 +431,8 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 | Status | Codes | Notes |
 |---|---|---|
 | 400 | `invalid_request`, `unsupported_parameter`, `unsupported_tool_type` | 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers. |
-| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. |
-| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. |
+| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. |
+| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused. |
 | 404 | `not_found`, `model_not_found` | 404: not_found, model_not_found. For embed-credential endpoints: no quota headers. |
 | 409 | `response_in_progress`, `approval_already_resolved` | 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers. |
 | 413 | `payload_too_large` | 413: payload_too_large. For embed-credential endpoints: no quota headers. |
@@ -445,7 +450,7 @@ Wake a Bot in its own chat (Owner view).
 | Stability | experimental |
 | Callers the API defines | The owner, with the owner's own sign-in. |
 
-Amendment, 2026-12-23, accepted by maintainer Bolin Chen on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57681#issuecomment-8026302713. A program of the owner's on this machine tells a Bot there is work for it, by a ref alone. The Bot reads a fixed text the gateway writes, in its own chat, with its memory, its workers and the approval mode the owner chose. POST /v1/crew/bots/{bot_id}/wake is unchanged: it runs on a session of its own, writes no memory and asks for every tool. A chat that was never opened, or was closed, is opened first; when it cannot be, the 409 carries the code the open gave. A Bot with no approval mode is 409 approval_mode_unset, and nothing runs or is saved: set one with approval_mode (normal, trust_reads or trust) on PATCH /v1/crew/owner/bots/{slug}. The built-in default agent has no Bot chat and is 422 capability_unavailable. A Bot that is busy, stopped or paused keeps up to 10 refs waiting, and one turn takes them all: after Resume when it is paused, and after the next turn in its chat when a person stopped it. Past 10 the answer is 429 wake_queue_full and the refs already waiting stay. At most 20 wakes of one Bot in any 5 minutes, else 429 rate_limited with a Retry-After of 300 seconds. Both numbers are the App SDK's wake limits, counted apart from every App's. Each ref ends with one bot.turn.completed on the owner's instance stream; one whose Bot, approval mode or chat is gone before its turn ends cancelled. A turn's end is not the end of the work: workers it started may still run. A failed wake is not tried again: send it again with a new Idempotency-Key, and check the state of the work first, because what the turn already did is not undone. A turn the gateway continues, for example after it compacted the context, ends when the continuation has run; one that a pause holds back does not run, and the ref ends incomplete. When a pause stops the wake's own turn, the ref ends cancelled. A turn that waits for an approval or an answer, or is compacting its context, can go on through a pause, and the ref then ends with that turn's result. Resume normally continues a stopped turn in the chat, or runs a message queued meanwhile instead, and no second event is sent, so check the state of the work before you send a cancelled ref again. An approval mode cleared while the turn runs does not stop that turn: a Bot without one runs the rest of its tools without asking. Stop in the Bot's chat ends it. The turn uses the approval mode its chat has now: one set with PATCH /v1/crew/owner/bots/{slug} reaches an open chat at once, one written into config.json by hand does not reach a chat that is already open. A wake has no spend cap. A restart loses the refs that wait and the owner's stream then answers 410 resync_required; a kept Idempotency-Key still answers its first 202, so a wake sent again needs a new key. Amendment, 2026-12-24, accepted by maintainer Bolin Chen on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57681#issuecomment-8047871783: when the gateway stopped after it recorded the key and before it kept the answer, or could not keep the answer and then restarted, a retry with the same key is 404 idempotency_result_gone and runs nothing: whether the wake ran is not known. The program checks the state of the work, then sends the ref with a new key. When the gateway stopped before it recorded the key, nothing was queued, and the same key runs. The two limits are proposals with no measured data behind them. The host owner's credential is required. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before the body is read, and so does the host owner's own request when a proxy or the relay forwarded it: the program runs on this machine. Four checks in front of this route answer in the gateway's older shapes, not in the Error schema, and without X-Request-Id or Crew-API-Version: a Host the gateway does not serve, and a cross-site write that does not come over loopback, are 403 in plain text; a Host that is an app's or a relayed Crew's web address is 404 in plain text; a compressed body is 415 with error, code unsupported_content_encoding and message at the top level; the relay's own refusals are 403, or 400 for a bad header, with error and code at the top level. None of them runs or saves anything.
+Amendment, 2026-12-23, accepted by maintainer Bolin Chen on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57681#issuecomment-8026302713. A program of the owner's on this machine tells a Bot there is work for it, by a ref alone. The Bot reads a fixed text the gateway writes, in its own chat, with its memory, its workers and the approval mode the owner chose. POST /v1/crew/bots/{bot_id}/wake is unchanged: it runs on a session of its own, writes no memory and asks for every tool. A chat that was never opened, or was closed, is opened first; when it cannot be, the 409 carries the code the open gave. A Bot with no approval mode is 409 approval_mode_unset, and nothing runs or is saved: set one with approval_mode (normal, trust_reads or trust) on PATCH /v1/crew/owner/bots/{slug}. The built-in default agent has no Bot chat and is 422 capability_unavailable. A Bot that is busy, stopped or paused keeps up to 10 refs waiting, and one turn takes them all: after Resume when it is paused, and after the next turn in its chat when a person stopped it. Past 10 the answer is 429 wake_queue_full and the refs already waiting stay. At most 20 wakes of one Bot in any 5 minutes, else 429 rate_limited with a Retry-After of 300 seconds. Both numbers are the App SDK's wake limits, counted apart from every App's. Each ref ends with one bot.turn.completed on the owner's instance stream; one whose Bot, approval mode or chat is gone before its turn ends cancelled. Amendment, 2026-12-27, accepted by maintainer buluoray on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/60827#issuecomment-8132690549: the event also says what the turn used, once per turn, and the model and the engine that ran it; workers the Bot started are not counted. A turn's end is not the end of the work: workers it started may still run. A failed wake is not tried again: send it again with a new Idempotency-Key, and check the state of the work first, because what the turn already did is not undone. A turn the gateway continues, for example after it compacted the context, ends when the continuation has run; one that a pause holds back does not run, and the ref ends incomplete. When a pause stops the wake's own turn, the ref ends cancelled. A turn that waits for an approval or an answer, or is compacting its context, can go on through a pause, and the ref then ends with that turn's result. Resume normally continues a stopped turn in the chat, or runs a message queued meanwhile instead, and no second event is sent, so check the state of the work before you send a cancelled ref again. An approval mode cleared while the turn runs does not stop that turn: a Bot without one runs the rest of its tools without asking. Stop in the Bot's chat ends it. The turn uses the approval mode its chat has now: one set with PATCH /v1/crew/owner/bots/{slug} reaches an open chat at once, one written into config.json by hand (or into config.local.json, which wins where it names the mode) reaches it by its next turn when it is stricter than the mode the chat runs on, counted from the owner's Apply on a machine that holds hand edits. A looser one, or a mode cleared by hand, leaves an open chat on the mode it has (amendment, 2026-12-28, accepted by maintainer Bolin Chen on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/61900#issuecomment-8197125343). A wake has no spend cap. A restart loses the refs that wait and the owner's stream then answers 410 resync_required; a kept Idempotency-Key still answers its first 202, so a wake sent again needs a new key. Amendment, 2026-12-24, accepted by maintainer Bolin Chen on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57681#issuecomment-8047871783: when the gateway stopped after it recorded the key and before it kept the answer, or could not keep the answer and then restarted, a retry with the same key is 404 idempotency_result_gone and runs nothing: whether the wake ran is not known. The program checks the state of the work, then sends the ref with a new key. When the gateway stopped before it recorded the key, nothing was queued, and the same key runs. The two limits are proposals with no measured data behind them. The host owner's credential is required. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before the body is read, and so does the host owner's own request when a proxy or the relay forwarded it: the program runs on this machine. Four checks in front of this route answer in the gateway's older shapes, not in the Error schema, and without X-Request-Id or Crew-API-Version: a Host the gateway does not serve, and a cross-site write that does not come over loopback, are 403 in plain text; a Host that is an app's or a relayed Crew's web address is 404 in plain text; a compressed body is 415 with error, code unsupported_content_encoding and message at the top level; the relay's own refusals are 403, or 400 for a bad header, with error and code at the top level. None of them runs or saves anything.
 
 Path parameters:
 
@@ -465,7 +470,7 @@ Request headers:
 |---|---|---|---|
 | `Crew-API-Version` | string | no | The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old. |
 | `X-Request-Id` | string | no | A caller may supply its own; an id assigned by an intermediary in front of the gateway wins. |
-| `Idempotency-Key` | string | no | Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key. |
+| `Idempotency-Key` | string | no | Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart, unless the route's own description says otherwise. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key. Amendment, 2026-12-28, accepted by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/61685#issuecomment-8192011656: (12) An app's access is judged again as its kept result leaves: a refusal leaves the result kept, and the same key answers it once access is back. |
 
 Request body fields (`application/json`), [BotWakeRequest](schemas.md#botwakerequest):
 
@@ -499,8 +504,8 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 | Status | Codes | Notes |
 |---|---|---|
 | 400 | `invalid_request`, `unsupported_parameter`, `unsupported_tool_type` | 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers. |
-| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. |
-| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. |
+| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. |
+| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused. |
 | 404 | `not_found`, `model_not_found`, `idempotency_result_gone` | 404: not_found, model_not_found, idempotency_result_gone (amendment, 2026-12-24). No quota headers. |
 | 409 | `approval_mode_unset`, `ambiguous_slug`, `member_pin_mismatch`, `member_binding_missing`, `member_slot_conflict`, `changed_since_apply`, `idempotency_key_in_use` | 409 of POST /v1/crew/owner/bots/{slug}/wake: approval_mode_unset, ambiguous_slug, member_pin_mismatch, member_binding_missing, member_slot_conflict, changed_since_apply, idempotency_key_in_use. No quota headers. |
 | 413 | `payload_too_large` | 413: payload_too_large. For embed-credential endpoints: no quota headers. |
@@ -510,9 +515,139 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 | 500 | `internal_error` | 500: internal_error. For embed-credential endpoints: no quota headers. |
 | 503 | `instance_unavailable`, `prune_in_progress`, `store_unavailable` | 503 of POST /v1/crew/owner/bots/{slug}/wake: instance_unavailable (the gateway is stopping, or the settings files that name the Bots cannot be read; if that stays, they need a repair), prune_in_progress, store_unavailable (the Bot's memory store cannot be opened, so its chat does not open). No quota headers. |
 
-## GET /v1/crew/owner/bots/{slug}/goals
+## GET /v1/crew/owner/bots/{slug}/health
 
-A Bot's goal record (Owner view).
+Whether a Bot's own chat is moving (Owner view).
+
+| About | This endpoint |
+|---|---|
+| Status | Available now: owner and remote owner credential |
+| Tier | Owner |
+| Stability | experimental |
+| Callers the API defines | The owner, with the owner's own sign-in. The owner's own program, with a remote owner credential that holds `bots:restart`. |
+
+Amendment, 2026-12-23, accepted by maintainer rayrayxu on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58004#issuecomment-8042325870, and by maintainer Bolin Chen on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58004#issuecomment-8137011300. The state of the Bot's own chat, of its engine and, while a turn runs, when that turn started, when something last happened in it and what it waits for. stalled is the verdict of the dashboard's session health: no progress for stall_after_seconds. A turn that waits for a person is never stalled. A turn cut by the end of the gateway process does not read as running after the gateway starts again. Nothing is started or changed by this read, and no Crew API route ends a stuck turn: the owner does that on the dashboard, with Stop if a turn runs and then Reload session. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only. Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63634#issuecomment-8286368525: a remote owner credential (RFC, "Remote owner credential") is served too, with bots:restart, for a Bot it made. Any other Bot is 403 insufficient_scope.
+
+Path parameters:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `slug` | string | yes | The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots. |
+
+Query parameters:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `member` | string | no | The Bot's exact name, the name field of the same row. Needed only when several Bots share the slug (slugs are lossy). |
+
+Request headers:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `Crew-API-Version` | string | no | The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old. |
+| `X-Request-Id` | string | no | A caller may supply its own; an id assigned by an intermediary in front of the gateway wins. |
+
+Response `200`: The state of the Bot's own chat.
+
+Response headers:
+
+| Name | Type | Description |
+|---|---|---|
+| `X-Request-Id` | string | One id per request, supplied by the caller or an intermediary, or generated by the gateway. Also written to the audit log and the error body. |
+| `Crew-API-Version` | string | The server's minor version, for example 1.3. |
+
+Response body fields (`application/json`), [OwnerBotHealth](schemas.md#ownerbothealth):
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `bot.health` | yes |  |
+| `bot` | string | yes | The Bot's name. |
+| `status` | `idle`, `running`, `unknown` | yes | running: a turn runs. idle: no turn runs, and no Kiro Crew sub-agent or workflow of the chat runs, waits to start or still hands back its result. A Bot that asked a question and ended its turn is idle. unknown: one of those runs or cannot be ruled out, the Bot's chat could not be read, or the gateway started again and has not brought it back yet. The engine's own background sub-agents make it unknown when the gateway knows of them; it does not know of all of them, so idle does not rule them out. Each field answers unknown, or null, when it was not read; idle and 0 only after a real read. Treat unknown, and any value you do not know, as work may be running: do not end or replace the Bot's session on it. |
+| `engine` | `running`, `stopped`, `starting`, `not_started`, `unknown` | yes | The engine session of the Bot's chat. stopped: its process has ended. not_started: none is held, so the next message starts one. unknown: the engine could not be asked. |
+| `queued` | integer or null | yes | Messages that wait for the running turn to end. null when the chat is not open or could not be read. |
+| `stall_after_seconds` | integer | yes | How long a turn may go without progress before stalled is true. |
+| `turn` | object or null | yes | null when no turn runs. |
+
+Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
+
+| Status | Codes | Notes |
+|---|---|---|
+| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. |
+| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused. |
+| 404 | `not_found`, `model_not_found` | 404: not_found, model_not_found. For embed-credential endpoints: no quota headers. |
+| 409 | `response_in_progress`, `approval_already_resolved` | 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers. |
+| 429 | `rate_limited`, `concurrency_limit`, `quota_exhausted`, `notification_limited` | 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers. |
+| 500 | `internal_error` | 500: internal_error. For embed-credential endpoints: no quota headers. |
+| 503 | `instance_unavailable`, `prune_in_progress` | 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers. |
+
+## POST /v1/crew/owner/bots/{slug}/restart
+
+Give a Bot's own chat another engine process (Owner view).
+
+| About | This endpoint |
+|---|---|
+| Status | Available now: owner and remote owner credential |
+| Tier | Owner |
+| Stability | experimental |
+| Callers the API defines | The owner, with the owner's own sign-in. The owner's own program, with a remote owner credential that holds `bots:restart`. |
+
+Amendment, 2026-12-24, accepted by maintainers rayrayxu and Bolin Chen on 2026-12-28. The dashboard's Stop, then its Reload session, on the Bot's own chat. The conversation is the same one: the next engine loads the chat's stored engine session, so the Bot remembers what was said; memory, the transcript and the Bot's config are not changed. An open approval is rejected and an open question withdrawn, as Stop does. An engine that does not answer the cancel in time is ended hard, and the chat's queue is kept. A file the engine was writing when it was ended can be left half written; the restart does not undo or finish it. While the restart runs, a message sent to the chat queues and runs once after it. A message, schedule or wake that reaches the idle chat between the Stop and the Reload can start its own turn; that turn is not stopped, and the answer is 409 turn_started with stopped true when the restart stopped a turn (false when none was running). The client then calls restart again; that call stops the new turn. After the restart stops a turn, a wake waits and runs after the restart. After the owner's own Stop, before or during the restart, a wake waits until the chat's next turn has ended. Background work does not hold a restart back. Everything the Bot runs inside its engine stops. A background job is not started again; it is listed as ended with an unknown outcome. A command that the engine no longer controls, such as one put in the background with `&`, can go on. An engine workflow goes on at the chat's next turn, or can go on without a break when other chats share the engine. Kiro Crew sub-agents of the chat, running or waiting to start, are stopped; what each one wrote is kept, and the Bot gets its report. The Bot's worker chats, Kiro Crew workflows and schedules go on. The sub-agents are stopped before the engine is replaced, so they can be stopped even when the answer is an error with replaced false. In every answer, stopped says whether this restart stopped a turn: with no turn running when it was called, it is false. Every 409 that replaced nothing carries stopped and replaced false: compacting (the chat compacts its context; try again after it), stop_refused (the Stop was refused; its code is in stop_code), turn_not_stopped (the stopped turn did not end in the time a Stop waits; stopped false), engine_busy (the engine is busy with work that is not a turn; try again later), restart_failed with the Reload's own status, 500 when the new engine could not start (read health and try again later; if it keeps failing the owner looks at the chat on the dashboard). The old engine is ended right away. An engine that other chats share keeps running for them; the Bot gets another one. The new engine starts right away too when it can: the answer then waits up to 30 seconds for it, and a slower start goes on after the 200. Or else it starts with the chat's next turn, as it always does when the Bot has its own memory: the answer is then 200 at once, and health says engine not_started until that turn. A second restart while one runs is 409 restart_in_progress. A Bot with no open chat is 409 no_chat. A chat that cannot be read yet, such as one the gateway has not brought back after it started again, is 409 bot_state_unknown; the client tries again later. A Bot its owner paused stays paused, its queue held. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only. Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63634#issuecomment-8286368525: a remote owner credential (RFC, "Remote owner credential") is served too, with bots:restart, for a Bot it made. Any other Bot is 403 insufficient_scope.
+
+Path parameters:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `slug` | string | yes | The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots. |
+
+Query parameters:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `member` | string | no | The Bot's exact name, the name field of the same row. Needed only when several Bots share the slug (slugs are lossy). |
+
+Request headers:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `Crew-API-Version` | string | no | The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old. |
+| `X-Request-Id` | string | no | A caller may supply its own; an id assigned by an intermediary in front of the gateway wins. |
+| `Idempotency-Key` | string | no | Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart, unless the route's own description says otherwise. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key. Amendment, 2026-12-28, accepted by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/61685#issuecomment-8192011656: (12) An app's access is judged again as its kept result leaves: a refusal leaves the result kept, and the same key answers it once access is back. |
+
+Response `200`: The turn, if one ran, was stopped and the chat's old engine was ended or left.
+
+Response headers:
+
+| Name | Type | Description |
+|---|---|---|
+| `X-Request-Id` | string | One id per request, supplied by the caller or an intermediary, or generated by the gateway. Also written to the audit log and the error body. |
+| `Crew-API-Version` | string | The server's minor version, for example 1.3. |
+
+Response body fields (`application/json`), [OwnerBotRestart](schemas.md#ownerbotrestart):
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | string: `bot.restart` | yes |  |
+| `bot` | string | yes | The Bot's name. |
+| `stopped` | boolean | yes | Whether a running turn was stopped. A stopped turn is not sent again. |
+| `replaced` | boolean | yes | Whether the chat's old engine was ended, or left when other chats share it. The next one starts at once or with the chat's next turn. Always true on 200. |
+| `queued` | integer | yes | Messages waiting in the chat's queue; they run in order once the restart ends. |
+
+Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
+
+| Status | Codes | Notes |
+|---|---|---|
+| 400 | `invalid_request`, `unsupported_parameter`, `unsupported_tool_type` | 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers. |
+| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. |
+| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused. |
+| 404 | `not_found`, `model_not_found` | 404: not_found, model_not_found. For embed-credential endpoints: no quota headers. |
+| 409 | `response_in_progress`, `approval_already_resolved` | 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers. |
+| 429 | `rate_limited`, `concurrency_limit`, `quota_exhausted`, `notification_limited` | 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers. |
+| 500 | `internal_error` | 500: internal_error. For embed-credential endpoints: no quota headers. |
+| 503 | `instance_unavailable`, `prune_in_progress` | 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers. |
+
+## GET /v1/crew/owner/bots/{slug}/mcp-servers
+
+A Bot's own MCP servers (Owner view).
 
 | About | This endpoint |
 |---|---|
@@ -521,7 +656,402 @@ A Bot's goal record (Owner view).
 | Stability | experimental |
 | Callers the API defines | The owner, with the owner's own sign-in. |
 
-Proposed amendment, 2026-12-16. The whole goal record of one Bot: its goals, its key results with their readings, its check-in switches and reports, and the credits its work used. It returns the same body as GET /api/members/{slug}/goals, from the same handler, with the same query and body; the dashboard's Goals tab calls it while the crew_api_data feature preview is on. The Public GET /v1/crew/bots/{bot_id}/goals is the cut-down view apps get. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is read or written.
+Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58055#issuecomment-8084295684, and by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58055#issuecomment-8197126058. The MCP servers in the Bot's own agent file, with the file's revision and each server's status. They reach the Bot's worker sessions, its scheduled jobs and the agents it spawns, not the Bot's own chat, nor a POST /v1/responses turn that names the Bot: that turn runs in the Bot's chat session. The servers every worker has are not listed. No environment variable's or header's value is in an answer: each name says whether it is set and where it is kept. A credential recognized in the command, an argument or the URL is shown as [REDACTED], but one in a plain argument cannot be recognized, so a secret belongs in env or headers. 409 bot_file_required when the Bot shares an agent template and has no agent file of its own. 409 invalid_spec when that file is not a valid agent, the safe read refuses it (a link, broken or not, a hard link, over the size limit), or a server's autoApprove in it is not a list of tool names. 503 capabilities_unavailable when the disk fails the read of that file, or of the agent file every Bot's workers share; the message says which. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+
+Path parameters:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `slug` | string | yes | The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots. |
+
+Query parameters:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `member` | string | no | The Bot's exact name, the name field of the same row. Needed only when several Bots share the slug (slugs are lossy). |
+
+Request headers:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `Crew-API-Version` | string | no | The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old. |
+| `X-Request-Id` | string | no | A caller may supply its own; an id assigned by an intermediary in front of the gateway wins. |
+
+Response `200`: The servers the Bot's file adds.
+
+Response headers:
+
+| Name | Type | Description |
+|---|---|---|
+| `X-Request-Id` | string | One id per request, supplied by the caller or an intermediary, or generated by the gateway. Also written to the audit log and the error body. |
+| `Crew-API-Version` | string | The server's minor version, for example 1.3. |
+
+Response body fields (`application/json`), [OwnerBotMcpServerList](schemas.md#ownerbotmcpserverlist):
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `list` | yes |  |
+| `revision` | string | yes |  |
+| `data` | array of [OwnerBotMcpServer](schemas.md#ownerbotmcpserver) | yes |  |
+
+Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
+
+| Status | Codes | Notes |
+|---|---|---|
+| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. |
+| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused. |
+| 404 | `not_found` | 404 of GET on /v1/crew/owner/bots/{slug}/mcp-servers and the server under it: not_found. No quota headers. |
+| 409 | `ambiguous_slug`, `bot_file_required`, `invalid_spec` | 409 of GET on /v1/crew/owner/bots/{slug}/mcp-servers and the server under it: ambiguous_slug, bot_file_required, invalid_spec. No quota headers. |
+| 500 | `internal_error` | 500: internal_error. For embed-credential endpoints: no quota headers. |
+| 503 | `instance_unavailable`, `prune_in_progress`, `capabilities_unavailable` | 503 of GET on /v1/crew/owner/bots/{slug}/mcp-servers and the server under it: instance_unavailable, prune_in_progress, capabilities_unavailable (a file could not be read, or not in time). No quota headers. |
+
+## POST /v1/crew/owner/bots/{slug}/mcp-servers
+
+Add an MCP server to a Bot (Owner view).
+
+| About | This endpoint |
+|---|---|
+| Status | Available now: owner only |
+| Tier | Owner |
+| Stability | experimental |
+| Callers the API defines | The owner, with the owner's own sign-in. |
+
+Amendment, 2026-12-29, accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62755#issuecomment-8224953918. Adds a server to the Bot's own agent file and selects it, through the save behind the Capabilities page. The server is a command this machine then runs, or a URL. The Bot's idle workers are reloaded before the answer, and pending_workers counts the busy ones. 409 name_taken when the Bot, the workers' own agent or an enabled app has a server of that name. 409 stale_revision when the file changed since the read. The host owner's credential is required. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+
+Path parameters:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `slug` | string | yes | The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots. |
+
+Query parameters:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `member` | string | no | The Bot's exact name. Needed only when several Bots share the slug. |
+
+Request headers:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `Crew-API-Version` | string | no | The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old. |
+| `X-Request-Id` | string | no | A caller may supply its own; an id assigned by an intermediary in front of the gateway wins. |
+| `Idempotency-Key` | string | no | Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart, unless the route's own description says otherwise. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key. Amendment, 2026-12-28, accepted by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/61685#issuecomment-8192011656: (12) An app's access is judged again as its kept result leaves: a refusal leaves the result kept, and the same key answers it once access is back. |
+
+Request body fields (`application/json`), [OwnerBotMcpServerCreate](schemas.md#ownerbotmcpservercreate):
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `name` | string | yes | Not . or .., and not a word the engine keeps for itself, such as builtin, mcp or sandbox. |
+| `revision` | string | yes |  |
+| `command` | string or null | no |  |
+| `args` | array or null | no |  |
+| `env` | object or null | no | Write only. No answer carries a value. |
+| `url` | string or null | no |  |
+| `headers` | object or null | no | Write only. No answer carries a value. |
+| `disabled` | boolean or null | no |  |
+| `disabledTools` | array or null | no |  |
+| `timeout` | number or null | no |  |
+| `autoApprove` | array or null | no | The tools of this server that run without asking. A change replaces every approval of this server in the file. A pattern that can cover other servers too stays. |
+
+Response `201`: The server as written.
+
+Response headers:
+
+| Name | Type | Description |
+|---|---|---|
+| `X-Request-Id` | string | One id per request, supplied by the caller or an intermediary, or generated by the gateway. Also written to the audit log and the error body. |
+| `Crew-API-Version` | string | The server's minor version, for example 1.3. |
+
+Response body fields (`application/json`), [OwnerBotMcpServerWritten](schemas.md#ownerbotmcpserverwritten):
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `crew.bot_mcp_server` | yes |  |
+| `name` | string | yes |  |
+| `revision` | string | yes | The agent file's revision; a write sends it back. |
+| `command` | string | no | Only on a command server. |
+| `args` | array of string | no | Only on a command server. |
+| `env` | object | no | Only on a command server. |
+| `url` | string | no | Only on a URL server. |
+| `headers` | object | no | Only on a URL server. |
+| `status` | [OwnerBotMcpServerStatus](schemas.md#ownerbotmcpserverstatus) | yes |  |
+| `newly_auto_approved` | array of string | yes | Each approval the server has now and did not have before, as @server, @server/tool or a pattern that covers it. |
+| `withheld_approvals` | array of string | yes | Each approval the request asked for that the policy did not allow, so the tool still asks. An approval for a server that an app starts is always one. |
+| `pending_workers` | [OwnerBotMcpPendingWorkers](schemas.md#ownerbotmcppendingworkers) | yes | The Bot's running workers that are still on the file as it was. Each takes the change when its turn ends. |
+| `gateway_restart_required` | boolean | yes | Whether a server the MCP gateway shares changes only when the gateway restarts. |
+
+Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
+
+| Status | Codes | Notes |
+|---|---|---|
+| 400 | `invalid_request`, `unsupported_parameter`, `unsupported_tool_type` | 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers. |
+| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. |
+| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused. |
+| 404 | `not_found` | 404 of a write under /v1/crew/owner/bots/{slug}/mcp-servers: not_found. No quota headers. |
+| 409 | `ambiguous_slug`, `bot_file_required`, `invalid_spec`, `stale_revision`, `name_taken`, `idempotency_key_in_use` | 409 of POST on /v1/crew/owner/bots/{slug}/mcp-servers: ambiguous_slug, bot_file_required, invalid_spec, stale_revision, name_taken, idempotency_key_in_use. No quota headers. |
+| 413 | `payload_too_large` | 413: payload_too_large. For embed-credential endpoints: no quota headers. |
+| 415 | `unsupported_media_type` | 415: unsupported_media_type. The body is not declared application/json. No quota headers. |
+| 422 | `capability_unavailable`, `idempotency_key_reused` | 422: capability_unavailable, idempotency_key_reused. For embed-credential endpoints: no quota headers. |
+| 429 | `rate_limited`, `concurrency_limit`, `quota_exhausted`, `notification_limited` | 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers. |
+| 500 | `internal_error` | 500: internal_error. For embed-credential endpoints: no quota headers. |
+| 503 | `instance_unavailable`, `prune_in_progress`, `audit_unavailable`, `capabilities_unavailable` | 503 of a write under /v1/crew/owner/bots/{slug}/mcp-servers: instance_unavailable, prune_in_progress, audit_unavailable (an add or a change could not be recorded; a removal never answers this), capabilities_unavailable (a file could not be read or saved; the message says what was written). No quota headers. |
+
+## GET /v1/crew/owner/bots/{slug}/mcp-servers/{server}
+
+One of a Bot's MCP servers (Owner view).
+
+| About | This endpoint |
+|---|---|
+| Status | Available now: owner only |
+| Tier | Owner |
+| Stability | experimental |
+| Callers the API defines | The owner, with the owner's own sign-in. |
+
+Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58055#issuecomment-8084295684, and by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58055#issuecomment-8197126058. One row of GET /v1/crew/owner/bots/{slug}/mcp-servers. 404 not_found when the Bot's file adds no server of that name. 409 bot_file_required when the Bot shares an agent template and has no agent file of its own. 409 invalid_spec when that file is not a valid agent, the safe read refuses it (a link, broken or not, a hard link, over the size limit), or a server's autoApprove in it is not a list of tool names. 503 capabilities_unavailable when the disk fails the read of that file, or of the agent file every Bot's workers share; the message says which. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+
+Path parameters:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `slug` | string | yes | The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots. |
+| `server` | string | yes | The MCP server's name, the name field of its row in GET /v1/crew/owner/bots/{slug}/mcp-servers. |
+
+Query parameters:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `member` | string | no | The Bot's exact name, the name field of the same row. Needed only when several Bots share the slug (slugs are lossy). |
+
+Request headers:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `Crew-API-Version` | string | no | The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old. |
+| `X-Request-Id` | string | no | A caller may supply its own; an id assigned by an intermediary in front of the gateway wins. |
+
+Response `200`: The server.
+
+Response headers:
+
+| Name | Type | Description |
+|---|---|---|
+| `X-Request-Id` | string | One id per request, supplied by the caller or an intermediary, or generated by the gateway. Also written to the audit log and the error body. |
+| `Crew-API-Version` | string | The server's minor version, for example 1.3. |
+
+Response body fields (`application/json`), [OwnerBotMcpServer](schemas.md#ownerbotmcpserver):
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `crew.bot_mcp_server` | yes |  |
+| `name` | string | yes |  |
+| `revision` | string | yes | The agent file's revision; a write sends it back. |
+| `command` | string | no | Only on a command server. |
+| `args` | array of string | no | Only on a command server. |
+| `env` | object | no | Only on a command server. |
+| `url` | string | no | Only on a URL server. |
+| `headers` | object | no | Only on a URL server. |
+| `status` | [OwnerBotMcpServerStatus](schemas.md#ownerbotmcpserverstatus) | yes |  |
+
+Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
+
+| Status | Codes | Notes |
+|---|---|---|
+| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. |
+| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused. |
+| 404 | `not_found` | 404 of GET on /v1/crew/owner/bots/{slug}/mcp-servers and the server under it: not_found. No quota headers. |
+| 409 | `ambiguous_slug`, `bot_file_required`, `invalid_spec` | 409 of GET on /v1/crew/owner/bots/{slug}/mcp-servers and the server under it: ambiguous_slug, bot_file_required, invalid_spec. No quota headers. |
+| 500 | `internal_error` | 500: internal_error. For embed-credential endpoints: no quota headers. |
+| 503 | `instance_unavailable`, `prune_in_progress`, `capabilities_unavailable` | 503 of GET on /v1/crew/owner/bots/{slug}/mcp-servers and the server under it: instance_unavailable, prune_in_progress, capabilities_unavailable (a file could not be read, or not in time). No quota headers. |
+
+## PATCH /v1/crew/owner/bots/{slug}/mcp-servers/{server}
+
+Change one of a Bot's MCP servers (Owner view).
+
+| About | This endpoint |
+|---|---|
+| Status | Available now: owner only |
+| Tier | Owner |
+| Stability | experimental |
+| Callers the API defines | The owner, with the owner's own sign-in. |
+
+Amendment, 2026-12-29, accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62755#issuecomment-8224953918. An absent field stays and null removes it; env and headers merge by name, and null removes that name. autoApprove replaces every approval of this server; a pattern that can cover other servers too stays. A server cannot be renamed. Of a server an enabled app starts, only disabled, disabledTools and autoApprove can be changed. The host owner's credential is required. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+
+Path parameters:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `slug` | string | yes | The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots. |
+| `server` | string | yes | The MCP server's name, the name field of its row in GET /v1/crew/owner/bots/{slug}/mcp-servers. |
+
+Query parameters:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `member` | string | no | The Bot's exact name. Needed only when several Bots share the slug. |
+
+Request headers:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `Crew-API-Version` | string | no | The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old. |
+| `X-Request-Id` | string | no | A caller may supply its own; an id assigned by an intermediary in front of the gateway wins. |
+
+Request body fields (`application/json`), [OwnerBotMcpServerUpdate](schemas.md#ownerbotmcpserverupdate):
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `revision` | string | yes |  |
+| `command` | string or null | no |  |
+| `args` | array or null | no |  |
+| `env` | object or null | no | Write only. No answer carries a value. |
+| `url` | string or null | no |  |
+| `headers` | object or null | no | Write only. No answer carries a value. |
+| `disabled` | boolean or null | no |  |
+| `disabledTools` | array or null | no |  |
+| `timeout` | number or null | no |  |
+| `autoApprove` | array or null | no | The tools of this server that run without asking. A change replaces every approval of this server in the file. A pattern that can cover other servers too stays. |
+
+Response `200`: The server as written.
+
+Response headers:
+
+| Name | Type | Description |
+|---|---|---|
+| `X-Request-Id` | string | One id per request, supplied by the caller or an intermediary, or generated by the gateway. Also written to the audit log and the error body. |
+| `Crew-API-Version` | string | The server's minor version, for example 1.3. |
+
+Response body fields (`application/json`), [OwnerBotMcpServerWritten](schemas.md#ownerbotmcpserverwritten):
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `crew.bot_mcp_server` | yes |  |
+| `name` | string | yes |  |
+| `revision` | string | yes | The agent file's revision; a write sends it back. |
+| `command` | string | no | Only on a command server. |
+| `args` | array of string | no | Only on a command server. |
+| `env` | object | no | Only on a command server. |
+| `url` | string | no | Only on a URL server. |
+| `headers` | object | no | Only on a URL server. |
+| `status` | [OwnerBotMcpServerStatus](schemas.md#ownerbotmcpserverstatus) | yes |  |
+| `newly_auto_approved` | array of string | yes | Each approval the server has now and did not have before, as @server, @server/tool or a pattern that covers it. |
+| `withheld_approvals` | array of string | yes | Each approval the request asked for that the policy did not allow, so the tool still asks. An approval for a server that an app starts is always one. |
+| `pending_workers` | [OwnerBotMcpPendingWorkers](schemas.md#ownerbotmcppendingworkers) | yes | The Bot's running workers that are still on the file as it was. Each takes the change when its turn ends. |
+| `gateway_restart_required` | boolean | yes | Whether a server the MCP gateway shares changes only when the gateway restarts. |
+
+Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
+
+| Status | Codes | Notes |
+|---|---|---|
+| 400 | `invalid_request`, `unsupported_parameter`, `unsupported_tool_type` | 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers. |
+| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. |
+| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused. |
+| 404 | `not_found` | 404 of a write under /v1/crew/owner/bots/{slug}/mcp-servers: not_found. No quota headers. |
+| 409 | `ambiguous_slug`, `bot_file_required`, `invalid_spec`, `stale_revision` | 409 of PATCH and DELETE on /v1/crew/owner/bots/{slug}/mcp-servers/{server}: ambiguous_slug, bot_file_required, invalid_spec, stale_revision. No quota headers. |
+| 413 | `payload_too_large` | 413: payload_too_large. For embed-credential endpoints: no quota headers. |
+| 415 | `unsupported_media_type` | 415: unsupported_media_type. The body is not declared application/json. No quota headers. |
+| 500 | `internal_error` | 500: internal_error. For embed-credential endpoints: no quota headers. |
+| 503 | `instance_unavailable`, `prune_in_progress`, `audit_unavailable`, `capabilities_unavailable` | 503 of a write under /v1/crew/owner/bots/{slug}/mcp-servers: instance_unavailable, prune_in_progress, audit_unavailable (an add or a change could not be recorded; a removal never answers this), capabilities_unavailable (a file could not be read or saved; the message says what was written). No quota headers. |
+
+## DELETE /v1/crew/owner/bots/{slug}/mcp-servers/{server}
+
+Remove one of a Bot's MCP servers (Owner view).
+
+| About | This endpoint |
+|---|---|
+| Status | Available now: owner only |
+| Tier | Owner |
+| Stability | experimental |
+| Callers the API defines | The owner, with the owner's own sign-in. |
+
+Amendment, 2026-12-29, accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62755#issuecomment-8224953918. Removes the server and what selects or approves its tools. 200 when every worker that ran at the removal is known to have ended. 202 when it has left the file and may still be running: in a busy worker, until its turn ends, in a worker that is starting or closing, or in the shared MCP gateway, until it has been unused for mcp_gateway.idle_timeout_secs. The answer can take 20 seconds or more while idle workers close. A removal is made also while the audit log cannot be written. The host owner's credential is required. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+
+Path parameters:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `slug` | string | yes | The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots. |
+| `server` | string | yes | The MCP server's name, the name field of its row in GET /v1/crew/owner/bots/{slug}/mcp-servers. |
+
+Query parameters:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `member` | string | no | The Bot's exact name. Needed only when several Bots share the slug. |
+| `revision` | string | yes | The revision the last read gave. |
+
+Request headers:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `Crew-API-Version` | string | no | The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old. |
+| `X-Request-Id` | string | no | A caller may supply its own; an id assigned by an intermediary in front of the gateway wins. |
+
+Response `200`: The server was removed.
+
+Response headers:
+
+| Name | Type | Description |
+|---|---|---|
+| `X-Request-Id` | string | One id per request, supplied by the caller or an intermediary, or generated by the gateway. Also written to the audit log and the error body. |
+| `Crew-API-Version` | string | The server's minor version, for example 1.3. |
+
+Response body fields (`application/json`), [OwnerBotMcpServerDeleted](schemas.md#ownerbotmcpserverdeleted):
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `crew.bot_mcp_server` | yes |  |
+| `name` | string | yes |  |
+| `deleted` | `true` | yes |  |
+| `revision` | string | yes |  |
+| `stopped` | boolean | yes | Whether nothing runs the server any more. True exactly when the status is 200. |
+| `pending_workers` | [OwnerBotMcpPendingWorkers](schemas.md#ownerbotmcppendingworkers) | yes | The Bot's running workers that are still on the file as it was. Each takes the change when its turn ends. |
+
+Response `202`: The server has left the file and may still be running.
+
+Response headers:
+
+| Name | Type | Description |
+|---|---|---|
+| `X-Request-Id` | string | One id per request, supplied by the caller or an intermediary, or generated by the gateway. Also written to the audit log and the error body. |
+| `Crew-API-Version` | string | The server's minor version, for example 1.3. |
+
+Response body fields (`application/json`), [OwnerBotMcpServerDeleted](schemas.md#ownerbotmcpserverdeleted):
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `crew.bot_mcp_server` | yes |  |
+| `name` | string | yes |  |
+| `deleted` | `true` | yes |  |
+| `revision` | string | yes |  |
+| `stopped` | boolean | yes | Whether nothing runs the server any more. True exactly when the status is 200. |
+| `pending_workers` | [OwnerBotMcpPendingWorkers](schemas.md#ownerbotmcppendingworkers) | yes | The Bot's running workers that are still on the file as it was. Each takes the change when its turn ends. |
+
+Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
+
+| Status | Codes | Notes |
+|---|---|---|
+| 400 | `invalid_request`, `unsupported_parameter`, `unsupported_tool_type` | 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers. |
+| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. |
+| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused. |
+| 404 | `not_found` | 404 of a write under /v1/crew/owner/bots/{slug}/mcp-servers: not_found. No quota headers. |
+| 409 | `ambiguous_slug`, `bot_file_required`, `invalid_spec`, `stale_revision` | 409 of PATCH and DELETE on /v1/crew/owner/bots/{slug}/mcp-servers/{server}: ambiguous_slug, bot_file_required, invalid_spec, stale_revision. No quota headers. |
+| 413 | `payload_too_large` | 413: payload_too_large. For embed-credential endpoints: no quota headers. |
+| 500 | `internal_error` | 500: internal_error. For embed-credential endpoints: no quota headers. |
+| 503 | `instance_unavailable`, `prune_in_progress`, `audit_unavailable`, `capabilities_unavailable` | 503 of a write under /v1/crew/owner/bots/{slug}/mcp-servers: instance_unavailable, prune_in_progress, audit_unavailable (an add or a change could not be recorded; a removal never answers this), capabilities_unavailable (a file could not be read or saved; the message says what was written). No quota headers. |
+
+## GET /v1/crew/owner/bots/{slug}/goals
+
+A Bot's goal record (Owner view).
+
+| About | This endpoint |
+|---|---|
+| Status | Available now: owner and remote owner credential |
+| Tier | Owner |
+| Stability | experimental |
+| Callers the API defines | The owner, with the owner's own sign-in. The owner's own program, with a remote owner credential that holds `owner:read`. |
+
+Proposed amendment, 2026-12-16. The whole goal record of one Bot: its goals, its key results with their readings, its check-in switches and reports, and the credits its work used. It returns the same body as GET /api/members/{slug}/goals, from the same handler, with the same query and body; the dashboard's Goals tab calls it while the crew_api_data feature preview is on. The Public GET /v1/crew/bots/{bot_id}/goals is the cut-down view apps get. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is read or written. Accepted amendment, 2026-12-22: a remote owner credential (RFC, "Remote owner credential") is served too, with owner:read.
 
 Path parameters:
 
@@ -566,7 +1096,7 @@ Response body fields (`application/json`), [OwnerBotGoals](schemas.md#ownerbotgo
 | `removed_goal` | object or null | yes |  |
 | `goal_id` | string | no |  |
 | `dropped_characters` | array of string | no |  |
-| `spend` | object or null | no |  |
+| `spend` | object or null | no | On the read only: what the Bot's workers used. For the machine owner, and for a remote owner credential with owner:read, it also carries wakes, wakes_omitted and no_wake_credits, as 'What the workers of a wake used' in the RFC says (amendment, 2027-01-01). |
 | `limits` | object | yes |  |
 
 Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
@@ -574,9 +1104,10 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 | Status | Codes | Notes |
 |---|---|---|
 | 400 | `invalid_request`, `unsupported_parameter`, `unsupported_tool_type` | 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers. |
-| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. |
-| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. |
+| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. |
+| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused. |
 | 404 | `not_found`, `model_not_found` | 404: not_found, model_not_found. For embed-credential endpoints: no quota headers. |
+| 429 | `rate_limited`, `concurrency_limit`, `quota_exhausted`, `notification_limited` | 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers. |
 | 500 | `internal_error` | 500: internal_error. For embed-credential endpoints: no quota headers. |
 | 503 | `instance_unavailable`, `prune_in_progress` | 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers. |
 
@@ -640,7 +1171,7 @@ Response body fields (`application/json`), [OwnerBotGoals](schemas.md#ownerbotgo
 | `removed_goal` | object or null | yes |  |
 | `goal_id` | string | no |  |
 | `dropped_characters` | array of string | no |  |
-| `spend` | object or null | no |  |
+| `spend` | object or null | no | On the read only: what the Bot's workers used. For the machine owner, and for a remote owner credential with owner:read, it also carries wakes, wakes_omitted and no_wake_credits, as 'What the workers of a wake used' in the RFC says (amendment, 2027-01-01). |
 | `limits` | object | yes |  |
 
 Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
@@ -648,8 +1179,8 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 | Status | Codes | Notes |
 |---|---|---|
 | 400 | `invalid_request`, `unsupported_parameter`, `unsupported_tool_type` | 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers. |
-| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. |
-| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. |
+| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. |
+| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused. |
 | 404 | `not_found`, `model_not_found` | 404: not_found, model_not_found. For embed-credential endpoints: no quota headers. |
 | 409 | `response_in_progress`, `approval_already_resolved` | 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers. |
 | 413 | `payload_too_large` | 413: payload_too_large. For embed-credential endpoints: no quota headers. |
@@ -713,7 +1244,7 @@ Response body fields (`application/json`), [OwnerBotGoals](schemas.md#ownerbotgo
 | `removed_goal` | object or null | yes |  |
 | `goal_id` | string | no |  |
 | `dropped_characters` | array of string | no |  |
-| `spend` | object or null | no |  |
+| `spend` | object or null | no | On the read only: what the Bot's workers used. For the machine owner, and for a remote owner credential with owner:read, it also carries wakes, wakes_omitted and no_wake_credits, as 'What the workers of a wake used' in the RFC says (amendment, 2027-01-01). |
 | `limits` | object | yes |  |
 
 Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
@@ -721,8 +1252,8 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 | Status | Codes | Notes |
 |---|---|---|
 | 400 | `invalid_request`, `unsupported_parameter`, `unsupported_tool_type` | 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers. |
-| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. |
-| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. |
+| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. |
+| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused. |
 | 404 | `not_found`, `model_not_found` | 404: not_found, model_not_found. For embed-credential endpoints: no quota headers. |
 | 409 | `response_in_progress`, `approval_already_resolved` | 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers. |
 | 500 | `internal_error` | 500: internal_error. For embed-credential endpoints: no quota headers. |
@@ -785,7 +1316,7 @@ Response body fields (`application/json`), [OwnerBotGoals](schemas.md#ownerbotgo
 | `removed_goal` | object or null | yes |  |
 | `goal_id` | string | no |  |
 | `dropped_characters` | array of string | no |  |
-| `spend` | object or null | no |  |
+| `spend` | object or null | no | On the read only: what the Bot's workers used. For the machine owner, and for a remote owner credential with owner:read, it also carries wakes, wakes_omitted and no_wake_credits, as 'What the workers of a wake used' in the RFC says (amendment, 2027-01-01). |
 | `limits` | object | yes |  |
 
 Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
@@ -793,8 +1324,8 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 | Status | Codes | Notes |
 |---|---|---|
 | 400 | `invalid_request`, `unsupported_parameter`, `unsupported_tool_type` | 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers. |
-| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. |
-| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. |
+| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. |
+| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused. |
 | 404 | `not_found`, `model_not_found` | 404: not_found, model_not_found. For embed-credential endpoints: no quota headers. |
 | 409 | `response_in_progress`, `approval_already_resolved` | 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers. |
 | 410 |  | undo_unavailable: the removed item can no longer be put back |
@@ -859,7 +1390,7 @@ Response body fields (`application/json`), [OwnerBotGoals](schemas.md#ownerbotgo
 | `removed_goal` | object or null | yes |  |
 | `goal_id` | string | no |  |
 | `dropped_characters` | array of string | no |  |
-| `spend` | object or null | no |  |
+| `spend` | object or null | no | On the read only: what the Bot's workers used. For the machine owner, and for a remote owner credential with owner:read, it also carries wakes, wakes_omitted and no_wake_credits, as 'What the workers of a wake used' in the RFC says (amendment, 2027-01-01). |
 | `limits` | object | yes |  |
 
 Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
@@ -867,8 +1398,8 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 | Status | Codes | Notes |
 |---|---|---|
 | 400 | `invalid_request`, `unsupported_parameter`, `unsupported_tool_type` | 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers. |
-| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. |
-| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. |
+| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. |
+| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused. |
 | 404 | `not_found`, `model_not_found` | 404: not_found, model_not_found. For embed-credential endpoints: no quota headers. |
 | 409 | `response_in_progress`, `approval_already_resolved` | 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers. |
 | 413 | `payload_too_large` | 413: payload_too_large. For embed-credential endpoints: no quota headers. |
@@ -932,7 +1463,7 @@ Response body fields (`application/json`), [OwnerBotGoals](schemas.md#ownerbotgo
 | `removed_goal` | object or null | yes |  |
 | `goal_id` | string | no |  |
 | `dropped_characters` | array of string | no |  |
-| `spend` | object or null | no |  |
+| `spend` | object or null | no | On the read only: what the Bot's workers used. For the machine owner, and for a remote owner credential with owner:read, it also carries wakes, wakes_omitted and no_wake_credits, as 'What the workers of a wake used' in the RFC says (amendment, 2027-01-01). |
 | `limits` | object | yes |  |
 
 Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
@@ -940,8 +1471,8 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 | Status | Codes | Notes |
 |---|---|---|
 | 400 | `invalid_request`, `unsupported_parameter`, `unsupported_tool_type` | 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers. |
-| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. |
-| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. |
+| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. |
+| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused. |
 | 404 | `not_found`, `model_not_found` | 404: not_found, model_not_found. For embed-credential endpoints: no quota headers. |
 | 409 | `response_in_progress`, `approval_already_resolved` | 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers. |
 | 500 | `internal_error` | 500: internal_error. For embed-credential endpoints: no quota headers. |
@@ -1004,7 +1535,7 @@ Response body fields (`application/json`), [OwnerBotGoals](schemas.md#ownerbotgo
 | `removed_goal` | object or null | yes |  |
 | `goal_id` | string | no |  |
 | `dropped_characters` | array of string | no |  |
-| `spend` | object or null | no |  |
+| `spend` | object or null | no | On the read only: what the Bot's workers used. For the machine owner, and for a remote owner credential with owner:read, it also carries wakes, wakes_omitted and no_wake_credits, as 'What the workers of a wake used' in the RFC says (amendment, 2027-01-01). |
 | `limits` | object | yes |  |
 
 Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
@@ -1012,8 +1543,8 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 | Status | Codes | Notes |
 |---|---|---|
 | 400 | `invalid_request`, `unsupported_parameter`, `unsupported_tool_type` | 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers. |
-| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. |
-| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. |
+| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. |
+| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused. |
 | 404 | `not_found`, `model_not_found` | 404: not_found, model_not_found. For embed-credential endpoints: no quota headers. |
 | 409 | `response_in_progress`, `approval_already_resolved` | 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers. |
 | 410 |  | undo_unavailable: the removed item can no longer be put back |

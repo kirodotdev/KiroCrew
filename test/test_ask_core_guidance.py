@@ -83,8 +83,9 @@ def test_every_conductor_carries_the_core_and_the_conductor_tail(builder, tmp_pa
         assert ask in prompt
     shipped = _bc_prompt(builder)
     assert ask in shipped
-    # The Bot conductor keeps the hold against asking to loosen a rule.
-    assert "ask to loosen a rule, sandbox or approval mode" in shipped
+    # The ask policy says nothing about the permission model: the gateway enforces it.
+    assert "approval mode" not in ASK_CORE
+    assert "bypass an approval" not in ASK_CORE
     # A user prompt.md replaces the shipped prompt, not the ask policy.
     override = Path(tmp_path / "home" / "prompt.md")
     override.write_text("USER-OVERRIDE-MARKER: you are my own prompt.\n", encoding="utf-8")

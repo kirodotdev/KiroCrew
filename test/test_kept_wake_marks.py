@@ -190,9 +190,9 @@ async def test_a_write_since_the_boot_read_keeps_the_chat_marked(
     await _stop(before, kept_wake_marks)
     give_back = kept_wake_marks.give_back
 
-    def _someone_writes_first(state, clean) -> None:
+    def _someone_writes_first(state, clean, **which) -> None:
         mark_wake_foreign(state.get_slot(KEY))
-        give_back(state, clean)
+        give_back(state, clean, **which)
 
     monkeypatch.setattr(kept_wake_marks, "give_back", _someone_writes_first)
     after = await _boot()

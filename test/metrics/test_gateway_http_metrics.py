@@ -252,7 +252,7 @@ def _build_app(rec):
 @pytest.mark.asyncio
 async def test_middleware_records_template_not_concrete_path():
     rec = _CapturingRecorder()
-    with patch("kiro_crew.metrics.http_metrics.get_recorder", return_value=rec):
+    with patch("kiro_crew.metrics.http_metrics.recorder_if_built", return_value=rec):
         app = _build_app(rec)
         async with TestClient(TestServer(app)) as client:
             resp = await client.get("/api/items/abc123")
@@ -274,7 +274,7 @@ async def test_middleware_records_template_not_concrete_path():
 @pytest.mark.asyncio
 async def test_middleware_unmatched_path_is_sentinel():
     rec = _CapturingRecorder()
-    with patch("kiro_crew.metrics.http_metrics.get_recorder", return_value=rec):
+    with patch("kiro_crew.metrics.http_metrics.recorder_if_built", return_value=rec):
         app = _build_app(rec)
         async with TestClient(TestServer(app)) as client:
             resp = await client.get("/totally/unknown/42")
@@ -289,7 +289,7 @@ async def test_middleware_unmatched_path_is_sentinel():
 @pytest.mark.asyncio
 async def test_middleware_handler_error_records_5xx_and_propagates():
     rec = _CapturingRecorder()
-    with patch("kiro_crew.metrics.http_metrics.get_recorder", return_value=rec):
+    with patch("kiro_crew.metrics.http_metrics.recorder_if_built", return_value=rec):
         app = _build_app(rec)
         async with TestClient(TestServer(app)) as client:
             resp = await client.get("/api/boom")
@@ -305,7 +305,7 @@ async def test_middleware_handler_error_records_5xx_and_propagates():
 @pytest.mark.asyncio
 async def test_middleware_excludes_websocket_connection_lifetime():
     rec = _CapturingRecorder()
-    with patch("kiro_crew.metrics.http_metrics.get_recorder", return_value=rec):
+    with patch("kiro_crew.metrics.http_metrics.recorder_if_built", return_value=rec):
         app = _build_app(rec)
         async with TestClient(TestServer(app)) as client:
             websocket = await client.ws_connect("/api/ws")
@@ -317,7 +317,7 @@ async def test_middleware_excludes_websocket_connection_lifetime():
 @pytest.mark.asyncio
 async def test_middleware_excludes_sse_stream_lifetime():
     rec = _CapturingRecorder()
-    with patch("kiro_crew.metrics.http_metrics.get_recorder", return_value=rec):
+    with patch("kiro_crew.metrics.http_metrics.recorder_if_built", return_value=rec):
         app = _build_app(rec)
         async with TestClient(TestServer(app)) as client:
             response = await client.get("/api/events")
@@ -331,7 +331,7 @@ async def test_middleware_excludes_sse_stream_lifetime():
 @pytest.mark.asyncio
 async def test_middleware_excludes_sse_lifetime_when_handler_raises():
     rec = _CapturingRecorder()
-    with patch("kiro_crew.metrics.http_metrics.get_recorder", return_value=rec):
+    with patch("kiro_crew.metrics.http_metrics.recorder_if_built", return_value=rec):
         app = _build_app(rec)
         async with TestClient(TestServer(app)) as client:
             response = await client.get("/api/events-error")
@@ -347,7 +347,7 @@ async def test_middleware_excludes_sse_lifetime_when_handler_raises():
 async def test_telemetry_failure_never_breaks_request():
     boom = MagicMock()
     boom.histogram.side_effect = RuntimeError("telemetry down")
-    with patch("kiro_crew.metrics.http_metrics.get_recorder", return_value=boom):
+    with patch("kiro_crew.metrics.http_metrics.recorder_if_built", return_value=boom):
         app = _build_app(None)
         async with TestClient(TestServer(app)) as client:
             resp = await client.get("/api/health")
@@ -412,7 +412,7 @@ async def test_session_control_route_records_the_path_it_took(method, url, body,
     app.router.add_get("/api/session-control/read", routes.api_session_control_read)
     app.middlewares.append(make_route_latency_middleware())
     with (
-        patch("kiro_crew.metrics.http_metrics.get_recorder", return_value=rec),
+        patch("kiro_crew.metrics.http_metrics.recorder_if_built", return_value=rec),
         patch.object(routes, "_require_internal", gate),
         patch.object(crew_routes, "handle_crew_call", side_effect=crew_call),
         patch.object(crew_routes, "placement_enabled", AsyncMock(return_value=True)),
@@ -449,7 +449,7 @@ async def test_bounded_cardinality_under_many_distinct_ids():
     real_recorder = MetricsRecorder(provider.get_meter("test"))
 
     with patch(
-        "kiro_crew.metrics.http_metrics.get_recorder", return_value=real_recorder
+        "kiro_crew.metrics.http_metrics.recorder_if_built", return_value=real_recorder
     ):
         app = _build_app(None)
         async with TestClient(TestServer(app)) as client:

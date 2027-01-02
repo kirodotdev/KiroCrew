@@ -270,8 +270,10 @@ def _favorites_unreadable_response() -> web.Response:
     return web.json_response(
         {
             "error": (
-                f"{_favorite_projects_path().name} could not be read, so it was left "
-                "untouched. Fix or remove it, then try again."
+                (
+                    f"{_favorite_projects_path().name} could not be read and was left as it "
+                    "is. Fix or remove it, then try again."
+                )
             ),
             "code": "favorites_unreadable",
         },

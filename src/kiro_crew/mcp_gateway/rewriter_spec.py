@@ -26,7 +26,7 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Collection, Mapping
 
-from kiro_crew import platform_compat
+from kiro_crew import mcp_server_policy, platform_compat
 from kiro_crew.agent_sdk.mcp_refs import parse_tools_refs, per_tool_grants
 from kiro_crew.mcp_cleanup import (
     KIROCREW_BIN_MCP_SERVERS,
@@ -342,6 +342,11 @@ def _build_stub_entry(
                 server_name,
                 agent_name,
             )
+    else:
+        # Nothing is written: this only tells the stub where the env goes if the
+        # server gets one while the chat is open (``stub_register.current_launch``).
+        later = env_sidecar_dir_for_stubs(stubs_dir) / env_sidecar_name(agent_name, server_name)
+        stub_args.extend(["--later-env-file", str(later)])
     if auto_approve:
         # JSON (not CSV): a tool identifier containing a ',' would split into
         # two names under CSV, changing the permission surface hashed into
@@ -683,6 +688,7 @@ def _rewrite_single_spec(
     # its slash-free alias both pointing at the same proxy command).
     seen_targets: set[tuple[str, tuple[str, ...]]] = set()
     granted = _named_in_tools(servers, spec.get("tools"))
+    policy_refused = mcp_server_policy.refusals(servers)
     wrapped = 0
     for name, entry in servers.items():
         if not isinstance(entry, dict):
@@ -754,7 +760,8 @@ def _rewrite_single_spec(
             # in _injectable_settings_servers.
             new_servers[name] = {k: v for k, v in entry.items() if k != "poolable"}
             continue
-        if mcp_server_alias(name) in scope_muted:
+        if name in policy_refused or mcp_server_alias(name) in scope_muted:
+            # Or the organization's policy refuses the server this spec declares.
             # The user's mute lives in a config scope, not in this spec: MCP
             # Management never writes into an agent file it does not own. A
             # wrapped name is subtracted from the KAS projection before that

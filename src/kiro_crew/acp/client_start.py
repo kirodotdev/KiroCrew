@@ -15,13 +15,13 @@ Instance fields written: ``_activated_model``, ``_agent_accepts_image``,
 ``_kill_sent``, ``_last_activity``, ``_last_substitution_model``, ``_mode_frame_awaited``,
 ``_mode_frame_superseded``, ``_native_skill_projection``, ``_pid``, ``_process``,
 ``_process_adapter``, ``_process_instance``, ``_process_tree_confirmed_dead``,
-``_resume_session_id``, ``_resumed``, ``_scope_unit``, ``_session_id``,
+``_relay_notes_due``, ``_resume_session_id``, ``_resumed``, ``_scope_unit``, ``_session_id``,
 ``_spawn_start_token``, ``_spawned``, ``_start_time``, ``_stderr_task``, ``_work_dir_ready``.
 
 Instance fields read: ``_agent``, ``_available_mode_ids``, ``_batch_window``,
-``_channel_id``, ``_extra_env``, ``_model``, ``_modes_advertised``, ``_sandbox_mode``,
-``_scratch_dir``, ``_session_key``, ``_session_mcp_snapshot``, ``_shared_scratch``,
-``_stderr_lines``, ``_stdin_stalled``, ``_windows_tree_cleanup_failed``, ``_work_dir``,
+``_channel_id``, ``_extra_env``, ``_mcp_report``, ``_model``, ``_modes_advertised``,
+``_sandbox_mode``, ``_scratch_dir``, ``_session_key``, ``_session_mcp_cache``,
+``_session_mcp_snapshot``, ``_shared_scratch``, ``_stderr_lines``, ``_stdin_stalled``, ``_windows_tree_cleanup_failed``, ``_work_dir``,
 ``last_prompt_stats``, ``memory_mode``.
 """
 
@@ -74,6 +74,7 @@ from kiro_crew.acp.install_removed import (
 )
 from kiro_crew.acp.launch import AcpNodeMissing, LaunchRequest, launch, refuse_moved_workspace
 from kiro_crew.acp.launch_child_stop import admitted_until_resume
+from kiro_crew.acp.mcp_relay_note import STAND_IN_BACKENDS, record_stand_ins
 from kiro_crew.acp.no_model_provider import AcpNoModelProvider
 from kiro_crew.acp.pi_mcp_registration import verify_registration
 from kiro_crew.acp.scope_not_admitted import AcpScopeNotAdmitted
@@ -194,7 +195,7 @@ PROTOCOL_VERSION_MIMOCODE = launch_for(ACP_BACKEND_MIMOCODE).protocol_version
 # verified off its own wire; its own literal for the same H10 reason.
 PROTOCOL_VERSION_PI = 1
 # goose answers ``initialize`` with an integer ``protocolVersion`` of 1, measured on
-# goose 1.63.0's own wire (``test/fixtures/acp_frames/goose/handshake-live.jsonl``);
+# goose 1.64.0's own wire (``test/fixtures/acp_frames/goose/handshake-live.jsonl``);
 # its own literal for the same H10 reason.
 PROTOCOL_VERSION_GOOSE = launch_for(ACP_BACKEND_GOOSE).protocol_version
 # DeepSeek Harness answers ``initialize`` with an integer ``protocolVersion`` of 1,
@@ -876,7 +877,7 @@ async def _admit_scope(self: AcpClient) -> float:
             admission, bound_s=bound, pid=pid, unit=unit, returncode=rc, log=logger
         )
         death = AcpProcessDied(scope_admission.died_message(unit, pid, rc, tail, admission.reads))
-        death.scope_start_refused = await user_manager_exit.manager_unavailable()
+        await user_manager_exit.mark_refusal(death)
         raise death
     scope_admission.log_stage(admission, bound_s=bound, pid=pid, unit=unit, log=logger)
     if admission.outcome == scope_admission.TIMEOUT:
@@ -1233,7 +1234,13 @@ async def _initialize_session(self: AcpClient, *, new_session_only: bool = False
         try:
             await verify_registration(self)
         finally:
-            await self._discard_pi_mcp_handoff()
+            with contextlib.suppress(OSError):
+                await self._discard_pi_mcp_handoff()
+    # The harness counts a server Crew's relay stood in for as started, so the relay's
+    # own note is what puts it on the report as failed.
+    if self.backend in STAND_IN_BACKENDS:
+        self._relay_notes_due = True
+        await record_stand_ins(self._mcp_report, self._scratch_dir, self._session_mcp_cache or ())
     # Copilot CLI read its launch MCP config when its process started; the file
     # carries a session credential and nothing reads it again. Same for the Strands CLI.
     if self._is_copilot or self._is_strands:
@@ -1540,8 +1547,7 @@ async def ensure_ready(self: AcpClient) -> None:
                 # configuration, so fail fast with the message that names the
                 # fix instead of a retry and then a raw JSON-RPC frame. A plain
                 # non-transient ``AcpError`` rather than ``AcpAuthRequired``: the
-                # dashboard reads that type as "Kiro is signed out" and would
-                # mark a valid kiro-cli login as not ready.
+                # dashboard holds a chat's queue for that type.
                 if isinstance(exc, AcpError) and host_auth.reports_signed_out(
                     self.backend, str(exc)
                 ):
@@ -1627,13 +1633,12 @@ async def ensure_ready(self: AcpClient) -> None:
                     if _hint and isinstance(exc, AcpError) and exc.args:
                         if not isinstance(exc, AcpAuthRequired):
                             exc.args = (f"{_hint}\n\nDetails: {exc.args[0]}", *exc.args[1:])
-                    if exc.args and any(
-                        getattr(e, "scope_start_refused", False) for e in (exc, exc.__cause__)
-                    ):
-                        # The retry was refused too: name the fix, as the runtime does.
-                        from kiro_crew.sandbox_cgroup import _CGROUP_LINGER_REMEDY
-
-                        exc.args = (f"{exc.args[0]}; {_CGROUP_LINGER_REMEDY}", *exc.args[1:])
+                    for death in (exc, exc.__cause__):
+                        if exc.args and getattr(death, "scope_start_refused", False):
+                            # The retry was refused too: name the fix, as the runtime does.
+                            remedy = user_manager_exit.refusal_remedy(death)
+                            exc.args = (f"{exc.args[0]}; {remedy}", *exc.args[1:])
+                            break
                     raise
     except asyncio.CancelledError as exc:
         # Stop, a closed chat or a reset is "cancelled", a caller's expired

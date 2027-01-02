@@ -59,7 +59,7 @@ _READ_STAGE_DEPARTURES = {
     ("skills", "project_skills_enabled"): False,
     # Fail closed: a feature-preview map that is not an object reads every
     # default-on preview as off, never as the on default.
-    ("dashboard", "feature_previews"): {"installed_app_crew_api": False},
+    ("dashboard", "feature_previews"): dict.fromkeys(sections.FEATURE_PREVIEW_DEFAULT_ON, False),
     # Fail closed: a present non-bool must not ride the on default back into
     # local recording.
     ("telemetry", "enabled"): False,
@@ -74,6 +74,8 @@ _READ_STAGE_DEPARTURES = {
     ("stt", "provider"): "off",
     # An unreadable stored choice may have been a privacy choice: Temporary.
     ("dashboard", "default_memory_mode"): "temporary",
+    # Fail closed: a section nobody can read may have held Normal, so a new panel chat asks.
+    ("computer_use", "desktop_agent"): sections.ComputerUseDesktopAgentConfig(start_mode="normal"),
 }
 
 

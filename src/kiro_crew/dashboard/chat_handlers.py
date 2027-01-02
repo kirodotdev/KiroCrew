@@ -85,9 +85,11 @@ from kiro_crew.dashboard.approve_for_me import (  # noqa: F401
     owner_allows as approve_for_me_owner_allows,
 )
 from kiro_crew.dashboard.approve_for_me import (  # noqa: F401
+    picker_shows as approve_for_me_picker_shows,
+)
+from kiro_crew.dashboard.approve_for_me import (  # noqa: F401
     profile_binds as approve_for_me_profile_binds,
 )
-from kiro_crew.dashboard.approve_for_me import reads_on as approve_for_me_reads_on  # noqa: F401
 from kiro_crew.dashboard.body_numbers import body_int  # noqa: F401
 from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
 from kiro_crew.dashboard.channel_slots import channel_slot_name, note_slot_closed  # noqa: F401
@@ -106,9 +108,11 @@ from kiro_crew.dashboard.chat_api import resume as _owner_resume
 from kiro_crew.dashboard.chat_api import resume_identity as _owner_resume_identity
 from kiro_crew.dashboard.chat_api import resume_live as _owner_resume_live
 from kiro_crew.dashboard.chat_api import resume_window as _owner_resume_window
+from kiro_crew.dashboard.chat_api import send_agent_guard as _owner_send_agent_guard
 from kiro_crew.dashboard.chat_api import send_binding as _owner_send_binding
 from kiro_crew.dashboard.chat_api import send_decision as _owner_send_decision
 from kiro_crew.dashboard.chat_api import send_gates as _owner_send_gates
+from kiro_crew.dashboard.chat_api import send_row_meta as _owner_send_row_meta
 from kiro_crew.dashboard.chat_api import session_relaunch as _owner_session_relaunch
 from kiro_crew.dashboard.chat_api import slot_approval as _owner_slot_approval
 from kiro_crew.dashboard.chat_api import slot_approve as _owner_slot_approve
@@ -163,14 +167,16 @@ from kiro_crew.dashboard.chat_api.app_admission import (  # noqa: F401
 )
 from kiro_crew.dashboard.chat_api.chat_send import (  # noqa: F401
     _api_chat_send,
-    _send_harness_command,
     api_chat,
 )
 from kiro_crew.dashboard.chat_api.conductor_close import (  # noqa: F401
     _close_managed,
     _close_preview,
     _conductor_line,
+    _live_task_keys,
     _managed_layer,
+    _whole_conductor_line,
+    _workers_busy,
     api_chat_slot_close_preview,
     close_as_person,
 )
@@ -253,8 +259,6 @@ from kiro_crew.dashboard.chat_api.prompt_queue import (  # noqa: F401
 from kiro_crew.dashboard.chat_api.resume import (  # noqa: F401
     _hydrate_slot_from_history,
     _materialise_slot_from_history,
-    _normalise_structured_content,
-    _redact_history_rows,
     _resume_refusal_response,
     _resume_slot_from_history_noted,
     api_chat_slot_resume,
@@ -269,8 +273,11 @@ from kiro_crew.dashboard.chat_api.resume_live import (  # noqa: F401
     _resume_session_identity,
 )
 from kiro_crew.dashboard.chat_api.resume_window import (  # noqa: F401
+    _normalise_structured_content,
     _reconcile_slot_window,
+    _redact_history_rows,
 )
+from kiro_crew.dashboard.chat_api.send_agent_guard import _agent_binding_refusal  # noqa: F401
 from kiro_crew.dashboard.chat_api.send_binding import _send_binds_agent  # noqa: F401
 from kiro_crew.dashboard.chat_api.send_decision import (  # noqa: F401
     decided_message_handling,
@@ -279,12 +286,17 @@ from kiro_crew.dashboard.chat_api.send_decision import (  # noqa: F401
 from kiro_crew.dashboard.chat_api.send_gates import (  # noqa: F401
     _committed_if_accepted,
     _composer_locked_answer,
+    _send_harness_command,
     _send_id_of,
     _settle_send_race,
     _wait_over_refusal,
     late_wait_over_refusal,
     retire_answered_card,
     steered_answer,
+)
+from kiro_crew.dashboard.chat_api.send_row_meta import (  # noqa: F401
+    _caller_user_meta,
+    _user_row_meta_for,
 )
 from kiro_crew.dashboard.chat_api.session_relaunch import (  # noqa: F401
     _report_reload_respawn,
@@ -308,6 +320,7 @@ from kiro_crew.dashboard.chat_api.slot_approval import (  # noqa: F401
     _still_owning,
     _sweep_pending_approvals,
     _sweep_stale_permissions,
+    _teammate_outside_session,
     api_chat_mode,
     apply_approval_mode,
     deny_session_approval_caller,
@@ -354,6 +367,7 @@ from kiro_crew.dashboard.chat_api.slot_detail import (  # noqa: F401
     SLOT_DETAIL_PAGE_BYTE_BUDGET,
     _append_unflushed_tail,
     _append_unflushed_tail_from_offset,
+    _bounded_page_suffix,
     _bounded_slot_page,
     _context_reading,
     _context_snapshot_fields,
@@ -366,6 +380,7 @@ from kiro_crew.dashboard.chat_api.slot_detail import (  # noqa: F401
     _note_owner_focus,
     _oldest_over_byte_budget,
     _same_persisted_body,
+    _slot_detail,
     _snapshot_slot_window,
     api_chat_slot_detail,
     api_chat_slots,
@@ -381,6 +396,7 @@ from kiro_crew.dashboard.chat_api.slot_effort import (  # noqa: F401
     _pin_row_field,
     _push_live_effort,
     _restart_for_approve_for_me,
+    _workflow_launch_field,
     _write_session_switch,
     api_chat_slot_approve_for_me,
     api_chat_slot_auto_mode,
@@ -407,13 +423,16 @@ from kiro_crew.dashboard.chat_api.slot_guards import (  # noqa: F401
 from kiro_crew.dashboard.chat_api.slot_lifecycle import (  # noqa: F401
     _RESOURCE_SUBSCRIPTION_RETIRE_SECS,
     _await_guarded_history_write,
+    _begin_teardown,
     _close_slot,
     _drain_file_changes_flush,
     _emit_archived_rows,
     _hand_off_cards_when_the_turn_ends,
+    _notify_unsaved_messages,
     _NudgeRetireFailed,
     _pending_guarded_history_writes,
     _release_closed_execution,
+    _reopen_after_failed_close,
     _restore_original_after_failed_close,
     _restore_slot_nudge_loop,
     _retire_resource_subscriptions,
@@ -423,6 +442,7 @@ from kiro_crew.dashboard.chat_api.slot_lifecycle import (  # noqa: F401
     _timed_close_stage,
     api_chat_slot_delete,
     api_chat_slots_cleanup,
+    close_archive,
     close_slot,
 )
 from kiro_crew.dashboard.chat_api.slot_model import (  # noqa: F401
@@ -469,6 +489,7 @@ from kiro_crew.dashboard.chat_api.slot_settings import (  # noqa: F401
     _save_dropping_commit_on_cancel,
     _slot_agent_autocompact_fields,
     _slot_harness_managed_backend,
+    _slot_manual_compact_unsupported_backend,
     _slot_next_agent_autocompact_default,
     _turn_timeout_body_value,
     _turn_timeout_payload,
@@ -494,6 +515,7 @@ from kiro_crew.dashboard.chat_api.turn_stop import (  # noqa: F401
     _cancel_cron_run,
     _cancel_preparing_runner,
     _cancel_target,
+    _claim_run_now,
     _compaction_in_flight,
     _decline_compacting_interrupt,
     _dispatch_run_now_idle,
@@ -605,8 +627,10 @@ from kiro_crew.dashboard.chat_title_fork import (  # noqa: F401
     schedule_fork_title,
 )
 from kiro_crew.dashboard.chat_utils import (  # noqa: F401
+    _AUTO_RESUME_MSG,
     _MANUAL_CONTINUE_MSG,
     _MANUAL_RESUME_MSG,
+    _UNOWED_WINDOW_ROLES,
     REQUEUED_STEER_ROW_MID_META,
     SESSION_START_FAILED_KIND,
     SLOT_DETAIL_MAX_LIMIT,
@@ -655,6 +679,9 @@ from kiro_crew.dashboard.chat_utils import (  # noqa: F401
 )
 from kiro_crew.dashboard.chat_utils_injected_rows import (
     CARRIED_USER_SEGMENT_META_KEY,
+    DECISION_CARD_FACE_META_KEY,
+    DECISION_CARD_ID_META_KEY,
+    DECISION_CARD_OPEN_META_KEY,
     MENTION_TYPED_WORDS_META_KEY,
 )
 from kiro_crew.dashboard.default_session_folder import (  # noqa: F401
@@ -691,7 +718,7 @@ from kiro_crew.dashboard.request_priority import owner_start_priority  # noqa: F
 from kiro_crew.dashboard.session_approval_refusal import (  # noqa: F401 -- read by chat_api.slot_approval
     session_approval_refusal,
 )
-from kiro_crew.dashboard.session_deliver import DELIVERY_ID_META_KEY
+from kiro_crew.dashboard.session_deliver import DELIVERY_ID_META_KEY, WAKE_META_KEY
 from kiro_crew.dashboard.session_folders import (  # noqa: F401
     SessionFolderError,
     create_session_folder,
@@ -785,6 +812,7 @@ from kiro_crew.dashboard.state import (  # noqa: F401
     chat_message_frame,
     durable_row_count,
     holds_conversation,
+    holds_spoken_row,
     is_stop_event_row,
     is_turn_interrupted,
     load_window_off_loop,
@@ -792,6 +820,7 @@ from kiro_crew.dashboard.state import (  # noqa: F401
     parse_cls_meta,
     request_slot_origin,
     row_mid,
+    unspoken_request_rows,
 )
 from kiro_crew.dashboard.stop_retires_approval import (
     retire_stopped_cards,
@@ -802,6 +831,7 @@ from kiro_crew.dashboard.system_notices import (  # noqa: F401
     SESSION_RELOAD_KIND,
     SESSION_RELOAD_READY_TEXT,
     SESSION_SWITCH_KIND,
+    is_gateway_subagent_card,
     is_system_notice,
     session_reload_failed_notice,
     session_switch_notice,
@@ -811,6 +841,7 @@ from kiro_crew.dashboard.turn_dispatch import (  # noqa: F401
     chat_turn_timeout_secs,
     spawn_guarded_turn,
 )
+from kiro_crew.external_message_contract import OUT_OF_MEMORY_META_KEY
 from kiro_crew.history import (  # noqa: F401
     HUMAN_TURN_META_KEY,
     METADATA_LINE_CORRUPT,
@@ -822,6 +853,7 @@ from kiro_crew.history import (  # noqa: F401
     transcript_stems,
 )
 from kiro_crew.history_projection import TranscriptRevisionChanged  # noqa: F401
+from kiro_crew.history_state_places import without_a_search  # noqa: F401
 from kiro_crew.hooks import dispatch_session_lane_changed_bulk  # noqa: F401
 from kiro_crew.jsonl_util import OversizedRecord, SplitlinesBoundaryRecord  # noqa: F401
 from kiro_crew.llm_helpers import (  # noqa: F401
@@ -932,8 +964,15 @@ _SESSION_RELOAD_NOTICE = (
 #: ``relay`` is the cross-session sender the delivery path stamps on a
 #: ``session_send`` row; the transcript draws it as a card naming that session, so a
 #: caller-supplied one would show a message as another session's.
+#: ``WAKE_META_KEY`` marks a wake-up's row, which the transcript draws as a note; a
+#: caller-supplied one would hide typed text in it.
 #: ``CARD_ORIGIN_META_KEY`` marks a row a dashboard card sent (``card_send``), so a
 #: caller-supplied one would label typed text as a page's, or the reverse.
+#: ``DECISION_CARD_ID_META_KEY`` names the decision card a row answered
+#: (``decision_cards``), and ``DECISION_CARD_OPEN_META_KEY`` which open of it; a
+#: caller-supplied one would settle a card as answered after a restart when its
+#: answer never landed. ``DECISION_CARD_FACE_META_KEY`` is the answered card as the chat
+#: draws it; a caller-supplied one would show a question no Bot asked.
 #: ``SLACK_TEXT_META_KEY`` is the gateway's record that a row was copied in from a
 #: Slack thread, which the fallback title reads as Slack mrkdwn.
 #: ``TEXT_INJECTED_META_KEY`` is the gateway's record that a row's text is not the
@@ -970,11 +1009,16 @@ RESERVED_ROW_META_KEYS = frozenset(
         "noteRowFor",
         CARD_ORIGIN_META_KEY,
         DELIVERY_ID_META_KEY,
+        WAKE_META_KEY,
+        DECISION_CARD_FACE_META_KEY,
+        DECISION_CARD_ID_META_KEY,
+        DECISION_CARD_OPEN_META_KEY,
         SLACK_TEXT_META_KEY,
         TEXT_INJECTED_META_KEY,
         PERSON_REQUEST_META_KEY,
         MENTION_TYPED_WORDS_META_KEY,
         CARRIED_USER_SEGMENT_META_KEY,
+        OUT_OF_MEMORY_META_KEY,
         "steer",
         "steerState",
         # Redirects a pin or link on a superseded row (`_retire_superseded_steer_row`).
@@ -991,23 +1035,6 @@ STEER_AUTO = "auto"
 
 
 _source_link_unlink_tasks: set[asyncio.Task] = set()
-
-
-#: Window rows a bounded read must NOT hand back. ``_TRANSIENT_ROLES`` documents
-#: itself as being about a window-region DISK line
-#: (``chat_persistence.py:1320-1322``) and ``chat_persistence.py:1571`` uses it that
-#: way. A bounded read answers a different question — which WINDOW rows does the
-#: client still need — and three of those roles are still needed. ``permission``:
-#: a pending approval is actionable and the client reads it out of the transcript,
-#: so dropping it hides the approval bar while the server is still waiting.
-#: ``chunk``/``streaming``: ``_prepare_messages`` does not discard a chunk run, it
-#: collapses one into a single ``streaming`` row, and that is the only way in-flight
-#: assistant text reaches this endpoint — the client filters raw ``chunk`` itself.
-#: ``done`` is discarded by ``_prepare_messages`` regardless, and ``queued`` stays
-#: listed because the client rebuilds those bubbles from the payload's ``queue``.
-#: ``elicitation`` is carved out for the same reason as ``permission``: a pending
-#: ask is actionable and the client reads it out of the transcript.
-_UNOWED_WINDOW_ROLES = _TRANSIENT_ROLES - {"permission", "elicitation", "chunk", "streaming"}
 
 
 # Modes a slot may be CREATED with. A deliberate superset of the mode-SWITCH
@@ -1114,6 +1141,7 @@ async def _reset_slot_session(
     *,
     skip_if_busy: bool = False,
     refuse_if: Callable[[], bool] | None = None,
+    wake_jobs: bool = True,
 ) -> bool:
     """Reset a slot's agent session, releasing anything blocked on the old one.
 
@@ -1145,7 +1173,12 @@ async def _reset_slot_session(
     workspace) or restarts it outright, so keeping the old report would leave
     the UI presenting a dead session's server list as the live one's — the
     stale-evidence failure that report exists to remove.
+
+    A background job ends with the session, and the turn its end would start never
+    comes, so a chat with one gets a turn that names it
+    (``interrupted_job_turns.wake_after_reset``) unless *wake_jobs* is False.
     """
+    from kiro_crew.dashboard import interrupted_job_turns
     from kiro_crew.dashboard.warm_task_brief import cancel_warm_task_brief
 
     cancel_warm_task_brief(state, slot.key)
@@ -1159,6 +1192,8 @@ async def _reset_slot_session(
         # so this is the position from which a test can hold one teardown open and
         # put a second in flight over the same key.
         await _test_interleave("reset:pre_pop")
+    jobs = interrupted_job_turns.running_jobs(state, slot.key) if wake_jobs else []
+    provider = state.sessions.get_provider(session_key) if jobs else None
     try:
         # ``forget_unused_start``: a session no turn ever prompted (an eager
         # prewarm the person switched away from before typing) holds no
@@ -1175,6 +1210,10 @@ async def _reset_slot_session(
         # cannot vouch for, so neither is its verdict. Unknown fails open.
         slot.forget_session_model_state()
         raise
+    finally:
+        # A raise can come once the session, and its jobs with it, is gone.
+        if jobs and state.sessions.get_provider(session_key) is not provider:
+            interrupted_job_turns.wake_after_reset(state, slot, jobs)
     if _test_interleave is not None:
         # The far side of the pop, ahead of the verdict-gated bookkeeping below.
         # That bookkeeping describes the session this call just tore down, and a
@@ -1288,7 +1327,9 @@ _TURN_OPENING_INJECT_KINDS = frozenset(
         "resource",
         "subagent_health",
         "terminal_run",
+        "card_result",
         "approval_answered",
+        "webhook",
     }
 )
 
@@ -1602,6 +1643,8 @@ class ResumeOutcome(NamedTuple):
     slot: "_ChatSlot | None" = None
     already_live: bool = False
     total: int = 0
+    #: The rotation generation ``total`` was counted on; a save may re-base the slot's.
+    generation: int | None = None
 
 
 MAX_COLOR_INDEX = 20
@@ -1653,6 +1696,8 @@ _facade_compose(
         _owner_resume_live,
         _owner_resume_window,
         _owner_send_binding,
+        _owner_send_agent_guard,
+        _owner_send_row_meta,
         _owner_session_relaunch,
         _owner_slot_approval,
         _owner_slot_approve,

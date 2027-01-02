@@ -37,6 +37,7 @@ def may_hide_sessions(app_id: object) -> bool:
     if not isinstance(app_id, str) or not app_id or app_name_error(app_id):
         return False
     # At call time: these modules import a great deal.
+    from kiro_crew.apps.app_file_reads import may_declare
     from kiro_crew.apps.execution import third_party_ceiling_closed
     from kiro_crew.apps.manager import get_app_manifest, is_app_enabled
     from kiro_crew.dashboard.slot_persistence.metadata_values import _RETIRED_MODES
@@ -48,10 +49,13 @@ def may_hide_sessions(app_id: object) -> bool:
         return False
 
     try:
-        if not is_app_enabled(app_id):
+        # The declaration first: few apps have it.
+        if not may_declare(app_id, "hiddenSessions"):
             return False
         manifest = get_app_manifest(app_id)
         if manifest is None or not manifest.permissions.hiddenSessions:
+            return False
+        if not is_app_enabled(app_id):
             return False
         return third_party_ceiling_closed(app_id) is None
     except Exception:  # noqa: BLE001 - an unreadable app hides nothing

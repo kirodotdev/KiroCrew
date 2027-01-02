@@ -461,9 +461,9 @@ test("main.js hands the Ask app's link to the agent and applies a held ask once 
   assert.equal(openerCall.includes("getName"), false, "the Ask app is never looked up by a name");
   const launch = main.indexOf("const askLaunch = deepLinks?.askLaunch() === true;");
   assert.ok(launch > opener, "whether this is a launch for the Ask app is read once");
-  const window = main.indexOf("const mainWindow = windows.createMainWindow({ show: !askLaunch });", launch);
+  const window = main.indexOf("const mainWindow = windows.createMainWindow({ show: !askLaunch, behind: openedBehind });", launch);
   assert.ok(window > launch, "an ask launch builds the window hidden");
-  const connected = main.indexOf("await gateway.connect(mainWindow, BACKEND_URL, {\n    hidden: askLaunch,", window);
+  const connected = main.indexOf("await gateway.connect(mainWindow, BACKEND_URL, {\n    hidden: askLaunch || openedBehind,", window);
   assert.ok(connected > window, "and connects it without a reveal");
   const refreshed = main.indexOf("await desktopAgent.refresh();\n  deepLinks?.desktopAgentReady();", connected);
   assert.ok(refreshed > connected, "a held ask waits for the gateway and the agent's read");

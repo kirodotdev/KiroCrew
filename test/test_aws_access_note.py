@@ -9,6 +9,7 @@ must not go to a reader it is not written for.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -43,11 +44,11 @@ AWS_ACCESS_HEADER = "[AWS ACCESS]"
 GOAL_CONDUCTOR = Path(CONDUCTOR_AGENT_FILENAME).stem
 TEAM_LEAD = Path(TEAM_LEAD_AGENT_FILENAME).stem
 
-#: The dispatch-only conductor's line, measured at 958 B, plus a margin.
-_CONDUCTOR_LINE_CEILING = 1_000
+#: The dispatch-only conductor's line, measured at 1,101 B, plus a margin.
+_CONDUCTOR_LINE_CEILING = 1_140
 
-#: An ordinary chat's note, measured at 1,025 B, plus a margin.
-_CHAT_NOTE_CEILING = 1_070
+#: An ordinary chat's note, measured at 1,168 B, plus a margin.
+_CHAT_NOTE_CEILING = 1_210
 
 #: The server that mounts the ``aws_access`` tool, as a spec declares it.
 CORE = "kirocrew-core"
@@ -297,8 +298,9 @@ class TestAnOrdinaryChat:
         steps = (
             "Run `aws` plainly first: it uses the owner's default setup.",
             dg.AWS_PROFILE_LINE,
-            "do not retry it, with a profile flag or a credential command such as `ada`",
             "do not conclude the host has no AWS access",
+            dg.AWS_OWN_COMMAND_LINE,
+            "Otherwise, or if that did not help, do not retry it or add a profile flag",
             "call Kiro Crew's `aws_access` tool once",
             "Its answer gives the words to put in front of each `aws` command in this chat.",
             "If it gives no access, say once which command you ran and what it answered.",
@@ -493,7 +495,8 @@ class TestADispatchOnlyConductor:
         # An order its charter outranks, never an invitation to run what it forbids.
         assert "Where your charter lets you run `aws` yourself, run it plainly." in line
         assert dg.AWS_PROFILE_LINE in line
-        assert "do not retry it, with a profile flag or a credential command" in line
+        assert dg.AWS_OWN_COMMAND_LINE in line
+        assert "Otherwise, or if that did not help, do not retry it or add a profile flag" in line
         assert "do not conclude the host has no AWS access" in line
         assert "`aws_access`" in line
         assert dg.AWS_PROJECT_LOGIN_LINE in line
@@ -565,3 +568,43 @@ class TestTheSetFollowsTheCharters:
 
     def test_every_dispatch_only_conductor_is_a_shipped_conductor(self):
         assert DISPATCH_ONLY_CONDUCTORS <= CONDUCTOR_TEMPLATES
+
+
+class TestTheOwnersOwnCredentialCommand:
+    """Where the owner's AWS files are visible, nothing tells an agent to refuse the owner's command.
+
+    The command that refreshes missing or expired credentials is the owner's own,
+    and running it in a shell that sees their files works. Every surface that says
+    what to do after a failed lookup says so before Kiro Crew's route, and none
+    names a command: which one the owner uses is theirs.
+    """
+
+    @staticmethod
+    def _surfaces() -> dict[str, str]:
+        return {
+            "chat note": _owner().chat_note(),
+            "whole note": _owner().note_text(),
+            "conductor line": _owner().conductor_note(),
+            "sub-agent line": _owner().subagent_line(),
+            "refusal": dg.REMEDIATION[dg.DENY_CLASS_AWS_CREDENTIAL],
+        }
+
+    def test_every_surface_lets_it_run_before_kiro_crews_route(self):
+        for label, text in self._surfaces().items():
+            flat = " ".join(text.split())
+            assert dg.AWS_OWN_COMMAND_LINE in flat, label
+            assert flat.index(dg.AWS_OWN_COMMAND_LINE) < flat.index("`aws_access`"), label
+
+    def test_visibility_does_not_follow_from_the_standard_tier(self):
+        assert "standard" not in dg.AWS_OWN_COMMAND_LINE
+
+    def test_subagent_leaves_interactive_sign_in_to_the_owner(self):
+        assert (
+            f"{dg.AWS_OWN_COMMAND_LINE} Leave any refresh or sign-in that needs the owner's code "
+            "or a browser to the owner: do not start it, and say so once in your result."
+        ) in _owner().subagent_line()
+
+    def test_no_surface_names_a_credential_command(self):
+        named = re.compile(r"credential command[^.]*\(?such as `", re.IGNORECASE)
+        for label, text in self._surfaces().items():
+            assert named.search(" ".join(text.split())) is None, label

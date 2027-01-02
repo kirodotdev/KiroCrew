@@ -54,7 +54,7 @@ const CHILDREN: Record<string, RegExp> = {
   TaskProgressBar: /<div className="px-4 mx-auto w-full relative z-\[(\d+)\]" style=\{\{ maxWidth: 'var\(--mc-content-width, 900px\)' \}\}>/,
   // The merged sub-agent and background-task pane; with no task it renders the
   // sub-agent chip alone, whose own layer is pinned below.
-  ActivityDock: /<div className=\{`px-4 mx-auto w-full relative z-\[(\d+)\]\$\{shown \? '' : ' hidden'\}`\} style=\{\{ maxWidth: 'var\(--mc-content-width, 900px\)' \}\} data-testid=\{ours \? 'activity-dock' : undefined\}>/,
+  ActivityDock: /<div className=\{`dock-inert px-4 mx-auto w-full relative z-\[(\d+)\]\$\{shown \? '' : ' hidden'\}`\} style=\{\{ maxWidth: 'var\(--mc-content-width, 900px\)' \}\} data-testid=\{ours \? 'activity-dock' : undefined\}>/,
   WorkflowProgressBar: /<div className="px-4 mx-auto w-full relative z-\[(\d+)\]" style=\{\{ maxWidth: 'var\(--mc-content-width, 900px\)' \}\}>/,
   SubagentDeliveryProgress: /className="relative z-\[(\d+)\] mx-auto w-full px-4"/,
   KiroSignInPrompt: /<div className="px-4 mx-auto w-full relative z-\[(\d+)\]" style=\{\{ maxWidth: 'var\(--mc-content-width, 900px\)' \}\}>/,

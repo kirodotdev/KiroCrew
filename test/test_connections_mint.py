@@ -82,6 +82,9 @@ def test_grant_artifact_paths_share_the_presence_layout(tmp_path: Path):
         ("https://mcp.example.com/mcp", "https://mcp.example.com:443/mcp"),
         ("https://mcp.example.com", "https://mcp.example.com/"),
         ("https://bücher.example/mcp", "https://xn--bcher-kva.example/mcp"),
+        ("http://mcp.example.com/mcp", "http://mcp.example.com:80/mcp"),
+        ("http://[::1]/mcp", "http://[::1]:80/mcp"),
+        ("wss://mcp.example.com/mcp", "wss://mcp.example.com:443/mcp"),
     ],
 )
 def test_the_grant_key_normalizes_the_way_the_runtime_does(left: str, right: str):
@@ -96,6 +99,16 @@ def test_the_grant_key_keeps_ipv6_origin_brackets():
 
 def test_the_grant_key_separates_distinct_endpoints():
     assert mcp_grant.grant_key(_URL) != mcp_grant.grant_key("https://mcp.example.com/other")
+
+
+def test_the_grant_key_keeps_a_port_that_is_not_the_schemes_default():
+    # The default port is per scheme: 443 is significant on http, 80 on https.
+    assert mcp_grant.grant_key("http://mcp.example.com:443/mcp") != mcp_grant.grant_key(
+        "http://mcp.example.com/mcp"
+    )
+    assert mcp_grant.grant_key("https://mcp.example.com:80/mcp") != mcp_grant.grant_key(
+        "https://mcp.example.com/mcp"
+    )
 
 
 # ── the grant read stays off the event loop ──

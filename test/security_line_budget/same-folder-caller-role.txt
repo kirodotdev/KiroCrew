@@ -1,0 +1,2 @@
++20
+The case- and Unicode-form-only folder comparison (config.paths.at_or_under through _same_folder_on_disk) takes its caller's role: a comparison of the agent's path waits only what the judgment has left, and a comparison of configured folders keeps an anchor's full bound and is recorded as the targets' stall. The configured hooks folder's own resolution stall is recorded as the targets' too.

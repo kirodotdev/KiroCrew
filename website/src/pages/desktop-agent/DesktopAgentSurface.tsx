@@ -1,10 +1,9 @@
 /**
- * The desktop agent panel's one surface. The orb, the input pill, the mark
- * and the island are faces of it: the surface stays the same element while
- * its size moves from one face's to the next. Its corners are 18 pt on every
- * face, so a one-row face is a capsule and the orb a circle. The
- * ghost sits on the surface, not on a face, so it stays in the orb's spot the
- * whole way.
+ * The pill beside the desktop agent's icon. The field, a run, a card and the one
+ * line are faces of it: it stays the same element while its size moves from one
+ * face's to the next, with the same round corners on each. With nothing beside
+ * the icon it has drawn back to 1 pt and is not there (`orb`,
+ * desktopAgentIsland.css).
  *
  * The surface's edge follows what it shows. A change of face, or of a face's
  * size (a step's words that come or go, a reveal, a reply), is one motion
@@ -18,7 +17,7 @@
  * at what it drew, and the move and every fade start again from where they
  * stand, so they still end together. Under reduced motion
  * the surface takes each size at once and the faces swap without a fade; it
- * is still the one surface, with the ghost in the same spot.
+ * is still the one surface.
  *
  * A face is in view only inside room the window has, so the window's edge
  * never cuts it:
@@ -31,8 +30,8 @@
  *   and the copies give way to it in the one motion above.
  * - A click on that copy, pressed and let go on one thing, does what it would
  *   do on the face it shows: on a control, what the live face's control of the
- *   same name does (`actAs`), and nothing when it has none; on the capsule,
- *   opening the island (`coverPress`). A card's answers have no name, so no
+ *   same name does (`actAs`), and nothing when it has none; on the one line,
+ *   opening the run (`onOpen`), and on the field, giving it the keys (`onWrite`). A card's answers have no name, so no
  *   answer goes through a copy. A press already held as the copy
  *   comes ends on what it began on (`pressed`): a face that grows under the
  *   pointer, as a reveal does, takes no press from Stop.
@@ -44,25 +43,19 @@
  * only when the copy over it shows one of the same name, as for the pointer.
  *
  * The surface clips and never scrolls (`overflow: clip`), so no focus and no
- * `scrollIntoView` inside a face can slide the ghost or Stop out of view; a
+ * `scrollIntoView` inside a face can slide Stop out of view; a
  * face's own boxes scroll by themselves.
- *
- * A run's ending fades the whole surface out (`fading`, `MARK_FADE_MS`)
- * before the panel hides. Taken back by a summons, the surface holds where
- * that fade stood while the change it comes back with moves and fades, and
- * comes back up from there once it holds still, so what it showed only fades
- * and never shows more than the frame before. A surface the fade took to
- * nothing takes the new face at once, and comes up with it.
  */
 import { Component, useCallback, useEffect, useLayoutEffect, useRef, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { animate } from 'framer-motion'
 import { roomStyle, type IslandFit, type IslandSize } from './useIslandWindow'
-import { MARK_FADE_MS, type IslandView } from './useIslandView'
+import type { IslandView } from './useIslandView'
 import { FACE_CHANGE } from './desktopAgentMotion'
 // Set on a face while it waits out of view; a card's arm waits on it too.
 import { AWAY_ATTR } from '../../components/pressArm'
 import { ACTS, actOf } from './desktopAgentActs'
-
+import { useFirstClick } from './DesktopAgentHide'
+import type { KeysStillHere } from './useKeysBack'
 
 /** A fade the surface started. One it takes back is cancelled, never stopped:
  *  framer-motion's `stop` writes the value it sampled back to the element on
@@ -84,8 +77,6 @@ function drawnOpacity(el: HTMLElement): number {
 
 interface LeavingFace {
   copy: HTMLElement
-  /** The face the copy shows. */
-  face: IslandView
   /** The opacity the face drew at as it was copied. */
   shown: number
   /** Where each scrolled element of the face was, in document order. */
@@ -97,13 +88,11 @@ interface LeavingFace {
  * regions, nothing to focus or click (each node of it takes no pointer events,
  * whatever its own classes say, so a press goes through it to the face it
  * fades over), its fields holding the words they held. A face that drew
- * nothing has nothing to copy.
+ * nothing, as the pill drawn back, has nothing to copy.
  */
 function leavingFace(face: HTMLElement): LeavingFace | null {
   const box = face.getBoundingClientRect()
-  if (!box.width || !box.height) return null
-  const shows = face.dataset.desktopAgentFace
-  if (shows !== 'orb' && shows !== 'pill' && shows !== 'island' && shows !== 'mark') return null
+  if (!box.width || !box.height || face.dataset.desktopAgentFace === 'orb') return null
   const copy = face.cloneNode(true) as HTMLElement
   const from = [face, ...face.querySelectorAll<HTMLElement>('*')]
   const to = [copy, ...copy.querySelectorAll<HTMLElement>('*')]
@@ -120,7 +109,7 @@ function leavingFace(face: HTMLElement): LeavingFace | null {
   // A copy shows in full whatever the face's fade had reached: a face fading
   // in carries the fade's start, not what it drew.
   copy.style.opacity = ''
-  return { copy, face: shows, shown: drawnOpacity(face), scrolls }
+  return { copy, shown: drawnOpacity(face), scrolls }
 }
 
 interface FaceSwapProps {
@@ -214,41 +203,41 @@ class FaceSwap extends Component<FaceSwapProps> {
  *  before it changed size. */
 interface Cover {
   node: HTMLElement
-  /** The face the copy shows. */
-  face: IslandView
   /** Its fade out, held while the face waits for room, or null while it
    *  stays where it stands. */
   fade: Fade | null
 }
 
+/** The control of *root* at a place: the smallest of those with a name there, else the
+ *  first of those without one. By their boxes: a copy takes no pointer. */
+function controlAt(root: HTMLElement, x: number, y: number): { el: Element; box: DOMRect } | undefined {
+  const under = (controls: NodeListOf<Element>) => [...controls]
+    .map(el => ({ el, box: el.getBoundingClientRect() }))
+    .filter(({ el, box }) => within(x, y, box) && !concealed(el))
+    .sort((a, b) => a.box.width * a.box.height - b.box.width * b.box.height)[0]
+  return under(root.querySelectorAll(ACTS)) ?? under(root.querySelectorAll('button, input, a'))
+}
+/** The button that hides the panel before it shows (desktopAgentIsland.css). A copy never has a key's focus. */
+const concealed = (el: Element) => el.hasAttribute('data-desktop-agent-hide') && el.closest('[data-pointed]')?.getAttribute('data-pointed') === 'false'
+const within = (x: number, y: number, r: DOMRect) => x >= r.left && x < r.right && y >= r.top && y < r.bottom
+
 export interface DesktopAgentSurfaceProps {
   face: IslandView
   fit: IslandFit
   still: boolean
-  /** The ghost, which stays on the surface through every face. */
-  ghost: ReactNode
-  /** What a click on the background of a copy of a face does while that copy
-   *  covers the face out of view: what one on the face it shows would. */
-  coverPress?: Partial<Record<IslandView, () => void>>
-  /** A run's ending: the whole surface fades out before the panel hides. */
-  fading?: boolean
+  /** Opens the run the one line is of. */
+  onOpen?: () => void
+  /** Gives the field the keys. */
+  onWrite?: () => void
+  /** Whether the click that brings the keys to the panel is a click as any other. */
+  keysStillHere?: KeysStillHere
   /** Told in every commit, before a paint, whether the face is in view: not
    *  while it waits for the window's room. */
   onShow?: (shown: boolean) => void
   children: ReactNode
 }
 
-export default function DesktopAgentSurface({ face, fit, still, ghost, coverPress, fading = false, onShow, children }: DesktopAgentSurfaceProps) {
-  /** What the ending's fade fades: the surface, its ghost and its edge. */
-  const fader = useRef<HTMLDivElement | null>(null)
-  /** That fade, or the surface's way back from it, and whether that way back
-   *  is held; whether the surface is fading out, as of this commit; and
-   *  whether it is back from a fade that took it to nothing, and not yet up
-   *  in full. */
-  const whole = useRef<Fade | null>(null)
-  const held = useRef(false)
-  const gone = useRef(fading)
-  const bare = useRef(false)
+export default function DesktopAgentSurface({ face, fit, still, onOpen, onWrite, keysStillHere, onShow, children }: DesktopAgentSurfaceProps) {
   const surface = useRef<HTMLDivElement | null>(null)
   const layer = useRef<HTMLDivElement | null>(null)
   const swap = useRef<FaceSwap | null>(null)
@@ -291,46 +280,7 @@ export default function DesktopAgentSurface({ face, fit, still, ghost, coverPres
       const node = nodes[index]
       if (node) { node.scrollTop = top; node.scrollLeft = left }
     }
-    covers.current.push({ node: copy.copy, face: copy.face, fade: null })
-  }, [])
-
-  /** The surface's way back from an ending's fade, held where it stands: a
-   *  move or a change's fades come under way, or the face waits for room. */
-  const holdRise = useCallback(() => {
-    if (gone.current || !whole.current) return
-    whole.current.pause()
-    held.current = true
-  }, [])
-
-  /** The surface back from an ending's fade comes up from where it stands,
-   *  in the one motion (`FACE_CHANGE`), once it holds still: no move and no
-   *  fade of a change under way, and the face in view. Until then a copy of
-   *  what it showed fades under a surface that holds, so what the screen
-   *  shows of it only falls. */
-  const riseWhenStill = useCallback(() => {
-    const el = fader.current
-    // Up in full, the surface has no opacity of its own; on its way up, it goes on.
-    if (!el?.style.opacity || gone.current || (whole.current && !held.current)) return
-    if (surface.current?.dataset.morphing === 'true' || fadeIn.current || covers.current.some(now => now.fade)) return
-    if (content.current?.hasAttribute(AWAY_ATTR)) return
-    const from = drawnOpacity(el)
-    whole.current?.cancel()
-    whole.current = null
-    held.current = false
-    if (from >= 1) {
-      bare.current = false
-      el.style.opacity = ''
-      return
-    }
-    el.style.opacity = String(from)
-    const fade = animate(el, { opacity: [from, 1] }, FACE_CHANGE)
-    whole.current = fade
-    void fade.then(() => {
-      if (whole.current !== fade) return
-      whole.current = null
-      bare.current = false
-      el.style.opacity = ''
-    })
+    covers.current.push({ node: copy.copy, fade: null })
   }, [])
 
   /** A press is held down: the layer over a face that waits lets it end on the
@@ -359,33 +309,39 @@ export default function DesktopAgentSurface({ face, fit, still, ghost, coverPres
    *  down on, and a release elsewhere or a cancelled one does nothing. A copied
    *  control acts through the live one of its name (`actAs`), wherever the face
    *  under it has it; with none there, as when the words a Send names went, and
-   *  for a control with no name, nothing happens. The copy's background, and an
-   *  orb that opens the run as it does, are the face's (`coverPress`). */
+   *  for a control with no name, nothing happens. The one line opens the run
+   *  (`onOpen`), which the face over it no longer does, and the field takes the keys
+   *  (`onWrite`), which a click alone does not give it. */
   const pressCopy = (e: ReactPointerEvent<HTMLElement>) => {
     coverHeld.current?.abort()
     const copy = covers.current.at(-1)
     if (!copy || e.button !== 0) return
-    const within = ({ clientX: x, clientY: y }: { clientX: number; clientY: number }, r: DOMRect) => x >= r.left && x < r.right && y >= r.top && y < r.bottom
-    const under = (controls: NodeListOf<Element>) => [...controls]
-      .map(el => ({ el, box: el.getBoundingClientRect() }))
-      .filter(({ box }) => within(e, box))
-      // The opened run's orb is its whole head row, under the row's controls.
-      .sort((a, b) => a.box.width * a.box.height - b.box.width * b.box.height)[0]
-    const on = under(copy.node.querySelectorAll(ACTS)) ?? under(copy.node.querySelectorAll('button, input, a'))
-    const act = on ? actOf(on.el) : 'open'
-    const box = on?.box ?? copy.node.getBoundingClientRect()
+    const on = controlAt(copy.node, e.clientX, e.clientY)
+    if (!on) return
+    const act = actOf(on.el)
     const held = new AbortController()
     coverHeld.current = held
     const end = (up: PointerEvent) => {
       if (up.pointerId !== e.pointerId) return
       held.abort()
-      if (up.type !== 'pointerup' || !within(up, box)) return
-      const opens = act === 'open' ? coverPress?.[copy.face] : undefined
-      if (opens) opens()
-      else if (on) [...content.current?.querySelectorAll<HTMLElement>(ACTS) ?? []].find(el => actOf(el) === act)?.click()
+      if (up.type !== 'pointerup' || !within(up.clientX, up.clientY, on.box)) return
+      if (act === 'open') onOpen?.()
+      else if (act === 'write') onWrite?.()
+      else [...content.current?.querySelectorAll<HTMLElement>(ACTS) ?? []].find(el => actOf(el) === act)?.click()
     }
     for (const type of ['pointerup', 'pointercancel'] as const) document.addEventListener(type, end, { capture: true, signal: held.signal })
   }
+
+  // The click that activates the window lands on what the person sees: the copy
+  // while it covers a face that waits, else the face.
+  const actAt = useCallback((x: number, y: number) => {
+    const copy = content.current?.hasAttribute(AWAY_ATTR) ? covers.current.at(-1) : undefined
+    const under = document.elementFromPoint(x, y)
+    // No copy covers the icon.
+    const el = copy && !under?.closest('[data-desktop-agent-icon]') ? controlAt(copy.node, x, y)?.el : under?.closest(ACTS)
+    return el ? actOf(el) : null
+  }, [])
+  useFirstClick(actAt, { open: onOpen, ask: onOpen, write: onWrite }, keysStillHere)
 
   // The keyboard's half of `pressCopy`: a face nobody sees yet is reached by
   // neither Tab, wherever the keys are, nor a key's click (its `detail` is 0; a
@@ -415,20 +371,17 @@ export default function DesktopAgentSurface({ face, fit, still, ghost, coverPres
   }, [unplaced])
 
   /** Holds every copy over the face where it stands, a fade under way
-   *  included, and the surface's way back from an ending's fade. */
+   *  included. */
   const holdCovers = useCallback(() => {
     for (const now of covers.current) now.fade?.pause()
-    holdRise()
-  }, [holdRise])
+  }, [])
 
   /** The fades of the one motion (`FACE_CHANGE`, the surface's move's time and
    *  easing), each from where it stands now: every copy over the face fades
    *  out, and the face fades in, from nothing when *fromNothing*. They start
    *  again with each change and each move, so the edge and what it shows end
-   *  together. A surface on its way back from an ending's fade holds where
-   *  it stands while they run, and comes up once they ended. */
+   *  together. */
   const inStep = useCallback((fromNothing: boolean) => {
-    holdRise()
     for (const now of [...covers.current]) {
       const from = drawnOpacity(now.node)
       now.fade?.cancel()
@@ -445,7 +398,6 @@ export default function DesktopAgentSurface({ face, fit, still, ghost, coverPres
         if (now.fade !== fade) return
         covers.current = covers.current.filter(other => other !== now)
         now.node.remove()
-        riseWhenStill()
       })
     }
     const el = content.current
@@ -464,9 +416,8 @@ export default function DesktopAgentSurface({ face, fit, still, ghost, coverPres
       if (fadeIn.current !== fade) return
       fadeIn.current = null
       if (!el.hasAttribute(AWAY_ATTR)) el.style.opacity = ''
-      riseWhenStill()
     })
-  }, [holdRise, riseWhenStill])
+  }, [])
 
   /**
    * Puts the face in view or out of it, from what the fit says now, and starts
@@ -480,11 +431,9 @@ export default function DesktopAgentSurface({ face, fit, still, ghost, coverPres
     onShow?.(!hold.held)
     // A face the surface changed from, as it was in view, covers the next one,
     // at what it drew.
-    // A surface back from a fade that took it to nothing shows nothing of what
-    // it showed before.
     const left = swapper.left
     swapper.left = null
-    if (left && !bare.current) addCover(left, left.shown)
+    if (left) addCover(left, left.shown)
     if (hold.held) {
       const wasInView = !el.hasAttribute(AWAY_ATTR)
       fadeIn.current?.cancel()
@@ -495,7 +444,7 @@ export default function DesktopAgentSurface({ face, fit, still, ghost, coverPres
       // What the last frame showed stays, still, until the window has the
       // room: each copy where it stands, and over them, in place of a face
       // that was in view, its look as that frame drew it, at what it drew.
-      if (wasInView && swapper.look && inView.current === face && !bare.current) addCover(swapper.look, swapper.look.shown)
+      if (wasInView && swapper.look && inView.current === face) addCover(swapper.look, swapper.look.shown)
       holdCovers()
       return
     }
@@ -506,14 +455,13 @@ export default function DesktopAgentSurface({ face, fit, still, ghost, coverPres
     const resized = !sameSize(inViewBox.current, hold.box)
     inView.current = face
     inViewBox.current = hold.box
-    if (still || before === null || bare.current) {
+    if (still || before === null) {
       // At once: the first face, every face under reduced motion, and a face
       // on a surface that comes back from nothing, which comes up with it.
       fadeIn.current?.cancel()
       fadeIn.current = null
       el.style.opacity = ''
       dropCovers()
-      riseWhenStill()
       return
     }
     if (before !== face || away) {
@@ -529,46 +477,20 @@ export default function DesktopAgentSurface({ face, fit, still, ghost, coverPres
       addCover(swapper.look, drawnOpacity(el))
       inStep(true)
     }
-    riseWhenStill()
-  }, [check, onShow, addCover, inStep, riseWhenStill, face, still, holdCovers, dropCovers, takePresses])
-
-  // A run's ending fades the whole surface out, at once under reduced motion.
-  // Taken back, the surface holds where the fade stood, and comes up from
-  // there once it holds still (`riseWhenStill`). Runs before the move and
-  // `apply`, which read it.
-  useLayoutEffect(() => {
-    gone.current = fading
-    const el = fader.current
-    if (!el) return
-    const from = drawnOpacity(el)
-    whole.current?.cancel()
-    whole.current = null
-    held.current = false
-    bare.current = !fading && !still && from <= 0
-    if (!fading) {
-      el.style.opacity = still || from >= 1 ? '' : String(from)
-      return
-    }
-    if (still || from <= 0) {
-      el.style.opacity = '0'
-      return
-    }
-    el.style.opacity = String(from)
-    whole.current = animate(el, { opacity: [from, 0] }, { duration: MARK_FADE_MS / 1000 })
-  }, [fading, still])
+  }, [check, onShow, addCover, inStep, face, still, holdCovers, dropCovers, takePresses])
 
   // Strict Mode runs this and then every effect again: a surface that was
   // just given its first box takes it at once then too.
   useEffect(() => () => { placed.current = false }, [])
 
-  // The surface moves to the box the window has room for, in the one motion its fades take: fades under way start
-  // again with the move, from where they stand, and a way back from an
-  // ending's fade holds until it ends. The first box, every box under reduced
-  // motion, and every box of a surface back from nothing, it takes at once.
+  // The surface moves to the box the window has room for, in the one motion its
+  // fades take: fades under way start again with the move, from where they stand.
+  // The first box, and every box under reduced motion or out of view, it takes
+  // at once.
   useLayoutEffect(() => {
     const el = surface.current
     if (!el || !box) return
-    if (!placed.current || still || bare.current) {
+    if (!placed.current || still) {
       placed.current = true
       el.style.width = `${box.width}px`
       el.style.height = `${box.height}px`
@@ -577,7 +499,6 @@ export default function DesktopAgentSurface({ face, fit, still, ghost, coverPres
       return
     }
     el.dataset.morphing = 'true'
-    holdRise()
     let current = true
     const morph = animate(el, { width: box.width, height: box.height }, FACE_CHANGE)
     const shown = content.current
@@ -586,43 +507,41 @@ export default function DesktopAgentSurface({ face, fit, still, ghost, coverPres
       if (!current) return
       el.dataset.morphing = 'false'
       settled(box)
-      riseWhenStill()
     })
     return () => {
       current = false
       morph.stop()
     }
-  }, [box, face, still, settled, inStep, holdRise, riseWhenStill])
+  }, [box, face, still, settled, inStep])
 
   // Every commit: the face in view only inside room the window has.
   useLayoutEffect(() => { apply() })
 
   return (
-    <div ref={fader} data-testid="desktop-agent-fade">
-      <div
-        ref={surface}
-        className="relative overflow-clip rounded-[18px] bg-bg-elevated text-text"
-        data-testid="desktop-agent-surface"
-        data-face={face}
-        data-desktop-agent-surface=""
-      >
-        {/* The face and the copy over it, a group of their own: the copy adds
-            up with the face, not with the surface under both. */}
-        <div ref={faces} className="absolute inset-0 isolate" data-testid="desktop-agent-faces">
-          <FaceSwap ref={swap} face={face} clamp={clamp} onContent={onContent}>
-            {children}
-          </FaceSwap>
-          <div
-            ref={layer}
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0"
-            data-testid="desktop-agent-leaving"
-            onPointerDown={pressCopy}
-          />
-        </div>
-        {ghost}
-        <span aria-hidden="true" className="pointer-events-none absolute inset-0 rounded-[inherit] border border-border-strong" data-desktop-agent-edge="" />
+    <div
+      ref={surface}
+      className={`${unplaced ? '' : 'pointer-events-auto'} relative overflow-clip rounded-(--da-round) bg-bg-elevated text-text`}
+      data-testid="desktop-agent-surface"
+      data-face={face}
+      data-desktop-agent-surface=""
+    >
+      {/* The face and the copy over it, a group of their own: the copy adds
+          up with the face, not with the surface under both. Its own round clip
+          is for the pointer: past the corners it is on nothing here
+          (`useClearCorners`), which the surface's clip alone does not say. */}
+      <div ref={faces} className="absolute inset-0 isolate [clip-path:inset(0_round_var(--da-round))]" data-testid="desktop-agent-faces">
+        <FaceSwap ref={swap} face={face} clamp={clamp} onContent={onContent}>
+          {children}
+        </FaceSwap>
+        <div
+          ref={layer}
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0"
+          data-testid="desktop-agent-leaving"
+          onPointerDown={pressCopy}
+        />
       </div>
+      <span aria-hidden="true" className="pointer-events-none absolute inset-0 rounded-[inherit] border border-border-strong" data-desktop-agent-edge="" />
     </div>
   )
 }

@@ -1764,3 +1764,20 @@ class TestBundledPipWheel:
     ) -> None:
         _fake_ensurepip(monkeypatch, tmp_path, pip=False, wheel=False)
         assert bmod._bundled_pip_wheel() is None
+
+    def test_a_pip_only_in_the_user_site_falls_back_on_the_wheel(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A volatile install's child has no user site, so that pip is not its pip."""
+        import importlib.util
+        import site
+
+        whl = _fake_ensurepip(monkeypatch, tmp_path, pip=False)
+        user_site = tmp_path / "user-site"
+        monkeypatch.setattr(site, "getusersitepackages", lambda: str(user_site))
+        real = importlib.util.find_spec
+        pip_spec = SimpleNamespace(origin=str(user_site / "pip" / "__init__.py"))
+        monkeypatch.setattr(
+            importlib.util, "find_spec", lambda n, *a, **k: pip_spec if n == "pip" else real(n)
+        )
+        assert bmod._bundled_pip_wheel() == whl

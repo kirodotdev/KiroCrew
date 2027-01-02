@@ -17,6 +17,10 @@ description and what the harness's summary adds to it in ``notice_args``), and C
 Code retrying a failed request (``RetryNotice``: the attempt, the retry budget, the
 error category as Claude Code names it and the HTTP status, which the dashboard words
 in the reader's language). A failed task and a retry are warnings.
+
+``acp.kas_wait_notices`` adds the last: Kiro's engine waiting to send a limited request
+again (``WaitNotice``), a warning worded by its cause. It names no chat, because the
+engine does not say which of its sessions waits.
 """
 
 from __future__ import annotations
@@ -31,6 +35,7 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (
     END_STOPPED,
     NOTICE_KIND_ADAPTER,
     NOTICE_KIND_API_RETRY,
+    NOTICE_KIND_ENGINE_WAIT,
     NOTICE_KIND_MODE,
     NOTICE_KIND_TASK_ENDED,
     SEVERITY_WARNING,
@@ -42,6 +47,11 @@ from kiro_crew.context_assembly.tool_names import windows_write_limit
 from kiro_crew.dashboard import gateway_notice as gn
 from kiro_crew.dashboard.chat_utils import slot_history_key
 from kiro_crew.dashboard.system_notices import HARNESS_ADVISORY_KIND
+from kiro_crew.metrics.events import (
+    KIRO_LIMIT_CAUSE_GATEWAY,
+    KIRO_LIMIT_CAUSE_MODEL_LOAD,
+    KIRO_LIMIT_CAUSE_USER_LIMIT,
+)
 from kiro_crew.security import redact
 
 logger = logging.getLogger(__name__)
@@ -85,6 +95,8 @@ def notice_row(notice: Any) -> tuple[str, dict[str, Any] | None] | None:
         return _task_row(notice)
     if kind == NOTICE_KIND_API_RETRY:
         return _retry_row(notice)
+    if kind == NOTICE_KIND_ENGINE_WAIT:
+        return _engine_wait_row(notice)
     if kind == NOTICE_KIND_MODE:
         name = redact(notice.mode_name or notice.mode_id)
         if not name:
@@ -193,3 +205,32 @@ def _retry_row(notice: Any) -> tuple[str, dict[str, Any]] | None:
         f"attempt {attempt} of {max_retries}.",
         gn.gateway_notice_meta(gn.GATEWAY_NOTICE_HARNESS_API_RETRY, **args),
     )
+
+
+def _engine_wait_row(notice: Any) -> tuple[str, dict[str, Any]] | None:
+    """What Kiro is limiting, and that the request is sent again without the reader."""
+    if notice.cause == KIRO_LIMIT_CAUSE_USER_LIMIT:
+        return (
+            f"{_GLYPH_WARNING} You reached Kiro's rate limit. "
+            f"Trying again in {notice.seconds} s.",
+            gn.gateway_notice_meta(
+                gn.GATEWAY_NOTICE_ENGINE_WAIT_USER_LIMIT, seconds=notice.seconds
+            ),
+        )
+    if notice.cause == KIRO_LIMIT_CAUSE_MODEL_LOAD:
+        model = redact(notice.model)
+        if not model:
+            return (
+                f"{_GLYPH_WARNING} The selected model is busy. Trying again.",
+                gn.gateway_notice_meta(gn.GATEWAY_NOTICE_ENGINE_WAIT_MODEL_LOAD_UNNAMED),
+            )
+        return (
+            f"{_GLYPH_WARNING} {model} is busy. Trying again.",
+            gn.gateway_notice_meta(gn.GATEWAY_NOTICE_ENGINE_WAIT_MODEL_LOAD, model=model),
+        )
+    if notice.cause == KIRO_LIMIT_CAUSE_GATEWAY:
+        return (
+            f"{_GLYPH_WARNING} Your organization's gateway is limiting requests. Trying again.",
+            gn.gateway_notice_meta(gn.GATEWAY_NOTICE_ENGINE_WAIT_GATEWAY),
+        )
+    return None

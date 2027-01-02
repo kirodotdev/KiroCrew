@@ -36,8 +36,10 @@ import * as fs from 'fs'
 import * as path from 'path'
 import { fileURLToPath } from 'url'
 import { KEPT_SETTING_IDS, SETTINGS_MANUAL } from '../src/components/commandPalette/settingsManual'
+import { SETTINGS_KEYWORDS } from '../src/components/commandPalette/settingsKeywords'
 import { settingsRoute } from '../src/components/commandPalette/settingsRoute'
 import { isLinkGuidableSetting } from '../src/guide/guideLinkRule'
+import { LEGACY_ID_EXACT } from '../src/hooks/settingHighlightIds'
 import type { ManualSettingEntry, SettingEntry, SettingPrimitiveType } from '../src/components/commandPalette/settingsTypes'
 
 export type { SettingEntry, SettingPrimitiveType }
@@ -147,6 +149,9 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   'SessionColorsSettings.tsx': { tab: 'chat', params: { sub: 'sessions' } },
   // The Bots page's keep-the-roster-open switch, mounted by DisplayPanel's Sidebar page.
   'BrowserPanel.tsx': 'browser',
+  // The two pages of Connections & MCP: it draws their names, where a search for
+  // either page lands (`connections.connections`, `connections.mcp-servers`).
+  'ConnectionsMcpPanel.tsx': 'connections',
   // The Browser tab's sections (RFC browser-live-harness section 8), each mounted
   // by BrowserPanel: the live-view and Advanced controls, and the Preview tab's
   // origin list. Mapped with it so a control any of them gains stays indexed.
@@ -160,6 +165,7 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // a Linux gateway with no desktop session; a search for it opens the Computer Use tab.
   'ComputerUseSetupStatus.tsx': 'computer-use',
   'InstancesPanel.tsx': 'instances',
+  'WebhooksPanel.tsx': 'webhooks',
   'SecurityPanel.tsx': 'security',
   // SecurityPanel.tsx's section owners, mapped with it to the Security tab.
   'SecurityPanelPosture.tsx': 'security',
@@ -173,6 +179,7 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   'SecurityPanelSafetySwitches.tsx': 'security',
   'SecurityPanelBrowser.tsx': 'security',
   'SecurityPanelSshAgent.tsx': 'security',
+  'SecurityPanelCoderToken.tsx': 'security',
   'SecurityPanelLayers.tsx': 'security',
   'SecurityPanelGovernance.tsx': 'security',
   'SecurityPanelBodyFields.tsx': 'security',
@@ -180,9 +187,11 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // SecurityPanel.tsx mounts as its banner. No extractable primitive; mapped so
   // the hand-written `security.config-pending` entry stays anchored to its source.
   'SecurityPanelConfigPending.tsx': 'security',
+  // Same for the card for missing Bots, in the same banner.
+  'SecurityPanelBotsMissing.tsx': 'security',
   'OAuthAppPanel.tsx': 'connections',
-  // The MCP sign-ins switch SettingsPage mounts under the Connections page.
-  'McpSignInsSection.tsx': 'connections',
+  // The MCP sign-ins switch ConnectionsMcpPanel mounts under the Connections page.
+  'McpSignInsSection.tsx': { tab: 'connections', params: { sub: 'connections' } },
   'SecretsPanel.tsx': 'secrets',
   'NotificationsPanel.tsx': 'notifications',
   'ShortcutsPanel.tsx': 'shortcuts',
@@ -255,6 +264,8 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // The Session control row DeveloperPanel mounts after Agent MCP servers,
   // so a SettingRef to `agent.session_control` deep-links to it.
   'SessionControlSection.tsx': DEVELOPER_PREVIEWS,
+  // The event and wake config switches DeveloperPanel mounts last on that page.
+  'DevSwitchesSection.tsx': DEVELOPER_PREVIEWS,
   // The Decision models card, which FeaturePreviewsSection mounts. Its own file
   // because it is a list and a detail rather than one row, and mapped here for the
   // reason the section above is: a control on a Settings pane that search cannot
@@ -309,6 +320,9 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // Mounted below RemoteCrewPanel (SettingsPage.tsx); its on/off state is the
   // manual instances.remote-control entry.
   'RemoteControlCard.tsx': 'instances',
+  // The phone card, which PhoneAccessSection mounts from components. Raw markup; mapped
+  // so its hand-written search entry (`instances.phone-access`) stays anchored to its source.
+  'TailnetMobileCard.tsx': 'instances',
   // Mounted from outside pages/settings, so each is also a root in panelRoots:
   // ImportPanel mounts PortabilityTab, FeaturePreviewsSection the gateway-wide
   // automatic-cards switch.
@@ -358,6 +372,9 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // from the `<LinkPatternsEditor>` use in ChatPanel.tsx; mapped so a static control added
   // to the editor lands on the Transcript page's deep link.
   'ChatPanelLinkPatternsEditor.tsx': { tab: 'chat', params: { sub: 'transcript' } },
+  // The favorite-session editor ChatPanel's Favorites page mounts. Its row is indexed
+  // from the `<SessionFavoritesEditor>` use in ChatPanel.tsx.
+  'ChatPanelSessionFavoritesEditor.tsx': { tab: 'chat', params: { sub: 'favorite-sessions' } },
   // The default-folder picker ChatPanel's Sessions page mounts.
   'DefaultSessionFolderSetting.tsx': { tab: 'chat', params: { sub: 'sessions' } },
   // The default approval mode picker ChatPanel's Sessions page mounts.
@@ -377,6 +394,9 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // is labelled with the app's own name, a dynamic label the extractor skips;
   // mapped so a static control added to it lands on the Sources deep link.
   'AppSessionMuteSection.tsx': { tab: 'notifications', params: { sub: 'sources' } },
+  // The "Let me choose how bots notify me" switch and the learned-rules list
+  // NotificationsPanel's Sources page mounts.
+  'NotificationsLearnedRules.tsx': { tab: 'notifications', params: { sub: 'sources' } },
   // The Web Push toggle NotificationsPanel's Desktop alerts page mounts.
   'NotificationsPushSection.tsx': { tab: 'notifications', params: { sub: 'alerts' } },
   // The Do not disturb select NotificationsPanel's Desktop alerts page mounts.
@@ -426,6 +446,9 @@ const PRIMITIVE_MAP: Record<string, SettingPrimitiveType> = {
   // Prompt-instructions editor: the same composite contract, a text box with
   // Save and Fill with default text.
   PromptInstructionsEditor: 'input',
+  // Saved-favorites list editor (ChatPanel Sessions page). Same composite
+  // contract: `label` prop, `data-setting-label` on its SettingsField frame.
+  SessionFavoritesEditor: 'input',
 }
 
 const PRIMITIVES = Object.keys(PRIMITIVE_MAP)
@@ -662,6 +685,7 @@ export interface ExtractRoot { dir: string; file?: string }
 export function panelRoots(srcDir: string): ExtractRoot[] {
   return [
     { dir: path.join(srcDir, 'pages', 'settings') },
+    { dir: path.join(srcDir, 'components'), file: 'TailnetMobileCard.tsx' },
     { dir: path.join(srcDir, 'pages', 'overview'), file: 'PortabilityTab.tsx' },
     { dir: path.join(srcDir, 'pages', 'overview'), file: 'MemoryTab.tsx' },
     { dir: path.join(srcDir, 'pages', 'overview'), file: 'RepeatedFailuresNoticeToggle.tsx' },
@@ -815,6 +839,9 @@ export interface AgentSettingEntry {
   hint?: string
   /** Schema key this control writes, when it maps to exactly one. */
   configKey?: string
+  /** What people call the setting: the dashboard search's own words, since the row's
+   *  help is short. For finding the row, never copy to quote. */
+  searchWords?: string
   /** Whether a guide link may open this setting (`src/guide/guideLinkRule.ts`). */
   guidable: boolean
 }
@@ -849,6 +876,7 @@ export function buildAgentRegistry(entries: SettingEntry[]): AgentSettingEntry[]
     ...(entry.description ? { description: entry.description } : {}),
     ...(entry.hint ? { hint: entry.hint } : {}),
     ...(entry.configKey ? { configKey: entry.configKey } : {}),
+    ...(SETTINGS_KEYWORDS[entry.id]?.length ? { searchWords: SETTINGS_KEYWORDS[entry.id].join(', ') } : {}),
     // Whether a guide link may open it (`guideLinkRule.ts`, which the tab
     // runs on its own entries); the gateway pins this against its own rule.
     guidable: isLinkGuidableSetting(entry),
@@ -865,7 +893,16 @@ export function buildAgentRegistry(entries: SettingEntry[]): AgentSettingEntry[]
  * committed file.
  */
 export function generateAgentRegistryJson(entries: SettingEntry[]): string {
-  const payload = { $comment: AGENT_REGISTRY_COMMENT, settings: buildAgentRegistry(entries) }
+  const ids = new Set(entries.map(entry => entry.id))
+  // An old id -> the id its row has now, for a link saved before a rename. The Slack
+  // rows lost a tab of their own, then gained a suffix (`resolveLegacyHighlightId`).
+  const slack = [...ids].flatMap(id => {
+    const row = /^channels\.(.+)-slack$/.exec(id)?.[1]
+    return row ? [[`slack.${row}`, id], [`channels.${row}`, id]] : []
+  })
+  const formerIds = Object.fromEntries([...slack, ...Object.entries(LEGACY_ID_EXACT)]
+    .filter(([old, id]) => ids.has(id) && !ids.has(old)).sort())
+  const payload = { $comment: AGENT_REGISTRY_COMMENT, settings: buildAgentRegistry(entries), formerIds }
   return `${JSON.stringify(payload, null, 2)}\n`
 }
 

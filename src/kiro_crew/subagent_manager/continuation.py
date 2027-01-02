@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable
 
 from .. import subagent_persistence as persistence
 from ._component import ManagerComponent
@@ -72,15 +72,22 @@ class QueuedFollowUp(str):
     """
 
     follows_chat_mode: bool = False
+    #: Whether it follows the chat's approve-for-me too (``deny_override.SPAWN_APPROVE_FOR_ME``).
+    #: ``None``: as the run it was written to does when this is sent.
+    approve_for_me: bool | None = False
+    #: The teammates whose words the asker's turn ran (``deny_override.SPAWN_SENDERS``).
+    senders: tuple[str, ...] = ()
     #: Where the live card of the run that carries it out stands: the row it was asked at.
     live_place: "list[str] | None" = None
 
     @classmethod
     def asked_now(cls, message: str) -> QueuedFollowUp:
-        from kiro_crew.dashboard.deny_override import SPAWN_FOLLOWS_CHAT_MODE
+        from kiro_crew.dashboard import deny_override
 
         queued = cls(message)
-        queued.follows_chat_mode = SPAWN_FOLLOWS_CHAT_MODE.get()
+        queued.follows_chat_mode = deny_override.SPAWN_FOLLOWS_CHAT_MODE.get()
+        queued.approve_for_me = deny_override.SPAWN_APPROVE_FOR_ME.get()
+        queued.senders = deny_override.SPAWN_SENDERS.get()
         return queued
 
 
@@ -1274,7 +1281,9 @@ class ContinuationCoordinator(ManagerComponent):
             CONTEXT_GROUP_PROJECT in groups,
         )
 
-    async def steer_run_impl(self, agent_id: str, message: str) -> tuple[bool, str]:
+    async def steer_run_impl(
+        self, agent_id: str, message: str, before_delivery: Callable[[], None] | None = None
+    ) -> tuple[bool, str]:
         """Inject *message* into the RUNNING turn of run *agent_id*.
 
         Returns ``(ok, detail)``. Typed detail values on refusal:
@@ -1328,6 +1337,8 @@ class ContinuationCoordinator(ManagerComponent):
                 "steer_unsupported: this run's backend cannot guarantee a mid-turn "
                 "steer — use mode='follow_up'"
             )
+        if before_delivery is not None:
+            before_delivery()  # every refusal that leaves the run untouched is past
         try:
             ok = await provider.steer(message)
         except Exception as exc:  # pragma: no cover - provider-specific
@@ -1572,11 +1583,16 @@ class ContinuationCoordinator(ManagerComponent):
         if self._manager._shutting_down:
             return
         task = "\n\n---\n\n".join(messages)
-        # The one continuation runs every message, so it follows the chat's mode only when
-        # each asker did. The state is the one the steer route's context named.
+        # The one continuation runs every message, so it follows the chat's mode only when the
+        # run and each asker did. The state is the one the steer route's context named.
         from kiro_crew.dashboard import deny_override
 
         follows = all(getattr(m, "follows_chat_mode", False) is True for m in messages)
+        asked = [getattr(m, "approve_for_me", False) for m in messages]
+        afm = info._approve_for_me and all(on is None or on is True for on in asked)
+        from kiro_crew.shared_crew.turn_sender import of_follow_ups
+
+        senders = of_follow_ups(info, messages)
         chat_state = deny_override.SPAWN_DASHBOARD_STATE.get()
         # A continuation run executes on its root conversation, so the follow-up is a
         # continuation of the root: dispatched by the root id, it shares the root's busy
@@ -1614,7 +1630,13 @@ class ContinuationCoordinator(ManagerComponent):
             # popped (shielded report); retry a bounded number of times.
             for _attempt in range(attempts):
                 raised = True
-                with deny_override.spawn_mode(chat_state, follows):
+                with deny_override.spawn_mode(
+                    chat_state,
+                    follows,
+                    senders,
+                    approve_for_me=afm,
+                    askers=info._approve_for_me_askers,
+                ):
                     child = await self._manager.continue_conversation_async(
                         conversation_id,
                         task,

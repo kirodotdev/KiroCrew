@@ -16,11 +16,14 @@ import { appDisplayName } from '../components/appstore/appManifest'
 import { appActionNotice } from '../components/appstore/backendRefused'
 import type { TrustAppTarget } from '../components/appstore/TrustAppModal'
 import { trustGrants } from '../components/appstore/trustGrants'
+import { withUpdateAsk, type UpdateAsk } from '../components/appstore/updateAsk'
 import type { AppInfo } from './appDetailPageTypes'
 
 export type LocalSwitchHandlers = {
   /** The page's trust gate `open`, which shows the consent dialog. */
   openTrust: (target: TrustAppTarget, retry: (name: string) => Promise<void>) => void
+  /** Ask for what the new version adds; false when the person said no. */
+  askAdded: (asks: UpdateAsk) => Promise<boolean>
   /** Clear the refusal banner, reload the app and tell the other surfaces. */
   settle: () => Promise<void>
   /** Show the warning for a backend the host refused to start. */
@@ -46,8 +49,13 @@ export function openLocalSourceSwitch(app: AppInfo, repository: string, handlers
       switchesLocalSource: true,
     },
     async () => {
-      const result = await api.updateApp(app.name, `registry:${app.name}`, repository) as
-        { notice?: string; backend_refused?: string } | undefined
+      const answered = await withUpdateAsk(
+        consent => api.updateApp(app.name, `registry:${app.name}`, repository, ...(consent ? [consent] : [])),
+        handlers.askAdded,
+      )
+      // Rejects, so the dialog says that nothing was trusted or updated.
+      if (answered.declined) throw new Error('')
+      const result = answered.result as { notice?: string; backend_refused?: string } | undefined
       await handlers.settle()
       // The same outcomes the Sync path reports: a backend the host refused or a
       // gateway warning is a warning, and an update that newly asks for chat

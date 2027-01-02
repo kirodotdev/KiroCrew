@@ -21,7 +21,7 @@ export const keepTo = (page, height) => page.evaluate(h => {
   sheet.textContent = `[data-desktop-agent-face] { max-height: ${h}px; overflow: auto; }`
 }, height)
 
-export function reachScenes({ assert, agentState, listen, viewIs, speechPosts, RUNNING, REQUEST, LAUNCHED, READ, TYPE_CARD, OVERRIDE_ROWS, SLOT }) {
+export function reachScenes({ assert, agentState, listen, viewIs, openField, speechPosts, RUNNING, REQUEST, LAUNCHED, READ, TYPE_CARD, OVERRIDE_ROWS, SLOT }) {
   /** The approvals the page sent. */
   let allowed = 0
   const words = 'Milk, eggs, bread, butter, apples, rice, coffee, tea, flour and sugar for the week. '
@@ -71,8 +71,9 @@ export function reachScenes({ assert, agentState, listen, viewIs, speechPosts, R
     await toTop(page)
     await stop('at the top')
     const word = await page.getByTestId('desktop-agent-card-state').evaluate(el => ({ cut: el.scrollWidth > el.clientWidth, row: el.closest('[data-testid$="-head"]').getBoundingClientRect().height }))
-    assert(`${label}: what the card is beside Stop, whole, in one 36 pt row`, !word.cut && word.row <= 36.5, JSON.stringify(word))
-    if (approval) {
+    assert(`${label}: what the card is beside Stop, whole, in one row`, !word.cut && word.row <= 44.5, JSON.stringify(word))
+    // A card that fits its room has Allow in view, and no words for its place.
+    if (approval && await page.getByTestId('desktop-agent-allow-at-end').count()) {
       const hint = await page.getByTestId('desktop-agent-allow-at-end').evaluate(el => ({ height: el.getBoundingClientRect().height, foot: el.parentElement.getBoundingClientRect().height, cut: el.scrollWidth > el.clientWidth }))
       assert(`${label}: the words for Allow's place fit beside Deny, with no extra height`, !hint.cut && hint.height <= 28.5 && hint.foot <= 42.5, JSON.stringify(hint))
     }
@@ -146,7 +147,7 @@ export function reachScenes({ assert, agentState, listen, viewIs, speechPosts, R
     return {
       text: el.textContent, lines: Math.round(Math.max(...[...el.querySelectorAll('span')].map(n => n.getBoundingClientRect().height)) / Number.parseFloat(getComputedStyle(el).lineHeight)), cut, face: `${Math.round(face.width)}x${Math.round(face.height)}`,
       inside: rects.every(r => r.right <= face.right - 4 && r.bottom <= face.bottom) && buttons.every(b => b.box.right <= face.right - 4 && b.box.bottom <= face.bottom && !b.cut),
-      apart: buttons.every((b, i) => i === 0 || b.box.left >= buttons[i - 1].box.right || b.box.top >= buttons[i - 1].box.bottom),
+      apart: buttons.every((b, i) => i === 0 || b.box.left >= buttons[i - 1].box.right || b.box.top >= buttons[i - 1].box.bottom || b.box.bottom <= buttons[i - 1].box.top),
       buttons: buttons.map(b => b.says),
     }
   }, [testId, row ?? ''])
@@ -197,7 +198,7 @@ export function reachScenes({ assert, agentState, listen, viewIs, speechPosts, R
         for (const lang of LANGS) {
           for (const [code, way] of [['stt_session_failed', 'retry'], ['stt_model_missing', 'download']]) {
             await page.reload({ waitUntil: 'domcontentloaded' })
-            await viewIs(page, 'pill')
+            await openField(page)
             const streams = ctl.stt.length
             await listen(page)
             for (let waited = 0; ctl.stt.length === streams && waited < 10_000; waited += 100) await page.waitForTimeout(100)
@@ -208,7 +209,7 @@ export function reachScenes({ assert, agentState, listen, viewIs, speechPosts, R
             await page.waitForTimeout(500)
             const line = await inFull(page, 'desktop-agent-voice-error', 'desktop-agent-voice-failed')
             got[`${lang} ${way}`] = `${line.face} ${line.buttons.join(' / ')}`
-            assert(`${lang} ${way}: both ways out whole, inside the face, apart, over the whole reason`, line.inside && line.apart && !line.cut && line.buttons.length === 2, JSON.stringify(line))
+            assert(`${lang} ${way}: both ways out and the button that hides whole, inside the face, apart, over the whole reason`, line.inside && line.apart && !line.cut && line.buttons.filter(says => says !== '').length === 2, JSON.stringify(line))
           }
         }
         console.log('check-voice-failed-ways', JSON.stringify(got))

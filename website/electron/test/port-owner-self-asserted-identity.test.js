@@ -192,6 +192,11 @@ const IDENTITY_SITES = [
     times: 1,
   },
   {
+    what: "failed start after a refused health check: name the other program on the port in the dialog; the verdict is not read",
+    code: 'const holders = [];\n    await probeGatewayPortOwner(PORT, { holders });',
+    times: 1,
+  },
+  {
     what: "stuck-gateway stop: only a service-managed holder can be replaced by a new pid",
     code: 'if (localOwner !== "service") return false;',
     times: 1,
@@ -237,18 +242,8 @@ const NON_PORT_SITES = [
     times: 1,
   },
   {
-    what: "the HTTP readiness probe's own error result",
-    code: 'req.on("error", () => resolve("unknown"));',
-    times: 1,
-  },
-  {
-    what: "the HTTP readiness probe's own timeout result",
-    code: 'req.on("timeout", () => { req.destroy(); resolve("unknown"); });',
-    times: 1,
-  },
-  {
-    what: "the HTTP readiness probe's result for a body cut off mid-read",
-    code: 'res.on("error", () => resolve("unknown"));',
+    what: "the HTTP readiness probe's own results without an answer, unless its caller names others",
+    code: 'function fetchGatewayReadiness(readyUrl = `${BACKEND_URL}${READY_PATH}`, { noAnswer = "unknown", refused = "unknown" } = {}) {',
     times: 1,
   },
   {

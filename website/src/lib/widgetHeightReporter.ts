@@ -103,6 +103,28 @@ const HEIGHT_RUNAWAY_HOLD_MS = 100
  * static document only loses this much at its far bottom for a moment. */
 const HEIGHT_RUNAWAY_CLAMP_PROBE_PX = 64
 
+/** `measure()`, how tall the document is: the reporter's, and the alive reply's that says a height (`widgetSrcdoc`). */
+export const MEASURE_BODY = `function measure(){
+    // The bottom of body's margin box, from the top of the document, rounded
+    // UP to a whole pixel. A frame sized to a rounded-down height is short of
+    // its content by a fraction of a pixel, which is enough to overflow.
+    //
+    // Measured on body, NOT documentElement: documentElement.scrollHeight is at
+    // least the iframe's own viewport height, so once the iframe grows it can
+    // never report smaller, ratcheting the frame taller and taller (capped at
+    // MAX_HEIGHT) and never shrinking back to the actual content. body is
+    // content-sized (no height), so its box tracks the real content and can
+    // shrink. The larger of its box and its scrollHeight covers content that
+    // overflows the box (absolutely positioned children, a fixed body height);
+    // its top offset covers its own margin, a child margin collapsed through
+    // its top edge, and any padding on html.
+    var b = document.body;
+    var r = b.getBoundingClientRect();
+    var top = r.top + (window.scrollY || 0);
+    var marginBottom = parseFloat(window.getComputedStyle(b).marginBottom) || 0;
+    return Math.ceil(top + Math.max(r.height, b.scrollHeight) + marginBottom);
+  }`
+
 /** Body of the height-reporter script. Defined as a string literal -- the only
  * interpolation is the numeric tuning constants above (never LLM/user content;
  * the LLM `html` never reaches here). Set as a script element via textContent
@@ -198,26 +220,7 @@ export const HEIGHT_REPORTER_BODY = `(function(){
     lastSent = h;
     parent.postMessage({type:'mc-widget-height', height:h}, '*');
   }
-  function measure(){
-    // The bottom of body's margin box, from the top of the document, rounded
-    // UP to a whole pixel. A frame sized to a rounded-down height is short of
-    // its content by a fraction of a pixel, which is enough to overflow.
-    //
-    // Measured on body, NOT documentElement: documentElement.scrollHeight is at
-    // least the iframe's own viewport height, so once the iframe grows it can
-    // never report smaller, ratcheting the frame taller and taller (capped at
-    // MAX_HEIGHT) and never shrinking back to the actual content. body is
-    // content-sized (no height), so its box tracks the real content and can
-    // shrink. The larger of its box and its scrollHeight covers content that
-    // overflows the box (absolutely positioned children, a fixed body height);
-    // its top offset covers its own margin, a child margin collapsed through
-    // its top edge, and any padding on html.
-    var b = document.body;
-    var r = b.getBoundingClientRect();
-    var top = r.top + (window.scrollY || 0);
-    var marginBottom = parseFloat(window.getComputedStyle(b).marginBottom) || 0;
-    return Math.ceil(top + Math.max(r.height, b.scrollHeight) + marginBottom);
-  }
+  ${MEASURE_BODY}
   function setClipped(on){
     if (on === clipped) return;
     clipped = on;

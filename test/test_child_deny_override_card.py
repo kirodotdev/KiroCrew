@@ -330,6 +330,7 @@ async def test_turning_yolo_on_reads_a_card_by_the_rule_that_drew_it(
         request_id=7,
         event=SimpleNamespace(title="curl", tool_input='{"command": "curl https://example.com"}'),
     )
+    ask.shown = ask.event
     task = asyncio.get_running_loop().create_task(
         child_deny_override._ask_owner(
             state, state.get_slot(SLOT), ask, keys[drawn_by], "denied", None, "trust"
@@ -375,7 +376,7 @@ class _State:
 
     async def request_approval(self, approval_id, source, tool, **kwargs):
         card = kwargs["deny_override"]
-        self.cards.append(dict(card, slot=kwargs["slot"]))
+        self.cards.append(dict(card, slot=kwargs["slot"], flagged=kwargs.get("safety_flagged")))
         approved, scope = self.answer
         card["scope"] = scope if approved else ""
         card["by"] = "person" if approved else ""
@@ -414,6 +415,7 @@ def _setup(
         deny_commit=None,
         deny_limits=(),
     )
+    ask.shown = ask.event
     return fake, slot, ask
 
 
@@ -448,6 +450,7 @@ async def test_an_allowed_card_waives_the_rule_as_a_persons_answer(monkeypatch, 
     assert fake.cards[0]["slot"] == "chat-1"
     assert fake.cards[0]["deny_override_rule"] == "rule-1"
     assert fake.cards[0]["deny_override_command"] == "chmod 777 ./b"
+    assert fake.cards[0]["flagged"] is None
     # The wait is the run's approval prompt: flagged, and closed as a person's answer.
     assert watch.events == ["opened", ("closed", "token", "approved", "", "")]
     # Nothing is kept until the second judgement allowed the call.
@@ -458,6 +461,19 @@ async def test_an_allowed_card_waives_the_rule_as_a_persons_answer(monkeypatch, 
     assert "deny_override_session_only" not in fake.cards[0]
     assert "deny_override_once_only" not in fake.cards[0]
     assert slot._session_approvals == set()
+
+
+@pytest.mark.asyncio
+async def test_a_yes_to_a_call_kiro_agent_flagged_is_for_that_call_alone(monkeypatch):
+    """The card says that it is flagged and offers one call; a stale client's session
+    answer is kept for nothing."""
+    fake, slot, ask = _setup(monkeypatch, (True, "session"))
+    ask.event.kas_flagged = "Kiro's safety check flagged this: It opens the file to all."
+    assert await _override(ask) == {"rule-1"}
+    (card,) = fake.cards
+    assert card["flagged"] == "1" and card["deny_override_once_only"] == "1"
+    assert ask.deny_waiver_scope == "once"
+    assert ask.deny_commit() is True and slot._deny_waivers == set()
 
 
 _CHMOD_777 = "chmod 777.*"
@@ -619,6 +635,10 @@ class _Runs:
         self._agents = {"r1": info}
         self.steered: list = []
 
+    def get(self, agent_id):
+        """The manager's live-run lookup, which a steer reads before noting a teammate."""
+        return self._agents.get(agent_id)
+
     async def steer_run(self, agent_id, message):
         self.steered.append((agent_id, self._agents[agent_id]._deny_follows_chat_mode))
         return True, "steered"
@@ -635,7 +655,7 @@ async def test_a_steer_from_anyone_but_the_owner_ends_the_runs_following(monkeyp
         "kiro_crew.dashboard.handlers.source_providers.is_host_owner_dashboard_request",
         lambda _request: owner,
     )
-    runs = _Runs(SimpleNamespace(_deny_follows_chat_mode=True))
+    runs = _Runs(SimpleNamespace(_deny_follows_chat_mode=True, done=False))
     app = web.Application(middlewares=[_as(BOB)])
     app["state"] = SimpleNamespace(subagents=runs)
     app.router.add_post("/api/spawn/{agent_id}/steer", api_spawn_steer)

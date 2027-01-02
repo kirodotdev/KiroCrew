@@ -66,7 +66,7 @@ describe('useStopPress (embed)', () => {
     const { hook, onSettled } = setup(() => Promise.reject(err), { slotKey: 's1', running: true })
     act(() => hook.result.current.onStop())
     await waitFor(() => expect(onSettled).toHaveBeenCalled())
-    expect(hook.result.current.stopError).toBe("This chat wasn't found, so nothing was stopped. Reload the page.")
+    expect(hook.result.current.stopError).toBe("This chat wasn't found. Reload the page.")
     expect(hook.result.current.stopErrorDetail).toBe('')
     expect(hook.result.current.stopError).not.toContain('API 404')
   })
@@ -77,7 +77,7 @@ describe('useStopPress (embed)', () => {
     const { hook, onSettled } = setup(() => Promise.reject(err), { slotKey: 's1', running: true })
     act(() => hook.result.current.onStop())
     await waitFor(() => expect(onSettled).toHaveBeenCalled())
-    expect(hook.result.current.stopError).toBe("You're signed out, so nothing was stopped. Sign in again, then press Stop.")
+    expect(hook.result.current.stopError).toBe("You're signed out. Sign in again, then press Stop.")
     expect(hook.result.current.stopErrorDetail).toBe('')
   })
 

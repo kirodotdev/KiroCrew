@@ -11,23 +11,6 @@ import { sseMcpAppRender } from '../../store/chatSlice'
 import { PANE_READY, PANEL_OPEN_KEY, realCreateClock, renderPage, row, rosterRow } from '../../test/MembersPageTestUtils'
 import { renderHookWithProviders } from '../../test/helpers'
 import { useMembersPageAppPanel } from './useMembersPageAppPanel'
-import { botMessagingView } from './botMessaging/useBotMessaging'
-
-/* A Bot's home channel, off unless a case turns it on. The view switch between
- * the home stream (a stub) and the Working transcript is the real one. */
-const home = vi.hoisted(() => ({ on: false }))
-vi.mock('./botMessaging/useBotMessaging', async (orig) => {
-  const actual = await orig<typeof import('./botMessaging/useBotMessaging')>()
-  return {
-    ...actual,
-    useBotHomeOn: () => home.on,
-    useBotHome: (bot: string) => ({ id: home.on && bot ? `home-${bot}` : null, pending: false, unsupported: false, error: null, retry: () => {} }),
-  }
-})
-vi.mock('./botMessaging/BotHomeStream', async (orig) => ({
-  ...await orig<typeof import('./botMessaging/BotHomeStream')>(),
-  BotHomeStream: () => <div data-testid="bot-home-stream-stub" />,
-}))
 
 const SLOT = 'member-oncall'
 const render = (session_key: string, tool_call_id: string, spool_id = `spool-${tool_call_id}`) => sseMcpAppRender({
@@ -38,8 +21,6 @@ const config = vi.fn()
 beforeEach(() => {
   resetSidePanelCase()
   vi.mocked(api.memberThread).mockReset()
-  home.on = false
-  botMessagingView.setTranscript(null)
   __resetAppAutoOpen()
   config.mockResolvedValue({ mcp_app_panel: true })
   ;(api as unknown as Record<string, unknown>).dashboardConfig = config
@@ -55,24 +36,6 @@ describe("MCP Apps in the Bots page's side panel", () => {
     act(() => { store.dispatch(render(SLOT, 'tc_app')) })
     const tab = await screen.findByRole('tab', { name: /boards\/board/ }, PANE_READY)
     await waitFor(() => expect(tab).toHaveAttribute('aria-selected', 'true'))
-  })
-
-  it('starts no app while the page shows the read-only Working transcript, and opens it after', async () => {
-    home.on = true
-    const { store } = await renderPage([row({ bound: true, slot_key: SLOT })])
-    fireEvent.click(await rosterRow('oncall'))
-    await screen.findByTestId('bot-home-stream-stub', undefined, PANE_READY)
-    // The first app's tab proves the setting is read and the panel opens apps.
-    act(() => { store.dispatch(render(SLOT, 'tc_before')) })
-    await screen.findByRole('tab', { name: /boards\/board/ }, PANE_READY)
-
-    act(() => { botMessagingView.setTranscript('oncall') })
-    await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
-    act(() => { store.dispatch(render(SLOT, 'tc_during')) })
-    expect(screen.getAllByRole('tab', { name: /boards\/board/ })).toHaveLength(1)
-
-    act(() => { botMessagingView.setTranscript(null) })
-    await waitFor(() => expect(screen.getAllByRole('tab', { name: /boards\/board/ })).toHaveLength(2))
   })
 
   it('tells the chat to start no inline app until the thread is confirmed, and to stop on a refusal', async () => {
@@ -133,11 +96,10 @@ describe("MCP Apps in the Bots page's side panel", () => {
     await waitFor(() => expect(panelStripOf(SLOT).ids).not.toContain('app:tc_app'))
   })
 
-  it('starts a kept tab again after another page only once its thread is confirmed and the chat is not read only', async () => {
-    home.on = true
+  it('starts a kept tab again after another page only once its thread is confirmed', async () => {
     const first = await renderPage([row({ bound: true, slot_key: SLOT })])
     fireEvent.click(await rosterRow('oncall'))
-    await screen.findByTestId('bot-home-stream-stub', undefined, PANE_READY)
+    await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
     act(() => { first.store.dispatch(render(SLOT, 'tc_app')) })
     await screen.findByTestId('mcp-app-frame', undefined, PANE_READY)
     // Confirmed again without leaving: the frame goes on.
@@ -160,13 +122,10 @@ describe("MCP Apps in the Bots page's side panel", () => {
     const back = await renderPage([row({ bound: true, slot_key: SLOT })])
     act(() => { back.store.dispatch(render(SLOT, 'tc_app')) })
     await posted(calls + 1)
-    const gone = await screen.findByText(/no longer available/i, undefined, PANE_READY)
+    await screen.findByText(/no longer available/i, undefined, PANE_READY)
     expect(screen.queryByTestId('mcp-app-frame')).toBeNull()
-    act(() => { botMessagingView.setTranscript('oncall') })
     confirm()
     await waitFor(() => expect(screen.getByTestId('chat-pane-stub')).toHaveAttribute('data-app-in-panel', 'true'), PANE_READY)
-    expect(gone).toBeInTheDocument()
-    act(() => { botMessagingView.setTranscript(null) })
     expect(await screen.findByTestId('mcp-app-frame', undefined, PANE_READY)).toBeInTheDocument()
   })
 
@@ -183,7 +142,7 @@ describe("MCP Apps in the Bots page's side panel", () => {
   it('opens each app of this slot once, and again only when asked', async () => {
     const openApp = vi.fn()
     const reveal = vi.fn()
-    const { result, store } = renderHookWithProviders(() => useMembersPageAppPanel({ slot: SLOT, hold: false, openApp, reveal }))
+    const { result, store } = renderHookWithProviders(() => useMembersPageAppPanel({ slot: SLOT, openApp, reveal }))
     await waitFor(() => expect(result.current.appInPanel).toBe(true))
     act(() => { store.dispatch(render('member-other', 'tc_other')); store.dispatch(render(SLOT, 'tc_1')) })
     act(() => { store.dispatch(render(SLOT, 'tc_2')) })
@@ -205,7 +164,7 @@ describe("MCP Apps in the Bots page's side panel", () => {
   it('keeps the app out of the chat, and opens none, while the thread is confirmed again', async () => {
     let slot = SLOT
     const openApp = vi.fn()
-    const { result, rerender, store } = renderHookWithProviders(() => useMembersPageAppPanel({ slot, hold: false, openApp, reveal: vi.fn() }))
+    const { result, rerender, store } = renderHookWithProviders(() => useMembersPageAppPanel({ slot, openApp, reveal: vi.fn() }))
     await waitFor(() => expect(result.current.appInPanel).toBe(true))
     slot = ''
     rerender()
@@ -219,7 +178,7 @@ describe("MCP Apps in the Bots page's side panel", () => {
     let answer = (_: { mcp_app_panel: boolean }) => {}
     config.mockReturnValue(new Promise(resolve => { answer = resolve }))
     const openApp = vi.fn()
-    const { result, store } = renderHookWithProviders(() => useMembersPageAppPanel({ slot: SLOT, hold: false, openApp, reveal: vi.fn() }))
+    const { result, store } = renderHookWithProviders(() => useMembersPageAppPanel({ slot: SLOT, openApp, reveal: vi.fn() }))
     act(() => { store.dispatch(render(SLOT, 'tc_1')) })
     expect(result.current.appInPanel).toBe('pending')
     expect(openApp).not.toHaveBeenCalled()
@@ -230,7 +189,7 @@ describe("MCP Apps in the Bots page's side panel", () => {
 
   it('draws apps in the chat when the setting cannot be read', async () => {
     config.mockRejectedValue(new Error('down'))
-    const { result } = renderHookWithProviders(() => useMembersPageAppPanel({ slot: SLOT, hold: false, openApp: vi.fn(), reveal: vi.fn() }))
+    const { result } = renderHookWithProviders(() => useMembersPageAppPanel({ slot: SLOT, openApp: vi.fn(), reveal: vi.fn() }))
     await waitFor(() => expect(result.current.appInPanel).toBe(false))
   })
 
@@ -238,7 +197,7 @@ describe("MCP Apps in the Bots page's side panel", () => {
     config.mockResolvedValue({ mcp_app_panel: false })
     const openApp = vi.fn()
     const { result, store } = renderHookWithProviders(() => ({
-      ...useMembersPageAppPanel({ slot: SLOT, hold: false, openApp, reveal: vi.fn() }), client: useQueryClient(),
+      ...useMembersPageAppPanel({ slot: SLOT, openApp, reveal: vi.fn() }), client: useQueryClient(),
     }))
     await waitFor(() => expect(result.current.client.getQueryData(['dashboardConfig'])).toEqual({ mcp_app_panel: false }))
     act(() => { store.dispatch(render(SLOT, 'tc_1')) })

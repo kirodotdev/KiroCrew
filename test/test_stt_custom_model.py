@@ -28,7 +28,7 @@ from kiro_crew.stt import models
 from kiro_crew.stt import session as stt_session
 from kiro_crew.testing.links import make_dir_link
 
-_PAYLOAD = b"custom weights" * 64
+_PAYLOAD = b"lmgg" + (51865).to_bytes(4, "little") + b"custom weights" * 64
 _DIGEST = hashlib.sha256(_PAYLOAD).hexdigest()
 _NAME = "ggml-my-model.bin"
 
@@ -228,6 +228,71 @@ def test_a_folder_is_not_a_model_file(models_dir):
     with pytest.raises(models.CustomModelPathError) as excinfo:
         models.custom_model_file("ggml-a-folder.bin")
     assert excinfo.value.code == "custom_model_path_not_file"
+
+
+_NOT_A_MODEL = {
+    "text": b"this is not a model\n",
+    "empty": b"",
+    "magic only": b"lmgg",
+    "six bytes": _PAYLOAD[:6],
+    "seven bytes": _PAYLOAD[:7],
+    "voice detection": b"lmgg\x0a\x00\x00\x00silero-16k",
+    "parakeet": b"lmgg" + (8192).to_bytes(4, "little") + bytes(64),
+    "no such vocabulary": b"lmgg" + b"\xff" * 64,
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("content", [*_NOT_A_MODEL.values(), None], ids=[*_NOT_A_MODEL, "damaged"])
+async def test_a_file_that_does_not_load_names_the_way_out(monkeypatch, placed, content):
+    """A file that is no Whisper model never reaches the native load, which can end the
+    process on it. A damaged one does, and the library raises."""
+    from kiro_crew.stt import engine as engine_mod
+
+    if content is not None:
+        placed.write_bytes(content)
+        with pytest.raises(models.CustomModelPathError, match="not a Whisper model"):
+            models.custom_model_file(_NAME)
+    monkeypatch.setattr(engine_mod, "probe", lambda: engine_mod.Availability(True))
+    monkeypatch.setattr(models, "resolve", lambda _name: _custom())
+    monkeypatch.setattr(models, "store", lambda: models.ModelStore())
+    build = unittest.mock.Mock(side_effect=RuntimeError("failed to load the model"))
+    monkeypatch.setattr(engine_mod.WhisperEngine, "_build_model", build)
+
+    result = await engine_mod.WhisperEngine().ensure_loaded(models.CUSTOM_MODEL, "en")
+
+    assert (result.ok, result.code) == (False, "stt_custom_model_unusable")
+    assert "Settings, Voice" in result.detail
+    assert build.called is (content is None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fault", ["full disk", ImportError("no library"), MemoryError("full")], ids=str
+)
+async def test_a_fault_of_the_machine_is_not_blamed_on_the_file(monkeypatch, placed, fault):
+    from kiro_crew.stt import engine as engine_mod
+    from kiro_crew.stt import preflight
+
+    monkeypatch.setattr(engine_mod, "probe", lambda: engine_mod.Availability(True))
+    monkeypatch.setattr(models, "resolve", lambda _name: _custom())
+    monkeypatch.setattr(models, "store", lambda: models.ModelStore())
+    build = unittest.mock.Mock(side_effect=fault)
+    if fault == "full disk":
+        full = unittest.mock.Mock(side_effect=OSError(28, "No space left on device"))
+        monkeypatch.setattr(preflight, "atomic_write", full)
+    monkeypatch.setattr(engine_mod.WhisperEngine, "_build_model", build)
+
+    result = await engine_mod.WhisperEngine().ensure_loaded(models.CUSTOM_MODEL, "en")
+
+    assert (result.ok, result.code) == (False, "stt_import_failed")
+    assert build.called is (fault != "full disk")
+
+
+def test_a_file_that_cannot_be_read_is_not_called_a_wrong_model(monkeypatch, placed):
+    monkeypatch.setattr(Path, "open", unittest.mock.Mock(side_effect=PermissionError))
+    with pytest.raises(models.CustomModelPathError, match="could not be read"):
+        models.custom_model_file(_NAME)
 
 
 # ── the digest ──

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -440,6 +441,388 @@ def test_with_the_ledger_a_heartbeat_handoff_is_a_tracked_item() -> None:
         assert word not in goal_reminder._HEARTBEAT_WORKERS_LEDGER.lower()
 
 
+@pytest.mark.parametrize(
+    ("ledger", "board_read", "kept_handoff"),
+    [
+        # The chat cannot record in the ledger: one piece per wake, and no note there.
+        (False, True, goal_reminder._HEARTBEAT_ONE_PIECE + ". "),
+        (False, False, goal_reminder._HEARTBEAT_ONE_PIECE + ". "),
+        # It records and reads: the board read, then small steps with the note.
+        (True, True, goal_reminder._HEARTBEAT_BOARD_READ + goal_reminder._HEARTBEAT_SMALL_STEPS),
+        # It records and cannot read the board: small steps with the note, no board read.
+        (True, False, goal_reminder._HEARTBEAT_SMALL_STEPS),
+    ],
+)
+def test_a_thread_with_the_tools_and_no_handoff_is_asked_for_what_its_chat_can_do(
+    ledger: bool, board_read: bool, kept_handoff: str
+) -> None:
+    rec = {"goals": [{"id": "g1", "text": "Keep docs current"}], "key_results": [], "schedules": {}}
+    handed = goal_reminder.heartbeat_prompt(rec, has_session_tools=True, ledger=ledger)
+    kept = goal_reminder.heartbeat_prompt(
+        rec, has_session_tools=True, ledger=ledger, worker_handoff=False, board_read=board_read
+    )
+    for word in ("session_create", "session_send", "[Worker report]", "your worker"):
+        assert word in handed and word not in kept
+    # Only the hand-off changes.
+    assert kept == handed.replace(goal_reminder._heartbeat_handoff(ledger), kept_handoff)
+    assert "one piece per wake" in kept
+    assert ("note in your work ledger where you stopped" in kept) is ledger
+    assert (goal_reminder._HEARTBEAT_BOARD_READ in kept) is (ledger and board_read)
+    assert ("work_ledger_read" in kept) is (ledger and board_read)
+    # A thread without the session tools reads the same either way.
+    assert goal_reminder.heartbeat_prompt(
+        rec, has_session_tools=False, ledger=ledger, worker_handoff=False, board_read=board_read
+    ) == goal_reminder.heartbeat_prompt(rec, has_session_tools=False, ledger=ledger)
+
+
+def test_the_texts_every_other_thread_gets_keep_their_words() -> None:
+    """The three hand-off texts a thread gets outside the no-hand-off path."""
+    assert goal_reminder._HEARTBEAT_SMALL_STEPS == (
+        "Long or heavy work goes in small steps, one piece per wake, so this thread "
+        "stays free between them; note in your work ledger where you stopped, so the "
+        "next wake picks it up from there. "
+    )
+    assert goal_reminder._HEARTBEAT_WORKERS_LEDGER.startswith(goal_reminder._HEARTBEAT_BOARD_READ)
+    assert goal_reminder._heartbeat_handoff(True) == goal_reminder._HEARTBEAT_WORKERS_LEDGER
+    assert goal_reminder._heartbeat_handoff(False) == goal_reminder._HEARTBEAT_WORKERS_V2
+    # With a hand-off, what the chat can read chooses nothing.
+    for ledger in (True, False):
+        assert goal_reminder._heartbeat_handoff(
+            ledger, True, False
+        ) == goal_reminder._heartbeat_handoff(ledger)
+
+
+@pytest.mark.parametrize(
+    ("live", "configured", "answer", "handoff", "asked"),
+    [
+        (True, False, True, True, True),
+        (True, False, False, False, True),
+        (None, True, True, True, True),
+        (None, True, False, False, True),
+        # A thread without the tools is on small steps already: nothing is asked.
+        (False, True, True, False, False),
+        (None, False, True, False, False),
+    ],
+)
+def test_a_wake_hands_off_only_where_the_answer_says_so(
+    _floor_monkeypatch, live, configured: bool, answer: bool, handoff: bool, asked: bool
+) -> None:
+    from kiro_crew.dashboard import mate_thread_wakes
+
+    state = FakeState()
+    slug, _slot = _armed(state)
+    sent: list[str] = []
+    members: list[str] = []
+    _floor_monkeypatch.setattr(
+        mate_welcome, "dispatch_hidden_turn", lambda _s, _slot, prompt, **_k: sent.append(prompt)
+    )
+    _floor_monkeypatch.setattr(goal_reminder, "member_has_session_tools", lambda _m: configured)
+    _floor_monkeypatch.setattr(mate_thread_wakes, "dispatch_mounted", lambda _st, _sl: live)
+    _floor_monkeypatch.setattr(
+        goal_reminder, "member_worker_handoff", lambda m: members.append(m) or answer
+    )
+    assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == "started"
+    assert ("session_create" in sent[0]) is handoff
+    assert ("one piece per wake" in sent[0]) is not handoff
+    assert members == ([ORDINARY] if asked else [])
+
+
+def test_a_wake_asks_for_the_bot_by_its_config_key_not_its_slug(_floor_monkeypatch) -> None:
+    """The pin and the route are read under ``config.agents``, which the key names."""
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.dashboard import mate_thread_wakes
+
+    _seed()
+    cfg = KiroCrewConfig.load()
+    cfg.agents[ORDINARY].member_id = "scout-7"
+    cfg.save()
+    slug = _slug(ORDINARY)
+    assert slug == "scout-7" != ORDINARY
+    state = FakeState()
+    slot = _thread(state, ORDINARY, user_sent=False)
+    slot.task = None
+    member_goals.set_goal(slug, ORDINARY, "Keep docs current", by="user")
+    member_goals.set_schedules(slug, ORDINARY, {"heartbeat": True, "interval": 60})
+    asked: list[str] = []
+    _floor_monkeypatch.setattr(mate_welcome, "dispatch_hidden_turn", lambda *_a, **_k: None)
+    _floor_monkeypatch.setattr(mate_thread_wakes, "dispatch_mounted", lambda _st, _sl: True)
+    _floor_monkeypatch.setattr(
+        goal_reminder, "member_worker_handoff", lambda m: asked.append(m) or True
+    )
+    assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == "started"
+    assert asked == [ORDINARY]
+
+
+#: Hosts by what a Strands Bot chat mounts there: the platform flag, whether the
+#: gateway serves an agent socket, and the gateway's pid.
+MOUNTING_HOSTS = {"linux": ("linux", True, 4242), "macos": ("macos", True, 2)}
+PLAIN_HOSTS = {
+    "windows": ("windows", False, 4242),
+    "windows-with-a-socket": ("windows", True, 4242),
+    "linux-no-socket": ("linux", False, 4242),
+    "macos-no-socket": ("macos", False, 4242),
+    "linux-gateway-is-pid-1": ("linux", True, 1),
+    "linux-gateway-is-pid-0": ("linux", True, 0),
+}
+HOSTS = {**MOUNTING_HOSTS, **PLAIN_HOSTS}
+
+
+def _host(patch, name: str) -> None:
+    from kiro_crew import platform_compat
+    from kiro_crew.dashboard import agent_ipc
+
+    platform, socket, gateway_pid = HOSTS[name]
+    for flag in ("windows", "macos", "linux"):
+        patch.setattr(platform_compat, f"IS_{flag.upper()}", flag == platform)
+    patch.setattr(agent_ipc, "agent_socket_bound", lambda: socket)
+    patch.setattr(os, "getpid", lambda: gateway_pid)
+
+
+def _routed(patch, stored: str):
+    """The loaded config with every Bot's chat routed to *stored*, and the refusals asked."""
+    from kiro_crew import mate_worker
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    cfg = KiroCrewConfig.load()
+    cfg.agent.member_acp_backend = stored
+    patch.setattr(KiroCrewConfig, "load", staticmethod(lambda *_a, **_k: cfg))
+    asked: list[tuple] = []
+    real = mate_worker.worker_kit_backend_refusal
+
+    def refusal(*args):
+        asked.append(args)
+        return real(*args)
+
+    patch.setattr(mate_worker, "worker_kit_backend_refusal", refusal)
+    return cfg, asked
+
+
+@pytest.mark.parametrize("host", sorted(HOSTS))
+def test_a_strands_bot_gets_no_handoff_where_its_chat_mounts_session_control(
+    _floor_monkeypatch, host: str
+) -> None:
+    """Where the chat mounts, the Bot's own worker is asked for, and Strands refuses it.
+    Where it does not mount, the hand-off is the one every backend has."""
+    from kiro_crew import mate_worker
+    from kiro_crew.agent_sdk.backends import member_dispatch_backends
+
+    _seed()
+    cfg, asked = _routed(_floor_monkeypatch, "strands")
+    _host(_floor_monkeypatch, host)
+    mounts = host in MOUNTING_HOSTS
+    assert ("strands" in member_dispatch_backends()) is mounts
+    assert mate_worker.crewmate_worker_backend(cfg, ORDINARY) == "strands"
+    assert goal_reminder.member_worker_handoff(ORDINARY) is not mounts
+    assert asked == ([("strands", cfg, ORDINARY)] if mounts else [])
+    # A Bot pinned to a harness in the set hands off, whatever the others run on.
+    cfg.agents[ORDINARY].acp_backend = "kas"
+    assert goal_reminder.member_worker_handoff(ORDINARY) is True
+
+
+@pytest.mark.parametrize("host", sorted(HOSTS))
+@pytest.mark.parametrize(
+    ("stored", "worker_refused"),
+    [
+        ("kas", False),
+        ("claude", False),
+        ("codex", False),
+        ("pi", False),
+        # In the set, with a worker session_create refuses.
+        ("goose", True),
+        ("opencode", True),
+        ("mimocode", True),
+        ("deepseek", True),
+        # Outside the set, and no host mounts session control into their Bot chats.
+        ("antigravity", True),
+        ("copilot", True),
+    ],
+)
+def test_every_other_backend_hands_off_and_is_not_asked(
+    _floor_monkeypatch, host: str, stored: str, worker_refused: bool
+) -> None:
+    from kiro_crew import mate_worker
+
+    _seed()
+    cfg, asked = _routed(_floor_monkeypatch, stored)
+    _host(_floor_monkeypatch, host)
+    assert mate_worker.crewmate_worker_backend(cfg, ORDINARY) == stored
+    assert goal_reminder.member_worker_handoff(ORDINARY) is True
+    assert asked == []
+    refusal = mate_worker.worker_kit_backend_refusal(stored, cfg, ORDINARY)
+    assert (refusal is not None) is worker_refused
+
+
+@pytest.mark.parametrize("refusal", [None, "a Bot's worker runs on its Bot's backend"])
+def test_where_its_chat_mounts_a_strands_bot_hands_off_once_its_worker_can_start(
+    _floor_monkeypatch, refusal
+) -> None:
+    from kiro_crew import mate_worker
+
+    _seed()
+    cfg, _asked = _routed(_floor_monkeypatch, "strands")
+    _host(_floor_monkeypatch, "linux")
+    asked: list[tuple] = []
+    _floor_monkeypatch.setattr(
+        mate_worker, "worker_kit_backend_refusal", lambda *a: asked.append(a) or refusal
+    )
+    assert goal_reminder.member_worker_handoff(ORDINARY) is (refusal is None)
+    assert asked == [("strands", cfg, ORDINARY)]
+
+
+@pytest.mark.parametrize(
+    ("stored", "host", "record", "handoff"),
+    [
+        # Where the chat mounts, a Strands Bot is told of no worker, whatever the record.
+        ("strands", "linux", True, False),
+        ("strands", "macos", True, False),
+        ("strands", "linux", None, False),
+        ("strands", "linux", False, False),
+        # Elsewhere a record that says "mounted" gets the hand-off every backend has.
+        ("strands", "windows", True, True),
+        ("strands", "windows-with-a-socket", True, True),
+        ("strands", "linux-no-socket", True, True),
+        ("strands", "linux-gateway-is-pid-1", True, True),
+        ("antigravity", "linux", True, True),
+        ("copilot", "linux", True, True),
+        ("goose", "linux", True, True),
+        ("goose", "linux", None, True),
+        ("kas", "linux", None, True),
+        # No record and no mount by the config: small steps, with nothing asked.
+        ("strands", "linux-no-socket", None, False),
+        ("antigravity", "linux", None, False),
+    ],
+)
+def test_the_wake_of_a_bot_on_each_backend_and_host(
+    _floor_monkeypatch, stored: str, host: str, record, handoff: bool
+) -> None:
+    """The real wake with the real answer: the config of now, the host, the record."""
+    from kiro_crew.dashboard import mate_thread_wakes
+
+    state = FakeState()
+    slug, _slot = _armed(state)
+    _routed(_floor_monkeypatch, stored)
+    _host(_floor_monkeypatch, host)
+    sent: list[str] = []
+    _floor_monkeypatch.setattr(
+        mate_welcome, "dispatch_hidden_turn", lambda _s, _slot, prompt, **_k: sent.append(prompt)
+    )
+    _floor_monkeypatch.setattr(mate_thread_wakes, "dispatch_mounted", lambda _st, _sl: record)
+    assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == "started"
+    assert ("session_create" in sent[0]) is handoff
+    assert ("one piece per wake" in sent[0]) is not handoff
+
+
+@pytest.mark.parametrize(
+    ("records", "reads", "note", "board"),
+    [
+        # A Bot whose own spec leaves the ledger out is not told to note anything there.
+        (False, True, False, False),
+        (False, False, False, False),
+        # A Bot that records and cannot read the board is not told to read it.
+        (True, False, True, False),
+        (True, True, True, True),
+    ],
+)
+def test_a_strands_bots_wake_asks_for_no_ledger_step_its_chat_lacks(
+    _floor_monkeypatch, records: bool, reads: bool, note: bool, board: bool
+) -> None:
+    from kiro_crew import member_mate_tools
+    from kiro_crew.dashboard import mate_thread_wakes
+
+    state = FakeState()
+    slug, _slot = _armed(state)
+    _routed(_floor_monkeypatch, "strands")
+    _host(_floor_monkeypatch, "linux")
+    sent: list[str] = []
+    _floor_monkeypatch.setattr(
+        mate_welcome, "dispatch_hidden_turn", lambda _s, _slot, prompt, **_k: sent.append(prompt)
+    )
+    _floor_monkeypatch.setattr(mate_thread_wakes, "dispatch_mounted", lambda _st, _sl: True)
+    _floor_monkeypatch.setattr(member_mate_tools, "member_has_ledger_tools", lambda _m: records)
+    _floor_monkeypatch.setattr(member_mate_tools, "member_can_read_ledger", lambda _m: reads)
+    assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == "started"
+    assert "session_create" not in sent[0]
+    assert "one piece per wake" in sent[0]
+    assert ("note in your work ledger where you stopped" in sent[0]) is note
+    assert (goal_reminder._HEARTBEAT_BOARD_READ in sent[0]) is board
+
+
+@pytest.mark.parametrize(
+    ("stored", "host", "record", "records", "asked"),
+    [
+        # Asked only where it chooses a text: the tools, no hand-off, and the ledger.
+        ("strands", "linux", True, True, True),
+        ("strands", "linux", None, True, True),
+        ("strands", "linux", True, False, False),
+        ("strands", "linux", False, True, False),
+        ("strands", "windows", True, True, False),
+        ("goose", "linux", True, True, False),
+        ("kas", "linux", None, True, False),
+    ],
+)
+def test_the_board_read_answer_is_asked_only_on_the_no_handoff_path(
+    _floor_monkeypatch, stored: str, host: str, record, records: bool, asked: bool
+) -> None:
+    from kiro_crew import member_mate_tools
+    from kiro_crew.dashboard import mate_thread_wakes
+
+    state = FakeState()
+    slug, _slot = _armed(state)
+    _routed(_floor_monkeypatch, stored)
+    _host(_floor_monkeypatch, host)
+    members: list[str] = []
+    _floor_monkeypatch.setattr(mate_welcome, "dispatch_hidden_turn", lambda *_a, **_k: None)
+    _floor_monkeypatch.setattr(mate_thread_wakes, "dispatch_mounted", lambda _st, _sl: record)
+    _floor_monkeypatch.setattr(member_mate_tools, "member_has_ledger_tools", lambda _m: records)
+    _floor_monkeypatch.setattr(
+        member_mate_tools, "member_can_read_ledger", lambda m: members.append(m) or False
+    )
+    assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == "started"
+    assert members == ([ORDINARY] if asked else [])
+
+
+def test_the_board_read_answer_reads_the_chats_own_spec(_floor_monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from kiro_crew import member_mate_tools
+    from kiro_crew.config import loader
+
+    spec: dict[str, Any] = {
+        "mcpServers": {"kirocrew-work": {"command": "x"}},
+        "tools": ["@kirocrew-work"],
+    }
+    cfg = SimpleNamespace(agents={"Atlas": SimpleNamespace(kiro_agent="", workspace="")})
+    _floor_monkeypatch.setattr(loader.KiroCrewConfig, "load", staticmethod(lambda: cfg))
+    _floor_monkeypatch.setattr(member_mate_tools, "_chat_spec", lambda _b: spec)
+    assert member_mate_tools.member_can_read_ledger("Atlas") is True
+    assert member_mate_tools.spec_has_ledger_tools(spec) is True
+    # The chat records and cannot read: the state the board read is withheld for.
+    spec["excludedTools"] = ["@kirocrew-work/work_ledger_read"]
+    assert member_mate_tools.member_can_read_ledger("Atlas") is False
+    assert member_mate_tools.spec_has_ledger_tools(spec) is True
+    del spec["excludedTools"]
+    spec["tools"] = ["@kirocrew-work/work_ledger_record"]
+    assert member_mate_tools.member_can_read_ledger("Atlas") is False
+    assert member_mate_tools.member_can_read_ledger("Nobody") is False
+
+    def boom(_binding):
+        raise OSError("unreadable")
+
+    _floor_monkeypatch.setattr(member_mate_tools, "_chat_spec", boom)
+    assert member_mate_tools.member_can_read_ledger("Atlas") is False
+
+
+@pytest.mark.parametrize("error", [RuntimeError, OSError, TypeError, ValueError, KeyError])
+def test_an_unreadable_worker_answer_keeps_the_handoff(_floor_monkeypatch, error) -> None:
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    def boom(*_a: Any, **_k: Any) -> Any:
+        raise error("no config")
+
+    _floor_monkeypatch.setattr(KiroCrewConfig, "load", staticmethod(boom))
+    assert goal_reminder.member_worker_handoff(ORDINARY) is True
+
+
 def test_a_wake_skips_like_the_other_check_ins(_floor_monkeypatch) -> None:
     state = FakeState()
     slug, slot = _armed(state)
@@ -481,6 +864,28 @@ def test_a_wake_runs_the_pages_refresh_scripts_even_when_the_bot_is_busy(
     member_goals.set_schedules(slug, ORDINARY, {"heartbeat": False})
     asyncio.run(goal_reminder.fire(state, _Job(slug)))
     assert len(ran) == 1
+
+
+def test_a_wakes_summaries_read_the_slot_the_page_reads(_floor_monkeypatch) -> None:
+    from kiro_crew.dashboard import page_refresh, page_summaries
+    from kiro_crew.dashboard.handlers import member_dashboard
+
+    state = FakeState()
+    slug, _slot = _armed(state)
+    scheduled: list[str] = []
+
+    async def run(*_a: Any) -> int:
+        return 0
+
+    _floor_monkeypatch.setattr(page_refresh, "run_page_refresh", run)
+    _floor_monkeypatch.setattr(
+        page_summaries, "schedule", lambda _st, _slug, _m, slot: scheduled.append(slot)
+    )
+    # The page's own derivation names another slot than the DM binding's key.
+    _floor_monkeypatch.setattr(member_dashboard, "_dashboard_slot", lambda _m, _s: "page-slot")
+    _floor_monkeypatch.setattr(mate_welcome, "dispatch_hidden_turn", lambda *a, **k: None)
+    asyncio.run(goal_reminder.fire(state, _Job(slug)))
+    assert scheduled == ["page-slot"]
 
 
 def test_a_turn_that_starts_during_the_tools_check_skips_the_wake(_floor_monkeypatch) -> None:
@@ -1035,3 +1440,39 @@ def test_a_thread_wake_waits_for_sendable_entries_and_not_for_held_cards() -> No
     assert mate_thread_wakes._idle(slot)
     slot._queue.append(dict(_SENDABLE))
     assert not mate_thread_wakes._idle(slot)
+
+
+@pytest.mark.parametrize(
+    "tools,mirrored,started,said",
+    [
+        (True, False, True, True),
+        (True, False, False, True),
+        (False, False, True, False),
+        (True, True, True, False),
+    ],
+)
+def test_a_wake_carries_the_upgrade_hint_and_notes_it_only_once_started(
+    _floor_monkeypatch, tools: bool, mirrored: bool, started: bool, said: bool
+) -> None:
+    """The hint rides the Heartbeat (no wake or model call of its own), only for a Bot
+    whose chat has the page tools and whose reply no Slack thread or DM mirrors (the
+    question is the owner's), and is noted only for a wake that began."""
+    from kiro_crew import member_mate_tools
+    from kiro_crew.dashboard import mate_thread_wakes, page_upgrade
+
+    _floor_monkeypatch.setattr(mate_thread_wakes, "_mirrored", lambda _s, _sl: mirrored)
+
+    state = FakeState()
+    slug, _slot = _armed(state)
+    sent: list[str] = []
+    noted: list[tuple[str, int]] = []
+    _floor_monkeypatch.setattr(
+        mate_welcome, "dispatch_hidden_turn", lambda *a, **_k: sent.append(a[2]) or started
+    )
+    _floor_monkeypatch.setattr(goal_reminder, "_page_tools_on", lambda: True)
+    _floor_monkeypatch.setattr(member_mate_tools, "member_has_page_tools", lambda _m: tools)
+    _floor_monkeypatch.setattr(page_upgrade, "note_for", lambda _s: ("[Dashboard upgrade] X", 7))
+    _floor_monkeypatch.setattr(page_upgrade, "mark_noted", lambda s, v: noted.append((s, v)))
+    assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == "started"
+    assert ("[Dashboard upgrade] X" in sent[0]) is said
+    assert noted == ([(slug, 7)] if said and started else [])

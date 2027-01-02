@@ -845,20 +845,31 @@ def _legacy_preview(slot_key: str, base: Any, alias: str = "") -> dict[str, Any]
     if not _has_content(legacy):
         return None
     try:
+        from datetime import datetime
+
         from kiro_crew.crew_log.schema import Entry
 
         projection = _projection()
+        # When the document was last saved, not the time of this read.
+        saved: float | None
+        try:
+            saved = datetime.fromisoformat(legacy["last_progress_at"]).timestamp()
+        except (TypeError, ValueError, OverflowError, OSError):
+            saved = None
         pending = Entry(
             type=LEDGER_ENTRY_TYPE,
             # One past what the fold consumed, which is all ``advance`` asks. This entry
             # is never written from this object, only folded -- the carry's own append
             # takes its seq from the store under the store's lock.
             seq=base.last_seq + 1,
-            time=int(time.time() * 1000),
+            time=int((time.time() if saved is None else saved) * 1000),
             src=_ENTRY_SRC,
             data=_legacy_carry_payload(slot_key, legacy),
         )
-        return dict(projection.projection_of(projection.advance(base, (pending,))).value)
+        state = dict(projection.projection_of(projection.advance(base, (pending,))).value)
+        if saved is None:
+            state["last_progress_at"] = ""
+        return state
     except Exception:
         logger.warning("ledger: could not fold this slot's pending carry", exc_info=True)
         return None
@@ -1220,7 +1231,7 @@ _SNAPSHOT_TRIED_TAIL = 3
 
 
 def render_snapshot(slot_key: str) -> str:
-    """Compact ``[work ledger]`` block for per-cycle injection, or ``""``.
+    """Compact ``[session ledger]`` block for per-cycle injection, or ``""``.
 
     Empty when the session has recorded nothing, or when the workstream is
     finished — a terminal ledger has nothing to steer. ONE fold, not a probe
@@ -1239,7 +1250,9 @@ def render_snapshot(slot_key: str) -> str:
         return v[:_SNAPSHOT_FIELD_MAX]
 
     lines = [
-        "[work ledger — durable state for this session; authoritative over memory of prior cycles]"
+        "[session ledger — what this session last recorded, saved "
+        f"{state['last_progress_at'] or 'at an unknown time'}; the goal may be older. "
+        "If you have a work ledger, work_ledger_read has the current goal, if one is set]"
     ]
     if state["goal"]:
         lines.append(f"goal: {_field(state['goal'])}")

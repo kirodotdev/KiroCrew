@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.kas_model_catalog import session_lists_auto
 from kiro_crew.agent_sdk.provider_identity import is_claude_code
+from kiro_crew.dashboard import turn_credit_cap
 from kiro_crew.dashboard.chat_utils import (
     _REFUSAL_FALLBACK_RESUME_MSG,
     _SYNTHETIC_RECOVERY_MSGS,
@@ -1190,6 +1191,8 @@ def _record_refused_cycle(turn) -> None:
     _directive_loop_id = turn._directive_loop_id
     _directive_self_wake = turn._directive_self_wake
     slot = turn.slot
+    # Whatever turn it is: a pull request watch's wake turn is no loop's cycle.
+    slot._last_turn_cause = "model_refused"
     if not (_directive_self_wake and _directive_loop_id):
         return
     slot._last_turn_model_refused_loop_id = _directive_loop_id
@@ -1227,6 +1230,7 @@ async def _refusal_fallback_retry(turn) -> bool:
     state = turn.state
     if (
         _prompt_depth != 0
+        or turn_credit_cap.ends_on_error(turn)
         or _crew_log_actor != "user"
         or slot._refusal_fallback_attempted
         or _should_suppress_requeue(slot)

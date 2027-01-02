@@ -1,6 +1,7 @@
 """Time Kiro Crew agent tools with 1, 5 and 20 callers at once, the way workers call them.
 
-Opt-in, like the other scripts in ``test/perf``: nothing runs it in CI. It starts an
+Opt-in, like the other scripts in ``test/perf``; the ``tool-concurrency.yml`` workflow
+runs it nightly on a synthetic store built by ``make_store.py``. It starts an
 isolated gateway from this checkout (``kiro_crew.testing.harness.spawn_feature_gateway``)
 whose stand-in model is ``bench_agent.py``. Each caller is a real chat session; its
 stand-in launches the session's own projected MCP server and calls the tool through it,
@@ -15,8 +16,25 @@ Two shapes, named in every row:
   pooled backend sees when N sessions share it (from one session's credentials).
 
 Every caller of a round signals ready and starts on one shared instant; each row
-reports the latest start (``late_ms_max``). Searches draw from a small pool of real
-questions, so callers can repeat one; a cache that answers repeats is measured too.
+reports the latest start (``late_ms_max``). Every call of a search tool asks a
+question no earlier call of that tool asked, warm-up included, as agents do, so a
+cache that only answers repeats does not make a search look fast.
+``local_knowledge_search`` rows count the searches that answered from keywords alone
+(``keyword_only``), ``memory_recall`` rows the recalls whose notice says they had no
+vector (``words_only``), those whose rows all lack a cosine (``words_only_est``, for
+targets that send no notice) and those with no rows (``recall_empty``), and
+``learn_add`` rows count the saves left without a vector (``no_vector``): all are
+what a full model queue costs besides time.
+
+A ``knowledge.db`` beside ``--store-copy`` becomes the gateway's Knowledge Library.
+``memory_recall`` rows also say which path answered: the gateway's recall children
+alive before and after (``recall_children``), the CPU seconds they spent
+(``recall_child_cpu_s``), and the recalls the gateway log says it answered for a
+failed child (``recall_gateway_fallbacks``).
+
+Not measured: ``memory_list`` answers only a Bot's own chat, and the bench's chats
+are plain ones, so its rows time the refusal. ``work_brief`` is served only to a
+session bound to a work item, which the bench's sessions are not.
 
 Usage (every path a scratch path; ``KIROCREW_SCRATCH`` must be set):
 
@@ -42,10 +60,12 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import contextlib
 import http.cookiejar
 import json
 import os
 import shutil
+import sqlite3
 import statistics
 import subprocess
 import sys
@@ -58,8 +78,10 @@ from typing import Any
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from bench_agent import ALLOWED_ROOTS_ENV, check_command  # noqa: E402
+from index_wait import await_history_indexed, await_index_saved  # noqa: E402
 
-#: Questions a search tool rotates through, one per call.
+#: Subjects of the questions a search tool asks. ``QUESTIONS`` pairs each with a
+#: ``CONTEXTS`` entry, so a tool's calls ask different questions for 400 calls.
 QUERIES = [
     "deploy pipeline review",
     "release candidate tag",
@@ -71,7 +93,45 @@ QUERIES = [
     "embedding model download",
     "pod test gateway",
     "cron job schedule",
+    "approval mode for tools",
+    "knowledge library folder sync",
+    "dashboard login page",
+    "github issue triage",
+    "code review comment reply",
+    "agent spec mcp servers",
+    "python test failure flaky",
+    "disk space cleanup",
+    "weekly report owners",
+    "bedrock model access",
 ]
+
+CONTEXTS = [
+    "for a new member",
+    "on windows",
+    "after the upgrade",
+    "in the slack channel",
+    "for the nightly run",
+    "on a shared machine",
+    "with a large store",
+    "when the gateway restarts",
+    "for the release branch",
+    "in the dashboard",
+    "behind a proxy",
+    "for a second bot",
+    "after a failed sync",
+    "on macos",
+    "with no network",
+    "for the on-call",
+    "in a remote instance",
+    "after a long idle",
+    "for a fork pull request",
+    "with many workers",
+]
+
+#: Every question, in the order a tool's calls ask them: 20 subjects, then the next
+#: context. A run asks at most about 300 per tool, all different, more than the
+#: gateway's 128-entry query-vector cache can hold back.
+QUESTIONS = [f"{query} {context}" for context in CONTEXTS for query in QUERIES]
 
 #: Each tool: the MCP server that serves it, its arguments, and the argument the
 #: bench varies per call (a question from ``QUERIES``, or a unique text for a write).
@@ -165,6 +225,11 @@ def _seed(
             ("projects.md", "Member Projects"),
         ):
             (target / "memory" / name).write_text(f"# {heading}\n", encoding="utf-8")
+        # The Knowledge Library make_store.py writes beside the store, when it is there.
+        library = store_copy.with_name("knowledge.db")
+        if library.is_file():
+            (home / "workspace" / "knowledge").mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(library, home / "workspace" / "knowledge" / "knowledge.db")
         if models.is_dir() and not (home / "models").exists():
             shutil.copytree(models, home / "models")
         subprocess.run(
@@ -216,8 +281,41 @@ def _wait(paths: list[Path], limit: float) -> list[dict[str, Any]]:
     raise TimeoutError(f"no result after {limit:.0f} s: {missing}")
 
 
-def _round(client, slots, tool, shape, level, work: Path, tag: str) -> list[dict[str, Any]]:
-    """One round: *level* calls of *tool* at once, in *shape*. Returns the call rows."""
+def _tagged(spec: dict[str, Any], tag: str) -> dict[str, Any]:
+    """The tool's arguments; a write's text also names its round (``[<tag>]``), so the
+    rows one level wrote can be found in the store afterwards."""
+    arguments = dict(spec["arguments"])
+    key = spec.get("vary_key")
+    if key and key != "query":
+        arguments[key] = f"{arguments[key]} [{tag}]"
+    return arguments
+
+
+def saved_without_vector(stores: Path, marker: str) -> int:
+    """Lessons, in any store under *stores*, whose text holds *marker* and that have
+    no vector yet: saves the model's full queue turned away. The gateway's repair
+    sweep fills the live ones later.
+
+    Retired rows count too: a session's next round shares most keywords with its last
+    lesson, so each save retires the one before, and a retired row keeps its NULL."""
+    total = 0
+    for db in sorted(stores.glob("*/memory.db")):
+        uri = f"{db.resolve().as_uri()}?mode=ro"
+        with contextlib.closing(sqlite3.connect(uri, uri=True)) as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM semantic_memory WHERE embedding IS NULL"
+                " AND key LIKE 'lesson.%' AND instr(value_json, ?) > 0",
+                (marker,),
+            ).fetchone()
+        total += int(row[0])
+    return total
+
+
+def _round(
+    client, slots, tool, shape, level, work: Path, tag: str, first: int = 0
+) -> list[dict[str, Any]]:
+    """One round: *level* calls of *tool* at once, in *shape*. Returns the call rows.
+    A search's calls ask ``QUESTIONS[first]`` onward, one each."""
     spec = TOOLS[tool]
     callers = slots[:level] if shape == "per-session" else slots[:1]
     calls = 1 if shape == "per-session" else level
@@ -230,10 +328,11 @@ def _round(client, slots, tool, shape, level, work: Path, tag: str) -> list[dict
                 {
                     "server": spec["server"],
                     "tool": tool,
-                    "arguments": spec["arguments"],
+                    "arguments": _tagged(spec, tag),
                     "vary_key": spec.get("vary_key", ""),
-                    "queries": QUERIES if spec.get("vary_key") == "query" else [],
-                    "round": int(tag.rsplit("-", 1)[-1]) if tag[-1].isdigit() else 0,
+                    "queries": QUESTIONS if spec.get("vary_key") == "query" else [],
+                    "first": first,
+                    "caller": index,
                     "calls": calls,
                     "wait_secs": float(os.environ.get("BENCH_WAIT", "300")),
                     "out": str(out),
@@ -259,7 +358,9 @@ def _round(client, slots, tool, shape, level, work: Path, tag: str) -> list[dict
             ):
                 go = work / f"{tag}.go"
                 go.write_text(str(time.time()), encoding="utf-8")  # release, then fail
-                raise RuntimeError(f"round {tag} did not start together: {broken[:2]}")
+                # The failed caller's own error, so the row says why it broke.
+                detail = Path(broken[0]).read_text(encoding="utf-8")[:1000] if broken else ""
+                raise RuntimeError(f"round {tag} did not start together: {broken[:2]} {detail}")
             time.sleep(0.01)  # flake-ok: polling files the stand-ins write, bounded
         go_temp = work / f"{tag}.go.tmp"
         go_temp.write_text(str(time.time() + 0.2), encoding="utf-8")
@@ -286,6 +387,43 @@ def _round(client, slots, tool, shape, level, work: Path, tag: str) -> list[dict
 
 
 _SEEN_COMMANDS: set[str] = set()
+
+
+#: The gateway's log lines for a memory recall that a recall child did not answer.
+_GATEWAY_ANSWERED = ("answering in the gateway", "recalls run in the gateway")
+
+
+def _recall_children(gateway_pid: int) -> tuple[int, float]:
+    """The gateway's live recall children and the CPU seconds they have used (Linux).
+
+    shortcut: CPU time, not a count per call; a child that exits within a round
+    takes its seconds with it. Upgrade to a per-call count if the product logs one.
+    """
+    tick, count, cpu = os.sysconf("SC_CLK_TCK"), 0, 0.0
+    for proc in Path("/proc").glob("[0-9]*"):
+        try:
+            if b"kiro_crew.recall_pool" not in (proc / "cmdline").read_bytes().split(b"\0"):
+                continue
+            fields = (proc / "stat").read_text(encoding="utf-8").rsplit(")", 1)[1].split()
+            parent = int(fields[1])
+            while parent > 1 and parent != gateway_pid:
+                stat = Path(f"/proc/{parent}/stat").read_text(encoding="utf-8")
+                parent = int(stat.rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            continue
+        if parent == gateway_pid:
+            count += 1
+            cpu += (int(fields[11]) + int(fields[12])) / tick
+    return count, cpu
+
+
+def _gateway_answered(log: Path) -> int:
+    """How many recalls the gateway log says a child failed to answer, so far."""
+    try:
+        text = log.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return 0
+    return sum(text.count(words) for words in _GATEWAY_ANSWERED)
 
 
 def _pct(values: list[float], q: float) -> float:
@@ -322,6 +460,10 @@ def main() -> int:
     scratch = os.environ.get("KIROCREW_SCRATCH", "")
     if not scratch:
         raise SystemExit("set KIROCREW_SCRATCH: the bench keeps its files there")
+    # A bench started from inside a Kiro Crew chat inherits that chat's session key,
+    # and every MCP server the gateway launches would then claim to act for it.
+    for name in ("KIROCREW_SESSION_KEY", "KIROCREW_PORT"):
+        os.environ.pop(name, None)  # flake-ok: the bench's own process, before any child
 
     # Every program a run launches must come from this checkout or the scratch
     # directory: the gateway writes its own launcher into each MCP server's spec,
@@ -352,11 +494,19 @@ def _run(args, work: Path, spawn_feature_gateway) -> int:
     stand_in = _launcher(work)
     check_command([str(stand_in)])
     levels = [int(level) for level in args.levels.split(",")]
-    report: dict[str, Any] = {"rows": _REPORT_ROWS, "index_mode": args.index_mode}
+    report: dict[str, Any] = {
+        "rows": _REPORT_ROWS,
+        "index_mode": args.index_mode,
+        "cpus": os.cpu_count(),
+        "load_at_start": [round(value, 1) for value in os.getloadavg()],
+    }
     with spawn_feature_gateway(
         "minimal",
         "yolo",
         kiro_bin=stand_in,
+        # Every chat runs on the KAS engine: the harness's fake engine
+        # starts the stand-in; kiro_bin alone is never launched.
+        kas_backend=stand_in,
         before_spawn=_seed(
             args.store_copy,
             args.models,
@@ -379,7 +529,7 @@ def _run(args, work: Path, spawn_feature_gateway) -> int:
             return 0
         for tool in args.tools.split(","):
             try:
-                _measure(client, slots, tool, args, levels, work, report)
+                _measure(client, slots, tool, args, levels, work, report, gateway)
             except Exception as exc:  # noqa: BLE001 - one tool's failure is its row
                 line = {"tool": tool, "harness_error": f"{type(exc).__name__}: {exc}"[:300]}
                 report["rows"].append(line)
@@ -388,10 +538,30 @@ def _run(args, work: Path, spawn_feature_gateway) -> int:
     return 0
 
 
-def _measure(client, slots, tool, args, levels, work, report) -> None:
-    """Warm *tool* once, then time it at each shape and level; one row each."""
-    # Warm every session's server and the store once, unmeasured.
-    _round(client, slots, tool, "per-session", max(levels), work, f"{tool}-warm")
+def _measure(client, slots, tool, args, levels, work, report, gateway) -> None:
+    """Warm *tool* once, then time it at each shape and level; one row each.
+
+    The warm round is each session's first call of *tool*: its times are kept as the
+    tool's first-call row, which the table prints and no line judges."""
+    if tool == "search_chat_history":
+        # Until the gateway's content index holds the chats, a search reads the rest
+        # from their files, and its first call would time that catch-up.
+        waited = await_history_indexed(gateway.home / "sessions")
+        print(json.dumps({"tool": tool, "history_index_wait_s": round(waited, 1)}), flush=True)
+    # Warm every session's server and the store once, unmeasured by the line.
+    first = _round(client, slots, tool, "per-session", max(levels), work, f"{tool}-warm")
+    first_ms = [row["ms"] for row in first]
+    report.setdefault("first_calls", {})[tool] = {
+        "calls": len(first),
+        "p50_ms": round(statistics.median(first_ms)),
+        "max_ms": round(max(first_ms)),
+        "failures": sum(not row["ok"] for row in first),
+    }
+    asked = max(levels)  # questions this tool's calls have asked so far
+    if tool == "memory_recall" and args.index_mode == "on":
+        # Time no recall while the gateway still builds its index: the single calls
+        # would be the gateway's own answers, not the recall children's.
+        await_index_saved(gateway.home / "memory_stores" / args.store / "memory.db.index")
     shapes = args.shapes.split(",")
     for shape in shapes:
         for level in levels:
@@ -400,12 +570,15 @@ def _measure(client, slots, tool, args, levels, work, report) -> None:
             if shape == "one-server" and level == 1 and "per-session" in shapes:
                 continue
             rows: list[dict[str, Any]] = []
+            children_before = _recall_children(gateway.proc.pid)
+            fallbacks_before = _gateway_answered(gateway.home / "gateway.log")
             # At least 20 single calls, so the single-call p95 the ratios divide by
             # is not the maximum of a handful.
             rounds = max(args.rounds, -(-20 // level)) if level == 1 else args.rounds
             for number in range(rounds):
                 tag = f"{tool}-{shape}-{level}-{number}"
-                rows.extend(_round(client, slots, tool, shape, level, work, tag))
+                rows.extend(_round(client, slots, tool, shape, level, work, tag, asked))
+                asked += level
             ms = [row["ms"] for row in rows]
             line = {
                 "tool": tool,
@@ -420,6 +593,27 @@ def _measure(client, slots, tool, args, levels, work, report) -> None:
                 "late_ms_max": round(max(row.get("late_ms", 0.0) for row in rows)),
                 "load1": round(os.getloadavg()[0], 1),
             }
+            if tool == "local_knowledge_search":
+                # Only this tool says when it answered from keywords alone.
+                line["keyword_only"] = sum(bool(row.get("keyword_only")) for row in rows)
+            if tool == "memory_recall":
+                for key in ("words_only", "words_only_est", "recall_empty"):
+                    line[key] = sum(bool(row.get(key)) for row in rows)
+            if tool == "learn_add":
+                # Counted right after the level's last round; the repair sweep may
+                # already have filled a few.
+                line["no_vector"] = saved_without_vector(
+                    gateway.home / "memory_stores", f"[{tool}-{shape}-{level}-"
+                )
+            if tool == "memory_recall":
+                # Which path answered: CPU the recall children spent in these rounds,
+                # and the recalls the gateway log says it answered for a failed child.
+                children, cpu = _recall_children(gateway.proc.pid)
+                line["recall_children"] = [children_before[0], children]
+                line["recall_child_cpu_s"] = round(cpu - children_before[1], 2)
+                line["recall_gateway_fallbacks"] = (
+                    _gateway_answered(gateway.home / "gateway.log") - fallbacks_before
+                )
             report["rows"].append(line)
             print(json.dumps(line), flush=True)
 

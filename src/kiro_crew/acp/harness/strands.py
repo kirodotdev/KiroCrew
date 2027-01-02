@@ -72,7 +72,9 @@ from kiro_crew.acp.harness.strands_presets import (
     strands_preset_flags,
 )
 from kiro_crew.acp.harness.strands_project_pin import project_pin_issue
+from kiro_crew.acp.mcp_relay_note import NOTES_ENV
 from kiro_crew.acp.mcp_startable import PrunedServer, prune_unstartable
+from kiro_crew.acp.mcp_tool_relay import RELAY_MODULE
 from kiro_crew.acp.transport_errors import AcpError, AcpToolGateUnroutable
 from kiro_crew.acp.transport_framing import write_frames_blocking
 from kiro_crew.agent_sdk.backends import (
@@ -123,7 +125,7 @@ __all__ = [
 
 #: The SHA-256 of the shipped gate module, LF line endings. A copy with other bytes is
 #: never loaded.
-STRANDS_GATE_SHA256 = "663a4a5d13e156b73e29ac93f3bdd6b707db43976c5fb9372e8a299ba240f1d1"
+STRANDS_GATE_SHA256 = "6ef2866fcdb857bf8e9a8975e0ec22483edd42d5e6b90c2bc9a2b9a666e09505"
 
 #: What the gate module names itself in its load marker; the routing table's probe.
 STRANDS_GATE_NAME = "kiro-crew-strands-gate"
@@ -824,6 +826,9 @@ def strands_mcp_config(elements: list[Any]) -> dict[str, Any] | None:
             for pair in element.get("env") or []
             if isinstance(pair, dict) and isinstance(pair.get("name"), str)
         }
+        if isinstance(args, list) and RELAY_MODULE in args:
+            # The CLI passes a server few of its own variables, and fills this in from them.
+            env[NOTES_ENV] = f"${{{NOTES_ENV}}}"
         servers[name] = {
             "command": command,
             "args": [str(arg) for arg in args] if isinstance(args, list) else [],
@@ -989,6 +994,7 @@ def _strands_node_choice(
         cwd=session._spawn_work_dir,
         wrap=wrap,
         label="The Strands CLI",
+        pathext=env.get("PATHEXT", ""),
     )
 
 
@@ -1518,7 +1524,7 @@ class StrandsLaunch(ProcessAdapter):
         # Node by directory), with each ``node --version`` confined in the session's
         # sandbox. A Node that meets the floor beside the install or later on PATH
         # runs the script by path, otherwise a refusal names the Node found and the
-        # floor. Windows' ``strands.cmd`` picks its own.
+        # floor. On Windows it is the Node npm's ``strands.cmd`` would run, by path.
         choice = await asyncio.to_thread(
             _strands_node_choice,
             session,

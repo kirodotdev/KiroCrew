@@ -7,6 +7,8 @@ Covers:
   base's recorded "no result cache" default still holds
 - a different loader is a different catalog and never joins
 - readers of different projects serialize on the one global assembly lock
+- a project the build does not read, such as a Bot's own folder, shares the
+  projectless scan, and its rows are the projectless ones
 - no module owes the catalog an invalidation: no invalidator exists to call
 
 Every test stubs the two expensive collaborators (the edition capability manager
@@ -17,7 +19,9 @@ asserted by the assembler NOT running rather than by a latency measurement.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import os
 import threading
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -32,7 +36,17 @@ from aiohttp.test_utils import TestClient, TestServer
 # this fix under unrelated reformatting.
 from test_skill_browser import _make_app, _write_skill  # type: ignore[import-not-found]
 
+from kiro_crew import skill_trust
 from kiro_crew.dashboard.handlers import prompts
+from kiro_crew.testing.links import make_dir_link
+from kiro_crew.testing.wait import async_wait_until, await_until, default_timeout
+
+#: A folder can share the projectless scan only where a project tree can be walked
+#: without following a link; elsewhere every project keeps its own key.
+_SHARING_PLATFORM = pytest.mark.skipif(
+    not skill_trust.project_skill_traversal_supported(),
+    reason="no-follow project traversal is unsupported on this platform",
+)
 
 
 @pytest.fixture(autouse=True)
@@ -90,6 +104,38 @@ def loader():
     return object()
 
 
+@pytest.fixture
+def agents_dir(tmp_path, monkeypatch):
+    """An empty agents directory the catalog reads, for a test to add specs to."""
+    from kiro_crew.config import paths
+
+    directory = tmp_path / "kiro" / "agents"
+    directory.mkdir(parents=True)
+    monkeypatch.setattr(paths, "_agents_dir_override", lambda: directory)
+    return directory
+
+
+def _project_with_skills(root: Path, name: str) -> Path:
+    """A project whose own ``.kiro/skills`` folder the catalog lists, so it has its own key."""
+    project = root / name
+    (project / ".kiro" / "skills").mkdir(parents=True)
+    return project
+
+
+async def _drain(readers: asyncio.Future) -> None:
+    """Let released readers end on a slice of the lost-run bound, the share the wait
+    helpers give a task's cleanup, so a failed wait plus this drain, or the bounded read
+    after it, stays inside the test's timeout and fails by name. A reader's own error is
+    left for that read to raise."""
+    with contextlib.suppress(Exception):
+        await await_until(
+            readers,
+            # flake-ok: a cleanup slice of the lost-run bound, never a second whole bound
+            timeout=default_timeout() / 8,
+            what="the released readers",
+        )
+
+
 class TestSkillsCatalogSingleFlight:
     """Concurrent readers must share one assembly.
 
@@ -100,7 +146,7 @@ class TestSkillsCatalogSingleFlight:
 
     @pytest.mark.asyncio
     async def test_concurrent_misses_coalesce_into_one_assembly(
-        self, stub_assembly, loader, monkeypatch
+        self, stub_assembly, loader, monkeypatch, tmp_path, agents_dir
     ):
         # The contract is "readers that arrive WHILE an assembly is in flight share
         # it", so the assembly must still be in flight when they arrive. The
@@ -121,21 +167,23 @@ class TestSkillsCatalogSingleFlight:
             return counting(skills, package_skills, project_dir)
 
         monkeypatch.setattr(prompts, "collect_skills_blocking", _gated)
-        key = (loader, str(Path("/proj/a")))
+        project = _project_with_skills(tmp_path, "a")
+        key = (loader, str(project))
 
-        burst = asyncio.gather(
-            *[prompts._assemble_skills_catalog(loader, Path("/proj/a")) for _ in range(8)]
+        burst = asyncio.ensure_future(
+            asyncio.gather(*[prompts._assemble_skills_catalog(loader, project) for _ in range(8)])
         )
-        for _ in range(10_000):
-            if prompts._catalog_waiters.get(key) == 8:
-                break
-            await asyncio.sleep(0)
-        else:
+        try:
+            # Each reader settles its key on the key-check pool first, so count
+            # until all eight queue rather than for a number of loop turns.
+            await async_wait_until(
+                lambda: prompts._catalog_waiters.get(key) == 8,
+                describe=lambda: f"readers queued: {prompts._catalog_waiters.get(key)}",
+            )
+        finally:
             gate.set()
-            await burst
-            pytest.fail("the eight readers never all queued behind the leader")
-        gate.set()
-        results = await burst
+            await _drain(burst)
+        results = await await_until(burst, what="the released catalog readers")
 
         assert stub_assembly["n"] == 1, (
             "each concurrent reader assembled its own catalog; without coalescing the "
@@ -161,27 +209,36 @@ class TestSkillsCatalogSingleFlight:
         assert not prompts._catalog_waiters, "waiter bookkeeping leaked"
 
     @pytest.mark.asyncio
-    async def test_different_keys_assemble_in_parallel(self, monkeypatch, loader):
+    async def test_different_keys_assemble_in_parallel(
+        self, monkeypatch, loader, tmp_path, agents_dir
+    ):
         """Two projects hold DIFFERENT assembly locks, so neither waits on the other.
 
         Coalescing is per key: it must not turn unrelated catalogs into a queue.
         Assembly is not reliably sub-second, so a shared lock would give a
         multi-project burst worse tail latency than the base's parallel scans. If a
-        single global lock is ever reintroduced, this fails.
+        single global lock is ever reintroduced, this fails. Each project has its
+        own skills folder, so their catalogs really differ.
         """
         overlap = {"now": 0, "max": 0}
+        both_in = asyncio.Event()
 
         async def _assemble(skills, project_dir):
             overlap["now"] += 1
             overlap["max"] = max(overlap["max"], overlap["now"])
-            await asyncio.sleep(0)
+            if overlap["now"] == 2:
+                both_in.set()
+            # Each reader reaches the assembly after its own project check, so hold
+            # the first one in it until the second arrives, or a bound passes.
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(both_in.wait(), timeout=30)
             overlap["now"] -= 1
             return [{"name": str(project_dir)}]
 
         monkeypatch.setattr(prompts, "_assemble_skills_catalog_uncached", _assemble)
         await asyncio.gather(
-            prompts._assemble_skills_catalog(loader, Path("/proj/a")),
-            prompts._assemble_skills_catalog(loader, Path("/proj/b")),
+            prompts._assemble_skills_catalog(loader, _project_with_skills(tmp_path, "a")),
+            prompts._assemble_skills_catalog(loader, _project_with_skills(tmp_path, "b")),
         )
         assert overlap["max"] == 2, (
             "two different projects did not assemble concurrently, so they are "
@@ -221,6 +278,278 @@ class TestSkillsCatalogSingleFlight:
             "loader, so it received rows for a catalog it never asked for"
         )
         assert results[0] is not results[1], "two distinct loaders were served the same object"
+
+
+class TestProjectsTheCatalogDoesNotReadShareOneScan:
+    """A project the build would not read lists what a projectless chat lists.
+
+    Each Bot works in its own folder, so a person clicking down their Bots asks for
+    one catalog per Bot. Such folders share the projectless scan; a project the
+    build does read keeps its own key, so no chat is served another's rows.
+    """
+
+    @_SHARING_PLATFORM
+    @pytest.mark.asyncio
+    async def test_bot_folders_opened_together_share_one_scan(
+        self, stub_assembly, loader, monkeypatch, tmp_path, agents_dir
+    ):
+        gate = threading.Event()
+        asked: list[object] = []
+        counting = prompts.collect_skills_blocking
+
+        def _gated(skills, package_skills, project_dir):
+            asked.append(project_dir)
+            if not gate.wait(10):
+                raise TimeoutError("the test never released the scan")
+            return counting(skills, package_skills, project_dir)
+
+        monkeypatch.setattr(prompts, "collect_skills_blocking", _gated)
+        folders = []
+        for i in range(8):
+            folder = tmp_path / f"workspace-member-bot-{i}"
+            folder.mkdir()
+            folders.append(folder)
+        burst = asyncio.ensure_future(
+            asyncio.gather(*[prompts._assemble_skills_catalog(loader, f) for f in folders])
+        )
+        try:
+            # Every reader in, under whatever key it took, before the scan may end.
+            await async_wait_until(
+                lambda: sum(prompts._catalog_waiters.values()) == len(folders),
+                describe=lambda: f"waiters {prompts._catalog_waiters}",
+            )
+        finally:
+            gate.set()
+            await _drain(burst)
+        results = await await_until(burst, what="the released catalog readers")
+
+        assert stub_assembly["n"] == 1, (
+            f"{len(folders)} Bot folders that add no skill ran {stub_assembly['n']} scans; "
+            "each Bot's open pays a whole catalog build again"
+        )
+        assert asked == [None], f"the shared scan was asked for {asked}, not the projectless one"
+        assert all(r is results[0] for r in results)
+
+    @pytest.mark.asyncio
+    async def test_a_project_with_its_own_skills_keeps_its_own_scan(
+        self, stub_assembly, loader, tmp_path, agents_dir
+    ):
+        project = _project_with_skills(tmp_path, "repo")
+        rows = await prompts._assemble_skills_catalog(loader, project)
+        assert rows[0]["key"] == f"skill-for-{project}", "a project's own skills were left out"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "resource",
+        ["skill://.kiro/skills/*/SKILL.md", "skill://{project}/notes/*/SKILL.md"],
+        ids=["relative", "inside"],
+    )
+    async def test_a_mapping_anchored_in_the_project_keeps_its_own_scan(
+        self, stub_assembly, loader, tmp_path, agents_dir, resource
+    ):
+        project = tmp_path / "repo"
+        project.mkdir()
+        spec = {"name": "mapper", "resources": [resource.format(project=project)]}
+        (agents_dir / "mapper.json").write_text(json.dumps(spec))
+        rows = await prompts._assemble_skills_catalog(loader, project)
+        assert (
+            rows[0]["key"] == f"skill-for-{project}"
+        ), "an agent mapping that resolves inside the project was matched without it"
+
+
+class TestTheProjectlessRowsAreTheProjectsOwn:
+    """The rows the shared key serves equal the ones the project's own build gives."""
+
+    @pytest.fixture
+    def home(self, tmp_path, monkeypatch, agents_dir):
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.delenv("KIROCREW_HOME", raising=False)
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        crew = tmp_path / ".kiro" / "crew" / "skills"
+        _write_skill(crew, "crew-one")
+        _write_skill(crew / "group", "crew-two")
+        _write_skill(tmp_path / ".kiro" / "skills", "user-one")
+        _write_skill(tmp_path / "elsewhere", "linked")
+        make_dir_link(tmp_path / ".kiro" / "skills" / "linked", tmp_path / "elsewhere" / "linked")
+        mappings = {
+            "home-mapper": ["skill://~/.kiro/skills/user-one/SKILL.md"],
+            "abs-mapper": [f"skill://{tmp_path}/elsewhere/*/SKILL.md"],
+            "crew-mapper": ["skill://~/.kiro/crew/skills/**/SKILL.md"],
+        }
+        for name, resources in mappings.items():
+            (agents_dir / f"{name}.json").write_text(
+                json.dumps({"name": name, "resources": resources})
+            )
+        return tmp_path
+
+    @_SHARING_PLATFORM
+    def test_a_bot_folder_lists_exactly_the_projectless_rows(self, home):
+        from kiro_crew.dashboard.handlers._shared import (
+            collect_skills_blocking,
+            project_adds_no_skills,
+        )
+        from kiro_crew.skills import SkillsLoader
+
+        bot_folder = home / ".kiro" / "crew" / "workspace-member-bot"
+        # What a Bot's folder holds besides skills: an agent of its own and skill-shaped
+        # files outside .kiro/skills. The build reads none of them, so a build that
+        # starts to read one changes these rows and fails here.
+        (bot_folder / ".kiro" / "agents").mkdir(parents=True)
+        (bot_folder / ".kiro" / "agents" / "bot-agent.json").write_text(
+            json.dumps(
+                {"name": "bot-agent", "resources": ["skill://~/.kiro/skills/user-one/SKILL.md"]}
+            )
+        )
+        _write_skill(bot_folder / "notes", "loose")
+        _write_skill(bot_folder / ".kiro" / "steering", "steered")
+        loader = SkillsLoader(install_builtins=False)
+
+        assert project_adds_no_skills(bot_folder)
+        rows = collect_skills_blocking(loader, [], bot_folder)
+        assert rows == collect_skills_blocking(loader, [], None)
+        assert {"crew-one", "user-one", "linked"} <= {row["name"] for row in rows}
+        credited = {row["name"]: row["loaded_by_agents"] for row in rows}
+        assert credited["user-one"] == ["home-mapper"], credited
+
+    @_SHARING_PLATFORM
+    def test_a_folder_the_build_reads_is_not_shared(self, home, agents_dir):
+        from kiro_crew.dashboard.handlers._shared import project_adds_no_skills
+
+        repo = _project_with_skills(home, "repo")
+        assert not project_adds_no_skills(repo), "a project's own skills folder was ignored"
+        spelled = Path("~") / "repo"
+        assert not project_adds_no_skills(spelled), "a path the build expands was read as spelled"
+        plain = home / "plain"
+        plain.mkdir()
+        assert project_adds_no_skills(plain)
+        linked = home / "linked"
+        linked.mkdir()
+        make_dir_link(linked / ".kiro", home / "elsewhere")
+        assert not project_adds_no_skills(linked), "a linked .kiro was looked through"
+        (agents_dir / "sibling.json").write_text(
+            json.dumps({"name": "sibling", "resources": [f"skill://{home}/plain-two/*/SKILL.md"]})
+        )
+        assert project_adds_no_skills(plain), "a mapping into a sibling folder was read as inside"
+        (agents_dir / "relative.json").write_text(
+            json.dumps({"name": "relative", "resources": ["skill://.kiro/skills/*/SKILL.md"]})
+        )
+        assert not project_adds_no_skills(plain), "a workspace-relative mapping was ignored"
+
+    def test_an_unsupported_platform_never_touches_the_project(self, monkeypatch, tmp_path):
+        from kiro_crew.dashboard.handlers._shared import project_adds_no_skills
+
+        project = tmp_path / "network-project"
+        touched: list[str] = []
+
+        class RecordedProject:
+            # Stands in for the project path and records each time the check spells
+            # it, joins under it or calls a Path method on it. A filesystem call needs
+            # one of those, on every platform, and no os function is patched.
+            def __fspath__(self) -> str:
+                touched.append("fspath")
+                return os.fspath(project)
+
+            def __str__(self) -> str:
+                touched.append("str")
+                return str(project)
+
+            def __truediv__(self, name):
+                touched.append(f"/ {name}")
+                return project / name
+
+            def __getattr__(self, name):
+                touched.append(name)
+                return getattr(project, name)
+
+        monkeypatch.setattr(skill_trust, "project_skill_traversal_supported", lambda: False)
+
+        assert not project_adds_no_skills(RecordedProject())
+        assert touched == [], f"the check used the project path: {touched}"
+
+
+@pytest.mark.asyncio
+async def test_the_first_skill_list_read_builds_its_pools_off_the_event_loop(
+    stub_assembly, loader, monkeypatch, tmp_path
+):
+    from kiro_crew import skill_list_pool
+
+    event_loop_thread = threading.get_ident()
+    built_on: list[tuple[int, str]] = []
+    real_pool = skill_list_pool.EnqueueOnlyThreadPoolExecutor
+
+    def recording_pool(*args, **kwargs):
+        built_on.append((threading.get_ident(), threading.current_thread().name))
+        return real_pool(*args, **kwargs)
+
+    monkeypatch.setattr(skill_list_pool, "_pool", None)
+    monkeypatch.setattr(skill_list_pool, "_key_pool", None)
+    monkeypatch.setattr(skill_list_pool, "EnqueueOnlyThreadPoolExecutor", recording_pool)
+    try:
+        await prompts._assemble_skills_catalog(loader, tmp_path / "workspace-member-bot")
+    finally:
+        for pool in (skill_list_pool._pool, skill_list_pool._key_pool):
+            if pool is not None:
+                pool.shutdown(wait=True, cancel_futures=True)
+
+    assert len(built_on) == 2, f"pools built: {len(built_on)} (the build's and the key check's)"
+    assert all(thread_id != event_loop_thread for thread_id, _ in built_on)
+    assert all(
+        not name.startswith("mc-subproc") for _, name in built_on
+    ), f"pools built on subprocess teardown workers: {built_on}"
+
+
+@pytest.mark.asyncio
+async def test_a_reader_during_a_cold_pool_build_takes_no_worker_of_its_own(monkeypatch):
+    """Bots opened at once on a cold gateway: one default-executor job builds the pool, and
+    the readers that come during it wait on the loop."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from kiro_crew import skill_list_pool
+
+    jobs: list[object] = []
+
+    class CountingExecutor(ThreadPoolExecutor):
+        def submit(self, fn, /, *args, **kwargs):
+            jobs.append(fn)
+            return super().submit(fn, *args, **kwargs)
+
+    released = threading.Event()
+    real_build = skill_list_pool.skill_key_executor
+
+    def held_build():
+        if not released.wait(default_timeout()):
+            raise TimeoutError("the test never released the pool build")
+        return real_build()
+
+    asyncio.get_running_loop().set_default_executor(CountingExecutor(max_workers=2))
+    monkeypatch.setattr(skill_list_pool, "_key_pool", None)
+    monkeypatch.setattr(skill_list_pool, "skill_key_executor", held_build)
+    second_in = asyncio.Event()
+
+    async def second_reader():
+        second_in.set()
+        return await skill_list_pool.skill_key_pool_off_loop()
+
+    first = asyncio.ensure_future(skill_list_pool.skill_key_pool_off_loop())
+    second = None
+    try:
+        await async_wait_until(lambda: len(jobs) == 1, describe=lambda: f"jobs: {len(jobs)}")
+        second = asyncio.ensure_future(second_reader())
+        # Set at the second reader's first step, which runs to its first wait: a reader
+        # that would take a worker has submitted its job by the time this returns.
+        await await_until(second_in, what="the second reader's first step")
+        jobs_during_build = len(jobs)
+    finally:
+        released.set()
+    readers = asyncio.gather(*(r for r in (first, second) if r is not None))
+    pools = await await_until(readers, what="the readers of the released build")
+    pools[0].shutdown(wait=True, cancel_futures=True)
+
+    assert jobs_during_build == 1, (
+        f"a reader that came during the pool build took a worker of its own: "
+        f"{jobs_during_build} default-executor jobs for one build"
+    )
+    assert pools[0] is pools[1]
 
 
 class TestCrossAgentIsolationEndToEnd:

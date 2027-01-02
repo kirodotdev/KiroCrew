@@ -49,7 +49,7 @@ def anchor_write_allowlist(patterns: Any, cwd: str) -> tuple[str, ...]:
     String work only: nothing here touches the filesystem, because it runs on the
     event loop at session start and on a mode switch. Symlinks in an entry's
     directory part are resolved by the gate, and only for a write that is not
-    covered without them (``gate_tiers._write_target_uncovered``).
+    covered without them (``gate_spec_tiers._write_target_uncovered``).
     """
     from kiro_crew.platform import allowed_paths
 

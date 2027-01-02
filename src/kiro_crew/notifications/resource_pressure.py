@@ -35,6 +35,12 @@ Episode model (the dedupe/hysteresis core, kept pure for testability):
 * Hysteresis falls out of the model: critical↔tight oscillation re-alerts
   nothing because an episode only ends at ample.
 
+On macOS the kernel's own pressure level stands in for the posture in the episode
+(:func:`~kiro_crew.resource_status_advice.bell_posture`), while it can be read: available
+memory reads low on a small Mac that is not short of it. Such a note names the level and
+prints no GB figure. The guard, the sampling cadence and the conductor wake below keep
+the figure.
+
 A note names the memory its figure measured. When the agent slice's ceiling is
 the tighter reading (``ResourceStatus.agent_ceiling``), the note says "Agent
 memory" and adds the host's own figure, which is what the dashboard's memory
@@ -62,7 +68,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Mapping
 from typing import TYPE_CHECKING, Callable
 
 from kiro_crew import platform_compat
@@ -85,6 +91,7 @@ from kiro_crew.resource_status import (
     temp_headroom,
     temp_roots,
 )
+from kiro_crew.resource_status_advice import advised_level, bell_posture
 from kiro_crew.resource_status_agent_ceiling import gb_text
 from kiro_crew.sandbox import check_agents_slice_pressure, reclaim_agents_slice_page_cache
 
@@ -198,17 +205,22 @@ def worker_growth() -> dict[str, tuple[str, float, float, float]]:
 
 
 def growth_steps(
-    rss_mb: "Mapping[str, float]", host_total_mb: float, level: str | None, now: float
+    rss_mb: "Mapping[str, float]",
+    host_total_mb: float,
+    level: str | None,
+    now: float,
+    unmeasured: "Collection[str]" = (),
 ) -> list[str]:
     """Advance every session's growth marks by one watchdog reading; the keys that stepped.
 
     A first sight sets the mark and wakes nobody unless the tree already holds
     the share. The share wake re-arms only below :data:`WORKER_SHARE_REARM`, so a
-    tree sitting on the line wakes once.
+    tree sitting on the line wakes once. A session in *unmeasured* keeps its marks as
+    they were: no size was read for it, which says nothing about its tree.
     """
     global _worker_growth, _session_marks
-    growth = {key: value for key, value in _worker_growth.items() if key in rss_mb}
-    marks: dict[str, tuple[float, bool]] = {}
+    growth = {k: v for k, v in _worker_growth.items() if k in rss_mb or k in unmeasured}
+    marks = {key: mark for key, mark in _session_marks.items() if key in unmeasured}
     stepped: list[str] = []
     pressed = level in WORSEN_STEPS
     for key, size in rss_mb.items():
@@ -230,7 +242,7 @@ def growth_steps(
 
 
 def note_watchdog_sizes(
-    sessions: "Iterable[tuple[str, int, object]]", rss_by_pid: "Mapping[int, int]"
+    sessions: "Collection[tuple[str, int, object]]", rss_by_pid: "Mapping[int, int]"
 ) -> None:
     """Hand one cleanup-watchdog tick's tree sizes to the worker growth wake.
 
@@ -247,13 +259,14 @@ def note_watchdog_sizes(
             for key, pid, _session in sessions
             if pid in rss_by_pid and RUNTIME_OWNERSHIP.leases_on_pid(pid) <= 1
         }
+        unmeasured = [key for key, pid, _session in sessions if pid not in rss_by_pid]
     except Exception:
         logger.debug("worker growth sizes could not be read", exc_info=True)
         return
-    note_session_rss(sizes)
+    note_session_rss(sizes, unmeasured)
 
 
-def note_session_rss(rss_mb: "Mapping[str, float]") -> None:
+def note_session_rss(rss_mb: "Mapping[str, float]", unmeasured: "Collection[str]" = ()) -> None:
     """One cleanup-watchdog reading of each own-runtime session's tree, in MB.
 
     Called from ``SessionCleanup._rss_threshold_check`` with the sizes it already
@@ -272,7 +285,11 @@ def note_session_rss(rss_mb: "Mapping[str, float]") -> None:
         for key, size in rss_mb.items():
             folded.setdefault(ledger_key(key), float(size))
         stepped = growth_steps(
-            folded, float(host_total_mib()), posture[0] if posture else None, time.time()
+            folded,
+            float(host_total_mib()),
+            posture[0] if posture else None,
+            time.time(),
+            {ledger_key(key) for key in unmeasured},
         )
         if stepped:
             _pull_watching_conductors()
@@ -393,10 +410,20 @@ def _pull_watching_conductors() -> None:
         logger.debug("posture-change wake could not be scheduled", exc_info=True)
 
 
+def _level_decided(status: ResourceStatus) -> bool:
+    """Whether the macOS pressure level decides *status*'s notes, not the GB figure."""
+    return status.memory_pressure_level is not None
+
+
 def _fmt_load(status: ResourceStatus) -> str:
     if status.load_per_cpu is None:
         return ""
     return f", load {status.load_per_cpu}/core"
+
+
+def _note_meta(status: ResourceStatus) -> dict[str, object]:
+    posture = bell_posture(status) if _level_decided(status) else status.posture
+    return {"posture": posture, "available_gb": status.available_gb}
 
 
 def _agent_ceiling_context(status: ResourceStatus) -> str:
@@ -519,6 +546,11 @@ class ResourcePressureNotifier:
         # Publishes the guard's inputs for the loop watchdog's off-loop step, on the
         # loop, every sample (``session_memory_guard_hold.publish``). None until wired.
         self.guard_inputs: Callable[[ResourceStatus], None] | None = None
+        # ``session_pressure_recycle.observe``, after the guard hand-off; ``guard`` is
+        # what that hand-off returned this sample, or None. None until wired.
+        self.pressure_recycle: (
+            Callable[[ResourceStatus, bool | None, float | None, object], None] | None
+        ) = None
         # Free memory (GB) and worst disk free space (%) the next step is measured
         # from: the reading at the last posture wake, never raised by a recovery.
         self._worsen_ref: tuple[float, float | None] = (0.0, None)
@@ -615,7 +647,7 @@ class ResourcePressureNotifier:
             self._view_share = stall_share(self._view_base, reading)
             self._view_base = reading
             if (
-                status.posture in (POSTURE_TIGHT, POSTURE_CRITICAL)
+                bell_posture(status) in (POSTURE_TIGHT, POSTURE_CRITICAL)
                 and not self._hint_inflight
                 and (
                     self._hint_read_at is None
@@ -664,6 +696,7 @@ class ResourcePressureNotifier:
             psi_for_fall = self._fall_rate
             self._fall_rate = None
             self._maybe_guard(status, trigger, fall_rate=psi_for_fall)
+            self._maybe_pressure_recycle(status, trigger)
         except Exception:
             logger.debug("resource-pressure sample failed", exc_info=True)
 
@@ -691,6 +724,23 @@ class ResourcePressureNotifier:
         self._next_sample = 0.0
         if self._fall_sample is None or self._fall_sample.done():
             self._fall_sample = asyncio.get_running_loop().create_task(self.maybe_sample())
+
+    def fall_continues(self, last: bool = True) -> bool | None:
+        """``MemoryFallWatch.fall_goes_on``: True goes on, False slowed (the pass may
+        retry), None gives up now. On None, or on a False that is the pass's *last*
+        read, the watch is re-armed, so a fall that resumes signals at its next
+        reading instead of after the cool-down.
+
+        Reads procfs, so the guard calls it off the loop. True with no watch
+        running: the guard then acts as it would without this check.
+        """
+        watch = self._fall_watch
+        if watch is None:
+            return True
+        goes = watch.fall_goes_on()
+        if goes is None or (goes is False and last):
+            watch.rearm()
+        return goes
 
     def _deliver_kernel_oom(self) -> None:
         """Hand the kills the probe thread read to ``kernel_oom``. Never raises."""
@@ -855,9 +905,24 @@ class ResourcePressureNotifier:
         except Exception:
             logger.warning("memory guard request failed", exc_info=True)
 
+    def _maybe_pressure_recycle(self, status: ResourceStatus, trigger: str | None) -> None:
+        """Hand every sample to the idle pressure recycle. Never raises."""
+        hook = self.pressure_recycle
+        if hook is None:
+            return
+        stall = self._view_share if self._view_share is not None else self._psi
+        guard = self._guard_pass if trigger is not None else None
+        armed: bool | None = trigger is not None
+        if not armed and self._view_reading is not None and self._view_share is None:
+            armed = None  # the cgroup baseline was only rebuilt: nothing was measured
+        try:
+            hook(status, armed, stall, guard)
+        except Exception:
+            logger.debug("pressure recycle hook failed", exc_info=True)
+
     def observe(self, status: ResourceStatus, now: float) -> None:
-        """Advance the episode state machine with one decision-posture reading."""
-        posture = status.decision_posture
+        """Advance the episode state machine with one bell-posture reading."""
+        posture = bell_posture(status)
         if posture == POSTURE_CRITICAL:
             if self._episode_since is None:
                 self._episode_since = now
@@ -892,7 +957,8 @@ class ResourcePressureNotifier:
                 self._critical_alerted = False
                 self._tight_alerted = False
                 self._alerted_agent_ceiling = False
-                if alerted:
+                # A tier switched off mid-episode ends it with memory still short.
+                if alerted and advised_level(status) is None:
                     self._push_recovery(status, agent_ceiling=agent_ceiling)
         # unknown: non-signal — keep the episode state untouched (see module
         # docstring).
@@ -916,9 +982,11 @@ class ResourcePressureNotifier:
                 channel=CHANNEL,
                 title="Gateway process near its own memory limit",
                 body=(
-                    f"The gateway process has {cap.reading()}; past it the kernel kills "
-                    "the gateway. Agent work runs outside that limit, so stopping agents "
-                    "frees nothing there. Restart the gateway or raise its memory limit."
+                    (
+                        f"The gateway process has {cap.reading()}, and past it the kernel kills "
+                        "the gateway. Stopping agents frees nothing there. Restart the gateway,"
+                        " or raise its memory limit."
+                    )
                 ),
                 group_key="gateway-memory-cap",
                 meta={
@@ -1110,13 +1178,17 @@ class ResourcePressureNotifier:
         self._alerted_agent_ceiling = ceiling is not None
         # The ceiling keeps the host responsive, so only a host-bound reading
         # warns that the host itself may stop answering.
-        if ceiling is None:
-            figure = f"Available memory is down to {status.available_gb:.1f} GB"
+        line = f" (critical threshold {status.critical_gb:g} GB{_fmt_load(status)})"
+        if _level_decided(status):
+            figure = f"macOS reports critical memory pressure{_fmt_load(status)}"
+            risk = "Programs may be killed and the host can become unresponsive"
+        elif ceiling is None:
+            figure = f"Available memory is down to {status.available_gb:.1f} GB{line}"
             risk = "Agent processes may be killed and the host can become unresponsive"
         else:
             figure = (
                 f"Agent processes have {status.available_gb:.1f} GB left under their "
-                f"{gb_text(ceiling.ceiling_gb)} GB memory ceiling"
+                f"{gb_text(ceiling.ceiling_gb)} GB memory ceiling{line}"
             )
             risk = "Agent processes may be killed if their memory keeps growing"
         hint = self._read_sharing_hint()
@@ -1127,14 +1199,13 @@ class ResourcePressureNotifier:
                 priority="critical",
                 title=title,
                 body=(
-                    f"{figure} (critical threshold {status.critical_gb:g} GB"
-                    f"{_fmt_load(status)}).{_agent_ceiling_context(status)} {risk} — "
+                    f"{figure}.{_agent_ceiling_context(status)} {risk} — "
                     "stop or defer heavy work (builds, full test suites, sub-agent "
                     "waves) or free memory now."
                 ),
                 actions=hint.actions() if hint else None,
                 group_key="resource-pressure",
-                meta={"posture": status.posture, "available_gb": status.available_gb},
+                meta=_note_meta(status),
             )
         )
 
@@ -1142,7 +1213,9 @@ class ResourcePressureNotifier:
         minutes = int(sustained_secs // 60)
         ceiling = status.agent_ceiling
         self._alerted_agent_ceiling = ceiling is not None
-        if ceiling is None:
+        if _level_decided(status):
+            figure = f"macOS reports critical memory pressure (tight for ~{minutes} minutes"
+        elif ceiling is None:
             figure = (
                 f"Available memory has stayed at or below {status.pressure_gb:g} GB "
                 f"for ~{minutes} minutes (currently {status.available_gb:.1f} GB free"
@@ -1165,7 +1238,7 @@ class ResourcePressureNotifier:
                 ),
                 actions=hint.actions() if hint else None,
                 group_key="resource-pressure",
-                meta={"posture": status.posture, "available_gb": status.available_gb},
+                meta=_note_meta(status),
             )
         )
 
@@ -1193,16 +1266,20 @@ class ResourcePressureNotifier:
 
     def _push_recovery(self, status: ResourceStatus, *, agent_ceiling: bool = False) -> None:
         subject = "Agent memory" if agent_ceiling else "Host memory"
+        if _level_decided(status):
+            body = f"macOS reports no critical memory pressure{_fmt_load(status)}."
+        else:
+            body = (
+                f"Available memory recovered to {status.available_gb:.1f} GB "
+                f"free{_fmt_load(status)}."
+            )
         self._bus.push(
             NotificationPayload(
                 source="system",
                 channel=CHANNEL,
                 title=f"{subject} pressure resolved",
-                body=(
-                    f"Available memory recovered to {status.available_gb:.1f} GB "
-                    f"free{_fmt_load(status)}."
-                ),
+                body=body,
                 group_key="resource-pressure",
-                meta={"posture": status.posture, "available_gb": status.available_gb},
+                meta=_note_meta(status),
             )
         )

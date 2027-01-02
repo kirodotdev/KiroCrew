@@ -7,9 +7,10 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
-import { bridge, calls, echoSteer, endDesktopAgentPageCase, enter, field, fx, installBridge, mount, openIsland, ready, reply, resetDesktopAgentPageCase, runningStore, sendDispatched, sendFailed, shortcut, SLOT, state, tool, type, userRow, viewIs } from '../../test/desktopAgentPageSetup'
+import { bridge, calls, echoSteer, endDesktopAgentPageCase, enter, field, fx, installBridge, mount, panel, ready, reply, resetDesktopAgentPageCase, runningStore, sendDispatched, sendFailed, shortcut, SLOT, state, tool, type, userRow, viewIs } from '../../test/desktopAgentPageSetup'
 import type { DesktopAgentState } from '../../api/client/browserAndComputerUse'
 import { api, ApiError } from '../../api/client'
+import { editField } from '../../test/editField'
 import { createTestStore, renderWithProviders } from '../../test/helpers'
 import { appendSlotMessage, confirmOptimisticSend, setQuestionCard, syncSlotRunningFromServer } from '../../store/chatSlice'
 import { i18nT } from '../../i18n/t'
@@ -41,15 +42,32 @@ describe('desktop agent panel: sending', () => {
     enter()
     await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledTimes(1))
     expect(calls).toEqual(['summon', 'ask', 'sendTurn'])
-    expect(api.askDesktopAgent).toHaveBeenCalledWith(false)
-    expect(fx.sendTurn).toHaveBeenCalledWith(expect.objectContaining({ message: 'press 3 in Calculator', slot: SLOT, meta: { sendId: 'send-1' } }))
+    // One id names the ask and the message that answers it.
+    expect(api.askDesktopAgent).toHaveBeenCalledWith(false, 'desktop-send-1', undefined)
+    expect(fx.sendTurn).toHaveBeenCalledWith(expect.objectContaining({ message: 'press 3 in Calculator', slot: SLOT, meta: { sendId: 'desktop-send-1' }, typed: 'press 3 in Calculator' }))
     expect(fx.disarmForSend).toHaveBeenCalled()
     await waitFor(() => expect(userRow(view.store)?.meta?.optimistic).toBeUndefined())
-    await openIsland()
+    await viewIs('island')
     expect(field().value).toBe('')
   })
 
-  it('while a send is on its way, Stop is the first control, in the slot beside the words on their way, and it stops', async () => {
+  it('a draft that a new panel brings back does not go as the person\'s own words', async () => {
+    localStorage.setItem(INPUT_MODE_STORAGE_KEY, 'typing')
+    const first = mount(state('idle'))
+    await ready()
+    type('open localhost:5173')
+    act(() => { window.dispatchEvent(new Event('pagehide')) })
+    first.unmount()
+
+    mount(state('idle'))
+    await ready()
+    expect(field().value).toBe('open localhost:5173')
+    enter()
+    await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledTimes(1))
+    expect((fx.sendTurn.mock.calls[0][0] as { typed?: string }).typed).toBeUndefined()
+  })
+
+  it('while a send is on its way, Stop is the first control on the pill, and it stops', async () => {
     let answerAsk: (value: { ok: true; slot: string; session_key: string }) => void = () => {}
     vi.spyOn(api, 'askDesktopAgent').mockImplementation(() => new Promise(resolve => { calls.push('ask'); answerAsk = resolve }))
     // Each face draws a box and the surface its own style's size; the shell
@@ -65,16 +83,16 @@ describe('desktop agent panel: sending', () => {
     await ready()
     type('press 3 in Calculator')
     enter()
-    await viewIs('mark')
+    await viewIs('island')
     const stop = screen.getByTestId('desktop-agent-stop')
     await waitFor(() => expect(stop).toBeVisible())
     expect(stop).toHaveAccessibleName('Stop')
-    expect(screen.getAllByRole('button')[0]).toBe(stop)
+    expect(screen.getByTestId('desktop-agent-island').querySelector('button')).toBe(stop)
     expect(screen.getByTestId('desktop-agent-ring')).toHaveAttribute('data-ring', 'sending')
-    expect(screen.getByTestId('desktop-agent-chip-word')).toHaveTextContent('press 3 in Calculator')
+    expect(screen.getByTestId('desktop-agent-now')).toHaveTextContent('Working')
     fireEvent.click(stop)
     await waitFor(() => expect(api.stopDesktopAgent).toHaveBeenCalledTimes(1))
-    await act(async () => { answerAsk({ ok: true, slot: SLOT, session_key: 'session-1' }) })
+    await act(async () => { answerAsk({ ok: true, slot: SLOT, session_key: 'session-1', stops: 0 }) })
     expect(fx.sendTurn).not.toHaveBeenCalled()
   })
 
@@ -88,10 +106,10 @@ describe('desktop agent panel: sending', () => {
     await viewIs('pill')
     expect(fx.sendTurn).not.toHaveBeenCalled()
     expect(field().value).toBe('again')
-    // The error line widens the pill up to the panel's widest before it wraps.
+    // The error line widens the pill up to its widest before it wraps.
     const notes = screen.getByTestId('desktop-agent-notes')
     expect(notes).toContainElement(screen.getByTestId('desktop-agent-error'))
-    expect(notes).toHaveClass('w-max', 'min-w-59', 'max-w-full')
+    expect(notes).toHaveClass('w-max', 'min-w-[min(272px,var(--da-room-w,272px))]', 'max-w-full')
   })
 
   it('words that pass the narrow field once Send shares its row take the wide face, given back by a refused send included', async () => {
@@ -131,7 +149,7 @@ describe('desktop agent panel: sending', () => {
     await act(async () => { shortcut() })
     expect(api.stopDesktopAgent).toHaveBeenCalledTimes(1)
 
-    await act(async () => { answerAsk({ ok: true, slot: SLOT, session_key: 'session-1' }) })
+    await act(async () => { answerAsk({ ok: true, slot: SLOT, session_key: 'session-1', stops: 0 }) })
     await viewIs('pill')
     expect(fx.sendTurn).not.toHaveBeenCalled()
     expect(api.stopDesktopAgent).toHaveBeenCalledTimes(1)
@@ -219,6 +237,19 @@ describe('desktop agent panel: sending', () => {
     }
   })
 
+  it('a click on a question\'s answer goes to the agent: its ask says that it was clicked', async () => {
+    const view = mount(state('idle'))
+    await ready()
+    act(() => { view.store.dispatch(setQuestionCard({ slot: SLOT, questions: [{ question: 'Which note?', options: [{ label: 'Groceries' }, { label: 'Work' }] }] })) })
+    await viewIs('island')
+    fireEvent.click(screen.getByText('Work'))
+    fireEvent.click(screen.getByText('Submit'))
+    await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledTimes(1))
+    expect(api.askDesktopAgent).toHaveBeenCalledWith(false, 'desktop-send-1', true)
+    // It is the agent's own option, so it does not go as the person's own words.
+    expect((fx.sendTurn.mock.calls[0][0] as { typed?: string }).typed).toBeUndefined()
+  })
+
   it('a question\'s answer the shell would not take live comes back into the field, unsent', async () => {
     installBridge('granted', async report => !report.live)
     const view = mount(state('idle'))
@@ -254,15 +285,14 @@ describe('desktop agent panel: sending', () => {
     expect(screen.queryByText(sendFailed())).toBeNull()
   })
 
-  it('a follow-up opened while its send is out shows none of the run\'s before; its own rows show as they come', async () => {
+  it('a follow-up whose send is out shows nothing of the run before', async () => {
     const view = mount(state('running'), runningStore())
     act(() => {
       view.store.dispatch(appendSlotMessage({ slot: SLOT, message: { role: 'user', content: 'open Notes', cls: 'msg msg-u' } }))
       view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1') }))
       view.store.dispatch(appendSlotMessage({ slot: SLOT, message: reply('The list is open.') }))
     })
-    await openIsland()
-    expect(screen.getByTestId('desktop-agent-step')).toBeInTheDocument()
+    await viewIs('island')
     act(() => {
       view.store.dispatch(syncSlotRunningFromServer({ slot: SLOT, running: false, stopping: false }))
       view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('idle', { run: { state: 'idle', reason: 'done', target_app: '' } }))
@@ -272,40 +302,30 @@ describe('desktop agent panel: sending', () => {
     type('now open Mail')
     enter()
     await waitFor(() => expect(api.askDesktopAgent).toHaveBeenCalled())
-    if (!screen.queryByTestId('desktop-agent-island')) await openIsland()
-    expect(screen.getByTestId('desktop-agent-now')).toBeInTheDocument()
-    expect(screen.queryByTestId('desktop-agent-step')).toBeNull()
+    await waitFor(() => expect(screen.getByTestId('desktop-agent-now')).toHaveTextContent('Working'))
     expect(screen.queryByTestId('desktop-agent-reply')).toBeNull()
-    act(() => { view.store.dispatch(appendSlotMessage({ slot: SLOT, message: { role: 'user', content: 'now open Mail', cls: 'msg msg-u' } })) })
-    act(() => { view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-2') })) })
-    await waitFor(() => expect(screen.getAllByTestId('desktop-agent-step')).toHaveLength(1))
   })
 
   /** A failed State read is read again at once, not after React Query's backoff. */
   const NO_RETRY_WAIT = { retryDelay: 0 }
 
   // No State to update: the panel keeps the chat `ask` readied and the run it
-  // set going, so the rows show and the run has its Stop, here and in the shell.
-  // A read that failed shows its error, and an error during a run opens the
-  // island by itself; one still out leaves the mark, which opens it.
+  // set going, so the run has its Stop, here and in the shell.
   it.each([
-    ['still out', () => new Promise<DesktopAgentState>(() => {}), async () => {}, 'mark', openIsland],
-    ['failed', () => Promise.reject(new Error('down')), () => screen.findByTestId('desktop-agent-state-error'), 'island', async () => {}],
-  ])('a send while the first State read is %s keeps the run stoppable', async (_how, read, readSettled, face, open) => {
+    ['still out', () => new Promise<DesktopAgentState>(() => {}), async () => {}],
+    ['failed', () => Promise.reject(new Error('down')), () => screen.findByTestId('desktop-agent-state-error')],
+  ])('a send while the first State read is %s keeps the run stoppable', async (_how, read, readSettled) => {
     vi.spyOn(api, 'getDesktopAgentState').mockImplementation(read)
     const view = renderWithProviders(<DesktopAgentPage />, { route: '/desktop-agent', queryDefaults: NO_RETRY_WAIT })
     await readSettled()
     type('press 3 in Calculator')
     enter()
     await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledTimes(1))
-    await viewIs(face)
+    await viewIs('island')
     expect(screen.getByTestId('desktop-agent-stop')).toBeInTheDocument()
     await waitFor(() => expect(bridge.reportState).toHaveBeenLastCalledWith(expect.objectContaining({ live: true, listening: false })))
-    await open()
     expect(screen.getByTestId('desktop-agent-now')).toHaveTextContent('Working')
     act(() => { view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1') })) })
-    // The step shows in the list; the head row keeps the status words.
-    await waitFor(() => expect(screen.getByTestId('desktop-agent-step')).toHaveTextContent('Click in Notes'))
     expect(screen.getByTestId('desktop-agent-now')).toHaveTextContent('Working')
     // The shortcut during the run is its Stop, and the State it answers with
     // takes over.
@@ -315,16 +335,16 @@ describe('desktop agent panel: sending', () => {
     expect(bridge.reportState).toHaveBeenLastCalledWith(expect.objectContaining({ live: false, listening: false }))
   })
 
-  it('a late send no turn took, with no State read yet, releases the run `ask` set going', async () => {
+  it('a late send nobody can tell of, with no State read yet, keeps its Stop', async () => {
     vi.spyOn(api, 'getDesktopAgentState').mockRejectedValue(new Error('down'))
     vi.spyOn(api, 'chatSlots').mockResolvedValue([{ key: SLOT, running: false }] as never)
     fx.sendTurn.mockImplementation(async () => { calls.push('sendTurn'); return { status: 'response-late', body: {} } })
     renderWithProviders(<DesktopAgentPage />, { route: '/desktop-agent', queryDefaults: NO_RETRY_WAIT })
     type('scroll down')
     enter()
-    expect(await screen.findByText(sendFailed())).toBeInTheDocument()
-    await waitFor(() => expect(api.stopDesktopAgent).toHaveBeenCalledTimes(1))
-    expect(calls).toEqual(['summon', 'ask', 'sendTurn', 'stop'])
+    expect(await screen.findByTestId('desktop-agent-unconfirmed')).toBeInTheDocument()
+    expect(screen.getByTestId('desktop-agent-stop')).toBeInTheDocument()
+    expect(calls).toEqual(['summon', 'ask', 'sendTurn'])
   })
 
   it('the first State that arrives after such a send is the one the panel shows', async () => {
@@ -332,7 +352,7 @@ describe('desktop agent panel: sending', () => {
     const view = renderWithProviders(<DesktopAgentPage />, { route: '/desktop-agent' })
     type('press 3 in Calculator')
     enter()
-    await viewIs('mark')
+    await viewIs('island')
     act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('idle', { run: { state: 'idle', reason: 'done', target_app: '' } })) })
     await waitFor(() => expect(screen.queryByTestId('desktop-agent-stop')).toBeNull())
     expect(api.stopDesktopAgent).not.toHaveBeenCalled()
@@ -340,8 +360,7 @@ describe('desktop agent panel: sending', () => {
 
   it('the field steers into the run\'s turn while it runs, so the person can guide it', async () => {
     mount(state('running'), runningStore())
-    await viewIs('mark')
-    await openIsland()
+    await viewIs('island')
     type('use the second window')
     enter()
     await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledWith({ slot: SLOT, message: 'use the second window', steer: true, meta: { sendId: expect.any(String) } }))
@@ -395,7 +414,7 @@ describe('desktop agent panel: sending', () => {
     mount(state('running', { speak_replies: true }))
     // Still on after the Stop, so only the Stop itself can end the reading.
     vi.spyOn(api, 'stopDesktopAgent').mockResolvedValue(state('stopped', { speak_replies: true }))
-    await viewIs('mark')
+    await viewIs('island')
     fireEvent.click(screen.getByTestId('desktop-agent-stop'))
     await waitFor(() => expect(api.stopDesktopAgent).toHaveBeenCalledTimes(1))
     expect(fx.stopSpeaking).toHaveBeenCalledTimes(1)
@@ -419,7 +438,7 @@ describe('desktop agent panel: each send receipt', () => {
     const view = await sendWith({ status: 'dispatched' })
     await waitFor(() => expect(userRow(view.store)?.meta?.optimistic).toBeUndefined())
     expect(userRow(view.store)?.content).toBe('scroll down')
-    await viewIs('mark')
+    await viewIs('island')
     expect(api.stopDesktopAgent).not.toHaveBeenCalled()
     expect(screen.queryByTestId('desktop-agent-error')).toBeNull()
   })
@@ -433,21 +452,36 @@ describe('desktop agent panel: each send receipt', () => {
 
   it('unknown: nothing is undone and nothing comes back', async () => {
     const view = await sendWith({ status: 'unknown' })
-    await waitFor(() => expect(screen.getByTestId('desktop-agent-panel')).toHaveAttribute('data-view', 'mark'))
+    await waitFor(() => expect(screen.getByTestId('desktop-agent-panel')).toHaveAttribute('data-view', 'island'))
     expect(userRow(view.store)?.meta?.optimistic).toBe(true)
     expect(api.stopDesktopAgent).not.toHaveBeenCalled()
-    await openIsland()
+    await viewIs('island')
     expect(field().value).toBe('')
     expect(screen.queryByTestId('desktop-agent-error')).toBeNull()
   })
 
   it.each([
+    ['', 'desktopAgent.panel.not_taken'],
+    ['editor', 'desktopAgent.panel.not_taken_editor'],
+    ['stopping', 'desktopAgent.panel.not_taken_stopping'],
+    ['paused', 'desktopAgent.panel.not_taken_paused'],
+    ['sign_in', 'desktopAgent.panel.not_taken_sign_in'],
+  ])('refused by a chat that would keep them for later (%s): the words come back with the reason', async (why, key) => {
+    const view = await sendWith({ status: 'refused', reason: 'English of the gateway', body: { code: 'desktop_agent_not_taken', why } })
+    expect(await screen.findByText(i18nT(key))).toBeInTheDocument()
+    expect(api.stopDesktopAgent).not.toHaveBeenCalled()
+    expect(userRow(view.store)).toBeUndefined()
+    await viewIs('pill')
+    expect(field().value).toBe('scroll down')
+  })
+
+  it.each([
     ['refused', { status: 'refused', reason: 'Session is gone' }, () => 'Session is gone'],
     ['transport-error', { status: 'transport-error' }, sendFailed],
-  ])('%s: the words come back, the run is released with one stop', async (_name, receipt, message) => {
+  ])('%s: the words come back, and there is no run to stop', async (_name, receipt, message) => {
     const view = await sendWith(receipt)
     expect(await screen.findByText(message())).toBeInTheDocument()
-    await waitFor(() => expect(api.stopDesktopAgent).toHaveBeenCalledTimes(1))
+    expect(api.stopDesktopAgent).not.toHaveBeenCalled()
     expect(userRow(view.store)).toBeUndefined()
     await viewIs('pill')
     expect(field().value).toBe('scroll down')
@@ -525,43 +559,25 @@ describe('desktop agent panel: each send receipt', () => {
       return { status: 'response-late', body: {} }
     })
     const view = mount(state('idle'))
-    echo = () => { view.store.dispatch(confirmOptimisticSend({ slot: SLOT, sendId: 'send-1' })) }
+    echo = () => { view.store.dispatch(confirmOptimisticSend({ slot: SLOT, sendId: 'desktop-send-1' })) }
     await ready()
     type('scroll down')
     enter()
     await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledTimes(1))
-    await viewIs('mark')
+    await viewIs('island')
     expect(slots).not.toHaveBeenCalled()
     expect(unconfirmedLine()).toBeNull()
     expect(api.stopDesktopAgent).not.toHaveBeenCalled()
-    await openIsland()
+    await viewIs('island')
     expect(field().value).toBe('')
   })
 
-  it('response-late, then no turn: the hold is released with one stop, and nothing is sent again', async () => {
-    vi.spyOn(api, 'chatSlots').mockResolvedValue([{ key: SLOT, running: false }] as never)
-    fx.sendTurn.mockImplementation(async () => { calls.push('sendTurn'); return { status: 'response-late', body: {} } })
-    const view = mount(state('idle'))
-    await ready()
-    // The gateway still holds the run `ask` set going.
-    vi.spyOn(api, 'getDesktopAgentState').mockResolvedValue(state('running'))
-    type('scroll down')
-    enter()
-    expect(await screen.findByText(sendFailed())).toBeInTheDocument()
-    await waitFor(() => expect(api.stopDesktopAgent).toHaveBeenCalledTimes(1))
-    expect(unconfirmedLine()).toBeNull()
-    expect(userRow(view.store)).toBeUndefined()
-    expect(field().value).toBe('scroll down')
-    expect(fx.sendTurn).toHaveBeenCalledTimes(1)
-    expect(calls).toEqual(['summon', 'ask', 'sendTurn', 'stop'])
-  })
-
-  it('response-late, then no turn after the person pressed Stop: that Stop is the only one', async () => {
+  it('response-late, with a Stop pressed meanwhile: that Stop ended it, and is the only one', async () => {
     let answerRows: (rows: unknown) => void = () => {}
     let answerState: (value: DesktopAgentState) => void = () => {}
     vi.spyOn(api, 'chatSlots').mockImplementation(() => new Promise(resolve => { answerRows = resolve }) as never)
     fx.sendTurn.mockImplementation(async () => { calls.push('sendTurn'); return { status: 'response-late', body: {} } })
-    mount(state('idle'))
+    const view = mount(state('idle'))
     await ready()
     // The State read the late send asks for is still out when the Stop lands.
     vi.spyOn(api, 'getDesktopAgentState').mockImplementation(() => new Promise(resolve => { answerState = resolve }))
@@ -575,22 +591,19 @@ describe('desktop agent panel: each send receipt', () => {
       answerState(state('running'))
       answerRows([{ key: SLOT, running: false }])
     })
-    expect(await screen.findByText(sendFailed())).toBeInTheDocument()
+    act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, { ...state('stopped'), run: { ...state('stopped').run, stops: 1 } }) })
+    await waitFor(() => expect(screen.queryByTestId('desktop-agent-stop')).toBeNull())
+    expect(unconfirmedLine()).toBeInTheDocument()
     expect(api.stopDesktopAgent).toHaveBeenCalledTimes(1)
     expect(fx.sendTurn).toHaveBeenCalledTimes(1)
   })
 
-  it('response-late, then no turn and no run held: no stop to send', async () => {
-    vi.spyOn(api, 'chatSlots').mockResolvedValue([] as never)
-    await sendWith({ status: 'response-late' })
-    expect(await screen.findByText(sendFailed())).toBeInTheDocument()
-    expect(api.stopDesktopAgent).not.toHaveBeenCalled()
-    expect(field().value).toBe('scroll down')
-    expect(fx.sendTurn).toHaveBeenCalledTimes(1)
-  })
-
-  it('response-late, then nothing could be read: the words and the line stay, and so does Stop', async () => {
-    vi.spyOn(api, 'chatSlots').mockRejectedValue(new ApiError(500, 'down'))
+  it.each<[string, () => Promise<unknown>]>([
+    ['the slot list could not be read', async () => { throw new ApiError(500, 'down') }],
+    ['the chat is idle, which says nothing of words still on their way', async () => [{ key: SLOT, running: false }]],
+    ['the chat is not listed', async () => []],
+  ])('response-late, and %s: the words and the line stay, and so does Stop', async (_why, rows) => {
+    vi.spyOn(api, 'chatSlots').mockImplementation(rows as never)
     const view = await sendWith({ status: 'response-late' })
     expect(await screen.findByTestId('desktop-agent-unconfirmed')).toBeInTheDocument()
     await waitFor(() => expect(api.chatSlots).toHaveBeenCalledTimes(1))
@@ -598,6 +611,7 @@ describe('desktop agent panel: each send receipt', () => {
     expect(unconfirmedLine()).toBeInTheDocument()
     expect(field().value).toBe('scroll down')
     expect(userRow(view.store)?.meta?.optimistic).toBe(true)
+    expect(screen.getByTestId('desktop-agent-stop')).toBeInTheDocument()
     expect(api.stopDesktopAgent).not.toHaveBeenCalled()
     expect(screen.queryByTestId('desktop-agent-error')).toBeNull()
     expect(fx.sendTurn).toHaveBeenCalledTimes(1)
@@ -605,8 +619,7 @@ describe('desktop agent panel: each send receipt', () => {
 
   it('a steer whose answer came too late puts the words back with the line', async () => {
     mount(state('running'), runningStore())
-    await viewIs('mark')
-    await openIsland()
+    await viewIs('island')
     fx.sendTurn.mockResolvedValue({ status: 'response-late', body: {} })
     type('the other one')
     enter()
@@ -623,8 +636,7 @@ describe('desktop agent panel: each send receipt', () => {
     let answerSend: (value: Record<string, unknown>) => void = () => {}
     const store = runningStore()
     mount(state('running'), store)
-    await viewIs('mark')
-    await openIsland()
+    await viewIs('island')
     fx.sendTurn.mockImplementation(() => new Promise(resolve => { answerSend = resolve }))
     type('the other one')
     enter()
@@ -920,7 +932,7 @@ function firstThen<T>(first: () => T | Promise<T>, then: () => T | Promise<T>) {
   }
 }
 
-const askOk = { ok: true as const, slot: SLOT, session_key: 'session-1' }
+const askOk = { ok: true as const, slot: SLOT, session_key: 'session-1', stops: 0 }
 
 describe('desktop agent panel: words a send did not deliver come back into a focused field', () => {
   const WHICH_NOTE = [{ question: 'Which note?', options: [{ label: 'Groceries' }, { label: 'Work' }] }]
@@ -1077,12 +1089,11 @@ describe('desktop agent panel: words a send did not deliver come back into a foc
     await focusedField('scroll down')
     bareEnter()
     expect(await screen.findByText(message())).toBeInTheDocument()
-    await waitFor(() => expect(api.stopDesktopAgent).toHaveBeenCalledTimes(1))
     await viewIs('pill')
     await bareEnterSendsAgain('scroll down', 1)
   })
 
-  it('a send answered too late that no turn took', async () => {
+  it('a send answered too late that nobody can tell of', async () => {
     vi.spyOn(api, 'chatSlots').mockResolvedValue([] as never)
     fx.sendTurn.mockImplementation(firstThen(
       async () => { calls.push('sendTurn'); return { status: 'response-late', body: {} } },
@@ -1090,7 +1101,7 @@ describe('desktop agent panel: words a send did not deliver come back into a foc
     ))
     await focusedField('scroll down')
     bareEnter()
-    expect(await screen.findByText(sendFailed())).toBeInTheDocument()
+    expect(await screen.findByTestId('desktop-agent-unconfirmed')).toBeInTheDocument()
     await bareEnterSendsAgain('scroll down', 1)
   })
 
@@ -1125,8 +1136,13 @@ describe('desktop agent panel: words a send did not deliver come back into a foc
     fireEvent.click(screen.getByText('Work'))
     fireEvent.click(screen.getByText('Submit'))
     await act(async () => { answerSend({ status: 'dispatched', body: {} }) })
-    await openIsland()
+    await viewIs('island')
+    // The panel put the answer into the field, so it does not go as the person's own words, nor
+    // does it once they cleared it and an undo brought it back.
+    type('')
+    editField(field(), 'Work', 'historyUndo')
     await bareEnterSendsAgain('Work', 1)
+    expect((fx.sendTurn.mock.calls[1][0] as { typed?: string }).typed).toBeUndefined()
   })
 
   it('a question\'s answer whose wait is gone', async () => {
@@ -1149,8 +1165,7 @@ describe('desktop agent panel: words a send did not deliver come back into a foc
     ['answered too late', { status: 'response-late', body: {} }],
   ])('a steer the chat %s', async (_how, receipt) => {
     mount(state('running'), runningStore())
-    await viewIs('mark')
-    await openIsland()
+    await viewIs('island')
     fx.sendTurn.mockImplementation(firstThen(async () => receipt, async () => ({ status: 'dispatched', body: {} })))
     type('the other one')
     const send = screen.getByTestId('desktop-agent-send')
@@ -1170,16 +1185,14 @@ describe('desktop agent panel: words a send did not deliver come back into a foc
   async function focusedFieldAfterARun(words: string, answer = 'It is 4.') {
     localStorage.setItem(INPUT_MODE_STORAGE_KEY, 'typing')
     const view = mount(state('running'))
-    await viewIs('mark')
+    await viewIs('island')
     act(() => {
       view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1', { done: true }) }))
       if (answer) view.store.dispatch(appendSlotMessage({ slot: SLOT, message: reply(answer) }))
       view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('idle', { run: { state: 'idle', reason: 'done', target_app: '' } }))
     })
-    await waitFor(() => expect(screen.getByTestId('desktop-agent-mark-face')).toHaveAttribute('data-ending', 'done'))
-    // The pointer passes over the ending: it is seen, so the summons shows the pill.
-    fireEvent.pointerEnter(screen.getByTestId('desktop-agent-mark-face'))
-    fireEvent.pointerLeave(screen.getByTestId('desktop-agent-mark-face'))
+    // It was seen as it came, so the summons shows the field.
+    await waitFor(() => expect(screen.getByTestId('desktop-agent-slot')).toHaveAttribute('data-desktop-agent-slot', 'done'))
     act(() => shortcut())
     await viewIs('pill')
     await waitFor(() => expect(document.activeElement).toBe(field()))
@@ -1202,14 +1215,13 @@ describe('desktop agent panel: words a send did not deliver come back into a foc
         sendDispatched,
       ))
     }],
-  ])('after an earlier run ended: %s shows the pill, not that run\'s mark', async (_how, message, sentBefore, arrange) => {
+  ])('after an earlier run ended: %s shows the field, not that run', async (_how, message, sentBefore, arrange) => {
     arrange()
     await focusedFieldAfterARun('open Notes')
     bareEnter()
     await waitFor(() => expect(fx.disarmForSend).toHaveBeenCalled())
     await viewIs('pill')
     expect(screen.getByText(message())).toBeInTheDocument()
-    expect(screen.queryByTestId('desktop-agent-mark-face')).toBeNull()
     await bareEnterSendsAgain('open Notes', sentBefore)
   })
 
@@ -1236,10 +1248,9 @@ describe('desktop agent panel: words a send did not deliver come back into a foc
     // The words come back while the run still reads live; the Stop's answer
     // ends it a render later.
     await act(async () => { answerAsk(askOk) })
-    expect(screen.getByTestId('desktop-agent-mark-face')).toBeInTheDocument()
+    expect(panel()).toHaveAttribute('data-view', 'island')
     await act(async () => { answerStop(state('stopped', { run: { state: 'stopped', reason: 'person', target_app: '' } })) })
     await viewIs('pill')
-    expect(screen.queryByTestId('desktop-agent-mark-face')).toBeNull()
     expect(bridge.hidePanel).not.toHaveBeenCalled()
     await bareEnterSendsAgain('open Notes')
   })
@@ -1278,7 +1289,7 @@ describe('desktop agent panel: words typed while a send waits', () => {
     type('open Notes')
     enter()
     await waitFor(() => expect(api.askDesktopAgent).toHaveBeenCalledTimes(1))
-    await openIsland()
+    await viewIs('island')
     expect(field().value).toBe('open Notes')
     type(typed)
     await act(async () => { answerAsk(askOk) })

@@ -80,6 +80,7 @@ async def run(turn_s: float = 120.0) -> dict:
 
 
 def main() -> None:
+    drive.refuse_a_real_home()
     drive.WORK.mkdir(parents=True, exist_ok=True)
     drive.LOGS.mkdir(parents=True, exist_ok=True)
     drive.write_spec()

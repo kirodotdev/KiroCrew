@@ -102,7 +102,7 @@ describe('an applied card says what now exists', () => {
   })
 
   it('leaves undone, cancelled and a partial summary as they were', () => {
-    expect(resultSummary(card({ status: 'undone' }))).toBe('Restored: Change Response verbosity')
+    expect(resultSummary(card({ status: 'undone' }))).toBe('Undone: Change Response verbosity')
     expect(resultSummary(card({ status: 'cancelled' }))).toBe('Declined: Change Response verbosity')
     expect(resultSummary(card({ status: 'partial', result: { summary: 'Created mate “Scout”, but its schedule was not saved' } })))
       .toBe('Created mate “Scout”, but its schedule was not saved')

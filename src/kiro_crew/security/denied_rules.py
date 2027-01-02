@@ -1652,7 +1652,10 @@ def _check_env_credential_access(command: str) -> str | None:
 
     The shared rules run through the same ``_deny_matcher`` the catalog tier uses,
     not a raw ``re.search``. Sharing the regex TEXT alone is not enough: this tier
-    applies no length cap, and an ordered-existence pattern
+    applies no length cap of its own -- its only production caller,
+    ``paths.is_sensitive_bash_command``, refuses a command over
+    ``MAX_SCANNABLE_COMMAND_CHARS`` (20480 characters) first, which still admits
+    thousands of characters -- and an ordered-existence pattern
     (``dump .* | .* filter .* selector``) under Python's backtracking engine is
     superlinear in the number of candidate pipes and filter words -- seconds on a
     few thousand characters, against milliseconds on the linear fragment matcher --
@@ -1703,9 +1706,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _ENV_DUMP_AWK_SED_AWS_PATTERN,
         _ENV_DUMP_GREP_AWS_PATTERN,
         _ENV_DUMP_VERBS,
+        _NAME_END,
         _NETCAT_EXEC_PATTERN,
+        _POWERSHELL_DOWNLOAD,
+        _POWERSHELL_WEB,
         _PRINTENV_AWS_SECRET_PATTERN,
         _aws_secret_word_prefix_alternation,
+        _powershell_gap,
     )
     from kiro_crew.security.denied_rules_tables import (  # noqa: F401
         _FLOOR_ENFORCED_RULE_IDS,

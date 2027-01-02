@@ -7,10 +7,16 @@ restart), so a resume with it unset holds them already: it re-sends the critical
 rules, the member section and the response preferences, and nothing else. A
 resume after a compaction re-sends them all, and so does a resume on a harness
 Crew cannot see compact, or with no provider to ask.
+
+A minimal turn (a group's, a channel guest's, a job's) resumes the same way. Its
+history holds the agent prompt its start sent, so that comes again only where a
+compaction took it or may have, or where only a message can bring an edit of it.
+None of the owner's context ever does.
 """
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -25,11 +31,14 @@ from kiro_crew import agent_sdk
 from kiro_crew import context as context_mod
 from kiro_crew import pinned_fs
 from kiro_crew.acp.types import PROVIDER_LABEL_KAS
+from kiro_crew.agent import kiro_agents_dir_path
 from kiro_crew.context import ContextBuilder
+from kiro_crew.context_assembly.tool_names import tool_names_block
 from kiro_crew.essential_delivery import EssentialDelivery
 from kiro_crew.learn import Lesson, LessonStore
 from kiro_crew.memory import MemoryStore
 from kiro_crew.session import SessionManager
+from kiro_crew.session_head import CURRENT_PROMPT_NOTE
 from kiro_crew.skills import SkillsLoader
 
 LESSON = "always end replies with the word ZEBRAFINCH"
@@ -100,7 +109,15 @@ def _steering(tmp_path: Path) -> tuple[str, ...]:
     return (str(steer),)
 
 
-def _resume(tmp_path: Path, agent: str, provider, *, needs_reinjection: bool | None = False) -> str:
+def _resume(
+    tmp_path: Path,
+    agent: str,
+    provider,
+    *,
+    needs_reinjection: bool | None = False,
+    minimal_context: bool = False,
+    prompt_agent: str | None = None,
+) -> str:
     msg, _ = _builder(tmp_path).build_message(
         "carry on",
         is_new_session=True,
@@ -108,9 +125,11 @@ def _resume(tmp_path: Path, agent: str, provider, *, needs_reinjection: bool | N
         needs_reinjection=needs_reinjection,
         session_key="dashboard:s1",
         agent=agent,
+        prompt_agent=prompt_agent,
         runtime_source="dashboard",
         steering_dirs=_steering(tmp_path),
         context_provider=provider,
+        minimal_context=minimal_context,
     )
     return msg
 
@@ -180,6 +199,77 @@ def test_a_resume_that_cannot_know_re_sends_them(
     msg = _resume(tmp_path, agent, provider, needs_reinjection=needs_reinjection)
     assert all(_held(msg, pinned_fs.supports_pinned_tree_walk()))
     assert "re-sent after them" in msg
+
+
+def _assert_minimal(msg: str) -> None:
+    """A resumed minimal turn carries nothing its start did not, and its note promises none."""
+    assert "[CRITICAL RULES" not in msg
+    assert not any(_held(msg, pinned_fs.supports_pinned_tree_walk()))
+    note = msg[msg.index("[SESSION RESUMED") :]
+    assert note[: note.index("]\n")].endswith("The date and identity follow.")
+    assert "[CURRENT DATE]" in msg and "[CURRENT AGENT]" in msg
+
+
+@pytest.mark.parametrize("agent", AGENTS)
+def test_a_minimal_resume_sends_no_second_agent_prompt(tmp_path, concise, agent):
+    msg = _resume(tmp_path, agent, _provider(True), minimal_context=True)
+    assert "[AGENT SYSTEM PROMPT]" not in msg
+    _assert_minimal(msg)
+
+
+@pytest.mark.parametrize(
+    ("reports", "needs_reinjection"),
+    [(True, True), (True, None), (False, False), (None, False)],
+    ids=["compacted", "mark-unread", "silent", "no-provider"],
+)
+@pytest.mark.parametrize("agent", AGENTS)
+def test_a_minimal_resume_that_may_have_lost_the_agent_prompt_sends_it_once(
+    tmp_path, concise, agent, reports, needs_reinjection
+):
+    provider = None if reports is None else _provider(reports)
+    msg = _resume(
+        tmp_path, agent, provider, needs_reinjection=needs_reinjection, minimal_context=True
+    )
+    # With its line end: the default prompt names the marker in a sentence.
+    assert msg.count("[AGENT SYSTEM PROMPT]\n") == 1
+    _assert_minimal(msg)
+
+
+@pytest.mark.parametrize("own", [True, False], ids=["the-owners-agent", "the-guest-agent"])
+def test_a_guests_resume_carries_the_owners_prompt_as_it_is_now(tmp_path, concise, own):
+    """A guest's session runs the tool-less agent, so the engine never learns the owner's
+    one, and only the message brings an edit of its prompt (opening hours, prices)."""
+    spec = kiro_agents_dir_path() / "shop-helper.json"
+    spec.parent.mkdir(parents=True, exist_ok=True)
+    spec.write_text(json.dumps({"name": "shop-helper", "prompt": "Open on Sunday from 12:05."}))
+    msg = _resume(
+        tmp_path,
+        "kirocrew-guest",
+        _provider(True),
+        minimal_context=True,
+        prompt_agent="shop-helper" if own else "kirocrew-guest",
+    )
+    assert ("[AGENT SYSTEM PROMPT]\nOpen on Sunday from 12:05." in msg) is own
+    assert msg.count("[AGENT SYSTEM PROMPT]\n") == int(own)
+    # The history holds the text from before the edit.
+    assert (CURRENT_PROMPT_NOTE in msg) is own
+    _assert_minimal(msg)
+
+
+@pytest.mark.parametrize("minimal_context", [True, False], ids=["minimal", "ordinary"])
+@pytest.mark.parametrize("agent", AGENTS)
+def test_a_compacted_resume_sends_the_tool_name_rule_once(
+    tmp_path, concise, agent, minimal_context
+):
+    msg = _resume(
+        tmp_path,
+        agent,
+        _provider(True),
+        needs_reinjection=True,
+        minimal_context=minimal_context,
+    )
+    rule = tool_names_block(PROVIDER_LABEL_KAS, agent)
+    assert rule and msg.count(rule) == 1
 
 
 def _bot_resume(env, monkeypatch, provider, *, needs_reinjection: bool | None = False) -> str:

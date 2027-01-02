@@ -14,6 +14,8 @@ export interface DesktopAgentOpenRequest {
   id: string
   route: string
   expiresAt: number
+  /** A scheduled routine is about to start: is the panel there to show it? No page opens. */
+  run?: true
 }
 
 type Listener = (request: DesktopAgentOpenRequest) => void
@@ -23,9 +25,10 @@ const listeners = new Set<Listener>()
 /** The request in a frame's `data`, or null when any field is missing or wrong. */
 export function readDesktopAgentOpen(data: unknown): DesktopAgentOpenRequest | null {
   if (!data || typeof data !== 'object') return null
-  const { id, route, expires_at: expiresAt } = data as Record<string, unknown>
-  if (typeof id !== 'string' || !id || typeof route !== 'string' || !route) return null
-  if (typeof expiresAt !== 'number') return null
+  const { id, route, run, expires_at: expiresAt } = data as Record<string, unknown>
+  if (typeof id !== 'string' || !id || typeof expiresAt !== 'number') return null
+  if (run === true) return { id, route: '', expiresAt, run }
+  if (typeof route !== 'string' || !route) return null
   return { id, route, expiresAt }
 }
 

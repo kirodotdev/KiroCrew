@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     import asyncio
+    import sys
     import time
 
     from kiro_crew.slack.gateway import (
@@ -199,6 +200,11 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
         if controller is not None:
             await controller.tick(loop, now=time.time())
 
+    def _event_watch(loop_id: str) -> bool:
+        # Read where the service bound it: this owner imports no service module.
+        bridge = sys.modules.get("kiro_crew.autonudge_service.event_bridge")
+        return bridge is not None and bridge.is_watch(self.autonudge_svc, loop_id)
+
     def _observer(event: str, loop: NudgeLoop | None) -> None:
         if event == "expired" and loop is not None:
             self._notify_nudge_expired(loop)
@@ -209,6 +215,8 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
             and is_structured_monitor_loop(loop)
             and loop.monitor is not None
             and not loop.active
+            # A watch on MCP events tells its own stop (``stop_notice``).
+            and not _event_watch(loop.id)
         ):
             state = loop.monitor
             if state.outcome in {
@@ -710,6 +718,14 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
         worker_background=_worker_slot_background,
         slot_running=_slot_turn_running,
     )
+    from kiro_crew.autonudge import join_loop_jobs
+    from kiro_crew.channel_host import patrol_keep
+
+    # A conductor patrol's wake kept on disk: nothing unless the switch was on at start.
+    # Before ``start()``, whose boot ticks a claimed patrol already goes through.
+    patrol_keep.attach(self.autonudge_svc, self)
+    # The plain loops on the quiet-time schedule, which ``start_chat_wakes`` sets up.
+    join_loop_jobs(self.autonudge_svc, lambda: getattr(self, "_wakes", None))
 
     def _monitor_owner_session_id(loop: NudgeLoop) -> str:
         """The crew log unit the loop's owner slot is serving on, or ``""``.
@@ -736,6 +752,19 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
     # terminal replay.
     self.autonudge_svc.subscribe(_observer)
     await self.autonudge_svc.start()
+    # A source of watches on MCP events that bound first is joined now; one that binds
+    # later joins the service itself (``mcp_watch_turns.bind``).
+    watch_turns = sys.modules.get("kiro_crew.dashboard.mcp_watch_turns")
+    if watch_turns is not None:
+        await watch_turns.service_started(self.autonudge_svc)
+    # Its store is loaded: once the schedule runs too, a chat with a loop in each is settled
+    # and its plain loops move there.
+    join_loop_jobs(self.autonudge_svc, lambda: getattr(self, "_wakes", None), started=True)
+    # The patrol shadow: off unless KIROCREW_PATROL_SHADOW=1. It records the wakes the
+    # Event side would give beside the patrol's own, and never raises.
+    from kiro_crew.dashboard import patrol_shadow
+
+    patrol_shadow.start(self.autonudge_svc)
     # A persisted terminal transition and its notification are separate
     # durable steps. Replay any notice not proven delivered; marking only
     # after delivery gives this boundary at-least-once crash semantics.
@@ -937,8 +966,13 @@ def _notify_nudge_expired(self: GatewayOrchestrator, loop: NudgeLoop) -> bool:
                         "Restore its credentials before restarting."
                     ),
                     "provider_authorization": (
-                        "The monitor no longer has permission to read this pull request. "
-                        "Restore provider access before restarting."
+                        "The monitor lacks permission for a read it needs. Check your provider "
+                        "access before restarting. If you use self-managed GitLab, also check "
+                        "the allowed hosts setting."
+                    ),
+                    "provider_not_found": (
+                        "The provider could not find something this monitor reads. "
+                        "Check the address and your access before restarting."
                     ),
                     "provider_setup": (
                         "The monitor's provider setup is unavailable. "
@@ -969,10 +1003,53 @@ def _notify_nudge_expired(self: GatewayOrchestrator, loop: NudgeLoop) -> bool:
                     "The monitor stopped before review readiness. Open its details "
                     "in the dashboard and resolve the reported problem before restarting.",
                 )
+            line = f"Warning: {title}. {body}"
             body = f"{body}\n\n{monitor.target}"
             body, _ = redact_exfiltration_urls(body)
             body, _ = redact_credentials(body)
             _emit(title, body, merged=merged, reports=outcome is MonitorOutcome.SUCCESS)
+            # A read no retry can fix; a transient or rate-limited one never stops.
+            if reason not in (
+                "provider_setup",
+                "provider_authentication",
+                "provider_authorization",
+                "provider_not_found",
+            ):
+                return True
+            if monitor.kind not in ("github_pull_request", "gitlab_merge_request"):
+                return True  # on Bitbucket a token never set reads as rejected
+            # Imported here: this function runs on ``slack.gateway``'s globals, not this module's.
+            from kiro_crew.dashboard.state import append_and_surface
+            from kiro_crew.events.mcp_source import ID_PREFIX
+            from kiro_crew.monitoring.models import MonitorCreationSurface
+
+            if monitor.creation_surface is MonitorCreationSurface.CHANNEL:
+                return True  # a Slack turn in a linked dashboard chat has that chat's key
+            # None for a watch on MCP events: the words name a restart, and it has none. None in a
+            # chat whose rows are still on disk: an append would read them on the event loop.
+            slot = None if loop.id.startswith(ID_PREFIX) else state.get_slot(key)
+
+            def told() -> bool:
+                """Whether the chat has the line or can't take it."""
+                if slot is None or state.get_slot(key) is not slot or slot.window_pending:
+                    return True
+                if slot.running or (slot._queue and slot._queue[0].get("kind")):
+                    return False
+                append_and_surface(state, slot, "notice", line, "msg msg-info")
+                return True
+
+            async def tell_when_idle() -> None:
+                # Not in the saved hold: a restart would bring a posted note.
+                await asyncio.sleep(1)
+                svc = self.autonudge_svc
+                # Restart, Clear and a new watch here each take the record away.
+                while svc and svc.get_by_id(loop.id) and not told():
+                    await asyncio.sleep(1)
+
+            if not told():
+                waiting = asyncio.create_task(tell_when_idle())
+                state._background_tasks.add(waiting)
+                waiting.add_done_callback(state._background_tasks.discard)
             return True
         capped_out = loop.max_cycles and loop.cycle_count >= loop.max_cycles
         # Every branch below except the terminal one explains why the loop stopped

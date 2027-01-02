@@ -9,6 +9,7 @@ import asyncio
 import re
 from typing import TYPE_CHECKING, Literal
 
+from kiro_crew.dashboard import turn_credit_cap
 from kiro_crew.dashboard.chat_utils import (
     TRANSIENT_RETRY_KIND,
     RecoveryPayload,
@@ -17,6 +18,7 @@ from kiro_crew.dashboard.chat_utils import (
     payload_for_replay,
     slot_history_key,
 )
+from kiro_crew.dashboard.recovery_replays import SHARED_DEATH
 from kiro_crew.dashboard.state import (
     STALE_RECOVERY_PREFIX,
     TOOL_STALL_RECOVERY_PREFIX,
@@ -61,9 +63,14 @@ if TYPE_CHECKING:
         _queue_recovery,
         _replay_owes_delivery,
         _requeue_owed_completion,
+        _work_landed,
     )
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
-    from kiro_crew.dashboard.chat_turn.turn_marker import _retire_local_turn_marker
+    from kiro_crew.dashboard.chat_turn.turn_marker import (
+        _gateway_shutdown_requested,
+        _retire_local_turn_marker,
+        land_turn_end,
+    )
     from kiro_crew.dashboard.chat_turn.turn_reply_seams import (
         _emit_error,
         _emit_stale,
@@ -99,7 +106,7 @@ def _user_intent_blocks_replay(turn: _ChatTurn) -> bool:
 def _stale_probe_replays(turn: _ChatTurn) -> bool:
     """Whether a stall probe of this turn re-sends its message instead of a continue:
     it streamed nothing, not even a native sub-agent's activity."""
-    return not (turn._turn_emitted or turn._turn_native_activity)
+    return not (_work_landed(turn) or turn._turn_native_activity)
 
 
 def _stop_vetoes_stall_recovery(turn: _ChatTurn) -> bool:
@@ -149,13 +156,15 @@ def _tool_stall_recovery_message(turn: _ChatTurn) -> str:
 async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
     """Recover from the stop reasons the turn can retry on its own."""
     from kiro_crew.dashboard import gateway_notice as gn
+    from kiro_crew.dashboard.failed_job_turns import cut_by_engine_death
 
     _is_synthetic = turn._is_synthetic
     _prompt_depth = turn._prompt_depth
     # A turn the agent started has no prompt to continue or replay, so it takes
     # the arms a nested turn takes below: it gives up with its notice, spends no
-    # retry budget and queues nothing.
-    _requeues = _prompt_depth == 0 and not turn._agent_started
+    # retry budget and queues nothing. So does a capped request's turn.
+    _single_attempt = turn_credit_cap.ends_on_error(turn)
+    _requeues = _prompt_depth == 0 and not turn._agent_started and not _single_attempt
     _stall_evidence = turn._stall_evidence
     _stop_class = turn._stop_class
     _stop_reason = turn._stop_reason
@@ -220,6 +229,7 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                     turn._message_without_merge_cards,
                     kind=SYNTHETIC_RECOVERY_KIND,
                     payload=payload_for_replay(_is_synthetic),
+                    charged="_stale_recovery_retries",
                 )
             elif _stall_evidence:
                 # A tool stall whose cancel went unanswered: the resumed
@@ -230,6 +240,7 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                     _tool_stall_recovery_message(turn),
                     kind=SYNTHETIC_RECOVERY_KIND,
                     payload=RecoveryPayload.CONTINUATION,
+                    charged="_stale_recovery_retries",
                 )
             else:
                 _queue_recovery(
@@ -238,6 +249,7 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                     f"{STALE_RECOVERY_PREFIX}\n{build_stale_recovery_prompt()}",
                     kind=SYNTHETIC_RECOVERY_KIND,
                     payload=RecoveryPayload.CONTINUATION,
+                    charged="_stale_recovery_retries",
                 )
             _emit_stale(
                 turn,
@@ -294,6 +306,7 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                 _tool_stall_recovery_message(turn),
                 kind=SYNTHETIC_RECOVERY_KIND,
                 payload=RecoveryPayload.CONTINUATION,
+                charged="_tool_stall_retries",
             )
             _emit_stall(
                 turn,
@@ -400,6 +413,7 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                 # runner's continuation.
                 payload=payload_for_replay(_is_synthetic),
                 provenance=turn._current_recovery_provenance,
+                charged="_compaction_failed_retries",
             )
             # A recovery IS queued, so this notice is not terminal: the tag
             # stops the UI offering a retry that re-runs itself. The
@@ -414,6 +428,19 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                     **gn.gateway_notice_meta(gn.GATEWAY_NOTICE_COMPACTION_RETRYING),
                 },
             )
+        else:
+            if _single_attempt:
+                slot._request_error = "Compaction failed before the turn finished."
+            if not (_should_suppress_requeue(slot) or _stop_pressed(turn)):
+                # No retry is queued, so the turn ends here. The compaction row was
+                # written before the turn was abandoned and cannot say that it
+                # ended, so this row closes the turn and says how to go on. A Stop
+                # the person pressed already says the turn ended.
+                _emit_error(
+                    turn,
+                    gn.GATEWAY_COMPACTION_FAILED_TURN_ENDED_TEXT,
+                    notice=gn.GATEWAY_NOTICE_COMPACTION_FAILED_TURN_ENDED,
+                )
         return _Flow.END
 
     # CC process died mid-turn: re-queue message for automatic retry
@@ -458,7 +485,7 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                 runtime_death.note_shared_death(slot.key)
             _requeue_text, _requeue_payload = build_recovery_requeue(
                 turn._message_without_merge_cards,
-                _turn_emitted,
+                _work_landed(turn),
                 cause=ResetCause.CONNECTION_LOST,
                 message_is_synthetic=_is_synthetic,
             )
@@ -468,7 +495,8 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                 _requeue_text,
                 kind=SYNTHETIC_RECOVERY_KIND,
                 payload=_requeue_payload,
-                provenance=(turn._current_recovery_provenance if not _turn_emitted else None),
+                provenance=(turn._current_recovery_provenance if not _work_landed(turn) else None),
+                charged="_acp_pipe_death_retries" if _own_fault else SHARED_DEATH,
             )
             _emit_error(
                 turn,
@@ -495,6 +523,14 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                     **_rc_args,
                 )
                 turn.died_notice = "chat_stopped_agent_restarting"
+        elif cut_by_engine_death(turn):
+            _emit_error(
+                turn,
+                f"⟳ Connection lost{_rc_suffix} — retrying...",
+                will_retry=True,
+                notice=gn.GATEWAY_NOTICE_CONNECTION_LOST_RETRYING,
+                **_rc_args,
+            )
         else:
             _emit_error(
                 turn,
@@ -502,10 +538,9 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                 notice=gn.GATEWAY_NOTICE_CONNECTION_LOST_GIVE_UP,
                 **_rc_args,
             )
-            # No bell here: this arm runs only for a NESTED turn
-            # (_prompt_depth > 0) whose parent turn is still live and may
-            # absorb the death, so ringing would report a stop the operator
-            # does not yet own.
+            # No bell here: a NESTED turn (_prompt_depth > 0) has a parent turn that is
+            # still live and may absorb the death, so ringing would report a stop the
+            # operator does not yet own.
         return _Flow.END
     return None
 
@@ -653,6 +688,10 @@ async def _turn_persist_and_settle(turn: _ChatTurn) -> None:
         # shutdown check in _run_chat's finally must still see the marker to preserve it.
         if _stop_reason != STOP_REASON_CANCELLED:
             _retire_local_turn_marker(slot, _local_turn_marker_generation)
+            land_turn_end(turn)
+        elif _stop_pressed(turn) and not _gateway_shutdown_requested(state):
+            # A Stop did end it: the mark rides this save, not a later rewrite.
+            land_turn_end(turn)
         # Record consumption in the process guard and durable stamp before
         # this save, so neither a restart nor a later drain replays context
         # the native session already holds. The guard is registered first
@@ -699,6 +738,8 @@ async def _turn_persist_and_settle(turn: _ChatTurn) -> None:
         and not getattr(turn, "_recovering_provider_artifact", False)
         and not _noticed_leak
         and not _recovering_infra
+        # A background job's turn that ran before a waiting retry: the budgets are that retry's.
+        and not (turn._agent_started and _next_queued_is_recovery_continuation(slot))
     ):
         # A landed turn closes this slot's L1 run of infrastructure failures
         # (a no-op when none was open); the ladder measures the outage. An
@@ -747,6 +788,19 @@ async def _turn_persist_and_settle(turn: _ChatTurn) -> None:
         # a landed turn proves recovery worked, so the next shared death
         # starts its own count instead of inheriting one.
         runtime_death.clear_shared_deaths(slot.key)
+        # The same landed turn clears the failure streaks of the pull request watches on
+        # MCP events that wake this conversation. Looked up, never imported: with MCP
+        # events off the module is not loaded. It waits only for its mark's small journal
+        # write, bounded and only while a live watch wakes this chat, never for a row
+        # lock; a failure is logged and never fails this turn.
+        from sys import modules as _loaded
+
+        _watch_turns = _loaded.get("kiro_crew.dashboard.mcp_watch_turns")
+        if _watch_turns is not None:
+            try:
+                await _watch_turns.landed(slot)
+            except Exception:
+                logger.debug("a watch's landed turn was not noted", exc_info=True)
         # A turn that LANDED proves this session can start, so clear any
         # start-failure streak a monitoring loop bound to this slot recorded.
         # Any landed turn counts, a human's as much as a cycle's: the streak
@@ -814,7 +868,8 @@ async def _turn_persist_and_settle(turn: _ChatTurn) -> None:
             "refusal recovery follows" if _owed_refusal_reasons(turn) else "no recovery is owed",
         )
     elif _stop_reason == STOP_REASON_CANCELLED:
-        logger.info("Turn cancelled by user for slot %s", slot.key)
+        if not turn._quiet_repeat:
+            logger.info("Turn cancelled by user for slot %s", slot.key)
     elif (
         not _retrying_empty
         and not _recovering_promise

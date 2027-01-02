@@ -233,9 +233,9 @@ from kiro_crew.session_storage_parts.trash_restore import (  # noqa: F401
 # import this module. New work goes to the owner of its responsibility:
 #   ``store_layout`` -- names and limits, the data types, the trash and transcript roots
 #   ``batch_manifest`` -- a batch's manifest: write, read under a cap, summarize, sync
+#   ``pinned_delete`` -- deleting a batch's listed files by descriptor, or coarsely
 #   ``crew_staging`` -- a session's crew logs in the trash, and their holds
 #   ``store_inventory`` -- the scan, its caches, measure, co-tenants, list_trash
-#   ``pinned_delete`` -- deleting a batch's listed files by descriptor, or coarsely
 #   ``file_moves`` -- the mutation lock, moving one file in or out, origins, rollback
 #   ``batch_removal`` -- staged_targets, empty_trash, removing an emptied batch
 #   ``trash_reclaim`` -- move_to_trash
@@ -244,9 +244,9 @@ from kiro_crew.session_storage_parts.trash_restore import (  # noqa: F401
 _OWNERS = (
     "kiro_crew.session_storage_parts.store_layout",
     "kiro_crew.session_storage_parts.batch_manifest",
+    "kiro_crew.session_storage_parts.pinned_delete",
     "kiro_crew.session_storage_parts.crew_staging",
     "kiro_crew.session_storage_parts.store_inventory",
-    "kiro_crew.session_storage_parts.pinned_delete",
     "kiro_crew.session_storage_parts.file_moves",
     "kiro_crew.session_storage_parts.batch_removal",
     "kiro_crew.session_storage_parts.trash_reclaim",
@@ -261,7 +261,7 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 #: What a star import binds: the unsplit module's public names, and TYPE_CHECKING.
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 if TYPE_CHECKING:  # each kiro_crew name in _EXPORTS from its home, for type checkers and IDEs
-    from kiro_crew import hooks, pinned_fs, platform_compat  # noqa: F401
+    from kiro_crew import history_turn_state, hooks, pinned_fs, platform_compat  # noqa: F401
     from kiro_crew.agent_sdk.claude_transcripts import claude_session_paths  # noqa: F401
     from kiro_crew.atomic_write import atomic_write, fsync_dir, replace_with_retry  # noqa: F401
     from kiro_crew.chat_attachments import ATTACHMENTS_DIR_SUFFIX, attachments_dir  # noqa: F401
@@ -284,6 +284,7 @@ if TYPE_CHECKING:  # each kiro_crew name in _EXPORTS from its home, for type che
         threads_sidecar_for_stem,
         transcript_lock_stems,
     )
+    from kiro_crew.history_archive_text import restore_rotated_record  # noqa: F401
     from kiro_crew.history_index import INDEX_FILENAME, SessionSearchIndex  # noqa: F401
     from kiro_crew.session_map import SESSION_MAP_FILENAME  # noqa: F401
     from kiro_crew.session_storage_parts.store_inventory import (  # noqa: F401

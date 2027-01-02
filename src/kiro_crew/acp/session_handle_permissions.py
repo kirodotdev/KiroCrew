@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew import acp_tool_gate, mediated_request_capability, permission_floor
 from kiro_crew import sel as sel_module
-from kiro_crew.acp import batch_guard
+from kiro_crew.acp import batch_guard, kas_folder_round
 from kiro_crew.acp._dispatch import (
     REFUSAL_REUSED_CALL_ID,
     TOOL_CALL_CACHE_MAX_ENTRIES,
@@ -54,11 +54,12 @@ from kiro_crew.acp._dispatch import (
 )
 from kiro_crew.acp.client import AcpError, AcpToolGateUnroutable, _loggable_request_id
 from kiro_crew.acp.client_permissions import (
-    _bridged_servers,
     _is_child_permission_frame,
     answered_once,
+    bridged_among,
     once_for_always,
 )
+from kiro_crew.acp.codex_child_reads import rebuild_as_unknown_command
 from kiro_crew.acp.kas_engine_features import engine_shell_loads_no_profile
 from kiro_crew.acp.kas_spec_denies import with_kas_verdict
 from kiro_crew.acp.session_handle_native_children import kas_requesting_subagent
@@ -87,7 +88,11 @@ from kiro_crew.constants import (
     DENY_CAUSE_SURFACE_POLICY,
     DENY_CAUSE_UNREADABLE_IDENTITY,
 )
-from kiro_crew.deny_notice import host_reject_kwargs, unreadable_identity_clause
+from kiro_crew.deny_notice import (
+    DENY_CAUSE_NO_ALLOW_OFFERED,
+    host_reject_kwargs,
+    unreadable_identity_clause,
+)
 from kiro_crew.metrics.events import CHILD_PERMISSION_DENIED, emit_counter
 from kiro_crew.platform.guest_paths import runs_in_session_shell
 from kiro_crew.platform.spec_denied_grant import SpecDeniedGrant, as_spec_denied_grant
@@ -197,7 +202,8 @@ async def approve_tool(
         if gate_event is None:
             await self.reject_tool(request_id)
         else:
-            await self._reject_with_host_notice(gate_event, reason, cause=DENY_CAUSE_POLICY)
+            cause = getattr(reason, "cause", DENY_CAUSE_POLICY)
+            await self._reject_with_host_notice(gate_event, reason, cause=cause)
         return False
     if withdraw_if is not None and withdraw_if():
         # The floor's thread hop is an await: read again before anything else
@@ -237,9 +243,17 @@ async def approve_tool(
             "approve_tool: req=%s offers no allow of the kind asked for; refusing",
             _loggable_request_id(request_id),
         )
+        batch_guard.keep_refusal(
+            self,
+            request_id,
+            permission_floor.REASON_NO_ALLOW_OFFERED,
+            store=batch_guard.FLOOR_REFUSALS,
+        )
         # Put back what was taken, so the reject answers with the offered reject id.
         self._restore_withdrawn(request_id, gate_event, recorded)
-        await self.reject_tool(request_id)
+        await self.reject_tool(
+            request_id, **host_reject_kwargs(gate_event, "", cause=DENY_CAUSE_NO_ALLOW_OFFERED)
+        )
         return False
     resolved_id = offered_id
     # The wait for the write lock is the last await before the answer goes
@@ -263,6 +277,8 @@ async def approve_tool(
     if grant_check is not None or capability.applies:
         recheck["before_write"] = before_write
     sent = False
+    # Before the write: KAS asks a shell call's folder round only once it reads this.
+    kas_folder_round.note_approved_shell_call(self, gate_event)
     try:
         await self._runtime.send_response(
             request_id,
@@ -289,6 +305,8 @@ async def approve_tool(
         raise
     finally:
         capability.settle(sent=sent)
+        if not sent:
+            kas_folder_round.forget_approved_shell_call(self, gate_event)
     if deadline is not None:
         # Answered only now: until the write the request was still pending.
         self._end_human_wait()
@@ -923,22 +941,19 @@ def _is_native_child_call(handle: AcpSessionHandle, event: AcpEvent, params: obj
     return scoped_tool_cache_key(handle._session_id, tool_call_id) in child_ids
 
 
-def _claude_mcp_identity_servers(
-    handle: AcpSessionHandle,
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """The placed and bridged server names of a claude session's own envelope.
+def _placed_and_bridged(handle: AcpSessionHandle) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """This session's MCP servers by name, and those of them that are Crew-owned Connections.
 
-    Read live from the session's harness state (``ClaudeSharedSession``, a
-    ``ClaudeAcpClient``), with the per-chat client's own readers, so an MCP
-    re-send is seen. Empty for any other backend or a session with no state.
+    Its host answers (``HarnessAdapter.placed_mcp_servers``). Empty on a host with no
+    per-session state, which costs it one flag read.
     """
-    if handle._runtime.acp_backend not in ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS:
+    runtime = handle._runtime
+    if not host_checks_sessions(runtime):
         return (), ()
-    states = getattr(handle._runtime, "_session_harness_states", None) or {}
-    state = states.get(handle._session_id)
-    if state is None:
-        return (), ()
-    return tuple(state._harness_mcp_server_names()), _bridged_servers(state)
+    placed = runtime._harness.placed_mcp_servers(
+        runtime._session_harness_states.get(handle._session_id)
+    )
+    return placed, bridged_among(handle._session_key or "", placed)
 
 
 def _denies_only(value: Any) -> SpecDeniedGrant | None:
@@ -1113,9 +1128,8 @@ def _build_permission_event(self: AcpSessionHandle, msg: JsonRpcMessage) -> AcpE
     """
     _perm_params = msg.params if isinstance(msg.params, dict) else {}
     _remote = getattr(self._runtime, "_remote_workspace", None)
-    _placed, _bridged = _claude_mcp_identity_servers(self)
-    event, recorded = build_permission_event(
-        msg,
+    _placed, _bridged = _placed_and_bridged(self)
+    _build_kwargs: dict[str, Any] = dict(
         tool_input_cache=self._tool_call_inputs,
         tool_input_redacted_cache=self._tool_call_input_redacted,
         shell_cache=self._tool_call_is_shell,
@@ -1137,12 +1151,22 @@ def _build_permission_event(self: AcpSessionHandle, msg: JsonRpcMessage) -> AcpE
         # guest workdir its relative path arguments resolve in.
         remote_workspace_server=(WORKSPACE_SERVER_NAME if _remote is not None else ""),
         remote_workspace_root=_remote_workdir(_remote),
-        # The servers this session's claude envelope placed, and those reached
-        # through a Crew-owned Connection bridge, as the per-chat client hands
-        # them: a placed server's tool reads with its trusted (server, tool) name.
+        # The servers this session's array placed, and those reached through a
+        # Crew-owned Connection bridge, as the per-chat client hands them: a claude
+        # call reads with its trusted (server, tool) name, and a dsh Connection
+        # call with the one its approval is recorded under.
         harness_mcp_servers=_placed,
         bridged_mcp_servers=_bridged,
     )
+    event, recorded = build_permission_event(msg, **_build_kwargs)
+    _sid = str(_perm_params.get("sessionId") or "")
+    if event is not None and event.codex_read_command and _sid and _sid != self._session_id:
+        # A codex child's parsed read: built again exactly as the same child's
+        # unknown command with this text and cwd (``acp.codex_child_reads``), so the
+        # stores and stamps below apply to the event the rules will judge.
+        _rebuilt = rebuild_as_unknown_command(msg, event, _build_kwargs)
+        if _rebuilt is not None:
+            event, recorded = _rebuilt
     if event is None:
         return None
     if recorded is not None and event.request_id != "":
@@ -1239,6 +1263,7 @@ def _build_permission_event(self: AcpSessionHandle, msg: JsonRpcMessage) -> AcpE
     # The folder this session was created or loaded in: a Windows read of a share at
     # or under it keeps the read-only auto-approval (``hooks.share_read_needs_card``).
     event.session_cwd = str(getattr(self, "_bound_cwd", "") or "")
+    event.asking_session = str(getattr(self, "_session_key", "") or "")
     return event
 
 

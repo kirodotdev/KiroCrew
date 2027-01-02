@@ -280,17 +280,16 @@ class TestTheFamiliesLineNamesTheRowsActuallyOmitted:
 
     def test_an_oversized_early_row_does_not_shift_the_families_line(self, tmp_path, opened):
         skills_dir = tmp_path / "skills"
-        # A row carries the skill's PATH, so a deeply nested key makes a row too
-        # long to admit while shorter later rows still fit. Nested rather than one
-        # long segment: a single name over 255 bytes is not a legal filename.
+        # A row carries the skill's name, so a long name makes a row too
+        # long to admit while shorter later rows still fit.
         # TWO of them, so their family has more than one hidden member and appears
         # on the line: a tail slice by row count would drop it and inflate zzz-*.
-        deep = "/".join("deep" for _ in range(90))
+        long_name = "x" * 900
         for n in range(2):
-            huge = skills_dir / "aaa" / deep / f"long-{n}" / "SKILL.md"
+            huge = skills_dir / "aaa" / f"long-{n}" / "SKILL.md"
             huge.parent.mkdir(parents=True, exist_ok=True)
             huge.write_text(
-                f"---\nname: aaa-long-{n}\ndescription: a long-pathed skill\n---\nbody\n",
+                f"---\nname: aaa-long-{n}-{long_name}\ndescription: a long-named skill\n---\nbody\n",
                 encoding="utf-8",
             )
         for n in range(12):
@@ -897,18 +896,31 @@ def test_regular_global_mapped_namespace_keeps_normal_reader(tmp_path, monkeypat
     key = "mapped/foo"
     _skill(tmp_path / "skills", key)
     loader = _loader(tmp_path, opened=opened)
+    selected = Mock(wraps=loader.load_selected_skill)
+    monkeypatch.setattr(loader, "load_selected_skill", selected)
     reader = Mock(wraps=loader.load_skill)
     monkeypatch.setattr(loader, "load_skill", reader)
     try:
         row = loader.scoped_skills()[0]
         assert row["confine_root"] is None and row["mapping_root"] is None
         assert _BODY_MARKER in loader.read_scoped_skill(key)
-        reader.assert_called_once_with(key, None, max_bytes=99_000, refusal_reasons=ANY)
+        selected.assert_called_once_with(
+            key,
+            Path(row["path"]),
+            None,
+            None,
+            project_dir=None,
+            max_bytes=99_000,
+            refusal_reasons=ANY,
+        )
         loader._search_index.close()
         loader._search_index = None
-        reader.reset_mock()
+        selected.reset_mock()
         assert loader.search_skills("instructions")[0]["key"] == key
-        reader.assert_called_once_with(key, None, max_bytes=None)
+        selected.assert_called_once_with(
+            key, row["path"], None, None, project_dir=None, max_bytes=None
+        )
+        reader.assert_not_called()
     finally:
         loader.close()
 
@@ -1006,7 +1018,7 @@ class TestAProjectAlwaysSkillCannotFailTheSession:
         )
         # Enumerated and listed, then refused at the body read (a file swapped or
         # removed after the walk).
-        monkeypatch.setattr(loader, "load_skill", lambda *args, **kwargs: None)
+        monkeypatch.setattr(loader, "load_selected_skill", lambda *args, **kwargs: None)
         with caplog.at_level("WARNING", logger="kiro_crew.skills"):
             context = loader.get_context(
                 budget=4000, project_dir=project, project_body_budget=PROJECT_SKILL_BODY_CAP
@@ -1148,7 +1160,7 @@ class TestAProjectAlwaysSkillCannotFailTheSession:
             "---\nname: scoped\ndescription: d\nalways: true\n"
             "repo_scope: somewhere/else\n---\nSCOPED BODY\n"
         )
-        monkeypatch.setattr(loader, "load_skill", lambda *args, **kwargs: rescoped)
+        monkeypatch.setattr(loader, "load_selected_skill", lambda *args, **kwargs: rescoped)
         required: list[str] = []
         with caplog.at_level("WARNING", logger="kiro_crew.skills"):
             loader.get_context(

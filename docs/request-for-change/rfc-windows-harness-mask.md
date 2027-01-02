@@ -1,5 +1,6 @@
 ---
 title: Run enforced harnesses on native Windows behind an integrity mask
+summary: "Accepted 2026-12-01 by maintainer bolichen97 ([comment on #45518](https://github.com/kirodotdev/KiroCrew/pull/45518#issuecomment-7324790303)). Nothing on main yet; the build is [#45518](https://github.com/kirodotdev/KiroCrew/pull/45518); this document changes no code. Verified at `bcdc3ba4af`: `tool_gate.sandbox_floor_refusal` refuses every enforced harness on native Windows because `sandbox_spawn.credential_mask_applies` is false while `sandbox_wrap.detect_backend` knows only `namespace` and `sandbox-exec`. The document proposes a harness-only mask for Codex, OpenCode and Copilot CLI with `detect_backend()` left at `none`: the harness runs as a standard user at Low integrity, hidden paths carry a no-read-up label, and its project, state and temp folders carry a Low label. A restricted token with deny entries on a synthetic SID was measured first and rejected because restricting SIDs break Schannel; the measurements are in `assets/windows-harness-mask-probes.md`. Tracks [#39421](https://github.com/kirodotdev/KiroCrew/issues/39421)."
 status: accepted
 author: bolichen97
 created: 2026-12-01

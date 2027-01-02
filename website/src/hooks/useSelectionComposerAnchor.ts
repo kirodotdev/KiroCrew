@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { SelectionComposer } from '../components/SelectionToolbar'
 import { sliceCodePoints } from '../utils/codePoints'
-import { composerDraftStoreFor } from '../utils/composerDraftStore'
+import { composerDraftStoreFor, type ComposerDraftSnapshot } from '../utils/composerDraftStore'
 import { clearAnnotationHighlight } from '../utils/annotationHighlight'
 
 /** The in-iframe selection handed to the toolbar as `externalSelection`. */
 export interface ExternalSelectionState { text: string; x: number; y: number; start?: number }
+
+/** Unsent text a host holds outside the composer's store, which a close of
+ *  the document asks about together with the composer's drafts. */
+export interface OtherDrafts { unsaved: () => boolean; discard: () => void }
 
 /**
  * The one composer wiring every artifact host shares, parameterized by what
@@ -85,6 +89,20 @@ export function useSelectionComposerAnchor<A>({
   guardCommentDraft: (proceed: () => void) => Promise<void>
   /** Whether the composer box currently holds unsaved text. */
   hasCommentDraft: () => boolean
+  /** Whether closing the host's document would leave a draft behind: the open
+   *  box's, or one a teardown stored for any passage (it comes back the next
+   *  time that passage is selected). A draft a post in flight holds, from any
+   *  instance over the same store, is left out: that flight settles it, as for
+   *  `guardCommentDraft`. For a host that asks once for many (a batch close). */
+  hasUnsavedDraft: () => boolean
+  /** Drop every draft `hasUnsavedDraft` reports, after the host's own
+   *  confirmation. A held draft stays for its flight. */
+  discardDrafts: () => void
+  /** `guardCommentDraft` for a close of the whole document: asks about every
+   *  draft `hasUnsavedDraft` reports, and a confirmed discard drops them all.
+   *  `other` is the host's own unsent text (a sidebar box, a thread reply),
+   *  asked about in the same single prompt. */
+  guardCommentClose: (proceed: () => void, other?: OtherDrafts) => Promise<void>
 } {
   const pendingAnchorRef = useRef<A | null>(null)
   const stagedIframeAnchorRef = useRef<A | null>(null)
@@ -187,6 +205,32 @@ export function useSelectionComposerAnchor<A>({
     }
     proceed()
   }, [confirmDiscard, clearComposerDraftSlot])
+  const batchDraftSnapshotRef = useRef<ComposerDraftSnapshot>({})
+  const hasUnsavedDraft = useCallback(() => {
+    const snapshot = composerDraftStore.snapshotUnheld()
+    batchDraftSnapshotRef.current = snapshot
+    return (inFlightRef.current === 0 && composerDraftRef.current) || Object.keys(snapshot).length > 0
+  }, [composerDraftStore])
+  const discardDrafts = useCallback(() => {
+    composerDraftStore.clearAll(batchDraftSnapshotRef.current)
+    batchDraftSnapshotRef.current = {}
+    composerDraftRef.current = false
+    composerDraftPassageRef.current = null
+  }, [composerDraftStore])
+  const guardCommentClose = useCallback(async (proceed: () => void, other?: OtherDrafts) => {
+    const snapshot = composerDraftStore.snapshotUnheld()
+    const composer = (inFlightRef.current === 0 && composerDraftRef.current) || Object.keys(snapshot).length > 0
+    if (composer || other?.unsaved()) {
+      if (confirmDiscard && !(await confirmDiscard())) return
+      if (composer) {
+        composerDraftStore.clearAll(snapshot)
+        composerDraftRef.current = false
+        composerDraftPassageRef.current = null
+      }
+      other?.discard()
+    }
+    proceed()
+  }, [confirmDiscard, composerDraftStore])
 
   const selectionComposer: SelectionComposer = useMemo(() => ({
     onOpen: handleComposerOpen,
@@ -199,6 +243,6 @@ export function useSelectionComposerAnchor<A>({
 
   return {
     selectionComposer, iframeSelection, stageIframeSelection, clearSelectionState,
-    isComposerOpen, guardCommentDraft, hasCommentDraft,
+    isComposerOpen, guardCommentDraft, hasCommentDraft, hasUnsavedDraft, discardDrafts, guardCommentClose,
   }
 }

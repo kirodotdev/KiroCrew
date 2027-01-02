@@ -9,6 +9,7 @@ module never imports that facade.
 
 from __future__ import annotations
 
+import os
 import re
 
 from kiro_crew.platform_compat_links import names_a_verbatim_only_file
@@ -156,7 +157,8 @@ HOOK_UPDATE_SCHEMA = ToolSchema(
 #: One pattern rather than a ``sys.platform`` branch: a drive letter and a UNC
 #: root have no meaning on POSIX, so accepting those shapes there grants
 #: nothing, and a single pattern cannot drift
-#: between platforms the way two would. This is a *syntax* gate only -- the
+#: between platforms the way two would. The one host-dependent part is ``:`` in
+#: a POSIX path's body, below. This is a *syntax* gate only -- the
 #: security boundary is downstream, where ``hooks.validate_file_path``
 #: canonicalizes through ``realpath`` (resolving ``..`` and following symlinks)
 #: and refuses the resolved target via ``is_sensitive_path``.
@@ -186,8 +188,15 @@ HOOK_UPDATE_SCHEMA = ToolSchema(
 #: The extended-length drive form (``\\?\C:\x``) is its own prefix, so its drive
 #: colon is not read as a stream colon in the body; ``realpath`` returns that
 #: spelling for long paths, and the screen downstream folds it to ``C:\x``.
+#:
+#: One exception is host-dependent. On a POSIX host ``:`` is an ordinary name
+#: character with no stream meaning, and tools put ISO timestamps in folder
+#: names (``2026-12-27T22:18:05Z_run/log.jsonl``), so a ``/`` or ``~`` path may
+#: carry ``:`` in its body there. A drive, ``\\?\`` or UNC path, and every path on
+#: a Windows host, keeps the stream rule.
 _FS_PATH_PATTERN = re.compile(
-    r"^(?:[~/]|\\\\\?\\[A-Za-z]:\\|[A-Za-z]:[\\/]|\\\\)[^\x00-\x1f\x7f-\x9f:]+$"
+    (r"^(?:[~/][^\x00-\x1f\x7f-\x9f]+|" if os.name != "nt" else r"^(?:[~/][^\x00-\x1f\x7f-\x9f:]+|")
+    + r"(?:\\\\\?\\[A-Za-z]:\\|[A-Za-z]:[\\/]|\\\\)[^\x00-\x1f\x7f-\x9f:]+)$"
 )
 
 

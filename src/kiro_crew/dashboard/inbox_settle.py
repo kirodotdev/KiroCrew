@@ -33,6 +33,13 @@ JOB_WAITS_RESUME = "resume"
 
 #: The note field that names the monitoring loop a note asks the person about, by its slot.
 LOOP_WAITS_FIELD = "loop_waits"
+#: The note field that names the chat whose pull request watch on events is held for an
+#: approval, by its slot (``mcp_watch_turns.held_notice``).
+WATCH_WAITS_FIELD = "watch_waits"
+#: The gateway's own record (``NotificationPayload.record``) of the event watch a pause note
+#: is about, as ``{"id": ...}``. An agent can choose a note's ``key`` and an app its plain
+#: meta fields, but neither can set this.
+PAUSED_WATCH_FIELD = "_paused_watch"
 
 
 def settle_answered(state: Any, slot_key: str, reply: Callable[[], str]) -> None:
@@ -109,6 +116,17 @@ def settle_loop(state: Any, slot_key: str) -> None:
     """Read every unread note asking the person about the monitoring loop of *slot_key*,
     which was held or had stopped (:data:`LOOP_WAITS_FIELD`): it runs again, or is gone."""
     _settle(state, lambda note: note.get(LOOP_WAITS_FIELD) == slot_key)
+
+
+def settle_held_watch(state: Any, slot_key: str) -> None:
+    """Read every unread note saying a pull request watch of *slot_key* is held for an
+    approval (:data:`WATCH_WAITS_FIELD`): none of the chat's watches is held any more."""
+    _settle(state, lambda note: note.get(WATCH_WAITS_FIELD) == slot_key)
+
+
+def settle_paused_watch(state: Any, watch_id: str) -> None:
+    """Read the unread note saying the event watch *watch_id* paused: resumed, or gone."""
+    _settle(state, lambda note: note.get(PAUSED_WATCH_FIELD) == {"id": watch_id})
 
 
 def settle_refused_rule(state: Any, note_key: str) -> None:
@@ -278,7 +296,13 @@ def _job_went_on(state: Any, note: Mapping[str, Any]) -> bool:
     only the first ends that wait here (:func:`settle_refused_rule` is an allow).
     """
     crons = getattr(state, "crons", None)
-    if crons is None:
+    if (
+        crons is None
+        or getattr(crons, "_read_held", False) is True
+        or getattr(crons, "_load_failed", False) is True
+    ):
+        # The last read was refused (a hold) or failed (the latch), so neither a
+        # cached job nor its absence is what the store holds.
         return False
     job = crons.get_job(str(note.get("job_id") or note.get("deny_job") or ""))
     if job is None:

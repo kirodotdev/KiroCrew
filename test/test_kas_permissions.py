@@ -807,7 +807,8 @@ class TestTheVersionProbeItself:
         installed_kiro_cli_version()
         installed_kiro_cli_version()
         assert len(calls) == 1
-        stamp = binary.stat().st_mtime_ns + 1_000_000_000
+        # Two seconds, so the stamp also moves on a volume that stores two-second stamps.
+        stamp = binary.stat().st_mtime_ns + 2_000_000_000
         os.utime(binary, ns=(stamp, stamp))
         installed_kiro_cli_version()
         assert len(calls) == 2

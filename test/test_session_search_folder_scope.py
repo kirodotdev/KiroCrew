@@ -24,9 +24,13 @@ from kiro_crew.dashboard.handlers import api_sessions_search, sessions
 from kiro_crew.history import INCOGNITO_EXCLUDED_HEADER, ConversationLog
 from kiro_crew.search_folder_scope import FolderScope
 
+#: Hand-set stamps count from this moment in 2023. A volume that stores no date before
+#: 1980 keeps every earlier stamp as that first date, so stamps set in 1970 all tie there.
+_EPOCH = 1_700_000_000
+
 
 def _session(base: Path, key: str, content: str, mtime: int, folder_id: str = "") -> None:
-    """One transcript holding one user message, filed in *folder_id*, modified at *mtime*."""
+    """One transcript of one user message, filed in *folder_id*, *mtime* s after ``_EPOCH``."""
     meta: dict[str, str] = {"_type": "metadata", "title": key}
     if folder_id:
         meta["folder_id"] = folder_id
@@ -35,7 +39,7 @@ def _session(base: Path, key: str, content: str, mtime: int, folder_id: str = ""
         json.dumps(meta) + "\n" + json.dumps({"role": "user", "content": content}) + "\n",
         encoding="utf-8",
     )
-    os.utime(path, (mtime, mtime))
+    os.utime(path, (_EPOCH + mtime, _EPOCH + mtime))
 
 
 def _window(monkeypatch, size: int) -> None:

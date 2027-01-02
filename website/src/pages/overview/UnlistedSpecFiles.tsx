@@ -1,3 +1,4 @@
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { FileWarning, Trash2 } from 'lucide-react'
@@ -53,6 +54,7 @@ export default function UnlistedSpecFiles({ entries, folder, onReferenced, class
   const { confirm, confirmDialog } = useConfirm()
   const [error, setError] = useState('')
   const [deleted, setDeleted] = useState('')
+  const deleteHeld = useOwnerOnlyAction('library.delete')
   const remove = useMutation({
     mutationFn: (e: UnlistedSpec) => api.agentTemplateDelete(e.stem),
     onSuccess: (_r, e) => {
@@ -89,7 +91,7 @@ export default function UnlistedSpecFiles({ entries, folder, onReferenced, class
           <div className="min-w-0 flex-1">
             <TruncatedText full={e.filename} className="block font-mono text-[12px] text-text" />
             <span className="block text-[11px] text-muted">{reasonText(e)}</span>
-            {e.deletable
+            {e.deletable && !deleteHeld
               ? (
                 <Btn
                   danger

@@ -302,6 +302,21 @@ def local_owner_bootstrap_allowed(request: Any) -> bool:
     return local_owner_bootstrap_provenance(request) is not None
 
 
+def called_by_the_owners_own_process(request: Any) -> bool:
+    """Whether the caller is one the local owner-token mint admits and no App's backend,
+    one this gateway adopted or finds in its pidfile included. What cannot be told is no."""
+    process = local_owner_bootstrap_provenance(request)
+    if process is None or process.app:
+        return False
+    try:
+        from kiro_crew.apps.backend import known_backend_owner
+
+        pid = _request_peer_pid(request)
+        return pid is not None and known_backend_owner(pid) is None
+    except Exception:
+        return False
+
+
 def _verified_host_process(pid: int) -> bool:
     """Require an ordinary host process for the local owner-token bootstrap."""
     if sys.platform == "linux":
@@ -321,8 +336,11 @@ def _gateway_spawned_app_backend(pid: int) -> str | None:
 
     ``None`` when no spawned backend owns the process, and when the backend
     registry cannot be imported at all: an unanswerable question is a refusal of
-    this leg, never an admission.
+    this leg, never an admission. While nothing has loaded the registry this gateway
+    has started no backend, and it is not loaded only to say so.
     """
+    if "kiro_crew.apps.backend" not in sys.modules:
+        return None
     try:
         from kiro_crew.apps.backend import spawned_backend_owner
     except Exception:

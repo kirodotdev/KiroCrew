@@ -13,6 +13,7 @@ import logging
 import os
 import subprocess
 import sys
+import unicodedata
 from collections import Counter
 from pathlib import Path
 
@@ -301,7 +302,10 @@ def _whole_unit_callers() -> "Counter[str]":
             if rel == "crew_log/store_handle.py" or "/_vendor/" in f"/{rel}":
                 continue
             source = path.read_text(encoding="utf-8")
-            if not any(name in source for name in ("page(", "iter_from", ".get(")):
+            # The ``.get(`` shape also needs an argument whose name ends in ``seq``.
+            # Python NFKC-folds identifiers, so the text is folded the same way.
+            text = unicodedata.normalize("NFKC", source)
+            if not ("page(" in text or "iter_from" in text or (".get(" in text and "seq" in text)):
                 continue
             for node in ast.walk(ast.parse(source)):
                 if isinstance(node, ast.Call) and _whole_unit_read(node):
@@ -309,6 +313,7 @@ def _whole_unit_callers() -> "Counter[str]":
     return found
 
 
+@pytest.mark.xdist_group(name="tree_scan_test_crew_log_read_budget_gaps")
 def test_callers_of_the_whole_unit_reads_only_go_down():
     found = _whole_unit_callers()
     grown = {rel: n for rel, n in found.items() if n > PINNED_WHOLE_UNIT_CALLERS.get(rel, 0)}

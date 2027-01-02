@@ -577,14 +577,34 @@ async def api_workflow_definition_remove(request: web.Request) -> web.Response:
     expected_id, id_err = _expected_id(request.query.get("expected_id"))
     if id_err is not None:
         return id_err
+    from kiro_crew.dashboard.handlers import undo_identity_guard as undo_guard
+    from kiro_crew.workflows.guarded_remove import remove_if_unchanged
+
+    # A card's Undo removes the workflow only at the revision its save made.
+    expected = undo_guard.expected_fingerprint(request)
     try:
-        out = await asyncio.to_thread(svc.remove_definition, workflow_ref, expected_id=expected_id)
+        if expected is None:
+            out = await asyncio.to_thread(
+                svc.remove_definition, workflow_ref, expected_id=expected_id
+            )
+        else:
+            out = await asyncio.to_thread(
+                lambda: remove_if_unchanged(
+                    svc,
+                    workflow_ref,
+                    expected_id=expected_id,
+                    still=lambda d: undo_guard.workflow_fingerprint(d) == expected,
+                )
+            )
     except Exception:
         logger.exception("workflow definition remove failed")
         _audit_authorization(
             request, _OP_DEFINITION_REMOVE, "failed", error="workflow definition remove failed"
         )
         return _error("could not remove workflow", "workflow_definition_write_failed", 500)
+    if out.get("changed"):
+        _audit_authorization(request, _OP_DEFINITION_REMOVE, "denied", error="changed_since_apply")
+        return undo_guard.changed_since_apply()
     if out.get("conflict"):
         return _error(
             _redact_obj(out.get("error") or "workflow revision conflict"),
@@ -1485,7 +1505,15 @@ async def api_workflow_run_cancel(request: web.Request) -> web.Response:
     return web.json_response({"run_id": run_id, "cancelled": cancelled})
 
 
-@launch_on_arrival
+def _rerun_chat(request: web.Request) -> str | None:
+    """The session the prior run of a rerun started from, which the dashboard's rerun
+    reports to (``WorkflowService.rerun_subtree``), or ``None`` for no such run."""
+    registry = getattr(_svc(request), "registry", None)
+    prior = registry.get(request.match_info.get("run_id", "")) if registry is not None else None
+    return None if prior is None else str(getattr(prior, "session_key", "") or "")
+
+
+@functools.partial(launch_on_arrival, noted=_rerun_chat)
 async def api_workflow_run_rerun(request: web.Request) -> web.Response:
     """POST /api/workflows/runs/{id}/rerun — restart, replaying the prefix."""
     arrival = read_arrival(request)  # before any await, as the spawn route

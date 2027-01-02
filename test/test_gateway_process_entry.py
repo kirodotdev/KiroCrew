@@ -98,7 +98,7 @@ def _seams(monkeypatch: pytest.MonkeyPatch, *, fail: bool) -> SimpleNamespace:
         beacon=MagicMock(name="beacon.send"),
         orchestrator=MagicMock(name="orchestrator"),
     )
-    seams.orchestrator.run = AsyncMock()
+    seams.orchestrator.run_until_stopped = AsyncMock()
     seams.orchestrator.sessions = None
     for name in _TASK_GLOBALS:
         monkeypatch.setattr(gw, name, None)
@@ -172,7 +172,7 @@ async def test_each_background_loop_wakes_and_runs_every_step(
     seams.session_dirs.assert_called_once_with([])
     seams.log_cap.assert_called_once_with()
     seams.beacon.assert_called_once()
-    seams.orchestrator.run.assert_awaited_once()
+    seams.orchestrator.run_until_stopped.assert_awaited_once()
     seams.orchestrator._stop_memory_startup.assert_called_once_with()
 
 

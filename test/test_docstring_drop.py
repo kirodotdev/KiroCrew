@@ -21,7 +21,7 @@ from kiro_crew import docstring_drop
 from kiro_crew.testing.wait import default_timeout
 
 pytestmark = [
-    pytest.mark.skipif(not docstring_drop._SUPPORTED, reason="CPython 3.12 only"),
+    pytest.mark.skipif(sys.version_info[:2] != (3, 12), reason="CPython 3.12 only"),
     # Every child of this module starts on one worker, one after another (D8).
     pytest.mark.xdist_group(name="docstring_drop_children"),
 ]
@@ -148,7 +148,7 @@ def test_strip_drops_docstrings_and_keeps_every_value(tmp_path) -> None:
     # The text is also returned, so the constant is a value and stays.
     assert ns["doc_is_also_a_value"]() == "Same text."
     assert ns["no_doc"]() == "a value"
-    assert ns["Thing"].__doc__ == "" and ns["Thing"].__qualname__ == "Thing"
+    assert ns["Thing"].__doc__ == docstring_drop.CLASS_TEXT and ns["Thing"].__qualname__ == "Thing"
     assert ns["Thing"].method.__doc__ is None and ns["Thing"]().method() == "Thing"
     # A class docstring that is also a class attribute's value stays.
     assert ns["Twin"].LABEL == "Twin text." and ns["Twin"].__doc__ == "Twin text."

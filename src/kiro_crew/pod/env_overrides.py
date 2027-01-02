@@ -8,8 +8,11 @@ answer from a reply script, so an error state can be reproduced and screenshotte
 inside a pod.
 
 Only the keys in :data:`ALLOWED_KEYS` are accepted. Each one names a test seam,
-never a credential, so nothing secret can travel this way and the scrub in
-``build_pod_env`` still holds for every other variable. The values are recorded
+never a credential, so nothing secret can travel this way. Every other inherited
+variable goes through the scrub in ``build_pod_env``, which drops named channel
+prefixes, the loader's credential roster and non-AWS names ending in ``_TOKEN``,
+``_API_KEY``, ``_SECRET``, ``_PASSWORD`` or ``_PAT`` (bar a short pass-through
+list); a secret whose name matches none of those is not caught. The values are recorded
 in the pod's env file under the same names, beside ``PORT=`` and ``SEED=``, and
 every ``pod up`` rewrites all of them: a key the command does not name is
 cleared, so a double never outlives the ``up`` that asked for it. ``pod restart``
@@ -219,7 +222,8 @@ def engine_root_refusal(
             f"{prefix} would not run: the pod's gateway picks engine {version} at {picked} "
             "first (remove it, or use a fresh pod)"
         )
-    # The resolver takes any executable file; an empty one cannot start a chat.
+    # A checkout from before its resolver refused an empty engine file takes any
+    # executable one; an empty one cannot start a chat.
     launcher = answer.get("launcher")
     try:
         unusable = not isinstance(launcher, str) or os.path.getsize(launcher) == 0
@@ -232,7 +236,8 @@ def engine_root_refusal(
 
 #: The engine-pin variables a caller's shell can export. A booted pod gets none of
 #: them from that shell (the service manager's environment starts it), so a caller
-#: drops them and takes only what the plane pins (:func:`pod.config.environment_vars`).
+#: drops them and takes only what the service manager and the plane pin
+#: (:func:`pod_engine_env`).
 _ENGINE_PIN_ENV: tuple[str, ...] = ("KIROCREW_KAS_VERSION", KAS_ENGINE_DIR_KEY)
 
 
@@ -301,12 +306,17 @@ def service_engine_env(
     return out
 
 
-def pod_engine_env(cfg: PodConfig, name: str, caller_env: Mapping[str, str]) -> dict[str, str]:
+def pod_engine_env(
+    cfg: PodConfig, name: str, caller_env: Mapping[str, str], *, installed: bool = False
+) -> dict[str, str]:
     """:func:`service_engine_env` for pod *name* of *cfg* from a caller's environment:
-    the engine environment ``pod up`` and ``pod exec`` ask and run with."""
+    the engine environment ``pod up`` and ``pod exec`` ask and run with, including
+    the pins the service manager sets for the pod (:mod:`kiro_crew.pod.manager_env`)."""
     from kiro_crew.pod.config import environment_vars
+    from kiro_crew.pod.manager_env import service_env
 
-    return service_engine_env(caller_env, cfg.home_dir(name), environment_vars(cfg))
+    plane = service_env(cfg, name, _ENGINE_PIN_ENV, environment_vars(cfg), installed=installed)
+    return service_engine_env(caller_env, cfg.home_dir(name), plane)
 
 
 def engine_root_unhonoured(env_data: Mapping[str, str], applied: Mapping[str, str]) -> bool:

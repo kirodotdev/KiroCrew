@@ -176,9 +176,11 @@ class KasRuntime(Protocol):
         result: dict[str, Any],
         *,
         withdrawal_check: Callable[[], None] | None = None,
+        on_written: Callable[[bytes], None] | None = None,
     ) -> None:
         """``withdrawal_check`` runs under the write lock right before the write and
-        may raise to withdraw it (``AcpRuntime.send_response``)."""
+        may raise to withdraw it; ``on_written`` once the pipe took the frame, before
+        the drain (``AcpRuntime.send_response``)."""
 
     async def send_notification(self, method: str, params: dict[str, Any]) -> None: ...
 
@@ -238,6 +240,9 @@ class PendingApproval:
     #: The step named a command in a shape ``policy.resolve_step_command`` cannot
     #: read: like a plan, only a person answers it, and no grant is recorded.
     command_unreadable: bool = False
+    #: The file or folder a read or write asks for (``policy.request_path``; redacted,
+    #: capped), shown on the card.
+    path: str | None = None
     #: KAS's plain-text plan (redacted, capped), shown on the card.
     plan_text: str | None = None
     #: What an "always" answer grants in Crew (:func:`_step_grant_key`): the
@@ -285,6 +290,7 @@ class PendingApproval:
             "workflowId": self.workflow_id,
             "nodeId": self.node_id,
             "title": self.title,
+            "path": self.path,
             "command": self.command,
             "options": [{**dict(o), "grant": self._card_grant(o)} for o in self.options],
             # A plan handoff carries KAS's text and, when KAS sent it, the steps
@@ -362,13 +368,20 @@ def _tool_call_text(tool_call: Mapping[str, Any]) -> str | None:
     return "\n\n".join(parts) or None
 
 
-def _reject_result(params: Mapping[str, Any]) -> dict[str, Any]:
-    from kiro_crew.agent_sdk.kas_workflows_driver import reject_option_id
+def _reject_result(params: Mapping[str, Any], reason: str, cause: str) -> dict[str, Any]:
+    """Crew's own refusal of a step's request; *reason* and *cause* reach the step's model."""
+    from kiro_crew.agent_sdk.kas_workflows_driver import host_reject_meta, reject_option_id
 
     option_id = reject_option_id(dict(params))
     if option_id is None:
         return {"outcome": {"outcome": "cancelled"}}
-    return {"outcome": {"outcome": "selected", "optionId": option_id}}
+    meta = host_reject_meta(dict(params), option_id, reason, cause)
+    outcome = {"outcome": {"outcome": "selected", "optionId": option_id}}
+    return {**outcome, "_meta": meta} if meta else outcome
+
+
+#: A teammate's answer whose access ended while it waited: nothing was recorded or sent.
+ACCESS_ENDED = "Your access to this Crew ended, so nothing was answered."
 
 
 def _alive(ref: "weakref.ReferenceType[Any] | None") -> Any:
@@ -422,9 +435,26 @@ class RunOrigin(enum.IntEnum):
     OUTSIDE = 2
 
 
-#: ``() -> RunOrigin``: whose work the owning chat's running turn does NOW; read when a run
-#: is first seen (``note_chat_session``).
-TurnChannelReader = Callable[[], RunOrigin]
+@dataclass(frozen=True)
+class HeldOrigin:
+    """A run's origin, the chat's own or a channel's, that holds only while *holds* answers
+    True.
+
+    A run a Shared Crew teammate's turn started, or one whose turn ran a teammate's
+    words (*senders*, ``turn_sender.Senders``): *holds* asks whether each of them is
+    still admitted, at every read of the run's origin (``router_gate._run_origin``), and
+    the run is another's from the first read it does not. The turn that reads the run's
+    end runs their words too (``KasWorkflowRouter.observe_senders``).
+    """
+
+    origin: RunOrigin
+    senders: tuple[str, ...]
+    holds: Callable[[], bool]
+
+
+#: ``() -> RunOrigin | HeldOrigin``: whose work the owning chat's running turn does NOW;
+#: read when a run is first seen (``note_chat_session``).
+TurnChannelReader = Callable[[], "RunOrigin | HeldOrigin"]
 
 #: ``() -> (agent, app, session_key)``: the owning chat's agent alias, app and the
 #: session key its turns run on NOW, as its turn passes them to the tool gate, the

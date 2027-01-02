@@ -18,7 +18,7 @@
  * — the default entry draws the same StopEventCard — so it keeps the merge's
  * own guarantee. Both are pinned below.
  */
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { cleanup, render as renderDom, screen } from '@testing-library/react'
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
@@ -39,6 +39,9 @@ import { isSubagentCompletionMessage } from '../lib/subagentCompletion'
 import { parseRecoveryMessage } from '../pages/chat/RecoveryCard'
 import CrewmateMessage from '../pages/chat/CrewmateMessage'
 import { CARD_ROLE } from '../cards/ConversationCard'
+
+// The app loads the error card on first use (lazyErrorCard.tsx); these specs read the loaded card.
+vi.mock('../pages/chat/lazyErrorCard', async () => ({ ErrorCard: (await import('../pages/chat/ErrorCard')).ErrorCard }))
 
 const msg = (role: string, over: Partial<ChatMessage> = {}): ChatMessage =>
   ({ role, content: '', cls: '', ...over }) as ChatMessage
@@ -1184,6 +1187,17 @@ describe('a usage-limit row hands the card its chat, so the card can offer one c
     const newer = msg('error', { content: 'Connection lost.' })
     const el = render(older, recoverable, { index: 0, messages: [older, newer] }) as ReactElement
     expect(el.props.limitContinueSlot).toBeUndefined()
+  })
+
+  it('names nothing past an answer worded like a sub-agent card, as the gateway refuses the wait there', () => {
+    const row = limit()
+    const content = '[Subagent completion event]\nAgent `7c2e91ab` failed: lost to gateway restart'
+    const slotAfter = (meta?: ChatMessage['meta']) => {
+      const card = msg('assistant', { content, meta })
+      return (render(row, recoverable, { index: 0, messages: [row, card] }) as ReactElement).props.limitContinueSlot
+    }
+    expect(slotAfter()).toBeUndefined()
+    expect(slotAfter({ subagentCompletion: { kind: 'single', agentId: '7c2e91ab', outcome: 'failed' } })).toBe('s1')
   })
 
   it('still names the chat while it cannot be resumed, so a wait already held keeps its Cancel', () => {

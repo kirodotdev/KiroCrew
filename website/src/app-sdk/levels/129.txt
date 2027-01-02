@@ -1,0 +1,2 @@
+#62750
+Cron jobs with "hook": "on_schedule" (app.json crons, or ctx.cron add_job hook="on_schedule"): the gateway calls the app's own backend.hooks.on_schedule(ctx, event) on the schedule, for timeout_secs (1-600, default 60), and cancels it past that.

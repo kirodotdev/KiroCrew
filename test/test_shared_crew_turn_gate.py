@@ -498,3 +498,85 @@ async def test_native_slack_admits_only_the_dispatched_turn_once(service, native
         handler._apply_privacy_mode.assert_not_awaited()
     [record] = await service.list_work(session_key="slack:1.2")
     assert record.state is ag.S.COMPLETED
+
+
+def _overlap(first: asyncio.Event, second: asyncio.Event) -> tuple[asyncio.Task, asyncio.Task]:
+    """Two turns of one chat, with fair admission off, each running until its event."""
+
+    async def _turn(person: str, ends: asyncio.Event) -> None:
+        with turn_gate._running_unadmitted("chat-1", person):
+            await ends.wait()
+
+    return asyncio.ensure_future(_turn("ann", first)), asyncio.ensure_future(_turn("ben", second))
+
+
+@pytest.mark.asyncio
+async def test_a_turn_that_ended_under_a_later_one_is_not_put_back():
+    """A queued message's turn starts before the turn ahead of it has left."""
+    first, second = asyncio.Event(), asyncio.Event()
+    ahead, queued = _overlap(first, second)
+    await async_wait_until(lambda: turn_gate.unadmitted_slots(["ben"]) == ["chat-1"])
+    first.set()
+    await await_until(ahead)
+    assert turn_gate.unadmitted_slots(["ann", "ben"]) == ["chat-1"]
+    second.set()
+    await await_until(queued)
+    assert turn_gate._UNADMITTED_RUNNING == {}
+
+
+@pytest.mark.asyncio
+async def test_a_turn_still_running_under_a_later_one_stays_listed():
+    first, second = asyncio.Event(), asyncio.Event()
+    ahead, queued = _overlap(first, second)
+    await async_wait_until(lambda: turn_gate.unadmitted_slots(["ben"]) == ["chat-1"])
+    second.set()
+    await await_until(queued)
+    assert turn_gate.unadmitted_slots(["ann"]) == ["chat-1"]
+    assert turn_gate.cancel_unadmitted("chat-1") is True
+    with pytest.raises(asyncio.CancelledError):
+        await await_until(ahead)
+    assert turn_gate._UNADMITTED_RUNNING == {}
+
+
+@pytest.mark.asyncio
+async def test_the_oldest_of_three_turns_stays_listed_until_it_ends():
+    """Three plans share one key; the middle one ends first, then the newest."""
+    ends = {person: asyncio.Event() for person in ("ann", "ben", "cat")}
+    turns = {}
+
+    async def _turn(person: str) -> None:
+        with turn_gate._running_unadmitted("", person):
+            await ends[person].wait()
+
+    for person in ends:
+        turns[person] = asyncio.ensure_future(_turn(person))
+        await async_wait_until(lambda p=person: turn_gate.unadmitted_slots([p]) == [""])
+    for person in ("ben", "cat"):
+        ends[person].set()
+        await await_until(turns[person])
+        assert turn_gate.unadmitted_slots(["ann"]) == [""]
+        assert turn_gate.unadmitted_slots([person]) == []
+    ends["ann"].set()
+    await await_until(turns["ann"])
+    assert turn_gate._UNADMITTED_RUNNING == {}
+
+
+@pytest.mark.asyncio
+async def test_a_turn_whose_task_goes_on_after_it_ended_is_not_listed():
+    """The task still sends its reply when the later turn ends."""
+    ends, left, sent = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def _turn_then_reply() -> None:
+        with turn_gate._running_unadmitted("chat-1", "ann"):
+            await ends.wait()
+        left.set()
+        await sent.wait()
+
+    ahead = asyncio.ensure_future(_turn_then_reply())
+    await async_wait_until(lambda: turn_gate.unadmitted_slots(["ann"]) == ["chat-1"])
+    with turn_gate._running_unadmitted("chat-1", "ben"):
+        ends.set()
+        await await_until(left)
+    assert turn_gate._UNADMITTED_RUNNING == {}
+    sent.set()
+    await await_until(ahead)

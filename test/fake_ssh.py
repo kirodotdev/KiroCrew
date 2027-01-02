@@ -3,6 +3,7 @@
 :func:`install` writes an executable ``ssh`` into a folder for ``PATH``. It records every
 argv as one JSON line in ``FAKE_SSH_LOG`` and behaves by its options:
 
+* ``-V`` alone: prints ``FAKE_SSH_V`` (an OpenSSH 9.9 line when unset) on stderr, unlogged;
 * ``-G``: prints ``FAKE_SSH_G`` (a plain default when unset) and exits 0;
 * ``-O <cmd>``: exits ``FAKE_SSH_O_EXIT`` (0);
 * ``FAKE_SSH_FAIL`` set: prints it on stderr and exits 255, and so does
@@ -27,6 +28,9 @@ from pathlib import Path
 _PROGRAM = r"""
 import json, os, socket, sys, threading
 args = sys.argv[1:]
+if args == ["-V"]:
+    sys.stderr.write(os.environ.get("FAKE_SSH_V", "OpenSSH_9.9p1, OpenSSL 3.0.0") + "\n")
+    sys.exit(0)
 log = os.environ.get("FAKE_SSH_LOG")
 if log:
     with open(log, "a") as fh:

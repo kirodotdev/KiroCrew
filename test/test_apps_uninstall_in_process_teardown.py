@@ -108,7 +108,9 @@ def _retain_loaded_manifest(manifest: dict[str, Any]) -> None:
     hooks_integration._loaded_hook_manifests[APP] = manifest
 
 
-async def _uninstall(manifest: dict[str, Any]) -> web.Response:
+async def _uninstall(
+    manifest: dict[str, Any], hosts: Any = None, *, retired: bool = False
+) -> web.Response:
     """Drive handle_uninstall_app for APP with the file and process I/O stubbed."""
     fake_app = {
         "name": APP,
@@ -122,6 +124,9 @@ async def _uninstall(manifest: dict[str, Any]) -> web.Response:
     state = MagicMock()
     state.crons = None
     state.owner_id = ""
+    state.cloud_launch_store.snapshot.return_value = ([], [])
+    if hosts is not None:
+        state.cloud_launch_store = hosts
     request.app = {"state": state}
     owner_claims(request)
     request.json = AsyncMock(return_value={})
@@ -145,9 +150,18 @@ async def _uninstall(manifest: dict[str, Any]) -> web.Response:
             return_value=[],
         ),
     ):
-        from kiro_crew.apps.routes import handle_uninstall_app
+        from kiro_crew.apps.routes import _run_uninstall_fenced, handle_uninstall_app
 
-        response = await handle_uninstall_app(request)
+        if retired:
+            keep = {"keep_data": True, "keep_dependencies": False, "keep_specific": []}
+            with patch(
+                "kiro_crew.apps.manager.migrated_builtin_cleanup_applies", return_value=True
+            ):
+                response = await _run_uninstall_fenced(
+                    request, APP, fake_app, retired_builtin=True, **keep
+                )
+        else:
+            response = await handle_uninstall_app(request)
     assert response.status < 400, f"uninstall failed with {response.status}"
     return response
 
@@ -207,6 +221,31 @@ class TestUninstallUnmountsInProcessRoutes:
         await _uninstall({})
 
         assert told == [APP]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retired", [False, True])
+async def test_an_uninstall_asks_for_the_apps_attached_machines_to_be_detached(tmp_path, retired):
+    from kiro_crew.cloud.attach_engine import ATTACH_PROVISIONER_ID
+    from kiro_crew.cloud.launch_job import LaunchJobStore
+
+    store = LaunchJobStore(root=tmp_path / "launch-jobs")
+    mine, other = (
+        store.create(
+            profile=box,
+            region="",
+            size_key="",
+            provider_id=ATTACH_PROVISIONER_ID,
+            launched_by=app,
+            label=box,
+        )
+        for box, app in (("box-one", APP), ("box-two", "another-app"))
+    )
+    response = await _uninstall({}, store, retired=retired)
+
+    assert [w for w in json.loads(response.body)["warnings"] if "box-one was attached" in w]
+    assert store.get(mine.id).removal_requested_at and not store.get(mine.id).removed_at
+    assert not store.get(other.id).removal_requested_at
 
 
 @pytest.mark.asyncio

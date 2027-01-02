@@ -844,16 +844,43 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
         if action in store_writing
         else None
     )
+    through_gateway = False
     if refusal:
         # A script cron's child has its job's own gateway identity, so its write
         # goes through the cron tools instead; an agent turn has none and is refused.
         from kiro_crew import cli_cron_gateway
 
-        if action in cli_cron_gateway.GATEWAY_ACTIONS and cli_cron_gateway.script_cron_caller():
-            cli_cron_gateway.run_through_gateway(action, args)
-            return
-        print(refusal, file=sys.stderr)
-        sys.exit(1)
+        through_gateway = (
+            action in cli_cron_gateway.GATEWAY_ACTIONS and cli_cron_gateway.script_cron_caller()
+        )
+        if not through_gateway:
+            print(refusal, file=sys.stderr)
+            sys.exit(1)
+    # A message of ``-`` is read from stdin, as ``chat -m -`` is. A
+    # ``--command`` job records its message without using it, so its ``-`` stays as typed.
+    stdin_forms = {
+        "add": ("cron add NAME -", "cat msg.txt | kirocrew cron add NAME - --every 1h"),
+        "update": ("--message -", "cat msg.txt | kirocrew cron update JOB_ID --message -"),
+        "preview": ("--message -", "cat msg.txt | kirocrew cron preview SPEC --message -"),
+    }
+    if (
+        action in stdin_forms
+        and getattr(args, "message", None) == "-"
+        and not (action == "add" and (getattr(args, "shell_command", "") or "").strip())
+    ):
+        from kiro_crew.cli_chat_stdin import StdinMessageError, resolve_stdin_arg
+
+        form, example = stdin_forms[action]
+        try:
+            message = resolve_stdin_arg(args.message, form=form, example=example) or ""
+        except StdinMessageError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            sys.exit(1)
+        # Without the pipe's own line ending, which an argument never carries.
+        args.message = message.removesuffix("\n").removesuffix("\r")
+    if through_gateway:
+        cli_cron_gateway.run_through_gateway(action, args)
+        return
 
     svc = CronService(base_dir=config_dir())
 
@@ -1318,9 +1345,30 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
         secret_path = config_dir() / ".local_secret"
         # Local: a module-level name here would be served by the ``cli_commands``
         # facade, whose name set is pinned.
+        #
+        # From an agent's sandboxed shell the gateway holds the trigger to the jobs
+        # its own session made, so the shell names that session as the cron MCP
+        # server does: the gateway-injected key and, when it has one, its signed
+        # token, over the Unix socket, where the kernel attests a key sent without a
+        # token. A host terminal names nothing, as before. Windows has no such hold
+        # and no gateway socket (``_platform_has_sandbox``), so it keeps the TCP call.
+        from kiro_crew import platform_compat
         from kiro_crew.cron_trigger import ALREADY_RUNNING_STATUS, trigger_cron_job_status
+        from kiro_crew.sandbox_launch_mark import launched_in_sandbox
 
-        ok, msg, http_status = trigger_cron_job_status(args.job_id, port, secret_path)
+        identity: dict[str, str] = {}
+        if launched_in_sandbox() and not platform_compat.IS_WINDOWS:
+            from kiro_crew.mcp_core_parts.gateway import session_identity_headers
+            from kiro_crew.mcp_core_parts.identity import require_strict_session_key
+
+            identity = session_identity_headers(require_strict_session_key("cron trigger")[0])
+        ok, msg, http_status = trigger_cron_job_status(
+            args.job_id,
+            port,
+            secret_path,
+            identity_headers=identity or None,
+            via_socket=bool(identity),
+        )
         # The success line is the command's output; a failure reason goes to
         # stderr like every other cron refusal.
         print(msg, file=sys.stdout if ok else sys.stderr)
@@ -1538,6 +1586,12 @@ def _cron_preview(args: argparse.Namespace) -> None:
             self._suppressed("crew_log_append", type=type, data=data, max_age_s=max_age_s)
             recorded = {"type": type, "writer": f"cron:{self.job.id}", "member": ""}
             return {"ok": True, "recorded": recorded}
+
+        def dashboard_read(self) -> dict:
+            self._suppressed("dashboard_read")
+            from kiro_crew.cron_script import empty_dashboard_read
+
+            return empty_dashboard_read()
 
         @staticmethod
         def _suppressed(method: str, **fields: object) -> None:

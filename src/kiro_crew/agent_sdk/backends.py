@@ -88,6 +88,9 @@ with no row here.
        accept being refused when a frame classifies as nothing)
    * - ``ACP_BACKENDS_SESSION_SHARING``
      - pre-session registry query (subagent session allocation)
+   * - ``ACP_BACKENDS_SUBAGENT_CONTINUATION``
+     - pre-session registry query (whether a finished subagent run is shown to
+       go on with its context after ``spawn_continue``; the card line's set)
    * - ``ACP_BACKENDS_CHAT_RUNTIME_SHARING``
      - pre-session registry query (whether a top-level dashboard chat slot may
        share a runtime -- distinct from subagent sharing because the chat
@@ -137,6 +140,10 @@ with no row here.
      - pre-session registry query (whether manual ``/compact`` is offered at all)
    * - ``ACP_BACKENDS_INLINE_COMPACTION``
      - semantic question (``SessionCapabilities.compacts_inline``)
+   * - ``ACP_BACKENDS_UNHELPFUL_COMPACT_KEEPS_SESSION``
+     - semantic question (``SessionCapabilities.keeps_session_on_unhelpful_compaction``:
+       whether an automatic ``/compact`` that fails or frees too little is answered
+       by the cooldown and not by a restart or a reset)
    * - ``ACP_BACKENDS_UNMARKED_COMPACTION_PAIR``
      - frame translation (whether a compaction pair with no marker is read)
    * - ``ACP_BACKENDS_SENT_IMAGE_RECORD``
@@ -340,6 +347,9 @@ with no row here.
    * - ``ACP_BACKENDS_REPORT_USAGE``
      - semantic question (whether a turn that reports no usage billed nothing,
        read through the provider's ``reports_turn_usage``)
+   * - ``ACP_BACKENDS_BILL_CREDITS``
+     - pre-session registry query (whether a turn may be given a credit cap: a
+       backend that bills in anything else would never reach it)
    * - ``ACP_BACKENDS_PERMISSION_KIND_FROM_TOOL_CALL``
      - driver-internal (whether a kindless permission frame takes the preceding
        tool_call's ``kind``; read per frame by the session handle's wire accessor)
@@ -438,6 +448,20 @@ with no row here.
    * - ``ACP_BACKENDS_PRUNE_UNSTARTABLE_MCP``
      - driver-internal (whether a ``session/new`` stdio element whose command
        cannot be found is left out and reported as failed before the request)
+   * - ``ACP_BACKENDS_MCP_SSE_RELAY``
+     - driver-internal (whether a server that speaks only the older ``sse`` transport
+       starts through Crew's relay)
+   * - ``ACP_BACKENDS_MCP_SSE_BY_TYPE``
+     - driver-internal (whether Crew types the element of such a server ``sse``)
+   * - ``ACP_BACKENDS_MCP_FAILURE_ENDS_START``
+     - driver-internal (whether every server starts through Crew's relay, because one
+       that does not come up would refuse the whole session)
+   * - ``ACP_BACKENDS_MCP_FAILURE_ENDS_TURN``
+     - driver-internal (whether a server that failed its last status check starts
+       through Crew's relay, because one that does not load would end every turn)
+   * - ``ACP_BACKENDS_MCP_SILENCE_HOLDS_START``
+     - driver-internal (whether a server that failed its last status check starts
+       through Crew's relay, because a silent one would hold the start of the chat)
    * - ``ACP_BACKENDS_NO_MCP_INIT_FRAMES``
      - driver-internal (whether the drain after ``session/new`` folds only the
        frames already buffered, because the harness sends no MCP init frame over
@@ -497,7 +521,7 @@ ACP_BACKEND_PI = "pi"
 # applied to a session that already exists -- see
 # :data:`Routing.VERIFIED_SEEDED_SETTINGS`.
 #
-# VERIFIED RANGE: goose 1.63.x (1.63.0 is the recorded binary). Three things Crew holds
+# VERIFIED RANGE: goose 1.64.x (1.64.0 is the recorded binary). Three things Crew holds
 # this harness to are wire FACTS of that release rather than spec guarantees, and they do
 # not all fail the same way, so each is named with its direction:
 #
@@ -544,9 +568,10 @@ ACP_BACKEND_COPILOT = "copilot"
 # Strands interrupt, so Crew loads the project through its own gate module, which
 # raises one for every tool call -- see :data:`Routing.VERIFIED_GATE_EXTENSION`.
 #
-# VERIFIED RANGE: @strands-agents/cli 0.7.0 over strands-harness 0.7.0 /
-# strands-agents 1.69.0, the release the captures (``test/fixtures/acp_frames/strands/``)
-# were taken on.
+# VERIFIED RANGE: @strands-agents/cli 0.7.1 over strands-harness 0.8.0 /
+# strands-agents 1.70.0, the release the harness probe passes on. The captures
+# (``test/fixtures/acp_frames/strands/``) were taken on 0.7.0, whose ACP files 0.7.1
+# ships byte for byte.
 ACP_BACKEND_STRANDS = "strands"
 # MiMo Code: Xiaomi's fork of OpenCode, a single binary that serves ACP itself
 # (``mimo acp``). It keeps OpenCode's permission rule algebra and its
@@ -1349,7 +1374,12 @@ from kiro_crew.agent_sdk.backends_mcp import (  # noqa: E402,F401 - re-exported 
     ACP_BACKENDS_HONOR_ZERO_TOOL_BAN,
     ACP_BACKENDS_MARKDOWN_AGENT_SPECS,
     ACP_BACKENDS_MCP_CONFIG_HOT_RELOAD,
+    ACP_BACKENDS_MCP_FAILURE_ENDS_START,
+    ACP_BACKENDS_MCP_FAILURE_ENDS_TURN,
     ACP_BACKENDS_MCP_RELAUNCH_RELOAD,
+    ACP_BACKENDS_MCP_SILENCE_HOLDS_START,
+    ACP_BACKENDS_MCP_SSE_BY_TYPE,
+    ACP_BACKENDS_MCP_SSE_RELAY,
     ACP_BACKENDS_MCP_WIRE_REINJECT,
     ACP_BACKENDS_NO_MCP_INIT_FRAMES,
     ACP_BACKENDS_PRUNE_UNSTARTABLE_MCP,
@@ -1374,6 +1404,7 @@ from kiro_crew.agent_sdk.backends_members import (  # noqa: E402,F401 - re-expor
     ACP_BACKENDS_MEMBER_PANEL,
     ACP_BACKENDS_MEMBER_TOOL_LIMITS,
     crewmate_inherited_backend,
+    member_dispatch_backends,
 )
 from kiro_crew.agent_sdk.backends_models import (  # noqa: E402,F401 - re-exported vocabulary
     _EFFORT_MODEL_REFUSAL_PHRASE_BY_BACKEND,
@@ -1450,6 +1481,7 @@ from kiro_crew.agent_sdk.backends_routing import (  # noqa: E402,F401 - re-expor
     Routing,
     _way_out,
     codex_external_sandbox_enabled,
+    config_option_value,
     gate_probe_command_for,
     gate_readback_for,
     known_limitation_issue,
@@ -1477,6 +1509,7 @@ from kiro_crew.agent_sdk.backends_sessions import (  # noqa: E402,F401 - re-expo
     ACP_BACKENDS_SESSION_EVICTION,
     ACP_BACKENDS_SESSION_SHARING,
     ACP_BACKENDS_SHARED_RUNTIME_ONLY_FOR_CHATS,
+    ACP_BACKENDS_SUBAGENT_CONTINUATION,
     CHAT_RUNTIME_SHARING_HARNESSES,
     can_restore_session,
 )
@@ -1484,6 +1517,7 @@ from kiro_crew.agent_sdk.backends_turns import (  # noqa: E402,F401 - re-exporte
     ACP_BACKEND_PROMPT_HANDLER_COMMANDS,
     ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS,
     ACP_BACKENDS_AGENT_STARTED_TURNS,
+    ACP_BACKENDS_BILL_CREDITS,
     ACP_BACKENDS_COMPACT,
     ACP_BACKENDS_COMPACTION_REPORTED,
     ACP_BACKENDS_COMPACTION_SUMMARY,
@@ -1514,6 +1548,7 @@ from kiro_crew.agent_sdk.backends_turns import (  # noqa: E402,F401 - re-exporte
     ACP_BACKENDS_SUMMARIZED_THINKING,
     ACP_BACKENDS_TOOL_TITLE_REFINEMENT,
     ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR,
+    ACP_BACKENDS_UNHELPFUL_COMPACT_KEEPS_SESSION,
     ACP_BACKENDS_UNMARKED_COMPACTION_PAIR,
     ADVERTISED_PROMPT_TYPE,
     CLAUDE_PROMPT_CACHE_TTL_ENV,
@@ -1522,6 +1557,7 @@ from kiro_crew.agent_sdk.backends_turns import (  # noqa: E402,F401 - re-exporte
     PROMPT_CACHE_LONG_FIRE_FRACTION,
     PROMPT_CACHE_SHORT_LIFETIME_SECS,
     PROMPT_CACHE_SHORT_MARGIN_SECS,
+    advertises_prompt,
     claude_prompt_cache_lifetime,
     escape_user_message_markup,
     idle_compaction_delay_secs,

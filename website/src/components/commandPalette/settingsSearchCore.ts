@@ -34,6 +34,8 @@
  *     in its description/keywords/tab.
  */
 import { readDecisions } from '../../pages/settings/decisionsPreview'
+import { isOverviewBuiltinSuppressed } from '../../pages/overviewBuiltins'
+import { isRelayedPane } from '../../lib/basePath'
 import { crewModeEnabled } from '../../lib/crewMode'
 import { isStandaloneDisplay } from '../../lib/standaloneLastRoute'
 import { isTouchFirst } from '../../lib/touchLayoutForm'
@@ -42,7 +44,7 @@ import { PREVIEW_CREW_CLIENT, PREVIEW_EXPLORE, PREVIEW_SESSION_ENVIRONMENTS, pre
 import { i18nT } from '../../i18n/t'
 import { isMac } from '../../utils/platform'
 import { KIRO_SIGN_IN_SETTING_ID } from './kiroSignInSettingId'
-import { SETTINGS_KEYWORDS } from './settingsKeywords'
+import { FORMER_NAME_KEYS, SETTINGS_KEYWORDS } from './settingsKeywords'
 import { settingsTabLabel } from './settingsTabLabel'
 import { settingHelpText, type SettingEntry } from './settingsTypes'
 
@@ -158,7 +160,7 @@ export const DECISIONS_SETTING_IDS: ReadonlySet<string> = new Set([
 export const PREVIEW_FLAG_SETTING_IDS: ReadonlySet<string> = new Set([
   'developer.artifact-deploy',
   'developer.give-each-bot-its-own-slack-app-and-full-slack-tools',
-  'developer.webhooks',
+  'developer.give-each-bot-its-own-wecom-bot-id-and-full-wecom-tools',
   'developer.explore',
   'developer.mcp-sign-in-by-kiro-crew',
   'developer.chat-on-a-crew',
@@ -170,11 +172,14 @@ export const PREVIEW_FLAG_SETTING_IDS: ReadonlySet<string> = new Set([
   'developer.session-environments',
   'developer.kiro-managed-environments',
   'developer.ask-kiro-crew',
+  'developer.use-kiro-workflows',
 ])
 
 /** With `dashboard.tips_enabled` off the rail can drop Discovery, and `sub=discovery`
  *  then self-heals to the first group -- so an offered hit would land without its control. */
 export const FEATURE_TIPS_SETTING_ID = 'chat.feature-tips'
+
+export const FAVORITE_SESSIONS_SETTING_ID = 'chat.favorite-sessions'
 
 /** Registry id of the About tab's one automatic-update switch (`utils/updateSwitches`). */
 export const GATEWAY_AUTO_UPDATE_SETTING_ID = 'about.update-overnight'
@@ -186,11 +191,14 @@ export const CHANNELS_SWITCH_KEY = 'dashboard.channels_enabled'
  *  Connections offers the Slack card or the switch is already on. */
 export const SLACK_TOOLS_SWITCH_KEY = 'slack.slack_mcp'
 
-/** Registry ids of the Instances tab's two rows: RemoteCrewPanel draws the enable
- *  card only while remote crews are off, and the auto-connect switch only while on. */
+/** Registry ids of two Instances tab rows: the "Use Remote Crew" switch, drawn on
+ *  RemoteCrewPanel whether remote crews are on or off, and the auto-connect
+ *  switch, drawn only while on. */
 export const ENABLE_REMOTE_CREWS_SETTING_ID = 'instances.enable-remote-crew-management'
 /** Settings > Remote Crew's Remote Control card (manual entry in settingsManual.ts). */
 const REMOTE_CONTROL_SETTING_ID = 'instances.remote-control'
+/** Settings > Remote Crew's phone card, which a build without tailnet access removes. */
+const PHONE_ACCESS_SETTING_ID = 'instances.phone-access'
 /** Feature Previews > Kiro Managed Environments, drawn only where its sign-in values are set. */
 const MANAGED_ENV_PREVIEW_SETTING_ID = 'developer.kiro-managed-environments'
 export const AUTO_CONNECT_CREWS_SETTING_ID = 'instances.auto-connect-crews'
@@ -271,6 +279,11 @@ export interface SettingsSearchGovernance {
    */
   approvalModesShown?: boolean
   /**
+   * Whether this viewer can see the phone card, which is the owner's alone. `false`
+   * only once the gateway said the viewer is not the owner; `undefined` keeps the entry.
+   */
+  phoneAccessShown?: boolean
+  /**
    * Whether Settings > Computer Use can draw Show cursor motion. `false` once the
    * `['computer-use-config']` read SUCCEEDED and said the host has no driver
    * (`supported`) or no overlay (`cursor_motion_supported`). `undefined` (no
@@ -327,14 +340,15 @@ export function settingEntryOffered(
   if (entry.configKey === 'slack.conductor_mode') return crewModeEnabled()
   if (entry.id === REOPEN_LAST_PAGE_SETTING_ID) return isStandaloneDisplay()
   if (entry.id === TOUCH_LAYOUT_SETTING_ID) return isTouchFirst()
+  if (entry.id === FAVORITE_SESSIONS_SETTING_ID) return !isRelayedPane()
   if (entry.id === FEATURE_TIPS_SETTING_ID) return governance.tipsEnabled
   // About draws it where either updater owns the install.
   if (entry.id === GATEWAY_AUTO_UPDATE_SETTING_ID) return governance.updateSwitches.gateway || governance.updateSwitches.app
   if (entry.id === KIRO_SIGN_IN_SETTING_ID) return governance.kiroSignInOffered !== false
-  if (entry.id === ENABLE_REMOTE_CREWS_SETTING_ID) return governance.remoteCrewsEnabled !== true
   if (entry.id === AUTO_CONNECT_CREWS_SETTING_ID) return governance.remoteCrewsEnabled !== false
   if (entry.configKey === CHANNELS_SWITCH_KEY) return governance.channelsOn === true
   if (entry.id === REMOTE_CONTROL_SETTING_ID) return governance.remoteControlShown === true
+  if (entry.id === PHONE_ACCESS_SETTING_ID) return governance.phoneAccessShown !== false && !isOverviewBuiltinSuppressed('tailnet-mobile')
   if (entry.configKey === 'dashboard.default_approval_mode') return governance.approvalModesShown !== false
   // Feature Previews draws Kiro Managed Environments where its sign-in values are set
   // or the stored switch is on (so it can be turned off); the LTS check above still wins.
@@ -402,7 +416,9 @@ export function scoreSettingEntry(
   opts: { includeTab?: boolean } = {},
 ): SettingEntryScore | null {
   const localizedLabel = localizedSettingLabel(entry)
-  const kws = SETTINGS_KEYWORDS[entry.id]
+  const kws = FORMER_NAME_KEYS[entry.id]
+    ? [...(SETTINGS_KEYWORDS[entry.id] ?? []), i18nT(FORMER_NAME_KEYS[entry.id])]
+    : SETTINGS_KEYWORDS[entry.id]
 
   const localizedLabelMatch = fuzzyMatch(query, localizedLabel)
   const labelScore = Math.max(

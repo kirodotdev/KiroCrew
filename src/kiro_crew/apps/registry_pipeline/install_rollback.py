@@ -15,9 +15,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import stat
+from collections.abc import Callable
 from pathlib import Path
 
 from kiro_crew import platform_compat
+from kiro_crew.apps.manager import AppResult
 from kiro_crew.apps.registry_pipeline import _FACADE
 from kiro_crew.apps.registry_pipeline.checkout import (
     _HOOKS_NEUTRALIZER_ARGV,
@@ -382,6 +385,28 @@ def _set_aside_new_layout_files(
                 f"{_STALE_CHECKOUT_RETENTION_DAYS} days"
             )
     return messages
+
+
+def _register_and_check(register: Callable[[], AppResult], record: Path) -> tuple[AppResult, bool]:
+    """Run *register*; return its result and whether its write of *record* stands.
+
+    A registration can fail after its record is written (the enable marker or the app
+    secret cannot be stored). The record decides which checkout stays, not the result,
+    and the registration says which it is (``AppResult.record_written``).
+    """
+    name = record.parent.name
+    try:
+        try:
+            # Asked first: opening a FIFO would wait for a writer, under the record lock.
+            if not stat.S_ISREG(os.stat(record).st_mode):
+                raise OSError(f"{record} is not a regular file")
+        except FileNotFoundError:
+            pass
+        result = register()
+    except Exception as exc:  # noqa: BLE001 - reported as the refusal it is
+        logger.exception("Registering %s failed", name)
+        result = AppResult(ok=False, name=name, error=str(exc))
+    return result, result.ok or result.record_written
 
 
 async def _roll_back_post_script_refusal(

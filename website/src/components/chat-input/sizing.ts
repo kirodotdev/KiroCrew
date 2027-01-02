@@ -7,6 +7,7 @@ import { useMeasuredHeight } from '../../hooks/useMeasuredHeight'
 import { useKeyboardLift } from '../../hooks/useKeyboardLift'
 import { KeyboardChatViewportContext } from '../../hooks/useKeyboardChatViewport'
 import { afterSlide, forgetAfterSlide, slideHeld } from '../../utils/panelSlide'
+import { isHiddenBox } from '../../utils/hiddenBox'
 import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /* The composer's height: the content-driven autosize (measured on an
@@ -521,6 +522,8 @@ export function useTextareaAutosize({ inputRef, mirrorRef, value, prefillHint, m
     if (!el || typeof ResizeObserver === 'undefined') return
     let frame = 0
     const remeasure = () => {
+      // In a hidden page the text would be measured in a column of no width.
+      if (isHiddenBox(el)) return
       if (!dragging.current) applyHeight(el, manualHeight, prefillHint, parkedRef.current, true)
     }
     const ro = new ResizeObserver(() => {

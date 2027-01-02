@@ -294,7 +294,9 @@ _SELF_PROTECTION_FLOOR_NOTES: dict[str, str] = {
     "self-protection-grants-approve": (
         "Matched structurally on the command's argv: the product CLI is the argv's own "
         "program and its leading subcommands approve an app's grant request (which "
-        "creates a credential for that app) or resume a paused grant. Those are the "
+        "creates a credential for that app), resume a paused grant or a paused Bot "
+        "(resume-bot), or make or renew a credential for the owner's program on another "
+        "machine (create-remote, renew-remote). Those are the "
         "machine owner's decisions, so an agent's shell may not run them or their help: "
         "tell the user the exact command to run in their own terminal. Reading, showing "
         "and denying requests stay allowed. This floor has no catalog row and no opt-out."
@@ -319,7 +321,9 @@ _SELF_PROTECTION_FLOOR_NOTES: dict[str, str] = {
         "while it runs. The command runs once the target is classified as remote. (2) Still "
         "refused after those retries: a name that "
         "did not resolve (a failed lookup is never trusted as an allow), so use a name DNS "
-        "can resolve or the host's IP address instead of an ssh_config-only alias; an IP "
+        "can resolve or the host's IP address instead of an ssh_config-only alias (on "
+        "Windows such an alias is checked only when the whole command is the system client "
+        "by its full path, `C:/Windows/System32/OpenSSH/ssh.exe <alias> <command>`); an IP "
         "address while this machine's address list cannot be read, so use a resolvable "
         "name; a dotless name on Windows when the hosts file is over 64 KiB, since its "
         "content cannot be verified, so use the full hostname or an IP address; "
@@ -393,7 +397,7 @@ _GRANTS_NAME_HEAD_RE = re.compile(r"[\w.:/\\-]*")
 _GRANTS_NAME_CORE_RE = re.compile(r"kiro[-._]?crew", re.IGNORECASE)
 _GRANTS_NAME_TAIL_RE = re.compile(r"[\w.]")
 _GRANTS_WORD_RE = re.compile("grants", re.IGNORECASE)
-_GRANTS_VERB_RE = re.compile("approve|resume", re.IGNORECASE)
+_GRANTS_VERB_RE = re.compile("approve|resume|resume-bot|create-remote|renew-remote", re.IGNORECASE)
 _GRANTS_GAP_RE = re.compile(r"[\s,\[\]\(\)+*'\"=\w-]*", re.IGNORECASE)
 # A call that executes a string: the sink list of ``credential-exfil-kirocrew-token-argv``,
 # then ``\s*\(?\s*[a-z]{0,2}`` and the string's opening quote. Read backwards from each
@@ -423,7 +427,9 @@ _GRANTS_SYNC_RE = re.compile(r"sync\Z", re.IGNORECASE)
 _GRANTS_EXEC_OWNER_RE = re.compile(r"(?:os|child_process)\.\Z", re.IGNORECASE)
 _GRANTS_SINK_NAME_RE = re.compile(r"\b(?:kiro[-._]?crew|irocrew)\b", re.IGNORECASE)
 _GRANTS_SINK_WORD_RE = re.compile(r"\bgrants\b", re.IGNORECASE)
-_GRANTS_SINK_VERB_RE = re.compile(r"\b(?:approve|resume)\b", re.IGNORECASE)
+_GRANTS_SINK_VERB_RE = re.compile(
+    r"\b(?:approve|resume|resume-bot|create-remote|renew-remote)\b", re.IGNORECASE
+)
 
 
 def _is_quoted_name(inner: str) -> bool:
@@ -447,8 +453,8 @@ def _grants_argv_literal_hit(text: str) -> bool:
     r"""Whether *text* holds the name, ``grants`` and the verb as adjacent quoted words.
 
     It is the regex
-      Q [\w.:/\\-]*kiro[-._]?crew[\w.]* Q  GAP*  Q grants Q  GAP*  Q (approve|resume) Q
-    (Q a quote, GAP the separator class) read over the text between consecutive quote
+      Q [\w.:/\\-]*kiro[-._]?crew[\w.]* Q  GAP*  Q grants Q  GAP*  Q VERB Q
+    (Q a quote, GAP the separator class, VERB ``_GRANTS_VERB_RE``) read over the text between consecutive quote
     characters: each quoted word is such a span, and a gap is quotes plus spans made of
     GAP characters only. One pass over those spans, so the cost is linear in *text*
     with no length cutoff. The earliest name and the earliest ``grants`` after it are

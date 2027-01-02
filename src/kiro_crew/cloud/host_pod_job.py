@@ -1,55 +1,31 @@
 """The program a launched host runs for ``ctx.hosts.pod*`` (``apps/host_pods_sdk.py``).
 
-This file is not imported by the gateway. ``cloud/host_pod_scripts.py`` reads its
-source, and every script it sends through the host's lane carries it (compressed) and
-runs it on the host as ``<python> job.py <verb> <args>``, with the first Python 3.7 or
-later the script finds (``cloud/host_python.py``). So it runs on the host's own
-interpreter (often an older Python 3), imports only the standard library and its
-siblings ``host_pod_job_env`` (where each tool is) and ``host_pod_job_probe`` (the attach
-preflight), written into the same folder, and never imports Kiro Crew: on ``up`` the host
-does not yet have the commit it is asked to run.
+Not imported by the gateway: ``cloud/host_pod_scripts.py`` reads its source, and every
+script it sends through the host's lane carries it (compressed) and runs it as
+``<python> job.py <verb> <args>`` with the first Python 3.7 or later the script finds
+(``cloud/host_python.py``). It imports only the standard library and its siblings
+written into the same folder (``host_pod_job_env``, ``_probe``, ``_token``, ``_up`` and,
+on an attached host, ``_key``), never Kiro Crew: on ``up`` the host does not yet have
+the commit it is asked to run.
 
-How it keeps a job running after the script ends is the host's to decide
-(:func:`backend`): as a ``systemd --user`` unit on a host booted with systemd
-(``/run/systemd/system`` exists), else as a detached process in a session of its own,
-whose pid and start time are kept in ``pods/NAME/<unit>.proc.json``, its output in
-``<unit>.log`` and its exit in ``<unit>.exit.json``, and which stops itself at its own
-deadline. ``KIROCREW_POD_BACKEND=detached`` (or ``systemd``) forces one.
+A job outlives the script as a ``systemd --user`` unit on a host booted with systemd,
+else as a detached process in a session of its own (:func:`backend`;
+``KIROCREW_POD_BACKEND`` forces one). Every value it gets was checked by the gateway and
+is checked again here. It runs only fixed commands (``git`` on its own clone of the
+checkout's upstream, ``loginctl``, ``systemctl``/``systemd-run --user``, ``journalctl``,
+itself, the host's ``kirocrew pod`` verbs, and the driver's Python on
+``host_pod_key.py``) and prints one line, ``KCHP-RESULT <json>``. A lane may keep that
+output where others read it (the built-in lane does, in the command history), so no verb
+prints a credential or pod text: a token or a read's answer leaves only over a port
+forward (``handout``, ``answer``).
 
-Every value it gets was checked by the gateway before the script was built, and it
-checks them again here. It runs only fixed commands: ``git`` against its own clone of
-the checkout's upstream (with this user's own git config and credentials), ``loginctl``, ``systemctl``/``systemd-run --user`` and
-``journalctl`` for its own units, itself (detached), and the host's own ``kirocrew pod``
-verbs. It prints one line, ``KCHP-RESULT <json>``, which the gateway reads. A lane may
-keep that output where others can read it (the built-in lane does, in the account's
-command history), so no verb prints a credential: a pod's sign-in token leaves the host
-only over a port forward (``handout``).
-
-Verbs:
-
-* ``start NAME COMMIT MODE PORT SIZE SHA256 REPO BASES BRANCH ASK``: ``REPO`` and
-  ``BRANCH`` are the checkout's upstream and its default branch. A pod that is up on
-  ``COMMIT`` already is left running (``already_running``); a ``COMMIT`` the host keeps
-  needs no bundle (answered ``present``); one of ``ASK`` (commits the gateway would like
-  to cut against, or ``-``) the host keeps is named back (``bases_better``) before anything
-  starts. Refuse ``bases_gone`` when the host does not keep each commit of ``BASES`` (the
-  bundle was cut against them, or ``-``), then (on systemd) make sure lingering is on for
-  this user (:func:`ensure_linger`), so the user manager and its units outlive the
-  script's login session, then start ``run`` as the job ``kchp-NAME`` and wait until it
-  listens (``receiving``) or has moved on.
-* ``run ...`` (the unit's body): receive the bundle on ``127.0.0.1:PORT`` (``MODE``
-  ``bundle``), fetch the commit into ``~/kirocrew-host-pods/repo`` from ``REPO``, check it out at
-  ``~/kirocrew-host-pods/wt/NAME``, and run ``kirocrew pod up NAME --checkout WT
-  --provision --json --no-token``. Each phase is written to ``pods/NAME/state.json`` and
-  has a deadline (:data:`PHASE_SECS`).
-* ``status NAME``: the phase, checked for liveness: a phase that is not final while its
-  unit is gone, or past its deadline, is written as ``failed`` with what is known.
-* ``restart NAME``, ``down NAME``, ``logs NAME LINES``, ``api NAME METHOD PATH``,
-  ``url NAME``.
-* ``handout NAME PORT DIGEST``: start ``serve`` as the job ``kchp-NAME.token``.
-  It listens on ``127.0.0.1:PORT`` and, to the one connection that sends a secret whose
-  SHA-256 is ``DIGEST``, mints the pod's token and writes it back. Only the digest is in
-  the script; the secret and the token cross the forward alone.
+Verbs (:func:`dispatch`; each one's arguments and answers are in
+``docs/system-specs/modules/cloud.md``): ``start`` and ``run`` (an ``up``: receive the
+bundle, fetch, check out, ``kirocrew pod up``, each phase with a deadline in
+:data:`PHASE_SECS`, and on an attached host the pods' key wait first), ``status``,
+``restart``, ``down``, ``logs``, ``api``, ``url``, ``probe``, ``key`` and ``key_remove``
+(``host_pod_job_key``), and ``handout``, ``answer`` and ``serve``
+(``host_pod_job_token``).
 """
 
 from __future__ import annotations
@@ -61,21 +37,37 @@ import os
 import re
 import shutil
 import signal
-import socket
+import socket  # noqa: F401 - host_pod_job_token binds its listeners through j.socket
 import subprocess
 import sys
 import time
 
 try:  # imported from the package (the gateway's tests)
     from . import host_pod_job_env as job_env
+    from . import host_pod_job_key as job_key
     from . import host_pod_job_probe as job_probe
+    from . import host_pod_job_stop as job_stop
     from . import host_pod_job_token as job_token
     from . import host_pod_job_up as job_up
 except ImportError:  # run on the host: the siblings the script wrote into the same folder
     import host_pod_job_env as job_env  # type: ignore[no-redef]
     import host_pod_job_probe as job_probe  # type: ignore[no-redef]
+    import host_pod_job_stop as job_stop  # type: ignore[no-redef]
     import host_pod_job_token as job_token  # type: ignore[no-redef]
     import host_pod_job_up as job_up  # type: ignore[no-redef]
+
+    try:  # only the attach lane's scripts carry it (``host_pod_scripts.KEY_FILES``)
+        import host_pod_job_key as job_key  # type: ignore[no-redef]
+    except ModuleNotFoundError as exc:
+        if exc.name != "host_pod_job_key":
+            raise
+        job_key = None  # type: ignore[assignment]
+
+
+def _key_fields(state: dict, only: tuple) -> dict:
+    """What a status says of the pods' key (``host_pod_job_key``), ``{}`` without it."""
+    return job_key.fields_of(sys.modules[__name__], state, only) if job_key else {}
+
 
 ROOT = os.path.expanduser("~/kirocrew-host-pods")
 MARK = "KCHP-RESULT "
@@ -88,6 +80,9 @@ PATH_RE = re.compile(r"/api[A-Za-z0-9/_.~%?&=+,:-]*\Z")
 REPO_RE = re.compile(
     "(?=.{1,300}\\Z)(?:https://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?/[A-Za-z0-9._~+][A-Za-z0-9._~/+-]{0,250}|ssh://(?:[A-Za-z0-9_][A-Za-z0-9._-]{0,63}@)?[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?/[A-Za-z0-9._~+][A-Za-z0-9._~/+-]{0,250}|[A-Za-z0-9_][A-Za-z0-9._-]{0,63}@[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?:/?[A-Za-z0-9._~+][A-Za-z0-9._~/+-]{0,250})\\Z"
 )
+#: ``start``'s stand-in for an upstream other than the public one: the SHA-256 of its URL,
+#: which then comes first on the receiver's stream (``host_pod_scripts.upstream_ref``).
+REF_RE = re.compile(r"sha256:[0-9a-f]{64}\Z")
 BRANCH_RE = re.compile(
     "(?!.*\\.\\.)(?!.*//)(?!.*\\.lock\\Z)[A-Za-z0-9][A-Za-z0-9._/-]{0,99}(?<![./])\\Z"
 )
@@ -114,6 +109,8 @@ IN_REF = "refs/kchp/in/"
 REPO_LOCK = "repo.lock"
 #: Seconds ``start`` waits for a base another job on this host is still fetching.
 PENDING_WAIT_SECS = 60
+#: The lock of one pod's name (:func:`name_lock`). A ``down`` that ends removes it.
+LOCK_LEAF = "pod-%s.lock"
 TOKEN_RE = re.compile(r"[A-Za-z0-9._~+/=-]{16,4096}\Z")
 #: Where a host booted with systemd says so (``sd_booted``).
 SYSTEMD_MARK = "/run/systemd/system"
@@ -122,6 +119,8 @@ BACKEND_ENV = "KIROCREW_POD_BACKEND"
 #: Set for a detached job's own process: its job name, and the seconds it may run.
 UNIT_ENV = "KCHP_UNIT"
 MAX_ENV = "KCHP_MAX_SECS"
+#: The pipe a detached job waits on until its starter wrote its process record (:func:`launch`).
+GATE_ENV = "KCHP_GATE_FD"
 #: Seconds a detached job has to end after ``SIGTERM`` before it gets ``SIGKILL``.
 STOP_SECS = 10
 #: How long ``run`` listens for the bundle.
@@ -136,11 +135,19 @@ PHASE_SECS = {
     "receiving": RECEIVE_SECS + 60,
     "fetching": 1200,
     "provisioning": 1800,
+    # The pods' key on an attached host (``host_pod_job_key.wait``): at most 120.
+    "key_wait": 90,
 }
 #: Seconds a ``starting`` phase may have no unit yet (``systemd-run`` is on its way).
 GRACE_SECS = 30
 #: How long ``serve`` waits for the gateway to take the token.
 HANDOUT_SECS = 90
+#: The most the token's mint takes once the gateway proved its secret; the gateway waits
+#: for the token longer (``host_pod_transport.TOKEN_REPLY_SECS``; a test pins it).
+TOKEN_MINT_SECS = 60
+#: The most a ``url`` read takes; the gateway's wait for it is longer
+#: (``host_pods_sdk.URL_WAIT_SECS``; a test pins it).
+URL_SECS = 60
 #: The most a read the ``answer`` verb serves takes after its connection: the longest of
 #: its own commands (``logs`` and ``api`` waiting on the pod's name lock) and the reply.
 ANSWER_WORK_SECS = 150
@@ -154,8 +161,12 @@ OUTPUT_BUDGET = 22000
 #: The keys :func:`emit` may shorten, oldest text first, to fit the budget.
 TRIMMABLE = ("job_log", "pod_log", "log_tail", "error", "detail")
 #: The keys of ``kirocrew pod status --json`` an ``up`` that leaves the pod running
-#: passes on in its output: no checkout path or sign-in detail.
-UP_POD_KEYS = ("status", "port", "health")
+#: passes on in its output: no checkout path or sign-in problem, and the sign-in mode only
+#: as one of :data:`UP_SIGN_IN_MODES` (the key's delivery reads it, ``host_pods_key``).
+UP_POD_KEYS = ("status", "port", "health", "sign_in")
+#: The ``sign_in`` words an ``up``'s output may carry (``pod/sign_in.py``'s modes); any
+#: other value, and the sign-in problem, stays on the forward.
+UP_SIGN_IN_MODES = ("host", "api_key", "none", "host_login")
 #: The keys of ``kirocrew pod status --json`` the status answer passes on when present.
 POD_KEYS = (
     "status",
@@ -169,7 +180,7 @@ POD_KEYS = (
     "process",
 )
 #: The phases of a job that has not finished.
-LIVE_PHASES = ("starting", "receiving", "fetching", "provisioning")
+LIVE_PHASES = ("starting", "receiving", "fetching", "provisioning", "key_wait")
 #: Seconds ``restart`` waits for the pod to answer health 200.
 HEALTH_WAIT_SECS = 60
 TOKEN_TTL = "2h"
@@ -228,8 +239,9 @@ def kirocrew() -> str:
 
 
 def git_bin() -> str:
-    """The host's ``git`` on either ``PATH`` (``host_pod_job_env``), or ``no_tools``."""
-    found = job_env.which("git", ROOT)
+    """The host's ``git`` on either ``PATH``, a new enough one first (``host_pod_job_env``),
+    or ``no_tools``."""
+    found = job_env.best_git(ROOT)
     if not found:
         raise JobError("no_tools", "missing: git")
     return found
@@ -245,17 +257,20 @@ def installed_kirocrew() -> str:
     return job_env.which("kirocrew", ROOT)
 
 
-#: The options and verbs the job passes the pod driver; an installed one lacking any is
-#: not used.
+def installed_kirocrews() -> list:
+    """Every host ``kirocrew`` :func:`installed_kirocrew` looks at, in its order, once per file."""
+    fixed = [os.path.expanduser(c) for c in KIROCREW_CANDIDATES]
+    found = [p for p in fixed if os.path.isfile(p) and os.access(p, os.X_OK)]
+    found += job_env.which_all("kirocrew", ROOT)
+    real = [os.path.realpath(p) for p in found]
+    return [p for i, p in enumerate(found) if real[i] not in real[:i]]
+
+
+#: The options and verbs the job passes the pod driver; one lacking any is not used.
 UP_OPTIONS = ("--checkout", "--provision", "--json", "--no-token")
-#: What a driver needs more on an attached host: every pod there starts with
-#: ``--sign-in none`` (:data:`CONFINED_SIGN_IN`), so none takes the machine user's own.
+#: What a driver needs more on an attached host: every pod there records its sign-in
+#: (``host_pod_job_key.up_sign_in``), so none takes the machine user's own.
 CONFINED_UP_OPTIONS = ("--sign-in",)
-#: The ``pod up --sign-in`` value every pod on an attached host gets: the pod CLI's
-#: signed-out mode, recorded in the pod's env file in the confined data home, which the
-#: boot reads under either runner, so the pod's gateway gets no ``KIRO_API_KEY`` even
-#: when the user manager's environment (a ``systemd --user`` unit's) holds one.
-CONFINED_SIGN_IN = "none"
 POD_VERBS = ("status", "url", "api", "token", "down", "logs", "restart")
 #: The module each pod runner lives in.
 RUNNER_MODULES = {
@@ -299,8 +314,9 @@ def able(launcher: str, runner: str) -> str:
     return job_up.able(sys.modules[__name__], launcher, runner)
 
 
-def bootstrap_python() -> str:
-    """A Python new enough to install the sent checkout, with ``venv`` and ``ensurepip``."""
+def bootstrap_python(skip: tuple = ()) -> str:
+    """A Python new enough to install the sent checkout, with ``venv`` and ``ensurepip``;
+    none of *skip*, the ones a bootstrap already saw fail."""
     names = ["python3"] + ["python3.%d" % m for m in range(20, BOOTSTRAP_PYTHON[1] - 1, -1)]
     installed = installed_kirocrew()
     candidates = [path for n in names for path in job_env.which_all(n, ROOT)]
@@ -309,8 +325,13 @@ def bootstrap_python() -> str:
     wanted = "import sys, ensurepip, venv; sys.exit(0 if sys.version_info >= (%d, %d) else 1)"
     wanted %= BOOTSTRAP_PYTHON
     for path in candidates:
-        if path and run([path, "-c", wanted], timeout=30, pod=True).returncode == 0:
-            return path
+        try:
+            if path in skip or not path:
+                continue
+            if run([path, "-c", wanted], timeout=30, pod=True).returncode == 0:
+                return path
+        except JobError:  # one that cannot start or hangs is passed over, as one too old is
+            continue
     return ""
 
 
@@ -354,6 +375,34 @@ def stopping_bin(name: str) -> str:
     return pod_bin(name)
 
 
+def pin_file(name: str) -> str:
+    """Where the pod CLI keeps the env file that pins pod *name*: ``PodConfig.load`` reads no
+    ``KIROCREW_HOME`` for it."""
+    folder = pod_env().get("KIROCREW_POD_ENV_DIR") or os.path.join("~", ".kiro", "crew", "pods")
+    return os.path.join(os.path.abspath(os.path.expanduser(folder)), name + ".env")
+
+
+def nothing_of(name: str) -> bool:
+    """Whether the host has nothing of pod *name*: no record, no worktree and no pin."""
+    places = (
+        os.path.join(pod_dir(name), "state.json"),
+        os.path.join(ROOT, "wt", name),
+        pin_file(name),
+    )
+    return all(absent(place) for place in places)
+
+
+def absent(path: str) -> bool:
+    """Whether nothing is at *path*; a place that cannot be looked at is not absent."""
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
 def probe(repo_url: str) -> dict:
     """What an attach's preflight reads of this host (``host_pod_job_probe``)."""
     return job_probe.probe(sys.modules[__name__], repo_url)
@@ -372,6 +421,8 @@ def env() -> dict:
     if backend() == "systemd":
         out["XDG_RUNTIME_DIR"] = "/run/user/%d" % os.getuid()
     out["KIROCREW_POD_REPO"] = os.path.join(ROOT, "repo")
+    # Each upstream has its own clone (``job_env.clone_dir``); every worktree is here.
+    out["KIROCREW_POD_WORKTREES_ROOT"] = os.path.join(ROOT, "wt")
     return out
 
 
@@ -381,19 +432,19 @@ def pod_env() -> dict:
 
 
 def run(
-    argv: list, *, timeout: float = 600, cwd: str = "", pod: bool = False
+    argv: list, *, timeout: float = 600, cwd: str = "", pod: bool = False, input: str = ""
 ) -> "subprocess.CompletedProcess[str]":
-    """Run *argv*; *pod* marks a pod CLI call (and the bootstrap's), run in :func:`pod_env`."""
+    """Run *argv*; *pod* marks a pod CLI call (and the bootstrap's), run in :func:`pod_env`.
+
+    *input*, when given, is written to the child's standard input. Standard error keeps
+    its newest ``job_env.ERR_KEEP`` bytes, and ``git`` runs in ``job_env.git_env``.
+    """
+    base = pod_env() if pod else env()
+    if os.path.basename(argv[0]) == "git":
+        base = job_env.git_env(base)
     try:
-        return subprocess.run(
-            argv,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-            env=pod_env() if pod else env(),
-            cwd=cwd or None,
+        return job_env.run_bounded(
+            argv, timeout=timeout, env=base, cwd=cwd or None, input=input or None
         )
     except subprocess.TimeoutExpired:
         raise JobError("timed_out", "%s did not finish in %ds" % (argv[0], timeout)) from None
@@ -458,8 +509,9 @@ def read_state(name: str) -> dict:
 def write_state(name: str, **fields: object) -> None:
     state = read_state(name)
     now = time.time()
-    if "phase" in fields and fields["phase"] != state.get("phase"):
+    if "phase" in fields and (fields["phase"] != state.get("phase") or "phase_at" in fields):
         state["phase_at"] = now
+        state["phase_mono"] = time.monotonic()  # what :func:`liveness` ages a phase by
     state.update(fields)
     state["updated_at"] = now
     write_json(os.path.join(pod_dir(name), "state.json"), state)
@@ -545,7 +597,10 @@ def ended_at(info: dict, now: float) -> float:
 
 
 def unit_active(name: str) -> bool:
-    return job_alive(job_info(name))
+    """Whether a job of pod *name* still holds its unit: alive, or one systemd still drains
+    (``systemd-run --unit=`` of the name fails until the drain ends)."""
+    info = job_info(name)
+    return job_alive(info) or info.get("ActiveState") == "deactivating"
 
 
 #: A line systemd logs for a transient unit on every ``daemon-reload`` (the host's
@@ -556,8 +611,9 @@ _RELOAD_NOISE = re.compile(
 )
 
 
-def journal(name: str, lines: int) -> str:
-    done = run(["journalctl", "--user", "-u", unit(name), "-n", str(lines), "--no-pager"])
+def journal(name: str, lines: int, timeout: float = 600) -> str:
+    argv = ["journalctl", "--user", "-u", unit(name), "-n", str(lines), "--no-pager"]
+    done = run(argv, timeout=timeout)
     return "".join(
         line for line in done.stdout.splitlines(keepends=True) if not _RELOAD_NOISE.search(line)
     )
@@ -586,17 +642,17 @@ def ensure_linger() -> None:
         return
     if os.environ.get(SUDO_ENV, "") == "no":
         raise JobError(
-            "no_linger", "lingering is off for %s, and this host's job runs no sudo" % who
+            "no_linger", "lingering is off for this user, and this host's job runs no sudo"
         )
     done = run(["sudo", "-n", "loginctl", "enable-linger", who], timeout=60)
     if done.returncode == 0 and linger_on(who):
         return
+    # A script's output, which the lane may keep where others read it: no login, no sudo text.
     raise JobError(
         "no_linger",
-        "lingering is off for %s and could not be turned on, so a pod's job would stop "
+        "lingering is off for this user and could not be turned on, so a pod's job would stop "
         "when the command's login ends. This user needs passwordless sudo for "
-        "'loginctl enable-linger', or an administrator runs: sudo loginctl enable-linger %s"
-        "%s" % (who, who, (": " + (done.stderr or "").strip()[-300:]) if done.stderr else ""),
+        "'loginctl enable-linger', or an administrator runs: sudo loginctl enable-linger USER",
     )
 
 
@@ -644,7 +700,7 @@ def systemd_run(name: str, max_secs: int, body: list) -> None:
 
 #: Set by the attach lane's transport: this host's job never runs ``sudo``, so it uses a
 #: systemd unit only when lingering is already on, and the detached runner otherwise.
-SUDO_ENV = "KCHP_SUDO"
+SUDO_ENV = job_env.SUDO_ENV
 
 
 #: Whether lingering is on for this user (``host_pod_job_env.linger_now``).
@@ -684,8 +740,9 @@ def _files(unit_name: str, name: str) -> tuple:
     )
 
 
-def _proc_start(pid: int) -> tuple:
-    """``(start, state)`` of process *pid*, or ``("", "")`` when there is no such process.
+def _proc_start(pid: int) -> "tuple | None":
+    """``(start, state)`` of process *pid*, ``("", "")`` when there is no such process, or
+    ``None`` when that cannot be read.
 
     The start time tells the job's own process from a later one that got the same pid:
     clock ticks since boot from ``/proc``, or on a host without ``/proc`` (macOS) the
@@ -696,8 +753,10 @@ def _proc_start(pid: int) -> tuple:
     try:
         with open("/proc/%d/stat" % pid, encoding="ascii", errors="replace") as fh:
             fields = fh.read().rsplit(")", 1)[1].split()
-    except (OSError, IndexError):
+    except (FileNotFoundError, ProcessLookupError, IndexError):
         return "", ""
+    except OSError:
+        return None
     return (fields[19] if len(fields) > 19 else ""), (fields[0] if fields else "")
 
 
@@ -706,16 +765,16 @@ def _proc_start(pid: int) -> tuple:
 _PS_PATHS = ("/bin/ps", "/usr/bin/ps")
 
 
-def _ps_start(pid: int) -> tuple:
-    """``(start, state)`` of process *pid* from ``ps -o lstart= -o stat=``, or ``("", "")``.
+def _ps_start(pid: int) -> "tuple | None":
+    """``(start, state)`` of process *pid* from ``ps -o lstart= -o stat=``, ``("", "")``
+    when ``ps`` lists no such process, or ``None`` when ``ps`` is missing or failed.
 
     ``lstart`` is five words (``Mon Dec 21 23:00:00 2026``) and the state's first letter
-    reads as ``/proc``'s does (``Z`` a zombie). ``("", "")`` too on a host with no ``ps`` in
-    :data:`_PS_PATHS`.
+    reads as ``/proc``'s does (``Z`` a zombie).
     """
     ps = next((path for path in _PS_PATHS if os.access(path, os.X_OK)), "")
     if not ps:
-        return "", ""
+        return None
     try:
         done = subprocess.run(
             [ps, "-o", "lstart=", "-o", "stat=", "-p", str(int(pid))],
@@ -726,20 +785,29 @@ def _ps_start(pid: int) -> tuple:
             timeout=10,
         )
     except (OSError, subprocess.SubprocessError, ValueError):
-        return "", ""
+        return None
     words = done.stdout.split()
+    if not words and not done.stderr.strip():
+        return "", ""  # `ps -p` exits 1 and prints nothing for a pid no process has
     if done.returncode != 0 or len(words) < 6:
-        return "", ""
+        return None
     return " ".join(words[:5]), words[5][:1]
 
 
 def _detached_pid(unit_name: str, name: str) -> int:
-    """The pid of the detached job *unit_name* while that same process runs, else 0."""
-    record = read_json(_files(unit_name, name)[0])
+    """The pid of the detached job *unit_name* while that same process runs, else 0, or
+    ``status_failed`` when that cannot be told (an unread process, a record of no start)."""
+    proc_file, _log, exit_file = _files(unit_name, name)
+    record = read_json(proc_file)
     pid = record.get("pid")
     if not isinstance(pid, int) or pid <= 1:
         return 0
-    start, state = _proc_start(pid)
+    if not record.get("start") and os.path.exists(exit_file):
+        return 0
+    seen = _proc_start(pid)
+    if seen is None or not record.get("start"):
+        raise JobError("status_failed", "cannot tell whether the job %s still runs" % unit_name)
+    start, state = seen
     if state in ("Z", "X") or start != record.get("start", ""):
         return 0
     try:
@@ -774,26 +842,41 @@ def detached_info(unit_name: str, name: str) -> dict:
     }
 
 
+def runner_of(unit_name: str, name: str) -> str:
+    """The runner that launched the job *unit_name*, as its record says (:func:`launch`),
+    else the one :func:`backend` picks now: a changed override never hides a running job."""
+    kept = read_json(_files(unit_name, name)[0])
+    if kept.get("runner") in ("systemd", "detached"):
+        return str(kept["runner"])
+    return "detached" if "pid" in kept else backend()
+
+
 def job_info(name: str) -> dict:
     """The job ``kchp-NAME``'s :data:`UNIT_PROPERTIES`, from whichever runner keeps it."""
-    if backend() == "systemd":
+    if runner_of(unit(name), name) == "systemd":
         return unit_info(name)
     return detached_info(unit(name), name)
 
 
 def launch(unit_name: str, name: str, max_secs: int, body: list) -> None:
     """Start this file with *body* as the job *unit_name*, lasting at most *max_secs*."""
-    if backend() == "systemd":
-        systemd_run(unit_name, max_secs, body)
-        return
     proc_file, log_file, exit_file = _files(unit_name, name)
     os.makedirs(os.path.dirname(proc_file), exist_ok=True)
     for stale in (proc_file, exit_file):
         if os.path.exists(stale):
             os.remove(stale)
+    if backend() == "systemd":
+        write_json(proc_file, {"runner": "systemd"})
+        systemd_run(unit_name, max_secs, body)
+        return
     child_env = env()
     child_env[UNIT_ENV] = unit_name
     child_env[MAX_ENV] = str(int(max_secs))
+    mark = child_env[job_stop.MARK_ENV] = hashlib.sha256(os.urandom(32)).hexdigest()[:32]
+    # The child waits on *gate* (:func:`main`) until its record is written: a starter that
+    # dies first, or a start it cannot read, leaves no job running without one.
+    gate, opened = os.pipe()
+    child_env[GATE_ENV] = str(gate)
     try:
         with open(log_file, "ab") as log:
             child = subprocess.Popen(
@@ -805,11 +888,31 @@ def launch(unit_name: str, name: str, max_secs: int, body: list) -> None:
                 cwd=ROOT,
                 start_new_session=True,
                 close_fds=True,
+                pass_fds=(gate,),
             )
     except OSError as exc:
+        os.close(opened)
         raise JobError("job_not_started", "%s: %s" % (unit_name, exc.strerror or exc)) from None
-    start, _state = _proc_start(child.pid)
-    write_json(proc_file, {"pid": child.pid, "start": start, "started_at": time.time()})
+    finally:
+        os.close(gate)
+    start = ""
+    failed = "its start time cannot be read"
+    try:
+        seen = _proc_start(child.pid)  # not reaped yet, so its pid is still this child's
+        if seen and seen[0]:
+            failed = "its process record was not written"
+            record = {"runner": "detached", "pid": child.pid, "start": seen[0], "mark": mark}
+            write_json(proc_file, {**record, "started_at": time.time()})
+            os.write(opened, b"1")
+            start = seen[0]
+    except OSError:
+        pass
+    finally:
+        os.close(opened)  # without the ``1`` the child ends unrun
+    if not start:
+        # A job no later read could tell from a process that reuses its pid is not started.
+        _signal_group(child.pid, signal.SIGKILL)
+        raise JobError("job_not_started", "%s: %s" % (unit_name, failed))
 
 
 #: Unit states a ``systemctl stop`` still has work in: the running ones and ``deactivating``.
@@ -831,28 +934,14 @@ def stop_job(unit_name: str, name: str, *, if_active: bool = False) -> None:
     gives no answer, or when ``stop`` fails and the unit still reads as running or
     ``deactivating``: the ``down`` then keeps the name of a job that may still run.
     """
-    if backend() == "systemd":
+    if runner_of(unit_name, name) == "systemd":
         if if_active and _systemd_state(unit_name) not in STOPPABLE_STATES:
             return
         done = run(["systemctl", "--user", "stop", unit_name], timeout=60)
         if if_active and done.returncode != 0 and _systemd_state(unit_name) in STOPPABLE_STATES:
             raise JobError("down_failed", (done.stderr or done.stdout or "")[-TAIL:], quoted=True)
         return
-    pid = _detached_pid(unit_name, name)
-    if not pid:
-        return
-    # The job leads a session and group of its own (POSIX host), its git commands in it.
-    # The stop waits for the whole group, not the job alone: a command that outlives the
-    # job gets the group's ``SIGKILL``. The group keeps the job's number while it has a
-    # member, so no later process is signalled by it.
-    for sig, wait in ((signal.SIGTERM, STOP_SECS), (signal.SIGKILL, 2)):
-        if not _signal_group(pid, sig):
-            return
-        deadline = time.monotonic() + wait
-        while time.monotonic() < deadline:
-            if not _signal_group(pid, 0):
-                return
-            time.sleep(0.2)
+    job_stop.stop_group(sys.modules[__name__], unit_name, name, if_active)
 
 
 def _signal_group(pgid: int, sig: int) -> bool:
@@ -866,20 +955,21 @@ def _signal_group(pgid: int, sig: int) -> bool:
 
 def reset_job(unit_name: str, name: str) -> None:
     """Forget a job that ended, so the next one of the name starts clean."""
-    if backend() == "systemd":
+    if runner_of(unit_name, name) == "systemd":
         run(["systemctl", "--user", "reset-failed", unit_name], timeout=30)
         return
     if _detached_pid(unit_name, name):
         return
+    stop_job(unit_name, name)  # what the job left in its group, before its record goes
     for stale in (_files(unit_name, name)[0], _files(unit_name, name)[2]):
         if os.path.exists(stale):
             os.remove(stale)
 
 
-def job_log(name: str, lines: int) -> str:
+def job_log(name: str, lines: int, timeout: float = 600) -> str:
     """The newest *lines* of the job ``kchp-NAME``'s own output."""
-    if backend() == "systemd":
-        return journal(name, lines)
+    if runner_of(unit(name), name) == "systemd":
+        return journal(name, lines, timeout)
     try:
         with open(_files(unit(name), name)[1], encoding="utf-8", errors="replace") as fh:
             tail = fh.readlines()[-lines:]
@@ -918,11 +1008,11 @@ def commit_list(listing: str, what: str) -> list:
     return wanted
 
 
-def kept(commits: list) -> list:
-    """The commits of *commits* the host's clone keeps (``refs/kchp/sent/<commit>``)."""
-    git = git_bin()
-    repo = os.path.join(ROOT, "repo")
-    return [c for c in commits if mode_present(git, repo, c)]
+def kept(commits: list, repo_url: str, deadline: float) -> list:
+    """The commits of *commits* the clone of *repo_url* keeps (``refs/kchp/sent/<commit>``),
+    every probe within *deadline* (``timed_out`` past it)."""
+    git, repo = git_bin(), job_env.clone_dir(ROOT, repo_url)
+    return [c for c in commits if mode_present(git, repo, c, _until(deadline, "probe", 60))]
 
 
 def in_flight(commit: str, but: str) -> bool:
@@ -930,13 +1020,49 @@ def in_flight(commit: str, but: str) -> bool:
     return job_probe.in_flight(sys.modules[__name__], commit, but)
 
 
-def claimed_missing(listing: str, name: str = "", wait: float = 0.0) -> tuple:
+def claimed_missing(
+    listing: str, repo_url: str, name: str = "", wait: float = 0.0, until: float = 0.0
+) -> tuple:
     """``(gone, pending)``: the commits of *listing* the host does not keep (``host_pod_job_probe``)."""
-    return job_probe.claimed_missing(sys.modules[__name__], listing, name, wait)
+    return job_probe.claimed_missing(sys.modules[__name__], listing, repo_url, name, wait, until)
 
 
 #: A pod verb on a name whose pod is not pinned to this job's worktree: nothing was done.
 NOT_OWN_POD = "not_this_apps_pod"
+#: What every script names (``host_pod_scripts.script``): the gateway's host record it runs
+#: for, and when the gateway built it, in milliseconds of the gateway's clock.
+OWNER_ENV, SENT_ENV = "KCHP_OWNER", "KCHP_SENT"
+#: Beside a pod's lock: the latest ``start`` or ``down`` of the name seen here (:func:`fence`).
+#: It outlives the pod's folder, so a ``start`` the lane delivers after the ``down`` that
+#: released the name cannot start a pod no record names; a clean takes it with the folder.
+FENCE_LEAF = "pod-%s.sent"
+
+
+def check_owner(name: str) -> None:
+    """Refuse ``not_this_apps_pod`` when pod *name* here was started for another host
+    record than the script names: two gateways (or two apps) on one account share names."""
+    owner, held = os.environ.get(OWNER_ENV, ""), read_state(name).get("owner") or ""
+    if owner and held and held != owner:
+        raise JobError(NOT_OWN_POD, "a pod of that name was started for another host record")
+
+
+def fence(name: str) -> None:
+    """Refuse ``superseded`` a ``start`` or ``down`` of *name* sent before the latest one of
+    the same record seen here, else record it. Called under :func:`name_lock`.
+
+    The same time is the same call, sent again when the shared connection stops answering.
+    It is not refused here: a ``start`` answers ``pod_busy`` and its name stays recorded.
+    """
+    sent = os.environ.get(SENT_ENV, "")
+    if not sent.isdigit():
+        return
+    # One entry per record: two gateways' clocks are never compared.
+    owner, path = os.environ.get(OWNER_ENV, ""), os.path.join(ROOT, FENCE_LEAF % name)
+    seen = job_env.fence_record(path)
+    last = seen.get(owner)
+    if isinstance(last, int) and last > int(sent):
+        raise JobError("superseded", "a later up or down of this pod reached the host first")
+    write_json(path, {**seen, owner: int(sent)})
 
 
 def pinned_here(name: str, pod: dict) -> bool:
@@ -962,12 +1088,12 @@ def own_pod(bin_: str, name: str) -> dict:
     ``already_running``) only: a verb that acts on the pod runs through :func:`own_run`."""
     pod = pod_json([bin_, "pod", "status", name, "--json"], "status_failed")
     if not pinned_here(name, pod):
-        raise JobError(NOT_OWN_POD, "the pod of that name is not pinned to this job's checkout")
+        raise NotOwnPod(str(pod.get("pin") or ""))
     return pod
 
 
 class NotOwnPod(JobError):
-    """The pod CLI refused ``--expect-checkout``: *pin* is the pin it read (``absent`` …)."""
+    """The pod is not this job's: *pin* is the pin the pod CLI read (``absent`` …)."""
 
     def __init__(self, pin: str) -> None:
         super().__init__(NOT_OWN_POD, "the pod of that name is not pinned to this job's checkout")
@@ -985,10 +1111,11 @@ def guarded(bin_: str, verb: str, name: str, *rest: str) -> list:
 
 
 def own_run(
-    bin_: str, verb: str, name: str, *rest: str, timeout: float = 120
+    bin_: str, verb: str, name: str, *rest: str, timeout: float = 120, input: str = ""
 ) -> "subprocess.CompletedProcess[str]":
     """:func:`guarded` run; its refusal raises :class:`NotOwnPod`."""
-    done = run(guarded(bin_, verb, name, *rest), timeout=timeout, pod=True)
+    extra = {"input": input} if input else {}
+    done = run(guarded(bin_, verb, name, *rest), timeout=timeout, pod=True, **extra)
     if done.returncode != 0:
         doc = last_document(done.stdout)
         if doc.get("refused") == "expect_checkout":
@@ -996,37 +1123,15 @@ def own_run(
     return done
 
 
-def own_json(bin_: str, verb: str, name: str, *rest: str, code: str, timeout: float = 120) -> dict:
+def own_json(
+    bin_: str, verb: str, name: str, *rest: str, code: str, timeout: float = 120, input: str = ""
+) -> dict:
     """:func:`own_run`'s last document, or *code* when it printed none and failed."""
-    done = own_run(bin_, verb, name, *rest, timeout=timeout)
+    done = own_run(bin_, verb, name, *rest, timeout=timeout, input=input)
     value = last_document(done.stdout)
     if not value and done.returncode != 0:
         raise JobError(code, (done.stderr or done.stdout or "")[-TAIL:], quoted=True)
     return value
-
-
-def already_running(name: str, commit: str) -> dict:
-    """The pod's status when it is up on *commit* with no job of its own running, else ``{}``.
-
-    The live pod decides, never the state: the state names the latest attempt, and a failed
-    ``up`` of another commit leaves the pod it did not replace running. The pod counts
-    when it is up, pinned to this job's worktree, and that worktree's ``HEAD`` is
-    *commit*. A ``pod status`` that cannot be read raises: a start launched then would stop
-    a pod that may be the one serving *commit*.
-    """
-    tree = os.path.join(ROOT, "wt", name)
-    if unit_active(name) or not os.path.isdir(tree):
-        return {}
-    try:
-        bin_ = stopping_bin(name)
-        pod = own_pod(bin_, name) if bin_ else {}
-    except JobError as exc:
-        if exc.code != NOT_OWN_POD:
-            raise
-        return {}
-    if pod.get("status") != "up" or tree_head(tree) != commit:
-        return {}
-    return pod
 
 
 def tree_head(tree: str) -> str:
@@ -1036,21 +1141,51 @@ def tree_head(tree: str) -> str:
     return done.stdout.strip() if done.returncode == 0 else ""
 
 
+#: ``start``'s ``KEY``: the up waits for the pods' key (``host_pod_job_key``), or not.
+KEY_FLAGS = ("key", "-")
+
+
 def start(args: list) -> dict:
-    name, commit, mode, port, size, digest, repo, claimed, branch, ask = args
-    check(NAME_RE, name, "name")
+    """Start the job of an ``up``, alone with the pod's name (:func:`name_lock`).
+
+    A refused ``start`` of a name that has nothing on the host leaves no lock file of it."""
+    name = check(NAME_RE, args[0], "name")
+    with name_lock(name):
+        try:
+            return _start(args)
+        except JobError:
+            if nothing_of(name):
+                with contextlib.suppress(OSError):  # held: `file_lock` minds one that waits
+                    os.remove(os.path.join(ROOT, LOCK_LEAF % name))
+            raise
+
+
+def _start(args: list) -> dict:
+    name, commit, mode, port, size, digest, repo, claimed, branch, ask = args[:10]
+    key = args[10] if len(args) > 10 else "-"
+    if key not in KEY_FLAGS or (key == "key" and job_key is None):
+        raise JobError("invalid_argument", "key")
     check(COMMIT_RE, commit, "commit")
-    check(REPO_RE, repo, "repo")
+    ref = bool(REF_RE.match(repo))
+    if not ref:
+        check(REPO_RE, repo, "repo")
     check(BRANCH_RE, branch, "branch")
     if mode not in ("bundle", "github") or int(port) < 0 or int(size) < 0:
         raise JobError("invalid_argument", "mode")
-    if mode == "bundle":
+    if ref and int(port) <= 0:
+        raise JobError("invalid_argument", "port")
+    if mode == "bundle" and int(size):
         check(SHA_RE, digest, "sha256")
     asked = commit_list(ask, "ask")
+    check_owner(name)
+    fence(name)
     prepare()
     if unit_active(name):
         raise JobError("pod_busy", "an up of this pod is still running")
-    running = already_running(name, commit)
+    # The git probes below and the wait for a pending base share one deadline.
+    probes = time.monotonic() + PENDING_WAIT_SECS + 30
+    live, head = job_up.serving(sys.modules[__name__], name)
+    running = live if head == commit else {}
     if running:
         state = read_state(name)
         if (state.get("phase"), state.get("commit")) != ("up", commit):
@@ -1062,27 +1197,45 @@ def start(args: list) -> dict:
             "commit": commit,
             # This answer is the script's output, which the lane may keep where others
             # read it: only the fields the gateway uses, the rest stays on the forward.
-            "pod": {k: running.get(k) for k in UP_POD_KEYS if k in running},
+            "pod": {
+                k: running.get(k)
+                for k in UP_POD_KEYS
+                if k in running and (k != "sign_in" or running.get(k) in UP_SIGN_IN_MODES)
+            },
+            # This pod's own delivery (``key_state``) and whether the host still holds the
+            # key (``key_saved``): a pod that booted signed out stays so while another
+            # pod's key sits there, and a key withdrawn since signs nobody in.
+            **_key_fields(read_state(name), ("key_state", "key_saved")),
         }
     previous = read_state(name)
-    outcome = "rebuilding" if previous.get("phase") == "up" else "starting"
+    # The pod that serves is the one replaced, whatever an attempt since wrote.
+    outcome = "rebuilding" if head or previous.get("phase") == "up" else "starting"
     answer: dict = {"outcome": outcome}
     if outcome == "rebuilding":
-        answer["previous_commit"] = str(previous.get("commit") or "")
-    if kept([commit]):
+        answer["previous_commit"] = head or str(previous.get("commit") or "")
+    if kept([commit], repo, probes):
         # The host keeps the commit from an earlier send: run it from there, no bundle.
-        mode, port, size, digest, claimed = "github", "0", "0", "-", "-"
+        # An upstream on the stream (``ref``) still comes over the receiver's port.
+        mode, port, size, digest, claimed = "github", port if ref else "0", "0", "-", "-"
         answer["mode"] = "present"
     else:
-        better = kept([c for c in asked if c != commit])
+        better = kept([c for c in asked if c != commit], repo, probes)
         if better and mode == "bundle":
             raise JobError("bases_better", ",".join(better))
-        gone, pending = claimed_missing(claimed, name, PENDING_WAIT_SECS)
+        if mode == "bundle" and not int(size):
+            # A bundle the gateway cannot send only asks: nothing here makes it unneeded.
+            raise JobError("not_kept", "")
+        gone, pending = claimed_missing(claimed, repo, name, PENDING_WAIT_SECS, probes)
         if gone:
             raise JobError("bases_gone", ",".join(gone))
         if pending:
             raise JobError("bases_pending", ",".join(pending))
-    if mode == "bundle":
+        if mode == "github":
+            # The gateway's copy of the upstream's branch may be out of date: ask the upstream.
+            tip = job_probe.upstream_lacks(sys.modules[__name__], repo, branch, commit, name)
+            if tip:
+                raise JobError("not_upstream", tip)
+    if mode == "bundle" or ref:
         port_free(int(port))
     # A host with no pod driver at all (no ``kirocrew`` and no Python to bootstrap one)
     # refuses here, before the job makes a worktree that ``down`` could then not release.
@@ -1093,6 +1246,8 @@ def start(args: list) -> dict:
     # A name with no worktree has run no ``pod up`` yet (:func:`stopping_bin`).
     first = not os.path.isdir(os.path.join(ROOT, "wt", name))
     reset_job(unit(name), name)
+    if job_key is not None:
+        job_key.reset(sys.modules[__name__], name)
     now = time.time()
     if first:
         write_state(name, pod_up_ran=False)
@@ -1105,24 +1260,42 @@ def start(args: list) -> dict:
         pod={},
         started_at=now,
         phase_at=now,
+        **({"owner": os.environ[OWNER_ENV]} if os.environ.get(OWNER_ENV) else {}),
     )
-    body = ["run", name, commit, mode, port, size, digest, repo, claimed, branch, "-"]
-    launch(unit(name), name, JOB_MAX_SECS, body)
-    if mode != "bundle":
+    body = ["run", name, commit, mode, port, size, digest, repo, claimed, branch, key]
+    try:
+        launch(unit(name), name, JOB_MAX_SECS, body)
+    except JobError as exc:
+        if exc.code == "job_not_started":
+            # Refused for certain: no job runs, so the state is the one before this start.
+            write_json(
+                os.path.join(pod_dir(name), "state.json"),
+                {**previous, **({"pod_up_ran": False} if first else {}), "updated_at": now},
+            )
+        _forget_first(name, first)
+        raise
+    if mode != "bundle" and not ref:
         # Nothing to upload, so nothing to wait for: the job is started and ``status``
         # tells the rest (a rebuild's stop of its pod may take longer than this poll).
         answer["phase"] = "starting"
         return answer
-    for _ in range(60):
-        seen = read_state(name)
-        phase = seen.get("phase", "")
-        if phase == "failed" and str(seen.get("error", "")).startswith("port_busy"):
-            raise JobError("port_busy", port)
-        if phase != "starting":
-            answer["phase"] = phase
-            return answer
-        time.sleep(0.5)
-    raise JobError("job_not_started", "the job did not start listening")
+    try:
+        answer["phase"] = job_up.listening(sys.modules[__name__], name, port)
+    except JobError as exc:
+        # A job that failed of its own keeps its record: its log is read from there.
+        if exc.code == "port_busy" or read_state(name).get("phase") != "failed":
+            _forget_first(name, first)
+        raise
+    return answer
+
+
+def _forget_first(name: str, first: bool) -> None:
+    """Stop and forget a first start that failed: the gateway gives the name back, and a
+    record left in ``pods/`` would make the owner's clean refuse ``pods_left``."""
+    if first:
+        stop_job(unit(name), name)
+        reset_job(unit(name), name)
+        shutil.rmtree(pod_dir(name), ignore_errors=True)
 
 
 # ── run: the unit's body ──
@@ -1138,62 +1311,18 @@ def left(deadline: float, phase: str) -> float:
 
 def port_free(port: int) -> None:
     """Refuse ``port_busy`` when *port* on the loopback is taken, before a receiver starts."""
-    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    try:
-        probe.bind(("127.0.0.1", port))
-    except OSError:
-        raise JobError("port_busy", str(port)) from None
-    finally:
-        probe.close()
+    return job_token.port_free(sys.modules[__name__], port)
 
 
 def receive(name: str, port: int, size: int, digest: str) -> str:
     """Take one stream of exactly *size* bytes whose SHA-256 is *digest*; return its path."""
-    target = os.path.join(pod_dir(name), "in.bundle")
-    deadline = time.monotonic() + RECEIVE_SECS
-    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    try:
-        try:
-            srv.bind(("127.0.0.1", port))
-        except OSError as exc:
-            raise JobError("port_busy", "%d: %s" % (port, exc.strerror or exc)) from None
-        srv.listen(4)
-        write_state(name, phase="receiving")
-        while time.monotonic() < deadline:
-            srv.settimeout(max(0.1, deadline - time.monotonic()))
-            try:
-                conn, _ = srv.accept()
-            except socket.timeout:
-                break
-            with conn:
-                conn.settimeout(60)
-                if take(conn, target, size, digest):
-                    conn.sendall(b"ok\n")
-                    return target
-        raise JobError("no_bundle", "no bundle arrived within %d seconds" % RECEIVE_SECS)
-    finally:
-        srv.close()
+    return receive_upstream(name, port, size, digest, "")[0]
 
 
-def take(conn: socket.socket, target: str, size: int, digest: str) -> bool:
-    hasher = hashlib.sha256()
-    got = 0
-    part = target + ".part"
-    try:
-        with open(part, "wb") as fh:
-            while got < size:
-                chunk = conn.recv(min(1 << 16, size - got))
-                if not chunk:
-                    return False
-                hasher.update(chunk)
-                fh.write(chunk)
-                got += len(chunk)
-    except OSError:
-        return False
-    if hasher.hexdigest() != digest:
-        return False
-    os.replace(part, target)  # rename-ok: runs on the Linux host, stdlib only
-    return True
+def receive_upstream(name: str, port: int, size: int, digest: str, ref: str) -> tuple:
+    """:func:`receive`, and with *ref* (:data:`REF_RE`) the stream starts with the upstream's
+    URL on a line of its own (``host_pod_job_token.receive_upstream``)."""
+    return job_token.receive_upstream(sys.modules[__name__], name, port, size, digest, ref)
 
 
 #: The most of a bundle :func:`prerequisites` reads: its header ends at the first blank
@@ -1227,7 +1356,6 @@ def fetch_reason(text: str) -> str:
     return ""
 
 
-@contextlib.contextmanager
 def repo_lock(deadline: float, phase: str = "fetching"):
     """Hold the clone's lock (:data:`REPO_LOCK`), waiting for it until *deadline*.
 
@@ -1235,28 +1363,73 @@ def repo_lock(deadline: float, phase: str = "fetching"):
     lock, so two jobs never change the clone at once; one that cannot get it before its
     phase's deadline fails ``phase_timed_out``.
     """
+    if phase == "down":
+        return file_lock(REPO_LOCK, lambda: _until(deadline, "down"))
+    return file_lock(REPO_LOCK, lambda: left(deadline, phase))
+
+
+def name_lock(name: str, deadline: float = 0.0):
+    """Hold pod *name* on this host: a ``down`` waits for it until *deadline*, and a
+    ``start`` (no *deadline*) is refused ``pod_busy`` while another verb has it.
+
+    The gateway can lose a ``start``'s answer while the ``start`` goes on here. A ``down``
+    that did not wait for it would find nothing, and the pod would then run with its name
+    given back. No job a ``start`` launches inherits the lock.
+    """
+
+    def wait() -> None:
+        if not deadline:
+            raise JobError("pod_busy", "an up or down of this pod is still running")
+        _until(deadline, "down")
+
+    return file_lock(LOCK_LEAF % name, wait)
+
+
+def answers_lock(name: str, deadline: float, verb: str):
+    """Hold the launch of pod *name*'s answer jobs (``host_pod_job_stop.answers_lock``)."""
+    return job_stop.answers_lock(sys.modules[__name__], name, deadline, verb)
+
+
+@contextlib.contextmanager
+def file_lock(leaf: str, wait):
+    """Hold the lock file *leaf* of :data:`ROOT`; while another holds it, *wait* is asked,
+    and raises to end the caller's wait."""
     # Imported here: the host is POSIX, and a Windows import of this module (a test walking
     # the package) must not fail on a module only the host's run needs.
     import fcntl
 
-    os.makedirs(ROOT, exist_ok=True)
-    handle = open(  # owner-only-ok: a lock on the host, stdlib only; it holds no data
-        os.path.join(ROOT, REPO_LOCK), "a+"
-    )
+    path = os.path.join(ROOT, leaf)
+    handle = _lock_file(path)
     try:
         while True:
             try:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
             except BlockingIOError:
-                if phase == "down":
-                    _until(deadline, "down")
-                else:
-                    left(deadline, phase)
+                wait()
                 time.sleep(0.2)
+                continue
+            with contextlib.suppress(FileNotFoundError):
+                if os.path.samestat(os.fstat(handle.fileno()), os.stat(path)):
+                    break
+            # A down removed this file while it was waited for: the name's lock is a new one.
+            handle.close()
+            handle = _lock_file(path)
         yield
     finally:
         handle.close()
+
+
+def _lock_file(path: str):
+    """The lock file *path*, opened, or ``lock_failed`` (a full or unwritable folder)."""
+    try:
+        os.makedirs(ROOT, exist_ok=True)
+        return open(path, "a+")  # owner-only-ok: a lock on the host, stdlib only; it holds no data
+    except OSError as exc:
+        raise JobError(
+            "lock_failed",
+            "the host pods folder's lock cannot be opened: %s"
+            % (exc.strerror or type(exc).__name__),
+        ) from None
 
 
 def fetch(
@@ -1279,9 +1452,10 @@ def fetch(
     config and credentials. A failure is ``fetch_failed``, its detail led by
     ``cannot reach`` or ``not allowed`` when git's output says which (:func:`fetch_reason`).
     """
-    repo = os.path.join(ROOT, "repo")
+    repo = job_env.clone_dir(ROOT, repo_url)
     git = git_bin()
     into = IN_REF + check(NAME_RE, name or "pod", "name")
+    probe = lambda: min(60, left(deadline, "fetching"))  # noqa: E731
 
     def step(argv: list) -> str:
         try:
@@ -1296,27 +1470,26 @@ def fetch(
 
     cloned = os.path.isdir(os.path.join(repo, ".git"))
     if cloned:
-        known = run([git, "-C", repo, "config", "--get", "remote.origin.url"], timeout=60)
-        if known.stdout.strip() != repo_url:
-            # Pods of checkouts with different upstreams share the clone; origin is this
-            # up's upstream, the one its checkout fetches missing blobs from.
-            step([git, "-C", repo, "remote", "set-url", "origin", repo_url])
-    if cloned and mode_present(git, repo, commit):
+        # The clone is this upstream's alone; origin is its one URL (fetch uses the first).
+        known = run([git, "-C", repo, "config", "--get-all", "remote.origin.url"], timeout=probe())
+        if known.stdout.split() != [repo_url]:
+            step([git, "-C", repo, "config", "--replace-all", "remote.origin.url", repo_url])
+    if cloned and mode_present(git, repo, commit, probe()):
         # A commit an earlier bundle brought, its tip or an ancestor of it, needs nothing
         # fetched: origin may never have had it. It gets a ref of its own (:func:`keep`).
-        keep(git, repo, commit)
+        keep(git, repo, commit, probe())
         return repo
     if not cloned:
-        shutil.rmtree(repo, ignore_errors=True)
-        step([git, "clone", "--filter=blob:none", "--no-checkout", repo_url, repo])
-    else:
-        step([git, "-C", repo, "fetch", "origin", branch])
+        # Into an absent or empty folder only: git refuses one with something in it.
+        os.makedirs(os.path.dirname(repo), exist_ok=True)
+        clone = [git, "clone", "--filter=blob:none", "--no-checkout", "--origin", "origin"]
+        step(clone + [repo_url, repo])
+    elif not bundle:
+        # The whole ref: a branch named like a refspec word (``tag``) is read as that word.
+        step([git, "-C", repo, "fetch", "origin", "refs/heads/" + branch])
     if bundle:
-        missing = [
-            p
-            for p in prerequisites(bundle)
-            if run([git, "-C", repo, "cat-file", "-e", p + "^{commit}"], timeout=60).returncode
-        ]
+        # A bundle's prerequisites are fetched by id, so its branch need not exist upstream.
+        missing = [p for p in prerequisites(bundle) if not has_commit(git, repo, p, probe())]
         if missing:
             step([git, "-C", repo, "fetch", "origin", *missing])
         step([git, "-C", repo, "fetch", bundle, "+HEAD:" + into])
@@ -1325,7 +1498,7 @@ def fetch(
     head = step([git, "-C", repo, "rev-parse", "--verify", into + "^{commit}"]).strip()
     if head != commit:
         raise JobError("commit_mismatch", "the fetched head is not the commit asked for")
-    keep(git, repo, commit)
+    keep(git, repo, commit, probe())
     return repo
 
 
@@ -1335,30 +1508,51 @@ def host_of(url: str) -> str:
     return rest.split("/", 1)[0].rsplit("@", 1)[-1].split(":", 1)[0]
 
 
-def mode_present(git: str, repo: str, commit: str) -> bool:
+def mode_present(git: str, repo: str, commit: str, timeout: float = 60) -> bool:
     """Whether the host's clone holds *commit* reachable from a commit sent before.
 
     Presence is reachability from a ``refs/kchp/sent/`` ref, as the gateway reads it
     (``host_pod_bundle`` answers ``present`` for a commit the sent tips contain), so an
     ancestor a bundle carried, a rollback's commit, is here too. A commit the clone lacks
-    makes ``for-each-ref --contains`` fail, which reads as not present.
+    is not present, and is never asked of the promisor (:func:`has_commit`).
     """
-    if not os.path.isdir(os.path.join(repo, ".git")):
+    if not os.path.isdir(os.path.join(repo, ".git")) or not has_commit(git, repo, commit, timeout):
         return False
     argv = [git, "-C", repo, "for-each-ref", "--count=1", "--format=%(refname)", "--contains"]
-    done = run(argv + [commit, SENT_REF], timeout=60)
+    done = run(argv + [commit, SENT_REF], timeout=timeout)
     return done.returncode == 0 and done.stdout.strip().startswith(SENT_REF)
 
 
-def keep(git: str, repo: str, commit: str) -> None:
+def has_commit(git: str, repo: str, commit: str, timeout: float) -> bool:
+    """Whether the clone holds *commit* itself. ``--missing`` keeps git from fetching it
+    from the promisor, so an unpublished commit's id never leaves the host."""
+    argv = [git, "-C", repo, "rev-list", "--missing=print", "--no-walk", commit]
+    done = run(argv, timeout=timeout)
+    return done.returncode == 0 and done.stdout.strip() == commit
+
+
+def keep(git: str, repo: str, commit: str, timeout: float = 60) -> None:
     """Keep *commit* reachable (``refs/kchp/sent/<commit>``) for later bundles cut against it."""
-    run([git, "-C", repo, "update-ref", SENT_REF + commit, commit], timeout=60)
+    run([git, "-C", repo, "update-ref", SENT_REF + commit, commit], timeout=timeout)
 
 
 def checkout(repo: str, name: str, commit: str, deadline: float) -> str:
+    """Check *commit* out at ``wt/<name>``, a worktree of *repo*. A folder there that is no
+    worktree of the job's clones is never checked out over or deleted: ``checkout_failed``."""
     git = git_bin()
     tree = os.path.join(ROOT, "wt", name)
     wait = min(600, left(deadline, "fetching"))
+    with contextlib.suppress(OSError):
+        os.rmdir(tree)  # an empty folder holds nothing
+    if os.path.lexists(tree):
+        owner = job_env.worktree_clone(ROOT, tree)
+        if not owner:
+            raise JobError("checkout_failed", "the pod's worktree folder is not this job's")
+        if owner != repo:  # a worktree of another upstream's clone, or of the shared one
+            run([git, "-C", owner, "worktree", "remove", "--force", tree], timeout=wait)
+            shutil.rmtree(tree, ignore_errors=True)
+            if os.path.lexists(tree):  # git would act on a repository above what is left
+                raise JobError("checkout_failed", "the pod's old worktree could not be removed")
     if os.path.isdir(tree):
         must(
             [git, "-C", tree, "checkout", "--force", "--detach", commit],
@@ -1383,48 +1577,68 @@ def _stopped(signum: int, _frame: object) -> None:
 
 
 def run_job(args: list) -> dict:
-    name, commit, mode, port, size, digest, repo_url, _claimed, branch, _ask = args
+    name, commit, mode, port, size, digest, repo_url, _claimed, branch, key = args
     check(NAME_RE, name, "name")
     check(COMMIT_RE, commit, "commit")
-    check(REPO_RE, repo_url, "repo")
+    ref = repo_url if REF_RE.match(repo_url) else ""
+    if not ref:
+        check(REPO_RE, repo_url, "repo")
     check(BRANCH_RE, branch, "branch")
     # systemd stops a unit with SIGTERM (its RuntimeMaxSec, a `down`, a manager that
     # ends); the job then still writes a final phase instead of leaving one that reads
     # as on its way up.
     signal.signal(signal.SIGTERM, _stopped)
     try:
-        bundle = receive(name, int(port), int(size), digest) if mode == "bundle" else ""
+        if ref:
+            sized = int(size) if mode == "bundle" else 0
+            bundle, repo_url = receive_upstream(name, int(port), sized, digest, ref)
+        else:
+            bundle = receive(name, int(port), int(size), digest) if mode == "bundle" else ""
         # The stop below is part of the fetching phase and its budget: a status read meanwhile
         # judges the rebuild by that budget, not by the receiving or starting one it has left.
         write_state(name, phase="fetching")
         deadline = time.monotonic() + PHASE_SECS["fetching"]
-        if os.path.isdir(os.path.join(ROOT, "wt", name)):
-            # A rebuild: this job's own pod stops first, with the driver its up chose, and
-            # its checkout changes only once it reported stopped. A first up stops nothing:
-            # a pod of that name the owner runs is the owner's, and `pod up` refuses a
-            # checkout it does not pin. A worktree a failed first up left proves nothing:
-            # `stop_own` acts only on the pod pinned to it.
+        rebuild = os.path.isdir(os.path.join(ROOT, "wt", name))
+        with repo_lock(deadline):
+            repo = fetch(repo_url, commit, bundle, deadline, branch, name)
+            tree = "" if rebuild else checkout(repo, name, commit, deadline)
+        if rebuild:
+            # A rebuild: the target is fetched and checked first, then this job's own pod
+            # stops, with the driver its up chose, and its checkout changes only once it
+            # reported stopped. A first up stops nothing: a pod of that name the owner runs
+            # is the owner's, and `pod up` refuses a checkout it does not pin. A worktree a
+            # failed first up left proves nothing: `stop_own` acts only on the pod pinned to it.
+            job_probe.old_target(sys.modules[__name__], repo, commit)
             bin_ = stopping_bin(name)
             if bin_:
                 stop_own(bin_, name)
                 write_state(name, pod_up_ran=False)  # nothing runs until the next pod up
-        with repo_lock(deadline):
-            repo = fetch(repo_url, commit, bundle, deadline, branch, name)
-            tree = checkout(repo, name, commit, deadline)
+            with repo_lock(deadline):
+                # The commit is kept by now: this fetch only points origin at this up's
+                # upstream again, which the checkout fetches missing blobs from.
+                repo = fetch(repo_url, commit, "", deadline, branch, name)
+                tree = checkout(repo, name, commit, deadline)
         write_state(name, phase="provisioning")
-        out = up_pod(name, tree, time.monotonic() + PHASE_SECS["provisioning"])
+        deadline = time.monotonic() + PHASE_SECS["provisioning"]
+        try:
+            out = up_pod(name, tree, deadline, key=key == "key")
+        except JobError as exc:
+            if exc.code in ("timed_out", "job_stopped"):
+                job_stop.roll_back(sys.modules[__name__], name)
+            raise
         handle = last_document(out)
         handle.pop("token", None)
-        write_state(name, phase="up", pod=handle, boot_id=boot_id())
+        registry = job_env.pod_env_dir(ROOT) if job_key is not None else ""
+        write_state(name, phase="up", pod=handle, boot_id=boot_id(), pod_env_dir=registry)
         return {"phase": "up"}
     except JobError as exc:
         write_state(name, phase="failed", error="%s: %s" % (exc.code, exc.detail)[-TAIL:])
         raise
 
 
-def up_pod(name: str, tree: str, deadline: float) -> str:
+def up_pod(name: str, tree: str, deadline: float, *, key: bool = False) -> str:
     """``pod up`` with the driver this host can use (``host_pod_job_up``)."""
-    return job_up.up_pod(sys.modules[__name__], name, tree, deadline)
+    return job_up.up_pod(sys.modules[__name__], name, tree, deadline, key=key)
 
 
 # ── reads and the pod's own verbs ──
@@ -1457,35 +1671,18 @@ def liveness(name: str, state: dict) -> tuple:
     phase = state.get("phase", "")
     if phase not in LIVE_PHASES:
         return state, alive
-    now = time.time()
-    since = float(state.get("phase_at") or state.get("updated_at") or 0)
-    age = now - since
-    if alive and age <= PHASE_SECS[phase]:
+    # Aged on the monotonic clock the job bounds itself by (``write_state``), so a wall-clock
+    # step never ends a phase early; the wall clock for a state with no reading of this boot.
+    mono = state.get("phase_mono")
+    age = time.monotonic() - mono if isinstance(mono, float) else -1.0
+    if age < 0:
+        age = time.time() - float(state.get("phase_at") or state.get("updated_at") or 0)
+    grace = job_key.cleanup_grace(sys.modules[__name__], phase) if job_key else 0.0
+    if alive and age <= PHASE_SECS[phase] + grace:
         return state, alive
     if not alive and phase == "starting" and age <= GRACE_SECS:
         return state, alive
-    if info.get("ActiveState") in RUNNING_STATES + ("deactivating",):
-        stop_job(unit(name), name)
-    # The job may have moved on after the caller read its state (written `up`, then
-    # exited). Its process is gone or stopped now, so it writes nothing more: the state
-    # read here is its last, and only a phase still the one judged becomes `failed`.
-    fresh = read_state(name)
-    if (fresh.get("phase"), fresh.get("phase_at")) != (phase, state.get("phase_at")):
-        return fresh, False
-    if alive:
-        error = "phase_timed_out: %s took longer than %ds" % (phase, PHASE_SECS[phase])
-        when = time.time()
-    else:
-        error = "job_gone: the host job ended during %s without finishing (result %s, exit %s)" % (
-            phase,
-            info.get("Result") or "unknown",
-            info.get("ExecMainStatus") or "unknown",
-        )
-        when = max(since, ended_at(info, now))
-    write_state(
-        name, phase="failed", phase_at=when, error=error, log_tail=job_log(name, 20)[-TAIL:]
-    )
-    return read_state(name), False
+    return job_probe.judge(sys.modules[__name__], name, state, info, alive)
 
 
 #: This boot's id (``host_pod_job_probe.boot_id``).
@@ -1499,8 +1696,11 @@ def status(name: str) -> dict:
         try:
             pod = own_pod(pod_bin(name), name)
         except JobError as exc:
-            # Another checkout's pod: nothing of it is told. A failed read is ``unknown``.
-            pod = {} if exc.code == NOT_OWN_POD else {"status": "unknown"}
+            # Another checkout's pod: nothing of it is told. No pod of the name at all (pin
+            # ``absent``: one stopped by hand) is this pod down. A failed read is ``unknown``.
+            pin = getattr(exc, "pin", "")
+            mine = {"absent": {"status": "down"}, "unreadable": {"status": "unknown"}}
+            pod = mine.get(pin, {}) if exc.code == NOT_OWN_POD else {"status": "unknown"}
     state = job_probe.gone_since_up(sys.modules[__name__], name, state, pod)
     return {
         "phase": state.get("phase", ""),
@@ -1511,6 +1711,7 @@ def status(name: str) -> dict:
         "updated_at": float(state.get("updated_at") or 0),
         "job_running": alive,
         "pod": {k: pod.get(k) for k in POD_KEYS if k in pod},
+        **_key_fields(state, ()),
     }
 
 
@@ -1528,25 +1729,40 @@ def restart(name: str) -> dict:
         if seen.get("health") == 200 or time.monotonic() > deadline:
             break
         time.sleep(2)
-    pod = {k: handle.get(k) for k in ("status", "port") if k in handle}
-    pod["health"] = seen.get("health", 0)
+    # The last read is the latest word on the pod: one gone since the restart reads so, and
+    # a read that said nothing is ``unknown``, never the restart's own ``up``.
+    pod = {"status": seen.get("status") or "unknown", "health": seen.get("health", 0)}
+    if "port" in seen or "port" in handle:
+        pod["port"] = seen.get("port", handle.get("port"))
     return {"pod": pod}
 
 
 def logs(name: str, lines: int) -> dict:
-    """The pod's own log and the job's, each its newest lines."""
+    """The pod's own log and the job's, each its newest lines, all within
+    :data:`ANSWER_WORK_SECS` (less the reply's own seconds)."""
     if not 1 <= lines <= 500:
         raise JobError("invalid_argument", "lines")
+    deadline = time.monotonic() + ANSWER_WORK_SECS - 10
     bin_ = stopping_bin(name)
-    job_lines = job_log(name, lines)[-6000:]
+    job_lines = job_log(name, lines, timeout=30)[-6000:]
     if not bin_:  # no pod up ran, so the job's own log is all there is
         return {"pod_log": "", "job_log": job_lines}
     try:
-        doc = own_json(bin_, "logs", name, "-n", str(lines), "--json", code="logs_failed")
+        doc = own_json(
+            bin_,
+            "logs",
+            name,
+            "-n",
+            str(lines),
+            "--json",
+            code="logs_failed",
+            timeout=min(90, _until(deadline, "logs")),
+        )
         pod_log = doc.get("log")
         if not isinstance(pod_log, str) or not pod_log.strip():
             # Not every host build prints the JSON form's log; the text form prints the same.
-            done = own_run(bin_, "logs", name, "-n", str(lines), timeout=60)
+            wait = min(60, _until(deadline, "logs"))
+            done = own_run(bin_, "logs", name, "-n", str(lines), timeout=wait)
             pod_log = done.stdout if done.returncode == 0 else ""
     except NotOwnPod as exc:
         if exc.pin != "absent":
@@ -1561,8 +1777,20 @@ def api(name: str, method: str, path: str) -> dict:
     if method not in ("GET", "HEAD"):
         raise JobError("write_not_allowed", "method")
     check(PATH_RE, path, "path")
-    # GET for either read: a handler a GET route serves may take HEAD as its write.
-    answer = own_json(pod_bin(name), "api", name, "GET", path, code="api_failed", timeout=90)
+    # GET for either read: a handler a GET route serves may take HEAD as its write. A query
+    # goes on the pod CLI's standard input, never its arguments, which any local user reads.
+    asked = ("-", "--path-stdin") if "?" in path else (path,)
+    fed = path + "\n" if "?" in path else ""
+    try:
+        answer = own_json(
+            pod_bin(name), "api", name, "GET", *asked, code="api_failed", timeout=90, input=fed
+        )
+    except JobError as exc:
+        if fed and exc.code == "api_failed" and "--path-stdin" in exc.detail:
+            raise JobError(
+                "api_failed", "the Kiro Crew on this host is too old to take a query; update it"
+            ) from None
+        raise
     body = answer.get("body")
     # A HEAD keeps its status and drops its body here, before the size check.
     text = (
@@ -1596,7 +1824,21 @@ def stop_own(bin_: str, name: str, timeout: float = 300) -> dict:
     if result.get("refused") == "expect_checkout" and result.get("pin") == "absent":
         return {"outcome": "stopped", "error": ""}
     detail = result.get("error") or done.stderr or "pod down did not report stopped or reclaimed"
+    checkout = result.get("checkout")
+    if result.get("refused") == "expect_checkout" and result.get("pin") == "pinned":
+        mine = os.path.realpath(os.path.join(ROOT, "wt")) + os.sep
+        if isinstance(checkout, str) and checkout:
+            if not os.path.realpath(checkout).startswith(mine):
+                raise PinnedElsewhere(str(detail)[-TAIL:])
     raise JobError("down_failed", str(detail)[-TAIL:], quoted=True)
+
+
+class PinnedElsewhere(JobError):
+    """:func:`stop_own` refused: the pod of that name is pinned to a checkout outside this
+    job's worktrees (the owner's own), so nothing of this job runs under the name."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__("down_failed", detail, quoted=True)
 
 
 #: The most one ``down`` takes on the host, its wait for the clone's lock included. The
@@ -1606,46 +1848,35 @@ def stop_own(bin_: str, name: str, timeout: float = 300) -> dict:
 DOWN_SECS = 540
 
 
-def _until(deadline: float, verb: str) -> float:
-    """Seconds *verb* has before *deadline*, or ``<verb>_failed`` once it has none."""
+#: The outcome of a ``down`` that found nothing of the pod and no driver to ask.
+NOTHING_FOUND = "nothing_found"
+#: Where a ``down`` puts the worktree it is removing, inside the pod's own folder.
+LEAVING_LEAF = "leaving-wt"
+
+
+def _until(deadline: float, verb: str, most: float = 0.0) -> float:
+    """Seconds *verb* has before *deadline*, at *most* when given, or ``<verb>_failed`` once
+    it has none (``timed_out`` for a ``probe``)."""
     remaining = deadline - time.monotonic()
     if remaining <= 1:
-        raise JobError("%s_failed" % verb, "%s ran out of its seconds" % verb)
-    return remaining
+        code = "timed_out" if verb == "probe" else "%s_failed" % verb
+        raise JobError(code, "%s ran out of its seconds" % verb)
+    return min(remaining, most) if most else remaining
 
 
 def down(name: str) -> dict:
     """Stop pod *name* and its jobs, and remove its worktree and folder.
 
-    All of it ends within :data:`DOWN_SECS`, or ``down_failed`` with the name kept. An
-    ``up`` of the same name that started meanwhile (its ``started_at`` differs once this
-    ``down`` holds the clone's lock) keeps its checkout and state: ``down_failed`` too.
+    All of it ends within :data:`DOWN_SECS`, or ``down_failed`` with the name kept. It holds
+    the name (:func:`name_lock`), so no ``start`` of the pod runs beside it.
     """
     deadline = time.monotonic() + DOWN_SECS
-    begun = read_state(name).get("started_at")
-    for each in (unit(name), token_unit(name)):
-        stop_job(each, name, if_active=True)
-        reset_job(each, name)
-    # The checkout-guarded stop runs even when the worktree is gone: the pod CLI then
-    # compares the pin with the path, so a pod still pinned to this job's (removed)
-    # checkout is stopped, not left running while its name is released. A job whose
-    # record says no ``pod up`` ran has no pod to stop (:func:`stopping_bin`).
-    bin_ = stopping_bin(name)
-    stopping = min(300.0, _until(deadline, "down"))
-    result = stop_own(bin_, name, stopping) if bin_ else {"outcome": "stopped"}
-    git = job_env.which("git", ROOT) or "git"
-    tree = os.path.join(ROOT, "wt", name)
-    repo = os.path.join(ROOT, "repo")
-    with repo_lock(deadline, "down"):
-        if read_state(name).get("started_at") != begun:
-            raise JobError("down_failed", "an up of this pod started during the down")
-        if os.path.isdir(tree):
-            run([git, "-C", repo, "worktree", "remove", "--force", tree])
-            shutil.rmtree(tree, ignore_errors=True)
-        if os.path.isdir(os.path.join(repo, ".git")):
-            run([git, "-C", repo, "update-ref", "-d", IN_REF + name], timeout=60)
-        shutil.rmtree(pod_dir(name), ignore_errors=True)
-    return {"outcome": result.get("outcome", ""), "error": result.get("error", "") or ""}
+    with name_lock(name, deadline):
+        return _down(name, deadline)
+
+
+def _down(name: str, deadline: float) -> dict:
+    return job_stop.down_pod(sys.modules[__name__], name, deadline)
 
 
 # ── the pod's sign-in token and the reads' answers, over the forward only (``host_pod_job_token``) ──
@@ -1682,7 +1913,15 @@ def dispatch(verb: str, args: list) -> dict:
         return probe(args[0] if args else "")
     if verb == "run":
         return run_job(args)
+    if verb == "key_remove" and job_key is not None:
+        return job_key.remove(sys.modules[__name__])
     name = check(NAME_RE, args[0] if args else "", "name")
+    if verb not in ("down", "serve"):  # ``down`` checks under the name's lock
+        check_owner(name)
+    if verb == "key" and job_key is not None:
+        return job_key.deliver(sys.modules[__name__], name, args[1])
+    if verb == "key_status" and job_key is not None:
+        return job_key.wait_status(sys.modules[__name__], name)
     if verb == "status":
         return status(name)
     if verb == "down":
@@ -1694,7 +1933,7 @@ def dispatch(verb: str, args: list) -> dict:
     if verb == "api":
         return api(name, args[1], args[2])
     if verb == "url":
-        doc = own_json(pod_bin(name), "url", name, "--json", code="url_failed")
+        doc = own_json(pod_bin(name), "url", name, "--json", code="url_failed", timeout=URL_SECS)
         return {"port": int(doc.get("port") or 0), "status": str(doc.get("status") or "")}
     if verb == "handout":
         return handout(name, args[1], args[2])
@@ -1712,6 +1951,11 @@ def main(argv: list) -> int:
     if not argv:
         emit({"ok": False, "code": "unknown_verb", "detail": ""})
         return 2
+    gate = os.environ.pop(GATE_ENV, "")
+    if gate.isdigit():
+        with os.fdopen(int(gate), "rb") as fh:
+            if fh.read(1) != b"1":
+                return 1  # no record of this process was written: it must not run
     status = 1
     limit = os.environ.get(MAX_ENV, "")
     if os.environ.get(UNIT_ENV) and limit.isdigit() and hasattr(signal, "SIGALRM"):
@@ -1731,13 +1975,20 @@ def main(argv: list) -> int:
             status = 2
             emit({"ok": False, "code": "invalid_argument", "detail": type(exc).__name__})
             return 2
+        except OSError as exc:
+            # A file this host cannot open (a lock, a state) fails this verb alone, with an
+            # answer: no answer reads to the gateway as a host it cannot reach.
+            emit({"ok": False, "code": "host_failed", "detail": str(exc.strerror or "")})
+            return 1
         payload["ok"] = True
         emit(payload)
         status = 0
         return 0
     finally:
         _ended(status)
+        job_stop.end_own_group(sys.modules[__name__])
 
 
 if __name__ == "__main__":
+    job_probe.note_python(__file__)
     sys.exit(main(sys.argv[1:]))

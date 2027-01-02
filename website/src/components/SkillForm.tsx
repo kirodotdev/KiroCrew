@@ -45,8 +45,9 @@ const MANAGED_ORDER = ['name', 'description', 'always', 'triggers', 'tags'] as c
 /** Locate the frontmatter block. The `---` fences are markdown, not YAML, so
  *  finding them is not the parser's job. `block` runs up to the newline that
  *  opens the closing fence, so it carries a trailing newline exactly when the
- *  author left a blank line there — which is preserved rather than trimmed. */
-function splitBlock(raw: string): { block: string; body: string } | null {
+ *  author left a blank line there — which is preserved rather than trimmed.
+ *  The file preview's strip finds its block here too, so both read the same block. */
+export function splitBlock(raw: string): { block: string; body: string; blockStart: number; bodyStart: number } | null {
   if (!raw.startsWith('---')) return null
   const end = raw.indexOf('\n---', 3)
   if (end === -1) return null
@@ -54,7 +55,8 @@ function splitBlock(raw: string): { block: string; body: string } | null {
   // block: left in, the last value would read with a trailing `\r`.
   const start = raw.startsWith('---\r\n') ? 5 : 4
   const blockEnd = raw[end - 1] === '\r' ? end - 1 : end
-  return { block: raw.slice(start, blockEnd), body: raw.slice(end + 4).trim() }
+  // `blockStart` and `bodyStart` index `raw`: where the block text begins and where the body text begins.
+  return { block: raw.slice(start, blockEnd), body: raw.slice(end + 4).trim(), blockStart: start, bodyStart: end + 4 }
 }
 
 /** Whether *text* has a line break and every one of them is CRLF. A file that
@@ -293,6 +295,12 @@ function backendDisagreesOnManagedField(block: string, doc: Document.Parsed): bo
     const isBlockNode = pair.value.type === 'BLOCK_LITERAL' || pair.value.type === 'BLOCK_FOLDED'
     const backendText = isBlockNode ? backend.replace(/\n$/, '') : backend
     if (backendText !== scalarText(pair.value)) return true
+    /* The form and the meta strips show a non-string scalar as its source text
+       (`scalarDisplayText`), not `String(value)`. Where that text also differs
+       from the backend's reading -- a `null` written on the line after its key,
+       which the backend reads as empty -- the form would show a value the loader
+       does not read, so refuse it too. This only adds refusals. */
+    if (typeof pair.value.value !== 'string' && backendText !== scalarDisplayText(pair.value, block)) return true
   }
   return false
 }
@@ -520,15 +528,30 @@ function scalarText(node: Scalar): string {
     : node.value
 }
 
+/** A scalar as a reader sees it in the file. A string keeps `scalarText`'s
+ *  quote and chomping handling. Any other scalar (a number, a boolean, a null)
+ *  shows its source text, because `String(value)` re-serialises it: `1.0` would
+ *  read `1`, `0x1F` would read `31`, `~` would read empty. Every display of
+ *  frontmatter goes through this, so a value reads the same in the meta strips
+ *  and the preview. */
+export function scalarDisplayText(node: Scalar, block: string): string {
+  if (typeof node.value === 'string') return scalarText(node)
+  // A written null (`null`, `~`) shows as written, like a number; a key with
+  // nothing after it has no source text and shows empty.
+  const range = node.range
+  if (range && range[1] > range[0]) return block.slice(range[0], range[1]).trim()
+  return node.value == null ? '' : String(node.value)
+}
+
 /** A node as a single line of text. `triggers` and `tags` are comma lists in the
  *  UI but may legitimately be written as YAML sequences, so a sequence is joined
  *  rather than shown as source. A mapping has no one-line form; its source is at
  *  least truthful. */
-function nodeText(node: unknown, block: string): string {
+export function nodeText(node: unknown, block: string): string {
   if (node == null) return ''
-  if (isScalar(node)) return scalarText(node)
+  if (isScalar(node)) return scalarDisplayText(node, block)
   if (isSeq(node)) {
-    return node.items.map(item => (isScalar(item) ? scalarText(item) : '')).filter(Boolean).join(', ')
+    return node.items.map(item => (isScalar(item) ? scalarDisplayText(item, block) : '')).filter(Boolean).join(', ')
   }
   const range = (node as Node).range
   return range ? block.slice(range[0], range[1]).trim() : ''
@@ -538,9 +561,19 @@ function pairKey(pair: Pair<unknown, unknown>): string {
   return isScalar(pair.key) ? String(pair.key.value ?? '') : ''
 }
 
+/** A top-level key as a reader sees it in the file, for display only: `1.0: x`
+ *  keeps the key `1.0` rather than `1`. The file preview's strip shows keys with
+ *  it. `metaOf` keeps `pairKey`, the backend's reading, since its keys are only
+ *  looked up by field name (`name`, `description`), never shown. */
+export function keyDisplayText(pair: { key: unknown }, block: string): string {
+  return isScalar(pair.key) ? scalarDisplayText(pair.key, block) : ''
+}
+
 /** Every top-level key of a parsed block, flattened to text. */
 function metaOf(doc: Document.Parsed, block: string): Record<string, string> {
-  const meta: Record<string, string> = {}
+  // No prototype, so any YAML key is an ordinary field: a `__proto__:` key on
+  // a plain object would set its prototype and vanish from the fields.
+  const meta: Record<string, string> = Object.create(null)
   if (!isMap(doc.contents)) return meta
   for (const pair of doc.contents.items as Pair<unknown, unknown>[]) {
     const key = pairKey(pair)
@@ -1005,15 +1038,22 @@ function parseFolded(raw: string, key: string): SkillFormData {
   return isRewritable(split.block, doc) ? { ...parsed, frontmatter: split.block } : { ...parsed, raw }
 }
 
+/** The handler's fold: accents drop and compatibility letters become plain ones, so
+ *  `Café` keeps its `e`. NFC rejoins a Korean syllable, which stays one hyphen. */
+function foldSkillName(raw: string): string {
+  return raw.normalize('NFKD').replace(/\p{Mn}/gu, '').normalize('NFC')
+}
+
 /** The name the skills create handler will store this under, mirrored from
  *  `api_skills_create` in `src/kiro_crew/dashboard/handlers/prompts_skill_edits.py`.
  *
  *  This is NOT `sanitizePromptName`, and the difference is deliberate: the skills
  *  rule PERMITS `/` so a name can nest (`utils/code`), it strips leading and
  *  trailing SLASHES as well as hyphens, and it collapses runs of `/` to a single
- *  separator. The handler applies, in this exact order:
+ *  separator. The handler folds the name (`foldSkillName`), then applies, in this
+ *  exact order:
  *
- *    safe_name = re.sub(r"[^a-z0-9\-/]", "-", name.lower()).strip("-").strip("/")
+ *    safe_name = re.sub(r"[^a-z0-9\-/]", "-", folded.lower()).strip("-").strip("/")
  *    safe_name = re.sub(r"/+", "/", safe_name)
  *
  *  so the order matters and is reproduced faithfully: replace every character
@@ -1028,7 +1068,7 @@ function parseFolded(raw: string, key: string): SkillFormData {
  *  saved name for every name containing one. A drift guard
  *  (website/src/test/SkillFormName.test.tsx) pins this to the handler expression. */
 export function sanitizeSkillName(raw: string): string {
-  return raw
+  return foldSkillName(raw)
     .toLowerCase()
     .replace(/[^a-z0-9/-]/gu, '-')
     .replace(/^-+/, '')
@@ -1108,7 +1148,10 @@ export function skillNameProblem(raw: string): 'no-stem' | null {
 export function skillPathProblem(name: string, category: string): 'no-stem' | null {
   if (!name.trim()) return null
   if (!sanitizeSkillName(name)) return 'no-stem'
-  for (const segment of [category, name].flatMap(field => field.split('/'))) {
+  // Both spellings: a full-width slash separates only once folded, and a lone accent
+  // folds to a blank, which would pass for a segment the user left empty.
+  const spellings = [category, name].flatMap(field => [field, foldSkillName(field)])
+  for (const segment of spellings.flatMap(field => field.split('/'))) {
     if (!segment.trim()) continue
     if (skillNameProblem(segment) !== null) return 'no-stem'
   }

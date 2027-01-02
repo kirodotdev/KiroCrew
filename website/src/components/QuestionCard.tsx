@@ -1,4 +1,5 @@
 import { memo } from 'react'
+import { OfflineInert } from './OfflineInert'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import { Check, ChevronLeft, ChevronRight, MessageSquare } from 'lucide-react'
 import { Glass } from './Glass'
@@ -7,6 +8,8 @@ import { Badge } from './ui'
 import { i18nT } from '../i18n/t'
 import { ASK_MAX_ANSWER_LEN, NATIVE_MAX_ANSWER_LEN } from '../utils/askQuestionTool'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
+import { useIsMobile } from '../hooks/useIsMobile'
+import { StepScript } from './chat-input/ExactCommand'
 import type { DraftAnswers } from '../utils/questionAnswers'
 import { useQuestionCard, type Question } from './useQuestionCard'
 
@@ -55,6 +58,9 @@ function QuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, bus
      corner arrows and the unanswered jump both make one click. */
   const showSubmit = isLast
   const q = card.q
+  // A browser step's own card (`browser_card_ask.py`): its call over its choices.
+  const step = q.choicesOnly ?? false
+  const narrow = useIsMobile()
   /* Off-screen questions are unmounted, so an unanswered one is invisible — and
      on a paged card Submit is disabled with nothing on screen explaining why.
      This is the replacement for the answer summaries folded rows used to carry,
@@ -94,16 +100,20 @@ function QuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, bus
        unreachable because nothing between it and the window edge scrolls. Paging
        makes that far less likely than stacking did — one question, not four — but
        a single question with many long options can still overflow a short window,
-       and the failure mode is bad enough to keep insured against. */
-    <Glass variant="chip" radius={12} className="glass-accent glass-shadow rounded-xl animate-scale-in flex flex-col max-h-[min(60vh,32rem)]">
+       and the failure mode is bad enough to keep insured against. A browser step's card
+       leaves the header and the composer their room, and in the lowest windows (a page
+       zoomed to 400%) still has three lines to scroll in. */
+    <Glass variant="chip" radius={12} className={`glass-accent glass-shadow rounded-xl animate-scale-in flex flex-col ${step ? 'max-h-[min(70vh,max(calc(100vh-16rem),min(calc(100vh-12rem),12rem),3rem))]' : 'max-h-[min(60vh,32rem)]'}`}>
       {/* The clip lives one level in, not on the pane: the pane's hairlines sit
           half a pixel OUTSIDE its top and bottom edges, and `overflow: hidden`
           on the pane itself would cut them. The inner box inherits the radius
           so the scroller's edge and its scrollbar are still clipped to the arc. */}
-      <div className="flex flex-col min-h-0 overflow-hidden rounded-[inherit]">
+      <div className={`flex flex-col min-h-0 rounded-[inherit] ${step ? 'overflow-y-auto' : 'overflow-hidden'}`}>
       {/* The scroller holds ONLY the question; the action row below stays out of
-          it so Submit / Dismiss are reachable without scrolling to the end. */}
-      <div className="flex-1 min-h-0 overflow-y-auto">
+          it so Submit / Dismiss are reachable without scrolling to the end. A browser
+          step's card scrolls as a whole instead, and its script scrolls inside its own
+          box: the box is as high as leaves its choices in sight, down to three lines. */}
+      <div className={step ? 'shrink-0' : 'flex-1 min-h-0 overflow-y-auto'}>
         <div className="px-4 py-2.5">
           {/* Narrow-first: the row wraps, and the pager takes a full row of its
               own under the text until `md:` hands it back its corner. The badge
@@ -112,15 +122,21 @@ function QuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, bus
               ~56px column; the badge may also shrink and wrap rather than push
               the question out, which on a desktop never triggers because it is
               never wider than the row. */}
-          <div className="flex flex-wrap gap-2 items-start">
-            {q.header && <span className="text-[11px] font-semibold uppercase tracking-wider text-accent bg-accent-subtle px-2 py-0.5 rounded mt-px">{q.header}</span>}
-            <span id={questionTextId} className="flex-1 min-w-0 text-[13px] font-medium text-text">{q.question}</span>
+          <div className={step ? 'flex flex-col gap-2' : 'flex flex-wrap gap-2 items-start'}>
+            {q.header && <span className="self-start text-[11px] font-semibold uppercase tracking-wider text-accent bg-accent-subtle px-2 py-0.5 rounded mt-px">{q.header}</span>}
+            {step ? (
+              <StepScript key={page} id={questionTextId} text={q.question} label={q.header} cap="max-h-[clamp(3.75rem,calc(100vh-35.5rem),10rem)]" openCap="max-h-[max(12.5rem,min(calc(100vh-35.5rem),calc(70vh-22.5rem)))]" />
+            ) : (
+              <span id={questionTextId} className="flex-1 min-w-0 text-[13px] font-medium text-text">{q.question}</span>
+            )}
             {/* Top-right pager. Only when there is more than one question: on a
                 single question it would be a permanently disabled pair of arrows
                 next to "1/1", which says nothing and takes the header's width. */}
             {paged && (
               <div className="w-full md:w-auto shrink-0 flex items-center justify-end gap-0.5 -mt-0.5 -mr-1">
+                {/* Paging is local: it stays usable while the pane is offline. */}
                 <button
+                  data-offline-local=""
                   ref={prevArrowRef}
                   type="button"
                   onClick={card.previous}
@@ -145,6 +161,7 @@ function QuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, bus
                   <span aria-hidden="true">{page + 1}/{questions.length}</span>
                 </span>
                 <button
+                  data-offline-local=""
                   ref={nextArrowRef}
                   type="button"
                   onClick={card.forward}
@@ -194,6 +211,9 @@ function QuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, bus
                   const recommended = !!q.recommended && q.recommended === opt.label
                   const reason = recommended ? q.recommended_reason?.trim() : ''
                   const consequence = opt.consequence?.trim()
+                  // A narrow window has room for a step's script and its choices with the
+                  // short words alone, those the desktop panel shows.
+                  const note = step && narrow ? opt.short ?? opt.description : opt.description
                   const detailId = reason || consequence ? `${questionTextId}-q${page}-o${optIndex}-detail` : undefined
                   return (
                     <button
@@ -238,7 +258,7 @@ function QuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, bus
                       <span className="min-w-0">
                         <span className="font-medium">{opt.label}</span>
                         {recommended && <Badge variant="ok" className="ml-2 align-middle text-[11px] px-1.5 py-0 font-body">{i18nT('components.questionCard.recommended')}</Badge>}
-                        {opt.description && <span className="text-muted text-[12px] ml-2">{opt.description}</span>}
+                        {note && <span className="text-muted text-[12px] ml-2">{note}</span>}
                         {/* Seen here; heard as the option's description (the copy below), so
                             the option's name stays its label and the badge. */}
                         {detailId && <span aria-hidden="true" className="block mt-1 space-y-0.5">
@@ -252,7 +272,7 @@ function QuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, bus
                 })}
               </div>
               {/* A browser step's card is answered by a choice alone: no box. */}
-              {!q.choicesOnly && (
+              {!step && (
                 <>
                 <input
                   ref={card.bindCustomInput}
@@ -300,6 +320,7 @@ function QuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, bus
                    it, as they do, to the arrow pointing back the way the user
                    came: the jump never lands on the page it left, so a forward
                    jump has `‹` enabled and a backward one has `›`. */
+                data-offline-local=""
                 onClick={card.jumpToUnanswered}
                 className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-[12px] font-medium cursor-pointer transition-all bg-transparent text-muted underline decoration-dotted underline-offset-2 hover:text-text hover:decoration-solid border-none"
               >
@@ -370,4 +391,6 @@ function QuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, bus
   )
 }
 
-export default memo(QuestionCard)
+export default memo(function OfflineAwareQuestionCard(props: QuestionCardProps) {
+  return <OfflineInert><QuestionCard {...props} /></OfflineInert>
+})

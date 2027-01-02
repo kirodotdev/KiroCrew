@@ -112,6 +112,134 @@ def test_a_human_approval_item_is_left_for_the_person():
     assert skipped == [{"id": ITEM_A, "why": work_verify.NEEDS_PERSON}]
 
 
+_CREW = "inst_linux_crew"
+
+_CREW_PATH_BARS = [
+    {"kind": "file", "path": "/srv/crew-test/handover.md"},
+    {"kind": "file", "path": "/srv/crew-test/old.lock", "exists": False},
+    {
+        "kind": "git_commit",
+        "repo": "/srv/src/project",
+        "branch": "fix/thing",
+        "base": "1c63d2c9",
+    },
+]
+
+
+@pytest.mark.parametrize("named", [None, ITEM_A], ids=["whole-board", "item-id"])
+@pytest.mark.parametrize("acceptance", _CREW_PATH_BARS, ids=["file", "must-be-gone", "git-commit"])
+def test_a_remote_items_path_bar_is_named_not_judged_on_this_machine(acceptance, named):
+    board = _board(_row(ITEM_A, acceptance=acceptance, worker_instance_id=_CREW))
+    entries, skipped = work_verify.select_done(board, named)
+    assert entries == []
+    why = work_verify.ON_CREW.format(kind=acceptance["kind"], crew=_CREW)
+    assert skipped == [{"id": ITEM_A, "why": why}]
+
+
+def test_a_path_bar_whose_done_came_from_a_retired_crew_binding_is_named():
+    acceptance = _CREW_PATH_BARS[0]
+    retired = [
+        {"worker_session_key": "peer-old", "worker_instance_id": "inst_gone"},
+        {"worker_session_key": "peer-last", "worker_instance_id": _CREW},
+    ]
+    board = _board(
+        _row(
+            ITEM_A,
+            acceptance=acceptance,
+            worker_session_key=None,
+            retired_bindings=retired,
+            received_at="2026-12-24T23:00:00-05:00",
+        )
+    )
+    entries, skipped = work_verify.select_done(board)
+    assert entries == []
+    assert skipped == [{"id": ITEM_A, "why": work_verify.ON_CREW.format(kind="file", crew=_CREW)}]
+
+
+def test_a_local_done_released_after_a_retired_crew_binding_is_evaluated():
+    retired = [{"worker_session_key": "peer-last", "worker_instance_id": _CREW}]
+    board = _board(
+        _row(
+            ITEM_A,
+            acceptance=_CREW_PATH_BARS[0],
+            worker_session_key=None,
+            retired_bindings=retired,
+            received_at=None,
+        )
+    )
+    entries, skipped = work_verify.select_done(board)
+    assert _ids(entries) == [ITEM_A] and skipped == []
+
+
+def test_a_local_binding_after_a_retired_crews_done_is_evaluated():
+    retired = [{"worker_session_key": "peer-last", "worker_instance_id": _CREW}]
+    board = _board(
+        _row(
+            ITEM_A,
+            acceptance=_CREW_PATH_BARS[0],
+            worker_session_key="chat-local",
+            retired_bindings=retired,
+            received_at="2026-12-24T23:00:00-05:00",
+        )
+    )
+    entries, skipped = work_verify.select_done(board)
+    assert _ids(entries) == [ITEM_A] and skipped == []
+
+
+def test_a_rebind_to_another_crew_names_the_bound_crew():
+    retired = [{"worker_session_key": "peer-old", "worker_instance_id": "inst_gone"}]
+    board = _board(
+        _row(
+            ITEM_A,
+            acceptance=_CREW_PATH_BARS[0],
+            worker_session_key="peer-new",
+            worker_instance_id=_CREW,
+            retired_bindings=retired,
+        )
+    )
+    entries, skipped = work_verify.select_done(board, ITEM_A)
+    assert entries == []
+    assert skipped == [{"id": ITEM_A, "why": work_verify.ON_CREW.format(kind="file", crew=_CREW)}]
+
+
+def test_a_local_rebind_after_a_retired_crew_binding_is_evaluated():
+    retired = [{"worker_session_key": "peer-last", "worker_instance_id": _CREW}]
+    board = _board(_row(ITEM_A, retired_bindings=retired))
+    entries, skipped = work_verify.select_done(board)
+    assert _ids(entries) == [ITEM_A] and skipped == []
+
+
+def test_a_remote_items_bar_that_is_not_concrete_is_named_as_not_concrete():
+    acceptance = {"kind": "file"}
+    board = _board(
+        _row(ITEM_A, acceptance=acceptance, worker_instance_id=_CREW), not_concrete=(ITEM_A,)
+    )
+    entries, skipped = work_verify.select_done(board)
+    assert entries == []
+    assert skipped == [{"id": ITEM_A, "why": work_verify.NOT_CONCRETE, "acceptance": acceptance}]
+
+
+def test_a_remote_done_ruled_fail_is_handed_back_before_it_is_named_on_its_crew():
+    board = _board(
+        _row(ITEM_A, acceptance=_CREW_PATH_BARS[0], worker_instance_id=_CREW, verdict="fail")
+    )
+    assert work_verify.select_done(board) == ([], [{"id": ITEM_A, "why": work_verify.HANDED_BACK}])
+
+
+def test_a_remote_items_bar_with_a_kind_that_is_not_a_string_is_left_to_the_evaluator():
+    acceptance = {"kind": ["file"], "path": "/srv/crew-test/handover.md"}
+    board = _board(_row(ITEM_A, acceptance=acceptance, worker_instance_id=_CREW))
+    entries, skipped = work_verify.select_done(board)
+    assert _ids(entries) == [ITEM_A] and skipped == []
+
+
+def test_a_remote_items_bar_that_names_no_path_is_still_evaluated():
+    acceptance = {"kind": "pr_checks", "repo": "o/r", "pr": 7}
+    board = _board(_row(ITEM_A, acceptance=acceptance, worker_instance_id=_CREW))
+    entries, skipped = work_verify.select_done(board)
+    assert _ids(entries) == [ITEM_A] and skipped == []
+
+
 def test_a_closed_item_is_not_selected_again():
     board = _board(_row(ITEM_A, state="accepted"), _row(ITEM_B))
     entries, skipped = work_verify.select_done(board)
@@ -255,6 +383,17 @@ def test_with_no_document_the_callers_done_items_are_evaluated(ledger):
     assert "skipped" not in out, "nothing was left out that the caller is owed a reason for"
 
 
+def test_a_remote_items_file_bar_is_not_passed_on_a_hub_file_at_the_same_path(ledger):
+    board_doc, _reads = ledger
+    present = board_doc["items"][0]["acceptance"]
+    board_doc["items"][0]["worker_instance_id"] = _CREW
+    out = json.loads(_call("accept_eval", {}))
+    assert [(r["id"], r["verdict"]) for r in out["results"]] == [(ITEM_C, "fail")]
+    assert [(s["id"], s["why"]) for s in out["skipped"]] == [
+        (ITEM_A, work_verify.ON_CREW.format(kind=present["kind"], crew=_CREW))
+    ]
+
+
 def test_with_no_document_one_item_can_be_named(ledger):
     out = json.loads(_call("accept_eval", {"item_id": ITEM_C}))
     assert [(r["id"], r["verdict"]) for r in out["results"]] == [(ITEM_C, "fail")]
@@ -347,19 +486,30 @@ def test_a_reply_made_large_by_stored_bars_is_fitted_and_stays_whole_json(ledger
         assert entry["reported"] == {"summary": "opened", "pr": 7}
 
 
-def test_a_reply_is_fitted_to_the_smaller_budget_the_read_names(ledger):
-    """A read for a caller on KAS names a budget under that engine's cut, and the
-    reply that read feeds is fitted to it rather than to kiro-cli's."""
+def test_a_reply_is_fitted_to_the_smaller_cut_of_the_callers_engine(ledger, monkeypatch):
+    monkeypatch.setenv("KIROCREW_TOOL_REPLY_LIMIT", "29999")
     board, _reads = ledger
     ids = [f"it_0000001{n}" for n in range(4)]
     bar = {"kind": "pr_checks", "pr": "TBD", "note": "n" * 9_000}
     board["items"] = [_row(i, acceptance=bar, pr=7, summary="opened") for i in ids]
     board["accept_batch"] = {"items": []}
-    board["read_budget"] = 29_000
     text = _call("accept_eval", {})
     assert len(text) <= 29_000
     out = json.loads(text)
     assert out["truncated"] is True and out["elided_acceptance_for"] == ids
+
+
+def test_a_reply_the_callers_engine_takes_whole_keeps_its_bars(ledger, monkeypatch):
+    monkeypatch.setenv("KIROCREW_TOOL_REPLY_LIMIT", "29999")
+    board, _reads = ledger
+    bar = {"kind": "pr_checks", "pr": "TBD", "note": ""}
+    board["items"] = [_row(ITEM_A, acceptance=bar)]
+    board["accept_batch"] = {"items": []}
+    bar["note"] = "n" * (29_500 - len(_call("accept_eval", {})))
+    text = _call("accept_eval", {})
+    assert len(text) == 29_500
+    out = json.loads(text)
+    assert "truncated" not in out and out["skipped"][0]["acceptance"] == bar
 
 
 def test_a_reply_made_large_by_many_items_keeps_every_answer(ledger, tmp_path):

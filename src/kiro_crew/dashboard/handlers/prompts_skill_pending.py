@@ -14,13 +14,14 @@ import asyncio
 from aiohttp import web
 
 from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.config.memory_sections import memory_writes_off_key
 from kiro_crew.dashboard.handlers.prompts_caller_gates import _deny_non_owner_skill_operation, _sel
 from kiro_crew.dashboard.handlers.prompts_paths import _plain_stem_ok
 from kiro_crew.dashboard.handlers.prompts_skill_edits import _SKILL_WRITE_LOCK
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.executors import discovery_executor
 from kiro_crew.skills import PendingApprovalRefused, PendingDismissRefused
-from kiro_crew.skills_drafting import drafting_state
+from kiro_crew.skills_drafting import drafting_state, last_check
 from kiro_crew.skills_pending_busy import PendingCandidateBusy
 
 from ._shared import _get_skills
@@ -52,11 +53,15 @@ _CODE_PENDING_DISMISS_REFUSED = "pending_dismiss_refused"
 
 
 async def api_skills_pending(request: web.Request, rereads: int = 2) -> web.Response:
-    """GET /api/skills/-/pending — staged auto-skill candidates, and whether more are being drafted."""
+    """GET /api/skills/-/pending — staged candidates, whether more are being drafted, the last check.
+
+    ``check_hours``: the idle hours after which a session that did not time out before is
+    checked, null while no check can run.
+    """
     state: DashboardState = request.app["state"]
     skills = _get_skills(state)
 
-    def _prune_and_list() -> list:
+    def _prune_and_list() -> tuple[list, float | None]:
         # Opportunistic TTL cleanup on read — gives prune_pending a real caller
         # so stale candidates don't accumulate unbounded while the config parses.
         try:
@@ -66,15 +71,21 @@ async def api_skills_pending(request: web.Request, rereads: int = 2) -> web.Resp
         except Exception:
             # Pruning is housekeeping; a failed prune still lists what is pending.
             pass
-        return skills.list_pending_skills()
+        cfg = KiroCrewConfig.load()
+        checks = cfg.skills.auto_create_from_sessions and not memory_writes_off_key(cfg.memory)
+        hours = cfg.memory.history_idle_hours if checks else None
+        try:
+            return skills.list_pending_skills(), hours
+        except Exception:
+            return [], hours  # checks still run while the queue cannot be read
 
     drafting = drafting_state()  # before the list: a False means the last candidate is in it
     try:
-        items = await asyncio.get_running_loop().run_in_executor(
+        items, hours = await asyncio.get_running_loop().run_in_executor(
             discovery_executor(), _prune_and_list
         )
     except Exception:
-        items = []
+        items, hours = [], None
     if (now := drafting_state()) != drafting and rereads:  # its frame may be spent: re-read
         return await api_skills_pending(request, rereads - 1)
     _sel().log_tool_invocation(
@@ -86,7 +97,14 @@ async def api_skills_pending(request: web.Request, rereads: int = 2) -> web.Resp
         outcome="ok",
         metadata={"count": len(items)},
     )
-    return web.json_response({"pending": items, "drafting": now[0]})
+    return web.json_response(
+        {
+            "pending": items,
+            "drafting": now[0],
+            "last_check": last_check(),
+            "check_hours": hours,
+        }
+    )
 
 
 async def api_skill_pending_detail(request: web.Request) -> web.Response:

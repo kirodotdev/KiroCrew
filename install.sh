@@ -212,9 +212,11 @@ node_supported() {
     [ "$_pat" -ge "$_fpat" ] 2>/dev/null
 }
 
-# Install a supported Node through ensure-node.sh (pinned, checksum-verified
-# mise or glibc-217 build; an existing nvm is reused), then put the node it
-# recorded on this shell's PATH. Never pipes a remote installer into a shell.
+# Install a supported Node through ensure-node.sh (a mise release checked
+# against the sha256 in scripts/lib/pinned-mise.sh, or on old-glibc x64 the
+# glibc-217 build checked against the sha256 in ensure-node.sh; an existing nvm
+# is reused), then put the node it recorded on this shell's PATH. Never pipes a
+# remote installer into a shell.
 install_node_via_ensure() {
     bash "$KIROCREW_APP_DIR/ensure-node.sh" || true
     if [ -s "$KIROCREW_DATA_DIR/node-bin-dir" ]; then
@@ -1015,15 +1017,12 @@ echo "    ${CYAN}5.${RESET} Open ${CYAN}http://localhost:${KIROCREW_PORT}${RESET
 echo ""
 # SSH tunnel tip for remote Linux users
 if [ "$(uname)" != "Darwin" ]; then
-    _hostname=$(hostname -f 2>/dev/null || hostname)
     echo "  ${DIM}────────────────────────────────────────${RESET}"
     echo ""
     echo "  ${BOLD}Remote access:${RESET}"
-    echo "    Run this on your ${CYAN}local machine${RESET} to forward the dashboard:"
-    echo ""
-    echo "    ${GREEN}ssh -N -L ${KIROCREW_PORT}:localhost:${KIROCREW_PORT} $_hostname${RESET}"
-    echo ""
-    echo "    Then open ${CYAN}http://localhost:${KIROCREW_PORT}${RESET} in your local browser."
+    echo "    Started in an ssh session, ${GREEN}kirocrew gateway${RESET} prints the ssh command that"
+    echo "    forwards the dashboard. Run it on your ${CYAN}local machine${RESET}, then open the link."
+    echo "    ${GREEN}kirocrew doctor${RESET} prints that command again."
     echo ""
 fi
 echo "  ${DIM}────────────────────────────────────────${RESET}"

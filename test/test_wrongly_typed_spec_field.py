@@ -118,20 +118,32 @@ def test_the_repair_adds_no_field_the_person_left_out(tmp_path: Path):
 
 
 @requires_symlinks
-def test_a_spec_no_copy_can_be_kept_of_is_left_as_it_is(tmp_path: Path):
+@pytest.mark.parametrize(
+    "content",
+    [
+        '{"name": "kirocrew", "description": "x",}',
+        '{"name": "kirocrew", "description": "from-the-target", "mcpServers": null}',
+    ],
+    ids=["unparseable", "wrongly-typed"],
+)
+def test_a_linked_spec_is_replaced_and_its_target_kept(tmp_path: Path, tmp_path_factory, content):
+    # A dotfiles link: the rebuild keeps a copy, swaps the link for a working spec,
+    # and leaves the file it pointed to untouched.
     cfg_dir = bundled_defaults(tmp_path)
     spec = _spec(tmp_path)
-    target = tmp_path / "elsewhere.json"
-    torn = '{"name": "kirocrew", "description": "x",}'
-    target.write_text(torn, encoding="utf-8")
+    target = tmp_path_factory.mktemp("dotfiles") / "kirocrew.json"
+    target.write_text(content, encoding="utf-8")
     spec.symlink_to(target)
 
-    try:
-        _run_install(tmp_path, cfg_dir)
-    except Exception:  # noqa: BLE001 -- holding is fine; writing over it is not
-        pass
+    _run_install(tmp_path, cfg_dir)
 
-    assert spec.is_symlink() and target.read_text(encoding="utf-8") == torn
+    assert target.read_text(encoding="utf-8") == content
+    assert not spec.is_symlink()
+    assert spec.with_name("kirocrew.json.damaged").read_text(encoding="utf-8") == content
+    rebuilt = json.loads(spec.read_text(encoding="utf-8"))
+    assert isinstance(rebuilt["mcpServers"], dict)
+    if "mcpServers" in content:  # wrongly typed: the rest is kept, as for a plain file
+        assert rebuilt["description"] == "from-the-target"
 
 
 def test_a_save_that_finishes_after_the_copy_is_not_written_over(tmp_path: Path, monkeypatch):
@@ -271,3 +283,96 @@ def test_the_repair_keeps_a_narrowed_tool_list_against_a_wildcard_default(
     _run_install(tmp_path, cfg_dir)
     assert "fs_read" in json.loads(spec.read_text(encoding="utf-8"))["tools"]
     assert json.loads(spec.read_text(encoding="utf-8"))["tools"] != "*"
+
+
+@requires_symlinks
+def test_a_spec_linked_to_a_spec_the_rebuild_rewrites_keeps_a_copy(tmp_path: Path):
+    # The heartbeat spec is rewritten later in the same rebuild: the bytes the link
+    # held survive in the copy, not in the target.
+    cfg_dir = bundled_defaults(tmp_path)
+    spec = _spec(tmp_path)
+    target = spec.with_name("kirocrew-heartbeat.json")
+    torn = '{"name": "kirocrew", "description": "x",}'
+    target.write_text(torn, encoding="utf-8")
+    spec.symlink_to(target)
+
+    _run_install(tmp_path, cfg_dir)
+
+    assert not spec.is_symlink()
+    assert spec.with_name("kirocrew.json.damaged").read_text(encoding="utf-8") == torn
+
+
+@requires_symlinks
+def test_a_linked_spec_in_a_linked_agents_folder_is_left_as_it_is(tmp_path: Path, tmp_path_factory):
+    # The agents folder itself is a link (~/.kiro/agents -> ~/agent-specs); the spec
+    # links into dotfiles beside it. The owner-only writer refuses a linked folder,
+    # so no copy is written there and the spec is left as it is.
+    home = tmp_path_factory.mktemp("home")
+    real_agents = home / "agent-specs"
+    real_agents.mkdir()
+    (tmp_path / "kiro_agents").symlink_to(real_agents)
+    cfg_dir = bundled_defaults(tmp_path)
+    spec = tmp_path / "kiro_agents" / "kirocrew.json"
+    target = home / "dotfiles" / "kirocrew.json"
+    target.parent.mkdir()
+    torn = '{"name": "kirocrew", "description": "x",}'
+    target.write_text(torn, encoding="utf-8")
+    spec.symlink_to(target)
+
+    try:
+        _run_install(tmp_path, cfg_dir)
+    except Exception:  # noqa: BLE001 -- holding is fine; writing through the link is not
+        pass
+
+    assert target.read_text(encoding="utf-8") == torn
+    assert spec.is_symlink()
+    assert not (real_agents / "kirocrew.json.damaged").exists()
+
+
+@requires_symlinks
+@pytest.mark.parametrize("read", [None, b'{"swapped": true}'], ids=["refused", "swapped"])
+def test_a_linked_spec_the_hardened_reader_refuses_is_left_as_it_is(
+    tmp_path: Path, tmp_path_factory, monkeypatch, read
+):
+    # A sensitive target (refused), or one swapped after the rebuild read it: no copy
+    # is written and the link stays, so nothing of the target is carried out.
+    import kiro_crew.hooks as hooks
+
+    cfg_dir = bundled_defaults(tmp_path)
+    spec = _spec(tmp_path)
+    target = tmp_path_factory.mktemp("secrets") / "kirocrew.json"
+    content = '{"name": "kirocrew", "description": "secret", "mcpServers": null}'
+    target.write_text(content, encoding="utf-8")
+    spec.symlink_to(target)
+    real = hooks.safe_read_file_bytes
+    monkeypatch.setattr(
+        hooks,
+        "safe_read_file_bytes",
+        lambda p: read if p == str(spec) else real(p),
+    )
+
+    try:
+        _run_install(tmp_path, cfg_dir)
+    except Exception:  # noqa: BLE001 -- holding is fine; copying it out is not
+        pass
+
+    assert spec.is_symlink() and target.read_text(encoding="utf-8") == content
+    assert not spec.with_name("kirocrew.json.damaged").exists()
+
+
+@requires_symlinks
+def test_the_one_set_aside_writer_copies_a_linked_spec(tmp_path: Path, tmp_path_factory):
+    # One writer of ``.damaged`` for the rebuild and the session start alike.
+    import kiro_crew.agent as agent_mod
+
+    spec = _spec(tmp_path)
+    target = tmp_path_factory.mktemp("dotfiles") / "kirocrew.json"
+    torn = b'{"name": "kirocrew",'
+    target.write_bytes(torn)
+    spec.symlink_to(target)
+
+    assert agent_mod._set_aside_damaged_main_spec(spec, expected=b"other") is None
+    kept = agent_mod._set_aside_damaged_main_spec(spec, expected=torn)
+
+    assert kept == spec.with_name("kirocrew.json.damaged")
+    assert kept.read_bytes() == torn and spec.is_symlink()

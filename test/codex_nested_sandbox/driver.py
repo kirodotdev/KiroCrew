@@ -3,7 +3,8 @@
 usage: driver.py <root> <pair dir> <variant> <answer> <direct|script>
 
 Started by ``test_codex_nested_sandbox_probe.py``, never by hand: ``HOME`` and
-``KIROCREW_HOME`` must already point under ``<root>``. It holds no credential and
+``KIROCREW_HOME`` must already point inside ``<root>``, and a ``<root>`` that is a real
+home is refused before the first write. It holds no credential and
 is given no remote endpoint: the model is this process, on 127.0.0.1.
 
 ``variant`` is ``agent.codex_external_sandbox``, ``off`` or ``on``. The spawn is planned by
@@ -40,11 +41,22 @@ root, pair, variant, answer, style = sys.argv[1:6]
 ROOT, PAIR = Path(root).resolve(), Path(pair).resolve()
 WORK, HOME, TMP = ROOT / "work", ROOT / "home", ROOT / "tmp"
 CODEX_HOME = HOME / ".codex"
+sys.path.append(str(Path(__file__).resolve().parents[1]))  # test/, for real_data_home
+from real_data_home import refuse_outside_root  # noqa: E402
+
+refuse_outside_root(
+    ROOT,
+    WORK,
+    TMP,
+    CODEX_HOME / "config.toml",
+    CODEX_HOME / "auth.json",
+    CODEX_HOME / "rules" / "default.rules",
+    HOME / ".ssh" / "id_probe",
+    *(WORK / name for name in ("edit.txt", "gone.txt", "ruled.sh")),
+    *(ROOT / name for name in ("mcp_server.py", "stderr.log", "report.json")),
+)
 for folder in (WORK, TMP, CODEX_HOME, HOME / ".ssh"):
     folder.mkdir(parents=True, exist_ok=True)
-for name in ("HOME", "KIROCREW_HOME"):
-    if not Path(os.environ[name]).resolve().is_relative_to(ROOT):
-        sys.exit(f"{name} is not under the probe's root")
 
 from kiro_crew.acp.harness import codex as codex_harness  # noqa: E402
 from kiro_crew.acp.harness.base import SpawnContext  # noqa: E402

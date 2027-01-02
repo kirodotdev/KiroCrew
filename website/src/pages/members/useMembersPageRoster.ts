@@ -13,9 +13,9 @@
  */
 import { useCallback, useMemo } from 'react'
 import { api, type MemberRosterRow } from '../../api/client'
-import { membersRosterQuery } from '../../api/membersQuery'
+import { membersRosterQuery, rosterIsLast } from '../../api/membersQuery'
 import { AUTONUDGE_LOOPS_QUERY_KEY } from '../../components/autoNudgeLoop'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { shallowEqual } from 'react-redux'
 import { useAppSelector } from '../../store'
 import { selectAutomationForSlot } from '../../store/chatSlice'
@@ -30,7 +30,6 @@ import { useMemberRosterViews } from '../../state/useMemberProjection'
 import type { RosterView } from '../../state/memberProjectionTypes'
 import { type MembersPageRosterView } from './MembersPageRoster'
 import { queryReadFailed } from '../../utils/queryReadFailed'
-import { useBotHomeUnreads } from './botMessaging/useBotMessaging'
 
 /** Stable empty roster for the not-yet-answered read, so the memos keyed on
  *  `members` do not recompute on every render while the first fetch is out. */
@@ -52,6 +51,7 @@ export function useMembersPageRoster() {
   // states, kept apart the way every block on this page keeps them: not yet
   // answered, answered, failed with no answer to fall back on — a refetch
   // error after a good read keeps showing the last roster.
+  const queryClient = useQueryClient()
   const rosterQuery = useQuery(membersRosterQuery)
   const rows = rosterQuery.data ?? EMPTY_ROSTER
   // The raw roster's keys and shown names (not the filtered/projected list):
@@ -67,6 +67,9 @@ export function useMembersPageRoster() {
   const readFailed = queryReadFailed(rosterQuery)
   const loaded = rosterQuery.data !== undefined || readFailed
   const loadError = rosterQuery.data === undefined && readFailed
+  // The rows are the gateway's last ones and the read that was to replace them failed: they
+  // stay, and so does the open chat, with the failure said above them.
+  const rowsUnconfirmed = rosterQuery.data !== undefined && readFailed && rosterIsLast(queryClient)
   // ONE source of truth for the roster fields the page derives from (starred
   // count, the Starred filter, search, sort, source chips): the react-query
   // rows merged with each member's pushed `roster` projection, projection
@@ -157,7 +160,7 @@ export function useMembersPageRoster() {
   )
 
   return {
-    rosterQuery, rows, existingNames, loaded, loadError, collidingSlugs, projectionSlug, members,
+    rosterQuery, rows, existingNames, loaded, loadError, rowsUnconfirmed, collidingSlugs, projectionSlug, members,
   }
 }
 
@@ -257,26 +260,18 @@ export function useMembersPageRosterSignals({ rosterRead, rosterView, slotKeyOf 
   )
   // The live facts the status filters read, resolved per row from the same
   // automation record as its avatar and Profile details.
-  // Bot messaging on: a Bot's messages are in its home channel, so its unread
-  // (the row's badge and the Unread filter) is that channel's.
-  const homeUnreads = useBotHomeUnreads()
   const signalsOf = useCallback(
     (m: MemberRosterRow): MemberSignals => {
       const key = slotKeyOf(m)
-      // Own keys only: a slug such as `constructor` must not read Object's.
-      const homeUnread = homeUnreads && Object.hasOwn(homeUnreads, m.slug ?? '') ? homeUnreads[m.slug ?? ''] : undefined
       return {
         running: !!isRunning(m),
         needsYou: !!key && !!liveNeedsYou[key],
-        // Either says unread: the home channel's count, or the Bot's own chat
-        // (a failed turn the home stream does not draw stays unread there).
-        unread: (homeUnread ?? 0) > 0 || !!isUnread(m),
+        unread: isUnread(m),
         patrolling: isLoopOn(m),
         goal: !!m.has_goal,
-        ...(homeUnread !== undefined ? { homeUnread } : {}),
       }
     },
-    [slotKeyOf, isRunning, liveNeedsYou, isUnread, isLoopOn, homeUnreads],
+    [slotKeyOf, isRunning, liveNeedsYou, isUnread, isLoopOn],
   )
   // The roster row's needs-you cue reads the SAME resolver, so the full roster,
   // the folded switcher and the status filter can never disagree about a crewmate

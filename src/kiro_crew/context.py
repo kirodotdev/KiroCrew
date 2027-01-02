@@ -68,12 +68,12 @@ from kiro_crew import (  # noqa: F401
 )
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.agent import _prompt_path, _shipped_prompt, is_managed_prompt  # noqa: F401
-from kiro_crew.agent_discovery import WHOLE_CATALOG_TEMPLATES, agent_skill_globs
+from kiro_crew.agent_discovery import agent_skill_globs, is_whole_catalog_template
 from kiro_crew.agent_sdk.drivers import acp as acp_driver
 from kiro_crew.agent_sdk.provider_identity import PROVIDER_ACP, is_claude_code  # noqa: F401
 from kiro_crew.agent_spec_format import iter_agent_spec_files, parse_agent_spec_text  # noqa: F401
 from kiro_crew.board_tag_grammar import is_grantable_tag_id
-from kiro_crew.clear_command import is_clear_command_row
+from kiro_crew.clear_command import is_replay_boundary_row
 from kiro_crew.config import live  # noqa: F401
 from kiro_crew.config.loader import KiroCrewConfig, workspace_dir_for
 from kiro_crew.config.paths import kiro_agents_dir  # noqa: F401
@@ -89,6 +89,7 @@ from kiro_crew.context_assembly import member as _member  # noqa: F401 - loaded 
 from kiro_crew.context_assembly import member_gates as _member_gates
 from kiro_crew.context_assembly import output_contract as _output_contract  # noqa: F401
 from kiro_crew.context_assembly import replay as _replay
+from kiro_crew.context_assembly import scratch_moved as _scratch_moved  # noqa: F401
 from kiro_crew.context_assembly import sections as _sections  # noqa: F401 - loaded eagerly
 from kiro_crew.context_assembly import session_start as _session_start  # noqa: F401
 from kiro_crew.context_assembly import store_admission as _store_admission  # noqa: F401
@@ -944,7 +945,7 @@ def _member_marker_spans(text: str) -> list[tuple[int, int]]:
     return _merge_overlapping_spans(raw)
 
 
-def _neutralize_structural_markers(text: str) -> str:
+def _neutralize_structural_markers(text: str, *, typed: bool = False) -> str:
     """Strip forgeable primary boundary markers from untrusted prompt content.
 
     Matching is case-insensitive and whitespace-tolerant between the marker's
@@ -956,7 +957,7 @@ def _neutralize_structural_markers(text: str) -> str:
     input is preserved verbatim. See :func:`_structural_marker_spans` for how
     exotic-character forgeries are caught without mutating legitimate text.
     """
-    return _apply_marker_spans(text, _structural_marker_spans(text))
+    return _apply_marker_spans(text, _structural_marker_spans(text, typed=typed))
 
 
 def _board_safe_tag_name(raw: object) -> str:
@@ -1004,10 +1005,8 @@ def _member_backend_can_dispatch(cfg: "KiroCrewConfig | None" = None, crew: str 
     cannot start withholds the block.
     """
     try:
-        from kiro_crew.acp_backends import (
-            ACP_BACKENDS_MEMBER_DISPATCH,
-            resolve_selected_backend,
-        )
+        from kiro_crew.acp_backends import resolve_selected_backend
+        from kiro_crew.agent_sdk.backends import member_dispatch_backends
         from kiro_crew.crewmate_harness import pinned_backend
 
         if cfg is None:
@@ -1015,7 +1014,7 @@ def _member_backend_can_dispatch(cfg: "KiroCrewConfig | None" = None, crew: str 
 
             cfg = KiroCrewConfig.load()
         backend = pinned_backend(cfg, crew, resolve_selected_backend(cfg.agent.member_acp_backend))
-        return backend in ACP_BACKENDS_MEMBER_DISPATCH
+        return backend in member_dispatch_backends()
     except Exception:
         logger.debug("member backend capability check failed", exc_info=True)
         return False
@@ -1175,16 +1174,17 @@ def _project_steering_delivered(
     the declared resources, so the folder carries the trees minus the
     documents in the launch record); a harness Crew loads the spec's steering
     for (``acp_driver.crew_loads_spec_steering``: the Claude Code seam,
-    Codex, OpenCode and Pi) receives the explicit ``[Steering resources]`` load in
+    Codex, OpenCode, Pi and Antigravity) receives the explicit ``[Steering resources]`` load in
     ``build_message``, but only for the Kiro Crew default agent: that load
     sends nothing for a custom *agent*, so there the folder still carries the
     trees (``None`` is the default agent); KAS reports ``native_steering`` on
-    its session provider. Every other harness -- Goose, DeepSeek and
-    the rest -- has NO path for those trees today, so a folder that declares one
-    of them must deliver its documents itself rather than skip them as "already
-    delivered" with nothing arriving in their place. A harness that is not
-    named (``None``) is not assumed to be kiro-cli: it matches no path here, so
-    the folder carries the trees whole. The opt-out is read only
+    its session provider. Every other harness -- Goose, DeepSeek, Copilot,
+    Strands and MiMo Code -- has NO path for those trees today,
+    so a folder that declares one of them must deliver its documents itself
+    rather than skip them as "already delivered" with nothing arriving in
+    their place. A harness that is not named (``None``) is not assumed to be
+    kiro-cli: it matches no path here, so the folder carries the trees whole.
+    The opt-out is read only
     on the kiro-cli disjunct: a kiro-cli setting changes nothing on another
     harness. The driver is asked directly, with no admission check on
     *project*: this path also serves non-member sessions and must not raise.
@@ -1304,12 +1304,18 @@ def _without_warm_task_brief_messages(messages: list[dict]) -> list[dict]:
     return [row for row in messages if not is_warm_task_brief_message(row)]
 
 
-def _rows_since_clear(rows: Iterator[dict]) -> Iterator[dict]:
-    """*rows* (newest first) a replay may carry, up to the newest ``/clear`` row."""
+def _rows_since_clear(
+    rows: Iterator[dict], session_key: str, boundary_out: list[bool] | None
+) -> Iterator[dict]:
+    """*rows* (newest first) a replay may carry, up to the newest ``/clear`` or reset row."""
+    if boundary_out is not None:
+        boundary_out.clear()  # An archive read can restart the walk.
     for row in rows:
         if is_warm_task_brief_message(row) or _replay.is_context_cap_notice(row):
             continue
-        if is_clear_command_row(row):
+        if is_replay_boundary_row(row, session_key):
+            if boundary_out is not None:
+                boundary_out.append(True)
             return
         yield row
 
@@ -1322,6 +1328,7 @@ def _replay_rows(
     pending_messages: list[dict] | None = None,
     current_message: dict | None = None,
     exclude_messages: list[dict] | None = None,
+    boundary_out: list[bool] | None = None,
 ) -> list[dict]:
     """Tail of the chain under per-role quotas, in chronological order.
 
@@ -1332,9 +1339,10 @@ def _replay_rows(
     without one is unchanged, and they stay out after the method is set back to
     ``native``.
 
-    Only rows after the newest ``/clear`` row are replayed: the clear kept the
-    transcript but not the agent's memory of it, so a later replay must not
-    hand the earlier turns back.
+    Only rows after the newest ``/clear`` row, or the row a landed
+    ``reset_conversation`` left, are replayed: both kept the transcript but not
+    the agent's memory of it, so a later replay must not hand the earlier turns
+    back.
     """
     if pending_messages is None and current_message is None:
         if conversation_log is None:
@@ -1342,12 +1350,12 @@ def _replay_rows(
 
         # Only the newest rows survive the quotas, so a long transcript is read
         # from its end rather than parsed whole.
-        roles = _replay._ReplayRoles(_REPLAY_CONVERSATION_MAX_ROWS)
+        roles = _replay._ReplayRoles(_REPLAY_CONVERSATION_MAX_ROWS, reset_boundary=True)
 
         def _newest(rows: Iterator[dict]) -> list[dict]:
             rows = itertools.islice(rows, max(0, exclude_last_n), None)
             return _replay._quota_tail_newest_first(
-                roles.over(_rows_since_clear(rows)),
+                roles.over(_rows_since_clear(rows, session_key, boundary_out)),
                 conv_max=_REPLAY_CONVERSATION_MAX_ROWS,
                 inject_max=_REPLAY_INJECT_MAX_ROWS,
                 skip_rotation_notices=True,
@@ -1369,6 +1377,7 @@ def _replay_rows(
             conv_max=_REPLAY_CONVERSATION_MAX_ROWS,
             inject_max=_REPLAY_INJECT_MAX_ROWS,
             newest_first=newest_first,
+            session_key=session_key,
         )
 
     log = conversation_log
@@ -1384,7 +1393,7 @@ def _replay_rows(
                 session_key,
                 functools.partial(_candidates, newest_first=True),
                 chained=True,
-                skip=lambda raw: history_archive_tail.other_role(raw, _replay.REPLAY_ROLES),
+                skip=lambda raw: history_archive_tail.other_role(raw, _replay.BOUNDARY_READ_ROLES),
             ),
             chained=True,
         )
@@ -1392,7 +1401,9 @@ def _replay_rows(
     messages = _without_warm_task_brief_messages(messages)
     messages = [row for row in messages if not _replay.is_context_cap_notice(row)]
     for i in range(len(messages) - 1, -1, -1):
-        if is_clear_command_row(messages[i]):
+        if is_replay_boundary_row(messages[i], session_key):
+            if boundary_out is not None:
+                boundary_out.append(True)
             messages = messages[i + 1 :]
             break
     return _replay._quota_tail(
@@ -1489,6 +1500,7 @@ def build_session_replay(
     render. Every other replay carries the newest row whole. Rotation notices are
     left out either way (``_replay_rows``).
     """
+    boundary: list[bool] = []
     messages = _replay_rows(
         conversation_log,
         session_key,
@@ -1496,9 +1508,11 @@ def build_session_replay(
         pending_messages=pending_messages,
         current_message=current_message,
         exclude_messages=exclude_messages,
+        boundary_out=boundary,
     )
     if not messages:
-        return None
+        # An intentionally empty history suppresses thread-history fallbacks.
+        return "" if boundary else None
 
     if clip_newest:
         # Redact and fold before the inject cap can cut through a credential or
@@ -1564,7 +1578,8 @@ def build_tool_pointers(conversation_log: "ConversationLog | None", session_key:
     Read through the guarded derivation seam with each key's rotated archive, so an id
     listed before a rotation stays fetchable, and a private or busy transcript lists
     nothing; see ``context_assembly.replay.tool_pointer_text``. Only rows after the
-    last ``/clear`` are listed: a call the person cleared away is not named again.
+    last ``/clear`` or landed reset are listed: a call the conversation dropped is not
+    named again.
     """
     from kiro_crew.history import TranscriptBusy, TranscriptWithheld
 
@@ -1575,7 +1590,7 @@ def build_tool_pointers(conversation_log: "ConversationLog | None", session_key:
     except (TranscriptBusy, TranscriptWithheld):
         return ""
     for i in range(len(rows) - 1, -1, -1):
-        if is_clear_command_row(rows[i]):
+        if is_replay_boundary_row(rows[i], session_key):
             rows = rows[i + 1 :]
             break
     text = _replay.tool_pointer_text(rows, session_key)
@@ -1625,9 +1640,10 @@ def _skills_injection_plan(
         )
     else:
         globs = []
-    # ``WHOLE_CATALOG_TEMPLATES`` holds every default agent, so it is the whole test:
-    # ``session_skill_globs`` reads the same set, and the two cannot disagree.
-    is_custom = bool(agent) and agent not in WHOLE_CATALOG_TEMPLATES
+    # ``is_whole_catalog_template`` (every default agent, and a crew's private copy of
+    # one) is the whole test: ``session_skill_globs`` asks the same predicate, and the
+    # two cannot disagree.
+    is_custom = bool(agent) and not is_whole_catalog_template(agent)
     return (bool(globs) or not is_custom), globs
 
 
@@ -1851,6 +1867,9 @@ class ContextBuilder:
             self._decisions_loop = None
         self.memory_mode_for_session: Callable[[str], Awaitable[str]] | None = None
         self.live_memory_mode_for_session: Callable[[str], str | None] | None = None
+        # The mode for what the session's running turn starts: stricter than the
+        # session's own while a message from outside is what opened that turn.
+        self.child_memory_mode_for_session: Callable[[str], str | None] | None = None
         self._session_memory_modes: dict[str, str] = {}
         # Installed by the dashboard: a channel turn's build reads the sub-agent
         # notices queued on its conversation's tab through it, and hands the call

@@ -151,7 +151,9 @@ def _prune_from_orphan_walk(pid: int) -> bool:
     return any(marker in cmdline.replace(b"\x00", b" ") for marker in _GATEWAY_MARKERS)
 
 
-def _orphan_descendants(pid: int, child_map: dict[int, list[int]]) -> list[tuple[int, str | None]]:
+def _orphan_descendants(
+    pid: int, root_token: str | None, child_map: dict[int, list[int]]
+) -> list[tuple[int, str | None]]:
     """Preorder descendants of a confirmed orphan root, each with its identity.
 
     Traverses *child_map* -- the authoritative parent->children map from
@@ -174,8 +176,9 @@ def _orphan_descendants(pid: int, child_map: dict[int, list[int]]) -> list[tuple
     one sweep, so an edge in it can be stale by the time the walk reads it: the
     child may have exited and its PID been reused. Each child's live PPid is
     therefore re-read here and must still equal the parent it was traversed
-    from; a PID that does not point back at that parent now is a different
-    process and is dropped with its subtree. The PPid and the start token come
+    from, and after that read the parent must still hold the start token it
+    was kept with (*root_token* for the root); a child that fails either check
+    is dropped with its subtree. The child's PPid and start token come
     from ONE ``stat`` read (:func:`_pid_parent_and_token`) so they cannot
     describe two different processes.
 
@@ -192,30 +195,33 @@ def _orphan_descendants(pid: int, child_map: dict[int, list[int]]) -> list[tuple
     """
     out: list[tuple[int, str | None]] = []
     seen: set[int] = {pid}
-    # DFS stack of (child, parent) pairs still to validate. The parent travels
-    # WITH the child because it is what the live-PPid check compares against.
-    # Each pair is validated and emitted when POPPED, and its own children are
+    # DFS stack of (child, parent, parent token) still to validate. The parent
+    # and its token travel WITH the child because the edge checks compare them.
+    # Each entry is validated and emitted when POPPED, and its own children are
     # pushed reversed, which is what makes the emitted order preorder -- the
     # order the leaf-first kill reverses. Emitting inside the child loop instead
     # would yield level order and kill a parent before its children.
-    stack: list[tuple[int, int]] = [(c, pid) for c in reversed(child_map.get(pid, []))]
+    stack: list[tuple[int, int, str | None]] = [
+        (c, pid, root_token) for c in reversed(child_map.get(pid, []))
+    ]
     while stack:
-        child, parent = stack.pop()
+        child, parent, parent_token = stack.pop()
         if child in seen:
             continue
         seen.add(child)
         live_ppid, token = _pid_parent_and_token(child)
-        if live_ppid != parent:
-            # Stale edge: this PID exited and a different process now holds it,
-            # or its identity cannot be read. Either way it is not the child
-            # that was enumerated, so neither it nor anything the snapshot hangs
-            # beneath it may be signalled.
+        if live_ppid != parent or parent_token is None or _pid_start_token(parent) != parent_token:
+            # Stale edge: this PID or its parent exited and a different process
+            # now holds it, or the child's parent link or the parent's token cannot
+            # be read. Either way it cannot be proven to be the child that was
+            # enumerated, so neither it nor anything the snapshot hangs beneath it
+            # may be signalled.
             continue
         if _prune_from_orphan_walk(child):
             continue  # gateway subtree (or unreadable) -- do not descend
         out.append((child, token))
         for grandchild in reversed(child_map.get(child, [])):
-            stack.append((grandchild, child))
+            stack.append((grandchild, child, token))
     return out
 
 

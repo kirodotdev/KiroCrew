@@ -40,6 +40,8 @@ from kiro_crew.dashboard.crew_api_event_records import (
     APPROVAL_REQUESTED,
     EVENTS_KIND,
     MESSAGE_CREATED,
+    QUESTION_REQUESTED,
+    QUESTION_RESOLVED,
     TURN_COMPLETED,
     TURN_STARTED,
     EventLog,
@@ -66,6 +68,8 @@ TYPES: Final = (
     PLAN_UPDATED,
     APPROVAL_REQUESTED,
     APPROVAL_DECIDED,
+    QUESTION_REQUESTED,
+    QUESTION_RESOLVED,
     TURN_COMPLETED,
 )
 #: The ``data`` keys each type must hold, and the ones it may hold besides.
@@ -77,6 +81,11 @@ DATA: Final = {
     PLAN_UPDATED: (frozenset({"completed", "total"}), frozenset({"turn"})),
     APPROVAL_REQUESTED: (frozenset({"turn", "approval_id"}), frozenset()),
     APPROVAL_DECIDED: (frozenset({"approval_id", "state"}), frozenset({"expired_reason"})),
+    QUESTION_REQUESTED: (frozenset({"question_id", "kind"}), frozenset({"turn"})),
+    QUESTION_RESOLVED: (
+        frozenset({"question_id", "state"}),
+        frozenset({"ended_reason", "turn"}),
+    ),
     TURN_COMPLETED: (frozenset({"turn", "result"}), frozenset()),
 }
 _INTEGERS: Final = frozenset({"turn", "completed", "total"})

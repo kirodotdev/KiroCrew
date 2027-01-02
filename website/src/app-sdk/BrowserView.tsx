@@ -131,12 +131,16 @@ function Placeholder({ state, text, className }: { state: string; text: string; 
 }
 
 export default function BrowserView({
-  slot, interactive = true, onTakeover, onHandBack, onNavigate, marks, stayLive = false, 'aria-label': ariaLabel, className,
+  slot, interactive: interactiveProp = true, onTakeover, onHandBack, onNavigate, marks, stayLive = false, 'aria-label': ariaLabel, className,
 }: BrowserViewProps) {
   const view = useBrowserView(slot)
   const { access } = view
   const ok = access === 'ok'
   const turn = useBrowserLiveCurrent(ok ? slot : null)
+  // A read-only app's chat: the gateway refuses take over and Open live, so the
+  // view offers neither, whatever the page asked for.
+  const readOnly = !!turn?.readOnly
+  const interactive = interactiveProp && !readOnly
   const instanceId = useId()
   const [frame, setFrame] = useState<FrameSize | null>(null)
   const boxRef = useRef<HTMLDivElement>(null)
@@ -249,7 +253,7 @@ export default function BrowserView({
   // this view already holds. Once per turn id, so a refusal, or the person folding
   // the reopened view, never starts a loop; a later turn that folds gets its own.
   const documentVisible = useDocumentVisible()
-  const foldedOpen = turn?.state === 'done' && turn.tab === 'open'
+  const foldedOpen = turn?.state === 'done' && turn.tab === 'open' && !readOnly
   const autoReopened = useRef<string | null>(null)
   // The turn whose auto reopen is in flight: the live face holds its last frame
   // until the stream is back, so the fold does not blink through the done card.
@@ -300,14 +304,17 @@ export default function BrowserView({
     }
     // The Bot's turn is over but its tab is still open: one click streams it again
     // (the chat card's "Open live", the same owner route).
+    // A read-only app's chat says the same, with no button: the gateway refuses Open live.
     if (turn && turn.tab === 'open' && browserLiveStore.isCurrentTurn(slot, turn.turnId)) {
       return (
         <div ref={setRootEl} className={`grid place-items-center gap-3 rounded-md border border-border bg-card p-6 text-center text-[13px] text-muted ${className ?? ''}`} data-testid="app-browser-view" data-state="done">
           {controlNotice}
-          <span>{i18nT('appSdk.browserView.turn_over')}</span>
-          <Btn primary onClick={() => { void reopen(turn.turnId) }} data-testid="app-browser-view-show-live">
-            {i18nT('appSdk.browserView.show_live')}
-          </Btn>
+          <span>{i18nT(readOnly ? 'appSdk.browserView.turn_over_read_only' : 'appSdk.browserView.turn_over')}</span>
+          {!readOnly && (
+            <Btn primary onClick={() => { void reopen(turn.turnId) }} data-testid="app-browser-view-show-live">
+              {i18nT('appSdk.browserView.show_live')}
+            </Btn>
+          )}
         </div>
       )
     }

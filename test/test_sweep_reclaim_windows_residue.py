@@ -28,6 +28,7 @@ from pathlib import Path
 import pytest
 
 from kiro_crew import agent_scratch as sc
+from kiro_crew import agent_scratch_sweep_memo as sweep_memo
 from kiro_crew import platform_compat
 from kiro_crew import work_root as wr
 from kiro_crew.mcp_gateway import backend_tmp as bt
@@ -196,7 +197,7 @@ def _partial_rmtree(marker_name: str):
     rmtree stopping at a file it cannot remove after it already took the
     marker (which sorts first)."""
 
-    def fake(path: "str | os.PathLike[str]") -> bool:
+    def fake(path: "str | os.PathLike[str]", **_kwargs: object) -> bool:
         os.unlink(Path(path) / marker_name)
         return False
 
@@ -213,7 +214,9 @@ class TestPartialDeleteKeepsTheEvidence:
             assert _sweep_scratch() == 0
         assert (path / sc.OWNER_FILENAME).read_text().split() == [str(_DEAD_PID)]
 
-        assert _sweep_scratch() == 1
+        # A refused delete of an unchanged tree is tried again a day later.
+        assert _sweep_scratch() == 0
+        assert sc.sweep_dead_scratch(now=_later() + sweep_memo._REFUSED_RETRY_SECONDS) == 1
         assert not os.path.lexists(path)
 
     def test_backend_tmp_restores_the_owner(self, home: Path, monkeypatch) -> None:

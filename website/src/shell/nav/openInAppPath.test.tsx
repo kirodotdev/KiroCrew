@@ -221,7 +221,7 @@ describe('useOpenInAppPath', () => {
       expect(seen()).toEqual(before)
       expect(gate.read).not.toHaveBeenCalled()
       await gate.yes()
-      expect(gate.read).toHaveBeenCalledWith(target, expect.any(Number), undefined, undefined, '9f3a')
+      expect(gate.read).toHaveBeenCalledWith(target, expect.any(Number), undefined, expect.any(AbortSignal), '9f3a')
       expect(store.getState().chat.activeSlot).toBe(target)
       expect(here).toBe('/chat')
     })

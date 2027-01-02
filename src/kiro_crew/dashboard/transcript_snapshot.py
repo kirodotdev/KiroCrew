@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING, Generic, Literal, TypeVar, cast
 
 from kiro_crew.dashboard.chat_persistence import _FLUSH_SNAPSHOT_RETRIES, session_was_deleted
 from kiro_crew.dashboard.restored_rows import chain_cut
-from kiro_crew.dashboard.state import load_window_off_loop
+from kiro_crew.dashboard.state import _TRANSIENT_ROLES, load_window_off_loop
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState, _ChatSlot
@@ -141,9 +141,12 @@ TRANSFER = SnapshotPurpose(
 
 #: The bounded page reconciles the window by message identity rather than by a
 #: boundary slice, so it reads through a pending rewrite or a boundary ahead, and
-#: only the counters that index its durable prefix must hold still.
+#: only the counters that index its durable prefix must hold still. ``_dirty_gen`` is
+#: deliberately not one of them: every row of a running turn moves it, so it would spend
+#: every attempt and send the page to the full reader, whose cost is the whole
+#: transcript. The page captures its window after its disk read instead, as that reader does.
 PAGE = SnapshotPurpose(
-    witness=("generation", "older", "durable_older"),
+    witness=("older", "durable_older"),
     pending_rewrite="read",
     boundary_ahead="read",
     persist_dirty=False,
@@ -187,6 +190,21 @@ class TranscriptSnapshot(Generic[T]):
     tail: list[dict]
     view: SlotView
     disk_holds_unrepresented: bool = False
+
+
+def window_dropped_rows(before: list[dict], after: list[dict]) -> bool:
+    """Whether a non-transient row of *before* has left *after*, as after a rewind."""
+
+    def mids(rows: list[dict]) -> set[str]:
+        return {
+            mid
+            for m in rows
+            if m.get("role", "assistant") not in _TRANSIENT_ROLES
+            and isinstance(meta := m.get("meta"), dict)
+            and isinstance(mid := meta.get("mid"), str)
+        }
+
+    return not mids(before) <= mids(after)
 
 
 def _durable_older(slot: _ChatSlot) -> int:

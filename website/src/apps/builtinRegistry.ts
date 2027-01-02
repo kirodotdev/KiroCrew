@@ -54,7 +54,6 @@ export interface BuiltinAppEntry {
  * not name the app.
  */
 export const BUILTIN_COMPONENT_REGISTRY: Record<string, BuiltinAppEntry> = {
-  '/aws-control': { component: lazy(() => import('./aws-control/AwsControlPage')), appId: 'aws-control' },
   '/workflows': { component: lazy(() => import('./workflows/WorkflowsPage')), appId: 'workflows' },
 }
 

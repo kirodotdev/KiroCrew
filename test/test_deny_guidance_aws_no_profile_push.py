@@ -256,8 +256,8 @@ def test_the_hand_out_line_names_kiro_crews_tool_and_nothing_else():
     assert dg.credential_tool_hint(()) == ""
 
 
-def test_every_text_about_the_access_tool_says_a_mode_confirms_for_this_chat():
-    """The agent is not sent to wait for a person where the chat's own mode answers."""
+def test_no_text_about_the_access_tool_names_an_approval_mode():
+    """The gateway confirms the account and role; the agent is not told how."""
     from kiro_crew.aws_vend.handout import ask_first_line
     from kiro_crew.mcp_tools.catalog.aws_access import schemas
 
@@ -268,7 +268,8 @@ def test_every_text_about_the_access_tool_says_a_mode_confirms_for_this_chat():
         "the tool description": schemas()[0]["description"],
         "the skill": skill,
     }.items():
-        assert "or this chat's Trust or YOLO," in text, label
+        assert "YOLO" not in text and "Trust" not in text, label
+        assert "confirmed" in text, label
         assert "every approval mode" not in text and "No approval mode" not in text, label
 
 

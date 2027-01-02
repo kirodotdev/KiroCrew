@@ -9,10 +9,11 @@ class binds it by name, so it reads and writes the session's own state on the in
 and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_awaiting_permission``, ``_cancel_unacked``,
-``_codex_compaction_pending``, ``_compaction_failed_at``, ``_drained_child_events``,
+``_codex_bare_failure``, ``_codex_compaction_pending``, ``_compaction_failed_at``, ``_drained_child_events``,
 ``_input_wait_emitted``, ``_last_stop_reason``, ``_mcp_sign_in_completed``,
-``_oauth_emitted_servers``, ``_prompt_or_tool_seen``, ``_stale_eligible``, ``_stale_probe``,
-``_tool_dispatched``, ``active_agent``, ``last_compaction_transient``.
+``_oauth_emitted_servers``, ``_permission_gate_events``, ``_permission_options``,
+``_prompt_or_tool_seen``, ``_stale_eligible``, ``_stale_probe``, ``_tool_dispatched``,
+``active_agent``, ``last_compaction_transient``.
 
 Instance fields read: ``_awaited_responses``, ``_cancel_grace_secs``, ``_cancel_ts``,
 ``_cancelled``, ``chat_shared``, ``_engine_fallback``, ``_ingress_seq``, ``_kas_compact_turn``,
@@ -33,15 +34,24 @@ from collections.abc import AsyncGenerator
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import platform_compat
-from kiro_crew.acp import kas_wire, raw_sdk_tasks, workflow_agent_calls
+from kiro_crew.acp import (
+    kas_folder_round,
+    kas_wait_notices,
+    kas_wire,
+    raw_sdk_tasks,
+    tool_output_facts,
+    workflow_agent_calls,
+)
 from kiro_crew.acp._dispatch import (
     DRAIN_YIELD_AFTER_S,
     classify_notification,
+    codex_bare_turn_failure,
     error_is_refusal_terminal,
     parse_session_update,
     parse_text_chunk,
     redact_text,
 )
+from kiro_crew.acp._dispatch_parts.tool_result_events import _output_parts
 from kiro_crew.acp.client import (
     _COMPACTION_FAILED_TURN_BUDGET,
     _is_tool_interrupted_marker,
@@ -51,7 +61,9 @@ from kiro_crew.acp.client import (
     format_command_result,
 )
 from kiro_crew.acp.client_transport import _ends_agent_started_turn, _starts_agent_turn
+from kiro_crew.acp.disposed_session import answer_late_permission_on_handle
 from kiro_crew.acp.engine_fallback import normalize_kiro_v2
+from kiro_crew.acp.kas_refused_sign_in import raise_prompt_error
 from kiro_crew.acp.liveness import (
     EVIDENCE_ESTABLISHED_FLAT,
     EVIDENCE_PLATFORM_LIMITED,
@@ -75,6 +87,7 @@ from kiro_crew.acp.stale_compaction import consume_stale_compaction_status
 from kiro_crew.acp.tool_silence import named_tool_call_id
 from kiro_crew.acp.types import (
     ACP_BACKEND_KIRO,
+    ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR,
     EVENT_AGENT_SWITCHED,
     EVENT_CLEAR_STATUS,
     EVENT_COMPACTION_STATUS,
@@ -420,6 +433,8 @@ async def _dispatch_events(
                 )
                 if req_id == AGENT_STARTED_REQUEST_ID or observe_idle is not None:
                     own_turn(getattr(self, "_session_key", ""), msg)
+                if getattr(self, "_kas_compact_turn", False) and self._hold_job_wake_frame(msg):
+                    continue
             except asyncio.TimeoutError:
                 if (
                     observe_idle is not None
@@ -883,11 +898,17 @@ async def _dispatch_events(
                     # in-flight prompt. Advertised ids feed the entitlement
                     # discriminator (see _wait_for_response).
                     # Under KAS machine mode a refused credential is the host token's.
-                    from kiro_crew.agent_sdk.kas_machine import raise_turn_error
-
-                    raise_turn_error(
+                    _error: Any = msg.error
+                    if self._runtime.acp_backend in ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR:
+                        # codex-acp's bare answer names no cause: raise it as
+                        # text, and let the turn read the error it wrote first.
+                        _bare = codex_bare_turn_failure(_error)
+                        self._codex_bare_failure = _bare
+                        _error = _bare or _error
+                    # Under Crew's sign-in one is checked before it reads as signed out.
+                    await raise_prompt_error(
                         self._runtime,
-                        msg.error,
+                        _error,
                         self._advertised_model_ids(),
                         backend=self._runtime.acp_backend,
                     )
@@ -1049,6 +1070,9 @@ async def _dispatch_events(
             # Dispatch by method
             action = self._classify(msg)
 
+            if action == "permission" and await answer_late_permission_on_handle(self, msg):
+                # Asked after the cancel: answered ``cancelled``, never put to a person.
+                continue
             if action == "permission":
                 _perm_event = self._build_permission_event(msg)
                 if _perm_event is None:
@@ -1088,6 +1112,19 @@ async def _dispatch_events(
                     continue
                 if await self._refuse_unretained_provenance(msg, _perm_event):
                     continue
+                # KAS's folder round of a shell call this turn approved is a listing
+                # of that call's folder, not the command again: the consumer judges
+                # it as one. Only a request under such a call is checked; the check
+                # runs off the loop, so a Stop that landed meanwhile answers it as
+                # any late one.
+                if self._runtime.acp_backend == ACP_BACKEND_KAS and kas_folder_round.follows_a_yes(
+                    self, _perm_event
+                ):
+                    _perm_event = await kas_folder_round.corrected(self, msg.params, _perm_event)
+                    if await answer_late_permission_on_handle(self, msg):
+                        self._permission_gate_events.pop(_perm_event.request_id, None)
+                        self._permission_options.pop(_perm_event.request_id, None)
+                        continue
                 if _perm_event.child_low_fidelity and not self.child_fidelity_aware:
                     # This consumer never opted into the child-fidelity
                     # contract: it would run its ordinary hook/trust
@@ -1166,6 +1203,10 @@ async def _dispatch_events(
                 # A notification nothing here reads; one naming a call is a
                 # frame for it of a kind the silence timer cannot read.
                 self._retire_call_timer(named_tool_call_id(msg.params))
+                # The engine waits to send a limited request again: a notice row.
+                _engine_wait = kas_wait_notices.wait_event(msg)
+                if _engine_wait is not None:
+                    yield _engine_wait
             elif action == "update":
                 # A session that left the permission state its host requires is
                 # closed before any of the frame is yielded. Read only on a host
@@ -1215,7 +1256,12 @@ async def _dispatch_events(
                         usage=self.last_prompt_stats.to_turn_usage(),
                     )
                     return
-                _frame_events = self._handle_update(msg)
+                # A large tool result's whole-output redaction runs off the loop
+                # first; awaiting it here keeps this session's frames in order.
+                with tool_output_facts.offered(
+                    await tool_output_facts.precompute_frame(msg, _output_parts)
+                ):
+                    _frame_events = self._handle_update(msg)
                 # A claude steer this frame proves read is reported ahead of the
                 # frame's own events, so its reply comes after the report.
                 for _read_steer in await read_steers(self):
@@ -1380,7 +1426,7 @@ async def _dispatch_events(
                             "Compaction failed on session %s: %s",
                             self._session_id,
                             (
-                                summary
+                                compaction_failure_detail(params, with_raw=True)
                                 if self._runtime.recording_allowed
                                 else "reason not logged outside persistent memory"
                             ),

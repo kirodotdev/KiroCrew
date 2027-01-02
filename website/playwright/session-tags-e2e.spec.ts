@@ -33,6 +33,10 @@ async function waitForSidebarHeader(page: Page) {
   await page.locator(HEADER_MENU).first().waitFor({ timeout: 15_000 })
 }
 
+/** The page's own first read of its session list. Arm it before `goto`. */
+const firstListRead = (page: Page) => page.waitForResponse(r =>
+  r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/chat/short-list')
+
 /** Flip board <-> list view via the header menu item. */
 async function toggleBoardView(page: Page) {
   const headerMenu = page.locator(HEADER_MENU).first()
@@ -206,12 +210,9 @@ test.describe('E2E: sidebar tag columns', () => {
     const col = await (await request.post('/api/chat/tag-columns', { data: { tag_ids: [done], mode: 'any' } })).json()
     // Simulate the drop via API (HTML5 DnD in playwright is notoriously flaky;
     // we trust the UI-path via the explicit button tests + API contract here).
-    // The column renders before the page's own slot-list read returns. A reply
-    // serialized before the drop but applied after the drop's slots push puts
-    // the pre-drop row back, and nothing pushes again. So the drop waits until
-    // that read has finished, and only the push can then change the row.
-    const slotListRead = page.waitForResponse(r =>
-      r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/chat/slots')
+    // The column renders before the page's own first list read returns. The drop waits
+    // until that read has finished, so only the drop's push can then change the row.
+    const slotListRead = firstListRead(page)
     await page.goto('/chat')
     await page.waitForSelector(`[data-testid="column-${col.id}"]`)
     await (await slotListRead).finished()
@@ -482,12 +483,9 @@ test.describe('E2E: sidebar tag columns', () => {
     const done = tags.find((t: { name: string }) => t.name === 'Done').id
     const colTodo = await (await request.post('/api/chat/tag-columns', { data: { tag_ids: [todo], mode: 'any' } })).json()
     const colDone = await (await request.post('/api/chat/tag-columns', { data: { tag_ids: [done], mode: 'any' } })).json()
-    // The socket's connect snapshot can render the row before the page's own
-    // slot-list read returns. A reply serialized before the drop but applied
-    // after the drop's slots push puts the pre-drop row back, and nothing
-    // pushes again. So the drag waits until that read has finished (as in 8).
-    const slotListRead = page.waitForResponse(r =>
-      r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/chat/slots')
+    // The socket's connect snapshot can render the row before that read returns, so the
+    // drag waits for it as the drop in 8 does.
+    const slotListRead = firstListRead(page)
     await page.goto('/chat')
     await page.waitForSelector(`[data-testid="column-${colDone.id}"]`)
     // Slot row must be present in the ToDo column before we can drag it

@@ -29,6 +29,7 @@ caller resolves the sample against the live router to get the canonical route.
 
 from __future__ import annotations
 
+import bisect
 import posixpath
 import re
 from collections.abc import Callable
@@ -63,13 +64,33 @@ _METHOD_RE = re.compile(r"method:\s*['\"]([A-Z]+)['\"]")
 _SPA_ROOT = Path(__file__).resolve().parents[1] / "website" / "src"
 
 
+#: The characters each walk below acts on. It jumps from one to the next, because
+#: stepping through the SPA's source a character at a time costs far more than
+#: everything done at those characters.
+_STRING_STOPS = {
+    "'": re.compile(r"[\\']"),
+    '"': re.compile(r'[\\"]'),
+    "`": re.compile(r"[\\`$]"),
+}
+_MATCH_STOPS = re.compile(r"""[()\[\]{}'"`/]""")
+_CONST_STOPS = re.compile(r"""[{}'"`/c]""")
+
+
 def _read_string(text: str, i: int) -> tuple[str, int]:
     """The string literal starting at ``text[i]`` (a quote) with each template
     interpolation replaced by the sample, and the index just past it."""
     quote = text[i]
     out: list[str] = []
     i += 1
-    while i < len(text) and text[i] != quote:
+    stops = _STRING_STOPS[quote]
+    while i < len(text):
+        stop = stops.search(text, i)
+        end = stop.start() if stop else len(text)
+        if end > i:
+            out.append(text[i:end])
+            i = end
+        if stop is None or text[i] == quote:
+            break
         if text[i] == "\\":
             out.append(text[i + 1 : i + 2])
             i += 2
@@ -244,7 +265,8 @@ def _top_level_constants(text: str) -> dict[str, str]:
     out: dict[str, str] = {}
     depth = 0
     i = 0
-    while i < len(text):
+    while stop := _CONST_STOPS.search(text, i):
+        i = stop.start()
         past = _past_comment(text, i) if text[i] == "/" else i
         if past != i:
             i = past
@@ -500,6 +522,11 @@ def _matching(text: str, i: int) -> int:
     stack = [pairs[text[i]]]
     j = i + 1
     while j < len(text) and stack:
+        stop = _MATCH_STOPS.search(text, j)
+        if stop is None:
+            j = len(text)
+            break
+        j = stop.start()
         ch = text[j]
         if ch == "/" and _past_comment(text, j) != j:
             j = _past_comment(text, j)
@@ -548,7 +575,9 @@ def _split_top(text: str, sep: str) -> list[str]:
     ``+`` of ``++`` or ``+=`` is not a separator."""
     parts: list[str] = []
     depth, start, j = 0, 0, 0
-    while j < len(text):
+    stops = re.compile(r"""[()\[\]{}'"`""" + re.escape(sep) + "]")
+    while stop := stops.search(text, j):
+        j = stop.start()
         ch = text[j]
         if ch in "'\"`":
             _, j = _read_string(text, j)
@@ -1000,18 +1029,79 @@ def _browser_loads(text: str, pos: int) -> bool:
     return any(p.search(prefix) for p in _BROWSER_LOAD_PREFIXES)
 
 
+_IMPORT_KEYWORD_RE = re.compile(r"\bimport\b")
+_FROM_RE = re.compile(r"\bfrom\b")
+_WORD_RE = re.compile(r"\w+")
+_OUTER_CALL_RE = re.compile(r"(?<![\w$.])(" + _IDENT + r")")
+
+
+def _import_clauses(text: str) -> list[tuple[int, int]]:
+    """Each ``import ... from`` clause as the span between the end of ``import``
+    and the start of the last ``from`` before the next ``;``. A name is imported
+    when it appears as a whole word inside one of these spans."""
+    froms = [m.start() for m in _FROM_RE.finditer(text)]
+    clauses: list[tuple[int, int]] = []
+    for keyword in _IMPORT_KEYWORD_RE.finditer(text):
+        start = keyword.end()
+        end = text.find(";", start)
+        if end < 0:
+            end = len(text)
+        last = bisect.bisect_right(froms, end - len("from")) - 1
+        if last >= 0 and froms[last] >= start:
+            clauses.append((start, froms[last]))
+    return clauses
+
+
+def _call_argument_starts(text: str) -> list[int]:
+    """Where the first argument of each non-transport call in *text* begins."""
+    starts: list[int] = []
+    for outer in _OUTER_CALL_RE.finditer(text):
+        if outer.group(1) in _TRANSPORT_CALLEES:
+            continue
+        open_paren = _call_open_paren(text, outer.end())
+        if open_paren is None:
+            continue
+        first = open_paren + 1
+        while first < len(text) and text[first].isspace():
+            first += 1
+        starts.append(first)
+    return starts
+
+
 def _browser_loaded_builders(
     inlined: list[tuple[str, str]], names: set[str], defines: Callable[[str, str], bool]
 ) -> set[str]:
     """Those of *names* whose result the browser loads, or a non-transport call
-    takes, in the builder's own file or in a file importing it by name."""
+    takes, in the builder's own file or in a file importing it by name.
+
+    Each file's import clauses and call arguments are found once and shared by
+    every name, so no per-name pattern scans a whole file to decide whether it
+    imports that name."""
     out: set[str] = set()
-    outer_calls = re.compile(r"(?<![\w$.])(" + _IDENT + r")")
+    clauses = {rel: _import_clauses(text) for rel, text in inlined}
+    argument_starts: dict[str, list[int]] = {}
+    imported_words = {
+        rel: {word for start, end in clauses[rel] for word in _WORD_RE.findall(text, start, end)}
+        for rel, text in inlined
+    }
     for name in sorted(names):
         named_calls = re.compile(r"(?<![\w$.])" + re.escape(name) + r"\b")
-        imports = re.compile(r"\bimport\b[^;]*?\b" + re.escape(name) + r"\b[^;]*?\bfrom\b")
+        imported = re.compile(r"\b" + re.escape(name) + r"\b")
+        handed_call = re.compile(re.escape(name) + r"\b")
+        plain_word = _WORD_RE.fullmatch(name) is not None
         for rel, text in inlined:
-            if not (defines(rel, name) or imports.search(text)):
+            if plain_word:
+                imports_name = name in imported_words[rel]
+            else:
+                # A name with ``$`` is not one word run: search each clause. The
+                # search runs one character past the clause so the closing word
+                # boundary sees the real text, and the match must end inside it.
+                imports_name = any(
+                    (found := imported.search(text, start, end + 1)) is not None
+                    and found.end() <= end
+                    for start, end in clauses[rel]
+                )
+            if not (defines(rel, name) or imports_name):
                 continue
             browser_call = any(
                 _call_open_paren(text, match.end()) is not None
@@ -1019,20 +1109,13 @@ def _browser_loaded_builders(
                 and not _in_comment(text, match.start())
                 for match in named_calls.finditer(text)
             )
-            handed = False
-            for outer in outer_calls.finditer(text):
-                if outer.group(1) in _TRANSPORT_CALLEES:
-                    continue
-                open_paren = _call_open_paren(text, outer.end())
-                if open_paren is None:
-                    continue
-                first = open_paren + 1
-                while first < len(text) and text[first].isspace():
-                    first += 1
-                inner = re.match(re.escape(name) + r"\b", text[first:])
-                if inner is not None and _call_open_paren(text, first + inner.end()) is not None:
-                    handed = True
-                    break
+            if rel not in argument_starts:
+                argument_starts[rel] = _call_argument_starts(text)
+            handed = any(
+                (inner := handed_call.match(text, first)) is not None
+                and _call_open_paren(text, inner.end()) is not None
+                for first in argument_starts[rel]
+            )
             if handed or browser_call:
                 out.add(name)
                 break

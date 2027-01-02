@@ -95,7 +95,7 @@ async def _move_tree_edge(state: "DashboardState", slot: "_ChatSlot", parent: st
             return False
         parent_sid = await _recorded_sid_of(state, parent)
         previous_sid = await _recorded_sid_of(state, previous_parent) if previous_parent else ""
-        settled, landed = _tree_append_waiter(slot.key)
+        settled, landed = _tree_append_waiter(state, slot.key)
         _note_pending_edge(slot.key, parent, landed)
         crew_log_emit.on_session_adopted(
             target_sid,

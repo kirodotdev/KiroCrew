@@ -2,7 +2,7 @@
  * The group header's indicator slot (#14885, the revert of #14407).
  *
  * The deleted ToolGroupToggle.unified.test.tsx was the only pin on this host's
- * live states — the pending-approval ping on a warn ring, the running pulse on
+ * live states — the steady pending-approval dot on a warn ring, the running pulse on
  * the default ring — and on its disclosure indicator being a Lucide chevron
  * rather than a text glyph. The revert re-inlines the header, which is exactly
  * the edit that can drop one of those by accident, so the pins move here.
@@ -33,7 +33,7 @@ describe('CollapsibleToolGroup — the header keeps its own chrome and states', 
     expect(cls).toMatch(/\bfont-mono\b/)
   })
 
-  it('a pending approval shows the attention ping on a warn ring, not the chevron', () => {
+  it('a pending approval shows a steady dot on a warn ring, not the chevron', () => {
     const { container } = render(
       <CollapsibleToolGroup count={1} hasPermission permissionMeta={{ tool_input: { command: 'rm -rf build' } }} onApprove={async () => undefined}>
         <div>row</div>
@@ -41,7 +41,8 @@ describe('CollapsibleToolGroup — the header keeps its own chrome and states', 
     )
     const btn = headerOf(container)
     expect(btn.className).toMatch(/\bring-warn\b/)
-    expect(btn.querySelector('.animate-ping')).not.toBeNull()
+    expect(btn.querySelector('.bg-warn')).not.toBeNull()
+    expect(btn.querySelector('[class*="animate-"]')).toBeNull()
     expect(btn.querySelector('svg.lucide-chevron-right')).toBeNull()
   })
 

@@ -23,15 +23,24 @@ places (its own home and pods folder, the package managers' caches, the XDG fold
 ``HOME`` itself when the pod runs detached) into that folder, and drops any sign-in the job
 inherited. A systemd user unit, when lingering allows one, is the one thing outside it:
 :data:`POD_UNIT_PREFIX` names it, and the cleaning detach removes it with the folder.
+
+It also says how the job runs a command (:func:`run_bounded`: standard error kept to its
+newest :data:`ERR_KEEP` bytes) and its own ``git`` (:func:`git_env`), and where its clones
+are: one per upstream (:func:`clone_dir`), each worktree belonging to one of them
+(:func:`worktree_clone`).
 """
 
 from __future__ import annotations
 
+import contextlib
+import glob
 import hashlib
 import json
 import os
 import re
 import subprocess
+import threading
+import time
 
 #: The ``PATH`` every script exports, ``~`` for this user's home.
 BASE_DIRS = ("~/.local/bin", "/usr/local/bin", "/usr/bin", "/bin")
@@ -51,6 +60,9 @@ CACHE_NAME = "login-path.json"
 #: The oldest Node.js a pod builds its dashboard with: the gateway's own floor
 #: (``constants.MIN_NODE_VERSION``), written out because this file is stdlib only.
 NODE_MIN = (22, 12, 0)
+#: The oldest Git the job's partial clone and ``fetch --stdin`` work with
+#: (``hosts_attach.MIN_GIT``), written out for the same reason.
+GIT_MIN = (2, 25, 0)
 
 #: Set by the attach lane's transport: the pod writes nothing outside the host pods folder.
 CONFINE_ENV = "KCHP_CONFINE"
@@ -174,7 +186,8 @@ def refresh(folder: str) -> list:
 
 
 def _version(path: str) -> tuple:
-    """The version ``node --version`` prints, as ``(major, minor, patch)``, or ``(-1,)``."""
+    """The version ``--version`` prints (``v22.12.0``, ``git version 2.39.2``), as
+    ``(major, minor, patch)``, or ``(-1,)``."""
     try:
         done = subprocess.run(
             [path, "--version"],
@@ -187,7 +200,7 @@ def _version(path: str) -> tuple:
         )
     except (OSError, subprocess.SubprocessError):
         return (-1,)
-    found = re.match(r"\s*v?(\d+)\.(\d+)\.(\d+)", done.stdout or "")
+    found = re.search(r"(\d+)\.(\d+)\.(\d+)", done.stdout or "")
     if done.returncode != 0 or not found:
         return (-1,)
     return tuple(int(part) for part in found.groups())
@@ -200,7 +213,7 @@ def best_node(folder: str = "") -> str:
     """
     if "node" not in _READ:
         chosen, best = "", (-1,)
-        for path in which_all("node", folder):
+        for path in which_all("node", folder) + manager_nodes():
             version = _version(path)
             if version >= NODE_MIN:
                 chosen = path
@@ -209,6 +222,39 @@ def best_node(folder: str = "") -> str:
                 chosen, best = path, version
         _READ["node"] = chosen
     return str(_READ["node"])
+
+
+def best_git(folder: str = "") -> str:
+    """The Git the job runs: the first of :data:`GIT_MIN` or later, else the first found.
+
+    Read once a process, as :func:`best_node` is; ``""`` when neither ``PATH`` has one.
+    """
+    if "git" not in _READ:
+        found = which_all("git", folder)
+        fit = [path for path in found if _version(path) >= GIT_MIN][:1]
+        _READ["git"] = (fit or found or [""])[0]
+    return str(_READ["git"])
+
+
+#: Where a version manager keeps its Node.js builds, which neither ``PATH`` may name; the
+#: pod's provisioner looks there too (``env.node_bin_dirs``), so Check does as well.
+MANAGER_NODE_GLOBS = (
+    "~/.nvm/versions/node/*/bin/node",
+    "~/.local/share/fnm/node-versions/*/installation/bin/node",
+    "~/.local/share/mise/installs/node/*/bin/node",
+    "~/.asdf/installs/nodejs/*/bin/node",
+    "~/.volta/bin/node",
+)
+
+
+def manager_nodes() -> list:
+    """Every executable ``node`` of :data:`MANAGER_NODE_GLOBS`, after both ``PATH`` ones."""
+    found: list = []
+    for pattern in MANAGER_NODE_GLOBS:
+        for path in sorted(glob.glob(os.path.expanduser(pattern)), reverse=True):
+            if os.access(path, os.X_OK) and path not in found:
+                found.append(path)
+    return found
 
 
 def search_dirs(folder: str = "") -> list:
@@ -296,8 +342,11 @@ def handed_env(folder: str = "") -> dict:
 
 __all__ = [
     "BASE_DIRS",
+    "GIT_MIN",
     "CACHE_NAME",
+    "CLONES",
     "CONFINE_ENV",
+    "ERR_KEEP",
     "LOGIN",
     "LOGIN_PATH_ENV",
     "LOGIN_SECS",
@@ -306,17 +355,23 @@ __all__ = [
     "POD_UNIT_PREFIX",
     "SIGN_IN_ENV",
     "base_dirs",
+    "best_git",
     "best_node",
+    "clone_dir",
+    "clones",
     "confined",
+    "git_env",
     "handed_env",
     "login_dirs",
     "origin",
     "path_value",
     "read_login_path",
     "refresh",
+    "run_bounded",
     "search_dirs",
     "which",
     "which_all",
+    "worktree_clone",
 ]
 
 
@@ -379,3 +434,158 @@ def read_mark(path: str) -> str:
             return fh.read(128).strip()
     except OSError:
         return ""
+
+
+# ── how the job runs a command, and its own git ──
+
+#: The most bytes of a command's standard error the job keeps, its newest: a trace the host
+#: user turned on (``GIT_TRACE_PACKFILE`` writes a whole pack there) is never held whole.
+ERR_KEEP = 1 << 20
+
+
+def _drain(pipe: "object", into: bytearray, keep: int) -> None:
+    try:
+        while True:
+            chunk = os.read(pipe.fileno(), 65536)  # type: ignore[attr-defined]
+            if not chunk:
+                return
+            into.extend(chunk)
+            if keep and len(into) > keep:
+                del into[:-keep]
+    except OSError:
+        return
+
+
+def _feed(pipe: "object", data: bytes) -> None:
+    with contextlib.suppress(OSError):
+        pipe.write(data)  # type: ignore[attr-defined]
+    with contextlib.suppress(OSError):
+        pipe.close()  # type: ignore[attr-defined]
+
+
+def _text(data: bytearray) -> str:
+    """*data* as ``subprocess.run(text=True)`` would read it: UTF-8, universal newlines."""
+    return data.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def fence_record(path: str) -> dict:
+    """The record at *path* that is about to be rewritten: empty when there is none or it
+    is not one. A file that cannot be opened raises, never an empty record written over it."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+    except FileNotFoundError:
+        return {}
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def run_bounded(
+    argv: list, *, timeout: float, env: dict, cwd: "str | None" = None, input: "str | None" = None
+) -> "subprocess.CompletedProcess[str]":
+    """``subprocess.run(argv, capture_output=True, text=True)``, keeping all of standard
+    output and only the newest :data:`ERR_KEEP` bytes of standard error.
+
+    Raises :class:`subprocess.TimeoutExpired` (the child killed) when the child, or a pipe a
+    child of its holds open, outlasts *timeout*.
+    """
+    proc = subprocess.Popen(
+        argv,
+        stdin=subprocess.PIPE if input is not None else None,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+        cwd=cwd,
+    )
+    out, err = bytearray(), bytearray()
+    threads = [
+        threading.Thread(target=_drain, args=(proc.stdout, out, 0), daemon=True),
+        threading.Thread(target=_drain, args=(proc.stderr, err, ERR_KEEP), daemon=True),
+    ]
+    if input is not None:
+        threads.append(
+            threading.Thread(target=_feed, args=(proc.stdin, input.encode("utf-8")), daemon=True)
+        )
+    for thread in threads:
+        thread.start()
+    deadline = time.monotonic() + timeout
+    try:
+        proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+        for thread in threads:
+            thread.join(max(0.0, deadline - time.monotonic()))
+        if any(thread.is_alive() for thread in threads):
+            raise subprocess.TimeoutExpired(argv, timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+        raise
+    # Closed only once every reader is done: a pipe closed under a reader could hand its
+    # number to another file.
+    for pipe in (proc.stdout, proc.stderr):
+        with contextlib.suppress(OSError):
+            pipe.close()  # type: ignore[union-attr]
+    return subprocess.CompletedProcess(argv, proc.returncode, _text(out), _text(err))
+
+
+def git_env(env: dict) -> dict:
+    """*env* for one of the job's own ``git`` commands: git's messages in English, which
+    ``fetch_reason`` reads, and no replace refs, so a commit id names the content checked
+    out under it."""
+    out = {k: v for k, v in env.items() if k != "LANGUAGE"}
+    out["LC_ALL"] = "C"
+    out["GIT_NO_REPLACE_OBJECTS"] = "1"
+    return out
+
+
+#: Where the host pods folder keeps one clone per upstream (:func:`clone_dir`), and the one
+#: clone every upstream shared before that, which a worktree made then still belongs to.
+CLONES = "repos"
+SHARED_CLONE = "repo"
+
+
+def clone_dir(root: str, repo_url: str) -> str:
+    """The clone of upstream *repo_url* in the host pods folder *root*.
+
+    One per upstream, so an up of another upstream never changes this one's ``origin``, its
+    kept commits or the promisor its worktrees fetch missing files from.
+
+    A ``start`` may name the upstream by ``sha256:<hex>`` of its URL: the same clone.
+    """
+    ref = repo_url.startswith("sha256:")
+    key = repo_url[7:] if ref else hashlib.sha256(repo_url.encode("utf-8")).hexdigest()
+    return os.path.join(root, CLONES, key[:16])
+
+
+def clones(root: str) -> list:
+    """Every clone the host pods folder *root* has, the shared one of before first."""
+    found = [os.path.join(root, SHARED_CLONE)]
+    with contextlib.suppress(OSError):
+        found += sorted(
+            os.path.join(root, CLONES, n) for n in os.listdir(os.path.join(root, CLONES))
+        )
+    return [path for path in found if os.path.isdir(os.path.join(path, ".git"))]
+
+
+def worktree_clone(root: str, tree: str) -> str:
+    """The clone of *root* that the worktree *tree* belongs to, or ``""`` when *tree* is no
+    worktree a clone of *root* made: its ``.git`` file names that clone's
+    ``.git/worktrees/<id>``. Only such a folder is the job's to check out over or delete."""
+    try:
+        with open(os.path.join(tree, ".git"), encoding="utf-8") as fh:
+            line = fh.read(4096).strip()
+    except OSError:
+        return ""
+    if not line.startswith("gitdir:"):
+        return ""
+    gitdir = os.path.realpath(os.path.join(tree, line[len("gitdir:") :].strip()))
+    listing = os.path.dirname(gitdir)
+    if os.path.basename(listing) != "worktrees":
+        return ""
+    clone = os.path.dirname(os.path.dirname(listing))
+    for each in clones(root):
+        if os.path.realpath(each) == clone:
+            return each
+    return ""

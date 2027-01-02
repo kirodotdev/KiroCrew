@@ -384,6 +384,9 @@ async def test_api_spawn_continue_and_steer_answer_409_for_a_native_child(
         def recorded_cwd(self, conv_id: str) -> None:
             return None
 
+        def get(self, agent_id: str) -> None:
+            return None  # a harness-native child has no run here
+
         def continue_conversation(self, conv_id: str, task: str, **kw: Any) -> Any:
             return SimpleNamespace(id="n1", done=True, error=refusal)
 

@@ -62,6 +62,11 @@ def _run_cli_sh(
     argv, env, run_root, _argv_file = _prepare_installer(
         case, key, with_pipx=True, extra_env=extra_env, existing_pipx_venv=existing_pipx_venv
     )
+    # The next steps depend on this sysctl; a host that restricts namespaces must not decide them.
+    script = Path(argv[1])
+    sysctl = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns"
+    unrestricted = script.read_text(encoding="utf-8").replace(sysctl, "./no-sysctl")
+    script.write_text(unrestricted, encoding="utf-8")
     bin_dir = run_root / "home" / ".local" / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
     launcher = bin_dir / "kirocrew"

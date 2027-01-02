@@ -99,6 +99,27 @@ class TestHybridRetrieverExtended:
         results = retriever._graph_search("Auth Service details")
         assert len(results) >= 1
 
+    @pytest.mark.parametrize(
+        ("query", "expected"),
+        [
+            ("shopping cart?", ["shopping cart"]),
+            ("How do we add VAT to the shopping cart?!", ["shopping cart"]),
+            ("C++?", ["C++"]),
+            ("Yahoo!", ["Yahoo!"]),
+            ("Yahoo?", ["Yahoo"]),
+            ("?", []),
+        ],
+    )
+    def test_search_graph_trailing_marks(self, store, query, expected):
+        """A mark at the end of a word is cut only when the word as typed names nothing."""
+        names = {}
+        for name in ("shopping cart", "C++", "C", "Yahoo!", "Yahoo"):
+            item_id = store.add_item(f"Doc {name}", "text", "doc")
+            store.add_mention(item_id, store.add_entity(name, "concept"))
+            names[item_id] = name
+        found = HybridRetriever(store)._graph_search(query)
+        assert [names[item_id] for item_id, _ in found] == expected
+
     def test_bytes_to_floats_valid(self):
         assert _bytes_to_floats(json.dumps([1.0, 2.0]).encode()) == [1.0, 2.0]
 

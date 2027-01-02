@@ -108,6 +108,14 @@ export interface ChatPaneProps {
    *  split view's lives in the chat page's activity panel, the Members page's
    *  in its detail drawer. Capability by omission, like `onOpenFull`. */
   openSideChat?: (slot: string) => boolean | void | Promise<boolean | void>
+  /** A Bot's chat: open the host's Pins tab, from a pinned message's mark and
+   *  on the chat's first pin. Read only with `crewmate`. Its presence also
+   *  offers Pin and Mark unread on the rows, so a host passes it only while
+   *  `slotKey` is the slot the gateway confirmed. */
+  onShowPins?: () => void
+  /** A Bot's chat: an unpin from the host's Pins tab that failed, shown with
+   *  this pane's own pin notices. */
+  hostPinError?: { error: 'pin' | 'pin_limit' | 'unpin' | null; onDismiss: () => void }
   /** Open a file in the host's file viewer, the way the main chat does.
    *  Without it an attachment card / @mention chip renders without an opener:
    *  the pane shows every attachment but cannot open one. Capability by
@@ -206,10 +214,4 @@ export interface ChatPaneProps {
    *  cannot be opened for a Bot at all. Split-view panes and a Bot's Sessions
    *  tab leave it off and draw no controls. */
   appSessionControls?: boolean
-  /** Opt-in: the chat is shown for reading only (`ChatPaneReadOnly.tsx` lists
-   *  what goes). No composer, queue, starters, Resume, quoting or threads, and
-   *  no press reaches a writing card's control; the question and approval cards a
-   *  waiting turn needs stay. *readOnlyFooter* takes the composer's place. */
-  readOnly?: boolean
-  readOnlyFooter?: React.ReactNode
 }

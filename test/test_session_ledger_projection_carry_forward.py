@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -62,6 +63,21 @@ def test_state_written_before_the_fold_is_carried_into_the_log():
     # The carried entry lands BEFORE the update, so the update still wins.
     assert state["next"] == "then record normally"
     assert state["artifacts"] == {"pr": "12027"}
+
+
+@pytest.mark.parametrize("stored", ["2026-11-16T09:00:00+00:00", "x" * 1600], ids=["date", "none"])
+def test_a_document_not_yet_carried_keeps_the_time_it_was_saved(stored):
+    """A read writes nothing, so it can't date the notes either. What is no date pushes none out."""
+    _legacy_document(SLOT, goal="ship it", last_progress_at=stored)
+    _unit()
+    state = sl.read_state(SLOT)
+    shown = "at an unknown time"
+    if stored[0] != "x":
+        shown = datetime.fromisoformat(stored).astimezone().isoformat()
+        assert state["created_at"] == state["last_progress_at"] == shown
+    header, *notes = sl.render_snapshot(SLOT).splitlines()
+    assert f"saved {shown};" in header
+    assert notes == ["goal: ship it"]
 
 
 def test_the_carried_entry_brings_its_phase_with_a_reason():

@@ -110,6 +110,18 @@ def _tell_dashboards(request: web.Request) -> None:
         push("decisions")
 
 
+def _follow_failures(request: web.Request) -> None:
+    """From this read on, have every open dashboard read the points again when the reason that
+    their rows show comes, changes or goes. Only those: the provider read asks each edition
+    model whether it is available, and a signed-out one would then be withheld for a while. Bound by the read, so no gateway that nobody asks loads
+    the seam."""
+    from kiro_crew.decisions import pause
+
+    push = getattr(request.app.get("state"), "push_refresh", None)
+    if push is not None:
+        pause.on_change(lambda: push("decisions_failure"))
+
+
 async def _audit(
     request: web.Request,
     *,
@@ -173,7 +185,7 @@ _POINT_ACTIVE = "active"
 #: panel and ``off`` would send the reader to the main switch that is already on.
 _POINT_NEEDS_SCOPE = "needs_scope"
 #: Everything is granted, but the selected provider answers slower than the point's
-#: realtime wait, so the point never asks it (``addressed.qualifies``). Its own value
+#: realtime wait, so the point never asks it (``desktop_agent.decide.qualifies``). Its own value
 #: rather than ``active``, which would name a point that answers none every time.
 _POINT_TOO_SLOW = "too_slow"
 _POINT_OFF = "off"
@@ -298,7 +310,7 @@ def _points(
     owner's sessions use, not to the configured decision model
     (``gate._judge_authority``). ``None`` reads it as *denied*.
     """
-    from kiro_crew.computer_use.desktop_agent import addressed as _addressed
+    from kiro_crew.computer_use.desktop_agent import decide as _desktop_run
     from kiro_crew.decisions import consent
     from kiro_crew.decisions import gate as _gate
 
@@ -376,7 +388,7 @@ def _points(
                 # refuses rather than answering from the other, so the row says which
                 # grant is missing instead of calling it active.
                 if jev_armed:
-                    status = _POINT_ACTIVE
+                    status = _gate.last_failure(config) or _POINT_ACTIVE
                 elif permits and not agreed:
                     status = _POINT_NEEDS_SCOPE
                 else:
@@ -385,12 +397,13 @@ def _points(
             status = _POINT_OFF
         elif scope is not None and not granted.get(scope, False):
             status = _POINT_NEEDS_SCOPE
-        elif name == _addressed.POINT and not _addressed.qualifies(_gate.capabilities(config)):
-            # The rule the point itself asks by, so the row and the point cannot
+        elif name == _desktop_run.POINT and not _desktop_run.qualifies(_gate.capabilities(config)):
+            # The rule the point asks by, so the row and the point cannot
             # disagree about a provider slower than the realtime wait.
             status = _POINT_TOO_SLOW
         else:
-            status = _POINT_ACTIVE
+            # Why the model gives no answer, until it gives one again.
+            status = _gate.last_failure(config) or _POINT_ACTIVE
         # The administrator's lists can refuse one point, or the configured model or host,
         # while the seam stays on: ``decide`` then refuses each request, whatever is
         # granted, so no other status is true. Read with Decisions off too, since the card
@@ -512,8 +525,8 @@ def _payload(
         # it rather than inferring the scope from ``enabled``.
         "memory_text": consent.consented_memory_text(state),
         "nudge_evidence": consent.consented_nudge_evidence(state),
-        # What ``voice.addressed`` needs: strict, so absent reads false.
-        "desktop_text": consent.consented_desktop_text(state),
+        # What ``computer.task`` needs: strict, so absent reads false.
+        "desktop_app_text": consent.consented_desktop_app_text(state),
         # The two ``browser.step`` scopes. Both read TRUE when absent: they are the
         # two scopes on by default once consent stands. ``browser_images`` reads
         # FALSE when absent under a ``sagemaker://`` consent, and the card draws that.
@@ -615,6 +628,7 @@ async def api_decisions_consent_get(request: web.Request) -> web.Response:
     from kiro_crew.config import live
     from kiro_crew.decisions import consent
 
+    _follow_failures(request)
     state = await asyncio.to_thread(consent.load_state)
     config = live.snapshot()
     # Off the loop for the same reason as the keystone read: profile resolution may
@@ -794,7 +808,7 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
         "compaction",
         "memory_text",
         "nudge_evidence",
-        "desktop_text",
+        "desktop_app_text",
         "browser",
         "browser_images",
         "history_budget_chars",
@@ -863,7 +877,7 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
         ("compaction", consent.KEEP_COMPACTION),
         ("memory_text", consent.KEEP_MEMORY_TEXT),
         ("nudge_evidence", consent.KEEP_NUDGE_EVIDENCE),
-        ("desktop_text", consent.KEEP_DESKTOP_TEXT),
+        ("desktop_app_text", consent.KEEP_DESKTOP_APP_TEXT),
         ("browser", consent.KEEP_BROWSER),
         ("browser_images", consent.KEEP_BROWSER_IMAGES),
     ):
@@ -1041,6 +1055,9 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
             history_budget_chars=budget,
             **scopes,
         )
+        from kiro_crew.decisions import pause
+
+        pause.clear()
     except consent.ConsentCorruptError as exc:
         await _audit(request, operation=OP_CONSENT_PUT, outcome="error", error="corrupt")
         return web.json_response(
@@ -1098,7 +1115,7 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
             f"compaction={consent.consented_compaction(state)} "
             f"memory_text={consent.consented_memory_text(state)} "
             f"nudge_evidence={consent.consented_nudge_evidence(state)} "
-            f"desktop_text={consent.consented_desktop_text(state)} "
+            f"desktop_app_text={consent.consented_desktop_app_text(state)} "
             f"browser={consent.consented_browser(state)} "
             f"browser_images={consent.consented_browser_images(state)}"
         ),
@@ -1533,11 +1550,17 @@ async def api_decisions_provider_put(request: web.Request) -> web.Response:
     # One switch at a time, end to end: the config write and the consent carry that
     # follows it are one change, and two PUTs interleaving them would leave the
     # config naming one address and the keystone the other.
+    from kiro_crew.decisions import pause
+
     async with _PROVIDER_SWITCH_LOCK:
+        before = pause.generation()
         try:
             async with _get_config_lock():
                 await asyncio.to_thread(_write_provider, endpoint, model, timeout_ms)
             await _hot_apply_after_write()
+            if pause.generation() == before:
+                # The config watcher clears on a change. This is the model in use, picked again.
+                pause.clear()
         except Exception as exc:
             # Class only: a config error can carry a path, and the row names what was
             # being written rather than why the disk refused it.

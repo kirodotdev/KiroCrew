@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import io
 import json
 import time as _time
 from collections.abc import Callable, Iterator
@@ -16,6 +17,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, AbstractSet
 
+from kiro_crew import history_late_results as late
+from kiro_crew import history_patience, history_state_line
 from kiro_crew.context_assembly.replay import is_steered_wake
 from kiro_crew.history_cache import (
     _TRANSCRIPT_CACHE_IDLE_TTL,
@@ -29,6 +32,7 @@ from kiro_crew.history_metadata_line import (
     METADATA_LINE_READABLE,
     METADATA_LINE_TRANSIENT,
     parse_metadata_line,
+    wait_out_hold,
 )
 from kiro_crew.history_projection_contract import (
     _HISTORY_LOGGER,
@@ -43,6 +47,7 @@ from kiro_crew.history_projection_contract import (
     _iter_splitlines,
     drop_persisted_tail_prefix,
 )
+from kiro_crew.history_tab_chains import TabChainReads
 from kiro_crew.jsonl_util import (
     bounded_raw_records,
     raise_if_splitlines_boundary,
@@ -55,15 +60,11 @@ from kiro_crew.warm_task_brief_contract import is_warm_task_brief_message
 if TYPE_CHECKING:
     from typing import Any
 
-    from kiro_crew.history import ConversationLog
     from kiro_crew.history_files import CacheIdentity
 
 
-class TranscriptReadProjection:
-    """Bounded transcript, metadata, and tab-chain read projections."""
-
-    def __init__(self, log: ConversationLog) -> None:
-        self._log = log
+class TranscriptReadProjection(TabChainReads):
+    """Bounded transcript and metadata read projections, over the tab chains."""
 
     def forget_page_index(self, path: Path) -> None:
         """Remove *path*'s persisted page index (see :mod:`kiro_crew.history_page_index`)."""
@@ -88,24 +89,24 @@ class TranscriptReadProjection:
         running turn (``is_steered_wake``): it opened no turn, and the projection
         drops the ``meta`` that marks it.
         """
-        if exclude_last_n == 0 and self._log._tail_reads:
-            tail = self._log._recent_via_tail(key, max_messages, roles)
+
+        def wanted(row: dict) -> bool:
+            asked = not roles or (row.get("role") in roles and not is_steered_wake(row))
+            return asked and not is_warm_task_brief_message(row)
+
+        if self._log._tail_reads:
+            skip, path = 0, self._log._path(key)
+            if exclude_last_n > 0:  # how many of the newest N rows the tail would answer
+                newest = self._log._read_tail_messages(path, exclude_last_n + max_messages, None)
+                skip = sum(map(wanted, newest[-exclude_last_n:]))
+            tail = self._log._recent_via_tail(key, max_messages + skip, roles)
             if tail is not None:
-                return tail
+                return tail[: max(0, len(tail) - skip)][-max_messages:]
         messages = self._log._read_messages(key)
         if exclude_last_n > 0:
             messages = messages[:-exclude_last_n]
-        messages = [message for message in messages if not is_warm_task_brief_message(message)]
-        if roles:
-            messages = [
-                message
-                for message in messages
-                if message.get("role") in roles and not is_steered_wake(message)
-            ]
-        return [
-            {"role": message.get("role"), "content": message.get("content", "")}
-            for message in messages[-max_messages:]
-        ]
+        kept = [row for row in messages if wanted(row)][-max_messages:]
+        return [{"role": row.get("role"), "content": row.get("content", "")} for row in kept]
 
     def recent_chained(
         self,
@@ -192,8 +193,12 @@ class TranscriptReadProjection:
                 break
             is_restricted = False
             try:
-                with open(path, encoding="utf-8") as handle:
+                with open(path, encoding="utf-8", errors="surrogateescape") as handle:
                     for _, line in zip(range(5), handle):
+                        # Strict for the lines read here, unlike the readers: a
+                        # replaced byte in ``memory_mode`` would read a private
+                        # chat as an open one, so such a line leaves the chat out.
+                        line.encode("utf-8")
                         try:
                             data = json.loads(line.strip())
                         except ValueError:
@@ -207,6 +212,8 @@ class TranscriptReadProjection:
                         ):
                             is_restricted = True
                             break
+            except UnicodeEncodeError:
+                continue
             except OSError:
                 continue
             if is_restricted:
@@ -296,32 +303,6 @@ class TranscriptReadProjection:
         """
         return _ArchivedFileChangeScan(self._log._dir)
 
-    def _chain_keys(self, key: str) -> list[str]:
-        """Return the established chronological tab chain for *key* (never empty)."""
-        return self.chained_keys(key) or [key]
-
-    def chained_keys(self, key: str) -> list[str]:
-        """Every transcript key ``read_messages_chained(key)`` concatenates, in order.
-
-        EMPTY when the key carries no ``tab_id`` or the index knows no chain for
-        it: the chained read then serves ``_read_messages(key)``'s object itself
-        (on a cache hit the shared cached list, which callers treat as immutable
-        and the fork path relies on by identity), while any indexed chain -- a
-        single member included -- builds a fresh concatenation, exactly as
-        before. Exposed so a caller that must validate or lock EVERY file the
-        chained read touches (the derivation seam) can name them before reading;
-        such a caller reads an empty result as ``[key]``.
-        """
-        metadata = self._log.get_metadata(key)
-        tab_id = metadata.get("tab_id")
-        if not tab_id:
-            return []
-        with self._log._lock:
-            if self._log._tab_id_index is None:
-                self._log._rebuild_tab_id_index()
-            index = self._log._tab_id_index or {}
-            return list(index.get(tab_id, []))
-
     def read_messages_chained(self, key: str) -> list[dict]:
         """Concatenate chronologically ordered files sharing the same tab id."""
         keys = self.chained_keys(key)
@@ -357,7 +338,7 @@ class TranscriptReadProjection:
                     if chained and keys != [key] and not any(i.row_count for _k, i in indexed):
                         # read_messages_chained's terminal fallback to *key*'s own file.
                         indexed = [(key, self._row_index(key))]
-                    result = consume(self._pages_newest_first(indexed))
+                    result = consume(late.newest_first(self._pages_newest_first(indexed)))
                     stable = (not chained or self._chain_keys(key) == keys) and all(
                         self._file_stamp(self._log._path(k)) == i.stamp
                         and self._log._cache_gen(k) == i.generation
@@ -405,15 +386,17 @@ class TranscriptReadProjection:
 
     def _stream_file_rows(self, key: str) -> Iterator[dict]:
         """``_read_messages_locked``'s rows for one file, yielded as they are read."""
+        path = self._log._path(key)
         try:
-            handle = open(self._log._path(key), encoding="utf-8")
+            with history_patience.asked(path) as ask:
+                handle = open(path, "rb")
+                ask.heard_from(handle)
         except FileNotFoundError:
             return
-        with handle:
-            for line in _iter_splitlines(handle):
-                data = message_row(line)
-                if data is not None:
-                    yield data
+        # One open file for the rows and the results: a save may replace it meanwhile.
+        with handle, io.TextIOWrapper(handle, encoding="utf-8", errors="replace") as text:
+            read = map(message_row, _iter_splitlines(text))
+            yield from late.oldest_first((row for row in read if row is not None), handle, path)
 
     def _too_big_to_cache(self, key: str, *, chained: bool) -> bool:
         """Whether a full read of *key* would parse a file the message cache cannot hold."""
@@ -431,7 +414,7 @@ class TranscriptReadProjection:
     def _pages_newest_first(
         self, indexed: list[tuple[str, _TranscriptRowIndexEntry]]
     ) -> Iterator[dict]:
-        """The indexed files' rows, newest first, decoded one page at a time."""
+        """The indexed files' rows as saved, newest first, decoded one page at a time."""
         for k, index in reversed(indexed):
             # Each range read decodes from the checkpoint at or before its start,
             # so a page of several strides keeps that overhead a fraction of it.
@@ -441,7 +424,8 @@ class TranscriptReadProjection:
             )
             page = stride * 4
             for end in range(index.row_count, 0, -page):
-                yield from reversed(self._read_message_range(k, max(0, end - page), end, index))
+                first = max(0, end - page)
+                yield from reversed(self._read_message_range(k, first, end, index, as_saved=True))
 
     def read_messages_chained_tail(self, key: str, limit: int) -> list[dict]:
         """The newest *limit* rows of :meth:`read_messages_chained`, read from the end.
@@ -449,8 +433,7 @@ class TranscriptReadProjection:
         Reads only the end of the chain's newest file, growing back as far as
         *limit* rows need, and skips the lines the full read skips, so the cost
         follows *limit* and not the transcript's size. Bytes that are not UTF-8
-        are replaced where the full read would raise, which suits a display
-        tail; anything that needs the rows themselves reads them in full. When
+        are replaced, as the full read replaces them. When
         that file alone cannot fill *limit* and the chain holds other files, the
         exact chained page read answers instead.
         """
@@ -501,7 +484,14 @@ class TranscriptReadProjection:
             sig.append((p.name, st.st_size, st.st_mtime_ns))
         cache: (
             _LRUCache[
-                tuple[list[tuple[str, int, int]], list[dict], list[tuple[Path, int, int]] | None]
+                tuple[
+                    list[tuple[str, int, int]],
+                    list[dict],
+                    list[tuple[Path, int, int]] | None,
+                    set[str],
+                    list[dict],
+                    FileStamp | None,
+                ]
             ]
             | None
         ) = getattr(self, "_rotated_cache", None)
@@ -512,7 +502,7 @@ class TranscriptReadProjection:
             self._rotated_cache = cache
         hit = cache.get(key)
         if hit is not None and hit[0] == sig:
-            return hit[1]
+            return self._with_live_results(key, sig, hit[4], hit[2], hit[3], hit)
         rows: list[dict] = []
         prev_seg_rows: list[dict] = []
         # Each ``rotate`` segment's row and transient-row counts, for ``record_full_read``; ``None``
@@ -629,11 +619,34 @@ class TranscriptReadProjection:
                     key,
                     len(segs),
                 )
-            cache[key] = (sig, rows, seg_counts)
-            return rows
+            rows = late.merged(rows)
+            return self._with_live_results(key, sig, rows, seg_counts, late.still_open(rows))
         raise OSError(
             f"rotated archive for {key} is incomplete: at least one segment could not be read"
         )
+
+    def _with_live_results(
+        self,
+        key: str,
+        sig: list[tuple[str, int, int]],
+        rows: list[dict],
+        counts: list[tuple[Path, int, int]] | None,
+        waiting: set[str],
+        hit: tuple | None = None,
+    ) -> list[dict]:
+        """The archived *rows* with what the live file carries for those *waiting* in them.
+
+        A release before this one archives a row and leaves its result on a later row, which
+        can still be in the live file. That file is looked at again only when it changed.
+        """
+        path = self._log._path(key)
+        stamp = self._file_stamp(path) if waiting else None
+        if hit is not None and hit[5] == stamp:
+            return hit[1]
+        results = late.results_for(waiting, [(path, 0)]) if stamp else {}
+        shown = late.put_on(rows, results)
+        self._rotated_cache[key] = (sig, shown, counts, waiting, rows, stamp)
+        return shown
 
     def read_messages_chained_full(self, key: str) -> list[dict]:
         """`read_messages_chained` plus each key's size-rotated archive head.
@@ -646,19 +659,8 @@ class TranscriptReadProjection:
         fork index path so a rendered row's index resolves to the same message
         everywhere.
         """
-        metadata = self._log.get_metadata(key)
-        tab_id = metadata.get("tab_id")
-        keys: list[str] = []
-        if tab_id:
-            with self._log._lock:
-                if self._log._tab_id_index is None:
-                    self._log._rebuild_tab_id_index()
-                index = self._log._tab_id_index or {}
-                keys = list(index.get(tab_id, []))
-        if not keys:
-            keys = [key]
         messages: list[dict] = []
-        for chained_key in keys:
+        for chained_key in self._chain_keys(key):
             _live, rotated, deduped = self.live_and_rotated(chained_key)
             messages.extend(rotated)
             messages.extend(deduped)
@@ -693,19 +695,8 @@ class TranscriptReadProjection:
 
     def read_rotated_messages_chained(self, key: str) -> list[dict]:
         """All rotate-archived rows across *key*'s tab chain, chain order."""
-        metadata = self._log.get_metadata(key)
-        tab_id = metadata.get("tab_id")
-        keys: list[str] = []
-        if tab_id:
-            with self._log._lock:
-                if self._log._tab_id_index is None:
-                    self._log._rebuild_tab_id_index()
-                index = self._log._tab_id_index or {}
-                keys = list(index.get(tab_id, []))
-        if not keys:
-            keys = [key]
         rows: list[dict] = []
-        for chained_key in keys:
+        for chained_key in self._chain_keys(key):
             rows.extend(self.read_rotated_messages(chained_key))
         return rows
 
@@ -720,16 +711,8 @@ class TranscriptReadProjection:
         answers True, which is slower but never wrong, and avoids a parse per
         segment.
         """
-        metadata = self._log.get_metadata(key)
-        tab_id = metadata.get("tab_id")
-        keys: list[str] = []
-        if tab_id:
-            with self._log._lock:
-                if self._log._tab_id_index is None:
-                    self._log._rebuild_tab_id_index()
-                index = self._log._tab_id_index or {}
-                keys = list(index.get(tab_id, []))
-        if len(keys) <= 1:
+        keys = self._chain_keys(key)
+        if len(keys) == 1:
             return False
         facade = _history_facade()
         adir = facade._archive_dir(self._log._dir)
@@ -756,18 +739,18 @@ class TranscriptReadProjection:
         """Decode one record using the full-reader's skip semantics.
 
         Malformed JSON is skipped exactly as the full reader skips it. Bytes that
-        are not valid UTF-8 are NOT skipped: the full reader's strict text-mode
-        read fails closed on them, and a skipped row here would undercount
-        ``total`` and shift every cursor above it. The strict ``decode`` below raises
-        ``UnicodeDecodeError`` before any JSON parsing. Decoding explicitly, rather than
-        letting ``json.loads(bytes)`` sniff a BOM or accept ``surrogatepass``
-        escapes, keeps this reader's notion of a valid row identical to the strict
-        text-mode full reader's. A record the full reader's ``splitlines()``
+        are not valid UTF-8 are replaced with U+FFFD, as the full reader's
+        text-mode read replaces them, so a row counts here exactly when it counts
+        there and no cursor above it shifts. A multi-byte sequence never holds
+        ``0x0A``, so replacing per record gives the text a whole-file replace gives.
+        Decoding explicitly, rather than letting ``json.loads(bytes)`` sniff a BOM
+        or accept ``surrogatepass`` escapes, keeps this reader's notion of a valid
+        row identical to the text-mode full reader's. A record the full reader's ``splitlines()``
         would break into several fragments is refused outright
         (:class:`SplitlinesBoundaryRecord`): the caller hands the read to that
         reader instead of building an index that disagrees with it.
         """
-        text = raw.decode("utf-8")
+        text = raw.decode("utf-8", errors="replace")
         raise_if_splitlines_boundary(text)
         # Match the full reader exactly: ``str.strip`` (Unicode whitespace) like
         # its per-line strip, and skip only ``json.JSONDecodeError``. Any other
@@ -878,7 +861,8 @@ class TranscriptReadProjection:
         resume_at = 0
         scanned_end = 0
         ends_on_newline = False
-        with open(path, "rb") as handle:
+        with history_patience.asked(path) as ask, open(path, "rb") as handle:
+            ask.heard_from(handle)
             remembered = self._log._page_index_base.get(key)
             base = None if remembered is None else self._handle_extends_base(handle, remembered)
             if base is None:
@@ -961,8 +945,13 @@ class TranscriptReadProjection:
         start: int,
         end: int,
         index: _TranscriptRowIndexEntry,
+        *,
+        as_saved: bool = False,
     ) -> list[dict]:
-        """Read ``[start, end)`` while decoding at most one extra index stride."""
+        """Read ``[start, end)`` while decoding at most one extra index stride.
+
+        A result that a later row of the file carries is on its tool row, unless *as_saved*.
+        """
         if start >= end or index.row_count == 0:
             return []
         checkpoint_row = 0
@@ -978,16 +967,16 @@ class TranscriptReadProjection:
         with open(path, "rb") as handle:
             handle.seek(checkpoint_offset)
             records = strict_raw_records_with_offsets(handle, path)
-            for _record_start, _record_end, raw in records:
+            for after, _record_end, raw in records:
                 message = self._message_record(raw)
                 if message is None:
                     continue
                 if logical_row >= end:
-                    break
+                    return messages if as_saved else late.completed(messages, path, after)
                 if logical_row >= start:
                     messages.append(message)
                 logical_row += 1
-        return messages
+        return messages if as_saved else late.merged(messages)
 
     def read_rows_from(self, key: str, start: int) -> tuple[list[dict], int] | None:
         """``(rows[start:], row_count)`` of *key*'s own file, without parsing the rows before *start*.
@@ -1177,62 +1166,6 @@ class TranscriptReadProjection:
                 return TranscriptPage(messages[start:end], total, start, start > 0, revision)
         raise TranscriptRevisionChanged("chained transcript changed during full-read fallback")
 
-    def _rebuild_tab_id_index(self) -> None:
-        """Rebuild the tab-id chain index while the owner lock is held."""
-        index: dict[str, list[str]] = {}
-        for path in sorted(self._log._dir.glob(_history_facade()._TAB_ID_INDEX_GLOB)):
-            key = _history_facade()._index_key_for_stem(path.stem)
-            try:
-                stat = path.stat()
-            except OSError:
-                continue
-            stamp = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
-            cached = self._log._tab_id_by_key.get(key)
-            if cached is not None and cached[0] == stamp:
-                tab_id = cached[1]
-            else:
-                generation = self._log._tab_id_generation
-                try:
-                    # By stem, the spelling the listing caches under, so the listing
-                    # and this index share one read of the line.
-                    metadata, readable = self._log._read_metadata_status(path.stem)
-                except Exception:
-                    # A read that raises skips the key, as one reporting unreadable does below.
-                    continue
-                if not readable:
-                    continue
-                raw = metadata.get("tab_id")
-                tab_id = raw if isinstance(raw, str) else ""
-                if self._log._tab_id_generation == generation:
-                    self._log._tab_id_by_key[key] = (stamp, tab_id)
-            if tab_id:
-                index.setdefault(tab_id, []).append(key)
-        self._log._tab_id_index = index
-
-    def invalidate_tab_id_cache(self) -> None:
-        """Mark the owner tab-id index stale for the next chained read."""
-        with self._log._lock:
-            self._log._tab_id_index = None
-
-    def note_tab_id(self, key: str, tab_id: str | None) -> None:
-        """Update one already-warm tab-id chain entry when safe to do so."""
-        if not _history_facade().can_hold_tab_id_index_entry(key):
-            return
-        if not tab_id:
-            self._log.invalidate_tab_id_cache()
-            return
-        with self._log._lock:
-            index = self._log._tab_id_index
-            if index is None:
-                return
-            keys = index.get(tab_id)
-            if not keys:
-                self._log.invalidate_tab_id_cache()
-                return
-            chained = _history_facade()._index_key_for_stem(_history_facade().transcript_stem(key))
-            if chained not in keys:
-                keys.append(chained)
-
     def _read_messages(self, key: str) -> list[dict]:
         """Read all non-metadata rows through the owner's guarded message cache.
 
@@ -1305,9 +1238,10 @@ class TranscriptReadProjection:
                     return count_and_store(path, count_messages)
                 except FileNotFoundError:
                     return 0
-                except OSError:
+                except OSError as exc:
                     if attempt + 1 < attempts:
                         self._log._pause_for_transient_retry()
+                        wait_out_hold(path, exc)
                         continue
                     _HISTORY_LOGGER.warning(
                         "history: could not count messages for %s after %d attempts",
@@ -1364,19 +1298,31 @@ class TranscriptReadProjection:
                 if cached and cached[0] == identity and cached[1] == self._log._cache_gen(key):
                     return cached[2]
                 messages: list[dict] = []
-                with open(path, encoding="utf-8") as handle:
+                # Replaced, not strict: a byte that is not UTF-8 costs only its
+                # row (U+FFFD inside a string, or a skipped malformed row), and
+                # the tail read, the count and the page index decode it the same.
+                with (
+                    history_patience.asked(path) as ask,
+                    open(path, encoding="utf-8", errors="replace") as handle,
+                ):
+                    ask.heard_from(handle)
                     for line in _iter_splitlines(handle):
                         data = message_row(line)
                         if data is not None:
                             messages.append(data)
+                messages = late.merged(messages)
+            except history_patience.NoAnswer:
+                # Asking again at once would find the same silence.
+                raise
             except FileNotFoundError:
                 # A delete racing the read is a definitive empty answer, not a
                 # transient sharing failure worth retrying.
                 self._log._msg_cache.pop(key, None)
                 return []
-            except OSError:
+            except OSError as exc:
                 if attempt + 1 < attempts:
                     self._log._pause_for_transient_retry()
+                    wait_out_hold(path, exc)
                     continue
                 _HISTORY_LOGGER.warning(
                     "history: could not read messages for %s after %d attempts; "
@@ -1478,10 +1424,11 @@ class TranscriptReadProjection:
             last = growth == self._log._TAIL_MAX_GROWTHS - 1
             covered = size <= window or (last and whole_last)
             try:
-                with open(path, "rb") as handle:
+                with history_patience.asked(path) as ask, open(path, "rb") as handle:
                     if not covered:
                         handle.seek(size - window)
                         handle.readline()
+                    ask.heard_from(handle)
                     raw = handle.read().decode("utf-8", errors="replace")
             except OSError:
                 return []
@@ -1498,9 +1445,12 @@ class TranscriptReadProjection:
                     continue
                 if data.get("_type") == "metadata":
                     continue
-                if roles and (data.get("role") not in roles or is_steered_wake(data)):
-                    continue
                 messages.append(data)
+            messages = late.merged(messages)  # before the roles: any row can carry a result
+            if roles:
+                messages = [
+                    m for m in messages if m.get("role") in roles and not is_steered_wake(m)
+                ]
             if covered or len(messages) >= max_messages:
                 break
             window *= 4
@@ -1662,25 +1612,15 @@ class TranscriptReadProjection:
         newest_is_stop: bool | None = None
         for window in windows:
             try:
-                with open(path, "rb") as handle:
+                with history_patience.asked(path) as ask, open(path, "rb") as handle:
                     if size > window:
                         handle.seek(size - window)
                         handle.readline()
+                    ask.heard_from(handle)
                     tail = handle.read().decode("utf-8", errors="replace")
             except OSError:
                 return "", 0.0, False, False
-            for line in reversed(tail.splitlines()):
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    data = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(data, dict):
-                    continue
-                if data.get("_type") == "metadata":
-                    continue
+            for data in late.newest_first(self._rows_backwards(tail)):
                 # A boot's row about the thread's Trust is nobody's: neither recency
                 # nor the newest real row, as the live roster writer treats it.
                 if is_restart_notice(data.get("role"), data.get("meta")):
@@ -1722,7 +1662,9 @@ class TranscriptReadProjection:
                 # The ONE spelling of a roster preview (strip -> sanitize -> cap),
                 # shared with the live `member/message` writer in state_parts/slot_directory.py so
                 # the roster read never disagrees with what the live path folded.
-                preview = speech_preview(text, sanitize, self._log._PREVIEW_MAX_CHARS)
+                preview = speech_preview(
+                    text, sanitize, self._log._PREVIEW_MAX_CHARS, role=data.get("role")
+                )
                 if not preview:
                     continue
                 return preview, newest_epoch or _row_epoch(data), bool(newest_is_stop), True
@@ -1733,6 +1675,20 @@ class TranscriptReadProjection:
                 return "", newest_epoch, bool(newest_is_stop), whole
         # Both windows spent, older rows unread: "" is not an answer.
         return "", newest_epoch, bool(newest_is_stop), False
+
+    @staticmethod
+    def _rows_backwards(tail: str) -> Iterator[dict]:
+        """The message rows of *tail*, the end of a transcript, last one first."""
+        for line in reversed(tail.splitlines()):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                data = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(data, dict) and data.get("_type") != "metadata":
+                yield data
 
     @staticmethod
     def _content_text(content: object) -> str:
@@ -1790,8 +1746,11 @@ class TranscriptReadProjection:
         metadata, state = self._log._read_metadata_state(key)
         return metadata, state == METADATA_LINE_READABLE
 
-    def _read_metadata_state(self, key: str) -> tuple[dict, str]:
+    def _read_metadata_state(self, key: str, *, later: bool = False) -> tuple[dict, str]:
         """Read the first JSONL line with guarded caching and bounded retries.
+
+        *later* lets a start answer without the chat's state, as an ``Unsearched`` line
+        (``history_state_line.overlay_later``), when that takes a search of the whole file.
 
         Returns the metadata plus one of the ``METADATA_LINE_*`` states: an absent
         file, an empty first line and a first line that is JSON but not a
@@ -1808,14 +1767,27 @@ class TranscriptReadProjection:
                 identity = self._log._cache_identity(path.stat())
                 cached = self._log._meta_cache.get(key)
                 if cached and cached[0] == identity and cached[1] == self._log._cache_gen(key):
-                    return cached[2], METADATA_LINE_READABLE
+                    if later or not isinstance(cached[2], history_state_line.Unsearched):
+                        return cached[2], METADATA_LINE_READABLE
                 # Bytes, decoded below: a first line that is not UTF-8 is a
                 # damaged line no retry will ever read, not a read in flight.
-                with open(path, "rb") as handle:
+                with history_patience.asked(path) as ask, open(path, "rb") as handle:
                     raw_first = handle.readline()
+                    ask.heard_from(handle)
+                    metadata, state = parse_metadata_line(raw_first)
+                    if metadata:
+                        overlay = history_state_line.overlay
+                        if later:
+                            overlay = history_state_line.overlay_later
+                        metadata = overlay(metadata, handle, path)
+            except history_patience.NoAnswer:
+                # Somebody waits for this file already, and asking again at once would
+                # find the same silence.
+                return {}, METADATA_LINE_TRANSIENT
             except OSError as exc:
                 if attempt + 1 < attempts:
                     self._log._pause_for_transient_retry()
+                    wait_out_hold(path, exc)
                     continue
                 # Neither the key nor the traceback, whose text holds the file's name: a
                 # request can ask for any name before it is judged (`chat_names.usable`).
@@ -1829,7 +1801,6 @@ class TranscriptReadProjection:
             # Damaged bytes are reported CORRUPT, never TRANSIENT: reporting them
             # transient made every writer defer for good, so the line could never
             # be rewritten and the session refused every turn.
-            metadata, state = parse_metadata_line(raw_first)
             if state != METADATA_LINE_READABLE:
                 return {}, state
             if not raw_first.decode("utf-8").strip():
@@ -1861,7 +1832,9 @@ def _file_change_row(raw: bytes) -> dict | None:
     if b'"file_changes"' not in raw:
         return None
     try:
-        data = json.loads(raw)
+        # Replaced, as the full read decodes the row: a bad byte in its text
+        # must not hide the row's file changes.
+        data = json.loads(raw.decode("utf-8", errors="replace"))
     except ValueError:
         return None
     if not isinstance(data, dict) or data.get("_type") == "metadata":

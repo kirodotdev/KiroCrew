@@ -1,7 +1,7 @@
 ---
 name: web-preview
 description: "Use whenever you start a dev or static server the user should see (Vite, Next, npm run dev, http.server): emit the marker that offers its local URL in the right-panel Preview tab. You don't drive it."
-triggers: preview, live preview, dev server, serve, http.server, npm run dev, run the site, run the app, view in browser, see the site, localhost
+triggers: live preview, preview tab, show a preview, preview site, preview page, preview app, preview html, dev server, serve site, serve app, serve folder, serve directory, serve locally, http.server, npm run dev, run the site, run the app, view in browser, see the site, localhost
 ---
 
 # Web Preview marker
@@ -34,8 +34,8 @@ Emit exactly this, on its own line, once the server is confirmed listening:
   panel just stays empty — so emit only `127.0.0.1`, `localhost` or `[::1]`. A
   URL on the dashboard's own loopback port is refused too (it would frame the
   dashboard), so serve previews on a different port.
-- The tab opens only the origins listed under **Settings → Browser → Local
-  preview** (exact `host:port` entries). An unlisted
+- The tab opens only the origins listed under **Settings → Browser → More →
+  Local addresses** (exact `host:port` entries). An unlisted
   loopback address shows a one-click **Allow** in the tab itself, which writes
   the list; tell the user to click it the first time a new dev-server port is
   used, and say that an allowed origin is also open to your `browser` tool. You

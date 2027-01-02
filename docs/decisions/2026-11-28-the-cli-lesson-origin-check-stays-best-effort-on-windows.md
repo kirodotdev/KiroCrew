@@ -1,5 +1,6 @@
 # The CLI lesson origin check stays best-effort on Windows; no Windows agent signal is built
 
+Summary: With `memory.lesson_origin_gate` at `enforce`, the `kirocrew learn add` agent check stays best-effort and, on Windows, reads only the environment Kiro Crew gives an agent's processes; no Windows-only agent signal is built.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-28
 

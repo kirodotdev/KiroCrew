@@ -1,5 +1,6 @@
 # What a crewmate watches on its own is one row on its Schedules tab, not a readout on its Profile tab
 
+Summary: A crewmate's Profile tab carries no monitor readout; the patrol over the tasks it handed out is one Pause/Resume row under an On its own header on its Schedules tab, and the loop's budget bookkeeping is shown nowhere.
 Decided by: Zezhen Xu (maintainer, @CrysisDeu)
 Date: 2026-10-23
 

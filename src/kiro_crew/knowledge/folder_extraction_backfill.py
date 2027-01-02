@@ -101,6 +101,10 @@ _REFUSAL_OPENINGS = (
     "crewmate_harness_unavailable: this session runs on KAS",
     "Knowledge Library extraction needs Kiro CLI signed in",
     "Knowledge Library extraction runs on Kiro Agent, and Kiro is not signed in",
+    "Couldn't add the document because Kiro couldn't confirm your sign-in",
+    # The same refusal, as rows from 0.18 and earlier hold it.
+    "Knowledge Library extraction couldn't renew your Kiro sign-in",
+    "Couldn't add the document because your organization's security settings",
     "Knowledge Library extraction did not start because this computer is low on memory",
 )
 

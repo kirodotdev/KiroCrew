@@ -1,6 +1,6 @@
 """Which chats background compaction covers (``rfc-background-compaction.md``).
 
-With the ``background_compaction`` Feature Preview on, a KAS dashboard chat that
+With ``session.background_compaction`` on (the default), a KAS dashboard chat that
 is not a cron chat swaps Crew's own threshold compaction for background
 compaction: the summary is written on the background session while the chat keeps
 working, and the chat moves to a new session seeded with it between two turns
@@ -12,8 +12,6 @@ ask without importing the dashboard.
 from __future__ import annotations
 
 from typing import Any
-
-PREVIEW_NAME = "background_compaction"
 
 #: The only harness background compaction runs on: Crew owns a switch on it (the
 #: context cap's discard-and-seed), and it summarizes on its own at this share.
@@ -48,11 +46,25 @@ _CRON_SLOT_PREFIXES = ("cron:", "cron_", "cron-")
 MAX_KEYS = 256
 
 
-def preview_on(cfg: Any = None) -> bool:
-    """Whether the ``background_compaction`` Feature Preview is on. Off when unreadable."""
-    from kiro_crew.edition_locks import preview_on as _preview_on
+def enabled(cfg: Any = None) -> bool:
+    """Whether ``session.background_compaction`` is on. On when unreadable, as its default.
 
-    return _preview_on(PREVIEW_NAME, cfg)
+    *cfg* is a loaded configuration; ``None`` reads the live snapshot, else the config
+    file (a CLI process has no watcher). Never raises.
+    """
+    try:
+        if cfg is None:
+            from kiro_crew.config import live
+
+            cfg = live.snapshot()
+            if cfg is None:
+                from kiro_crew.config.loader import KiroCrewConfig
+
+                cfg = KiroCrewConfig.load()
+        value = cfg.session.background_compaction
+    except Exception:  # noqa: BLE001 -- unread means the default
+        return True
+    return value if isinstance(value, bool) else True
 
 
 def key_in_scope(session_key: str) -> bool:
@@ -99,7 +111,7 @@ def eligible(session_key: str, provider: Any, autocompact_pct: float, cfg: Any =
         and provider_in_scope(provider)
         and setting_in_scope(autocompact_pct)
         and window_in_scope(provider)
-        and preview_on(cfg)
+        and enabled(cfg)
         and not fell_back(session_key, provider)
     )
 

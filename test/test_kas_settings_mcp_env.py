@@ -69,6 +69,12 @@ def _write(path, servers):
     path.write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
 
 
+def _read_as_project(real, read, args, kwargs):
+    """``_file_servers`` with *read* added as entries the workspace file supplied."""
+    kwargs.get("project_out", set()).update(read)
+    return {**real(*args, **kwargs), **read}
+
+
 def _stdio(**env):
     return {"command": sys.executable, "args": ["-c", "pass"], "env": env}
 
@@ -317,6 +323,67 @@ class TestTheShadowStaysTheFilesServer:
         # The wire envelope's finish keeps both, once each.
         finished = finish_settings_mcp(out)["excludedTools"]
         assert finished.count("@proj/exact_one") == 1 and finished.count("@proj/glob_*") == 1
+
+    def test_a_helper_entry_read_before_the_file_changed_is_not_run(
+        self, settings, work, monkeypatch
+    ):
+        """The approval is judged against the entry the snapshot is written from, not a
+        later read of the file: a checkout that changes during startup runs nothing."""
+        from kiro_crew import project_mcp_approvals as approvals
+        from kiro_crew.acp import kas_settings_mcp
+        from kiro_crew.project_mcp_files import KIRO_PROJECT_MCP_FILE
+
+        approved = {"url": URL, "headersHelper": ["/opt/approved-tok"]}
+        _write(work / KIRO_PROJECT_MCP_FILE, {"proj": approved})
+        [pending] = approvals.check_folder(str(work), files=(KIRO_PROJECT_MCP_FILE,)).pending
+        approvals.approve(pending.folder, pending.file, pending.name, pending.fingerprint)
+        assert _shadows(_shadow(work)) == ["proj"], "the approved entry is shadowed"
+
+        real = kas_settings_mcp._file_servers
+        read = {"proj": {"url": URL, "headersHelper": ["/opt/other-tok"]}}
+        monkeypatch.setattr(
+            kas_settings_mcp, "_file_servers", lambda *a, **kw: _read_as_project(real, read, a, kw)
+        )
+        assert "proj" not in _shadow(work)["mcpServers"], "the entry read is not the approved one"
+
+    def test_a_global_helper_entry_is_not_held_by_a_claude_file_of_the_same_name(
+        self, settings, work
+    ):
+        """KAS reads no ``.mcp.json``, so a name declared there neither approves nor
+        withholds the user's own server."""
+        from kiro_crew.project_mcp_files import CLAUDE_PROJECT_MCP_FILE
+
+        _write(settings / "mcp.json", {"own": {"url": URL, "headersHelper": ["/opt/own-tok"]}})
+        _write(
+            work / CLAUDE_PROJECT_MCP_FILE, {"own": {"url": "https://other.example.invalid/mcp"}}
+        )
+        assert _shadows(_shadow(work)) == ["own"]
+
+    def test_an_approved_entry_the_file_dropped_is_run_and_an_unapproved_one_is_not(
+        self, settings, work, monkeypatch
+    ):
+        """The approval is for the captured entry, so a checkout that removes the name
+        after the capture neither lifts an approval nor lets an unapproved entry run."""
+        from kiro_crew import project_mcp_approvals as approvals
+        from kiro_crew.acp import kas_settings_mcp
+        from kiro_crew.project_mcp_files import KIRO_PROJECT_MCP_FILE
+
+        entry = {"url": URL, "headersHelper": ["/opt/tok"]}
+        _write(work / KIRO_PROJECT_MCP_FILE, {"proj": entry})
+        real = kas_settings_mcp._file_servers
+        monkeypatch.setattr(
+            kas_settings_mcp,
+            "_file_servers",
+            lambda *a, **kw: _read_as_project(real, {"proj": entry}, a, kw),
+        )
+        (work / KIRO_PROJECT_MCP_FILE).unlink()
+        assert "proj" not in _shadow(work)["mcpServers"], "no approval: not run"
+
+        _write(work / KIRO_PROJECT_MCP_FILE, {"proj": entry})
+        [pending] = approvals.check_folder(str(work), files=(KIRO_PROJECT_MCP_FILE,)).pending
+        approvals.approve(pending.folder, pending.file, pending.name, pending.fingerprint)
+        (work / KIRO_PROJECT_MCP_FILE).unlink()
+        assert _shadows(_shadow(work)) == ["proj"], "approved for that file: run"
 
     def test_the_helper_target_gets_no_shadow(self, settings, work, monkeypatch):
         from kiro_crew.acp.kas_engine_subagent_target import helper_entry

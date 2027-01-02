@@ -8,6 +8,11 @@ with the private half, which it deletes first. AWS then holds a public key and a
 nothing it keeps can open. ``cloud/api_key_handoff.py`` drives the two commands, and
 ``cli_kas_api_key.py`` is the host's half.
 
+An attached host gets the pods' key the same way (``apps/host_pods_key.py``), sealed as a
+:func:`pod_pack`: this file is one of the host job's files (``host_pod_scripts.JOB_FILES``),
+and ``host_pod_key.py`` opens the pack with the driver's Python, so it imports nothing of
+Kiro Crew and needs only ``cryptography``.
+
 The seal: an ephemeral X25519 key, HKDF-SHA256 over the shared secret with both public
 keys in its ``info`` (so a payload made for an older receive key does not open), then
 AES-256-GCM. The payload is ``base64url(version || ephemeral public key || nonce ||
@@ -121,6 +126,22 @@ def seal(secret: str, receive_public: str) -> str:
     return _b64e(bytes([VERSION]) + eph_raw + nonce + sealed)
 
 
+def public_of(receive_private: bytes) -> str:
+    """The base64url public half of the receive key whose private bytes are given."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+
+    try:
+        private = X25519PrivateKey.from_private_bytes(receive_private)
+    except ValueError:
+        raise SealError("the receive key on this host cannot be read") from None
+    return _b64e(
+        private.public_key().public_bytes(
+            serialization.Encoding.Raw, serialization.PublicFormat.Raw
+        )
+    )
+
+
 def bundle(api_key: str, pod_key: str = "", pod_mode: str = "") -> str:
     """The text sealed for one hand-over: the bare key, or a JSON object with the pod key.
 
@@ -146,6 +167,43 @@ def unbundle(text: str) -> tuple[str, str, str]:
     ):
         raise SealError("the sealed bundle is not in a format this Kiro Crew reads")
     return doc["kiro_api_key"], doc["pod_key"], doc["pod_mode"]
+
+
+#: The keys of a pod pack's binding: the host job's run, the pod and the receive key.
+POD_PACK_BINDING = ("run", "pod", "public")
+
+
+def pod_pack(pod_key: str, pod_mode: str, *, run: str, pod: str, public: str) -> str:
+    """The text sealed for an attached host: the pod key alone, bound to one wait.
+
+    :func:`bundle`'s JSON form with an empty engine key, plus ``bound``: the host job's
+    run id, the pod's name and the receive key's public half. The host opens it only in
+    that run, for that pod, with that key (:func:`open_pod_pack`).
+    """
+    doc = json.loads(bundle("", pod_key, pod_mode)) if pod_key else {}
+    if not doc:
+        raise SealError("a pod pack carries a pod key")
+    doc["bound"] = {"run": run, "pod": pod, "public": public}
+    return json.dumps(doc)
+
+
+def open_pod_pack(text: str, *, run: str, pod: str, public: str) -> tuple[str, str]:
+    """``(pod_key, pod_mode)`` of :func:`pod_pack`'s *text* when it is bound to this wait.
+
+    Raises :class:`SealError` for a pack that is not one, that carries an engine key, or
+    whose binding names another run, pod or receive key.
+    """
+    api_key, pod_key, pod_mode = unbundle(text)
+    try:
+        bound = json.loads(text).get("bound")
+    except (ValueError, AttributeError):
+        bound = None
+    if api_key or not pod_key or not isinstance(bound, dict):
+        raise SealError("the sealed pack is not a pod pack")
+    want = {"run": run, "pod": pod, "public": public}
+    if any(bound.get(k) != want[k] for k in POD_PACK_BINDING):
+        raise SealError("the sealed pack was made for another wait")
+    return pod_key, pod_mode
 
 
 def open_sealed(payload: str, receive_private: bytes) -> str:

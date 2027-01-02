@@ -36,7 +36,8 @@ from typing import TYPE_CHECKING, Any, Final
 
 from aiohttp import web
 
-from kiro_crew.dashboard import crew_api_chat_rows, crew_api_idempotency
+from kiro_crew.dashboard import crew_api_app_chats, crew_api_chat_rows, crew_api_idempotency
+from kiro_crew.dashboard.crew_api_chat_names import PATH
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_owner import owner_route
 
@@ -154,12 +155,10 @@ async def _created(
     from kiro_crew.dashboard.crew_api_conversations import audit
 
     state = request.app["state"]
-    # Here only a new create is asked: a used Idempotency-Key was answered before. While
-    # the saved chats are opened a save is skipped, so a create could not end in a 201.
-    # Before that, and after a start that could not read the list, a save adds to the list
-    # on disk, and one that still cannot read it writes nothing: the read-back tells.
-    if state.restoring_open_slots:
-        return _unavailable(request, "the gateway is still opening the saved chats")
+    # Here only a new create is asked: a used Idempotency-Key was answered before. While the
+    # saved chats are still opened, and after a start that could not read their list, a save
+    # adds to the list on disk, and one that still cannot read it writes nothing: the
+    # read-back tells.
     try:
         response = await _through_the_dashboard(template)
     except web.HTTPException:
@@ -206,6 +205,8 @@ async def _create(request: web.Request) -> web.StreamResponse:
     from kiro_crew.dashboard.handlers.change_cards import _replay_payload
     from kiro_crew.shared_crew.preview import preview_enabled
 
+    if grant := crew_api_app_chats.caller_grant(request):
+        return await crew_api_app_chats.create(request, grant)
     if (denied := await _host_owner_refusal(request, OPERATION)) is not None:
         return denied
     if preview_enabled():  # the same answer for as long as this gateway runs
@@ -248,4 +249,4 @@ async def _create(request: web.Request) -> web.StreamResponse:
 
 
 #: The machine owner only: no app credential reaches it.
-api_chat_create = owner_route(_create, OPERATION)
+api_chat_create = owner_route(_create, OPERATION, app_route=("POST", PATH))

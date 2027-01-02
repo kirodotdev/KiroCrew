@@ -331,6 +331,7 @@ def _mirrored_runtime_start(tmp_path, monkeypatch, key, ref_spec=None, dropped_f
         return SimpleNamespace(
             params={"mcpServers": [{"name": "kirocrew-core"}, {"name": MATE_SERVER}]},
             denied_tools=frozenset(),
+            hidden_tools=frozenset(),
             derived_spec_snapshot=None,
             agent_spec={"mcpServers": {}},
             zero_tools=False,

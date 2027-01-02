@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from kiro_crew import keepalive_route as _keepalive_route
 from kiro_crew.agent_sdk.kas_default_model import serve_kiro_cli_default_model
+from kiro_crew.agent_sdk.start_tries import StartEnd
 from kiro_crew.agent_spec_format import iter_agent_spec_files
 from kiro_crew.aws_project_profiles import configured_project_profiles, resolve_project_profile
 from kiro_crew.messaging.queue_drain import entry_channel, wake_other_drains
@@ -63,7 +64,7 @@ ProviderFactory = Callable[..., LLMProvider]
 
 #: An eager start's announcement: the event it sets when it returns, its start
 #: priority, whether it is a resume prefetch, its reservation token and its task.
-SpeculativeStart = tuple[asyncio.Event, StartPriority, bool, object, "asyncio.Task[Any] | None"]
+SpeculativeStart = tuple[StartEnd, StartPriority, bool, object, "asyncio.Task[Any] | None"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,6 +178,11 @@ def widen_cold_start_semaphore(sem: PrioritySemaphore, width: int) -> None:
     sem.widen_to(width + FOREGROUND_COLD_START_RESERVE)
 
 
+def resize_cold_start_semaphore(sem: PrioritySemaphore, width: int) -> None:
+    """Make *sem* *width* background permits plus the reserve, wider or narrower."""
+    sem.resize(width + FOREGROUND_COLD_START_RESERVE)
+
+
 @dataclass(slots=True)
 class SessionRegistryState:
     """Mutable state exclusively owned by the allocation boundary."""
@@ -244,6 +250,8 @@ class SessionRegistryState:
     #: ``spawn_in_flight``; a token leaves at registration (published, or a
     #: won race) or with its reservation.
     spawning_reservations: set[object] = field(default_factory=set)
+    #: Per reservation past that door, the provider being started (``fenced_start``).
+    starting_providers: dict[object, Any] = field(default_factory=dict)
     #: Per key, the event a speculative (eager) allocation sets when it returns,
     #: registered or not, its start priority, whether it is a resume prefetch
     #: (``speculative_resume``), its reservation token and the task running it. A
@@ -596,6 +604,18 @@ class SessionAllocationService:
         folded = self._owner._fold_key(key)
         self.state.cwd_retracted_reservations.update(self._allocation_reservations.get(folded, ()))
 
+    def past_spawn_door(self, key: str) -> bool:
+        """Whether a start for *key* is under way, its session not registered yet.
+
+        False for a claim that only waits: for another turn, a replay or an ending. True also
+        while the start queues for the runtime's own spawn permit.
+        """
+        spawning = self.state.spawning_reservations
+        folded = self._owner._fold_key(key)
+        return bool(spawning) and any(
+            token in spawning for token in self._allocation_reservations.get(folded, ())
+        )
+
     def spawn_in_flight(self, key: str) -> str | None:
         """Why a cold start under *key* is a process the ending caller must name, or None.
 
@@ -615,10 +635,7 @@ class SessionAllocationService:
         """
         reasons: list[str] = []
         folded = self._owner._fold_key(key)
-        spawning = self.state.spawning_reservations
-        if spawning and any(
-            token in spawning for token in self._allocation_reservations.get(folded, ())
-        ):
+        if self.past_spawn_door(key):
             reasons.append("refused at registration, its provider hard-killed there")
         refused = self.state.refused_spawns.get(folded, 0)
         if refused:
@@ -762,6 +779,15 @@ class SessionAllocationService:
             return value if isinstance(value, str) else ""
 
         target_cwd = provider_cwd(provider)
+        # Weak: a reclaim deferred past the shutdown keeps this probe for hours,
+        # and must not keep the finished provider and its client with it. A
+        # provider with no weakref slot (a stand-in, a ``__slots__`` class) is held
+        # as main held it.
+        provider_ref: Callable[[], LLMProvider | None]
+        try:
+            provider_ref = weakref.ref(provider)
+        except TypeError:
+            provider_ref = lambda: provider  # noqa: E731
 
         @contextlib.asynccontextmanager
         async def claim():
@@ -770,7 +796,7 @@ class SessionAllocationService:
                 if claimed:
                     for registered_key, session in self._sessions.items():
                         other = session.provider
-                        if other is provider:
+                        if other is provider_ref():
                             continue
                         if registered_key == key:
                             claimed = False
@@ -1593,6 +1619,14 @@ class SessionAllocationService:
         """Read whether a folded session has queued entries without consuming them."""
         session = self._sessions.get(self._owner._fold_key(key))
         return bool(session and session.queue)
+
+    def turn_awaited(self, key: str) -> bool:
+        """Whether a message or another turn waits for the turn that holds *key* to end."""
+        session = self._sessions.get(self._owner._fold_key(key))
+        if session is None:
+            return False
+        # asyncio has no public way to ask a semaphore whether somebody waits on it.
+        return bool(session.queue or getattr(session.semaphore, "_waiters", None))
 
     def dequeue(self, key: str) -> tuple[str, str, dict[str, Any]] | None:
         key = self._owner._fold_key(key)

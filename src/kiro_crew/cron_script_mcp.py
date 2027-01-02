@@ -157,23 +157,34 @@ class McpToolClient:
     ``TimeoutError``, which is not an :class:`McpToolError`, so
     :class:`KeptMcpServers` stops it, with no SIGTERM grace, since a server that
     stopped answering is not trusted to exit on it in time. ``None`` waits as long
-    as the server takes. A remote call keeps its own ``_REMOTE_ANSWER_SECS``.
+    as the server takes. A remote call keeps its own ``_REMOTE_ANSWER_SECS``, and
+    *remote_answer_by* ends it sooner, in the same way.
     """
 
     _bridge: Any = None
     _answer_by: float | None = None
+    _remote_answer_by: float | None = None
     _server_cwd: str | None = None
     _stop_grace_secs: float = _STOP_GRACE_SECS
+    #: ``tools/list`` pages :meth:`list_tools` reads at most.
+    _tool_pages_max = 20
     #: Held while the stderr capture is read for an error or deleted by :meth:`close`.
     #: A call given up on reads it on its own thread once the stop closes the server's
     #: stdout, and Windows refuses to delete a file that is still open. One lock serves
     #: every client in the process; each hold is one tail read or one delete.
     _capture_lock = threading.Lock()
 
-    def __init__(self, server_name: str, session_key: str = "", answer_by: float | None = None):
+    def __init__(
+        self,
+        server_name: str,
+        session_key: str = "",
+        answer_by: float | None = None,
+        remote_answer_by: float | None = None,
+    ):
         self._server_name = server_name
         self._session_key = session_key
         self._answer_by = answer_by
+        self._remote_answer_by = remote_answer_by
         resolved = _resolve_mcp_server(server_name)
         if not resolved:
             raise RuntimeError(f"MCP server '{server_name}' not found in agent config")
@@ -337,12 +348,15 @@ class McpToolClient:
             out=self._answers,
             err=self._bridge_err,
         )
+        # A call given up on leaves its request thread, so the request ends by then too.
+        self._bridge.answer_by = self._remote_answer_by
         self._initialize()
 
     def _send(self, msg: dict) -> None:
         if self._bridge is not None:
             line = json.dumps(msg).encode("utf-8")
-            if "id" not in msg:
+            answer_by = self._remote_answer_by
+            if "id" not in msg and answer_by is None:
                 # A notification is sent before the next message, as Bridge.serve
                 # sends it, so the server sees ``initialized`` before the call.
                 self._bridge.send(line)
@@ -354,6 +368,11 @@ class McpToolClient:
                 daemon=True,
             )
             self._request.start()
+            while "id" not in msg and answer_by is not None and self._request.is_alive():
+                remaining = answer_by - time.monotonic()
+                if remaining <= 0:
+                    raise self._given_up(f"did not take '{msg.get('method')}' in time")
+                self._request.join(min(remaining, 1.0))
             return
         assert self._proc.stdin is not None
         try:
@@ -441,6 +460,10 @@ class McpToolClient:
         request = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params or {}}
         if self._bridge is None and self._answer_by is not None:
             return self._local_answer_by(request, self._answer_by)
+        if self._bridge is not None:
+            answer_by = self._remote_answer_by
+            if answer_by is not None and time.monotonic() >= answer_by:
+                raise self._given_up(f"was not sent '{method}': its time had passed")
         self._send(request)
         if self._bridge is not None:
             return self._remote_answer(method, req_id)
@@ -537,16 +560,22 @@ class McpToolClient:
         Raises ``RuntimeError`` naming the server and the bridge's reason (which
         never carries a header value) when the answer is the bridge's own failure,
         when the request ended without answering *req_id* (a 202 to a request, say),
-        or when nothing answers within ``_REMOTE_ANSWER_SECS``.
+        or when nothing answers within ``_REMOTE_ANSWER_SECS``; ``TimeoutError`` when
+        nothing answers by ``remote_answer_by``.
         """
         name = self._server_name
         deadline = time.monotonic() + _REMOTE_ANSWER_SECS
+        answer_by = self._remote_answer_by
+        if answer_by is not None:
+            deadline = min(deadline, answer_by)
         while True:
             remaining = deadline - time.monotonic()
             try:
                 line = self._answers.lines.get(timeout=max(0.0, min(remaining, 1.0)))
             except queue.Empty:
                 if remaining <= 0:
+                    if deadline == answer_by:
+                        raise self._given_up(f"did not answer '{method}' in time") from None
                     raise RuntimeError(
                         f"MCP server '{name}' did not answer '{method}' within "
                         f"{_REMOTE_ANSWER_SECS:g}s"
@@ -596,6 +625,32 @@ class McpToolClient:
             text = _joined_text(content)
             raise McpToolError(f"MCP tool error: {text or 'unknown error'}", returned=text)
         return _joined_text(content)
+
+    def list_tools(self, named: str = "") -> tuple[list[dict], bool]:
+        """The tools the server describes, page by page, and whether that is all of them.
+
+        It stops at the page that has *named*, and after ``_tool_pages_max`` pages.
+        """
+        tools: list[dict] = []
+        params: dict[str, str] = {}
+        for _ in range(self._tool_pages_max):
+            answer = self._rpc("tools/list", params)
+            if "error" in answer:
+                error = answer["error"]
+                message = error.get("message") if isinstance(error, dict) else error
+                raise McpToolError(f"MCP server '{self._server_name}': {str(message)[:300]}")
+            result = answer.get("result")
+            page = result.get("tools") if isinstance(result, dict) else None
+            if not isinstance(page, list):
+                raise RuntimeError(f"MCP server '{self._server_name}' listed no tools")
+            tools += [tool for tool in page if isinstance(tool, dict)]
+            cursor = result.get("nextCursor") if isinstance(result, dict) else None
+            if not isinstance(cursor, str) or not cursor:
+                return tools, True
+            if named and any(tool.get("name") == named for tool in tools):
+                break
+            params = {"cursor": cursor}
+        return tools, False
 
     def is_running(self) -> bool:
         """Whether the server process is still up (a remote client: not yet closed),
@@ -684,14 +739,21 @@ class KeptMcpServers:
     :class:`McpToolError` before any server is taken or started. Which tools are
     off is read once per server name for the run; the gate is asked on every call.
 
-    *answer_by* bounds every local server's answer, the handshake included (see
-    :class:`McpToolClient`); a call given up on stops its server as any other
-    failed call does.
+    *answer_by* bounds every local server's answer, the handshake included, and
+    *remote_answer_by* a remote one's (see :class:`McpToolClient`); a call given up
+    on stops its server as any other failed call does.
     """
 
-    def __init__(self, session_key: str = "", answer_by: float | None = None):
+    def __init__(
+        self,
+        session_key: str = "",
+        answer_by: float | None = None,
+        remote_answer_by: float | None = None,
+    ):
         self._session_key = session_key
-        self._answer_by = answer_by
+        self._bounds: dict[str, float | None] = {"answer_by": answer_by}
+        if remote_answer_by is not None:
+            self._bounds["remote_answer_by"] = remote_answer_by
         self._kept_clients: dict[str, McpToolClient] = {}
         self._kept_clients_lock = threading.Lock()
         self._closed = False
@@ -703,15 +765,29 @@ class KeptMcpServers:
         refusal = _tool_gate_refusal(server, tool, args, self._session_key)
         if refusal:
             raise McpToolError(f"tool '{tool}' on MCP server '{server}' is refused: {refusal}")
+        return self._ask(server, "call_tool", tool, args)
+
+    def list_tools(self, server: str, named: str = "") -> tuple[list[dict], bool]:
+        """The tools of *server* a call may name: what it lists, less those switched off.
+
+        *named* and the second value are :meth:`McpToolClient.list_tools`'s.
+        Whether the tool gate allows a call depends on its arguments, so it is asked
+        by :meth:`call_tool`, not here.
+        """
+        off = self._tools_switched_off(server)
+        listed, complete = self._ask(server, "list_tools", named)
+        on = [t for t in listed if not _tool_is_switched_off(str(t.get("name") or ""), off)]
+        return on, complete
+
+    def _ask(self, server: str, method: str, *args: Any) -> Any:
+        """:class:`McpToolClient`'s *method* on *server*'s kept client, or on a new one."""
         client = self._take_kept_client(server)
         kept = False
         try:
             if client is None:
-                client = McpToolClient(
-                    server, session_key=self._session_key, answer_by=self._answer_by
-                )
+                client = McpToolClient(server, session_key=self._session_key, **self._bounds)
             try:
-                result = client.call_tool(tool, args)
+                result = getattr(client, method)(*args)
             except McpToolError:
                 kept = self._keep_client(server, client)
                 raise

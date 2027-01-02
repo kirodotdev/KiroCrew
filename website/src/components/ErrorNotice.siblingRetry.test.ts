@@ -8,7 +8,7 @@
  * mention refetch, retry, try_again, reload or refresh, with no
  * `HiddenWhileWaiting` on that control. A notice with a fixed sentence of its
  * own keeps its card during an outage, so its Retry is explained and is not
- * counted. App SDK embeds, built-in app copies and pop-out windows draw no
+ * counted, unless it says `read`: then it hides too. App SDK embeds, built-in app copies and pop-out windows draw no
  * banner, so they are not scanned.
  *
  * KNOWN lists the sites not moved yet, per file. It only shrinks: a new site
@@ -36,7 +36,6 @@ const KNOWN: Record<string, number> = {
   'components/InstancesViewport.tsx': 1,
   'components/IssuePanel.tsx': 2,
   'components/KasLoginGate.tsx': 2,
-  'components/McpBrowserModal.tsx': 1,
   'components/MobileConnectModal.tsx': 1,
   'components/ModelEffortDropdown.tsx': 1,
   'components/ProjectPicker.tsx': 1,
@@ -99,7 +98,7 @@ function unguardedSites(text: string): number {
     const tag = lines.slice(i, end + 1).join('\n')
     // A message given through a props spread ({...loadFailure(...)}) is not a fixed sentence either.
     const message = /message=(.*)/.exec(tag)?.[1].trim() ?? (/\{\s*\.\.\./.test(tag) ? '{...}' : null)
-    if (!message || FIXED.test(message)) continue
+    if (!message || (FIXED.test(message) && !/\sread(?!=\{false\})\b/.test(tag))) continue
     const after = lines.slice(end + 1, end + 8)
     const at = after.findIndex((line, k) => CONTROL.test(line) && RETRY.test(after.slice(k, k + 7).join('\n')))
     if (at < 0) continue

@@ -183,7 +183,7 @@ def _coerce_float(raw: Any) -> float | None:
         return None
     try:
         value = float(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # an int past float range
         return None
     return value if math.isfinite(value) else None
 

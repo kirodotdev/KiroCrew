@@ -1200,7 +1200,7 @@ async def test_the_route_passes_the_callers_project_to_a_global_memory(env, monk
 
 
 @pytest.mark.asyncio
-async def test_an_undecodable_source_transcript_answers_unavailable(env) -> None:
+async def test_an_undecodable_row_in_the_source_costs_only_that_row(env) -> None:
     import asyncio
 
     source = await _seed_source(env)
@@ -1214,8 +1214,51 @@ async def test_an_undecodable_source_transcript_answers_unavailable(env) -> None
     response = await _recall(env, mode="open", id=_ID)
     assert response.status == 200, response.text
     answer = json.loads(response.text)
-    assert answer["notice"] == NOTICE_UNAVAILABLE
-    assert "turns" not in answer and "source" not in answer and "quote" not in answer["memory"]
+    # The bad byte reads as U+FFFD in its own row, as every transcript reader
+    # reads it, so the recorded span still opens.
+    assert "notice" not in answer
+    assert [t["text"] for t in answer["turns"] if t["in_span"]] == [
+        f"turn {i}" for i in range(4, 8)
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "inserted, withheld",
+    [
+        # The Slack sender id holds a byte that is not UTF-8.
+        (b'"source_user": "U\xff12345", ', True),
+        # The sender key itself is damaged, so the value hides behind it.
+        (b'"source_\xffuser": "U12345", ', True),
+        # A file snapshot read with U+FFFD names no sender.
+        (b'"meta": {"file_changes": [{"path": "/x", "after": "a\\ufffdb"}]}, ', False),
+    ],
+    ids=["value", "key", "file-snapshot"],
+)
+async def test_a_damaged_sender_field_withholds_the_turns(env, inserted, withheld) -> None:
+    import asyncio
+
+    source = await _seed_source(env)
+
+    def damage() -> None:
+        # A row in the span whose sender fields read with U+FFFD cannot be told
+        # apart from another person's.
+        path = env.history._path(source)
+        data = path.read_bytes()
+        row = b'{"role": "user", "content": "turn 6", '
+        assert row in data
+        path.write_bytes(data.replace(row, row + inserted, 1))
+
+    await asyncio.to_thread(damage)
+    env.history._invalidate_cache(source)
+    response = await _recall(env, mode="open", id=_ID)
+    assert response.status == 200, response.text
+    answer = json.loads(response.text)
+    if withheld:
+        assert answer["notice"] == NOTICE_UNAVAILABLE
+        assert "turns" not in answer
+    else:
+        assert "notice" not in answer and answer["turns"]
 
 
 def test_an_undecodable_cited_session_withholds_only_the_quote(store) -> None:

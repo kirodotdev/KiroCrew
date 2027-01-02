@@ -1,5 +1,6 @@
 # A Bot's Workers at once counts every session an agent opens as that Bot, and no sub-agent run
 
+Summary: A Bot's `Workers at once` (`max_workers`) counts every open session an agent opened with `session_create`, `session_fork` or `session_revive` that runs as the Bot (carries its member id), at any depth, so a worker's sessions on other templates are counted; the Bot's own chat, chats a person opens and sessions with no member id are not, and neither are `spawn_run` / `spawn_sub_agents` runs.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-25
 

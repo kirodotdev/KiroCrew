@@ -29,7 +29,7 @@ from session_storage_helpers import (  # noqa: F401 -- fixtures are requested by
     stores_fixture,
 )
 
-from kiro_crew import session_image_repair, session_storage
+from kiro_crew import history_turn_state, session_image_repair, session_storage
 from kiro_crew.session_storage import SessionIndex, SessionStorageError
 
 
@@ -58,6 +58,28 @@ class TestMoveTakesBothHalves:
         assert (staged / "cli" / "aaaa1111.jsonl").is_file()
         assert (staged / "crew" / "dashboard_chat-1.jsonl").is_file()
         assert (staged / "crew" / "archive" / "dashboard_chat-1__20260730-211852.jsonl").is_file()
+
+    def test_the_turn_state_goes_with_the_chat_and_is_not_listed(
+        self, stores: tuple[Path, Path]
+    ) -> None:
+        """An earlier release restores only sessions whose every listed file it knows."""
+        crew_home, kiro_home = stores
+        _cli_half(kiro_home, "aaaa1111", log_bytes=8, age_days=40)
+        _transcript(crew_home, "dashboard_chat-1", size=50, age_days=40)
+        transcript = crew_home / "sessions" / "dashboard_chat-1.jsonl"
+        state = history_turn_state.state_file(transcript.parent, transcript.stem)
+        state.parent.mkdir()
+        state.write_text("{}", encoding="utf-8")
+
+        batch = session_storage.move_to_trash(
+            ["aaaa1111"], reason="manual", index=_index({"aaaa1111": "dashboard_chat-1"}), now=_NOW
+        )
+
+        assert not state.exists()
+        manifest = session_storage.trash_root() / batch.batch_id / session_storage.MANIFEST_NAME
+        assert "turn-state" not in manifest.read_text(encoding="utf-8")
+        assert session_storage.restore(batch.batch_id) == 1
+        assert transcript.exists()
 
     def test_halves_with_the_same_filename_do_not_collide(self, stores: tuple[Path, Path]) -> None:
         """A flat batch dir would let one half overwrite the other."""

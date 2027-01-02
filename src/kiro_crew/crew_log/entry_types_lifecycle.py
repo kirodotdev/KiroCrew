@@ -473,6 +473,14 @@ TYPES: tuple[EntryType, ...] = (
                 ),
             ),
             Field(
+                "state_added",
+                JSON_STRING,
+                note=(
+                    "The state's newer keys, as JSON text like state. Apart, so a build "
+                    "from before them still reads state; absent when each has its default."
+                ),
+            ),
+            Field(
                 "blank",
                 JSON_ARRAY,
                 item_type=JSON_STRING,

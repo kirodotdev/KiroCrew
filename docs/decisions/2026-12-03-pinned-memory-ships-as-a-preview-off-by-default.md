@@ -1,5 +1,6 @@
 # Pinned memory pins existing memories to a chat, ships as a preview, off by default, and a person turns it on in Settings -> Memory
 
+Summary: Superseded, for the default only, by the 2026-12-18 pinned-memory-on-by-default entry. Pinned memory, which pins existing memories of a chat's own store by kind and id (list, pin, unpin, remember_and_pin) and re-reads and sends them after every compaction, ships as a preview, off by default; a person turns it on in Settings -> Memory.
 Decided by: Ray Xu (maintainer, @buluoray)
 Date: 2026-12-03
 

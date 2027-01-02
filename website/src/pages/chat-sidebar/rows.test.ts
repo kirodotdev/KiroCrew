@@ -83,7 +83,7 @@ const SHELL: RowShell = {
 
 /** The row-status store's values (./rowStatus), for the answers rows read from it. */
 function status(over: Partial<RowStatus> = {}): RowStatus {
-  return { activeSlot: null, crewWindow: null, crewParent: null, splitMode: false, openFailed: false, reclickOff: false, unread: new Set(), forking: new Set(), ...over }
+  return { activeSlot: null, crewWindow: null, crewParent: null, splitMode: false, notShown: false, openingSlot: null, reclickOff: false, unread: new Set(), forking: new Set(), ...over }
 }
 
 function scene(over: Partial<Omit<RowScene, 'local'>> & { local?: Partial<RowScene['local']> } = {}): RowScene {
@@ -355,6 +355,19 @@ describe('every filter dimension answers the three consumers together', () => {
       local: { searchRanks: new Map() }, filters: { search: { text: 'caf\u00e9' } },
     }))
     expect(keys(ranked.filteredSlots)).toEqual(['d'])
+  })
+
+  // #62953: a space around the words, as a phone keyboard adds, hides nothing.
+  it.each(['deploy ', ' deploy', '\tdeploy ', '#70 '])('finds the same rows for %j as for the bare word', (text) => {
+    const titled = local('t', { title: 'deploy plan' })
+    const linked = local('l', { title: 'x', source_links: [{ number: 7031, provider: 'github', kind: 'change', url: 'u' }] as Slot['source_links'] })
+    const other = local('o', { title: 'lunch' })
+    const bare = text.trim()
+    for (const extra of [{}, { local: { searchRanks: new Map() } }]) {
+      const typed = keys(buildSidebarRows(inputs([titled, linked, other], { ...extra, filters: { search: { text } } })).filteredSlots)
+      expect(typed).toEqual(keys(buildSidebarRows(inputs([titled, linked, other], { ...extra, filters: { search: { text: bare } } })).filteredSlots))
+      expect(typed.length).toBeGreaterThan(0)
+    }
   })
 
   it('treats a search box holding only spaces as not searching', () => {

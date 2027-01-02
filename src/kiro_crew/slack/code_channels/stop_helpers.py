@@ -21,6 +21,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
+from kiro_crew import crew_pause
 from kiro_crew.slack.code_channels.store import StoreUnavailable, store
 
 logger = logging.getLogger(__name__)
@@ -125,10 +126,22 @@ async def _cancel_all(state: Any, slots: list[Any], tally: Tally) -> None:
 
 
 async def _stop_one(
-    state: Any, helper: Any, tally: Tally, *, escalate: bool = True, cancel_key: str = ""
+    state: Any,
+    helper: Any,
+    tally: Tally,
+    *,
+    escalate: bool = True,
+    cancel_key: str = "",
+    alone: bool = False,
 ) -> dict[str, Any]:
-    """Stop *helper*'s turn; its answer (``{}`` when it raised). *cancel_key* pins it."""
+    """Stop *helper*'s turn; its answer (``{}`` when it raised). *cancel_key* pins it.
+
+    The caller stores the Stop (``crew_pause.saving_stops``).
+    Its conductor is told of the Stop when the person stopped this helper *alone*: a Stop
+    of the whole channel stops the conductor too, and must not start its next turn.
+    """
     from kiro_crew.dashboard.chat_handlers import stop_slot_turn
+    from kiro_crew.undelivered_call_watch import person_stops
 
     key = str(helper.key)
     # Not stopped until its answer arrives: a call cancelled midway is said and
@@ -138,7 +151,11 @@ async def _stop_one(
     result: dict[str, Any] = {}
     pin: dict[str, Any] = {"cancel_key": cancel_key} if cancel_key else {}
     try:
-        result = await stop_slot_turn(state, helper, source="slack", escalate=escalate, **pin)
+        stop = stop_slot_turn(state, helper, source="slack", escalate=escalate, **pin)
+        # A person's Stop: Resume all does not continue this turn.
+        result = await crew_pause.stop_for_person(
+            helper, person_stops(helper, stop) if alone else stop, save=False
+        )
         if result.get("ok") is not False:
             tally.refused.discard(key)
             info = str(result.get("info") or "stopping")
@@ -158,8 +175,11 @@ async def stop_one_helper(
     caller admitted; the sweep follows (and runs even when the stop raised).
     """
     tally = Tally()
-    answer = await _stop_one(state, helper, tally, escalate=escalate, cancel_key=cancel_key)
-    await _cancel_all(state, [helper], tally)
+    async with crew_pause.saving_stops([helper]):
+        answer = await _stop_one(
+            state, helper, tally, escalate=escalate, cancel_key=cancel_key, alone=True
+        )
+        await _cancel_all(state, [helper], tally)
     return tally, answer
 
 
@@ -193,20 +213,26 @@ async def stop_helpers(
     more at the end for any those turns started while being stopped.
     """
     tally = Tally()
-    known: dict[str, Any] = {}
-    for first in (True, False):
-        helpers = _live(state, _helper_keys(conductor_key))
-        known.update((str(h.key), h) for h in helpers)
-        # A helper whose turn had ended by its stop call may have started another.
-        tried = tally.refused | {key for key, info in tally.helpers if info not in _ENDED}
-        running = [h for h in helpers if getattr(h, "running", False) and str(h.key) not in tried]
-        await _cancel_all(state, [channel_slot, *helpers] if first else running, tally)
-        jobs: list[Awaitable[Any]] = [_stop_one(state, helper, tally) for helper in running]
-        if first and own is not None:
-            jobs.insert(0, _stop_own(own, tally))
-        # A stop call cancelled from inside leaves its job's answer "not stopped".
-        await asyncio.gather(*jobs, return_exceptions=True)
-    await _cancel_all(state, [channel_slot, *known.values()], tally)
+    known = {} if channel_slot is None else {str(channel_slot.key): channel_slot}
+    async with crew_pause.saving_stops(known.values()):
+        for first in (True, False):
+            helpers = _live(state, _helper_keys(conductor_key))
+            known.update((str(h.key), h) for h in helpers)
+            # A helper whose turn had ended by its stop call may have started another.
+            tried = tally.refused | {key for key, info in tally.helpers if info not in _ENDED}
+            running = [
+                h for h in helpers if getattr(h, "running", False) and str(h.key) not in tried
+            ]
+            if first:
+                for helper in helpers:
+                    crew_pause.note_idle_stop(helper)
+            await _cancel_all(state, [channel_slot, *helpers] if first else running, tally)
+            jobs: list[Awaitable[Any]] = [_stop_one(state, helper, tally) for helper in running]
+            if first and own is not None:
+                jobs.insert(0, _stop_own(own, tally))
+            # A stop call cancelled from inside leaves its job's answer "not stopped".
+            await asyncio.gather(*jobs, return_exceptions=True)
+        await _cancel_all(state, list(known.values()), tally)
     tally.helpers.sort()
     return tally
 
@@ -304,6 +330,9 @@ async def stop_channel(
     # Read before the first await: a turn the channel's session starts during the
     # sweep (the person's next message) began after the press and is not stopped.
     pressed = state is not None and slot is not None and bool(getattr(slot, "running", False))
+    if slot is not None and not pressed:
+        # Here, not after the sweep: a Resume all during it already finds this Stop.
+        crew_pause.note_idle_stop(slot)
     tally = await stop_helpers(
         state,
         slot,
@@ -383,6 +412,8 @@ async def _stop_channel_session(
     from kiro_crew.slack.code_channels import routing
 
     if not pressed or state is None or slot is None or not getattr(slot, "running", False):
+        if slot is not None and pressed:
+            crew_pause.note_idle_stop(slot)  # its turn ended during the sweep
         routing._audit(sender_id, source, "allowed", f"channel={channel} result=idle")
         return "idle"
     from kiro_crew.dashboard.chat_handlers import stop_slot_turn
@@ -391,7 +422,10 @@ async def _stop_channel_session(
     # ``inbound_gate``'s per-message memory and a redelivered native Stop is
     # dropped by its ``event_ts`` before reaching here, so a second call is a
     # second decision and may take the escalation (the compaction escape too).
-    result = await stop_slot_turn(state, slot, source="slack", escalate=True)
+    # Resume all does not continue this turn either.
+    result = await crew_pause.stop_for_person(
+        slot, stop_slot_turn(state, slot, source="slack", escalate=True), save=False
+    )
     # A refused stop (``ok: False``, no info) stopped nothing.
     info = "refused" if result.get("ok") is False else str(result.get("info") or "stopping")
     routing._audit(sender_id, source, "allowed", f"channel={channel} slot={slot.key} result={info}")

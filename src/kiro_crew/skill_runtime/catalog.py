@@ -123,8 +123,8 @@ def _builtin_dir_app_name(pkg_dir: str) -> str | None:
     """The manifest name of the builtin app shipped in *pkg_dir*, or ``None``.
 
     A shipped builtin's package directory is named for its Python package
-    (``aws_control``) while the app registry keys on the manifest name
-    (``aws-control``), so the mapping must come from the manifest itself —
+    (``my_app``) while the app registry keys on the manifest name
+    (``my-app``), so the mapping must come from the manifest itself —
     the same source ``apps.discovery`` registers builtins from. Cached for the
     process lifetime: the installed package tree is immutable while running,
     and this is consulted from the per-message trigger-matching pass.
@@ -1872,7 +1872,7 @@ def _owning_app(
       the data home's apps root, where the directory name IS the app name.
       A shipped BUILTIN resolves inside the package tree
       (``…/apps/builtins/<pkg dir>/skills/…``), and its package directory
-      (``aws_control``) is not its app name (``aws-control``) —
+      (``my_app``) is not its app name (``my-app``) —
       the manifest in that directory is the authoritative mapping (see
       ``apps.discovery``).
 

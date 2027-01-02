@@ -27,6 +27,9 @@ from kiro_crew.apps.pods_grant import GRANT_FAMILY as PODS_GRANT_FAMILY
 from kiro_crew.apps.pull_requests_grant import GRANT_FAMILY as PULL_REQUESTS_GRANT_FAMILY
 from kiro_crew.apps.slack_grant import GRANT_FAMILY as SLACK_GRANT_FAMILY
 from kiro_crew.apps.unattended_grant import GRANT_FAMILY as UNATTENDED_GRANT_FAMILY
+from kiro_crew.apps.webhook_connections_grant import (
+    GRANT_FAMILY as WEBHOOK_CONNECTIONS_GRANT_FAMILY,
+)
 from kiro_crew.user_json import loads_user_json
 
 logger = logging.getLogger(__name__)
@@ -105,8 +108,8 @@ _LEFT_TO_ANOTHER_READING: dict[str, str] = {
 #:   for the owner's approval on the app's page (``app_agent_tools.ceiling_entries``);
 #: - ``workflows``: held to the copy's list by :func:`widening_refusal`, its approval
 #:   read at each start (``workflows_sdk``);
-#: - ``members``, ``slack`` and ``pullRequests``: the flag held to the copy's, the
-#:   approval read on every call; on a built-in it is the copy's own
+#: - ``members``, ``slack``, ``pullRequests`` and ``webhookConnections``: the flag held to
+#:   the copy's, the approval read on every call; on a built-in it is the copy's own
 #:   (``manager.builtin_approved_grants``);
 #: - ``unattended``, ``pods`` and ``hosts``: the flag held to the copy's, the approval read
 #:   before every unattended task and on every ``ctx.pods`` and ``ctx.hosts`` call
@@ -119,8 +122,8 @@ _LEFT_TO_ANOTHER_READING: dict[str, str] = {
 #: owner's even on a built-in (``manager.builtin_approved_grants``), so the swap carries it
 #: held until they approve it on the app's page, and any other held ``hostData`` entry
 #: refuses the adoption. ``api`` is not among them either: of it, both carry only the
-#: entries the copy's own ``host_grants`` row holds for its owner
-#: (``builtin_host_grants.owner_held_api_entries``), held the same way.
+#: entries the pin row's frozen host grants hold for its owner
+#: (``builtin_host_grants.frozen_owner_held_api_entries``), held the same way.
 #:
 #: E9 runs on the same verified tree just before the swap (``builtin_adoption_apply``),
 #: so the two agree on every tree: one E9 passes is one the swap adopts.
@@ -133,6 +136,7 @@ ADOPTION_CARRIED_FAMILIES = (
     PODS_GRANT_FAMILY,
     PULL_REQUESTS_GRANT_FAMILY,
     HOSTS_GRANT_FAMILY,
+    WEBHOOK_CONNECTIONS_GRANT_FAMILY,
 )
 
 #: The carried families only the owner approves, even on a built-in: a built-in's copy
@@ -322,7 +326,6 @@ def permission_refusal(
     replaces the record's ``app.json`` copy and approved set, which nothing rewrites
     without a copy; the record must still exist.
     """
-    from kiro_crew.apps.builtin_host_grants import owner_held_api_entries
     from kiro_crew.apps.manager import (
         _effective_approved_grants,
         _read_installed,
@@ -339,7 +342,6 @@ def permission_refusal(
             permissions=old_manifest.permissions if old_manifest else None,
             grants=grant_source(old_manifest),
             approved=_effective_approved_grants(name, existing),
-            owner_held_api=owner_held_api_entries(name),
         )
     return widening_refusal(manifest, baseline)
 

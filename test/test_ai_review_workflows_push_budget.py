@@ -509,7 +509,7 @@ class TestTheSecurityFenceSurvivesThePushBudgetText:
         if bash is None:
             pytest.skip("the fence executes only under Bash")
         script = _step_script(_workflow("codex-review.yml"), ADJ_EXTRACT)
-        start = script.index('if grep -qE -- "$CHAIN_RE"') + len("if ")
+        start = script.index('if grep -qiE -- "$CHAIN_RE"') + len("if ")
         cond = script[start : script.index("; then", start)]
         env = _step_env("codex-review.yml", ADJ_EXTRACT)
         item = tmp_path / "item.md"

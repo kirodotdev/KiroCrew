@@ -14,7 +14,7 @@ A note lasts only while its turn streams and is read by key alone. A child that
 registers while a note is held records it (``SubagentInfo.parent_agent``), and the
 turn that hands its report back to the session is judged as it and notes it while
 it streams, as a scheduled turn does. In the job's dashboard tab that turn notes it
-too (``dashboard.chat_turn.queue_drain.turn_report_note``), unless its prompt
+too (``dashboard.chat_turn.queue_report.turn_report_note``), unless its prompt
 carries another sender's words, and until other words reach it there (a steer, an
 answer: :func:`end_report_note`). A spawn under a ``cron:``
 key with no noted turn streaming (a person's turn on the job's tab) is judged by
@@ -76,7 +76,9 @@ def report_agent_of(run: Any) -> str | None:
     one with no name, or ``None`` when no turn of a job's own started *run*."""
     agent = getattr(run, "parent_agent", "") or ""
     of_job = str(getattr(run, "parent_session_key", "") or "").startswith("cron:")
-    own = agent or (of_job and getattr(run, "_deny_follows_chat_mode", False) is True)
+    from kiro_crew.dashboard.answering_mode import run_follows
+
+    own = agent or (of_job and run_follows(run))
     return agent if own else None
 
 

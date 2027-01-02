@@ -97,6 +97,11 @@ def line(conn):
     return got.split(b"\n", 1)[0].strip()
 
 srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+# An earlier hand-over on this port closed first and left it in TIME_WAIT. On Linux
+# SO_REUSEADDR binds over that, never beside a listener; elsewhere it would bind beside
+# another program's wildcard listener, so the port reads port_busy and is drawn again.
+if sys.platform.startswith("linux"):
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 try:
     srv.bind(("127.0.0.1", port))
     srv.listen(4)

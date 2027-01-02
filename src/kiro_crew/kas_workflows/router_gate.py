@@ -20,6 +20,12 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING, Any, Collection, Mapping
 
+from kiro_crew.deny_notice import (
+    DENY_CAUSE_CHECK_FAILED,
+    DENY_CAUSE_UNPROVEN_TOOL,
+    HostSaid,
+    told_cause,
+)
 from kiro_crew.kas_workflows import policy
 from kiro_crew.kas_workflows import router_answers as _r_answers
 from kiro_crew.kas_workflows import router_base, wire
@@ -133,7 +139,7 @@ def _identity_now(
         return self._identity(params, plan=plan)
     except Exception:  # noqa: BLE001 -- an identity that cannot be read refuses
         logger.warning("workflow step identity failed; rejecting", exc_info=True)
-        return None, "the step's identity could not be read"
+        return None, HostSaid("the step's identity could not be read", DENY_CAUSE_CHECK_FAILED)
 
 
 async def _step_refusal(
@@ -156,19 +162,25 @@ async def _step_refusal(
     """
     if event is None:
         if params is None:
-            return "identity: the step's request was not kept", policy.StepGate(), None
+            lost = HostSaid("identity: the step's request was not kept", DENY_CAUSE_CHECK_FAILED)
+            return lost, policy.StepGate(), None
         event, why = identity if identity is not None else _identity_now(self, params, plan=plan)
         if event is None:
-            return f"identity: {why}", policy.StepGate(), None
+            # A check that ran and found no identity it can prove, unless it broke.
+            cause = getattr(why, "cause", DENY_CAUSE_UNPROVEN_TOOL)
+            refused = HostSaid(f"identity: {why}", cause)
+            return refused, policy.StepGate(), None
     answer = _answer(self, owner[0])
     waivers = await _call_waivers(answer, event)
     try:
         reason = await asyncio.to_thread(self._input_screen, event, params, **waivers)
     except Exception:  # noqa: BLE001 -- a screen that cannot run refuses
         logger.warning("workflow step input screen failed; rejecting", exc_info=True)
-        reason = "the tool-input screen could not run"
+        unrun = "input screen: the tool-input screen could not run"
+        return HostSaid(unrun, DENY_CAUSE_CHECK_FAILED), policy.StepGate(), event
     if reason:
-        return f"input screen: {reason}", policy.StepGate(), event
+        cause = told_cause(reason)
+        return HostSaid(f"input screen: {reason}", cause), policy.StepGate(), event
     slot_key = self.slot_of(owner[0]) or ""
     step_session = (params or {}).get("sessionId")
     # Judged under the key the chat's own turn is judged under, not the slot name
@@ -193,9 +205,11 @@ async def _step_refusal(
         )
     except Exception:  # noqa: BLE001 -- a gate that cannot run refuses
         logger.warning("workflow step tool gate failed; rejecting", exc_info=True)
-        return "tool gate: the tool gate could not run", policy.StepGate(), event
+        unrun = "tool gate: the tool gate could not run"
+        return HostSaid(unrun, DENY_CAUSE_CHECK_FAILED), policy.StepGate(), event
     if verdict.refusal:
-        return f"tool gate: {verdict.refusal}", policy.StepGate(), event
+        cause = told_cause(verdict.refusal)
+        return HostSaid(f"tool gate: {verdict.refusal}", cause), policy.StepGate(), event
     return None, verdict, event
 
 
@@ -210,12 +224,13 @@ async def _recheck_refusal(
     cannot be judged, and refuses.
     """
     if approval.gate_event is None:
-        return "identity: the step's identity was not kept", policy.StepGate()
+        why = HostSaid("identity: the step's identity was not kept", DENY_CAUSE_CHECK_FAILED)
+        return why, policy.StepGate()
     command = approval.raw_command
     if command is not None:
         reason = await _command_refusal(self, approval.workflow_id, command, approval.gate_event)
         if reason:
-            return f"deny rule: {reason}", policy.StepGate()
+            return reason, policy.StepGate()
     refusal, gate, _event = await self._step_refusal(
         approval.raw_params,
         (approval.workflow_id, approval.node_id),
@@ -311,10 +326,15 @@ async def _command_refusal(
     """
     try:
         waivers = await _call_waivers(_answer(self, workflow_id), event)
-        return await asyncio.to_thread(self._screen, command, **waivers)
+        reason = await asyncio.to_thread(self._screen, command, **waivers)
+        if not reason:
+            return None
+        cause = told_cause(reason)
+        return HostSaid(f"deny rule: {reason}", cause)
     except Exception:  # noqa: BLE001 -- a screen that cannot run refuses
         logger.warning("workflow step screen failed; rejecting", exc_info=True)
-        return "the deny-rule screen could not run"
+        unrun = "deny rule: the deny-rule screen could not run"
+        return HostSaid(unrun, DENY_CAUSE_CHECK_FAILED)
 
 
 async def _call_waivers(answer: Answer, event: Any) -> dict[str, frozenset[str]]:
@@ -408,8 +428,29 @@ def _run_origin(self: KasWorkflowRouter, workflow_id: str) -> RunOrigin:
     first read from Kiro Agent (a reattach, boot recovery, a list), whose start no
     record of this gateway names, counts as channel content's
     (:attr:`~RunOrigin.CHANNEL`).
+
+    A run kept with what it holds on (``router_base.HeldOrigin``) is another's
+    (:func:`_note_outside`) from the first read its check fails or raises, so a teammate
+    who lost access has the next step of a run their turn started wait for a person.
     """
-    return self._run_origins.get(workflow_id, RunOrigin.CHANNEL)
+    origin = self._run_origins.get(workflow_id, RunOrigin.CHANNEL)
+    kept = self._run_holds.get(workflow_id) if origin is not RunOrigin.OUTSIDE else None
+    if kept is None:
+        return origin
+    try:
+        held = kept.holds() is True
+    except Exception:  # noqa: BLE001 -- a check that cannot answer gives no rights
+        held = False
+    if held:
+        return origin
+    _note_outside(self, workflow_id)
+    return RunOrigin.OUTSIDE
+
+
+def _run_senders(self: KasWorkflowRouter, workflow_id: str) -> tuple[str, ...]:
+    """The teammates *workflow_id*'s own-chat origin holds on (``router_base.HeldOrigin``)."""
+    kept = self._run_holds.get(workflow_id)
+    return kept.senders if kept is not None else ()
 
 
 def _note_run_origin(self: KasWorkflowRouter, workflow_id: str, origin: RunOrigin) -> None:
@@ -426,15 +467,28 @@ def _note_run_origin(self: KasWorkflowRouter, workflow_id: str, origin: RunOrigi
     if len(workflow_id) > MAX_RUN_ID_CHARS:
         return
     self._run_origins.pop(workflow_id, None)
+    self._run_holds.pop(workflow_id, None)
     self._run_origins[workflow_id] = origin
     while len(self._run_origins) > MAX_ROUTED_RUNS:
-        self._run_origins.pop(next(iter(self._run_origins)))
+        oldest = next(iter(self._run_origins))
+        self._run_origins.pop(oldest)
+        self._run_holds.pop(oldest, None)
+        self.__dict__.get("_outside_answers", {}).pop(oldest, None)
 
 
 def _note_outside(self: KasWorkflowRouter, workflow_id: str) -> None:
     """Someone other than the machine's owner directs *workflow_id* from here on: no mode of
-    its chat answers its steps any more, nor does an "Always" given in one before."""
+    its chat answers its steps any more, nor does an "Always" given in one before. Who
+    it rested on stays kept (:func:`_run_senders`): a turn that reads its end runs their
+    words."""
+    kept = self._run_holds.get(workflow_id)
     _note_run_origin(self, workflow_id, RunOrigin.OUTSIDE)
+    if workflow_id in self._run_origins:
+        # Each outside answer counts: an "Always" decided before it and written after goes.
+        counts = self.__dict__.setdefault("_outside_answers", {})
+        counts[workflow_id] = counts.get(workflow_id, 0) + 1
+    if kept is not None and workflow_id in self._run_origins:
+        self._run_holds[workflow_id] = kept
     for session_id in list(self._step_grants):
         step = self.mirror.run_for_step_session(session_id)
         if step is not None and step[0] == workflow_id:
@@ -454,12 +508,21 @@ def _note_first_sight(self: KasWorkflowRouter, workflow_id: str) -> None:
     slot_key = self.slot_of(workflow_id) if workflow_id in self.mirror else None
     reader = self._slot_turn_channel.get(slot_key) if slot_key else None
     origin = RunOrigin.CHANNEL
+    kept: router_base.HeldOrigin | None = None
     try:
         if reader is not None:
-            origin = RunOrigin(reader())
+            answer = reader()
+            if isinstance(answer, router_base.HeldOrigin):
+                kept = answer
+                origin = RunOrigin(answer.origin)
+            else:
+                origin = RunOrigin(answer)
     except Exception:  # noqa: BLE001 -- an unreadable turn counts as channel content's
         logger.debug("chat turn's origin unreadable for %s", slot_key, exc_info=True)
+        origin, kept = RunOrigin.CHANNEL, None
     _note_run_origin(self, workflow_id, origin)
+    if kept is not None and workflow_id in self._run_origins:
+        self._run_holds[workflow_id] = kept
 
 
 def _chat_identity(self: KasWorkflowRouter, slot_key: str) -> tuple[str, str, str] | None:

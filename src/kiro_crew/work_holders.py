@@ -45,6 +45,8 @@ CALLBACK = "callback"
 REFUSAL_WRITE = "refusal_write"
 UPDATE_BUILD = "update_build"
 TASK_RUNNER = "task_runner"
+#: A command a chat left running after its turn; it ends with the engine that runs it.
+BACKGROUND_JOB = "background_job"
 
 #: How many holders a payload or a sentence lists before ``+N more``.
 LIST_CAP = 5
@@ -136,8 +138,7 @@ def counts(holders: Iterable[Holder]) -> tuple[int, int]:
 def summarize(holders: Iterable[Holder]) -> tuple[Holder, ...]:
     """One holder per ``(kind, name)``, longest running first.
 
-    A chat turn is counted twice by the census (its provider and its task), and
-    unnamed work arrives as several counts of one kind: both read as one line.
+    Unnamed work arrives as several counts of one kind and reads as one line.
     Holders with no recorded start follow those with one, in census order.
     """
     merged: dict[tuple[str, str], Holder] = {}
@@ -233,7 +234,9 @@ def describe(entries: object, more: object = 0) -> str:
         name = clean_name(entry.get("name"))
         count = entry.get("count")
         text = f"{name} {label}" if name else label
-        if not name and isinstance(count, int) and not isinstance(count, bool) and count > 1:
+        # A named chat runs one turn; its jobs are that many jobs.
+        counted = not name or entry["kind"] == BACKGROUND_JOB
+        if counted and isinstance(count, int) and not isinstance(count, bool) and count > 1:
             text += f" x{count}"
         age = _age(entry.get("since_secs"))
         parts.append(f"{text} ({age})" if age else text)
@@ -311,11 +314,11 @@ def session_name(session_key: object, slots: dict[str, str]) -> str:
     return slots.get(str(session_key), "")
 
 
-def provider_names(sessions: Any, slots: dict[str, str]) -> dict[int, str]:
-    """``id(provider) -> name`` from the allocation table, or ``{}``."""
+def provider_sessions(sessions: Any) -> dict[int, str]:
+    """``id(provider) -> session key`` from the allocation table, or ``{}``."""
     try:
         table = sessions._allocation_boundary()._sessions
-        return {id(s.provider): session_name(k, slots) for k, s in list(table.items())}
+        return {id(s.provider): str(k) for k, s in list(table.items())}
     except Exception:
         return {}
 

@@ -46,6 +46,7 @@ from kiro_crew.acp.types import (
     METHOD_SESSION_TERMINATE,
 )
 from kiro_crew.agent import ForkGovernanceUnresolved
+from kiro_crew.mcp_server_policy import bind_session_servers
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +63,12 @@ class KiroHarness(MembershipHarness):
     """The kiro-cli host."""
 
     backend = ACP_BACKEND_KIRO
+
+    async def note_mcp_servers(
+        self, handle: Any, agent: str, spec: Any, wire_servers: Any, custom_agents: Any
+    ) -> None:
+        """kiro-cli takes an edited agent file by itself, so the file says what runs."""
+        bind_session_servers(handle._session_key or "", None)
 
     # ── Seam 1: spawn ──
 
@@ -275,7 +282,9 @@ class KiroHarness(MembershipHarness):
         """None. kiro-cli holds its own credential and asks Crew for nothing."""
         return ()
 
-    async def answer_request(self, method: str) -> dict[str, Any]:
+    async def answer_request(
+        self, method: str, *, rejected_digest: str | None = None
+    ) -> dict[str, Any]:
         raise NotImplementedError(f"kiro-cli answers its own requests; {method!r} is not Crew's")
 
     # ── Seam 5: notification aliases ──

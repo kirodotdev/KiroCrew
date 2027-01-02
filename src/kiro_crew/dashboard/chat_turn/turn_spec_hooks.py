@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_files import is_kirocrew_default_agent, is_owned_agent_name
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS
+from kiro_crew.agent_sdk.checkout_agent_limits import session_projected_spec
 from kiro_crew.agent_sdk.hook_file_conversion import unread_hook_file_matchers
 from kiro_crew.agent_sdk.kas_engine import (
     discards_mcp_oauth,
@@ -27,6 +28,7 @@ from kiro_crew.agent_sdk.spec_hooks import (
     kas_project_hooks_state,
     kas_session_folder,
     merge_user_hook_files,
+    names_per_tool_exclusions_of,
     observer_spec_hooks,
     overlong_spec_hook_commands,
     post_tool_matchers_no_builtin_meets,
@@ -78,6 +80,7 @@ from kiro_crew.dashboard.state import (
     should_queue_hook_continuation,
     should_queue_refusal_recovery,
 )
+from kiro_crew.hook_event_governance import PolicyRefusal
 from kiro_crew.hooks import (
     HOOK_EVENT_AGENT_SPAWN,
     HOOK_EVENT_POST_TOOL_USE,
@@ -339,6 +342,8 @@ async def _prepare_spec_hooks(
                 # The session and app the KAS projection judged `trustedAgents` for.
                 governance_session_key=provider_session_key(client),
                 governance_app=app if isinstance(app, str) else None,
+                # Strands withholds a server only whole (``mirrors.strands``).
+                names_per_tool_exclusions=names_per_tool_exclusions_of(client),
                 kas_checkout=kas_hook_checkout(client),
                 kas_folder=kas_session_folder(client),
                 **by_session,
@@ -956,6 +961,8 @@ async def _notice_tools_settings_applied_nowhere(
                 spec_project_dir(client),
                 gate_allowlists=capabilities_of(client).backend
                 in ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS,
+                # The projected spec, for a checkout-only agent the spec reader answers {}.
+                session_spec=session_projected_spec(client),
             )
         )
     except Exception:  # noqa: BLE001 - an informational row must never fail a turn
@@ -1267,12 +1274,14 @@ async def _fire(
                         notes.append((r.hook_name, note))
                 injected.append(r.stdout)
                 logger.info("Hook %s stdout: %s", r.hook_name, r.stdout[:200])
+                # Nothing a hook prints goes into a session that others read.
+                fate = "withheld" if turn._shared_session else "injected"
                 state.broadcast_ws(
                     "activity_event",
                     {
                         "slot": slot.key,
                         "kind": "hook",
-                        "text": f"Hook {r.hook_name}: injected {len(r.stdout)} chars",
+                        "text": f"Hook {r.hook_name}: {fate} {len(r.stdout)} chars",
                     },
                 )
             elif event == HOOK_EVENT_PRE_TOOL_USE and r.exit_code != 0 and not r.pre_tool_blocks:
@@ -1301,7 +1310,14 @@ async def _fire(
                 # the policy is the cause, so the notice names the rule and keeps its
                 # remediation (``_pre_tool_block_hook_name``). Other events keep the name.
                 who = "system" if event == HOOK_EVENT_PRE_TOOL_USE else r.hook_name
-                injected.append(f"BLOCKED:{who}:{r.failure_detail}")
+                # Who refused rides on the marker, for the cron tab's Fork offer.
+                injected.append(
+                    PolicyRefusal(
+                        f"BLOCKED:{who}:{r.failure_detail}",
+                        bind=getattr(r, "governance_bind", ""),
+                        layer=getattr(r, "governance_layer", ""),
+                    )
+                )
                 logger.warning(
                     "Hook %s refused by policy: %s",
                     r.hook_name,
@@ -1362,7 +1378,10 @@ async def _fire(
                     # class. The hook store already calls every nonzero
                     # non-2 exit an error (``last_status = "error"``); this
                     # branch gives the gate the matching direction.
-                    injected.append(f"BLOCKED:{r.hook_name}:{detail}")
+                    from kiro_crew.deny_notice import DENY_CAUSE_CHECK_FAILED, HostSaid
+
+                    marker = f"BLOCKED:{r.hook_name}:{detail}"
+                    injected.append(HostSaid(marker, DENY_CAUSE_CHECK_FAILED))
                     logger.error(
                         "Hook %s could not deliver a verdict (%s) - blocking tool",
                         r.hook_name,
@@ -1444,7 +1463,7 @@ def _bounded_input(value: Any, cap: int, budget: list[int], depth: int = 0) -> t
 
 
 def _record_stop_hook_call(
-    turn: _ChatTurn, tool_name: str, tool_input: dict | None, output: str
+    turn: _ChatTurn, tool_name: str, tool_input: dict | None, output: str, *, notice: str = ""
 ) -> None:
     """Keep one finished call for the turn's ``Stop`` ``turn_transcript``, bounded as it is kept.
 
@@ -1455,7 +1474,8 @@ def _record_stop_hook_call(
     loaded credential policy, whatever the redaction setting; then the output is cut
     as its ``PostToolUse`` hook's is, the title to the same 2,000 characters, and the
     input by :func:`_bounded_input`. ``tool_name_truncated`` and
-    ``tool_input_truncated`` say when either was cut.
+    ``tool_input_truncated`` say when either was cut. *notice* is the notice of a result
+    the ACP reader dropped as oversize: the output holds only part of it.
     """
     from kiro_crew.hook_output import HOOK_OUTPUT_CHAR_CAP, bounded_hook_output
 
@@ -1467,7 +1487,7 @@ def _record_stop_hook_call(
     entry: dict[str, Any] = {"type": "tool"}
     with always_scan():
         title = redact_via_context(tool_name)
-        response = bounded_hook_output(redact_via_context(output))
+        response = bounded_hook_output(redact_via_context(output), notice=notice)
         if tool_input is not None:
             entry["tool_input"], input_cut = _bounded_input(
                 tool_input, HOOK_OUTPUT_CHAR_CAP, [_TRANSCRIPT_INPUT_CHAR_CAP]
@@ -1554,8 +1574,8 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
     # (streaming, completion persistence, or the hook _fire above) may have
     # resolved already -- stop_turn() reporting "idle" resets _stop_state --
     # and only the generation counter still says it happened.
-    # A guest's session takes no hook's words (``_turn_dispatch_gates``), so none is queued.
-    if not turn._guest_session and should_queue_hook_continuation(
+    # A session others read takes no hook's words (``_turn_dispatch_gates``), so none is queued.
+    if not turn._shared_session and should_queue_hook_continuation(
         needs_session_reset, user_stopped=_stop_pressed(turn)
     ):
         _hook_reasons = parse_hook_continuations(_stop_hook_out)

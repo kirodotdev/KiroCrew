@@ -127,8 +127,8 @@ export function CardTitle({ children, className, ...rest }: Omit<React.Component
  * dimming mirrors the `disabled:*` opacity, and a busy button's click is
  * swallowed here so every caller refuses the press without repeating the guard.
  */
-export const Btn = React.forwardRef<HTMLButtonElement, React.ButtonHTMLAttributes<HTMLButtonElement> & { danger?: boolean; primary?: boolean; busy?: boolean }>(
-  ({ children, danger, primary, busy, className, onClick, ...rest }, ref) => (
+export const Btn = React.forwardRef<HTMLButtonElement, React.ButtonHTMLAttributes<HTMLButtonElement> & { danger?: boolean; primary?: boolean; busy?: boolean; /** A compact button for a list row's one action. */ small?: boolean }>(
+  ({ children, danger, primary, busy, small, className, onClick, ...rest }, ref) => (
     <button
       ref={autoSiteRef((rest as Record<string, unknown>)['data-ui-auto'], ref)}
       aria-disabled={busy || undefined}
@@ -148,7 +148,7 @@ export const Btn = React.forwardRef<HTMLButtonElement, React.ButtonHTMLAttribute
           : danger
             ? 'busy-cue-danger border-border bg-transparent text-danger hover:text-danger-text hover:border-danger hover:bg-danger-subtle disabled:opacity-30'
             : 'border-border bg-transparent text-text hover:border-border-strong hover:bg-bg-hover disabled:opacity-30'
-      }`, className)}
+      }${small ? ' px-2 py-0.5 text-[11px]' : ''}`, className)}
       {...rest}
     >
       {children}
@@ -245,7 +245,7 @@ export function IconButtonGroup({ reveal, className, children }: { reveal?: bool
   )
 }
 
-const FIELD_CLASS = 'bg-bg-elevated border border-border rounded-md px-3 py-2 text-text text-sm font-body outline-hidden flex-1 min-w-0 transition-colors focus-ring'
+const FIELD_CLASS = 'bg-bg-elevated border border-border rounded-md px-3 py-2 text-text text-sm font-body outline-hidden flex-1 min-w-0 transition-colors focus-ring disabled:bg-bg-hover disabled:text-muted disabled:border-dashed disabled:cursor-not-allowed'
 
 export const Input = React.forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement>>(
   ({ className = '', ...props }, ref) => (
@@ -572,7 +572,10 @@ export const Toggle = React.forwardRef<HTMLButtonElement, { checked: boolean; on
       // shouts and duplicates a state the row's own grouping already carries.
       // The knob position still reads the state, so nothing is lost by dropping
       // the hue. Accent stays the default so a lone switch keeps its emphasis.
-      className={`w-9 h-5 rounded-full relative transition-colors shrink-0 cursor-pointer ${inert ? 'opacity-40 cursor-not-allowed' : ''} ${checked ? (tone === 'muted' ? 'bg-border-strong' : 'bg-accent') : 'bg-border'}`}
+      // A switch the reader cannot use gets a dashed edge besides the fade: an off
+      // track is pale already, so fading alone reads as an ordinary off switch.
+      // The `disabled:` half is for a switch inside a disabled fieldset.
+      className={`w-9 h-5 rounded-full relative transition-colors shrink-0 cursor-pointer disabled:opacity-60 disabled:outline-1 disabled:outline-dashed disabled:outline-offset-1 disabled:outline-text disabled:cursor-not-allowed ${busy ? 'opacity-40 cursor-not-allowed' : disabled ? 'opacity-60 outline-1 outline-dashed outline-offset-1 outline-text cursor-not-allowed' : ''} ${checked ? (tone === 'muted' ? 'bg-border-strong' : 'bg-accent') : 'bg-border'}`}
     >
       {/* `left-0` is spelled out: a button centres its content, and an
           absolutely placed child with no `left` would start from that centre. */}

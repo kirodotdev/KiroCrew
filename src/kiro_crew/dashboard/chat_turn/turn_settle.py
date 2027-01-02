@@ -72,6 +72,11 @@ if TYPE_CHECKING:
         _should_suppress_requeue,
         refusal_card_text,
     )
+    from kiro_crew.dashboard.chat_turn.refusal_shape import (
+        RefusalShapeVerdict,
+        is_short_plain_reply,
+        refusal_shape_verdict,
+    )
     from kiro_crew.dashboard.chat_turn.segment_flush import _drop_segment_head, _flush_segment
     from kiro_crew.dashboard.chat_turn.steer_queue import _has_user_queued_followup
     from kiro_crew.dashboard.chat_turn.turn_ending import (
@@ -202,6 +207,68 @@ def _turn_tool_result_texts(turn: _ChatTurn) -> list[str]:
     return out
 
 
+def _refusal_echo_texts(turn: _ChatTurn) -> list[str]:
+    """The text a final reply could be echoing: tool outputs, the person's
+    message, and the user steers this turn consumed.
+
+    ``_user_authority_text`` holds the steers the session's own person consumed
+    (``steer_queue`` extends it), which the original message alone does not.
+    """
+    texts = _turn_tool_result_texts(turn)
+    if turn.user_typed_message:
+        texts.append(turn.user_typed_message)
+    if turn._user_authority_text:
+        texts.append(turn._user_authority_text)
+    return texts
+
+
+def _log_refusal_shape_shadow(
+    turn: _ChatTurn, answer_text: str, stop_reason: str, tool_calls: int
+) -> None:
+    """Shadow-only refusal-shape check for an answer on a plain ``end_turn``.
+
+    A harness can deliver a provider's canned refusal as ordinary text with
+    ``stop_reason: end_turn`` and no structured refusal, so the turn settles as
+    a successful answer. When the final segment has the refusal shape, log a
+    closed-field WARNING (no text) so the detector can be measured before
+    anything user-visible changes. This never alters the turn.
+    """
+    if stop_reason != STOP_REASON_END_TURN or turn._terminal_directive_applied:
+        return
+    if turn._user_authority_overflowed:
+        # A steer the size bound dropped leaves the echo evidence incomplete,
+        # so this turn cannot tell an echo from a real refusal.
+        return
+    if _stop_pressed(turn) or not is_short_plain_reply(answer_text):
+        return
+    quoted_texts = _refusal_echo_texts(turn)
+    earlier_replies = [
+        str(row.get("content") or "")
+        for row in turn.slot.messages
+        if row.get("role") == "assistant"
+    ]
+    verdict: RefusalShapeVerdict = refusal_shape_verdict(
+        answer_text,
+        after_tool_use=tool_calls > 0,
+        quoted_texts=quoted_texts,
+        earlier_replies=earlier_replies,
+    )
+    if not verdict.matched:
+        return
+    logger.warning(
+        "Refusal-shaped reply on end_turn for slot %s — shadow only, turn "
+        "unchanged [short_plain=%s after_tool_use=%s quoted=%s "
+        "refusal_phrase=%s repeated=%s] %s",
+        turn.slot.key,
+        verdict.short_plain,
+        verdict.after_tool_use,
+        verdict.quoted,
+        verdict.refusal_phrase,
+        verdict.repeated,
+        _decline_log_fields(turn, provider_active_model(turn.client)),
+    )
+
+
 def _classify_turn_banner(turn: _ChatTurn) -> int:
     """Classify a leaked provider weighted-token banner at the head of the reply.
 
@@ -297,6 +364,37 @@ def _classify_turn_banner(turn: _ChatTurn) -> int:
     # notice row so it is not deleted, only demoted off the answer path.
     _append_provider_budget_notice(slot, banner_notice_text)
     return len(raw_assistant_text)
+
+
+def _mark_quiet_end_settled(turn: _ChatTurn) -> None:
+    """Record on the turn's newest tool row that a quiet end settled the turn.
+
+    Needed only when that row is not the quiet end itself: the model kept working, or
+    sent both calls at once. ``is_turn_interrupted`` and its page twin then cannot tell
+    the turn from one cut in that later work. ``meta.turn_end`` cannot tell them either,
+    since a turn cut by closing its chat gets it too. So only an engine's own
+    ``end_turn``, or the end the runner makes of a repeated quiet end, writes the mark.
+    A person who stepped in is owed a reply the quiet end does not give, so their turn
+    gets none. The mark is saved with the turn; an open page reads it in the refresh
+    that ``chat_done`` starts.
+    """
+    if not turn._terminal_directive_applied:
+        return
+    if turn._person_steered_turn or person_pending_steers(turn.slot):
+        return
+    ended = turn._stop_reason == STOP_REASON_END_TURN and not turn._terminal_synthetic
+    # A repeat's cancel can be answered by an end that was already on its way (max_tokens).
+    repeated = turn._quiet_repeat and turn._stop_reason == STOP_REASON_CANCELLED
+    if not (ended or repeated):
+        return
+    from kiro_crew.dashboard.state import is_quiet_end_row
+
+    slot = turn.slot
+    row = next((m for m in reversed(slot.messages) if m.get("role") == "tool"), None)
+    if row is None or is_quiet_end_row(row) or str(row.get("ts") or "") in turn._rows_before_turn:
+        return
+    row["meta"] = {**(row.get("meta") or {}), "quiet_end_settled": True}
+    slot._dirty = True
 
 
 def _settle_provider_budget_banner(turn: _ChatTurn) -> None:
@@ -421,9 +519,11 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
 
     # What the turn produced OF ITS OWN: `assistant_text` minus any backend
     # control notice that arrived as assistant text (the claude adapter's
-    # "Compacting..."). The notice stays in `assistant_text` — it is real
+    # "Compacting..."). A notice it shows stays in `assistant_text` — it is real
     # output and must stream, flush and persist — but it is not an answer,
-    # and the branch below is what decides whether one was given.
+    # and the branch below is what decides whether one was given. A proven
+    # notice (`AcpEvent.notice_proven`) is shown only where no card stands for
+    # it (`stream_chunks._settle_held_notices`); elsewhere it never gets here.
     #
     # A run the live stream held at the turn's last tool call or approval
     # prompt is settled first: nothing more will join it, and it either goes
@@ -446,6 +546,9 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
     _branch_answer_text = (
         _answer_text if _stop_reason == STOP_REASON_REFUSAL else _continuation_answer_text
     )
+    # Shadow only: a provider's canned refusal that arrived as plain text on an
+    # end_turn is logged here for measurement; the turn settles unchanged.
+    _log_refusal_shape_shadow(turn, _branch_answer_text, _stop_reason, _turn_tool_calls)
 
     # A turn with no answer after compaction still has to preserve every
     # pre-compaction fragment and control notice, but it must not take the
@@ -479,6 +582,7 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
             _activity_after_terminal,
             turn._terminal_directive_kind,
         )
+    _mark_quiet_end_settled(turn)
 
     if _branch_answer_text:
         _flush_text_stream(turn)

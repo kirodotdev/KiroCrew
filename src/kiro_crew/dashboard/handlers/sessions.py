@@ -27,6 +27,7 @@ if TYPE_CHECKING:
         _MAX_BONUS_NAME_CHARS,
         _REASON_ACCOUNT_UNPROVEN,
         _REASON_API_KEY,
+        _REASON_API_KEY_NO_CREDITS,
         _REASON_PLAN_WITHOUT_LIMIT,
         _REASON_SIGNIN_REQUIRED,
         _WHOAMI_DIFFERENT,
@@ -201,6 +202,7 @@ if TYPE_CHECKING:
         _remove_browser_recordings,
         _remove_session_crew_logs,
         _remove_slot_for_history_key,
+        _retire_deleted_scratch_binding,
     )
     from kiro_crew.dashboard.handlers.sessions_parts.delete_routes import (  # noqa: F401
         _STACKED_PREFIX_DEPTH,
@@ -210,6 +212,7 @@ if TYPE_CHECKING:
         _clear_history_rows,
         _clearable_history_keys,
         _delete_claimed_session,
+        _forget_saved_copies,
         _release_work_binding,
         _user_only_query,
         api_session_delete,
@@ -226,6 +229,7 @@ if TYPE_CHECKING:
         _note_tool_heartbeat,
         _forget_wait,
         _own_job_ended,
+        _own_job_reason,
         _provider_steer_stamp,
         _refuse_override_answer,
         _resolve_app_approval,
@@ -256,6 +260,7 @@ if TYPE_CHECKING:
         _spec_failure_kind,
         _unreadable_spec_remedy,
         _warn_unreadable_spec_once,
+        _with_command_picture,
     )
     from kiro_crew.dashboard.handlers.sessions_parts.restart import (  # noqa: F401
         _SHUTDOWN_TIMEOUT_SECS,
@@ -331,6 +336,7 @@ if TYPE_CHECKING:
     from kiro_crew.cron import cron_owner_matches  # noqa: F401
     from kiro_crew.cron_service.identity import is_stateless_cron_run_key  # noqa: F401
     from kiro_crew.dashboard import directive_queue  # noqa: F401
+    from kiro_crew.dashboard import kept_pause  # noqa: F401
     from kiro_crew.dashboard.body_numbers import body_int  # noqa: F401
     from kiro_crew.dashboard.chat_utils import effective_session_key  # noqa: F401
     from kiro_crew.dashboard.chat_utils import slot_history_key  # noqa: F401
@@ -358,6 +364,8 @@ if TYPE_CHECKING:
     from kiro_crew.history import transcript_stem  # noqa: F401
     from kiro_crew.history import transcript_stems  # noqa: F401
     from kiro_crew.history import transcript_withholds_derivation  # noqa: F401
+    from kiro_crew.history_listing_async import list_sessions_indexed  # noqa: F401
+    from kiro_crew.history_listing_async import run_on_listing_pool  # noqa: F401
     from kiro_crew.history_search import SearchRows  # noqa: F401
     from kiro_crew.history_search import _has_user_content  # noqa: F401
     from kiro_crew.history_search import search_candidate_cap  # noqa: F401
@@ -398,6 +406,7 @@ if TYPE_CHECKING:
         resolve_kiro_bin_for_spawn as _resolve_kiro_bin_for_spawn,
     )
     from kiro_crew.agent_sdk.kas_machine import person_vault_fenced  # noqa: F401
+    from kiro_crew.dashboard import decision_cards_kept  # noqa: F401
     from kiro_crew.dashboard import usage_limit_refresh as _limit_refresh  # noqa: F401
     from kiro_crew.dashboard.handlers import kiro_usage_api  # noqa: F401
     from kiro_crew.dashboard.handlers import kiro_usage_api_key  # noqa: F401
@@ -419,6 +428,7 @@ if TYPE_CHECKING:
     from kiro_crew.platform_compat import _SUBPROCESS_NO_WINDOW  # noqa: F401
     from kiro_crew.platform_compat import kill_and_reap  # noqa: F401
     from kiro_crew.sandbox import cgroup_scope_argv  # noqa: F401
+    from kiro_crew.sandbox_wrap import held_wrap  # noqa: F401
 
 from kiro_crew import _facade_mirror
 from kiro_crew.dashboard.handlers._shared import guard_owner_surface_routes

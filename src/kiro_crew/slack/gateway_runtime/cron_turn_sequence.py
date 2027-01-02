@@ -68,7 +68,6 @@ if TYPE_CHECKING:
         consume_reinjection,
         cron_sequence_step_keys,
         cron_tab_name,
-        current_job,
         dataclass,
         declared_mcp_not_ready_note,
         declared_mcp_note_change,
@@ -85,7 +84,6 @@ if TYPE_CHECKING:
         publish_turn_identity,
         read_context_tokens,
         read_effective_agent,
-        reads_job_holds,
         rearm_reinjection,
         record_interaction_event,
         reinjection_landed,
@@ -511,6 +509,7 @@ async def _cron_run_sequence(
                     # The step agent's own spec hooks on a backend that never runs
                     # them (KAS): AgentSpawn and UserPromptSubmit before the prompt,
                     # PreToolUse on each permission request, Stop once it lands.
+                    from kiro_crew.cron_service import held_fires
                     from kiro_crew.cron_service.turn_hooks import CronTurnHooks
                     from kiro_crew.messaging.script_hooks import with_hook_context
 
@@ -533,9 +532,11 @@ async def _cron_run_sequence(
                     _seq_directives: set[str] = set()
                     # The browser tool's own card and what this step starts ask the mode.
                     _run_mode.begin(agent_session_key, _run_mode_now)
+                    _late = held_fires.late_approvals_of(job)
                     result_text, _carried_credits = await _cron_stream_with_posttoken_resume(
                         client,
                         full_message,
+                        late=_late,
                         job_name=job.name,
                         directive_refusals=_seq_directive_refusals,
                         directives_completed=_seq_directives,
@@ -555,6 +556,8 @@ async def _cron_run_sequence(
                             if effective_job_approval_mode(job.approval_mode) == "auto"
                             else ToolApprovalPolicy.HOOK_BASED
                         ),
+                        # A grant that ends mid-turn leaves the job's own mode: the hook gate.
+                        auto_holds=lambda: _run_mode_now() == "auto",
                         hooks=self.ctx_builder.hooks,
                         # The job names the call it waits on, so its deadline can say so.
                         # The card's requester line ends with the user-authored job
@@ -582,7 +585,7 @@ async def _cron_run_sequence(
                         on_tool_gate=_gate.note,
                         # Held as the prompt was taken; withdrawn per request, never added.
                         trust_reads=(
-                            (lambda: reads_job_holds(current_job(self.cron_svc, job)))
+                            (lambda: _run_mode_now() == "trust_reads")
                             if cap.reads_at_capture
                             else None
                         ),
@@ -661,7 +664,7 @@ async def _cron_run_sequence(
                             agent=read_effective_agent(client) or agent or "",
                             context_used=_used,
                             context_window=_window,
-                            elapsed_ms=int((time.monotonic() - _turn_t0) * 1000),
+                            elapsed_ms=int((time.monotonic() - _turn_t0 - _late.waited) * 1000),
                             model_source=client,
                             trigger="cron",
                         )

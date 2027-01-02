@@ -528,7 +528,7 @@ def test_a_send_revive_keeps_the_fence_the_request_was_admitted_under(tmp_path, 
         )
     )
 
-    assert got == foreign_key
+    assert got == (foreign_key, False)
     assert foreign_key not in state._slots
 
 
@@ -864,6 +864,7 @@ def test_revive_raises_every_target_side_code_authorize_target_raises():
         # caller checks are shared helpers (pinned above), and the live-slot
         # lookup refusals are replaced by ``_resolve_archived_target``'s own.
         "self_target",
+        "remote_credential_caller",
         "target_not_found",
         "target_unresolved",
         "ambiguous_target",

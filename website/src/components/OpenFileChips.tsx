@@ -3,7 +3,7 @@ import { memo, useMemo } from 'react'
 import { i18nT } from '../i18n/t'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import { openFileMarkerPaths } from '../utils/detectOpenFileMarker'
-import { fileIcon } from '../utils/fileIcons'
+import { fileTypeIcon } from '../lib/fileTypeIcon'
 import { pathBasename } from '../utils/pathBasename'
 
 /**
@@ -35,7 +35,7 @@ const OpenFileChips = memo(function OpenFileChips({ content, onFileOpen }: {
     // buttons is a toolbar (and wrapping one does not make it less of one).
     <div className="ft-block-reveal flex flex-col items-start gap-1.5 mt-2 mb-1.5" data-testid="open-file-chips">
       {paths.map(path => {
-        const Glyph = fileIcon(path)
+        const Glyph = fileTypeIcon(path).Icon
         const name = pathBasename(path) || path
         return (
           <button

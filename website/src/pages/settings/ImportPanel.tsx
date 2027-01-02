@@ -2,10 +2,12 @@ import { ArrowRight } from 'lucide-react'
 import { SettingsCard, SettingsSection } from '../../components/settings'
 import { Btn } from '../../components/ui'
 import InfoTip from '../../components/InfoTip'
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import PortabilityTab from '../overview/PortabilityTab'
 
 import { i18nT } from '../../i18n/t'
 export function ImportPanel() {
+  const held = useOwnerOnlyAction('crew_backup.transfer')
   return (
     <>
       <SettingsSection title={i18nT('pages.settings.importPanel.agent_data')}>
@@ -32,7 +34,7 @@ export function ImportPanel() {
           and out. */}
       <SettingsSection title={i18nT('pages.settings.importPanel.back_up_restore_configuration')}>
         <div data-setting-label={i18nT('pages.settings.importPanel.back_up_restore_configuration')}>
-          <PortabilityTab />
+          <PortabilityTab held={held} />
         </div>
       </SettingsSection>
     </>

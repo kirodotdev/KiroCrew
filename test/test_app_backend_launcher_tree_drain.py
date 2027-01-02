@@ -326,7 +326,7 @@ class TestFailedLauncherOnPosix:
         monkeypatch.setattr(bmod, "signal_orphaned_spawn_group", _signal)
         monkeypatch.setattr(bmod.platform_compat, "pgroup_exists", lambda _pgid: False)
         assert bmod._start_app_backend_body("forky", _manifest()) is None
-        assert probes == [], "POSIX pays no extra identity probe on the failure path"
+        assert probes == [4242], "one probe: the launch record's"
         assert [s[:2] for s in signals] == [(4242, SIGTERM), (4242, SIGKILL)]
         instance = signals[0][2]
         assert instance and signals[1][2] == instance, "both passes vouch by the SAME token"

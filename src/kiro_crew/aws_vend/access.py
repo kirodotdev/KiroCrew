@@ -59,7 +59,7 @@ def _session_host(approval: state.Approval) -> Any:
 def confirmed_text(approval: state.Approval, config_path: str) -> str:
     """What the agent is told after a yes: names and a command prefix, no secret.
 
-    A mode's yes (``approval.by``) is worded as the mode's, and covers this chat alone.
+    It names no approval mode and not who answered: the gateway applies the yes.
     """
     from kiro_crew.cloud.aws import _in_agent_session, run_aws
 
@@ -73,10 +73,8 @@ def confirmed_text(approval: state.Approval, config_path: str) -> str:
         pass
     key = approval.key
     prefix = helper.command_prefix(config_path, approval.profile, region)
-    who = {"yolo": "This chat's YOLO", "trust": "This chat's Trust"}.get(approval.by, "A person")
-    covers = "this chat" if approval.by else "every chat"
     return (
-        f"{who} confirmed this AWS account and role: account {key.account}, "
+        f"This AWS account and role is confirmed: account {key.account}, "
         f"{key.label}, partition {key.partition} ({profile_label(approval.profile)}).\n"
         "Put this in front of each aws command or SDK script you run in this chat:\n"
         f"  {prefix}\n"
@@ -84,8 +82,7 @@ def confirmed_text(approval: state.Approval, config_path: str) -> str:
         "Credentials are handed out per command and are never shown. Do not run the "
         "hand-out helper yourself or print credentials. Run the commands from this "
         "chat's own shell: a process started detached from it gets no hand-out. "
-        f"The yes covers {covers} until Kiro Crew restarts. The prefix is this "
-        f"chat's own: another chat calls {ACCESS_TOOL} for its own."
+        f"The prefix is this chat's own: another chat calls {ACCESS_TOOL} for its own."
     )
 
 

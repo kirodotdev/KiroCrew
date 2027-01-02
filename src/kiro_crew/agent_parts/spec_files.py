@@ -16,6 +16,7 @@ import json
 import os
 import stat
 import tempfile
+import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterator
 
@@ -283,7 +284,10 @@ def _atomic_json_write(path: Path, data: dict) -> None:
         raise SharedAgentHomeRefused(
             f"refusing to write {path.name}: this data home does not own {path.parent}"
         )
-    _atomic_json_write_unguarded(path, data)
+    from kiro_crew import host_import_ledger  # noqa: PLC0415  it imports this package
+
+    with host_import_ledger.admitted(path, data):
+        _atomic_json_write_unguarded(path, data)
 
 
 def _atomic_json_write_unguarded(path: Path, data: dict) -> None:
@@ -302,9 +306,12 @@ def _atomic_json_write_unguarded(path: Path, data: dict) -> None:
     sandboxed spawn pins; a new inode for unchanged bytes made that record, and
     so the pinned file, change on every rebuild.
     """
+    from kiro_crew.atomic_write import on_event_loop  # noqa: PLC0415  not a facade name
+    from kiro_crew.mcp_file_save import save_in_place  # noqa: PLC0415  it reads the home
     from kiro_crew.unchanged_file import already_holds  # noqa: PLC0415  kept with the call
 
-    if already_holds(path, (json.dumps(data, indent=2) + "\n").encode("utf-8")):
+    content = (json.dumps(data, indent=2) + "\n").encode("utf-8")
+    if already_holds(path, content) or save_in_place(path, content):
         return
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
     try:
@@ -324,6 +331,10 @@ def _atomic_json_write_unguarded(path: Path, data: dict) -> None:
             platform_compat.fchmod_safe(f.fileno(), mode)
             json.dump(data, f, indent=2)
             f.write("\n")
+            if not on_event_loop():
+                # An empty spec after a power cut stops every chat of that agent.
+                f.flush()
+                os.fsync(f.fileno())
         replace_with_retry(tmp_name, path)
     except BaseException:
         try:
@@ -382,6 +393,11 @@ def one_spec_lock_wait() -> Iterator[None]:
         _SPEC_LOCK_REFUSALS.reset(token)
 
 
+#: The agent-spec lock files this thread holds, so a nested take of the same lock (a
+#: governed write inside an installer's critical section) does not wait on itself.
+_HELD_SPEC_LOCKS = threading.local()
+
+
 @contextlib.contextmanager
 def agents_spec_lock(agents_dir: Path) -> Iterator[None]:
     """Cross-process advisory lock serializing the template-spec writes that take it.
@@ -404,6 +420,10 @@ def agents_spec_lock(agents_dir: Path) -> Iterator[None]:
     is attempted; ``platform_compat.file_lock`` bounds the acquire itself.
     """
     lock_path = agents_dir / ".kirocrew-agents.lock"
+    held = _HELD_SPEC_LOCKS.__dict__.setdefault("paths", set())
+    if str(lock_path) in held:
+        yield  # this thread already holds it
+        return
     refusals = _SPEC_LOCK_REFUSALS.get()
     if refusals:
         # Already waited out once in this scope (see one_spec_lock_wait); the
@@ -445,7 +465,11 @@ def agents_spec_lock(agents_dir: Path) -> Iterator[None]:
                     if refusals is not None:
                         refusals.append(exc)
                 raise
-            yield
+            held.add(str(lock_path))
+            try:
+                yield
+            finally:
+                held.discard(str(lock_path))
     finally:
         os.close(fd)
 

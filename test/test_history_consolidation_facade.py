@@ -1,7 +1,7 @@
 """``history_consolidation.py`` keeps its BASE surface while the stages of a pass live in owners.
 
 Method bodies live in the owners ``history_consolidation_span``, ``_lease``, ``_memory``,
-``_skills`` and ``_pass``; ``_selection`` holds functions only. The checks pin what callers and ``patch.object`` rely on: names,
+``_skills``, ``_pass`` and ``_busy``; ``_selection`` holds functions only. The checks pin what callers and ``patch.object`` rely on: names,
 member kinds and signatures, one object per mirrored name, the owners' import order, and
 logging on ``kiro_crew.history``. Each structural check has a self-test that can fail.
 """
@@ -61,7 +61,7 @@ _BASE_MODULE_NAMES = frozenset("""
     _facade_metadata_dedupe_verdict _facade_sel _facade_stream_and_collect
     _facade_stream_and_collect_json _fmt_message _frontmatter_value _head_exceeds_budget
     _head_slice_ceiling_reached _is_plausible_memory_file _lesson_extraction_disabled
-    _merge_trigger_lists _persistence_disabled _prompt_rows _recency _reroute_lesson_semantic_keys _session_facets
+    _merge_trigger_lists _never_prompted _persistence_disabled _prompt_rows _recency _reroute_lesson_semantic_keys _session_facets
     _rotated_session_touched_sensitive _session_touched_sensitive _slice_boundary _slice_head_for_budget _strip_code_fence
     _strip_skill_frontmatter _time _withhold_unseen_deletes annotations asyncio
     authored_lesson_applies background_turn contextlib copy datetime
@@ -80,8 +80,9 @@ _MOVED = frozenset("""
     _gated_lesson_scope _lesson_tier _lesson_delete_decision _save_lessons
     _write_structured_memory
     _acquire_consolidation_lease _renew_consolidation_lease _heartbeat_consolidation_lease
-    _release_consolidation_lease _lease_is_current _lease_fence _advance_history_marker_now
-    _advance_history_marker_fenced _mark_consolidated_fenced
+    _release_consolidation_lease _lease_is_current _lease_fence _advance_history_marker
+    _advance_history_marker_now _advance_history_marker_fenced _mark_consolidated_fenced
+    _sweep_in_flight _start_busy_checks _rotated_at _pending_head _busy_pass
     """.split())
 #: name -> (kind, coroutine function, async generator, signature) of every member at BASE.
 #: ``_INHERIT_GLOBAL``'s default repr carries an address and its module, so it is
@@ -103,13 +104,15 @@ _BASE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "function",
         True,
         False,
-        "(self, key: 'str', span: 'AttemptedSpan', lease: 'str | None' = None) -> 'None'",
+        "(self, key: 'str', span: 'AttemptedSpan', lease: 'str | None' = None, "
+        "ends: 'asyncio.Future | None' = None) -> 'None'",
     ),
     "_advance_history_marker_fenced": (
         "function",
         False,
         False,
-        "(self, key: 'str', span: 'AttemptedSpan', lease: 'str | None') -> 'None'",
+        "(self, key: 'str', span: 'AttemptedSpan', lease: 'str | None', "
+        "last: 'bool' = False) -> 'None'",
     ),
     "_advance_history_marker_now": (
         "function",
@@ -155,7 +158,22 @@ _BASE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "function",
         True,
         False,
-        "(self, key: 'str') -> '_ConsolidationRefusedSentinel | None'",
+        "(self, key: 'str', *, live: 'bool' = False) -> '_ConsolidationRefusedSentinel | None'",
+    ),
+    "_rotated_at": ("function", False, False, "(self, key: 'str') -> 'object'"),
+    "_sweep_in_flight": ("function", False, False, "(self) -> 'int'"),
+    "_start_busy_checks": (
+        "function",
+        False,
+        False,
+        "(self, keys: 'list[str]', now: 'float', max_in_flight: 'int') -> 'None'",
+    ),
+    "_pending_head": ("function", False, False, "(self, key: 'str') -> '_PendingHead | None'"),
+    "_busy_pass": (
+        "function",
+        True,
+        False,
+        "(self, key: 'str') -> 'None'",
     ),
     "_forget_key": ("function", False, False, "(self, key: 'str') -> 'None'"),
     "_heartbeat_consolidation_lease": (

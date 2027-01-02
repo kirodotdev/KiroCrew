@@ -86,9 +86,9 @@ async function open(theme, jobState) {
 }
 
 const STOPPED = [
-  ['02-still-busy', 'still_busy', /still running work after 10 minutes, so it was not restarted/],
-  ['03-cannot-wait', 'peer_cannot_wait', /cannot report its running work, so it was not restarted/],
-  ['06-idle-check-failed', 'idle_check_failed', /could not check its running work, so it was not restarted/],
+  ['02-still-busy', 'still_busy', /still running work after 10 minutes and was not restarted/],
+  ['03-cannot-wait', 'peer_cannot_wait', /cannot report its running work and was not restarted/],
+  ['06-idle-check-failed', 'idle_check_failed', /could not check its running work and was not restarted/],
 ]
 for (const [name, code, text] of STOPPED) {
   for (const theme of name === '02-still-busy' ? ['dark', 'light'] : ['dark']) {

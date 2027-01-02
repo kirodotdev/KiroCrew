@@ -275,6 +275,11 @@ export type BotRosterRow = {
     [key: string]: unknown;
 };
 
+/**
+ * What a Bot's running turn waits for. Open enum. approval and question wait for a person. workers: the turn called for Kiro Crew sub-agents and waits for them. timer: the turn set itself a wait that has not ended. rate_limit: the model provider limits requests and the turn is tried again. retry: the turn is tried again for another reason. Either may still show for a few seconds after the engine has started again. engine: the engine has sent nothing yet in this turn. none: none of these was seen; an engine that goes silent later shows as stalled.
+ */
+export type BotWaitingFor = 'none' | 'approval' | 'question' | 'workers' | 'timer' | 'rate_limit' | 'retry' | 'engine';
+
 export type BotWake = {
     bot: string;
     id: string;
@@ -354,6 +359,18 @@ export type Capabilities = {
         approvals?: boolean;
         background?: boolean;
         /**
+         * Amendment, 2026-12-23, accepted by maintainer rayrayxu on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58004#issuecomment-8042325870, and by maintainer Bolin Chen on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58004#issuecomment-8137011300: whether GET /v1/crew/owner/bots/{slug}/health is served. False to an app credential.
+         */
+        bot_health?: boolean;
+        /**
+         * Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8084420224, and by maintainer bolichen97 on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8137010831: whether POST /v1/crew/chats/{chat_id}/cancel stops the running turn of a chat. False to an app credential: the route is the machine owner's.
+         */
+        chat_cancel?: boolean;
+        /**
+         * Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545: whether a chat can be closed and reopened (POST /v1/crew/chats/{chat_id}/close and /reopen). False to an app credential: only the machine owner can.
+         */
+        chat_close?: boolean;
+        /**
          * Whether POST /v1/crew/chats, for the machine owner, can be used. It is false while Shared Crew is on, to an app credential, and to a caller the gateway cannot tell is the machine owner, whose create is 403 owner_only (amendment, 2026-12-23, proposed).
          */
         chat_create?: boolean;
@@ -361,15 +378,50 @@ export type Capabilities = {
          * Amendment, 2026-12-23, proposed: whether PATCH /v1/crew/chats/{chat_id} can be used. False to an app credential: only the machine owner changes a chat.
          */
         chat_edit?: boolean;
+        /**
+         * Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62312#issuecomment-8192953529: whether POST /v1/crew/chats/{chat_id}/messages takes files. False to an app credential: only the machine owner sends to a chat.
+         */
+        chat_message_files?: boolean;
+        /**
+         * Amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it: whether when_busy of POST /v1/crew/chats/{chat_id}/messages and the operations of /v1/crew/chats/{chat_id}/queue can be used. False to an app credential.
+         */
+        chat_queue?: boolean;
         client_tools?: boolean;
+        /**
+         * Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change: whether the decision cards of the Bots can be read and answered at /v1/crew/owner/decision-cards. It is true only to the machine owner, and only while the decision_cards Feature Preview is on.
+         */
+        decision_cards?: boolean;
         /**
          * Whether POST /v1/files can be used (phase 2).
          */
         file_uploads?: boolean;
         fork?: boolean;
+        /**
+         * Proposed amendment, 2026-12-23: whether GET /v1/crew/owner/settings is served. False to an app credential: only the machine owner can call it.
+         */
+        gateway_settings?: boolean;
+        /**
+         * Accepted amendment, 2026-12-29: whether PATCH /v1/crew/owner/settings is served. False to an app credential: only the machine owner can call it.
+         */
+        gateway_settings_change?: boolean;
+        /**
+         * Amendment, 2026-12-25, proposed: whether the /v1/crew/inbound-webhooks operations can be used. False to an app credential: only the machine owner manages them.
+         */
+        inbound_webhooks?: boolean;
         instance_events?: boolean;
         mcp_tools?: boolean;
+        /**
+         * Amendment, 2026-12-23, proposed: whether the questions a chat waits on can be read and answered at /v1/crew/owner/questions. False to an app credential: only the machine owner answers them.
+         */
         mid_turn_question?: boolean;
+        /**
+         * Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58055#issuecomment-8084295684, and by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58055#issuecomment-8197126058: whether /v1/crew/owner/bots/{slug}/mcp-servers is served. False to an app credential: only the machine owner may call it.
+         */
+        owner_bot_mcp_servers?: boolean;
+        /**
+         * Amendment, 2026-12-29, accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62755#issuecomment-8224953918: whether a server under /v1/crew/owner/bots/{slug}/mcp-servers can be added, changed and removed. False to an app credential: only the machine owner may.
+         */
+        owner_bot_mcp_servers_change?: boolean;
         /**
          * Amendment, 2026-12-23, proposed: whether a tool call and an approval of a chat carry the fields the engine gave them (McpCallItemCrew, McpApprovalRequestItemCrew, the `crew` of an OwnerApproval) and the chat stream's Response its `crew.stop_reason`. False to an app credential: only the machine owner's routes give them.
          */
@@ -391,6 +443,58 @@ export type Capabilities = {
      * This crew's retention in days (30 by default). It decides how far back cursors, stream resumption and files reach.
      */
     retention_days?: number;
+};
+
+/**
+ * A stop the turn of a chat took. Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8084420224, and by maintainer bolichen97 on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8137010831.
+ */
+export type ChatCancel = {
+    /**
+     * The chat whose turn was stopped.
+     */
+    chat: string;
+    object: 'chat.cancel';
+    /**
+     * The turn that was stopped.
+     */
+    response_id: string;
+    /**
+     * An open set. cancelling: the turn took the stop, or ended by itself while the stop was on its way. It can still finish up, and a repeat answers the same and stops nothing more. Whether it ended is on GET /v1/crew/chats/{chat_id}/stream with this response_id: 200 while it has not, 410 response_ended once it has. The status of the response in the stream's last event is how it ended.
+     */
+    status: string;
+};
+
+/**
+ * The turn to stop. Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8084420224, and by maintainer bolichen97 on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8137010831.
+ */
+export type ChatCancelRequest = {
+    /**
+     * The running turn, the id in response.created of GET /v1/crew/chats/{chat_id}/stream.
+     */
+    response_id: string;
+};
+
+/**
+ * What a close did. Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545.
+ */
+export type ChatClosed = {
+    /**
+     * True when the chat was closed before this request, which then changed nothing.
+     */
+    already_closed: boolean;
+    /**
+     * The ids of the workers that closed with the chat. A worker the chat list does not show closes too and is not named.
+     */
+    closed_workers: Array<string>;
+    /**
+     * The ids of the workers that could not be closed. Each is still open; close it by its own id.
+     */
+    failed_workers: Array<string>;
+    /**
+     * The chat's id. It stays the same while the chat is closed and once it is reopened.
+     */
+    id: string;
+    object: 'chat.closed';
 };
 
 export type ChatInstance = {
@@ -440,7 +544,7 @@ export type ChatMessage = {
      */
     chat: string;
     /**
-     * The message's id, the same for every retry with one Idempotency-Key. The turn that takes a queued message names it in crew.message_ids of its Response on GET /v1/crew/chats/{chat_id}/stream.
+     * The message's id, the same for every retry with one Idempotency-Key. The turn that takes a queued message names it in crew.message_ids of its Response on GET /v1/crew/chats/{chat_id}/stream. It is not the id of the message's item in GET /v1/crew/chats/{chat_id}/items.
      */
     id: string;
     object: 'chat.message';
@@ -459,9 +563,47 @@ export type ChatMessage = {
  */
 export type ChatMessageRequest = {
     /**
-     * The message, as typed in the dashboard. Not only white space.
+     * The ids of files the machine owner uploaded with POST /v1/files, to attach to the message. Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62312#issuecomment-8192953529.
+     */
+    files?: Array<string>;
+    /**
+     * The message, as typed in the dashboard. Not empty and not only white space, unless files is given.
      */
     text: string;
+    /**
+     * What the message does while a turn runs. steer, also when the field is absent, it joins that turn as the dashboard's default does. queue, it waits for a later turn and leaves the running one alone; 409 chat_busy when a scheduled job holds the chat's session as the gateway takes the send.
+     */
+    when_busy?: 'steer' | 'queue';
+};
+
+/**
+ * The messages that wait in a chat for a later turn. Amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it.
+ */
+export type ChatQueue = {
+    /**
+     * The waiting messages sent with POST /v1/crew/chats/{chat_id}/messages, in the order of the queue.
+     */
+    data: Array<QueuedChatMessage>;
+    object: 'list';
+    /**
+     * How many other entries wait in the same queue. They are not described.
+     */
+    other_waiting: number;
+};
+
+/**
+ * What a reopen did. Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545.
+ */
+export type ChatReopened = {
+    /**
+     * True when the chat was open before this request, which then changed nothing.
+     */
+    already_open: boolean;
+    /**
+     * The chat's id, the one it had before it was closed.
+     */
+    id: string;
+    object: 'chat.reopened';
 };
 
 /**
@@ -478,7 +620,7 @@ export type ChatSummary = {
     created_at: Timestamp | null;
     crew?: ChatSummaryCrew;
     /**
-     * Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream, the `chat` parameter of GET /v1/crew/events and the machine owner's routes under /v1/crew/chats/{chat_id} accept it.
+     * Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. It stays the same when the chat is closed and reopened. Only the chat list, the chat events of the instance stream, the `chat` parameter of GET /v1/crew/events, the machine owner's routes under /v1/crew/chats/{chat_id} and the target of an inbound webhook accept it. Those routes also accept, from an app whose grant holds chats:write, the id of a chat that app made (amendment, 2026-12-31, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400; the detail here is proposed by this change).
      */
     id: string;
     /**
@@ -505,7 +647,7 @@ export type ChatSummary = {
      */
     status: string;
     /**
-     * Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, and for a chat with no title yet.
+     * Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, for a chat with no title yet, and to a Shared Crew teammate for a title that may have been cut before it was saved. A chat an app made with chats:write carries its title, to that app, whatever chat_titles says (amendment, 2026-12-31, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400; the detail here is proposed by this change).
      */
     title: string | null;
 };
@@ -653,7 +795,7 @@ export type CreateEntryGrantRequest = {
      */
     chat_titles?: boolean;
     /**
-     * The app's name as the owner wants to read it in the grant list.
+     * The app's name as the owner wants to read it in the grant list. The gateway takes only the printable ASCII characters from space to tilde (no tab, newline or other control character); any other name is 400 invalid_request (accepted amendment, 2026-12-22).
      */
     client_name: string;
     /**
@@ -676,6 +818,30 @@ export type CreateFileRequest = {
 };
 
 /**
+ * A grant for an app on another machine (kind entry), or, as an accepted amendment of 2026-12-22, the owner's own credential for a program there (kind owner_remote).
+ */
+export type CreateGrantRequest = CreateEntryGrantRequest | CreateOwnerRemoteGrantRequest;
+
+export type CreateInboundWebhookRequest = {
+    /**
+     * What the agent is told about these messages, before each one.
+     */
+    instruction?: string;
+    label: string;
+    /**
+     * Whether a message must also be signed. The answer then holds a signing secret.
+     */
+    require_signature?: boolean;
+    target: {
+        /**
+         * chat: the chat_ id GET /v1/crew/chats lists. bot: the Bot id GET /v1/crew/bots lists. new: the agent, by the id GET /v1/models lists; left out, the default agent. An agent that is a Bot is refused: use bot.
+         */
+        id?: string;
+        kind: 'chat' | 'bot' | 'new';
+    };
+};
+
+/**
  * Dashboard bell only; the panel always labels it "from <app name>" and the app cannot change that label. Channels such as Slack need the owner.
  */
 export type CreateNotificationRequest = {
@@ -689,8 +855,31 @@ export type CreateNotificationRequest = {
     title: string;
 };
 
+export type CreateOwnerRemoteGrantRequest = {
+    /**
+     * The program's name, as the owner wants to read it in the grant list. The gateway takes only the printable ASCII characters from space to tilde (no tab, newline or other control character), and at least one that is not a space; any other name is 400 invalid_request.
+     */
+    client_name: string;
+    /**
+     * Left out, 30.
+     */
+    expires_in_days?: number;
+    kind: 'owner_remote';
+    scopes: Array<'responses:write' | 'approvals:answer' | 'bots:manage' | 'owner:read' | 'bots:restart'>;
+};
+
 /**
- * Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`. A `crew` field, null included, is 400 unsupported_parameter, never ignored: a turn runs in the working directory of its conversation, set on POST /v1/conversations (workspace amendment, 2026-12-18, proposed).
+ * Crew's own settings for this turn. Amendment, 2026-12-22, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541#issuecomment-8084440667.
+ */
+export type CreateResponseCrew = {
+    /**
+     * A soft cap on the credits this request's own turns are billed; omit for none. It is not a limit on what the request costs in total. It counts the first turn, each continuation of it, and a second json_schema attempt. With a cap, an error or a refusal is not retried automatically: the first failure ends the request as `failed`, with the error and what was billed, and the caller decides whether to send it again. A turn that ended normally with its work unfinished, such as an empty reply or a promise to act with no action, is no error: it is continued as without a cap, until the cap is spent. The engine reports credits when a prompt ends, so a running prompt is not cut and the request can pass the cap by any amount. Once its turns were billed the cap or more the request sends no further prompt, and one that still needed one is `incomplete` with reason `budget_exceeded`. The two are compared to nine decimal places. The cap stops nothing else: what a sub-agent spends, and a sub-agent's report, a workflow's result or a wake that comes later, is handled as without a cap, and whatever of it runs is billed and not counted. One exception: a message steered into a prompt the request is already running is part of that prompt, so what it costs counts. Helpers the engine runs inside that prompt and bills with it count toward the cap. (amendment, 2026-12-25, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541). A request whose answer was finished is `completed`, over the cap or not; `usage.credits` says what was billed up to the answer. A background turn the cap stopped ends with a response.incomplete event, which does not say why; read the turn for the reason. The cap holds for this request alone. On an agent whose engine does not report credits it is 422 capability_unavailable and nothing runs. When the engine is changed to such a one while the request waits, its next prompt is not sent and the response is `failed`; a json_schema result already handed in is given all the same, as `completed`.
+     */
+    max_credits?: number;
+};
+
+/**
+ * Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`. `crew` takes `max_credits` alone (amendment, 2026-12-22, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541#issuecomment-8084440667). A null `crew` and any other field in it are 400 unsupported_parameter, never ignored: a turn runs in the working directory of its conversation, set on POST /v1/conversations (workspace amendment, 2026-12-18, proposed).
  */
 export type CreateResponseRequest = {
     /**
@@ -701,6 +890,7 @@ export type CreateResponseRequest = {
      * Omit to create a new conversation.
      */
     conversation?: string;
+    crew?: CreateResponseCrew;
     input: string | Array<InputItem>;
     /**
      * Appended after the agent's own prompt; cannot replace it.
@@ -712,7 +902,7 @@ export type CreateResponseRequest = {
     max_output_tokens?: number;
     metadata?: Metadata;
     /**
-     * For a delegated credential: the template id of the app's capability bundle, <client_id>/<bundle.agent.id>, or a bot id in the grant's bots. The owner may also pass a template name. Anything else gets 404 model_not_found.
+     * For a delegated credential: the template id of the app's capability bundle, <client_id>/<bundle.agent.id>, or a bot id in the grant's bots. The owner may also pass a template name. Anything else gets 404 model_not_found. Accepted amendment, 2026-12-22: a remote owner credential may pass any Bot or template name, as the owner may.
      */
     model: string;
     /**
@@ -847,6 +1037,10 @@ export type Error = {
     error: {
         code: ErrorCode;
         /**
+         * Only on question_already_resolved: why it ended; left out when it was answered.
+         */
+        ended_reason?: string;
+        /**
          * Only on entitlement_required: the missing entitlement, for example memory.read.
          */
         entitlement?: string;
@@ -885,6 +1079,10 @@ export type Error = {
          * Only on 429: seconds to wait before retrying, the same as the Retry-After header; not sent with grant_paused.
          */
         retry_after?: number;
+        /**
+         * Only on question_already_resolved: the state the question ended in.
+         */
+        state?: string;
         type: ErrorType;
     };
 };
@@ -920,7 +1118,7 @@ export type Event = {
     /**
      * Open enum.
      */
-    type: 'conversation.created' | 'conversation.deleted' | 'conversation.updated' | 'turn.started' | 'message.created' | 'tool.called' | 'tool.completed' | 'plan.updated' | 'approval.requested' | 'approval.decided' | 'turn.completed' | 'grant.revoked' | 'notice' | 'bot.reply' | 'bot.turn.completed' | 'chat.turn.completed' | 'chat.created' | 'chat.updated' | 'chat.closed' | 'chat.turn.started' | 'response.completed' | 'response.failed' | 'response.incomplete' | 'response.cancelled';
+    type: 'conversation.created' | 'conversation.deleted' | 'conversation.updated' | 'turn.started' | 'message.created' | 'tool.called' | 'tool.completed' | 'plan.updated' | 'approval.requested' | 'approval.decided' | 'turn.completed' | 'grant.revoked' | 'notice' | 'bot.reply' | 'bot.turn.completed' | 'chat.turn.completed' | 'chat.created' | 'chat.updated' | 'chat.closed' | 'chat.turn.started' | 'question.requested' | 'question.resolved' | 'decision_card.requested' | 'decision_card.resolved' | 'response.completed' | 'response.failed' | 'response.incomplete' | 'response.cancelled';
 };
 
 export type EventPage = {
@@ -1003,9 +1201,9 @@ export type Grant = {
     grant_type?: 'backend' | 'embed';
     id: string;
     /**
-     * remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. Its client_id is the App's name. entry (proposed amendment, 2026-12-14): made by this gateway when the host owner gave an app on another machine a grant with POST /v1/crew/owner/grants; its client_id is ent_ and 16 random characters, and its token is honoured on the entry port only.
+     * remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. Its client_id is the App's name. owner_remote (accepted amendment, 2026-12-22): the owner's own credential for a program on another machine, made with POST /v1/crew/owner/grants on this machine only. entry (proposed amendment, 2026-12-14): made by this gateway when the host owner gave an app on another machine a grant with POST /v1/crew/owner/grants; its client_id is ent_ and 16 random characters, and its token is honoured on the entry port only.
      */
-    kind?: 'remote' | 'local' | 'installed' | 'entry';
+    kind?: 'remote' | 'local' | 'installed' | 'entry' | 'owner_remote';
     last_used_at?: number | null;
     /**
      * Team Crew: the member who granted it.
@@ -1071,11 +1269,11 @@ export type GrantBots = {
      */
     app_created_ids?: Array<string>;
     /**
-     * With mode selected, the bot ids the user ticked; empty means no Bot may be used. With the other modes, the Bots currently in the range (read only).
+     * With mode selected, the bot ids the user ticked; empty means no Bot may be used. With the other modes, the Bots currently in the range (read only). Left out for an owner_remote grant (accepted amendment, 2026-12-22).
      */
     ids?: Array<string>;
     /**
-     * selected: the ones the user ticked; app_created: only the ones this app created; all: every Bot (a restricted range: the consent page lists each Bot by name, and when a Bot added later enters the range the instance stream sends a notice).
+     * selected: the ones the user ticked; app_created: only the ones this app created; all: every Bot (a restricted range: the consent page lists each Bot by name, and when a Bot added later enters the range the instance stream sends a notice). An owner_remote grant is always all, with no such page or notice: its scopes alone say what it may do with a Bot (accepted amendment, 2026-12-22).
      */
     mode: 'selected' | 'app_created' | 'all';
 };
@@ -1296,9 +1494,100 @@ export type GrantSelf = {
 export type GrantStatus = 'active' | 'throttled' | 'paused' | 'revoked';
 
 /**
- * Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. grant_unverified (amendment, 2026-12-23, proposed): the user took away what the turn needs while it ran, with or without background; when the turn may no longer be read, output is empty and an error keeps its code with a fixed message.
+ * A token that sends text to one place, without the token itself (amendment, 2026-12-25, proposed).
  */
-export type IncompleteReason = 'turn_token_limit' | 'tool_call_limit' | 'turn_time_limit' | 'grant_unverified' | 'output_schema_mismatch';
+export type InboundWebhook = {
+    /**
+     * Unix seconds.
+     */
+    created_at: number;
+    /**
+     * owner: the owner made it. chat: an agent made it for its own chat, for a limited time. app: an installed app made it for a chat or a Bot of its own; an approval in the turns it starts waits for the owner, whatever the chat's Trust or YOLO says.
+     */
+    created_by: 'owner' | 'chat' | 'app';
+    /**
+     * False while the owner has it off; a message is then refused.
+     */
+    enabled: boolean;
+    /**
+     * When the token stops working. Null when it does not expire.
+     */
+    expires_at: number | null;
+    id: string;
+    /**
+     * What the agent is told about these messages, before each one. Empty when there is none.
+     */
+    instruction: string;
+    /**
+     * The name the owner gave it. A message in the chat shows it.
+     */
+    label: string;
+    /**
+     * When the token was last accepted.
+     */
+    last_used_at: number | null;
+    object: 'inbound_webhook';
+    /**
+     * Until when the token before the last rotate also works.
+     */
+    previous_token_expires_at: number | null;
+    /**
+     * Whether a message must also be signed with the signing secret.
+     */
+    require_signature: boolean;
+    rotated_at: number | null;
+    target: InboundWebhookTarget;
+    /**
+     * Where a program sends to, at the address this request reached Kiro Crew at.
+     */
+    url: string;
+};
+
+export type InboundWebhookList = {
+    data: Array<InboundWebhook>;
+    first_id: string | null;
+    has_more: false;
+    last_id: string | null;
+    object: 'list';
+};
+
+/**
+ * The answer of a create and of a rotate. Nothing returns the two secrets again.
+ */
+export type InboundWebhookSecrets = {
+    /**
+     * Null unless require_signature is true.
+     */
+    signing_secret: string | null;
+    /**
+     * Sent as Authorization Bearer to the webhook's url. Keep it as a password is kept.
+     */
+    token: string;
+    webhook: InboundWebhook;
+};
+
+/**
+ * The one place an inbound webhook sends to.
+ */
+export type InboundWebhookTarget = {
+    /**
+     * chat: the chat_ id GET /v1/crew/chats lists. bot: the Bot id GET /v1/crew/bots lists. new: the agent, by the id GET /v1/models lists. Null when the chat is not listed now or no Bot has the name any more, so a message is refused until it is back, and for a new chat that uses the default agent.
+     */
+    id: string | null;
+    /**
+     * chat: one dashboard chat. bot: the Bot's own chat. new: a new chat for each message.
+     */
+    kind: 'chat' | 'bot' | 'new';
+    /**
+     * The name of the chat, Bot or agent, redacted as the chat list redacts a title.
+     */
+    label: string | null;
+};
+
+/**
+ * Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. budget_exceeded (amendment, 2026-12-22, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541#issuecomment-8084440667): the request's own turns were billed its `crew.max_credits` or more and it still needed another prompt. grant_unverified (amendment, 2026-12-23, proposed): the user took away the scope, the Bot or the work folder the turn needs while it ran, with or without background, or its grant could not be verified when its lease ran out; when the turn may no longer be read, output is empty and an error keeps its code with a fixed message. A turn stopped because its grant was revoked, given up or paused, or its App was turned off, reads status cancelled and has no reason.
+ */
+export type IncompleteReason = 'turn_token_limit' | 'tool_call_limit' | 'turn_time_limit' | 'grant_unverified' | 'output_schema_mismatch' | 'budget_exceeded';
 
 export type InputContentPart = InputText | InputImage | InputFile;
 
@@ -1403,7 +1692,7 @@ export type ListEnvelope = {
 };
 
 /**
- * The id is the instance-wide approval id. Amendment, 2026-12-18, proposed: in a turn's output an app credential gets `name` as in McpCallItem and an empty `arguments`. `approval_url` is not given yet.
+ * The id is the instance-wide approval id. Amendment, 2026-12-18, proposed: in a turn's output an app credential gets `name` as in McpCallItem and an empty `arguments`. `approval_url` is not given yet. Accepted amendment, 2026-12-22: a remote owner credential gets `name` and `arguments` as the owner does.
  */
 export type McpApprovalRequestItem = {
     /**
@@ -1444,7 +1733,7 @@ export type McpApprovalResponseInput = {
 };
 
 /**
- * Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as "internal tool". Amendment, 2026-12-16, proposed - in the machine owner's chat items (GET /v1/crew/chats/{chat_id}/items) they are the full texts the dashboard shows the owner, redacted as it redacts them, and server_label is builtin for the agent's own tools. Amendment, 2026-12-18, proposed - in a turn's live output (POST /v1/responses; the stored response keeps no tool item) the machine owner gets the same texts as in the chat items. Tool and approval texts there are also redacted as reply text is, whatever the dashboard's redaction setting, before they are cut or counted; a cut never splits a redaction marker. An app credential gets `name` only when the engine named the tool, never the call's title, which the model can write, and "internal tool" otherwise; `arguments` is empty and `output` is null, since both can hold what the Bot read on the owner's machine. For the owner the arguments and outputs of one turn hold at most 1 MiB together, counted as the bytes of their JSON text as written (ASCII, with every other character escaped), the most reply a stored response keeps; a text past it is cut and ends with " [cut]", the mark counted too, or is empty when no room is left. Its `server_label` is as the owner's. `error` is null, because no part of a turn says a call was refused.
+ * Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as "internal tool". Amendment, 2026-12-16, proposed - in the machine owner's chat items (GET /v1/crew/chats/{chat_id}/items) they are the full texts the dashboard shows the owner, redacted as it redacts them, and server_label is builtin for the agent's own tools. Amendment, 2026-12-18, proposed - in a turn's live output (POST /v1/responses; the stored response keeps no tool item) the machine owner gets the same texts as in the chat items. Tool and approval texts there are also redacted as reply text is, whatever the dashboard's redaction setting, before they are cut or counted; a cut never splits a redaction marker. An app credential gets `name` only when the engine named the tool, never the call's title, which the model can write, and "internal tool" otherwise; `arguments` is empty and `output` is null, since both can hold what the Bot read on the owner's machine. For the owner the arguments and outputs of one turn hold at most 1 MiB together, counted as the bytes of their JSON text as written (ASCII, with every other character escaped), the most reply a stored response keeps; a text past it is cut and ends with " [cut]", the mark counted too, or is empty when no room is left. Its `server_label` is as the owner's. `error` is null, because no part of a turn says a call was refused. Accepted amendment, 2026-12-22 - a remote owner credential (RFC, "Remote owner credential") gets the live output of its own turns as the owner does.
  */
 export type McpCallItem = {
     /**
@@ -1561,6 +1850,33 @@ export type MessageItem = {
  * Amendment, 2026-12-17, proposed: fields added by Crew, filled only in GET /v1/crew/chats/{chat_id}/items. No other route, the chat stream included, gives them.
  */
 export type MessageItemCrew = {
+    /**
+     * Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change: only on the message that answered a decision card, and only to the machine owner. Its texts pass the redaction the message's own text passes. It stays while the Feature Preview is off.
+     */
+    decision_card?: {
+        /**
+         * choose, reply or decline.
+         */
+        action?: string;
+        /**
+         * Null for reply and decline.
+         */
+        answer_id?: string | null;
+        /**
+         * The person recorded as the message's author, or null. It does not say which client was used and gives no one a right to answer.
+         */
+        answered_by?: {
+            id?: string;
+            name?: string;
+        } | null;
+        card_id?: string;
+        /**
+         * Null for reply and decline.
+         */
+        label?: string | null;
+        open_id?: string;
+        title?: string;
+    };
     /**
      * Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The time the dashboard's chat row of this message carries (`ts`, ISO 8601), copied unchanged, so a reader can place the item among the rows it reads elsewhere; null when the row has none.
      */
@@ -1771,6 +2087,23 @@ export type OwnerApprovalCrew = {
      * The id GET /v1/crew/chats lists the chat of the request under. Null when no chat raised it, and when the list leaves the chat out or the chat was cleared or closed since.
      */
     chat: string | null;
+    /**
+     * Amendment, 2026-12-31, proposed: what the approval card warns of beside the tool. Show it before you ask for an answer. Null when the card warns of nothing. A gateway from before this field leaves it out, so read its absence as null.
+     */
+    marks?: {
+        /**
+         * The first use of an AWS account and role, which `arguments.input` names.
+         */
+        aws_first_use: boolean;
+        /**
+         * Why the cloud command cannot be undone. Null for any other call.
+         */
+        cannot_be_undone: string | null;
+        /**
+         * The engine's own safety check found the call unsafe and left it to the person. Why is only on the chat's own card, since those words quote the call.
+         */
+        safety_flagged: boolean;
+    } | null;
     options: ApprovalOptions;
     options_truncated: ApprovalOptionsTruncated;
     /**
@@ -2011,9 +2344,251 @@ export type OwnerBotGoals = {
         [key: string]: unknown;
     };
     slug: string;
+    /**
+     * On the read only: what the Bot's workers used. For the machine owner, and for a remote owner credential with owner:read, it also carries wakes, wakes_omitted and no_wake_credits, as 'What the workers of a wake used' in the RFC says (amendment, 2027-01-01).
+     */
     spend?: {
         [key: string]: unknown;
     } | null;
+};
+
+export type OwnerBotHealth = {
+    /**
+     * The Bot's name.
+     */
+    bot: string;
+    /**
+     * The engine session of the Bot's chat. stopped: its process has ended. not_started: none is held, so the next message starts one. unknown: the engine could not be asked.
+     */
+    engine: 'running' | 'stopped' | 'starting' | 'not_started' | 'unknown';
+    object: 'bot.health';
+    /**
+     * Messages that wait for the running turn to end. null when the chat is not open or could not be read.
+     */
+    queued: number | null;
+    /**
+     * How long a turn may go without progress before stalled is true.
+     */
+    stall_after_seconds: number;
+    /**
+     * running: a turn runs. idle: no turn runs, and no Kiro Crew sub-agent or workflow of the chat runs, waits to start or still hands back its result. A Bot that asked a question and ended its turn is idle. unknown: one of those runs or cannot be ruled out, the Bot's chat could not be read, or the gateway started again and has not brought it back yet. The engine's own background sub-agents make it unknown when the gateway knows of them; it does not know of all of them, so idle does not rule them out. Each field answers unknown, or null, when it was not read; idle and 0 only after a real read. Treat unknown, and any value you do not know, as work may be running: do not end or replace the Bot's session on it.
+     */
+    status: 'idle' | 'running' | 'unknown';
+    /**
+     * null when no turn runs.
+     */
+    turn: {
+        last_activity_at: Timestamp;
+        stalled: boolean;
+        started_at: Timestamp;
+        waiting_for: BotWaitingFor;
+    } | null;
+};
+
+/**
+ * The Bot's running workers that are still on the file as it was. Each takes the change when its turn ends.
+ */
+export type OwnerBotMcpPendingWorkers = number;
+
+export type OwnerBotMcpServer = {
+    /**
+     * Only on a command server.
+     */
+    args?: Array<string>;
+    /**
+     * Only on a command server.
+     */
+    command?: string;
+    /**
+     * Only on a command server.
+     */
+    env?: {
+        [key: string]: {
+            /**
+             * Whether it has a value that is not empty.
+             */
+            set: boolean;
+            /**
+             * Where the value is kept, so the owner knows where to change it. `agent_file` is the Bot's file, `app_registration` is the app that brought the server, `vault` is the vault. Open set; a client treats a value it does not know as an unknown source.
+             */
+            stored_in: string;
+        };
+    };
+    /**
+     * Only on a URL server.
+     */
+    headers?: {
+        [key: string]: {
+            /**
+             * Whether it has a value that is not empty.
+             */
+            set: boolean;
+            /**
+             * Where the value is kept, so the owner knows where to change it. `agent_file` is the Bot's file, `app_registration` is the app that brought the server, `vault` is the vault. Open set; a client treats a value it does not know as an unknown source.
+             */
+            stored_in: string;
+        };
+    };
+    name: string;
+    object: 'crew.bot_mcp_server';
+    /**
+     * The agent file's revision; a write sends it back.
+     */
+    revision: string;
+    status: OwnerBotMcpServerStatus;
+    /**
+     * Only on a URL server.
+     */
+    url?: string;
+};
+
+export type OwnerBotMcpServerCreate = {
+    args?: Array<string> | null;
+    /**
+     * The tools of this server that run without asking. A change replaces every approval of this server in the file. A pattern that can cover other servers too stays.
+     */
+    autoApprove?: Array<string> | null;
+    command?: string | null;
+    disabled?: boolean | null;
+    disabledTools?: Array<string> | null;
+    /**
+     * Write only. No answer carries a value.
+     */
+    env?: {
+        [key: string]: string | null;
+    } | null;
+    /**
+     * Write only. No answer carries a value.
+     */
+    headers?: {
+        [key: string]: string | null;
+    } | null;
+    /**
+     * Not . or .., and not a word the engine keeps for itself, such as builtin, mcp or sandbox.
+     */
+    name: string;
+    revision: string;
+    timeout?: number | null;
+    url?: string | null;
+};
+
+export type OwnerBotMcpServerDeleted = {
+    deleted: true;
+    name: string;
+    object: 'crew.bot_mcp_server';
+    pending_workers: OwnerBotMcpPendingWorkers;
+    revision: string;
+    /**
+     * Whether nothing runs the server any more. True exactly when the status is 200.
+     */
+    stopped: boolean;
+};
+
+export type OwnerBotMcpServerList = {
+    data: Array<OwnerBotMcpServer>;
+    object: 'list';
+    revision: string;
+};
+
+/**
+ * What is known about the server. No route tries it, so nothing here says that it works or why it does not start.
+ */
+export type OwnerBotMcpServerStatus = {
+    /**
+     * Open enum: values will be added, and a client must treat one it does not know as not known. disabled: the Bot's file turns the server off. not_checked: nothing has checked the server; it does not mean the server works.
+     */
+    state: string;
+};
+
+export type OwnerBotMcpServerUpdate = {
+    args?: Array<string> | null;
+    /**
+     * The tools of this server that run without asking. A change replaces every approval of this server in the file. A pattern that can cover other servers too stays.
+     */
+    autoApprove?: Array<string> | null;
+    command?: string | null;
+    disabled?: boolean | null;
+    disabledTools?: Array<string> | null;
+    /**
+     * Write only. No answer carries a value.
+     */
+    env?: {
+        [key: string]: string | null;
+    } | null;
+    /**
+     * Write only. No answer carries a value.
+     */
+    headers?: {
+        [key: string]: string | null;
+    } | null;
+    revision: string;
+    timeout?: number | null;
+    url?: string | null;
+};
+
+export type OwnerBotMcpServerWritten = {
+    /**
+     * Only on a command server.
+     */
+    args?: Array<string>;
+    /**
+     * Only on a command server.
+     */
+    command?: string;
+    /**
+     * Only on a command server.
+     */
+    env?: {
+        [key: string]: {
+            /**
+             * Whether it has a value that is not empty.
+             */
+            set: boolean;
+            /**
+             * Where the value is kept, so the owner knows where to change it. `agent_file` is the Bot's file, `app_registration` is the app that brought the server, `vault` is the vault. Open set; a client treats a value it does not know as an unknown source.
+             */
+            stored_in: string;
+        };
+    };
+    /**
+     * Whether a server the MCP gateway shares changes only when the gateway restarts.
+     */
+    gateway_restart_required: boolean;
+    /**
+     * Only on a URL server.
+     */
+    headers?: {
+        [key: string]: {
+            /**
+             * Whether it has a value that is not empty.
+             */
+            set: boolean;
+            /**
+             * Where the value is kept, so the owner knows where to change it. `agent_file` is the Bot's file, `app_registration` is the app that brought the server, `vault` is the vault. Open set; a client treats a value it does not know as an unknown source.
+             */
+            stored_in: string;
+        };
+    };
+    name: string;
+    /**
+     * Each approval the server has now and did not have before, as @server, @server/tool or a pattern that covers it.
+     */
+    newly_auto_approved: Array<string>;
+    object: 'crew.bot_mcp_server';
+    pending_workers: OwnerBotMcpPendingWorkers;
+    /**
+     * The agent file's revision; a write sends it back.
+     */
+    revision: string;
+    status: OwnerBotMcpServerStatus;
+    /**
+     * Only on a URL server.
+     */
+    url?: string;
+    /**
+     * Each approval the request asked for that the policy did not allow, so the tool still asks. An approval for a server that an app starts is always one.
+     */
+    withheld_approvals: Array<string>;
 };
 
 /**
@@ -2024,7 +2599,7 @@ export type OwnerBotRegister = {
     description?: string;
     display_name?: string;
     /**
-     * The agent the Bot boots from. Required when the Bot is created.
+     * The agent the Bot boots from. Required when the Bot is created. A remote owner credential is the exception and may not send it (accepted amendment, 2026-12-22).
      */
     kiro_agent?: string;
     model?: string;
@@ -2060,6 +2635,26 @@ export type OwnerBotRegistered = {
 
 export type OwnerBotRemoved = {
     ok: boolean;
+};
+
+export type OwnerBotRestart = {
+    /**
+     * The Bot's name.
+     */
+    bot: string;
+    object: 'bot.restart';
+    /**
+     * Messages waiting in the chat's queue; they run in order once the restart ends.
+     */
+    queued: number;
+    /**
+     * Whether the chat's old engine was ended, or left when other chats share it. The next one starts at once or with the chat's next turn. Always true on 200.
+     */
+    replaced: boolean;
+    /**
+     * Whether a running turn was stopped. A stopped turn is not sent again.
+     */
+    stopped: boolean;
 };
 
 export type OwnerBotWake = {
@@ -2162,6 +2757,208 @@ export type OwnerCardList = {
 };
 
 /**
+ * Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change. A question a Bot asks the owner. A field the card does not have is left out.
+ */
+export type OwnerDecisionCard = {
+    answers: Array<OwnerDecisionCardChoice>;
+    /**
+     * One number before and after: name, now and to.
+     */
+    big?: {
+        [key: string]: unknown;
+    };
+    bot: string;
+    /**
+     * type and the rows or values to draw: checks, changes, scale or timeline. Open set.
+     */
+    chart?: {
+        [key: string]: unknown;
+    };
+    /**
+     * The Bot's own chat with the owner. GET /v1/crew/chats lists it only while it is open.
+     */
+    chat: string;
+    created_at: Timestamp;
+    expires_at: Timestamp;
+    has_page: boolean;
+    id: string;
+    images?: Array<{
+        caption?: string;
+        height: number;
+        /**
+         * Read it at the card's pictures route.
+         */
+        name: string;
+        width: number;
+    }>;
+    /**
+     * Open set.
+     */
+    kind: string;
+    /**
+     * The card's colours as #rrggbb (surface, ink, muted, accent), and radius and title (sans or serif) when the Bot set them.
+     */
+    look?: {
+        [key: string]: unknown;
+    };
+    object: 'decision_card';
+    /**
+     * Names this open of the card. A Bot that opens the card again gives it another one.
+     */
+    open_id: string;
+    subtitle?: string;
+    /**
+     * The question.
+     */
+    title: string;
+};
+
+export type OwnerDecisionCardAnswer = {
+    /**
+     * choose takes answer_id, reply takes text, decline is no answer.
+     */
+    action: 'choose' | 'reply' | 'decline';
+    /**
+     * choose only.
+     */
+    answer_id?: string;
+    /**
+     * As the card gave it.
+     */
+    chat: string;
+    /**
+     * True only after the person confirmed an answer marked final in a step of its own.
+     */
+    confirm_final?: boolean;
+    /**
+     * As the card gave it.
+     */
+    open_id: string;
+    /**
+     * reply only: the person's own words.
+     */
+    text?: string;
+    /**
+     * While the Bot works, steer joins its turn where the dashboard's answer may, and waits in the chat's queue otherwise. queue always waits.
+     */
+    when_busy?: 'steer' | 'queue';
+};
+
+export type OwnerDecisionCardAnswered = {
+    /**
+     * Whether the chat had this answer before the request.
+     */
+    already: boolean;
+    card_id: string;
+    object: 'decision_card.answer';
+    state: 'answered';
+};
+
+/**
+ * Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change. One answer the card offers.
+ */
+export type OwnerDecisionCardChoice = {
+    effect?: string;
+    /**
+     * It cannot be taken back. Ask the person once more, then send it with confirm_final.
+     */
+    final: boolean;
+    has_picture: boolean;
+    hint?: string;
+    id: string;
+    label: string;
+    recommended: boolean;
+};
+
+/**
+ * Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change. The card, with its page and its drawings when it has them.
+ */
+export type OwnerDecisionCardDetail = {
+    /**
+     * The pictures of the answers, by answer id. Each has a name for the card's pictures route, or a data_url to show as an image.
+     */
+    answer_pictures?: {
+        [key: string]: {
+            data_url?: string;
+            name?: string;
+        };
+    };
+    answers: Array<OwnerDecisionCardChoice>;
+    /**
+     * An SVG drawn behind the card. Show it as an image, never as markup of the client's own page.
+     */
+    art?: string;
+    /**
+     * One number before and after: name, now and to.
+     */
+    big?: {
+        [key: string]: unknown;
+    };
+    bot: string;
+    /**
+     * type and the rows or values to draw: checks, changes, scale or timeline. Open set.
+     */
+    chart?: {
+        [key: string]: unknown;
+    };
+    /**
+     * The Bot's own chat with the owner. GET /v1/crew/chats lists it only while it is open.
+     */
+    chat: string;
+    created_at: Timestamp;
+    expires_at: Timestamp;
+    has_page: boolean;
+    id: string;
+    images?: Array<{
+        caption?: string;
+        height: number;
+        /**
+         * Read it at the card's pictures route.
+         */
+        name: string;
+        width: number;
+    }>;
+    /**
+     * Open set.
+     */
+    kind: string;
+    /**
+     * The card's colours as #rrggbb (surface, ink, muted, accent), and radius and title (sans or serif) when the Bot set them.
+     */
+    look?: {
+        [key: string]: unknown;
+    };
+    object: 'decision_card';
+    /**
+     * Names this open of the card. A Bot that opens the card again gives it another one.
+     */
+    open_id: string;
+    page?: {
+        /**
+         * Whether it is a drawing and not only text.
+         */
+        drawn: boolean;
+        /**
+         * A whole HTML document made from the page the Bot wrote. Its content policy allows no script, no load from the network and no form, and it holds no link to press. Show it in a frame or a web view that is locked too, or leave it out and say that the card has a page that is not shown.
+         */
+        html: string;
+    };
+    subtitle?: string;
+    /**
+     * The question.
+     */
+    title: string;
+};
+
+export type OwnerDecisionCardList = {
+    data: Array<OwnerDecisionCard>;
+    first_id?: string | null;
+    has_more: boolean;
+    last_id?: string | null;
+    object: 'list';
+};
+
+/**
  * The Bot's exact name, as an undo of the Goals tab sends it.
  */
 export type OwnerGoalMember = {
@@ -2195,6 +2992,251 @@ export type OwnerKeyResultsWrite = {
         text: string;
     }>;
     member: string;
+};
+
+/**
+ * Proposed amendment, 2026-12-23. What a question asks (message, mcp_server, tool_name, tool_call_id, questions, fields and url) is there only while it is pending, and only what its kind has. An ended question keeps its id, kind, state, times and chat.
+ */
+export type OwnerQuestion = {
+    /**
+     * Accepted by maintainer bolichen97 on 2026-12-26, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58009#issuecomment-8103275581. choice only, about the whole card, and only while it is pending. What the agent says led to the question. Absent when it sent none.
+     */
+    background?: string;
+    /**
+     * The chat that waits, as GET /v1/crew/chats lists it.
+     */
+    chat: string;
+    created_at: number;
+    ended_at: number | null;
+    /**
+     * Why it ended, null while pending and when answered. declined: dismissed (a choice), declined or cancelled. expired: timeout. withdrawn: turn_cancelled (the turn was stopped), superseded (the person sent a message instead) or tool_cancelled (the tool call that asked is gone). Open set.
+     */
+    ended_reason: string | null;
+    /**
+     * When the wait ends with no answer.
+     */
+    expires_at: number;
+    /**
+     * form only.
+     */
+    fields?: Array<OwnerQuestionField>;
+    /**
+     * que_ and 128 random bits.
+     */
+    id: string;
+    /**
+     * choice: a question card an agent asks, one to four questions with options. form: a form of an MCP server or of the agent. link: an MCP server asks the person to open a page. Open set.
+     */
+    kind: string;
+    /**
+     * form and link. The MCP server that asks, null when none is known, as for a form of the agent's own. A client shows it with the question.
+     */
+    mcp_server?: string | null;
+    /**
+     * form and link. The text of who asks, the MCP server or the agent. It is not the user's.
+     */
+    message?: string;
+    object: 'question';
+    /**
+     * choice only. Every one needs an answer.
+     */
+    questions?: Array<OwnerQuestionItem>;
+    state: OwnerQuestionState;
+    /**
+     * form and link. The engine's id of the call.
+     */
+    tool_call_id?: string | null;
+    /**
+     * form and link. The tool that was called.
+     */
+    tool_name?: string | null;
+    /**
+     * link only. The page to open. It can hold a one-time secret, so a client shows its host first, opens it only when the person asks, and does not store or log it.
+     */
+    url?: string;
+    /**
+     * Accepted by maintainer bolichen97 on 2026-12-26, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58009#issuecomment-8103275581. choice only, about the whole card, and only while it is pending. Why, as the agent says, only the person can decide. Absent when it sent none.
+     */
+    why_you?: string;
+};
+
+export type OwnerQuestionAnswer = {
+    /**
+     * accept answers, or agrees to open the link. decline refuses. cancel closes the question with no choice. On a choice, decline and cancel both dismiss the card.
+     */
+    action: 'accept' | 'decline' | 'cancel';
+    /**
+     * accept on a choice only: one text per question, keyed by its id. An option's label, or the person's own words.
+     */
+    answers?: {
+        [key: string]: string;
+    };
+    /**
+     * accept on a form only: the fields' values, keyed by name.
+     */
+    content?: {
+        [key: string]: unknown;
+    };
+};
+
+/**
+ * One field of a form, as the dashboard's card receives it. Limits the server did not set are left out.
+ */
+export type OwnerQuestionField = {
+    /**
+     * The value the server suggests.
+     */
+    default?: unknown;
+    description?: string;
+    format?: string;
+    /**
+     * string, number, integer, boolean, enum or multi_enum. Open set.
+     */
+    kind: string;
+    max_items?: number;
+    max_length?: number;
+    maximum?: number;
+    min_items?: number;
+    min_length?: number;
+    minimum?: number;
+    /**
+     * The key of its value in content.
+     */
+    name: string;
+    options?: Array<{
+        label: string;
+        value: string;
+    }>;
+    required: boolean;
+    title?: string;
+};
+
+export type OwnerQuestionItem = {
+    header: string;
+    /**
+     * q1, q2 and so on, the key of its answer.
+     */
+    id: string;
+    /**
+     * More than one option may be chosen. The answer joins the labels with a comma and a space.
+     */
+    multi_select: boolean;
+    options: Array<{
+        /**
+         * Accepted by maintainer bolichen97 on 2026-12-26, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58009#issuecomment-8103275581. What the agent says choosing this option leads to. Absent when it sent none.
+         */
+        consequence?: string;
+        description: string;
+        label: string;
+    }>;
+    question: string;
+    /**
+     * Accepted by maintainer bolichen97 on 2026-12-26, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58009#issuecomment-8103275581. The label of the one option of this question the agent recommends, exactly as in options. It is on the question, not on the option. Nothing is chosen by it. Absent when the agent recommends none.
+     */
+    recommended?: string;
+    /**
+     * Accepted by maintainer bolichen97 on 2026-12-26, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58009#issuecomment-8103275581. Why the agent recommends that option. There only with recommended, and absent when it gave no reason.
+     */
+    recommended_reason?: string;
+};
+
+export type OwnerQuestionList = {
+    data: Array<OwnerQuestion>;
+    first_id?: string | null;
+    has_more: boolean;
+    last_id?: string | null;
+    object: 'list';
+};
+
+export type OwnerQuestionState = 'pending' | 'answered' | 'declined' | 'expired' | 'withdrawn';
+
+/**
+ * One gateway-wide setting.
+ */
+export type OwnerSetting = {
+    /**
+     * On agent.acp_backend only, the harnesses this machine's policy allows.
+     */
+    choices?: Array<string>;
+    /**
+     * True when the running gateway does not use the saved value yet. For cron.max_workers that lasts until the cron worker pool restarts with the new size, which a running gateway does by itself after the save. For agent.max_subagents it is false, since the limit on sub-agents moves at once; the MCP gateway's own spawn ceiling, which is raised to this figure, follows at the next restart.
+     */
+    restart_pending: boolean;
+    /**
+     * What config.json stores, in the version the gateway accepted; null when it stores nothing for this setting. A change made to the file by hand that waits for the owner's review is not in use, and no field shows it. A number that JSON has no form for, such as NaN, is given as text.
+     */
+    saved: unknown;
+    /**
+     * Which file sets it. config is config.json. local_override is config.local.json, which wins over config.json, also when it replaces the whole section the setting is in. default means that neither does.
+     */
+    source: 'default' | 'config' | 'local_override';
+    /**
+     * When a change reaches the running gateway. new_sessions is for new chats; an open chat that has no pick of its own can move to it later.
+     */
+    takes_effect?: 'now' | 'new_sessions' | 'restart';
+    /**
+     * The value the gateway loads. It differs from what a file holds when the gateway cannot use that, such as a harness this machine's policy denies; the harness that new sessions use is then given. It does not say that this harness is installed or signed in. Null on agent.acp_backend alone, when the policy denies every harness and no session can start. For agent.log_level it is the configured level, which the -v flag of the gateway can override.
+     */
+    value: string | number | null;
+    /**
+     * False when a change is refused whatever its value, because config.local.json decides the setting, this build fixes it, or config.json cannot take a change now (an edit waits for review, a value is nested too deeply, or its section is not an object). For the harness, also when no allowed one can start on this machine.
+     */
+    writable?: boolean;
+};
+
+/**
+ * The gateway-wide settings the Owner API serves.
+ */
+export type OwnerSettings = {
+    /**
+     * One entry per setting on the list, by its key, such as agent.model.
+     */
+    settings: {
+        [key: string]: OwnerSetting;
+    };
+    /**
+     * Send it with a change. It moves when config.json or config.local.json holds another value for a setting on the list, and only then.
+     */
+    version?: string;
+};
+
+/**
+ * A change to one or more gateway-wide settings.
+ */
+export type OwnerSettingsUpdate = {
+    /**
+     * The new value of each setting to change, by its key.
+     */
+    settings: {
+        [key: string]: string | number;
+    };
+    /**
+     * The version of the last read.
+     */
+    version: string;
+};
+
+/**
+ * One waiting message. Amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it.
+ */
+export type QueuedChatMessage = {
+    /**
+     * Whether it can be taken back. False when the chat already shows it, as far as the gateway holds the chat's messages in memory, and while POST /v1/crew/chats/{chat_id}/queue/{message_id}/run runs it.
+     */
+    deletable: boolean;
+    /**
+     * Whether the message waits for the owner. The gateway restarted while it waited, and no turn takes it now; it runs when the owner runs it. Resume all or Continue also runs the first one, when Pause all had stopped the chat's turn and nothing newer waits. On a Shared Crew gateway with Fair Admission on, a message that waited normally runs by itself after the restart.
+     */
+    held: boolean;
+    /**
+     * The id the send answered; crew.message_ids of the turn that takes the message holds it.
+     */
+    id: string;
+    object: 'chat.queued_message';
+    /**
+     * The message as the dashboard's queue shows it, with each attached file given by its name, never by its path. After a restart of the gateway, secrets in it are redacted here; the agent still gets the message as sent.
+     */
+    text: string;
 };
 
 /**
@@ -2248,6 +3290,13 @@ export type RecallResult = {
     }>;
 };
 
+export type RenewGrantRequest = {
+    /**
+     * Days from now until the grant ends. Left out, 30.
+     */
+    expires_in_days?: number;
+};
+
 /**
  * Retention: stored responses (with the stream events used to resume), the event index, resolved approvals and uploaded files are all kept 30 days by default; the owner can set `crew_api.retention_days` in the crew settings to 1 to 365 days. Deleting a conversation deletes its responses and events. After the retention period GET returns 404 not_found. Amendment, 2026-11-25, accepted by a maintainer on 2026-12-02: the `crew_api.retention_days` setting is not built yet; a response is kept 30 days.
  */
@@ -2291,7 +3340,7 @@ export type Response = {
 };
 
 /**
- * requires_action means it is waiting for the user to answer an approval (output has an mcp_approval_request).
+ * requires_action means it is waiting for the user to answer an approval (output has an mcp_approval_request). Not served yet: a turn that waits for an approval reads in_progress. Its stream sends the mcp_approval_request item, and GET /v1/crew/approvals?state=pending lists the approval of a turn that ran in a conversation.
  */
 export type ResponseStatus = 'queued' | 'in_progress' | 'requires_action' | 'completed' | 'failed' | 'cancelled' | 'incomplete';
 
@@ -2326,6 +3375,13 @@ export type ResponseStreamEvent = {
     summary_index?: number;
     text?: string;
     type: 'response.created' | 'response.queued' | 'response.in_progress' | 'response.completed' | 'response.failed' | 'response.incomplete' | 'response.output_item.added' | 'response.output_item.done' | 'response.content_part.added' | 'response.content_part.done' | 'response.output_text.delta' | 'response.output_text.done' | 'response.function_call_arguments.delta' | 'response.function_call_arguments.done' | 'response.mcp_call.in_progress' | 'response.mcp_call.completed' | 'response.mcp_call.failed' | 'response.reasoning_summary_part.added' | 'response.reasoning_summary_part.done' | 'response.reasoning_summary_text.delta' | 'response.reasoning_summary_text.done' | 'error' | 'crew.notice';
+};
+
+export type RotateInboundWebhookRequest = {
+    /**
+     * How long the previous token also works.
+     */
+    overlap_seconds?: number;
 };
 
 export type Schedule = {
@@ -2558,7 +3614,7 @@ export type After = string;
 export type CrewApiVersion = string;
 
 /**
- * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key.
+ * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart, unless the route's own description says otherwise. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key. Amendment, 2026-12-28, accepted by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/61685#issuecomment-8192011656: (12) An app's access is judged again as its kept result leaves: a refusal leaves the result kept, and the same key answers it once access is back.
  */
 export type IdempotencyKey = string;
 
@@ -2645,7 +3701,7 @@ export type CreateConversationData = {
          */
         'X-Request-Id'?: string;
         /**
-         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key.
+         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart, unless the route's own description says otherwise. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key. Amendment, 2026-12-28, accepted by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/61685#issuecomment-8192011656: (12) An app's access is judged again as its kept result leaves: a refusal leaves the result kept, and the same key answers it once access is back.
          */
         'Idempotency-Key'?: string;
     };
@@ -2836,7 +3892,7 @@ export type UpdateConversationData = {
          */
         'X-Request-Id'?: string;
         /**
-         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key.
+         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart, unless the route's own description says otherwise. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key. Amendment, 2026-12-28, accepted by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/61685#issuecomment-8192011656: (12) An app's access is judged again as its kept result leaves: a refusal leaves the result kept, and the same key answers it once access is back.
          */
         'Idempotency-Key'?: string;
     };
@@ -3112,7 +4168,7 @@ export type DecideApprovalData = {
          */
         'X-Request-Id'?: string;
         /**
-         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key.
+         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart, unless the route's own description says otherwise. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key. Amendment, 2026-12-28, accepted by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/61685#issuecomment-8192011656: (12) An app's access is judged again as its kept result leaves: a refusal leaves the result kept, and the same key answers it once access is back.
          */
         'Idempotency-Key'?: string;
     };
@@ -3250,7 +4306,7 @@ export type CreateArtifactData = {
          */
         'X-Request-Id'?: string;
         /**
-         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key.
+         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart, unless the route's own description says otherwise. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key. Amendment, 2026-12-28, accepted by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/61685#issuecomment-8192011656: (12) An app's access is judged again as its kept result leaves: a refusal leaves the result kept, and the same key answers it once access is back.
          */
         'Idempotency-Key'?: string;
     };
@@ -3596,7 +4652,7 @@ export type CreateArtifactCommentData = {
          */
         'X-Request-Id'?: string;
         /**
-         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key.
+         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart, unless the route's own description says otherwise. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key. Amendment, 2026-12-28, accepted by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/61685#issuecomment-8192011656: (12) An app's access is judged again as its kept result leaves: a refusal leaves the result kept, and the same key answers it once access is back.
          */
         'Idempotency-Key'?: string;
     };
@@ -4880,7 +5936,7 @@ export type CreateBotWakeData = {
          */
         'X-Request-Id'?: string;
         /**
-         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key.
+         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart, unless the route's own description says otherwise. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key. Amendment, 2026-12-28, accepted by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/61685#issuecomment-8192011656: (12) An app's access is judged again as its kept result leaves: a refusal leaves the result kept, and the same key answers it once access is back.
          */
         'Idempotency-Key'?: string;
     };
@@ -5043,7 +6099,7 @@ export type ListChatsErrors = {
      */
     401: Error;
     /**
-     * 403: insufficient_scope, grant_paused, owner_only. owner_only is a caller that is not a verified app credential and not the machine owner: a person the owner let into a Shared Crew, or any other dashboard caller. Carries X-Crew-Quota-* on delegated-credential requests.
+     * 403: insufficient_scope, grant_paused, owner_only. owner_only is a caller that is not a verified app credential, not the machine owner and not a Shared Crew teammate (a person the owner let into this Kiro Crew). Carries X-Crew-Quota-* on delegated-credential requests.
      */
     403: Error;
     /**
@@ -5087,7 +6143,7 @@ export type CreateChatData = {
          */
         'X-Request-Id'?: string;
         /**
-         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key.
+         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart, unless the route's own description says otherwise. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key. Amendment, 2026-12-28, accepted by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/61685#issuecomment-8192011656: (12) An app's access is judged again as its kept result leaves: a refusal leaves the result kept, and the same key answers it once access is back.
          */
         'Idempotency-Key'?: string;
     };
@@ -5230,6 +6286,150 @@ export type UpdateChatResponses = {
 
 export type UpdateChatResponse = UpdateChatResponses[keyof UpdateChatResponses];
 
+export type CancelChatTurnData = {
+    body: ChatCancelRequest;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * A chat id GET /v1/crew/chats lists to the machine owner.
+         */
+        chat_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/chats/{chat_id}/cancel';
+};
+
+export type CancelChatTurnErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller. lts_gate_closed, an LTS build whose Kiro sign-in was lost. origin_not_allowed, the Host header, or the Origin of a request that a bearer token alone does not carry, is not one this Kiro Crew serves. A caller that comes through a relay or a private network can get another code from it. Nothing was stopped.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * chat_busy: the chat compacts its context, or its turn cannot take a stop yet; the turn still runs, so ask again after Retry-After. An approval or a question it waited on can be closed by then. cron_pause_not_saved: the scheduled run was stopped, but its one-time job could not be saved as paused, so it can run again. Any other code is the dashboard's own refusal of the stop.
+     */
+    409: Error;
+    /**
+     * response_ended: response_id is not the turn that runs now. It ended, another one runs, or none does. Nothing was stopped.
+     */
+    410: Error;
+    /**
+     * 413: payload_too_large. For embed-credential endpoints: no quota headers.
+     */
+    413: Error;
+    /**
+     * 415: unsupported_media_type, the Content-Type of the body is not JSON. unsupported_content_encoding, the body is compressed. Nothing was stopped.
+     */
+    415: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers.
+     */
+    503: Error;
+};
+
+export type CancelChatTurnError = CancelChatTurnErrors[keyof CancelChatTurnErrors];
+
+export type CancelChatTurnResponses = {
+    /**
+     * The turn took the stop.
+     */
+    200: ChatCancel;
+};
+
+export type CancelChatTurnResponse = CancelChatTurnResponses[keyof CancelChatTurnResponses];
+
+export type CloseChatData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * A chat id GET /v1/crew/chats lists to the machine owner.
+         */
+        chat_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/chats/{chat_id}/close';
+};
+
+export type CloseChatErrors = {
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    401: Error;
+    /**
+     * 403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found, idempotency_result_gone (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    404: Error;
+    /**
+     * 409: chat_busy, another request is closing or replacing the chat. A chat is closed only once its history is saved; until then a second close gets this answer. Read the list, or try again after Retry-After seconds.
+     */
+    409: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    503: Error;
+};
+
+export type CloseChatError = CloseChatErrors[keyof CloseChatErrors];
+
+export type CloseChatResponses = {
+    /**
+     * Success
+     */
+    200: ChatClosed;
+};
+
+export type CloseChatResponse = CloseChatResponses[keyof CloseChatResponses];
+
 export type ListChatItemsData = {
     body?: never;
     headers?: {
@@ -5269,7 +6469,7 @@ export type ListChatItemsErrors = {
      */
     401: Error;
     /**
-     * 403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller.
+     * 403: owner_only, a caller that is neither the machine owner nor a Shared Crew teammate (a person the owner let into this Kiro Crew): an app credential, or any other dashboard caller.
      */
     403: Error;
     /**
@@ -5317,7 +6517,7 @@ export type CreateChatMessageData = {
          */
         'X-Request-Id'?: string;
         /**
-         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key.
+         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart, unless the route's own description says otherwise. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key. Amendment, 2026-12-28, accepted by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/61685#issuecomment-8192011656: (12) An app's access is judged again as its kept result leaves: a refusal leaves the result kept, and the same key answers it once access is back.
          */
         'Idempotency-Key'?: string;
     };
@@ -5345,11 +6545,11 @@ export type CreateChatMessageErrors = {
      */
     403: Error;
     /**
-     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     * 404: not_found, no chat the list shows the machine owner has this id, or the chat closed before the answer. idempotency_result_gone, no answer was kept for this key, and that list no longer shows the chat (a closed chat, for one) or its saved copy does not hold the message: it may or may not have been sent, and this retry sent nothing.
      */
     404: Error;
     /**
-     * chat_read_only: the chat shows a finished record and takes no message. idempotency_key_in_use: the first request with this key still runs. Any other code is the dashboard's own refusal of the message. Nothing was sent.
+     * 409: chat_read_only, the chat shows a finished record and takes no message. chat_busy (amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it), when_busy is queue and a scheduled job holds the chat's session; send it again after Retry-After seconds. idempotency_key_in_use, the first request with this key still runs. Any other code is the dashboard's own refusal of the message. This request sent nothing.
      */
     409: Error;
     /**
@@ -5373,7 +6573,7 @@ export type CreateChatMessageErrors = {
      */
     500: Error;
     /**
-     * 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers.
+     * 503: instance_unavailable, the gateway or the chat cannot answer now. It is also the answer when the Idempotency-Key cannot be kept, and then nothing was sent; and when the save of the message is not confirmed, and then it is not known whether the message will reach the agent. Retry with the same key, after Retry-After seconds when the answer has that header. prune_in_progress, the Bot roster is being tidied; retry later. A Shared Crew gateway can also refuse the message, with a code such as task_store_unavailable or containment_unavailable; this request then sent nothing.
      */
     503: Error;
 };
@@ -5388,6 +6588,286 @@ export type CreateChatMessageResponses = {
 };
 
 export type CreateChatMessageResponse = CreateChatMessageResponses[keyof CreateChatMessageResponses];
+
+export type ListQueuedChatMessagesData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * A chat id GET /v1/crew/chats lists to the machine owner.
+         */
+        chat_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/chats/{chat_id}/queue';
+};
+
+export type ListQueuedChatMessagesErrors = {
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller. lts_gate_closed, an LTS build whose Kiro sign-in was lost.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers.
+     */
+    503: Error;
+};
+
+export type ListQueuedChatMessagesError = ListQueuedChatMessagesErrors[keyof ListQueuedChatMessagesErrors];
+
+export type ListQueuedChatMessagesResponses = {
+    /**
+     * The waiting messages, in the order of the queue.
+     */
+    200: ChatQueue;
+};
+
+export type ListQueuedChatMessagesResponse = ListQueuedChatMessagesResponses[keyof ListQueuedChatMessagesResponses];
+
+export type DeleteQueuedChatMessageData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * A chat id GET /v1/crew/chats lists to the machine owner.
+         */
+        chat_id: string;
+        /**
+         * The id POST /v1/crew/chats/{chat_id}/messages answered.
+         */
+        message_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/chats/{chat_id}/queue/{message_id}';
+};
+
+export type DeleteQueuedChatMessageErrors = {
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller. lts_gate_closed, an LTS build whose Kiro sign-in was lost. origin_not_allowed, the Host header, or the Origin of a request that a bearer token alone does not carry, is not one this Kiro Crew serves. Nothing was changed.
+     */
+    403: Error;
+    /**
+     * 404: not_found, no chat the list shows the machine owner has that id. message_not_waiting, no message sent with POST /v1/crew/chats/{chat_id}/messages waits there under that id: a turn took it, it was taken back, or it was never there. Nothing was changed.
+     */
+    404: Error;
+    /**
+     * message_already_in_chat: the chat already shows the message (deletable: false), so it can no longer be taken back. It still waits and runs in its turn. The gateway looks among the messages it holds in memory: after a restart it can miss one far back in a long chat, and then takes the message back although the chat still shows it. chat_busy: POST /v1/crew/chats/{chat_id}/queue/{message_id}/run is running this message, so it was not taken back. Retry-After says when to send the request again.
+     */
+    409: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers.
+     */
+    503: Error;
+};
+
+export type DeleteQueuedChatMessageError = DeleteQueuedChatMessageErrors[keyof DeleteQueuedChatMessageErrors];
+
+export type DeleteQueuedChatMessageResponses = {
+    /**
+     * No turn will take the message.
+     */
+    200: Deleted;
+};
+
+export type DeleteQueuedChatMessageResponse = DeleteQueuedChatMessageResponses[keyof DeleteQueuedChatMessageResponses];
+
+export type RunQueuedChatMessageData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+        /**
+         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart, unless the route's own description says otherwise. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key. Amendment, 2026-12-28, accepted by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/61685#issuecomment-8192011656: (12) An app's access is judged again as its kept result leaves: a refusal leaves the result kept, and the same key answers it once access is back.
+         */
+        'Idempotency-Key'?: string;
+    };
+    path: {
+        /**
+         * A chat id GET /v1/crew/chats lists to the machine owner.
+         */
+        chat_id: string;
+        /**
+         * The id POST /v1/crew/chats/{chat_id}/messages answered.
+         */
+        message_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/chats/{chat_id}/queue/{message_id}/run';
+};
+
+export type RunQueuedChatMessageErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller. lts_gate_closed, an LTS build whose Kiro sign-in was lost. origin_not_allowed, the Host header, or the Origin of a request that a bearer token alone does not carry, is not one this Kiro Crew serves. Nothing was changed.
+     */
+    403: Error;
+    /**
+     * 404: not_found, no chat the list shows the machine owner has that id. message_not_waiting, no message sent with POST /v1/crew/chats/{chat_id}/messages waits there under that id: a turn took it, it was taken back, or it was never there. Nothing was changed.
+     */
+    404: Error;
+    /**
+     * chat_busy: the chat compacts, a typed /compact included, a stop is already under way, or the chat changed during the request; the request stops no turn of the chat, though a scheduled or channel run in the chat can already be stopped. The list shows whether the message still waits. Retry-After says when to send it again. chat_read_only: the chat shows a finished record and runs nothing. idempotency_key_in_use: the first request with this key still runs. Any other code is the dashboard's own refusal.
+     */
+    409: Error;
+    /**
+     * 413: payload_too_large. For embed-credential endpoints: no quota headers.
+     */
+    413: Error;
+    /**
+     * 415: unsupported_content_encoding, the body is compressed. Nothing was changed.
+     */
+    415: Error;
+    /**
+     * 422: capability_unavailable, idempotency_key_reused. For embed-credential endpoints: no quota headers.
+     */
+    422: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers.
+     */
+    503: Error;
+};
+
+export type RunQueuedChatMessageError = RunQueuedChatMessageErrors[keyof RunQueuedChatMessageErrors];
+
+export type RunQueuedChatMessageResponses = {
+    /**
+     * The message was moved to the front. status says what became of it.
+     */
+    202: ChatMessage;
+};
+
+export type RunQueuedChatMessageResponse = RunQueuedChatMessageResponses[keyof RunQueuedChatMessageResponses];
+
+export type ReopenChatData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The id GET /v1/crew/chats gave the chat while it was open.
+         */
+        chat_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/chats/{chat_id}/reopen';
+};
+
+export type ReopenChatErrors = {
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    401: Error;
+    /**
+     * 403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found, idempotency_result_gone (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    404: Error;
+    /**
+     * 409: chat_busy, the chat is being closed, reopened or deleted by another request, or an open workflow result tab shows it, until that tab is closed; try again after Retry-After seconds. chat_not_reopenable, the dashboard refuses to open it, such as a Bot's chat whose Bot is gone; a retry gets the same answer.
+     */
+    409: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    503: Error;
+};
+
+export type ReopenChatError = ReopenChatErrors[keyof ReopenChatErrors];
+
+export type ReopenChatResponses = {
+    /**
+     * Success
+     */
+    200: ChatReopened;
+};
+
+export type ReopenChatResponse = ReopenChatResponses[keyof ReopenChatResponses];
 
 export type GetChatStreamData = {
     body?: never;
@@ -5702,6 +7182,272 @@ export type GetGrantResponses = {
 
 export type GetGrantResponse = GetGrantResponses[keyof GetGrantResponses];
 
+export type ListInboundWebhooksData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/v1/crew/inbound-webhooks';
+};
+
+export type ListInboundWebhooksErrors = {
+    /**
+     * 401: invalid_token, token_revoked, stale_session_reauth.
+     */
+    401: Error;
+    /**
+     * 403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller. lts_gate_closed, an LTS build whose Kiro sign-in was lost while it runs.
+     */
+    403: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type ListInboundWebhooksError = ListInboundWebhooksErrors[keyof ListInboundWebhooksErrors];
+
+export type ListInboundWebhooksResponses = {
+    /**
+     * Every inbound webhook, oldest first, on one page.
+     */
+    200: InboundWebhookList;
+};
+
+export type ListInboundWebhooksResponse = ListInboundWebhooksResponses[keyof ListInboundWebhooksResponses];
+
+export type CreateInboundWebhookData = {
+    body: CreateInboundWebhookRequest;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+        /**
+         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart, unless the route's own description says otherwise. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key. Amendment, 2026-12-28, accepted by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/61685#issuecomment-8192011656: (12) An app's access is judged again as its kept result leaves: a refusal leaves the result kept, and the same key answers it once access is back.
+         */
+        'Idempotency-Key'?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/v1/crew/inbound-webhooks';
+};
+
+export type CreateInboundWebhookErrors = {
+    /**
+     * 400: invalid_request, for a missing or unknown field, a label, target or instruction that is not valid, an agent that is a Bot in a target of kind new, or an Idempotency-Key that is not valid. Nothing was created.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, stale_session_reauth.
+     */
+    401: Error;
+    /**
+     * 403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller. lts_gate_closed, an LTS build whose Kiro sign-in was lost while it runs. inbound_webhook_limit_reached, this Kiro Crew keeps the most webhook tokens it can; a delete makes room.
+     */
+    403: Error;
+    /**
+     * 404: not_found, the target names no chat, Bot or agent the owner has. idempotency_result_gone, the first request with this key ran; its answer held secrets, so it is not kept. Nothing was created by this request.
+     */
+    404: Error;
+    /**
+     * 409: idempotency_key_in_use, the first request with this key still runs.
+     */
+    409: Error;
+    /**
+     * 413: payload_too_large. For embed-credential endpoints: no quota headers.
+     */
+    413: Error;
+    /**
+     * 415: unsupported_media_type, the Content-Type of a body is not JSON.
+     */
+    415: Error;
+    /**
+     * 422: idempotency_key_reused, the same key with a different request.
+     */
+    422: Error;
+    /**
+     * 429: rate_limited, too many Idempotency-Key results are kept for this caller. Nothing was changed.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers.
+     */
+    503: Error;
+};
+
+export type CreateInboundWebhookError = CreateInboundWebhookErrors[keyof CreateInboundWebhookErrors];
+
+export type CreateInboundWebhookResponses = {
+    /**
+     * The inbound webhook was created. This answer alone holds its token and its signing secret.
+     */
+    201: InboundWebhookSecrets;
+};
+
+export type CreateInboundWebhookResponse = CreateInboundWebhookResponses[keyof CreateInboundWebhookResponses];
+
+export type DeleteInboundWebhookData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * A wht_ id from GET /v1/crew/inbound-webhooks.
+         */
+        webhook_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/inbound-webhooks/{webhook_id}';
+};
+
+export type DeleteInboundWebhookErrors = {
+    /**
+     * 401: invalid_token, token_revoked, stale_session_reauth.
+     */
+    401: Error;
+    /**
+     * 403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller. lts_gate_closed, an LTS build whose Kiro sign-in was lost while it runs.
+     */
+    403: Error;
+    /**
+     * 404: not_found, no inbound webhook has this id.
+     */
+    404: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers.
+     */
+    503: Error;
+};
+
+export type DeleteInboundWebhookError = DeleteInboundWebhookErrors[keyof DeleteInboundWebhookErrors];
+
+export type DeleteInboundWebhookResponses = {
+    /**
+     * The inbound webhook was deleted.
+     */
+    200: Deleted;
+};
+
+export type DeleteInboundWebhookResponse = DeleteInboundWebhookResponses[keyof DeleteInboundWebhookResponses];
+
+export type RotateInboundWebhookData = {
+    body?: RotateInboundWebhookRequest;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+        /**
+         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart, unless the route's own description says otherwise. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key. Amendment, 2026-12-28, accepted by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/61685#issuecomment-8192011656: (12) An app's access is judged again as its kept result leaves: a refusal leaves the result kept, and the same key answers it once access is back.
+         */
+        'Idempotency-Key'?: string;
+    };
+    path: {
+        /**
+         * A wht_ id from GET /v1/crew/inbound-webhooks.
+         */
+        webhook_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/inbound-webhooks/{webhook_id}/rotate';
+};
+
+export type RotateInboundWebhookErrors = {
+    /**
+     * 400: invalid_request, for an unknown field, an overlap_seconds that is not a whole number from 0 to 3600, or an Idempotency-Key that is not valid. Nothing was changed.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, stale_session_reauth.
+     */
+    401: Error;
+    /**
+     * 403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller. lts_gate_closed, an LTS build whose Kiro sign-in was lost while it runs.
+     */
+    403: Error;
+    /**
+     * 404: not_found, no inbound webhook has this id. idempotency_result_gone, the first request with this key ran; its answer held secrets, so it is not kept. Nothing was changed by this request.
+     */
+    404: Error;
+    /**
+     * 409: inbound_webhook_expired, its expires_at has passed: delete it and make another. idempotency_key_in_use, the first request with this key still runs. Nothing was changed by this request.
+     */
+    409: Error;
+    /**
+     * 413: payload_too_large. For embed-credential endpoints: no quota headers.
+     */
+    413: Error;
+    /**
+     * 415: unsupported_media_type, the Content-Type of a body is not JSON.
+     */
+    415: Error;
+    /**
+     * 422: idempotency_key_reused, the same key with a different request.
+     */
+    422: Error;
+    /**
+     * 429: rate_limited, too many Idempotency-Key results are kept for this caller. Nothing was changed.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers.
+     */
+    503: Error;
+};
+
+export type RotateInboundWebhookError = RotateInboundWebhookErrors[keyof RotateInboundWebhookErrors];
+
+export type RotateInboundWebhookResponses = {
+    /**
+     * The inbound webhook has a new token. This answer alone holds it.
+     */
+    200: InboundWebhookSecrets;
+};
+
+export type RotateInboundWebhookResponse = RotateInboundWebhookResponses[keyof RotateInboundWebhookResponses];
+
 export type GetInfoData = {
     body?: never;
     headers?: {
@@ -5765,7 +7511,7 @@ export type SearchKnowledgeData = {
          */
         'X-Request-Id'?: string;
         /**
-         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key.
+         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart, unless the route's own description says otherwise. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key. Amendment, 2026-12-28, accepted by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/61685#issuecomment-8192011656: (12) An app's access is judged again as its kept result leaves: a refusal leaves the result kept, and the same key answers it once access is back.
          */
         'Idempotency-Key'?: string;
     };
@@ -5828,7 +7574,7 @@ export type SearchMemoryData = {
          */
         'X-Request-Id'?: string;
         /**
-         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key.
+         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart, unless the route's own description says otherwise. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key. Amendment, 2026-12-28, accepted by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/61685#issuecomment-8192011656: (12) An app's access is judged again as its kept result leaves: a refusal leaves the result kept, and the same key answers it once access is back.
          */
         'Idempotency-Key'?: string;
     };
@@ -5891,7 +7637,7 @@ export type CreateNotificationData = {
          */
         'X-Request-Id'?: string;
         /**
-         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key.
+         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart, unless the route's own description says otherwise. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key. Amendment, 2026-12-28, accepted by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/61685#issuecomment-8192011656: (12) An app's access is judged again as its kept result leaves: a refusal leaves the result kept, and the same key answers it once access is back.
          */
         'Idempotency-Key'?: string;
     };
@@ -5983,13 +7729,17 @@ export type ListOwnerApprovalsErrors = {
      */
     400: Error;
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
     /**
      * 500: internal_error. For embed-credential endpoints: no quota headers.
      */
@@ -6035,17 +7785,21 @@ export type GetOwnerApprovalData = {
 
 export type GetOwnerApprovalErrors = {
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
     /**
      * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
      */
     404: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
     /**
      * 500: internal_error. For embed-credential endpoints: no quota headers.
      */
@@ -6095,11 +7849,11 @@ export type DecideOwnerApprovalErrors = {
      */
     400: Error;
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
      */
     401: Error;
     /**
-     * 403: owner_only, approval_requires_dashboard. owner_only: a caller that is not the host owner. approval_requires_dashboard: allow on a security-rule override card; deny works here
+     * 403: owner_only, approval_requires_dashboard. owner_only: a caller that is not the host owner. approval_requires_dashboard: allow on a security-rule override card; deny works here. Accepted amendment, 2026-12-22: to a remote owner credential also insufficient_scope and grant_paused
      */
     403: Error;
     /**
@@ -6110,6 +7864,10 @@ export type DecideOwnerApprovalErrors = {
      * approval_already_resolved: the approval was already answered, has expired, or its request is gone
      */
     409: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
     /**
      * 500: internal_error. For embed-credential endpoints: no quota headers.
      */
@@ -6199,11 +7957,11 @@ export type ListOwnerArtifactsData = {
 
 export type ListOwnerArtifactsErrors = {
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
 };
@@ -6256,11 +8014,11 @@ export type ListOwnerArtifactCommentsErrors = {
      */
     400: Error;
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
     /**
@@ -6308,11 +8066,11 @@ export type ListOwnerArtifactVersionsErrors = {
      */
     400: Error;
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
     /**
@@ -6351,13 +8109,17 @@ export type ListOwnerBotsData = {
 
 export type ListOwnerBotsErrors = {
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
     /**
      * 500: internal_error. For embed-credential endpoints: no quota headers.
      */
@@ -6408,11 +8170,11 @@ export type DeleteOwnerBotData = {
 
 export type DeleteOwnerBotErrors = {
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
     /**
@@ -6423,6 +8185,10 @@ export type DeleteOwnerBotErrors = {
      * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
      */
     409: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
     /**
      * 500: internal_error. For embed-credential endpoints: no quota headers.
      */
@@ -6473,11 +8239,11 @@ export type GetOwnerBotData = {
 
 export type GetOwnerBotErrors = {
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
     /**
@@ -6488,6 +8254,10 @@ export type GetOwnerBotErrors = {
      * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
      */
     409: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
     /**
      * 500: internal_error. For embed-credential endpoints: no quota headers.
      */
@@ -6542,11 +8312,11 @@ export type UpdateOwnerBotErrors = {
      */
     400: Error;
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
     /**
@@ -6557,6 +8327,10 @@ export type UpdateOwnerBotErrors = {
      * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
      */
     409: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
     /**
      * 500: internal_error. For embed-credential endpoints: no quota headers.
      */
@@ -6606,17 +8380,21 @@ export type CreateOwnerBotErrors = {
      */
     400: Error;
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
     /**
      * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
      */
     409: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
     /**
      * 500: internal_error. For embed-credential endpoints: no quota headers.
      */
@@ -6675,11 +8453,11 @@ export type CreateOwnerBotAvatarErrors = {
      */
     400: Error;
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
     /**
@@ -6748,17 +8526,21 @@ export type GetOwnerBotGoalsErrors = {
      */
     400: Error;
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
     /**
      * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
      */
     404: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
     /**
      * 500: internal_error. For embed-credential endpoints: no quota headers.
      */
@@ -6817,11 +8599,11 @@ export type DeleteOwnerBotGoalErrors = {
      */
     400: Error;
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
     /**
@@ -6885,11 +8667,11 @@ export type CancelOwnerBotGoalRemovalErrors = {
      */
     400: Error;
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
     /**
@@ -6953,11 +8735,11 @@ export type UpdateOwnerBotKeyResultsErrors = {
      */
     400: Error;
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
     /**
@@ -7030,11 +8812,11 @@ export type DeleteOwnerBotKeyResultErrors = {
      */
     400: Error;
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
     /**
@@ -7098,11 +8880,11 @@ export type CancelOwnerBotKeyResultRemovalErrors = {
      */
     400: Error;
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
     /**
@@ -7166,11 +8948,11 @@ export type UpdateOwnerBotGoalErrors = {
      */
     400: Error;
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
     /**
@@ -7206,6 +8988,541 @@ export type UpdateOwnerBotGoalResponses = {
 
 export type UpdateOwnerBotGoalResponse = UpdateOwnerBotGoalResponses[keyof UpdateOwnerBotGoalResponses];
 
+export type GetOwnerBotHealthData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+         */
+        slug: string;
+    };
+    query?: {
+        /**
+         * The Bot's exact name, the name field of the same row. Needed only when several Bots share the slug (slugs are lossy).
+         */
+        member?: string;
+    };
+    url: '/v1/crew/owner/bots/{slug}/health';
+};
+
+export type GetOwnerBotHealthErrors = {
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
+     */
+    409: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers.
+     */
+    503: Error;
+};
+
+export type GetOwnerBotHealthError = GetOwnerBotHealthErrors[keyof GetOwnerBotHealthErrors];
+
+export type GetOwnerBotHealthResponses = {
+    /**
+     * The state of the Bot's own chat
+     */
+    200: OwnerBotHealth;
+};
+
+export type GetOwnerBotHealthResponse = GetOwnerBotHealthResponses[keyof GetOwnerBotHealthResponses];
+
+export type ListOwnerBotMcpServersData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+         */
+        slug: string;
+    };
+    query?: {
+        /**
+         * The Bot's exact name, the name field of the same row. Needed only when several Bots share the slug (slugs are lossy).
+         */
+        member?: string;
+    };
+    url: '/v1/crew/owner/bots/{slug}/mcp-servers';
+};
+
+export type ListOwnerBotMcpServersErrors = {
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
+     */
+    403: Error;
+    /**
+     * 404 of GET on /v1/crew/owner/bots/{slug}/mcp-servers and the server under it: not_found. No quota headers.
+     */
+    404: Error;
+    /**
+     * 409 of GET on /v1/crew/owner/bots/{slug}/mcp-servers and the server under it: ambiguous_slug, bot_file_required, invalid_spec. No quota headers.
+     */
+    409: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503 of GET on /v1/crew/owner/bots/{slug}/mcp-servers and the server under it: instance_unavailable, prune_in_progress, capabilities_unavailable (a file could not be read, or not in time). No quota headers.
+     */
+    503: Error;
+};
+
+export type ListOwnerBotMcpServersError = ListOwnerBotMcpServersErrors[keyof ListOwnerBotMcpServersErrors];
+
+export type ListOwnerBotMcpServersResponses = {
+    /**
+     * The servers the Bot's file adds
+     */
+    200: OwnerBotMcpServerList;
+};
+
+export type ListOwnerBotMcpServersResponse = ListOwnerBotMcpServersResponses[keyof ListOwnerBotMcpServersResponses];
+
+export type CreateOwnerBotMcpServerData = {
+    body: OwnerBotMcpServerCreate;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+        /**
+         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart, unless the route's own description says otherwise. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key. Amendment, 2026-12-28, accepted by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/61685#issuecomment-8192011656: (12) An app's access is judged again as its kept result leaves: a refusal leaves the result kept, and the same key answers it once access is back.
+         */
+        'Idempotency-Key'?: string;
+    };
+    path: {
+        /**
+         * The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+         */
+        slug: string;
+    };
+    query?: {
+        /**
+         * The Bot's exact name. Needed only when several Bots share the slug.
+         */
+        member?: string;
+    };
+    url: '/v1/crew/owner/bots/{slug}/mcp-servers';
+};
+
+export type CreateOwnerBotMcpServerErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
+     */
+    403: Error;
+    /**
+     * 404 of a write under /v1/crew/owner/bots/{slug}/mcp-servers: not_found. No quota headers.
+     */
+    404: Error;
+    /**
+     * 409 of POST on /v1/crew/owner/bots/{slug}/mcp-servers: ambiguous_slug, bot_file_required, invalid_spec, stale_revision, name_taken, idempotency_key_in_use. No quota headers.
+     */
+    409: Error;
+    /**
+     * 413: payload_too_large. For embed-credential endpoints: no quota headers.
+     */
+    413: Error;
+    /**
+     * 415: unsupported_media_type. The body is not declared application/json. No quota headers.
+     */
+    415: Error;
+    /**
+     * 422: capability_unavailable, idempotency_key_reused. For embed-credential endpoints: no quota headers.
+     */
+    422: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503 of a write under /v1/crew/owner/bots/{slug}/mcp-servers: instance_unavailable, prune_in_progress, audit_unavailable (an add or a change could not be recorded; a removal never answers this), capabilities_unavailable (a file could not be read or saved; the message says what was written). No quota headers.
+     */
+    503: Error;
+};
+
+export type CreateOwnerBotMcpServerError = CreateOwnerBotMcpServerErrors[keyof CreateOwnerBotMcpServerErrors];
+
+export type CreateOwnerBotMcpServerResponses = {
+    /**
+     * The server as written
+     */
+    201: OwnerBotMcpServerWritten;
+};
+
+export type CreateOwnerBotMcpServerResponse = CreateOwnerBotMcpServerResponses[keyof CreateOwnerBotMcpServerResponses];
+
+export type DeleteOwnerBotMcpServerData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+         */
+        slug: string;
+        /**
+         * The MCP server's name, the name field of its row in GET /v1/crew/owner/bots/{slug}/mcp-servers.
+         */
+        server: string;
+    };
+    query: {
+        /**
+         * The Bot's exact name. Needed only when several Bots share the slug.
+         */
+        member?: string;
+        /**
+         * The revision the last read gave.
+         */
+        revision: string;
+    };
+    url: '/v1/crew/owner/bots/{slug}/mcp-servers/{server}';
+};
+
+export type DeleteOwnerBotMcpServerErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
+     */
+    403: Error;
+    /**
+     * 404 of a write under /v1/crew/owner/bots/{slug}/mcp-servers: not_found. No quota headers.
+     */
+    404: Error;
+    /**
+     * 409 of PATCH and DELETE on /v1/crew/owner/bots/{slug}/mcp-servers/{server}: ambiguous_slug, bot_file_required, invalid_spec, stale_revision. No quota headers.
+     */
+    409: Error;
+    /**
+     * 413: payload_too_large. For embed-credential endpoints: no quota headers.
+     */
+    413: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503 of a write under /v1/crew/owner/bots/{slug}/mcp-servers: instance_unavailable, prune_in_progress, audit_unavailable (an add or a change could not be recorded; a removal never answers this), capabilities_unavailable (a file could not be read or saved; the message says what was written). No quota headers.
+     */
+    503: Error;
+};
+
+export type DeleteOwnerBotMcpServerError = DeleteOwnerBotMcpServerErrors[keyof DeleteOwnerBotMcpServerErrors];
+
+export type DeleteOwnerBotMcpServerResponses = {
+    /**
+     * The server was removed
+     */
+    200: OwnerBotMcpServerDeleted;
+    /**
+     * The server has left the file and may still be running
+     */
+    202: OwnerBotMcpServerDeleted;
+};
+
+export type DeleteOwnerBotMcpServerResponse = DeleteOwnerBotMcpServerResponses[keyof DeleteOwnerBotMcpServerResponses];
+
+export type GetOwnerBotMcpServerData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+         */
+        slug: string;
+        /**
+         * The MCP server's name, the name field of its row in GET /v1/crew/owner/bots/{slug}/mcp-servers.
+         */
+        server: string;
+    };
+    query?: {
+        /**
+         * The Bot's exact name, the name field of the same row. Needed only when several Bots share the slug (slugs are lossy).
+         */
+        member?: string;
+    };
+    url: '/v1/crew/owner/bots/{slug}/mcp-servers/{server}';
+};
+
+export type GetOwnerBotMcpServerErrors = {
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
+     */
+    403: Error;
+    /**
+     * 404 of GET on /v1/crew/owner/bots/{slug}/mcp-servers and the server under it: not_found. No quota headers.
+     */
+    404: Error;
+    /**
+     * 409 of GET on /v1/crew/owner/bots/{slug}/mcp-servers and the server under it: ambiguous_slug, bot_file_required, invalid_spec. No quota headers.
+     */
+    409: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503 of GET on /v1/crew/owner/bots/{slug}/mcp-servers and the server under it: instance_unavailable, prune_in_progress, capabilities_unavailable (a file could not be read, or not in time). No quota headers.
+     */
+    503: Error;
+};
+
+export type GetOwnerBotMcpServerError = GetOwnerBotMcpServerErrors[keyof GetOwnerBotMcpServerErrors];
+
+export type GetOwnerBotMcpServerResponses = {
+    /**
+     * The server
+     */
+    200: OwnerBotMcpServer;
+};
+
+export type GetOwnerBotMcpServerResponse = GetOwnerBotMcpServerResponses[keyof GetOwnerBotMcpServerResponses];
+
+export type UpdateOwnerBotMcpServerData = {
+    body: OwnerBotMcpServerUpdate;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+         */
+        slug: string;
+        /**
+         * The MCP server's name, the name field of its row in GET /v1/crew/owner/bots/{slug}/mcp-servers.
+         */
+        server: string;
+    };
+    query?: {
+        /**
+         * The Bot's exact name. Needed only when several Bots share the slug.
+         */
+        member?: string;
+    };
+    url: '/v1/crew/owner/bots/{slug}/mcp-servers/{server}';
+};
+
+export type UpdateOwnerBotMcpServerErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
+     */
+    403: Error;
+    /**
+     * 404 of a write under /v1/crew/owner/bots/{slug}/mcp-servers: not_found. No quota headers.
+     */
+    404: Error;
+    /**
+     * 409 of PATCH and DELETE on /v1/crew/owner/bots/{slug}/mcp-servers/{server}: ambiguous_slug, bot_file_required, invalid_spec, stale_revision. No quota headers.
+     */
+    409: Error;
+    /**
+     * 413: payload_too_large. For embed-credential endpoints: no quota headers.
+     */
+    413: Error;
+    /**
+     * 415: unsupported_media_type. The body is not declared application/json. No quota headers.
+     */
+    415: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503 of a write under /v1/crew/owner/bots/{slug}/mcp-servers: instance_unavailable, prune_in_progress, audit_unavailable (an add or a change could not be recorded; a removal never answers this), capabilities_unavailable (a file could not be read or saved; the message says what was written). No quota headers.
+     */
+    503: Error;
+};
+
+export type UpdateOwnerBotMcpServerError = UpdateOwnerBotMcpServerErrors[keyof UpdateOwnerBotMcpServerErrors];
+
+export type UpdateOwnerBotMcpServerResponses = {
+    /**
+     * The server as written
+     */
+    200: OwnerBotMcpServerWritten;
+};
+
+export type UpdateOwnerBotMcpServerResponse = UpdateOwnerBotMcpServerResponses[keyof UpdateOwnerBotMcpServerResponses];
+
+export type CreateOwnerBotRestartData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+        /**
+         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart, unless the route's own description says otherwise. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key. Amendment, 2026-12-28, accepted by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/61685#issuecomment-8192011656: (12) An app's access is judged again as its kept result leaves: a refusal leaves the result kept, and the same key answers it once access is back.
+         */
+        'Idempotency-Key'?: string;
+    };
+    path: {
+        /**
+         * The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+         */
+        slug: string;
+    };
+    query?: {
+        /**
+         * The Bot's exact name, the name field of the same row. Needed only when several Bots share the slug (slugs are lossy).
+         */
+        member?: string;
+    };
+    url: '/v1/crew/owner/bots/{slug}/restart';
+};
+
+export type CreateOwnerBotRestartErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
+     */
+    409: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers.
+     */
+    503: Error;
+};
+
+export type CreateOwnerBotRestartError = CreateOwnerBotRestartErrors[keyof CreateOwnerBotRestartErrors];
+
+export type CreateOwnerBotRestartResponses = {
+    /**
+     * The turn, if one ran, was stopped and the chat's old engine was ended or left
+     */
+    200: OwnerBotRestart;
+};
+
+export type CreateOwnerBotRestartResponse = CreateOwnerBotRestartResponses[keyof CreateOwnerBotRestartResponses];
+
 export type CreateOwnerBotWakeData = {
     body: BotWakeRequest;
     headers?: {
@@ -7218,7 +9535,7 @@ export type CreateOwnerBotWakeData = {
          */
         'X-Request-Id'?: string;
         /**
-         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key.
+         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart, unless the route's own description says otherwise. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key. Amendment, 2026-12-28, accepted by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/61685#issuecomment-8192011656: (12) An app's access is judged again as its kept result leaves: a refusal leaves the result kept, and the same key answers it once access is back.
          */
         'Idempotency-Key'?: string;
     };
@@ -7243,11 +9560,11 @@ export type CreateOwnerBotWakeErrors = {
      */
     400: Error;
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
     /**
@@ -7323,11 +9640,11 @@ export type ListOwnerCardsErrors = {
      */
     400: Error;
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
     /**
@@ -7379,11 +9696,11 @@ export type DecideOwnerCardErrors = {
      */
     400: Error;
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
     /**
@@ -7419,6 +9736,275 @@ export type DecideOwnerCardResponses = {
 
 export type DecideOwnerCardResponse = DecideOwnerCardResponses[keyof DecideOwnerCardResponses];
 
+export type ListOwnerDecisionCardsData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path?: never;
+    query?: {
+        /**
+         * Start after this card id. It must be in the list.
+         */
+        after?: string;
+        limit?: number;
+    };
+    url: '/v1/crew/owner/decision-cards';
+};
+
+export type ListOwnerDecisionCardsErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
+     */
+    403: Error;
+    /**
+     * capability_unavailable: the decision_cards Feature Preview is off
+     */
+    422: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type ListOwnerDecisionCardsError = ListOwnerDecisionCardsErrors[keyof ListOwnerDecisionCardsErrors];
+
+export type ListOwnerDecisionCardsResponses = {
+    /**
+     * The open cards
+     */
+    200: OwnerDecisionCardList;
+};
+
+export type ListOwnerDecisionCardsResponse = ListOwnerDecisionCardsResponses[keyof ListOwnerDecisionCardsResponses];
+
+export type GetOwnerDecisionCardData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The card's id, the id of its row in the list.
+         */
+        card_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/owner/decision-cards/{card_id}';
+};
+
+export type GetOwnerDecisionCardErrors = {
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
+     */
+    403: Error;
+    /**
+     * decision_card_not_found: no open card has that id; a draft counts as none
+     */
+    404: Error;
+    /**
+     * decision_card_answering: the card's answer is being sent or waits in the chat's queue
+     */
+    409: Error;
+    /**
+     * capability_unavailable: the decision_cards Feature Preview is off
+     */
+    422: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type GetOwnerDecisionCardError = GetOwnerDecisionCardErrors[keyof GetOwnerDecisionCardErrors];
+
+export type GetOwnerDecisionCardResponses = {
+    /**
+     * The card
+     */
+    200: OwnerDecisionCardDetail;
+};
+
+export type GetOwnerDecisionCardResponse = GetOwnerDecisionCardResponses[keyof GetOwnerDecisionCardResponses];
+
+export type AnswerOwnerDecisionCardData = {
+    body: OwnerDecisionCardAnswer;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The card's id, the id of its row in the list.
+         */
+        card_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/owner/decision-cards/{card_id}/answer';
+};
+
+export type AnswerOwnerDecisionCardErrors = {
+    /**
+     * invalid_request: the body does not fit. decision_answer_invalid: the card has no such answer. decision_final_unconfirmed: the answer is final and confirm_final is not true. Nothing was sent and the card stays open.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
+     */
+    403: Error;
+    /**
+     * decision_card_not_found: no open card has that id; a draft counts as none
+     */
+    404: Error;
+    /**
+     * decision_card_answering: an answer to this card is being sent. decision_card_answered: the chat has another answer to it.
+     */
+    409: Error;
+    /**
+     * 413: payload_too_large. For embed-credential endpoints: no quota headers.
+     */
+    413: Error;
+    /**
+     * unsupported_media_type: the body is not declared as JSON
+     */
+    415: Error;
+    /**
+     * capability_unavailable: the decision_cards Feature Preview is off
+     */
+    422: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type AnswerOwnerDecisionCardError = AnswerOwnerDecisionCardErrors[keyof AnswerOwnerDecisionCardErrors];
+
+export type AnswerOwnerDecisionCardResponses = {
+    /**
+     * The answer is saved. It says nothing of what the Bot does with it.
+     */
+    200: OwnerDecisionCardAnswered;
+};
+
+export type AnswerOwnerDecisionCardResponse = AnswerOwnerDecisionCardResponses[keyof AnswerOwnerDecisionCardResponses];
+
+export type GetOwnerDecisionCardPictureData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The card's id, the id of its row in the list.
+         */
+        card_id: string;
+        /**
+         * A name of the card's images or answer_pictures.
+         */
+        name: string;
+    };
+    query?: never;
+    url: '/v1/crew/owner/decision-cards/{card_id}/pictures/{name}';
+};
+
+export type GetOwnerDecisionCardPictureErrors = {
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
+     */
+    403: Error;
+    /**
+     * decision_card_not_found: no open card has that id; a draft counts as none
+     */
+    404: Error;
+    /**
+     * decision_card_answering: the card's answer is being sent or waits in the chat's queue
+     */
+    409: Error;
+    /**
+     * capability_unavailable: the decision_cards Feature Preview is off
+     */
+    422: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type GetOwnerDecisionCardPictureError = GetOwnerDecisionCardPictureErrors[keyof GetOwnerDecisionCardPictureErrors];
+
+export type GetOwnerDecisionCardPictureResponses = {
+    /**
+     * The picture
+     */
+    200: Blob;
+};
+
+export type GetOwnerDecisionCardPictureResponse = GetOwnerDecisionCardPictureResponses[keyof GetOwnerDecisionCardPictureResponses];
+
 export type ListOwnerGrantRequestsData = {
     body?: never;
     headers?: {
@@ -7438,11 +10024,11 @@ export type ListOwnerGrantRequestsData = {
 
 export type ListOwnerGrantRequestsErrors = {
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
     /**
@@ -7490,11 +10076,11 @@ export type GetOwnerGrantRequestData = {
 
 export type GetOwnerGrantRequestErrors = {
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
     /**
@@ -7550,11 +10136,11 @@ export type DecideOwnerGrantRequestErrors = {
      */
     400: Error;
     /**
-     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
      */
     401: Error;
     /**
-     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
      */
     403: Error;
     /**
@@ -7656,7 +10242,7 @@ export type ListOwnerGrantsResponses = {
 export type ListOwnerGrantsResponse = ListOwnerGrantsResponses[keyof ListOwnerGrantsResponses];
 
 export type CreateOwnerEntryGrantData = {
-    body: CreateEntryGrantRequest;
+    body: CreateGrantRequest;
     headers?: {
         /**
          * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
@@ -7838,6 +10424,70 @@ export type UpdateOwnerGrantResponses = {
 
 export type UpdateOwnerGrantResponse = UpdateOwnerGrantResponses[keyof UpdateOwnerGrantResponses];
 
+export type RenewOwnerRemoteGrantData = {
+    body: RenewGrantRequest;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * grt_ id
+         */
+        grant_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/owner/grants/{grant_id}/renew';
+};
+
+export type RenewOwnerRemoteGrantErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. For embed-credential endpoints: no quota headers.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type RenewOwnerRemoteGrantError = RenewOwnerRemoteGrantErrors[keyof RenewOwnerRemoteGrantErrors];
+
+export type RenewOwnerRemoteGrantResponses = {
+    /**
+     * The grant, its client_id and its new client_secret. The secret is in this answer alone.
+     */
+    200: EntryGrantCreated;
+};
+
+export type RenewOwnerRemoteGrantResponse = RenewOwnerRemoteGrantResponses[keyof RenewOwnerRemoteGrantResponses];
+
 export type ResumeOwnerGrantData = {
     body?: never;
     headers?: {
@@ -7901,6 +10551,301 @@ export type ResumeOwnerGrantResponses = {
 };
 
 export type ResumeOwnerGrantResponse = ResumeOwnerGrantResponses[keyof ResumeOwnerGrantResponses];
+
+export type ListOwnerQuestionsData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path?: never;
+    query?: {
+        /**
+         * pending, answered, declined, expired or withdrawn. Default: pending.
+         */
+        state?: OwnerQuestionState;
+        /**
+         * Only questions of this chat, a chat_ id GET /v1/crew/chats lists. Such a read does not let a question card open.
+         */
+        chat?: string;
+        /**
+         * Start after this que_ id. It must be in the list the other parameters select.
+         */
+        after?: string;
+        limit?: number;
+    };
+    url: '/v1/crew/owner/questions';
+};
+
+export type ListOwnerQuestionsErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
+     */
+    403: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type ListOwnerQuestionsError = ListOwnerQuestionsErrors[keyof ListOwnerQuestionsErrors];
+
+export type ListOwnerQuestionsResponses = {
+    /**
+     * The questions
+     */
+    200: OwnerQuestionList;
+};
+
+export type ListOwnerQuestionsResponse = ListOwnerQuestionsResponses[keyof ListOwnerQuestionsResponses];
+
+export type GetOwnerQuestionData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * que_ id
+         */
+        question_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/owner/questions/{question_id}';
+};
+
+export type GetOwnerQuestionErrors = {
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type GetOwnerQuestionError = GetOwnerQuestionErrors[keyof GetOwnerQuestionErrors];
+
+export type GetOwnerQuestionResponses = {
+    /**
+     * The question
+     */
+    200: OwnerQuestion;
+};
+
+export type GetOwnerQuestionResponse = GetOwnerQuestionResponses[keyof GetOwnerQuestionResponses];
+
+export type AnswerOwnerQuestionData = {
+    body: OwnerQuestionAnswer;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * que_ id
+         */
+        question_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/owner/questions/{question_id}/answer';
+};
+
+export type AnswerOwnerQuestionErrors = {
+    /**
+     * 400: invalid_request, invalid_answer. invalid_answer: the answer does not fit the question; it goes on waiting for another one, and the message names the field and never its value.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * question_already_resolved: the question was answered, declined, expired or withdrawn before; the error carries state and, when there is one, ended_reason
+     */
+    409: Error;
+    /**
+     * 413: payload_too_large. For embed-credential endpoints: no quota headers.
+     */
+    413: Error;
+    /**
+     * 415: unsupported_media_type, the Content-Type of the body is not JSON. A compressed body is unsupported_content_encoding. It is refused before the route, so its answer is not this error object: the code is at the top level, and the two headers are absent. Either way the question goes on waiting.
+     */
+    415: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type AnswerOwnerQuestionError = AnswerOwnerQuestionErrors[keyof AnswerOwnerQuestionErrors];
+
+export type AnswerOwnerQuestionResponses = {
+    /**
+     * The question after the answer
+     */
+    200: OwnerQuestion;
+};
+
+export type AnswerOwnerQuestionResponse = AnswerOwnerQuestionResponses[keyof AnswerOwnerQuestionResponses];
+
+export type GetOwnerSettingsData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/v1/crew/owner/settings';
+};
+
+export type GetOwnerSettingsErrors = {
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
+     */
+    401: Error;
+    /**
+     * owner_only: the caller is not the host owner; lts_gate_closed: an LTS build is locked until its owner signs in to Kiro
+     */
+    403: Error;
+    /**
+     * config_unreadable: config.json could not be read as settings; internal_error: the gateway could not answer
+     */
+    500: Error;
+    /**
+     * audit_unavailable: the security event log cannot start; instance_unavailable: the crew is offline
+     */
+    503: Error;
+};
+
+export type GetOwnerSettingsError = GetOwnerSettingsErrors[keyof GetOwnerSettingsErrors];
+
+export type GetOwnerSettingsResponses = {
+    /**
+     * Every setting on the list, and the version a change must send
+     */
+    200: OwnerSettings;
+};
+
+export type GetOwnerSettingsResponse = GetOwnerSettingsResponses[keyof GetOwnerSettingsResponses];
+
+export type UpdateOwnerSettingsData = {
+    body: OwnerSettingsUpdate;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/v1/crew/owner/settings';
+};
+
+export type UpdateOwnerSettingsErrors = {
+    /**
+     * invalid_request: the body or a value is not valid; setting_not_available: a setting that is not on the list. param names the field or the setting. Nothing was saved
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
+     */
+    401: Error;
+    /**
+     * owner_only: the caller is not the host owner; locked_by_policy: this machine's policy does not allow the value, or this build fixes the setting; lts_gate_closed: an LTS build is locked until its owner signs in to Kiro. Nothing was saved
+     */
+    403: Error;
+    /**
+     * settings_changed: a setting on the list changed since the version sent; config_overlay_owned: config.local.json decides this setting and would override the saved value; acp_backend_sandbox_refused: the harness cannot start in this machine's sandbox; file_pending_review: the save waits on an edit of the settings file the owner has not reviewed. Nothing was saved
+     */
+    409: Error;
+    /**
+     * config_unreadable: config.json could not be read as settings, before the save or, when the message says the settings were saved, after it; config_write_failed: the save failed and nothing was saved; internal_error: the gateway could not answer; read the settings again to see what is saved
+     */
+    500: Error;
+    /**
+     * audit_unavailable: the change could not be recorded, so nothing was saved; setup_marker_write_failed: the settings were saved, but the record that first setup is complete was not; prune_in_progress: the Bot roster is being tidied, retry later; instance_unavailable: the crew is offline
+     */
+    503: Error;
+};
+
+export type UpdateOwnerSettingsError = UpdateOwnerSettingsErrors[keyof UpdateOwnerSettingsErrors];
+
+export type UpdateOwnerSettingsResponses = {
+    /**
+     * Every setting on the list after the change, and the new version
+     */
+    200: OwnerSettings;
+};
+
+export type UpdateOwnerSettingsResponse = UpdateOwnerSettingsResponses[keyof UpdateOwnerSettingsResponses];
 
 export type ListSchedulesData = {
     body?: never;
@@ -7975,7 +10920,7 @@ export type CreateScheduleData = {
          */
         'X-Request-Id'?: string;
         /**
-         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key.
+         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart, unless the route's own description says otherwise. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key. Amendment, 2026-12-28, accepted by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/61685#issuecomment-8192011656: (12) An app's access is judged again as its kept result leaves: a refusal leaves the result kept, and the same key answers it once access is back.
          */
         'Idempotency-Key'?: string;
     };
@@ -8170,7 +11115,7 @@ export type RunScheduleData = {
          */
         'X-Request-Id'?: string;
         /**
-         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key.
+         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart, unless the route's own description says otherwise. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key. Amendment, 2026-12-28, accepted by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/61685#issuecomment-8192011656: (12) An app's access is judged again as its kept result leaves: a refusal leaves the result kept, and the same key answers it once access is back.
          */
         'Idempotency-Key'?: string;
     };
@@ -8362,7 +11307,7 @@ export type CreateWorkflowRunData = {
          */
         'X-Request-Id'?: string;
         /**
-         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key.
+         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart, unless the route's own description says otherwise. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key. Amendment, 2026-12-28, accepted by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/61685#issuecomment-8192011656: (12) An app's access is judged again as its kept result leaves: a refusal leaves the result kept, and the same key answers it once access is back.
          */
         'Idempotency-Key'?: string;
     };
@@ -8497,7 +11442,7 @@ export type CancelWorkflowRunData = {
          */
         'X-Request-Id'?: string;
         /**
-         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key.
+         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart, unless the route's own description says otherwise. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key. Amendment, 2026-12-28, accepted by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/61685#issuecomment-8192011656: (12) An app's access is judged again as its kept result leaves: a refusal leaves the result kept, and the same key answers it once access is back.
          */
         'Idempotency-Key'?: string;
     };
@@ -8561,7 +11506,7 @@ export type CreateFileData = {
          */
         'X-Request-Id'?: string;
         /**
-         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key.
+         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart, unless the route's own description says otherwise. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key. Amendment, 2026-12-28, accepted by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/61685#issuecomment-8192011656: (12) An app's access is judged again as its kept result leaves: a refusal leaves the result kept, and the same key answers it once access is back.
          */
         'Idempotency-Key'?: string;
     };
@@ -8739,7 +11684,7 @@ export type CreateResponseData = {
          */
         'X-Request-Id'?: string;
         /**
-         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key.
+         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart, unless the route's own description says otherwise. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key. Amendment, 2026-12-28, accepted by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/61685#issuecomment-8192011656: (12) An app's access is judged again as its kept result leaves: a refusal leaves the result kept, and the same key answers it once access is back.
          */
         'Idempotency-Key'?: string;
     };
@@ -8887,7 +11832,7 @@ export type CancelResponseData = {
          */
         'X-Request-Id'?: string;
         /**
-         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key.
+         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart, unless the route's own description says otherwise. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key. Amendment, 2026-12-28, accepted by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/61685#issuecomment-8192011656: (12) An app's access is judged again as its kept result leaves: a refusal leaves the result kept, and the same key answers it once access is back.
          */
         'Idempotency-Key'?: string;
     };

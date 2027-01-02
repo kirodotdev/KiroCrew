@@ -153,7 +153,7 @@ describe('WhereYouLeftOffRow', () => {
     expect(rowText()).toBe(`${RECAP} Dismiss`)
     expect(card.getAttribute('data-tone')).toBe('info')
     expect(screen.getByRole('button', { name: 'Dismiss' })).toBeTruthy()
-    expect(api.sessionSummary).toHaveBeenCalledWith(SLOT)
+    expect(api.sessionSummary).toHaveBeenCalledWith(SLOT, expect.any(AbortSignal))
   })
 
   it.each([

@@ -1,3 +1,4 @@
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
@@ -261,6 +262,7 @@ export default function DetailView({ itemId, onBack, onEntityClick, audience = '
     },
   })
 
+  const deleteHeld = useOwnerOnlyAction('library.delete')
   const deleteMutation = useMutation({
     mutationFn: (id: string) => knowledgeApi(`/items/${id}`, { method: 'DELETE' }),
     onMutate: async (id) => {
@@ -427,7 +429,7 @@ export default function DetailView({ itemId, onBack, onEntityClick, audience = '
         {item.status === 'archived'
           ? <Btn aria-disabled={archiveMutation.isPending || undefined} aria-busy={archiveMutation.isPending || undefined} className="aria-disabled:opacity-30 aria-disabled:cursor-not-allowed" onClick={() => { if (!archiveMutation.isPending) leave(() => archiveMutation.mutate({ id: item.id, status: 'active' })) }}><RefreshCw size={12} /> {i18nT('pages.knowledge.detailView.unarchive')}</Btn>
           : <Btn aria-disabled={archiveMutation.isPending || undefined} aria-busy={archiveMutation.isPending || undefined} className="aria-disabled:opacity-30 aria-disabled:cursor-not-allowed" onClick={() => { if (!archiveMutation.isPending) leave(() => archiveMutation.mutate({ id: item.id, status: 'archived' })) }}><Archive size={12} /> {i18nT('pages.knowledge.detailView.archive')}</Btn>}
-        <Btn aria-disabled={deleteMutation.isPending || undefined} aria-busy={deleteMutation.isPending || undefined} className="aria-disabled:opacity-30 aria-disabled:cursor-not-allowed" onClick={() => { void handleDelete() }}><X size={12} /> {i18nT('pages.knowledge.detailView.delete')}</Btn>
+        <Btn disabled={deleteHeld} title={deleteHeld ? i18nT('sharedCrew.owner_only') : undefined} aria-disabled={deleteMutation.isPending || undefined} aria-busy={deleteMutation.isPending || undefined} className="aria-disabled:opacity-30 aria-disabled:cursor-not-allowed" onClick={() => { void handleDelete() }}><X size={12} /> {i18nT('pages.knowledge.detailView.delete')}</Btn>
       </div>
       {/* No hand-off while the tag field holds an unsaved draft. */}
       {actionError != null && (

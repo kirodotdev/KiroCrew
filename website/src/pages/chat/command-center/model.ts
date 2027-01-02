@@ -57,10 +57,53 @@ export interface PendingQuestion {
   /** A follow-up's reply: the stamp of the `[OPTIONS:]` reply it offers
    *  (`options_ts`), so a later choice in the same chat is another question. */
   reply_ts?: string
+  /** A question the chat's work ledger holds for the person (`standingAsks`): its inbox id,
+   *  and the item an answer names. The answer is a message to that chat. */
+  ledger_ask?: { id: string; item_id: string; title: string }
+  /** When it was asked, in seconds. */
+  ts?: number
   questions: ({ question: string; header?: string; options: ({ label: string; description?: string } & QuestionOptionBrief)[]; multiSelect?: boolean; choicesOnly?: boolean } & QuestionRecommendation)[]
   /** The asker's decision brief (`ask_question`'s `background` / `why_you`). */
   brief?: QuestionCardBrief
 }
+/** The questions *slots*' work ledgers hold for the person now. Without one whose worker runs
+ *  again (it moved on) or has a tool approval open (that approval is the item), and none for
+ *  a Crew Mode worker whose conductor is open: those are the conductor's to pass on. The
+ *  gateway's `_standing_asks`; both read `test/fixtures/inbox_person_ask_cases.json`. */
+export function standingAsks(slots: readonly ChatSlot[]): PendingQuestion[] {
+  if (!slots.some(s => s.person_asks?.length)) return []
+  const byKey = new Map(slots.map(s => [s.key, s]))
+  return slots.flatMap(s => byKey.has(crewRootOf(s)) ? [] : (s.person_asks ?? []).flatMap(ask => {
+    const worker = byKey.get(ask.worker)
+    if (!ask.what || worker?.running || worker?.pending_approval) return []
+    return [{
+      slot: s.key,
+      ts: Date.parse(ask.written_at) / 1000,
+      ledger_ask: { id: `ledger-ask:${s.key}:${ask.item_id}:${ask.written_at}`, item_id: ask.item_id, title: ask.title },
+      questions: [{
+        question: ask.what,
+        options: ask.options.map(o => ({ label: o.label, ...(o.outcome ? { consequence: o.outcome } : {}) })),
+        ...(ask.pick ? { recommended: ask.pick } : {}), ...(ask.pick && ask.pick_why ? { recommended_reason: ask.pick_why } : {}),
+      }],
+      ...(ask.why ? { brief: { why_you: ask.why } } : {}),
+    }]
+  }))
+}
+
+/** Whether a reply's *offered* choices are *q*'s own: a conductor ends the reply that passes
+ *  a question on with the same labels, and one wait is one item. */
+export function sameAsk(q: PendingQuestion, offered: readonly string[]): boolean {
+  const labels = q.questions[0]?.options.map(o => o.label) ?? []
+  return labels.length > 0 && offered.length > 0 && (labels.every(l => offered.includes(l)) || offered.every(o => labels.includes(o)))
+}
+
+/** The ids that take recorded question *q* off the inbox: its own, then the reply of its chat
+ *  *s* that passes it on now, so that reply does not come back as an item of its own. */
+export function askWaitIds(q: PendingQuestion & { ledger_ask: { id: string } }, s: ChatSlot | undefined): string[] {
+  const passedOn = s && sameAsk(q, offeredReplyOptions({ ...s, queue_depth: 0 }))
+  return [q.ledger_ask.id, ...(passedOn ? [`options:${s.key}:${s.options_ts ?? ''}`] : [])]
+}
+
 /** A follow-up ask carries no agent wording; its heading is ours, translated at
  * render so a language switch reaches it without a data refresh. */
 export function questionText(question: PendingQuestion, index = 0): string {
@@ -85,6 +128,8 @@ export interface PendingApproval {
    *  catalog row: each card's warning lives on the chat's own card. */
   aws_first_use?: string
   soft_confirm?: string
+  /** "1" when Kiro's own safety check flagged the call (`SafetyFlagLine`). */
+  safety_flagged?: string
 }
 
 /** Whether the bell's inbox leaves an approval to its chat's own card: a deny-rule
@@ -121,6 +166,16 @@ export interface AttentionItem {
   /** On a Bot thread's own item (All Dashboards): a session of this Bot, which the
    *  page leaves out, waits on the person and is reached from the Bot's chat. */
   mateChat?: boolean
+  /** On an item without the request itself: Kiro's safety check flagged one of those it
+   *  stands for. */
+  safety_flagged?: string
+}
+/** Adds *item* once. A chat's one item can stand for several requests: it says that one was
+ *  flagged, whichever came first. */
+export function addOnce(items: AttentionItem[], item: AttentionItem): void {
+  const at = items.findIndex(had => had.id === item.id)
+  if (at < 0) items.push(item)
+  else if (item.safety_flagged) items[at] = { ...items[at], safety_flagged: item.safety_flagged }
 }
 /** The command an approval asks about, as the transcript would title it, with
  * hidden characters drawn as their code (`showInvisible`): it heads the card
@@ -156,6 +211,8 @@ export interface CommandCenterSources {
   subagents: Record<string, Record<string, CommandCenterAgent>>
   workflows: { run_id: string; name?: string; session_key?: string; status?: string; error?: string | null; last_log?: string; ended_at?: string | null }[]
   questions: PendingQuestion[]
+  /** The waits taken off the bell without an answer, by inbox id. */
+  dismissed?: readonly string[]
   approvals: PendingApproval[]
   work?: { items: WorkItem[]; omitted?: number }
   /** Fleet scope: `{conductor: n}` for each Crew Mode root with n workers waiting
@@ -165,6 +222,8 @@ export interface CommandCenterSources {
   /** Fleet scope: the live Bot threads with a session waiting on the person
    *  (`mateWaitingThreads`). The Bot thread then reads as needing input. */
   mateWaiting?: Readonly<Record<string, boolean>>
+  /** Fleet scope: the conductors and Bot threads of those that wait on a flagged call (`flaggedBehind`). */
+  flaggedBehind?: Readonly<Record<string, boolean>>
 }
 
 /** Whether a session that `key` opened is working right now: a Crew Mode
@@ -201,6 +260,18 @@ export function mateWaitingThreads(slots: readonly ChatSlot[]): Readonly<Record<
   return out
 }
 
+/** `{conductor or Bot thread: true}` for each with a session that waits on a call Kiro's
+ *  safety check flagged: the row that stands for the session says so. */
+export function flaggedBehind(slots: readonly ChatSlot[]): Readonly<Record<string, boolean>> {
+  const out: Record<string, boolean> = Object.create(null)
+  for (const s of slots) {
+    const asked = s.pending_approval && s.pending_approval_info
+    if (!asked || ![asked, ...(asked.more ?? [])].some(a => a.safety_flagged)) continue
+    for (const row of [crewRootOf(s), mateRootOf(s)]) if (row) out[row] = true
+  }
+  return out
+}
+
 const NO_MATE_THREADS: ReadonlySet<string> = new Set()
 
 /** What the fleet scope reads from the FULL slot set: the person's sessions
@@ -209,14 +280,16 @@ const NO_MATE_THREADS: ReadonlySet<string> = new Set()
  *  sessions of their own, each with its own approval or question, so there is no
  *  Bot-thread roll-up to add: the bell's inbox answers each one where it is
  *  listed. Crew Mode workers are left to their conductor either way. The bell also
- *  keeps a Slack chat the session list leaves out while that chat offers a choice:
+ *  keeps a Slack chat the session list leaves out while it offers a choice or its
+ *  work ledger holds a question for the person:
  *  the gateway's route lists it and the sound rings for it. */
-export function fleetSources(slots: ChatSlot[], botSessions = false): Pick<CommandCenterSources, 'slots' | 'crewWaiting' | 'mateWaiting'> {
-  const rows = botSessions ? slots.map(s => s.slack_list_hidden && s.has_options ? { ...s, slack_list_hidden: false } : s) : slots
+export function fleetSources(slots: ChatSlot[], botSessions = false): Pick<CommandCenterSources, 'slots' | 'crewWaiting' | 'mateWaiting' | 'flaggedBehind'> {
+  const rows = botSessions ? slots.map(s => s.slack_list_hidden && (s.has_options || s.person_asks?.length) ? { ...s, slack_list_hidden: false } : s) : slots
   return {
     slots: crewModeView(rows, false, botSessions ? NO_MATE_THREADS : undefined),
     crewWaiting: crewWaitingApprovals(slots),
     mateWaiting: botSessions ? undefined : mateWaitingThreads(slots),
+    flaggedBehind: flaggedBehind(slots),
   }
 }
 
@@ -309,7 +382,8 @@ function failedWorkflowState(endedAt: string | null | undefined, now: number): R
 }
 
 /** The choices an idle session's newest reply offers, or none when it is not
- *  waiting on them: the session is running or interrupted, or a queued prompt
+ *  waiting on them: the session is running, its newest turn was interrupted (a turn
+ *  cut below finished wake-ups is only Resume's), or a queued prompt
  *  may already be the answer. A command-shaped label is dropped, since sent
  *  bare it would run rather than say (see dispatchShape.ts). The one definition
  *  of the rule; the Command Center and the sidebar's needs-me card both read it. */
@@ -317,14 +391,14 @@ export function replyOptions(s: ReplySlot): string[] {
   return offeredReplyOptions(s).filter(label => !dispatchIsCommandShaped(label))
 }
 
-type ReplySlot = Pick<ChatSlot, 'has_options' | 'options' | 'running' | 'interrupted' | 'queue_depth'>
+type ReplySlot = Pick<ChatSlot, 'has_options' | 'options' | 'running' | 'interrupted' | 'interrupted_below_wakes' | 'queue_depth'>
 
 /** Every option an idle slot's last reply offers, command-shaped labels included.
  *  Whether the slot waits on the person reads this; which labels may be sent bare
  *  reads `replyOptions`. */
 export function offeredReplyOptions(s: ReplySlot): string[] {
   const offered = s.has_options ? (s.options || []).filter(Boolean) : []
-  if (!offered.length || s.running || s.interrupted || (s.queue_depth ?? 0) > 0) return []
+  if (!offered.length || s.running || (s.interrupted && !s.interrupted_below_wakes) || (s.queue_depth ?? 0) > 0) return []
   return offered
 }
 
@@ -332,13 +406,12 @@ export function buildCommandCenter(source: CommandCenterSources, now = Date.now(
   const slots = scopedSlots(source.slots, source.root)
   const keys = new Set(slots.map(s => s.key))
   const attention: AttentionItem[] = []
-  const seen = new Set<string>()
-  const addAttention = (item: AttentionItem) => {
-    if (!seen.has(item.id)) { seen.add(item.id); attention.push(item) }
-  }
+  const addAttention = (item: AttentionItem) => addOnce(attention, item)
   for (const q of source.questions) {
+    // A recorded question the person took off the bell hides no later reply of its chat.
+    if (q.ledger_ask && source.dismissed?.includes(q.ledger_ask.id)) continue
     const slot = slotKey(q.slot)
-    if (keys.has(slot)) addAttention({ id: `question:${slot}:${q.ask_id || q.card_id || slot}`, slot, kind: 'question', question: q })
+    if (keys.has(slot)) addAttention({ id: q.ledger_ask?.id ?? `question:${slot}:${q.ask_id || q.card_id || slot}`, slot, kind: 'question', question: q })
   }
   // An idle session whose newest reply ends in `[OPTIONS: ...]` is waiting on
   // the user's choice just as a question card is; the sessions board already
@@ -352,14 +425,17 @@ export function buildCommandCenter(source: CommandCenterSources, now = Date.now(
     // it says the rest are answered in the session.
     const offered = offeredReplyOptions(s)
     const labels = replyOptions(s)
-    if (!offered.length || attention.some(a => a.slot === s.key && a.kind === 'question')) continue
+    if (!offered.length || attention.some(a => a.slot === s.key && a.kind === 'question'
+      && (!a.question?.ledger_ask || sameAsk(a.question, offered)))) continue
     addAttention({ id: `options:${s.key}:${s.options_ts || ''}:${offered.join('\u0000')}`, slot: s.key, kind: 'question',
       sessionOnlyOptions: offered.length - labels.length,
       question: { slot: s.key, followUp: true, reply_ts: s.options_ts || '', questions: [{ question: '', options: labels.map(label => ({ label })) }] } })
   }
   for (const s of slots) {
-    const approval = s.pending_approval_info
-    if (s.pending_approval && approval?.request_id) {
+    const first = s.pending_approval ? s.pending_approval_info : null
+    // A session may wait on several requests: `more` holds those after the first.
+    for (const approval of first ? [first, ...(first.more ?? [])] : []) {
+      if (!approval.request_id) continue
       // An override card is answered only in its session, so it is listed as one with
       // no buttons, as the coordinator's is below.
       if (approval.origin === 'native' && approval.request_mid && approval.deny_override !== '1') {
@@ -368,12 +444,12 @@ export function buildCommandCenter(source: CommandCenterSources, now = Date.now(
         addAttention({ id: `native-approval:${s.key}:${approval.request_id}:${approval.request_mid}`, slot: s.key, kind: 'approval', native: true,
           approvalMode: effectiveApprovalMode(source.approvalMode || 'normal', s),
           approval: { id: approval.request_id, request_mid: approval.request_mid, slot: s.key, tool: approval.tool, tool_input: approval.tool_input, tool_purpose: approval.tool_purpose, ...(approval.session_allow ? { session_allow: approval.session_allow } : {}),
-            ...(approval.aws_first_use ? { aws_first_use: approval.aws_first_use } : {}), ...(approval.soft_confirm ? { soft_confirm: approval.soft_confirm } : {}) } })
+            ...(approval.aws_first_use ? { aws_first_use: approval.aws_first_use } : {}), ...(approval.soft_confirm ? { soft_confirm: approval.soft_confirm } : {}), ...(approval.safety_flagged ? { safety_flagged: approval.safety_flagged } : {}) } })
       } else if (approval.origin !== 'coordinator' || !source.approvals.some(a => a.id === approval.request_id && slotKey(a.slot || '') === s.key)) {
         // Only a proven coordinator mirror is deduplicated by the inventory
         // loop below, which retains its exact raw routing slot. Otherwise the
         // host session is the only safe action, including legacy snapshots.
-        addAttention({ id: `session-approval:${s.key}`, slot: s.key, kind: 'approval',
+        addAttention({ id: `session-approval:${s.key}`, slot: s.key, kind: 'approval', safety_flagged: approval.safety_flagged,
           approvalMode: effectiveApprovalMode(source.approvalMode || 'normal', s) })
       }
     }
@@ -385,17 +461,17 @@ export function buildCommandCenter(source: CommandCenterSources, now = Date.now(
     // request must not reconcile onto a card whose decision already landed.
     // An override card is answered only in its session (Allow once / for this
     // session / Reject), so it is listed as one with no buttons here.
-    if (keys.has(slot) && approval.deny_override_rule) addAttention({ id: `session-approval:${slot}`, slot, kind: 'approval',
+    if (keys.has(slot) && approval.deny_override_rule) addAttention({ id: `session-approval:${slot}`, slot, kind: 'approval', safety_flagged: approval.safety_flagged,
       approvalMode: effectiveApprovalMode(source.approvalMode || 'normal', slots.find(s => s.key === slot)) })
     else if (keys.has(slot)) addAttention({ id: `approval:${slot}:${approval.id}:${approval.instance || ''}`, slot, kind: 'approval', native: false, approval,
       approvalMode: effectiveApprovalMode(source.approvalMode || 'normal', slots.find(s => s.key === slot)) })
   }
   for (const s of slots) {
     if (s.pending_approval && !attention.some(a => a.slot === s.key && a.kind === 'approval')) {
-      addAttention({ id: `session-approval:${s.key}`, slot: s.key, kind: 'approval',
+      addAttention({ id: `session-approval:${s.key}`, slot: s.key, kind: 'approval', safety_flagged: s.pending_approval_info?.safety_flagged,
         approvalMode: effectiveApprovalMode(source.approvalMode || 'normal', s) })
     }
-    if (s.needs_input && !attention.some(a => a.slot === s.key)) {
+    if (s.needs_input && !attention.some(a => a.slot === s.key && !a.question?.ledger_ask)) {
       addAttention({ id: `session-input:${s.key}`, slot: s.key, kind: 'open_session' })
     }
   }
@@ -411,13 +487,14 @@ export function buildCommandCenter(source: CommandCenterSources, now = Date.now(
     }
   }
   const crewWaiting = source.crewWaiting || {}
+  const flagOf = (s: ChatSlot) => source.flaggedBehind?.[s.key] ? '1' : undefined
   for (const s of slots) {
     const count = crewWaiting[s.key] ?? 0
-    if (count > 0) addAttention({ id: `crew-approval:${s.key}`, slot: s.key, kind: 'approval', crewCard: s.key, crewCount: count })
+    if (count > 0) addAttention({ id: `crew-approval:${s.key}`, slot: s.key, kind: 'approval', crewCard: s.key, crewCount: count, safety_flagged: flagOf(s) })
   }
   const mateWaiting = source.mateWaiting || {}
   for (const s of slots) {
-    if (mateWaiting[s.key]) addAttention({ id: `mate-waiting:${s.key}`, slot: s.key, kind: 'open_session', mateChat: true })
+    if (mateWaiting[s.key]) addAttention({ id: `mate-waiting:${s.key}`, slot: s.key, kind: 'open_session', mateChat: true, safety_flagged: flagOf(s) })
   }
   // A turn can be idle while delegated work is active, or while a queued
   // message waits to run; those slot flags keep the session running.

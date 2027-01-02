@@ -13,13 +13,13 @@ and where the seams are. Read it before moving files or adding cross-boundary ca
 | Root | What lives there |
 |---|---|
 | `website/src/apps/mochi/` (here) | The windows: window entry HTML + React, bridges, vendored original renderer |
-| `website/electron/mochi/` + `website/electron/mochi-session-token.js` | Electron shell layer: windows, preload, instance resolution, session-token borrowing |
+| `website/electron/mochi/` | Electron shell layer: windows, preload, instance resolution |
 
-Reusable core modules do not depend on Mochi internals; the Electron `main.js`,
-`package.json` and `mochi-session-token.js` surfaces name it at explicit integration
-points, and `website/electron/test/app-window-host-independence.test.js` holds those
-rows to a list that only shrinks. The windows' strings are the `apps.mochi` i18n
-subtree. Search `website/src`, `website/electron` and `test` for `mochi` rather than
+Reusable core modules do not depend on Mochi internals; the Electron `main.js` and
+`package.json` surfaces name it at explicit integration points, and
+`website/electron/test/app-window-host-independence.test.js` holds those rows to a
+list that only shrinks. The windows' strings are the `apps.mochi` i18n subtree. Search
+`website/src`, `website/electron` and `test` for `mochi` rather than
 relying on a fixed count.
 
 ## Why the double `src` (`src/apps/mochi/src/renderer/...`)

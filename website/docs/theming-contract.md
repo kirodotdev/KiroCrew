@@ -448,9 +448,15 @@ be a single compound:
   ignored by the check.
 
 An `@media` block is recursed into with its wrapper preserved and its inner rules
-filtered the same way; every other at-rule is dropped. A kept rule's declaration
+filtered the same way; every other at-rule is dropped. A kept rule that nests rules
+(CSS Nesting) keeps its own declarations, and each inner rule is checked as the
+selector the browser resolves it to: `&` is the parent, and an inner selector
+without `&` is a descendant of the parent, which the no-combinator rule refuses.
+So `.topbar { &:hover { … } }` is kept and `.topbar { .other { … } }` is dropped.
+A kept rule's declaration
 body is then denylisted (`@import`, `expression()`, `javascript:`, `-moz-binding`,
-an external `url()`), both raw and after CSS escape-decoding, so an escaped token
+an external `url()`, an `image-set()` with an http(s) or protocol-relative string),
+both raw and after CSS escape-decoding, so an escaped token
 cannot hide from the scoper.
 
 **Install-time forbidden selectors.** The backend has its own, independent check.
@@ -459,14 +465,82 @@ pack outright if its `overrides.css` contains any of `iframe`, `script`,
 `[data-auth]`, `.token`, `.credential`, `#app-root`, matched case-insensitively
 against both the raw text and a comment-stripped, escape-decoded copy. The same
 module also rejects rules that could hijack the viewport or block interaction
-(`z-index` above 9999, `display:none`, `pointer-events:none`, a
-viewport-covering `position:fixed`), with an exemption for purely decorative
-`body::before` / `body::after`.
+(`z-index` above 9999 or set through `var()` or another function,
+`display:none`, `pointer-events:none`, a viewport-covering `position:fixed`: all
+four sides pinned at 0 through physical or logical insets, or a width or height of
+50 or more in a viewport unit or `%`), with an exemption for purely decorative
+`body::before` / `body::after`. It reads names and values after CSS
+escape-decoding, and reads a nesting rule's own declarations as well as its inner
+rules.
 
 The two layers are deliberately different models: install-time is a denylist that
 refuses the pack with an explainable error, and the runtime scoper is the positive
 allowlist that is the actual enforced boundary. A rule that slips past the former
 still gets dropped by the latter.
+
+## Markdown hooks
+
+> Styled by packs once `styles/markdown.css` ships (the theme Markdown styles
+> RFC, [#61340](https://github.com/kirodotdev/KiroCrew/pull/61340), phase 2).
+> Until then no pack CSS reaches them; `overrides.css` still cannot.
+
+The rendered Markdown in the **file preview** (the Markdown panel) carries the
+hooks below. They are API like the six class hooks: do not rename or drop one
+when refactoring the renderer.
+
+| Hook | What it is |
+|---|---|
+| `:scope` | the preview root, `.mc-markdown`: body size, line height, colour |
+| `h1`–`h6`, `p`, `a`, `strong`, `em`, `del`, `hr` | text |
+| `ul`, `ol`, `li`, `input[type=checkbox]` (task lists) | lists |
+| `table`, `thead`, `tbody`, `tr`, `th`, `td` | tables |
+| `blockquote` | quotes that are not callouts |
+| `code` (inline), `pre` (authored HTML only) | code; a fenced block is product chrome, styled through `overrides.css`'s `.code-block` |
+| `img`, `figure`, `figcaption` | images |
+| `.mc-callout`, `.mc-callout-note` / `-tip` / `-important` / `-warning` / `-caution` | a callout and its kind |
+| `.mc-callout-title`, `.mc-callout-icon`, `.mc-callout-body` | a callout's parts |
+| `.mc-md-footnotes` | the footnote list: `rehypeMarkdownHooks` adds it to the footnote `<section>` that `remark-gfm` emits, after the sanitizer |
+
+Where they come from (`components/markdown/themeHooks.ts`):
+
+- **`mc-markdown`** is on the root of `MarkdownRenderer` only when its
+  `themeScope` prop is set, and only `MarkdownPanel` sets it (through
+  `ContentRenderer`). A chat reply and an artifact (`ArtifactBody`) never carry
+  it. The root sits inside a product-owned `<div class="mc-md-frame">`, which is
+  outside the scope.
+- **`mc-md-chrome`** marks the root of every product control drawn inside a
+  rendered document: code, diff, Mermaid, PlantUML and Excalidraw blocks, path,
+  session, folder and reference chips, link cards and chips, image and media
+  controls, the table copy row and column grips (not the table), the quote's
+  copy and jump buttons (not the quote), widgets, and the credential and
+  blocked-link chips. A pack rule will stop at it. The product rule in
+  `styles/markdown-hooks.css` gives every chrome root inside the preview its own
+  inherited text properties and `position: relative; z-index: 1`, at zero
+  specificity (`:where()`), so a chrome root's own utilities, an `absolute`
+  included, still win.
+- **Both scope classes are reserved.** `rehypeSanitize` strips `mc-markdown` and
+  `mc-md-chrome` from authored HTML on every surface (`keepInFlow`), and
+  `stripReservedClasses` (`mermaidSanitize.ts`) strips them from a rendered
+  Mermaid diagram, where a `classDef` name becomes a node class. Content can
+  neither open a scope root nor mark itself as chrome. Callout classes are not
+  reserved: an authored box that looks like a callout is only formatting.
+- **Callouts** come from GFM alert syntax (`remarkGfmAlerts`, in the shared
+  `REMARK_BASE_PLUGINS`), so they render in chat replies, artifacts and the
+  rich-text copy too; only pack styling is preview-only. A blockquote whose
+  first line is exactly `[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]` or
+  `[!CAUTION]` (any case) becomes
+
+  ```html
+  <div class="mc-callout mc-callout-note" role="note">
+    <p class="mc-callout-title"><span class="mc-callout-icon" aria-hidden="true">…</span>Note</p>
+    <div class="mc-callout-body">…</div>
+  </div>
+  ```
+
+  The title is the localized kind name and the icon a `lucide-react` glyph. Any
+  other `[!word]` stays a blockquote. The default look reads theme variables
+  only (`styles/markdown-hooks.css`). The Markdown source is unchanged: a copied
+  quote and every channel keep the `[!NOTE]` line as written.
 
 ## Chat loader
 

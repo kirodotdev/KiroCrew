@@ -15,6 +15,11 @@ from collections.abc import Callable
 
 from aiohttp import web
 
+from kiro_crew.dashboard.external_turns import (
+    EXTERNAL_TURN_CODE,
+    external_turn_active,
+    external_turn_refusal,
+)
 from kiro_crew.dashboard.handlers.cron_shared import _sel
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.messaging.link import is_channel_session_key
@@ -71,6 +76,7 @@ async def _recognize_session(
     *,
     blocks_persisted_mode: Callable[[str], bool],
     memory_route: bool = False,
+    memory_write: bool = False,
 ) -> web.Response | None:
     """Session-recognition gate shared by the lessons and memory routes.
 
@@ -93,6 +99,9 @@ async def _recognize_session(
     ``memory_route`` is passed only by the lesson, recall and memory routes: a key
     recognized only through its binding to a Bot's own store is recognized for them
     alone, and every other caller answers it ``unknown_session``, as on main.
+
+    ``memory_write`` marks a route that changes memory: it is refused while the session
+    runs a turn a webhook message opened (``external_turns``).
     """
     if not sk:
         _sel().log_api_access(
@@ -118,6 +127,15 @@ async def _recognize_session(
             resources="dashboard_ui",
         )
         return None
+    if memory_write and external_turn_active(state, sk):
+        _sel().log_api_access(
+            caller=sk,
+            operation=operation,
+            outcome="denied",
+            source="dashboard",
+            resources=EXTERNAL_TURN_CODE,
+        )
+        return external_turn_refusal()
     slot_name = sk.split(":", 1)[-1] if ":" in sk else sk
     is_subagent = sk.startswith("subagent:")
     # A child needs its live owner; neither a colliding dashboard slot nor a

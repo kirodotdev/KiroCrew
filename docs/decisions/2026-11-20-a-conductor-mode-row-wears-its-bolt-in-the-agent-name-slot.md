@@ -1,5 +1,6 @@
 # A Conductor mode Sessions row wears its bolt in the agent-name slot, not before the title
 
+Summary: A Conductor mode Sessions row shows its one coloured bolt in the first line's agent-name slot, not before the title, so every row's title lines up (supersedes the row placement of 2026-11-17).
 Decided by: Zezhen Xu (maintainer, @CrysisDeu)
 Date: 2026-11-20
 Supersedes: 2026-11-17-active-conductor-mode-uses-one-bolt.md (in part: the Sessions row's bolt "directly before the session title")

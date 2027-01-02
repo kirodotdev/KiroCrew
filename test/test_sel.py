@@ -6,9 +6,9 @@ safety, source inference, the singleton and ``_read_last_hash``. Its topic modul
 ``test_sel_edge_cases.py`` (edge cases and the async and critical write paths),
 ``test_sel_chain_hardening.py`` (HMAC key and corrupt-tail hardening),
 ``test_sel_rotation.py`` (size rotation and what races it), ``test_sel_segment_files.py``
-(segment files and the read path) and ``test_sel_redaction.py`` (metadata redaction and
-control-character escaping). The fixtures and helpers they share live in
-``sel_helpers.py``.
+(segment files and the read path), ``test_sel_redaction.py`` (metadata redaction and
+control-character escaping) and ``test_sel_mixed_key_metadata.py`` (metadata keys that are
+not text). The fixtures and helpers they share live in ``sel_helpers.py``.
 """
 
 from __future__ import annotations

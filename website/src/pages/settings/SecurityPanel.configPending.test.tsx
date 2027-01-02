@@ -33,6 +33,7 @@ vi.mock('../../api/client', async () => ({
     securityPosture: vi.fn(),
     kirocrewConfig: vi.fn(),
     tailnetStatus: vi.fn(),
+    botsMissing: vi.fn(),
     configPending: vi.fn(),
     applyConfigPending: vi.fn(),
     discardConfigPending: vi.fn(),
@@ -93,6 +94,7 @@ describe('SecurityPanel - settings files changed outside the dashboard', () => {
     mocked(api.securityPosture).mockResolvedValue({ controls: [], counts: {} })
     mocked(api.governancePolicy).mockResolvedValue({ version: null, has_policy: false, profile: null, unavailable: false, scopes: [] })
     mocked(api.kirocrewConfig).mockResolvedValue({})
+    mocked(api.botsMissing).mockResolvedValue({ loss: null })
     mocked(api.tailnetStatus).mockResolvedValue({ enabled: false, governance_pinned: false, host: '', origin: '', resolved_at: 0, state: 'off' })
   })
 

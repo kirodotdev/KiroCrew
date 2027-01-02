@@ -105,6 +105,26 @@ class TestHandlerOverlayRespectsProbeIdentity:
         assert row["tools"] == []
 
     @pytest.mark.asyncio
+    async def test_a_server_added_again_with_another_key_is_checked_again(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        """Removed and added back under its name, it does not inherit "ok"."""
+
+        def server(key: str, **answer) -> McpServerInfo:
+            return McpServerInfo(name="srv", url="https://a/mcp", headers={"X-Key": key}, **answer)
+
+        _cache_probe(server("good", status="ok", tools=["t"]))
+        cache = [{"name": "srv", "status": "ok", "tools": ["t"], "error": ""}]
+        row = server("wrong", status="outdated", tools=["t"])
+        _arrange(monkeypatch, tmp_path, [row], cache)
+        armed = _count_arms(monkeypatch)
+
+        resp = await mcp_mod.api_mcp_servers(_request(_State()))
+
+        assert _row(resp, "srv")["status"] == "outdated"
+        assert armed == [1]
+
+    @pytest.mark.asyncio
     async def test_matching_config_still_gets_the_overlay(self, monkeypatch, tmp_path) -> None:
         """The feature the overlay exists for has to survive the gate: an entry
         probed under the CURRENT config still outlives the discovery TTL."""

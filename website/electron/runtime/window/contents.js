@@ -1,5 +1,21 @@
 "use strict";
 
+// `//<host>/<share>/…` with a plain host and share name of at most 80 characters.
+const PLAIN_SHARE_RE = /^\/\/([A-Za-z0-9][A-Za-z0-9._-]{0,79})\/([A-Za-z0-9][A-Za-z0-9._$-]{0,79})(?:\/|$)/;
+
+// What the editor-link dialog asks for a share link (`sharePath` is the decoded
+// path the handler keys the choice by). It names the host and the share only
+// when both are plain names. Any other spelling (an empty or device segment
+// such as `//./UNC/…`, a space, a non-ASCII character, a longer name) gets the
+// same warning without a name, so the question never shows a name that hides
+// the host the link reaches or reads as another one.
+function shareLinkMessage(sharePath) {
+  const named = PLAIN_SHARE_RE.exec(sharePath);
+  return named
+    ? `Open a file on the network share \\\\${named[1]}\\${named[2]} in your editor? On Windows, opening it signs in to that host.`
+    : "Open a file on a network share in your editor? On Windows, opening it signs in to the share's host.";
+}
+
 function setupWindowContents(deps, win, windowBackendUrl) {
     const windowPort = (0, deps.defaultedPort)(windowBackendUrl);
     let customName = null;
@@ -317,15 +333,19 @@ function setupWindowContents(deps, win, windowBackendUrl) {
     const windowOpenHandler = (0, deps.createWindowOpenHandler)({
       openExternal: (url) => deps.shell.openExternal(url),
       getAppOrigin: () => windowBackendUrl,
-      confirmOpen: async (url) => {
+      confirmOpen: async (url, target) => {
+        const share = target ? target.share : null;
         const { response, checkboxChecked } = await deps.dialog.showMessageBox(win, {
           type: "question",
           buttons: ["Open", "Cancel"],
           defaultId: 0,
           cancelId: 1,
-          message: "Open this link in your editor?",
+          message: share ? shareLinkMessage(share) : "Open this link in your editor?",
           detail: url,
-          checkboxLabel: "Don't ask again for this machine until Kiro Crew quits",
+          // A share choice is remembered for that one path, not for the machine.
+          checkboxLabel: share
+            ? "Don't ask again for this path until Kiro Crew quits"
+            : "Don't ask again for this machine until Kiro Crew quits",
         });
         return { open: response === 0, remember: checkboxChecked === true };
       },
@@ -354,12 +374,28 @@ function setupWindowContents(deps, win, windowBackendUrl) {
       getAppOrigin: () => windowBackendUrl,
       log: deps.glog,
     });
+    // An allowed same-origin pop-out on a route runs the dashboard, so its
+    // unsaved edit has to count at Quit too (#59548). Electron gives a
+    // window.open child no preload, so it gets one of ONE setter
+    // (popout-preload.js). A blob: window (a widget's own page) gets none.
+    const popoutPreload = deps.path.join(deps.dirname, "popout-preload.js");
+    const withPopoutPreload = (result, details) => {
+      const url = details && details.url;
+      if (!result || result.action !== "allow" || typeof url !== "string" || !/^https?:/i.test(url)) return result;
+      return { ...result, overrideBrowserWindowOptions: { webPreferences: { preload: popoutPreload } } };
+    };
     const armWindowOpen = (contents, guard) => {
-      contents.setWindowOpenHandler((details) => windowOpenHandler(details, contents));
+      contents.setWindowOpenHandler((details) => withPopoutPreload(windowOpenHandler(details, contents), details));
       contents.on("will-navigate", guard);
       contents.on("will-redirect", redirectGuard);
       contents.on("did-create-window", (child, details) => {
         const openedOnBlob = typeof details?.url === "string" && details.url.startsWith("blob:");
+        // A /popout/ window runs the dashboard, composer snip included, so it is
+        // a capture surface bound to this window's origin, granted only while it
+        // shows a pop-out page. Any other child (blob:, a preview) is not.
+        if ((0, deps.isPopoutUrl)(details?.url, windowBackendUrl)) {
+          (0, deps.registerCaptureSurface)(child.webContents, windowBackendUrl, { popout: true });
+        }
         armWindowOpen(child.webContents, openedOnBlob ? blobPopoutNavigationGuard : navigationGuard);
       });
     };

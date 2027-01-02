@@ -95,9 +95,12 @@ def _read_denied_data() -> dict:
     toggle/delete pre-checks read through here off the event loop; folding that
     transient into ``{}`` would answer 404 "unknown user rule" for a rule that
     exists.
+
+    The bytes are decoded as the gate decodes them
+    (``hooks.load_denied_commands_state``): UTF-8 with or without a leading mark,
+    or UTF-16 / UTF-32 as Windows PowerShell 5.1 saves a file by default.
     """
     from kiro_crew.config import loosening_provenance
-    from kiro_crew.user_json import loads_user_json
 
     try:
         # Shows what the gate enforces: where the sandbox seals this keystone, a
@@ -109,7 +112,7 @@ def _read_denied_data() -> dict:
         )
         if content is None:
             return {}
-        loaded = loads_user_json(content.decode("utf-8"))
+        loaded = json.loads(content.decode(json.detect_encoding(content)))
         return loaded if isinstance(loaded, dict) else {}
     except OSError:
         # A read that raises is not an empty file: show what the gate enforces,
@@ -142,13 +145,19 @@ def _read_denied_strict() -> dict:
         )
         if content is None:
             return {}
-        raw = content.decode("utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
+    except OSError as exc:
         raise ConfigCorruptError(str(exc)) from exc
-    from kiro_crew.user_json import loads_user_json
-
     try:
-        loaded = loads_user_json(raw)
+        # Decoded as the gate decodes it: UTF-8 with or without a leading mark, or
+        # UTF-16 / UTF-32. Strict, so bytes that are not text still refuse the save.
+        raw = content.decode(json.detect_encoding(content))
+    except UnicodeDecodeError as exc:
+        from kiro_crew.user_json import NOT_UTF8_REASON, wide_bom_reason
+
+        reason = wide_bom_reason(content) or NOT_UTF8_REASON
+        raise ConfigCorruptError(f"denied_commands.json cannot be decoded: {reason}") from exc
+    try:
+        loaded = json.loads(raw)
     except json.JSONDecodeError as exc:
         raise ConfigCorruptError(f"denied_commands.json is not valid JSON: {exc}") from exc
     if not isinstance(loaded, dict):
@@ -1078,16 +1087,33 @@ async def api_denied_command_user_delete(request: web.Request) -> web.Response:
     if rule_id not in await _user_rule_ids_async():
         _audit(request, operation=op, outcome="denied", resources=f"{rule_id}=unknown")
         return web.json_response({"error": "unknown user rule"}, status=404)
+    from kiro_crew.dashboard.handlers import undo_identity_guard as undo_guard
+    from kiro_crew.security.deny_scope import scope_map
+
+    # A card's Undo deletes the rule only as its apply left it, read under the lock.
+    expected = undo_guard.expected_fingerprint(request)
 
     def _mutate(denied: dict) -> None:
         current = denied.get("user_added", [])
         if not isinstance(current, list):
             current = []
+        scope = scope_map(denied).get(rule_id, "")
+        if expected is not None and not any(
+            isinstance(e, dict)
+            and e.get("id") == rule_id
+            and undo_guard.denied_rule_fingerprint(e, scope) == expected
+            for e in current
+        ):
+            raise undo_guard.UndoTargetChanged(rule_id)
         denied["user_added"] = [
             e for e in current if not (isinstance(e, dict) and e.get("id") == rule_id)
         ]
 
-    err = await _apply_mutation(request, op, _mutate)
+    try:
+        err = await _apply_mutation(request, op, _mutate)
+    except undo_guard.UndoTargetChanged:
+        _audit(request, operation=op, outcome="denied", resources=f"{rule_id}=changed_since_apply")
+        return undo_guard.changed_since_apply()
     if err is not None:
         return err
     _audit(request, operation=op, outcome="ok", resources=rule_id)
@@ -1178,6 +1204,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         app_lifecycle_lock,
     )
     from kiro_crew.apps.teardown import (  # noqa: F401
+        run_on_disable,
         teardown_app_runtime,
     )
     from kiro_crew.config.loader import (  # noqa: F401

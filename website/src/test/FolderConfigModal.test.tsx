@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { lazy, Suspense } from 'react'
+import { createRoot } from 'react-dom/client'
 import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react'
 import FolderConfigModal from '../components/FolderConfigModal'
 import { ApiError } from '../api/apiError'
@@ -87,6 +89,37 @@ async function pickAgent(label: string | RegExp) {
 
 describe('FolderConfigModal', () => {
   beforeEach(() => vi.clearAllMocks())
+
+  it('has the saved values the moment it is drawn, also when it loads on first use', async () => {
+    // Rendered outside act(), as a browser does: act() would run every effect first.
+    const react = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    const before = react.IS_REACT_ACT_ENVIRONMENT
+    react.IS_REACT_ACT_ENVIRONMENT = false
+    const Lazy = lazy(() => Promise.resolve({ default: FolderConfigModal }))
+    const root = createRoot(document.createElement('div'))
+    try {
+      const firstName = new Promise<string>(resolve => {
+        const drawn = new MutationObserver(() => {
+          const name = screen.queryByTestId<HTMLInputElement>('folder-config-name')
+          if (!name) return
+          drawn.disconnect()
+          resolve(name.value)
+        })
+        drawn.observe(document.body, { childList: true, subtree: true })
+      })
+      const saved = folder('f1', { name: 'Work' })
+      root.render(
+        <Suspense fallback={null}>
+          <Lazy open mode="edit" parentId="" folder={saved} folders={[saved]} installedAgents={AGENTS}
+            onClose={vi.fn()} onSubmit={vi.fn()} onRetryTags={vi.fn()} />
+        </Suspense>,
+      )
+      expect(await firstName).toBe('Work')
+    } finally {
+      root.unmount()
+      react.IS_REACT_ACT_ENVIRONMENT = before
+    }
+  })
 
   it('offers no parent-folder input — the destination is fixed by the entry point', () => {
     open({ parentId: '' })

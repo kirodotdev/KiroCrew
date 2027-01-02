@@ -24,9 +24,8 @@ whose record replaces any earlier one under the name. Every read of the set
 owner, and the next write of the set leaves it out. A record that cannot be read names
 nothing.
 
-Only a built-in's set is read this way: a name a pin row names, or one whose shipped
-host-grants row holds an entry for its owner. A third-party app's install and update
-consent write its set themselves.
+Only a former built-in's set is read this way: a name a pin row names. A third-party
+app's install and update consent write its set themselves.
 ``unattended`` is not among them: the build before already held it for the owner, so
 its stored entry is theirs.
 """
@@ -45,17 +44,13 @@ AGENT_TOOLS = "agentTools"
 
 
 def _built_in(name: str) -> bool:
-    """Whether a pin row names app *name* or its shipped host-grants row holds an entry.
+    """Whether a pin row names app *name*.
 
     Read from wheel data alone, never from a record the app can write. A pin table that
     cannot be read could name it.
     """
-    # Deferred: the store's readers run on the MCP servers' listing path.
-    from kiro_crew.apps.builtin_host_grants import owner_held_api_entries  # noqa: PLC0415
-
-    if owner_held_api_entries(name):
-        return True
     try:
+        # Deferred: the store's readers run on the MCP servers' listing path.
         from kiro_crew.apps.builtin_adoption_pins import adoption_pin_names  # noqa: PLC0415
 
         return name in adoption_pin_names()
@@ -69,16 +64,14 @@ def _held(name: str, grants: Mapping[str, Sequence[str]]) -> dict[str, frozenset
     Every ``pods`` entry, every ``agentTools`` entry equal to a tool of the ceiling the
     wheel holds the app to (``app_agent_tools.frozen_entries``: a built-in's set stores
     those by shipping, so on a copy that is not adopted they count only once the
-    owner approves them), and every ``api`` entry its live or frozen host-grants row
-    holds (``builtin_host_grants.held_api_entries``). While the pin rows cannot be read,
-    a shipped row's entries, or with no shipped row every ``api`` entry of the app's own
-    namespace, where a frozen row's entries are (``builtin_host_grants.in_own_namespace``).
+    owner approves them), and every ``api`` entry its pin row's host grants
+    hold (``builtin_host_grants.held_api_entries``). While the pin rows cannot be read,
+    every ``api`` entry of the app's own namespace, where a frozen row's entries are (``builtin_host_grants.in_own_namespace``).
     """
     # Deferred, as the rest: only a set that holds such an entry reads them.
     from kiro_crew.apps.builtin_host_grants import (  # noqa: PLC0415
         held_api_entries,
         in_own_namespace,
-        owner_held_api_entries,
     )
     from kiro_crew.apps.pods_grant import GRANT_FAMILY as PODS  # noqa: PLC0415
 
@@ -98,7 +91,7 @@ def _held(name: str, grants: Mapping[str, Sequence[str]]) -> dict[str, frozenset
         return {}
     held_api = held_api_entries(name)
     if held_api is None:
-        held_api = owner_held_api_entries(name) or own
+        held_api = own
     held = {PODS: pods, API: own & held_api}
     if tools:
         held[AGENT_TOOLS] = tools

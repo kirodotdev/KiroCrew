@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import threading
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
@@ -16,6 +17,7 @@ import pytest
 from aiohttp import streams, web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_DEEPSEEK, ACP_BACKEND_KAS, ACP_BACKEND_KIRO
 from kiro_crew.config.loader import (
     AUTOCOMPACT_PCT_MAX,
     AUTOCOMPACT_PCT_MIN,
@@ -26,8 +28,13 @@ from kiro_crew.dashboard.chat_handlers import _autocompact_txn_lock
 from kiro_crew.dashboard.chat_persistence import _validate_autocompact_pct
 from kiro_crew.dashboard.chat_utils import slot_history_key
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot
+from kiro_crew.providers.acp import AcpProvider
 from kiro_crew.session import SessionManager
 from kiro_crew.testing.wait import async_wait_until
+
+#: The selector a slash command's backend lookup calls for a session with no
+#: positively live provider, as the dashboard's turn code binds it.
+_COMMAND_BACKEND_SELECTOR = "kiro_crew.dashboard.chat_runner.select_provider_backend"
 
 
 def _manager() -> SessionManager:
@@ -115,6 +122,8 @@ def _mock_state(slot: _ChatSlot | None = None) -> DashboardState:
     state.sessions = MagicMock()
     # No agent default unless a test sets one: the session follows the global.
     state.sessions.agent_autocompact_default.return_value = None
+    # A registered provider is alive unless a test says otherwise.
+    state.sessions.is_provider_alive = AsyncMock(return_value=True)
     state.conversation_log = MagicMock()
     return state
 
@@ -186,6 +195,108 @@ class TestAutocompactEndpoint:
             async with TestClient(TestServer(_make_app(state))) as client:
                 data = await (await client.get("/api/chat/slots/test/autocompact")).json()
         assert data["harness_managed"] == "kas"
+
+    @pytest.mark.asyncio
+    async def test_get_names_a_live_backend_that_takes_no_manual_compact(self) -> None:
+        """A live session whose backend has no ``/compact`` is named, so the
+        popover leaves its Compact control out. The provider answers for itself,
+        as it does for the turn's ``/compact`` gate."""
+        slot = _ChatSlot("test")
+        state = _mock_state(slot)
+        state.sessions.get_provider.return_value = AcpProvider(acp_backend=ACP_BACKEND_DEEPSEEK)
+        async with TestClient(TestServer(_make_app(state))) as client:
+            data = await (await client.get("/api/chat/slots/test/autocompact")).json()
+        assert data["manual_compact_unsupported"] == ACP_BACKEND_DEEPSEEK
+
+    @pytest.mark.asyncio
+    async def test_get_reports_none_for_a_live_backend_that_compacts(self) -> None:
+        slot = _ChatSlot("test")
+        state = _mock_state(slot)
+        state.sessions.get_provider.return_value = AcpProvider(acp_backend=ACP_BACKEND_KAS)
+        async with TestClient(TestServer(_make_app(state))) as client:
+            data = await (await client.get("/api/chat/slots/test/autocompact")).json()
+        assert data["manual_compact_unsupported"] is None
+
+    @pytest.mark.asyncio
+    async def test_a_dead_row_does_not_answer_for_the_next_backend(self) -> None:
+        """As the ``/compact`` gate decides: a provider that is not positively
+        alive is replaced at the next start, so the selector answers."""
+        slot = _ChatSlot("test")
+        state = _mock_state(slot)
+        state.sessions.get_provider.return_value = AcpProvider(acp_backend=ACP_BACKEND_DEEPSEEK)
+        state.sessions.is_provider_alive = AsyncMock(return_value=False)
+        with patch(_COMMAND_BACKEND_SELECTOR, return_value=ACP_BACKEND_KAS):
+            async with TestClient(TestServer(_make_app(state))) as client:
+                data = await (await client.get("/api/chat/slots/test/autocompact")).json()
+        assert data["manual_compact_unsupported"] is None
+
+    @pytest.mark.parametrize(
+        ("next_backend", "unsupported"),
+        [
+            (ACP_BACKEND_DEEPSEEK, ACP_BACKEND_DEEPSEEK),
+            (ACP_BACKEND_KAS, None),
+            (ACP_BACKEND_KIRO, None),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_get_without_a_live_session_answers_for_the_next_backend(
+        self, next_backend: str, unsupported: str | None
+    ) -> None:
+        """No live session: only a backend outside the set that takes
+        ``/compact`` is named, by the selector a slash command uses."""
+        slot = _ChatSlot("test")
+        state = _mock_state(slot)
+        state.sessions.get_provider.return_value = None
+        with patch(_COMMAND_BACKEND_SELECTOR, return_value=next_backend):
+            async with TestClient(TestServer(_make_app(state))) as client:
+                data = await (await client.get("/api/chat/slots/test/autocompact")).json()
+        assert data["manual_compact_unsupported"] == unsupported
+
+    @pytest.mark.asyncio
+    async def test_a_claude_code_provider_is_never_named(self) -> None:
+        """Claude Code compacts natively, whatever backend the selector names."""
+        slot = _ChatSlot("test")
+        state = _mock_state(slot)
+        state.sessions.get_provider.return_value = None
+        with (
+            patch("kiro_crew.config.load_memo.memoized", return_value="claude_code"),
+            patch(_COMMAND_BACKEND_SELECTOR, return_value=ACP_BACKEND_DEEPSEEK),
+        ):
+            async with TestClient(TestServer(_make_app(state))) as client:
+                data = await (await client.get("/api/chat/slots/test/autocompact")).json()
+        assert data["manual_compact_unsupported"] is None
+
+    @pytest.mark.asyncio
+    async def test_get_loads_the_config_off_the_event_loop(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """No live session: the backend lookup reads the config, in a worker thread."""
+        slot = _ChatSlot("test")
+        state = _mock_state(slot)
+        state.sessions.get_provider.return_value = None
+        cfg = KiroCrewConfig()
+        seen: list[int] = []
+
+        def _load(_cls: type, *_a: object, **_k: object) -> KiroCrewConfig:
+            seen.append(threading.get_ident())
+            return cfg
+
+        monkeypatch.setattr(KiroCrewConfig, "load", classmethod(_load))
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.get("/api/chat/slots/test/autocompact")
+            assert resp.status == 200
+        assert seen, "the config was not loaded"
+        assert threading.get_ident() not in seen, "the config was loaded on the event loop"
+
+    @pytest.mark.asyncio
+    async def test_get_without_a_resolvable_backend_claims_nothing(self) -> None:
+        slot = _ChatSlot("test")
+        state = _mock_state(slot)
+        state.sessions.get_provider.return_value = None
+        with patch(_COMMAND_BACKEND_SELECTOR, side_effect=RuntimeError("no")):
+            async with TestClient(TestServer(_make_app(state))) as client:
+                data = await (await client.get("/api/chat/slots/test/autocompact")).json()
+        assert data["manual_compact_unsupported"] is None
 
     @pytest.mark.asyncio
     async def test_post_sets_slot_and_live_session(self) -> None:
@@ -1168,6 +1279,7 @@ class TestSlotlessDeletionPreservesOverride:
         mgr.set_autocompact_pct(key, 55.0)
         state = MagicMock(spec=DashboardState)
         state._slots = {}
+        state.conversation_log = None
         state.sessions = mgr
 
         await _remove_slot_for_history_key(state, key)

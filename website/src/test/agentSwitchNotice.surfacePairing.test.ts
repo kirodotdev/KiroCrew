@@ -12,7 +12,7 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import { join, relative, sep } from 'node:path'
 
 import { clearSlotWriteFailure, reportSlotWriteFailure } from '../components/slotWriteFailure'
 import { setAgentSwitchNotice } from '../store/chatSlice'
@@ -63,12 +63,14 @@ const SILENCED: Record<string, string> = {
   setAutoCompactError: 'components/chat-input/ContextShelf.tsx',
 }
 
-/** The second kind of pairing: a silenced notice whose twin is a `role="status"` live region in
- *  the same file rendering the same value, not the toast. Each entry is the file and that value. */
+/** The second kind of pairing: a silenced notice whose twin is a `role="status"` or
+ *  `role="alert"` live region in the same file rendering the same value, not the toast. Each entry is the file and that value. */
 const SIBLING_LIVE: Record<string, string> = {
   // The top bar's offline notice; the connection dot's sr-only status span announces the cause.
   // `gatewayStatusAnnounce` is the cause, blank only while a relay Crew window's centre view speaks.
   'shell/topbar/shellHeader.tsx': 'gatewayStatusAnnounce',
+  // The update pill's failed install: the button's own name hides what is in it.
+  'components/UpdatePill.tsx': 'failure',
 }
 
 describe('nothing sets a silenced in-place error except through the helper', () => {
@@ -77,7 +79,7 @@ describe('nothing sets a silenced in-place error except through the helper', () 
     // file, so a `.ts` match is prose about the prop rather than a render.
     const found = sources
       .filter(p => p.endsWith('.tsx') && readFileSync(p, 'utf8').includes('announce={false}'))
-      .map(p => relative(SRC, p))
+      .map(p => relative(SRC, p).split(sep).join('/'))
       .sort()
     // A new consumer must be added here deliberately, and must report through
     // reportSlotWriteFailure. Silencing a notice with no floating twin would
@@ -86,10 +88,10 @@ describe('nothing sets a silenced in-place error except through the helper', () 
   })
 
   for (const [file, value] of Object.entries(SIBLING_LIVE)) {
-    it(`${file} silences only a notice whose ${value} a role="status" span already announces`, () => {
+    it(`${file} silences only a notice whose ${value} a live region already announces`, () => {
       const text = readFileSync(join(SRC, file), 'utf8')
       expect(text, `${file} lost the live region that announces ${value}`).toMatch(
-        new RegExp(`<span role="status"[^>]*>\\{${value}\\}</span>`),
+        new RegExp(`<span role="(?:status|alert)"[^>]*>\\{${value}\\}</span>`),
       )
       const silenced = [...text.matchAll(/<ErrorNotice\b[\s\S]*?\/>/g)].map(m => m[0]).filter(b => b.includes('announce={false}'))
       expect(silenced.length, `${file} has no silenced notice, so drop it from SIBLING_LIVE`).toBeGreaterThan(0)

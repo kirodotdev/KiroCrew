@@ -10,9 +10,10 @@
  *  not machinery. An MCP App is the same: every call that made one keeps a row
  *  that draws the app alone, without the tool pill. */
 import { useEffect, useState } from 'react'
-import BrowserLiveCard, { browserLiveAnchor, isBrowserToolMessage } from '../../pages/chat/BrowserLiveCard'
-import ComputerUseLiveCard, { SubagentLiveCard, isComputerUseToolMessage } from '../../pages/chat/ComputerUseLiveCard'
-import { CREWMATE_MCP_APP_ROLE, endsRunTurn, isRecoveryInjection, isTurnEnd, opensRunTurn } from '../../pages/chat/groupDisplayItems'
+import { browserLiveAnchor, isBrowserToolMessage } from '../../pages/chat/browserLiveRow'
+import { isComputerUseToolMessage } from '../../pages/chat/computerUseRow'
+import { BrowserLiveCard, ComputerUseLiveCard, SubagentLiveCard, liveCardLoading } from '../../pages/chat/lazyLiveCards'
+import { CREWMATE_MCP_APP_ROLE, endsRunTurn, isRecoveryInjection, opensRunTurn, startsNewTurnPart } from '../../pages/chat/groupDisplayItems'
 import McpAppSlot from '../../pages/chat/McpAppSlot'
 import { showsTurn } from '../../hooks/useComputerUseFrame'
 import { isAppPlacedInline, placeAppInline, useAllAppTabs } from '../../hooks/usePanelTabs'
@@ -64,6 +65,8 @@ export function filterCrewmateChatWithLiveCards(messages: ChatMessage[]): ChatMe
   const cards = CARD_KINDS.map(() => -1)
   // The desktop card of a turn a `recovery` may still take up again.
   let resumable = -1
+  // The newest browser card since the last prompt, over or not: a reply cut short ends it too.
+  let browserCard = -1
   const mark = (at: number, cardTurnOver: boolean) => { out[at] = { ...out[at], meta: { ...out[at].meta, cardTurnOver } } }
   const endTurn = (kind: number) => {
     if (cards[kind] >= 0) mark(cards[kind], true)
@@ -72,8 +75,10 @@ export function filterCrewmateChatWithLiveCards(messages: ChatMessage[]): ChatMe
   for (const m of withoutFailedWakeRetries(messages)) {
     if (opensRunTurn(m)) {
       cards.forEach((_, kind) => endTurn(kind))
-      resumable = -1
+      resumable = browserCard = -1
     }
+    // The turn goes on after a cut, and its next `browser` call has a record of its own.
+    if (startsNewTurnPart(m)) endTurn(BROWSER)
     if (isRecoveryInjection(m) && resumable >= 0 && cards[DESKTOP] < 0) {
       mark(resumable, false)
       cards[DESKTOP] = resumable
@@ -82,6 +87,10 @@ export function filterCrewmateChatWithLiveCards(messages: ChatMessage[]): ChatMe
     const kind = m.meta?.mcp_app === true ? -1 : CARD_KINDS.findIndex(k => k.isCall(m))
     if (kind >= 0) {
       if (cards[kind] < 0) {
+        if (kind === BROWSER) {
+          if (browserCard >= 0) out[browserCard] = { ...out[browserCard], meta: { ...out[browserCard].meta, cardReplaced: true } }
+          browserCard = out.length
+        }
         cards[kind] = out.length
         out.push({ ...m, role: CARD_KINDS[kind].role })
       }
@@ -90,9 +99,9 @@ export function filterCrewmateChatWithLiveCards(messages: ChatMessage[]): ChatMe
     } else if (isCrewmateChatRow(m)) {
       out.push(m)
     }
-    if (isTurnEnd(m)) endTurn(BROWSER)
     const end = endsRunTurn(m)
     if (end) {
+      endTurn(BROWSER)
       resumable = end === 'resumable' ? cards[DESKTOP] : -1
       endTurn(DESKTOP)
     }
@@ -106,11 +115,9 @@ export interface CrewmateAppHost {
   onOpenApp?: (toolCallId: string) => void
 }
 
-function CrewmateMcpApp({ message, sessionKey, viewOnly, appInPanel, onOpenApp }: CrewmateAppHost & { message: ChatMessage; sessionKey: string; viewOnly: boolean }) {
+function CrewmateMcpApp({ message, sessionKey, appInPanel, onOpenApp }: CrewmateAppHost & { message: ChatMessage; sessionKey: string }) {
   const toolCallId = message.meta?.tool_call_id as string | undefined
-  // A running app calls its server and sends to the chat with no press, so a
-  // view-only row starts none, here or in the side panel: it draws the notice.
-  const payload = useAppSelector(s => (toolCallId && !viewOnly ? s.chat.mcpApps?.[mcpAppKey(sessionKey, toolCallId)] : undefined))
+  const payload = useAppSelector(s => (toolCallId ? s.chat.mcpApps?.[mcpAppKey(sessionKey, toolCallId)] : undefined))
   // An app whose tab is open stays there when the setting goes off: drawn here too, it would run twice.
   const tabOpen = useAllAppTabs().some(tab => tab.slot === sessionKey && tab.appToolCallId === toolCallId
     && (!tab.appSpoolId || tab.appSpoolId === payload?.spool_id))
@@ -150,15 +157,13 @@ export function withAgentCardRows(messages: ChatMessage[], runs: readonly Drivin
 }
 
 /** Draws the card rows and the app rows. A card is the turn's live card while
- *  the slot runs and no later turn has started. *viewOnly*: a read-only
- *  transcript's browser card (`BrowserLiveCardProps.viewOnly`), and no running
- *  app; the Computer Use card only reads already. */
-export function crewmateLiveCardRenderers(sessionKey: string, viewOnly = false, appHost: CrewmateAppHost = {}): MessageRenderer[] {
+ *  the slot runs and no later turn has started. */
+export function crewmateLiveCardRenderers(sessionKey: string, appHost: CrewmateAppHost = {}): MessageRenderer[] {
   return [
     {
       id: CREWMATE_MCP_APP_ROLE,
       roles: [CREWMATE_MCP_APP_ROLE],
-      render: (m, ctx) => ctx.row(<CrewmateMcpApp key={sessionKey} message={m} sessionKey={sessionKey} viewOnly={viewOnly} {...appHost} />),
+      render: (m, ctx) => ctx.row(<CrewmateMcpApp key={sessionKey} message={m} sessionKey={sessionKey} {...appHost} />),
     },
     {
       id: CREWMATE_BROWSER_ROLE,
@@ -166,7 +171,10 @@ export function crewmateLiveCardRenderers(sessionKey: string, viewOnly = false, 
       render: (m, ctx) => {
         const anchor = browserLiveAnchor(m)
         const running = ctx.running && !m.meta?.cardTurnOver
-        return ctx.row(<BrowserLiveCard sessionKey={sessionKey} anchorKey={anchor.key} anchorTs={anchor.ts} running={running} viewOnly={viewOnly} />)
+        // A replaced card keeps the record it has. Time 0 fits no record, so after a reload
+        // it leaves the newest one to the card below, however close the two calls are.
+        const anchorTs = m.meta?.cardReplaced ? 0 : anchor.ts
+        return ctx.row(<BrowserLiveCard sessionKey={sessionKey} anchorKey={anchor.key} anchorTs={anchorTs} running={running} loading={running ? liveCardLoading : null} />)
       },
     },
     {
@@ -175,7 +183,7 @@ export function crewmateLiveCardRenderers(sessionKey: string, viewOnly = false, 
       render: (m, ctx) => {
         const anchor = desktopLiveAnchor(m)
         const running = ctx.running && !m.meta?.cardTurnOver
-        return ctx.row(<ComputerUseLiveCard sessionKey={sessionKey} anchorKey={anchor.key} anchorTs={anchor.ts} running={running} />)
+        return ctx.row(<ComputerUseLiveCard sessionKey={sessionKey} anchorKey={anchor.key} anchorTs={anchor.ts} running={running} loading={running ? liveCardLoading : null} />)
       },
     },
     {

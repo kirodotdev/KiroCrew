@@ -18,7 +18,8 @@ The input the key sits in decides how the value is read:
   ``*``), separator ``=`` or ``:``; ``KEY=value`` glued after a blank, ``;``, ``&``,
   ``|``, ``(``, ``,``, a quote, ``[`` or ``{``, or after ``:`` (a log line's
   ``LEVEL:logger:`` lead), an unquoted value only, which also ends at a ``:`` (after
-  PowerShell's ``$env:`` drive a quoted one too, read as after ``export``);
+  PowerShell's ``$env:`` drive a quoted one too, read as after ``export``, also with up
+  to :data:`LEAD_MAX` blanks on either side of the ``=``);
   ``KEY = value`` after a blank on a longer line; or, for a gate that reads a fixed
   shape (``aws_secret_40``, ``b64_run``), ``KEY: value`` or ``KEY=value`` anywhere on a
   line (a table cell ``| *SecretAccessKey:* ...``, a URL query, an HTML element's text
@@ -30,13 +31,16 @@ AWS-secret-alphabet characters ending the value; ``b64_run`` takes a base64 run 
 least 100 characters (padding included); ``secret_literal`` takes a written value (the
 text inside its quotes, or an unquoted word) of 6 to 512 characters that is not a
 placeholder, does not read as code and does not read as words (:func:`_literal_gate`).
-While :data:`ESCAPED_QUOTES` is set, a quoted value is read on past a quote a quoting rule
-escapes (:func:`_escaped_closes`), and on a shell line it is the value its whole shell word
-writes (:func:`_shell_word`). Only that run is replaced.
+A JSON member's value is read to the quote that closes its string, and its length is
+counted as JSON decodes it (:func:`_json_value`). While :data:`ESCAPED_QUOTES` is set, a
+quoted value is read on past a quote a quoting rule escapes (:func:`_escaped_closes`),
+and on a shell line it is the value its whole shell word writes (:func:`_shell_word`).
+Only that run is replaced.
 """
 
 from __future__ import annotations
 
+import json
 import unicodedata
 from bisect import bisect_right
 from contextvars import ContextVar
@@ -56,6 +60,7 @@ from .charsets import (
     run_start,
 )
 from .checks import is_placeholder, reads_as_example_words
+from .headers import raw_len
 from .model import PLAN_TAGS, TAIL_B64RUN, Hit
 from .table import TABLE, KnownKeyRow
 
@@ -63,7 +68,7 @@ from .table import TABLE, KnownKeyRow
 #: command cron's output, failure reason or ``notify()`` text, or the job name and reason
 #: ``cron_failure._scrubbed`` reads for a failure, auto-pause or interrupted-run notice. A
 #: quoted value is then read on past a quote its own quoting escapes. Unset, a quoted value
-#: ends at its first quote.
+#: ends at its first quote, except a JSON member's (:func:`_json_value`).
 ESCAPED_QUOTES: ContextVar[bool] = ContextVar("kirocrew_known_key_escaped_quotes", default=False)
 
 LEAD_MAX = 64
@@ -85,6 +90,16 @@ _ELIDED_VENDOR_PREFIXES = frozenset(
     if len(p) >= 3  # a one- or two-character prefix (``M``, ``AC``, a digit) names no vendor
 )
 LITERAL_MAX = 512
+# The most characters a JSON member's value of :data:`LITERAL_MAX` is written in, by its
+# closing quote: an escaped surrogate pair is 12, and 14 in a JSON string inside a string;
+# then the escape of a quote right after them.
+_WRITTEN_MAX = {'"': LITERAL_MAX * 12 + 1, '\\"': LITERAL_MAX * 14 + 2}
+# Besides a ``$`` that expands (:data:`_EXPANDS`), what a shell acts on outside quotes or
+# inside double quotes. cmd.exe expands ``%NAME%``, so two ``%`` count when text stands between them.
+_SHELL_ACTIVE = frozenset(" \t\r\n|;&<>(`")
+_OPERATORS = _SHELL_ACTIVE - frozenset(" \t")
+# JSON in a JSON string takes two decodings; each one reads the whole rest again.
+_DECODES_MAX = 4
 # An unquoted literal ends at a blank, a separator another field starts after, or a quote.
 _LITERAL_STOPS = frozenset(" \t\r\n;&,\"'")
 # Later on a line, other than after ``;``, it also ends at a closing bracket
@@ -249,11 +264,11 @@ class _Reader:
             raise _More
         return ""
 
-    def blanks(self, j: int, at_least: int = 0) -> int | None:
+    def blanks(self, j: int, at_least: int = 0, limit: int = MAX_BLANKS) -> int | None:
         k = j
         while self.at(k) in _BLANKS and self.at(k) != "":
             k += 1
-            if k - j > MAX_BLANKS:
+            if k - j > limit:
                 return None
         return k if k - j >= at_least else None
 
@@ -664,9 +679,11 @@ def _literal_gate(
     text = rd.orig
     if closer:
         e = vs
+        member = context == _JSON and closer in _WRITTEN_MAX
+        most = _WRITTEN_MAX[closer] if member else LITERAL_MAX
         while True:
             ch = rd.raw(e)
-            if ch in ("", "\n", "\r") or e - vs > LITERAL_MAX or _closes(rd, e, closer):
+            if ch in ("", "\n", "\r") or e - vs > most or _closes(rd, e, closer):
                 break
             e += 1
         if not _closes(rd, e, closer):
@@ -678,7 +695,8 @@ def _literal_gate(
         # The value read to the furthest close the shell word (on a shell line) or a quoting
         # rule gives that ends the value as its syntax does and reads as one written value the
         # gate takes, else to the next furthest; otherwise, and always unless
-        # :data:`ESCAPED_QUOTES` is set, to its first quote.
+        # :data:`ESCAPED_QUOTES` is set, to its first quote,
+        # from where a JSON member's value is read on (:func:`_json_value`).
         for later in _escaped_closes(rd, vs, e, closer, context):
             if word is not None and word[1] >= later:
                 break
@@ -688,13 +706,99 @@ def _literal_gate(
                 found = _literal_value(rd, vs, later, closer)
                 if found is not None:
                     return found
-        return word or _literal_value(rd, vs, e, closer)
+        found = word or _literal_value(rd, vs, e, closer)
+        return _json_value(rd, vs, e, closer, found is not None) if member else found
     else:
         e = _unquoted_end(rd, vs, context)
         value = text[vs:e]
         if not value or _reads_as_code(value, key, context):
             return None
     return _literal_value(rd, vs, e, closer)
+
+
+def _json_value(
+    rd: _Reader, vs: int, e: int, closer: str, taken: bool
+) -> tuple[int, int, str] | None:
+    """The value of a JSON member from *vs*, its first *closer* at *e*, read to the quote
+    that closes its string (:func:`_string_end`). The parts before and after the quote at *e*,
+    without its escape, are judged as JSON decodes them (:func:`_decoded`). When a shell may
+    run the part after (:func:`_may_run`), only the part before is a hit, if the gate takes
+    it, and the quote stays escaped. Otherwise the whole value is, if the gate takes the part
+    before, or both as one written value (:func:`_reads_on`). A part before that the gate
+    takes as written (*taken*) stays a hit. In any other, an operator (:data:`_OPERATORS`)
+    may start a command that ends after the quote, so the part after may run then too."""
+    text, close, after = rd.orig, _string_end(rd, vs, closer), e + len(closer)
+    run = after - 1 - vs - len(text[vs : after - 1].rstrip("\\"))
+    end = after - 1 - (run % 2 if closer == '"' else run % 4 if run % 2 else 2)
+    before = _decoded(text[vs:end], closer)
+    hit = taken or _literal_value(rd, vs, end, closer, before) is not None
+    if (
+        close is None
+        or close == e
+        or _may_run(text[after:close])
+        or (not taken and _may_run(text[vs:after], _OPERATORS))
+    ):
+        return (vs, end, "") if hit else None
+    if hit:
+        return vs, close, ""
+    whole = f'{before}"{_decoded(text[after:close], closer)}'
+    if _reads_on(whole.split('"'), False, False):
+        return _literal_value(rd, vs, close, closer, whole)
+    return None
+
+
+def _string_end(rd: _Reader, vs: int, closer: str) -> int | None:
+    """Where the *closer* of the JSON string from *vs* starts: a ``"`` after an even run of
+    backslashes, or in ``\\"...\\"`` one after a run of 1 mod 4 (3 mod 4 is an inner quote,
+    and an even run ends the string around it). None when the string is not closed on its
+    line, or not within :data:`_WRITTEN_MAX`."""
+    k, slashes = vs, 0
+    stop = vs + _WRITTEN_MAX[closer] + len(closer)
+    while k < stop and (ch := rd.raw(k)) not in ("", "\n", "\r"):
+        if ch == '"':
+            if closer == '"' and slashes % 2 == 0:
+                return k
+            if closer != '"' and slashes % 4 != 3:
+                return k - 1 if slashes % 4 == 1 else None
+        slashes = slashes + 1 if ch == "\\" else 0
+        k += 1
+    return None
+
+
+def _decoded(value: str, closer: str) -> str:
+    """*value* as JSON decodes it, twice in ``\\"...\\"``; as written when it is no JSON
+    string."""
+    decoded = value
+    try:
+        for _ in closer:
+            decoded = json.loads(f'"{decoded}"', strict=False)
+    except ValueError:
+        return value
+    return decoded
+
+
+def _may_run(rest: str, signs: frozenset[str] = _SHELL_ACTIVE) -> bool:
+    """Whether *rest*, a part of a JSON string, holds what a shell would run or read as
+    another word when the JSON is written on a command line: a blank, an operator (*signs*),
+    or an expansion, whose text may hold a blank (``$IFS``). The quoting around the JSON is
+    not asked: a JSON string and a command line can be the same text. An escape may be one
+    the shell decodes too (``$'\\n'``), so *rest* is read as written and as each decoding of
+    it, where a quote no backslash escapes is one an earlier decoding wrote, so data. One that
+    is no JSON, or still holds an escape after :data:`_DECODES_MAX` decodings, may run."""
+    for _ in range(_DECODES_MAX + 1):
+        expands = any(rest.split("%")[1:-1]) or any(p[:1] in _EXPANDS for p in rest.split("$")[1:])
+        if expands or not signs.isdisjoint(rest):
+            break
+        if "\\" not in rest:
+            return False
+        *parts, last = rest.split('"')
+        # A quote after an even run of backslashes is bare: escape it.
+        parts = [p if (len(p) - len(p.rstrip("\\"))) % 2 else p + "\\" for p in parts]
+        try:
+            rest = json.loads('"' + '"'.join([*parts, last]) + '"', strict=False)
+        except ValueError:
+            break
+    return True
 
 
 def _unquoted_end(rd: _Reader, vs: int, context: str) -> int:
@@ -832,10 +936,12 @@ def _written_piece(piece: str, words: bool) -> bool:
     )
 
 
-def _literal_value(rd: _Reader, vs: int, e: int, closer: str) -> tuple[int, int, str] | None:
-    """The value gate on ``text[vs:e]``, a value read to *e*."""
+def _literal_value(
+    rd: _Reader, vs: int, e: int, closer: str, decoded: str | None = None
+) -> tuple[int, int, str] | None:
+    """The value gate on ``text[vs:e]``, a value read to *e*, judged as *decoded* when given."""
     text, n = rd.orig, rd.n
-    value = text[vs:e]
+    value = text[vs:e] if decoded is None else decoded
     if not LITERAL_MIN <= len(value) <= LITERAL_MAX or not _written(value):
         return None
     if any(text.startswith(tag, vs) for tag in PLAN_TAGS):
@@ -875,7 +981,7 @@ def _gate(
         return vs, e, ""
     e = run_end(text, vs, B64STD)
     if e == n and not rd.final:
-        if e - vs >= SESSION_FAIL_CLOSED:
+        if raw_len(text, vs, e) >= SESSION_FAIL_CLOSED:
             return vs, n, TAIL_B64RUN
         raise _More
     if e - vs < SESSION_MIN:
@@ -1048,25 +1154,32 @@ def _one_scoped_variable(rd: _Reader, vs: int, closer: str) -> bool:
     return _closes(rd, e, closer)
 
 
-def _quoted_on_the_env_drive(rd: _Reader, ks: int, ke: int) -> bool:
+def _on_the_env_drive(text: str, ks: int) -> bool:
+    """Whether the ``:`` before the key at *ks* ends PowerShell's ``$env`` drive
+    (``$Env``, ``$ENV``)."""
+    return ks >= 5 and ascii_lower(text[ks - 5 : ks - 1]) == "$env"
+
+
+def _quoted_on_the_env_drive(rd: _Reader, ks: int, vs: int) -> bool:
     """Whether the ``:`` before a key ends PowerShell's ``$env`` drive (``$Env``, ``$ENV``)
-    and the value after its ``=`` opens with ``'``, ``"`` or ``\\"`` (``$env:API_KEY='...'``),
-    to be read as after ``export``; not when the drive's string closes right after the ``=``
-    or the value's opening quote (``"$env:PASSWORD=" + pw``, ``"$env:API_KEY='" + key``), nor
-    for a double-quoted whole scoped variable such as ``"$env:OTHER"``, which is not read."""
+    and the value at *vs*, after the ``=``, opens with ``'``, ``"`` or ``\\"``
+    (``$env:API_KEY='...'``), to be read as after ``export``; not when the drive's string
+    closes where the value opens or right after its opening quote (``"$env:PASSWORD=" + pw``,
+    ``"$env:API_KEY='" + key``), nor for a double-quoted whole scoped variable such as
+    ``"$env:OTHER"``, which is not read."""
     ds = ks - 5
-    if ds < 0 or ascii_lower(rd.text[ds : ks - 1]) != "$env":
+    if not _on_the_env_drive(rd.text, ks):
         return False
-    after = rd.at(ke + 1)
-    if after == "\\" and rd.at(ke + 2) == '"':
+    after = rd.at(vs)
+    if after == "\\" and rd.at(vs + 1) == '"':
         opener = '\\"'
     elif after in ("'", '"'):
         opener = after
     else:
         return False
-    if opener != "'" and _one_scoped_variable(rd, ke + 1 + len(opener), opener):
+    if opener != "'" and _one_scoped_variable(rd, vs + len(opener), opener):
         return False
-    ends = (ke, ke + len(opener))
+    ends = (vs - 1, vs - 1 + len(opener))
     return not ds or not any(_closes_its_string(rd.text, ds, e, rd.text[ds - 1]) for e in ends)
 
 
@@ -1160,7 +1273,7 @@ def _read_input(
         and not (
             prev == ":"
             and (rd.at(ke + 1) in _AFTER_COLON_UNREAD or _ends_a_group_opener(text, ks))
-            and not _quoted_on_the_env_drive(rd, ks, ke)
+            and not _quoted_on_the_env_drive(rd, ks, ke + 1)
         )
         and not _closes_its_string(text, ks, ke, prev)
     ):
@@ -1170,6 +1283,14 @@ def _read_input(
             return found
         # No value glued to the ``=``: the later readers (``KEY = value``, a fixed-shape
         # ``KEY=`` mid-line) still get their turn.
+    # ``$env:KEY = '...'``: blanks on either side of the drive's ``=``, each side read on its
+    # own, and the quoted value then read as its glued twin (``$env:KEY='...'``) is. The drive
+    # is checked first, so another ``:``-led key reads no blank (``ERROR:db:password = ...``).
+    if prev == ":" and _on_the_env_drive(text, ks):
+        j = rd.blanks(ke, limit=LEAD_MAX)
+        k = rd.blanks(j + 1, limit=LEAD_MAX) if j is not None and rd.at(j) == "=" else None
+        if k is not None and k > ke + 1 and _quoted_on_the_env_drive(rd, ks, k):
+            return _value_after_sep(rd, k, gate, key, _AFTER_COLON)
     # ``aws configure set <key> <value>``: the CLI's own way to write a key.
     if prev in _BLANKS and prev and text[max(0, ks - 64) : ks].rstrip().endswith("configure set"):
         j = rd.blanks(ke, at_least=1)

@@ -41,6 +41,65 @@ _BOT_SESSIONS: dict[str, str] = {}
 _RECORDS_READ: set[str] = set()
 
 
+def _may_be_worker(slot: Any) -> bool:
+    """Whether *slot* may be a Bot's worker whose saved record says so: read it to know."""
+    from kiro_crew.dashboard.slot_persistence.metadata_codec import _CRON_CREATOR_PREFIX
+    from kiro_crew.mate_worker import MATE_WORKER_AGENT
+
+    if getattr(slot, "agent", "") == MATE_WORKER_AGENT:
+        return True
+    # A member record never sits on the default store (``MemoryStoreRef``).
+    creator = str(getattr(slot, "_created_by", "") or "")
+    return bool(
+        creator
+        and not creator.startswith(_CRON_CREATOR_PREFIX)
+        and bool(getattr(slot, "memory_store", ""))
+    )
+
+
+def worker_identity_unresolved(slot: Any) -> bool:
+    """Whether *slot* may be a Bot's worker and this process has not read its record yet.
+
+    A restored worker is known as one only once :func:`count_restored_workers` (or a
+    turn) reads its saved record, so until then it must not read as a session: a
+    caller that grants a session's rights refuses it meanwhile. Never raises; an
+    unreadable slot reads as unresolved.
+    """
+    try:
+        if not _may_be_worker(slot):
+            return False
+        from kiro_crew.dashboard.chat_utils_slots import slot_history_key
+        from kiro_crew.members import _slot_part
+
+        part = _slot_part(slot_history_key(slot))
+        return part not in _RECORDS_READ and part not in _BOT_SESSIONS
+    except Exception:  # noqa: BLE001 -- unknown keeps a session's rights refused
+        return True
+
+
+def runs_as_bot_or_unresolved(slot: Any) -> bool:
+    """Whether *slot* runs as a Bot, or may and this process has not read its record yet.
+
+    A slot runs as a Bot when a session-control verb opened it under a record that
+    carries the Bot's member id (:data:`_BOT_SESSIONS`), on any template: such a slot
+    is never a teammate's session. Unresolved is :func:`worker_identity_unresolved`.
+    Never raises; an unreadable slot reads as one.
+    """
+    try:
+        if worker_identity_unresolved(slot):
+            return True
+        # shortcut: two facade reads per slot once any Bot session is open (a slots
+        # flush pays them); key the map by slot key if a flush budget needs them gone.
+        if not _BOT_SESSIONS:
+            return False
+        from kiro_crew.dashboard.chat_utils_slots import slot_history_key
+        from kiro_crew.members import _slot_part
+
+        return _slot_part(slot_history_key(slot)) in _BOT_SESSIONS
+    except Exception:  # noqa: BLE001 -- unknown keeps a session's rights refused
+        return True
+
+
 def own_worker_member(execution: Any) -> str:
     """The Bot's ``member_id`` when *execution* is one of its own workers, else ``""``."""
     from kiro_crew.mate_worker import is_own_worker_execution
@@ -169,11 +228,12 @@ async def count_restored_workers(state: "DashboardState") -> None:
     which a script cron's chat carries) on a member store, and that is not counted
     yet, has its saved record read off the loop. A record read is not read again;
     an unreadable one leaves only its own slot uncounted and is read again at the
-    next pass. Both tables are first pruned to the live keys.
+    next pass. Both tables are first pruned to the live keys. A pass that makes a
+    slot a teammate's session (``deny_override.is_teammate_session``) sends the slot
+    rows once, as their ``teammate_session`` flag changed.
     """
     from kiro_crew.dashboard.chat_utils import slot_history_key
-    from kiro_crew.dashboard.slot_persistence.metadata_codec import _CRON_CREATOR_PREFIX
-    from kiro_crew.mate_worker import MATE_WORKER_AGENT, note_worker_session
+    from kiro_crew.mate_worker import note_worker_session
     from kiro_crew.members import _slot_part, crewmate_worker_member_id
 
     live = list(state._slots.values())
@@ -188,15 +248,7 @@ async def count_restored_workers(state: "DashboardState") -> None:
         if not crewmate_worker_member_id(key := slot_history_key(slot))
         and _slot_part(key) not in _BOT_SESSIONS
         and _slot_part(key) not in _RECORDS_READ
-        and (
-            getattr(slot, "agent", "") == MATE_WORKER_AGENT
-            # A member record never sits on the default store (``MemoryStoreRef``).
-            or (
-                (creator := str(getattr(slot, "_created_by", "") or ""))
-                and not creator.startswith(_CRON_CREATOR_PREFIX)
-                and bool(getattr(slot, "memory_store", ""))
-            )
-        )
+        and _may_be_worker(slot)
     ]
     if not pending:
         return
@@ -211,12 +263,23 @@ async def count_restored_workers(state: "DashboardState") -> None:
     # have counted its own child, or a slot closed or was made again under its key.
     # Apply a record only to the slot object it was read for.
     open_now = {slot_history_key(slot): slot for slot in list(state._slots.values())}
+    from kiro_crew.dashboard.deny_override import is_teammate_session
+
+    became_session = False
     for key, slot, execution in records:
         if execution is None or open_now.get(key) is not slot:
             continue
+        # Read before the record applies: another scan that read the same slot while
+        # this one awaited already made it a session and sent its row.
+        was_session = is_teammate_session(slot)
         _RECORDS_READ.add(_slot_part(key))
         if not crewmate_worker_member_id(key) and not note_worker_session(key, execution):
             note_bot_session(key, execution)
+        became_session = became_session or (not was_session and is_teammate_session(slot))
+    if became_session:
+        # Its row went out while the record was unread (``teammate_session`` false):
+        # send the rows again so a teammate's controls follow the session it now is.
+        state.push_slots_update()
 
 
 def note_new_worker(slot_key: str, execution: Any) -> None:
@@ -227,3 +290,9 @@ def note_new_worker(slot_key: str, execution: Any) -> None:
     if member_id:
         note_crewmate_worker_session(slot_key, member_id)
     note_bot_session(slot_key, execution)
+    # Its record is known now, minted beside it (``worker_identity_unresolved``). A
+    # record that could not be read (``None``) leaves the slot unresolved: refused.
+    if execution is not None:
+        from kiro_crew.members import _slot_part
+
+        _RECORDS_READ.add(_slot_part(slot_key))

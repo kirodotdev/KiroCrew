@@ -359,7 +359,8 @@ class TreeProbes:
     walk: Callable[[int], list[int]]
     #: ``pids -> {pid: (start_id, basename)}`` (``_capture_child_records``). Runs off-loop.
     capture: Callable[[list[int]], dict[int, ChildRecord]]
-    #: ``pid -> start id or None`` (``platform_compat.get_process_start_id``). Spawns nothing.
+    #: ``pid -> start id or None`` (``platform_compat.get_process_start_id``). Runs off-loop:
+    #: it reads ``/proc``, and one read per pid on a loaded host stalls the loop.
     start_id: Callable[[int], str | None]
     #: ``(records, parent_pid=..., [drop=...]) -> bool`` (``session_pid._replace_child_pids``).
     #: Runs off-loop. ``False`` means nothing may be published.
@@ -435,7 +436,7 @@ async def guarded_tree_pass(
     reach it.
     """
     loop = asyncio.get_running_loop()
-    if not root_holds():
+    if not await loop.run_in_executor(executor, root_holds):
         return TreePass("refused")
     descendants = await loop.run_in_executor(executor, probes.walk, pid)
     if not descendants:
@@ -445,24 +446,35 @@ async def guarded_tree_pass(
     else:
         # A number the root's tree reused belongs to a new child, and a stale
         # record would make it fail every ownership check, so it is captured again.
-        targets = [
-            p
-            for p in descendants
-            if p not in recorded or _recorded_start(recorded[p]) != probes.start_id(p)
-        ]
+        def _new_or_reused() -> list[int]:
+            return [
+                p
+                for p in descendants
+                if p not in recorded or _recorded_start(recorded[p]) != probes.start_id(p)
+            ]
+
+        targets = await loop.run_in_executor(executor, _new_or_reused)
         if not targets:
             return TreePass("unchanged")
     captured = await loop.run_in_executor(executor, probes.capture, targets)
     still_ours = set(await loop.run_in_executor(executor, probes.walk, pid))
-    confirmed = {
-        p: rec
-        for p, rec in captured.items()
-        if p in still_ours and rec[0] is not None and probes.start_id(p) == rec[0]
-    }
+
+    def _confirm() -> dict[int, ChildRecord]:
+        return {
+            p: rec
+            for p, rec in captured.items()
+            if p in still_ours and rec[0] is not None and probes.start_id(p) == rec[0]
+        }
+
+    confirmed = await loop.run_in_executor(executor, _confirm)
     kept: dict[int, ChildRecord] = {}
     if replace:
         vouch = keep_unwalked or (lambda _p, _r: False)
-        kept = {p: rec for p, rec in recorded.items() if p not in confirmed and vouch(p, rec)}
+
+        def _vouched() -> dict[int, ChildRecord]:
+            return {p: rec for p, rec in recorded.items() if p not in confirmed and vouch(p, rec)}
+
+        kept = await loop.run_in_executor(executor, _vouched)
         record = {**kept, **confirmed}
         gone = tuple(p for p in recorded if p not in record)
         if record == dict(recorded):
@@ -473,7 +485,7 @@ async def guarded_tree_pass(
             return TreePass("unchanged")
         record = {**recorded, **confirmed}
         write = functools.partial(probes.write, confirmed, parent_pid=pid)
-    if not root_holds():
+    if not await loop.run_in_executor(executor, root_holds):
         return TreePass("refused")
     if not await loop.run_in_executor(executor, write):
         return TreePass("write_failed", confirmed=confirmed, kept=kept)

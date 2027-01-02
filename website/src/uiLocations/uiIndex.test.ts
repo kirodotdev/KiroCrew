@@ -1631,14 +1631,14 @@ describe('the committed index', () => {
     expect(zh[at('schedule.add-job').label_key]).toBe('添加任务')
     // Artifacts: import hangs under the quick-create row's more-ways-to-add menu.
     expect(at('artifacts.import').placements[0]).toMatchObject({ route: '/artifacts', parent_ids: ['page.artifacts', 'artifacts.add-menu'], entry_kind: 'menu' })
-    // MCP: the add buttons are on Customize → MCP Servers, Servers view.
+    // MCP: the Add menu and the Browse view are on Customize → MCP Servers.
     for (const id of ['mcp.add-custom', 'mcp.add-server']) {
       expect(at(id).placements[0]).toMatchObject({
         route: '/capabilities?tab=mcp-servers',
-        parent_ids: ['page.capabilities', 'tab.capabilities.mcp-servers', 'mcp.servers-view'],
+        parent_ids: ['page.capabilities', 'tab.capabilities.mcp-servers'],
       })
     }
-    expect(zh[at('mcp.servers-view').label_key]).toBe('服务器')
+    expect(zh[at('mcp.servers-view').label_key]).toBe('已安装')
     expect((at('mcp.add-custom') as { guide_ref?: unknown }).guide_ref).toEqual({ action_id: 'mcp.open_add' })
     expect((at('mcp.add-server') as { guide_ref?: unknown }).guide_ref).toBeUndefined()
     // Search Everywhere: shell chrome, on every page.

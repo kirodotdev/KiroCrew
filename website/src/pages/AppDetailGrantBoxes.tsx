@@ -1,4 +1,11 @@
-import { EyeOff, Globe, KeyRound, Monitor, MessagesSquare, MousePointerClick, ShieldAlert, Webhook, Wrench } from 'lucide-react'
+import { Check, EyeOff, Globe, KeyRound, Monitor, MessagesSquare, MousePointerClick, Plug, ShieldAlert, Webhook, Wrench } from 'lucide-react'
+import { connectionCallLabel, connectionCallSelectable, connectionName, connectionSlugOf, type ConnectionCallsGrant } from '../components/appstore/connectionCallLabel'
+import { connectionCardHref, MCP_SERVERS_HREF } from './connections/connectionsLinks'
+import { acpBackendName } from '../api/acpBackend'
+import { CrewSignInSettingLink } from '../components/CrewSignInSettingLink'
+import { fmtList } from '../i18n/format'
+import { Link } from 'react-router-dom'
+import { Trans } from 'react-i18next'
 import { useState } from 'react'
 import { i18nT } from '../i18n/t'
 import { api } from '../api/client'
@@ -14,8 +21,10 @@ import { chatLaunchLine, chatLaunchScopeLine, knownChatLaunch } from '../compone
 import { recipeLine } from '../components/appstore/browserRecipes'
 import { BrowserRecipeList, type BrowserRecipeItem } from '../components/appstore/BrowserRecipeList'
 import type { AgentToolGrant } from '../components/appstore/agentTools'
+import type { StagedGrantRows } from '../components/appstore/types'
+import { ownBotsAskAgainHow } from './AppDetailOwnBotNames'
 // The App page's Crew API rows use the trust prompt's plain scope lines.
-export { CrewApiScopeList, crewApiScopeLine } from '../components/appstore/crewApiScopes'
+export { crewApiScopeLine, runsToolsUnasked } from '../components/appstore/crewApiScopes'
 
 export { browserVerbLine, knownBrowserVerbs, knownDesktopCapabilities }
 export { default as AppDetailAgentTools } from './AppDetailAgentTools'
@@ -37,6 +46,42 @@ export function WorkerAutoApproveBox({ staged }: { staged: boolean }) {
         {staged && <span className="ml-1 text-warn">· {i18nT('pages.appDetailPage.grant_not_approved')}</span>}
       </div>
     </div>
+  )
+}
+
+/** The whole-permission grants with no box of their own: the manifest key, the app row's grant, and what it allows. */
+const FLAG_GRANTS = [
+  ['members', 'membersGrant', () => i18nT('pages.appDetailPage.grants_reconsent_members')],
+  ['unattended', 'unattendedGrant', () => i18nT('pages.appDetailPage.grants_reconsent_unattended')],
+  ['slack', 'slackGrant', () => i18nT('pages.appDetailPage.grants_reconsent_slack')],
+  ['pods', 'podsGrant', podsLine],
+  ['pullRequests', 'pullRequestsGrant', () => i18nT('pages.appDetailPage.grants_reconsent_pull_requests')],
+  ['hosts', 'hostsGrant', () => i18nT('pages.appDetailPage.grants_reconsent_hosts', appHostCost())],
+] as const
+
+function podsLine() {
+  return `${i18nT('pages.appDetailPage.grants_reconsent_pods')} ${i18nT('pages.appDetailPage.grants_reconsent_pods_lifecycle')} ${i18nT('components.appstore.trustAppModal.pods_lifecycle_files')}`
+}
+
+/** One box for each of `FLAG_GRANTS` the manifest declares, tagged while it waits for the owner. */
+export function FlagGrantBoxes({ app }: {
+  app: StagedGrantRows & { manifest?: { permissions?: { [K in (typeof FLAG_GRANTS)[number][0]]?: boolean } } }
+}) {
+  return (
+    <>
+      {FLAG_GRANTS.filter(([key]) => app.manifest?.permissions?.[key] === true).map(([key, grant, line]) => (
+        <div key={key} className="rounded-md border border-border px-2.5 py-2" data-testid={`flag-grant-${key}`}>
+          <div className="flex items-start gap-2 text-text">
+            <KeyRound size={13} className="mt-[2px] shrink-0 text-muted" />
+            <span>{line()}</span>
+          </div>
+          <div className="mt-1.5 text-[11px] text-muted">
+            {i18nT('pages.appDetailPage.session_approval_manifest_key')}: <code>{key}</code>
+            {app[grant]?.staged && <span className="ml-1 text-warn">· {i18nT('pages.appDetailPage.grant_not_approved')}</span>}
+          </div>
+        </div>
+      ))}
+    </>
   )
 }
 
@@ -86,6 +131,21 @@ export function WebhookSourceBox({ source }: { source: string }) {
       </div>
       <div className="mt-1.5 text-[11px] text-muted">
         {i18nT('pages.appDetailPage.webhook_source_id')}: <code data-testid="webhook-source-id">{source}</code>
+      </div>
+    </div>
+  )
+}
+
+/** `permissions.webhookConnections`: the app makes webhook tokens for its own Bots and chats. */
+export function WebhookConnectionsBox() {
+  return (
+    <div className="rounded-md border border-border px-2.5 py-2" data-testid="webhook-connections">
+      <div className="flex items-start gap-2 text-text">
+        <Webhook size={13} className="mt-[2px] shrink-0 text-muted" />
+        <span>{i18nT('pages.appDetailPage.webhook_connections_desc')}</span>
+      </div>
+      <div className="mt-1.5 text-[11px] text-muted">
+        {i18nT('pages.appDetailPage.session_approval_manifest_key')}: <code>webhookConnections</code>
       </div>
     </div>
   )
@@ -181,7 +241,7 @@ export function SlackStaged() {
 export function PodsStaged() {
   return (
     <div className="text-[13px]" data-testid="pods-staged">
-      {i18nT('pages.appDetailPage.grants_reconsent_pods')} {i18nT('pages.appDetailPage.grants_reconsent_pods_lifecycle')} {i18nT('components.appstore.trustAppModal.pods_lifecycle_files')}
+      {podsLine()}
     </div>
   )
 }
@@ -189,6 +249,11 @@ export function PodsStaged() {
 /** The reconsent line for a held-back `permissions.hosts`. */
 export function HostsStaged() {
   return <div className="text-[13px]" data-testid="hosts-staged">{i18nT('pages.appDetailPage.grants_reconsent_hosts', appHostCost())}</div>
+}
+
+/** The reconsent line for a held-back `permissions.webhookConnections`. */
+export function WebhookConnectionsStaged() {
+  return <div className="text-[13px]" data-testid="webhook-connections-staged">{i18nT('pages.appDetailPage.grants_reconsent_webhook_connections')}</div>
 }
 
 /** The reconsent line for a held-back `permissions.pullRequests`. */
@@ -325,7 +390,7 @@ export function StagedCodeList({ label, entries, testId }: { label: string; entr
       <div className="text-[13px]">{label}</div>
       <div className="flex flex-wrap gap-1 mt-1" data-testid={testId}>
         {entries.map(o => (
-          <code key={o} className="max-w-full break-all bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">{o}</code>
+          <code key={o} className="max-w-full break-words bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">{o}</code>
         ))}
       </div>
     </div>
@@ -353,6 +418,87 @@ export function KiroOperationsBox({ grant }: { grant?: { approved: string[]; sta
       </div>
       <div className="mt-1.5 text-[11px] text-muted">
         {i18nT('pages.appDetailPage.session_approval_manifest_key')}: <code>kiroOperations</code>
+      </div>
+    </div>
+  )
+}
+
+/** `permissions.connectionCalls`: every declared `<connection>/<tool>` entry, the held-back ones marked.
+ *  A Connection whose sign-in Crew does not hold has nothing to approve yet: the card links to Connect it
+ *  only where Connect gives Crew the sign-in, and otherwise names the one step: the preview switch,
+ *  MCP Servers for a server of the owner's that keeps its own sign-in, or that the harness chats run on
+ *  cannot use it yet. */
+export function ConnectionCallsBox({ grant }: { grant?: ConnectionCallsGrant }) {
+  const entries = [...(grant?.approved || []), ...(grant?.staged || [])]
+  if (entries.length === 0) return null
+  const waiting = (grant?.staged || []).filter(e => !connectionCallSelectable(grant, e))
+  const slugs = [...new Set(waiting.map(connectionSlugOf))]
+  const unreadable = slugs.filter(slug => (grant?.unreadable || []).includes(slug))
+  const refused = slugs.filter(slug => !unreadable.includes(slug) && (grant?.refused || []).includes(slug))
+  const absent = slugs.filter(slug => !unreadable.includes(slug) && !refused.includes(slug))
+  const blocked = grant?.connectBlocked || {}
+  const signInOff = !!grant?.crewSignInOff && absent.length > 0
+  const harnessSignIn = signInOff ? [] : absent.filter(slug => blocked[slug] === 'harness_sign_in')
+  const notOwned = signInOff ? [] : absent.filter(slug => blocked[slug] === 'not_owned')
+  const notConnected = signInOff ? [] : absent.filter(slug => !blocked[slug])
+  return (
+    <div className="rounded-md border border-border px-2.5 py-2" data-testid="connection-calls">
+      <div className="flex items-start gap-2 text-text">
+        <Plug size={13} className="mt-[2px] shrink-0 text-muted" />
+        <div className="flex min-w-0 flex-col gap-1">
+          <span>{i18nT('pages.appDetailPage.connection_calls_card_heading')}</span>
+          <div className="flex flex-wrap gap-1">
+            {entries.map(e => (
+              <code key={e} data-testid={`connection-call-${e}`} className="max-w-full break-words bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">
+                {connectionCallLabel(e)}
+                {grant?.approved.includes(e) && <span className="flex items-center gap-1 text-[color-mix(in_srgb,var(--ok-text)_60%,var(--text))]"><Check size={11} aria-hidden="true" className="shrink-0" />{i18nT('pages.appDetailPage.grant_approved')}</span>}
+                {grant?.staged.includes(e) && <span className="block text-warn">{i18nT('pages.appDetailPage.grant_not_approved')}</span>}
+              </code>
+            ))}
+          </div>
+          {signInOff && (
+            <span data-testid="connection-calls-sign-in-off" className="text-[11px] text-muted">
+              <Trans i18nKey="pages.appDetailPage.connection_calls_sign_in_off" values={{ names: fmtList(absent.map(connectionName)) }} />
+            </span>
+          )}
+          {signInOff && (
+            <span data-testid="connection-calls-sign-in-off-link" className="text-[11px] font-medium">
+              <CrewSignInSettingLink />
+            </span>
+          )}
+          {harnessSignIn.length > 0 && (
+            <span data-testid="connection-calls-harness-sign-in" className="text-[11px] text-muted">
+              <Trans
+                i18nKey="pages.appDetailPage.connection_calls_harness_sign_in"
+                values={{ name: fmtList(harnessSignIn.map(connectionName)), harness: acpBackendName({ id: grant?.chatHarness || '' }) }}
+              />
+            </span>
+          )}
+          {notOwned.map(slug => (
+            <span key={slug} data-testid={`connection-calls-not-owned-${slug}`} className="text-[11px] text-muted">
+              <Trans
+                i18nKey="pages.appDetailPage.connection_calls_not_owned"
+                values={{ name: connectionName(slug) }}
+                components={{ mcpLink: <Link to={MCP_SERVERS_HREF} className="text-accent underline" /> }}
+              />
+            </span>
+          ))}
+          {[...notConnected, ...refused].map(slug => (
+            <span key={slug} data-testid={`connection-calls-${refused.includes(slug) ? 'refused' : 'not-connected'}-${slug}`} className="text-[11px] text-muted">
+              <Trans
+                i18nKey={refused.includes(slug) ? 'pages.appDetailPage.connection_calls_refused' : 'pages.appDetailPage.connection_calls_not_connected'}
+                values={{ name: connectionName(slug) }}
+                components={{ connect: <Link to={connectionCardHref(slug)} className="text-accent underline" /> }}
+              />
+            </span>
+          ))}
+          {unreadable.map(slug => (
+            // A failed read with nothing unsaved on this card: the hand-off is on.
+            <div key={slug} data-testid={`connection-calls-unreadable-${slug}`}>
+              <ErrorNotice message={i18nT('pages.appDetailPage.connection_calls_unreadable', { name: connectionName(slug) })} variant="inline" askAgent />
+            </div>
+          ))}
+        </div>
       </div>
     </div>
   )
@@ -497,13 +643,14 @@ export function BrowserRecipesBox({ grant, appName, enabled, onChanged }: {
   )
 }
 
-/** The approval notice's last line. Approved agent tools get their own switches on the app page, so with tools held back it names those, not disabling the app. */
-export function GrantsReconsentUndo({ agentTools, name }: { agentTools: boolean; name: string }) {
+/** The approval notice's last line. Approved agent tools get their own switches on the app page, so with tools held back it names those, not disabling the app. *ownBots*: part of it is for the app's own Bots, so it says how they ask again. */
+export function GrantsReconsentUndo({ agentTools, ownBots, name, offInLibrary }: { agentTools: boolean; ownBots: boolean; name: string; offInLibrary?: boolean }) {
   return (
     <span className="text-[13px] text-muted" data-testid="grants-reconsent-undo">
       {agentTools
         ? i18nT('pages.appDetailPage.grants_reconsent_undo_agent_tools')
         : i18nT('pages.appDetailPage.grants_reconsent_undo', { name })}
+      {ownBots && <span className="block">{ownBotsAskAgainHow(offInLibrary)}</span>}
     </span>
   )
 }

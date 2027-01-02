@@ -24,6 +24,10 @@ _PACKAGE_DIR = str(pathlib.Path(_package.__file__).parent)
 UPPER_DIGITS = string.ascii_uppercase + string.digits
 B64URL = ALNUM + "-_"
 HEX = "0123456789abcdef"
+# Spelled here, not in test_redaction_structured_stream.py: scripts/ci-surface-tests.py takes
+# "docker" in a test file for a tie to the other surface, and would run that file, among the
+# slowest there are, for every change of the website alone.
+DOCKER_LOGIN = "docker login -p "
 
 
 def package_lines(run: Callable[[], object]) -> int:
@@ -173,7 +177,7 @@ _T = "[REDACTED: credential]"
 COMMAND_PAST_A_QUOTE = [
     (
         f'curl -d \'{{"password": "Zq8vLm\\"\' && {RUNS} && echo \'", "user": "bob"}}\' x',
-        f'curl -d \'{{"password": "{_T}"\' && {RUNS} && echo \'", "user": "bob"}}\' x',
+        f'curl -d \'{{"password": "{_T}\\"\' && {RUNS} && echo \'", "user": "bob"}}\' x',
         f'curl -d \'{{"password": "{_T}", "user": "bob"}}\' x',
     ),
     (
@@ -189,7 +193,7 @@ COMMAND_PAST_A_QUOTE = [
     (f"password: 'x\\' ; {RUNS} ; echo '", None, f"password: '{_T}'"),
     (
         f'curl -X POST -d \'{{"password": "Zq8vLm5PxR2tK9wd\\"\' ; {RUNS} ; echo \'"}}\' x',
-        f'curl -X POST -d \'{{"password": "{_T}"\' ; {RUNS} ; echo \'"}}\' x',
+        f'curl -X POST -d \'{{"password": "{_T}\\"\' ; {RUNS} ; echo \'"}}\' x',
         f'curl -X POST -d \'{{"password": "{_T}"}}\' x',
     ),
     (f"DB_PASSWORD='Zq8vLm\\';{RUNS} #'", f"DB_PASSWORD='{_T}';{RUNS} #'", f"DB_PASSWORD='{_T}'"),

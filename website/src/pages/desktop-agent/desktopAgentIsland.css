@@ -4,6 +4,21 @@
    index.html, with the script that marks the document before its first paint;
    this file holds what the page itself draws. */
 
+/* The orb's size and what follows from it: the one number of the page's icon. It is
+   drawn for 36 pt, and everything in it (the ghost, the ring, the light, the mark, and
+   how they move) is laid out at that size and zoomed, so it stays sharp. The app keeps the
+   size the person chose, and the page draws it by this number (`iconSizer.ts`); here is the
+   usual one, `PANEL_ORB_SIZE` (panel-placement.js), of an app that keeps none. The pill beside
+   it is a row of its own height, centered on it, and an icon lower than that row on the row. */
+html[data-desktop-agent-island] {
+  --da-orb-zoom: 3.11111111;
+  --da-orb: calc(36px * var(--da-orb-zoom));
+  --da-row: 44px;
+  --da-round: calc(var(--da-row) / 2);
+  --da-slot: 10px;
+  --da-words: 14px;
+}
+
 /* The pill and the island are one surface with the field inside it, so the
    field's focus cue sits on the surface's own edge (the same ring color as
    `.focus-ring`, its halo inside the edge, which the window ends at) instead
@@ -11,7 +26,7 @@
    other control inside keeps its own ring, shown for the keyboard alone, so a
    press on a card's answer or on Stop draws no ring around the whole panel.
    The orb's keyboard focus has its own cue on the edge (below). */
-html[data-desktop-agent-island] [data-desktop-agent-surface]:not([data-face="mark"]):not([data-face="orb"]):has([data-desktop-agent-field]:focus-visible) > [data-desktop-agent-edge] {
+html[data-desktop-agent-island] [data-desktop-agent-surface]:has([data-desktop-agent-field]:focus-visible) > [data-desktop-agent-edge] {
   border-color: var(--ring);
   box-shadow: inset 0 0 0 3px var(--accent-subtle);
 }
@@ -27,19 +42,38 @@ html[data-desktop-agent-island] [data-desktop-agent-field].focus-ring:focus-visi
    turns the edge accent. The edge is drawn inside the surface, so the window
    never cuts it; Kiro's accent on the surface is 4.6:1 in light and 3.6:1 in
    dark. */
-html[data-desktop-agent-island] [data-desktop-agent-orb]:focus-visible,
-html[data-desktop-agent-island] [data-desktop-agent-orbless]:focus-visible {
+html[data-desktop-agent-island] [data-desktop-agent-orb]:focus-visible {
   outline: none;
 }
-html[data-desktop-agent-island] [data-desktop-agent-surface]:has([data-desktop-agent-orb]:focus-visible) > [data-desktop-agent-edge],
-html[data-desktop-agent-island] [data-desktop-agent-surface]:has([data-desktop-agent-orbless]:focus-visible) > [data-desktop-agent-edge] {
+html[data-desktop-agent-island] [data-desktop-agent-icon]:has([data-desktop-agent-orb]:focus-visible) > [data-desktop-agent-edge] {
   border-width: 2px;
   border-color: var(--accent);
 }
 
-/* At rest, the pointer over the orb: the edge turns accent. Nothing changes
-   size. */
-html[data-desktop-agent-island] [data-desktop-agent-surface][data-face="orb"]:hover > [data-desktop-agent-edge] {
+/* The grip that changes the icon's size: at the lower right, there for the pointer on the
+   panel's icon, for a key's focus and while it is dragged. */
+html[data-desktop-agent-island] [data-desktop-agent-grip] {
+  --da-grip: clamp(14px, calc(var(--da-orb) * 0.18), 26px);
+  /* Its middle is halfway between right and down, and its rim 1 px inside the icon's. The less
+     an icon below 68 px has beside its ghost, the further out it stands: at 36 px over the edge,
+     clear of the ghost and within the pill's row, where the window ends. */
+  --da-grip-in: calc((var(--da-orb) - var(--da-grip)) * 0.14645 + 0.7px - max(0px, 14.4px - var(--da-orb) * 0.2121));
+  right: var(--da-grip-in);
+  bottom: var(--da-grip-in);
+  width: var(--da-grip);
+  height: var(--da-grip);
+  opacity: 0;
+  pointer-events: none;
+}
+html[data-desktop-agent-island] [data-pointed="true"] [data-desktop-agent-icon]:hover [data-desktop-agent-grip],
+html[data-desktop-agent-island] [data-desktop-agent-grip]:focus-visible,
+html[data-desktop-agent-island] [data-desktop-agent-grip="held"] {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* At rest, the pointer over the orb: the edge turns accent. */
+html[data-desktop-agent-island] [data-desktop-agent-icon]:hover > [data-desktop-agent-edge] {
   border-color: var(--accent);
 }
 
@@ -60,11 +94,14 @@ html[data-desktop-agent-island] [data-desktop-agent-ring] circle {
   stroke-linecap: butt;
   r: 9.6667px;
 }
-html[data-desktop-agent-island] [data-ring="hearing"] circle {
+html[data-desktop-agent-island] [data-ring="hearing"] circle,
+html[data-desktop-agent-island] [data-ring="speaking"] circle {
   stroke-width: calc(var(--da-ring-w, 2px) / 1.5);
   r: calc((15.5px - var(--da-ring-w, 2px) / 2) / 1.5);
   transition: stroke-width 80ms linear, r 80ms linear;
 }
+html[data-desktop-agent-island] [data-ring="listening"] circle,
+html[data-desktop-agent-island] [data-ring="hearing"] circle,
 html[data-desktop-agent-island] [data-ring="speaking"] circle {
   fill: var(--accent-subtle);
 }
@@ -105,4 +142,88 @@ html[data-desktop-agent-island] [data-ring="hearing"][data-still="true"] circle 
   stroke-width: 1.3333px;
   r: 9.6667px;
   transition: none;
+}
+
+/* The light around the resting icon, inside its edge. Each opacity is the one
+   between two stirs (`useStir`). */
+html[data-desktop-agent-island] [data-desktop-agent-light] > i {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+html[data-desktop-agent-island] [data-desktop-agent-light] > [data-tint] {
+  /* Softly round: lit from the upper left, in its own shade at the lower right. */
+  background:
+    radial-gradient(circle at 34% 18%, color-mix(in srgb, white 22%, transparent), transparent 46%),
+    radial-gradient(circle at 32% 22%, transparent 30%, color-mix(in srgb, var(--accent) 26%, transparent) 105%);
+}
+html[data-desktop-agent-island] [data-desktop-agent-light] > [data-glow] {
+  opacity: 0.45;
+  background: radial-gradient(circle, transparent 50%, color-mix(in srgb, var(--accent) 42%, transparent) 72%);
+}
+html[data-desktop-agent-island] [data-desktop-agent-light] > [data-glint] {
+  opacity: 0;
+  background: conic-gradient(transparent 0 58%, color-mix(in srgb, var(--accent) 85%, transparent) 84%, transparent 92%);
+  mask: radial-gradient(circle, transparent 16.2px, black 16.8px);
+}
+
+/* At work a soft light runs behind the arc, inside the ring: a run's row has no
+   round edge to hold it. */
+html[data-desktop-agent-island] [data-comet] {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: conic-gradient(from 90deg, transparent 0 35%, color-mix(in srgb, var(--accent) 55%, transparent) 74%, transparent 78%);
+  mask: radial-gradient(circle, transparent 7px, black 14.5px 15px, transparent 15.6px);
+}
+
+/* Closed eyes over the resting pose's own two, at 22 pt. */
+html[data-desktop-agent-island] [data-desktop-agent-blink] > i {
+  position: absolute;
+  top: 6.3px;
+  left: 4.6px;
+  width: 3.4px;
+  height: 4.2px;
+  background: linear-gradient(white 55%, black 55% 75%, white 75%);
+}
+html[data-desktop-agent-island] [data-desktop-agent-blink] > i + i {
+  left: 8.6px;
+}
+
+/* The icon's mark: a disc with a rim of the surface around it, cut out of
+   what is behind. A draft kept is a small dot, no disc. */
+html[data-desktop-agent-island] [data-desktop-agent-mark] {
+  width: 12.5px;
+  height: 12.5px;
+  color: var(--bg-elevated);
+  background: var(--accent);
+  box-shadow: 0 0 0 1.25px var(--bg-elevated);
+}
+html[data-desktop-agent-island] [data-desktop-agent-mark="ok"] { background: var(--ok); }
+html[data-desktop-agent-island] [data-desktop-agent-mark="danger"] { background: var(--danger); }
+html[data-desktop-agent-island] [data-desktop-agent-mark="warn"] { background: var(--warn); }
+html[data-desktop-agent-island] [data-desktop-agent-mark="muted"] { background: var(--muted); }
+html[data-desktop-agent-island] [data-desktop-agent-mark="draft"] {
+  right: 5.5px;
+  bottom: 5.5px;
+  width: 6px;
+  height: 6px;
+}
+
+/* With nothing beside the icon the pill has drawn back into it, and is not there. */
+html[data-desktop-agent-island] [data-desktop-agent-surface][data-face="orb"] > [data-desktop-agent-edge] { border-color: transparent; }
+html[data-desktop-agent-island] [data-desktop-agent-surface][data-face="orb"][data-morphing="false"] { visibility: hidden; }
+
+/* The button that hides the panel is there for the pointer on the panel and for a key's focus.
+   Its place is kept, so nothing moves as it comes, and a click there before it shows is not its. */
+html[data-desktop-agent-island] [data-desktop-agent-hide] { opacity: 0; transition: opacity 120ms linear; }
+html[data-desktop-agent-island] [data-pointed="true"] [data-desktop-agent-hide],
+html[data-desktop-agent-island] [data-desktop-agent-hide]:focus-visible { opacity: 1; }
+html[data-desktop-agent-island] [data-pointed="false"] [data-desktop-agent-hide]:not(:focus-visible) { pointer-events: none; }
+/* So does the hairline before it. */
+html[data-desktop-agent-island] [data-desktop-agent-group="panel"] { border-color: transparent; }
+html[data-desktop-agent-island] [data-pointed="true"] [data-desktop-agent-group="panel"],
+html[data-desktop-agent-island] [data-desktop-agent-group="panel"]:has(:focus-visible) { border-color: var(--border-strong); }
+@media (prefers-reduced-motion: reduce) {
+  html[data-desktop-agent-island] [data-desktop-agent-hide] { transition: none; }
 }

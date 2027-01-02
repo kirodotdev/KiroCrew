@@ -64,6 +64,14 @@ function fakeWebContents({ url = `${BACKEND_URL}/chat` } = {}) {
     send(channel, ...args) {
       wc.sent.push([channel, ...args]);
     },
+    /** The input this app sent the page, each as `type x,y`. */
+    input: [],
+    // As Electron does, it is heard before the page has it, as the person's own is.
+    sendInputEvent(one) {
+      let kept = true;
+      wc.emit("before-mouse-event", { preventDefault: () => { kept = false; } }, one);
+      if (kept) wc.input.push(`${one.type} ${one.x},${one.y}${one.clickCount > 1 ? ` click ${one.clickCount}` : ""}`);
+    },
     ipc: {
       on(channel, fn) {
         ipcListeners.set(channel, fn);
@@ -104,6 +112,7 @@ function fakeBrowserWindowClass() {
       this.options = options;
       this.calls = [];
       this.visible = false;
+      this.focused = false;
       this.destroyed = false;
       this.handlers = new Map();
       this.bounds = { x: options.x, y: options.y, width: options.width, height: options.height };
@@ -131,6 +140,7 @@ function fakeBrowserWindowClass() {
     }
     getBounds() { return { ...this.bounds }; }
     invalidateShadow() { this.record("invalidateShadow"); }
+    setIgnoreMouseEvents(...args) { this.record("setIgnoreMouseEvents", ...args); }
     // As Electron does, a window that shows emits `show`.
     showInactive() {
       this.record("showInactive");
@@ -139,7 +149,23 @@ function fakeBrowserWindowClass() {
       if (!was) this.emit("show");
     }
     show() { this.record("show"); this.visible = true; }
-    focus() { this.record("focus"); }
+    // As macOS does, a window that takes the keys says so within the call.
+    focus() {
+      this.record("focus");
+      const had = this.focused;
+      this.focused = true;
+      if (!had) this.keys(true);
+    }
+    // The keys go to the app in front. A window that has none says nothing.
+    blur() {
+      this.record("blur");
+      if (this.focused) this.keys(false);
+    }
+    /** The keys come by a click, or go. *tells*: which say so, both unless given. */
+    keys(on, tells = [this.webContents, this]) {
+      this.focused = on;
+      for (const from of tells) from.emit(on ? "focus" : "blur");
+    }
     // As Electron does, a window that hides emits `hide`.
     hide() {
       this.record("hide");
@@ -148,6 +174,8 @@ function fakeBrowserWindowClass() {
       if (was) this.emit("hide");
     }
     isVisible() { return this.visible; }
+    isFocused() { return this.focused; }
+    isFocusable() { return true; }
     isDestroyed() { return this.destroyed; }
     destroy() {
       if (this.destroyed) return;
@@ -201,11 +229,13 @@ function fakeGatewayFetch(run = "idle") {
     ? { body: { run: { state: "stopped", reason: "person", target_app: "" } } }
     : { body: { run: { state: read, reason: "", target_app: "" }, open: read === "running" } });
   function fetchFn(url, init = {}) {
-    const call = { url: new URL(url), method: init.method || "GET", signal: init.signal };
+    const call = { url: new URL(url), method: init.method || "GET", signal: init.signal, cookie: init.headers?.Cookie || "" };
     calls.push(call);
     const answered = new Promise((resolve, reject) => {
       call.respond = ({ ok = true, status = ok ? 200 : 500, body = {} } = {}) => {
-        resolve({ ok, status, json: async () => body });
+        // A token is exchanged for a session, as the gateway does it.
+        const set = ok && call.url.searchParams.has("token") ? ["mc_token_7788=session-1; HttpOnly; Path=/; SameSite=Lax"] : [];
+        resolve({ ok, status, headers: { getSetCookie: () => set }, json: async () => body });
       };
       call.fail = (err = new TypeError("fetch failed")) => reject(err);
     });
@@ -334,6 +364,8 @@ function harness({
   // to the owner's own request (run-stop.js).
   preview = async () => true,
   frontApp = async () => FRONT_APP,
+  // The files of this app's gateway cover the listeners; given, the shell keeps a session.
+  holdsListener,
 } = {}) {
   const handlers = new Map();
   const listeners = new Map();
@@ -351,6 +383,8 @@ function harness({
   const menuBar = { tray: fakeTray() };
   const images = fakeNativeImage();
   let frontReads = 0;
+  /** Bundles the shell opened, to bring their app to the front. */
+  const opened = [];
   // `probe`, when set, stands in for the port probe the registrar's gate awaits
   // after its other checks: a test holds a call at the gate with it.
   const state = { ownership, listener, micStatus, askAnswer, preview, token: "minted-token", probe: null };
@@ -366,6 +400,8 @@ function harness({
   const dock = [];
   const app = {
     on: (name, fn) => appListeners.push({ name, fn }),
+    // As macOS answers: also while the panel has the keys over another app, which stays in front.
+    isActive: () => state.inFront === true || made.some((one) => one.focused),
     setActivationPolicy: (policy) => dock.push(["setActivationPolicy", policy]),
     dock: { show: () => { dock.push(["dock.show"]); } },
   };
@@ -376,6 +412,23 @@ function harness({
     allContents.push(wc);
     for (const { name, fn } of appListeners) if (name === "web-contents-created") fn({}, wc);
   };
+  /** The main window, open and without the keys. */
+  class FakeMainWindow extends EventEmitter {
+    constructor() { super(); Object.assign(this, { focused: false, focusable: true, destroyed: false }); }
+    isFocused() { return this.focused; }
+    isVisible() { return true; }
+    isFocusable() { return this.focusable; }
+    isDestroyed() { return this.destroyed; }
+    setFocusable(on) { this.focusable = on; }
+    focus() {
+      this.focused = this.focusable;
+      if (this.focused) this.emit("focus");
+    }
+    show() { this.focus(); }
+  }
+  const main = new FakeMainWindow();
+  const windows = [main];
+  const BaseWindow = { getAllWindows: () => [...windows, ...made] };
   const OriginalWindow = FakeBrowserWindow;
   class TrackedWindow extends OriginalWindow {
     constructor(options) {
@@ -383,6 +436,8 @@ function harness({
       created(this.webContents);
     }
   }
+  /** The app in front, when it is another one: *state.behind*, unless this app is. */
+  const inFront = () => (state.behind && state.inFront !== true ? { bundle: state.behind } : null);
   const agent = init({
     electron: {
       app,
@@ -391,6 +446,7 @@ function harness({
         on: (channel, fn) => listeners.set(channel, fn),
       },
       globalShortcut,
+      BaseWindow,
       BrowserWindow: TrackedWindow,
       screen,
       webContents: { getAllWebContents: () => allContents.filter((wc) => !wc.destroyed) },
@@ -416,6 +472,7 @@ function harness({
       mints += 1;
       return state.token;
     },
+    holdsListener,
     fetchFn: gateway.fetchFn,
     previewOn: preview ? () => state.preview() : undefined,
     assertLocalDashboard: async (event, channel) => {
@@ -439,8 +496,21 @@ function harness({
     openInApp,
     refreshTrayMenu: () => { trayRebuilds += 1; },
     trayFace: createTrayFace({ getTray: () => menuBar.tray, nativeImage: images, dir: "/virtual/electron", platform }),
+    hasTray: () => menuBar.tray !== null,
     openAskApp,
     hasAskApp,
+    openPath: async (target) => { opened.push(target); return ""; },
+    frontNow: () => {
+      state.keysAtRead = made.at(-1).focused;
+      return inFront();
+    },
+    readFront: async ({ behind = false } = {}) => {
+      state.looks = (state.looks || 0) + 1;
+      const app = behind ? { bundle: state.behind } : inFront();
+      await state.answered;
+      return app;
+    },
+    runs: async () => (await state.behindRuns) !== false,
     frontApp: () => {
       frontReads += 1;
       return frontApp();
@@ -470,11 +540,17 @@ function harness({
     made,
     panel,
     dock,
+    main,
+    /** Another window of this app opens, with the keys. */
+    opens: () => { const one = new FakeMainWindow(); windows.push(one); one.focus(); },
     screen,
     store,
     globalShortcut,
     reservations,
     asks,
+    opened,
+    /** Electron's app tells *name*. */
+    appSays: (name) => { for (const one of appListeners) if (one.name === name) one.fn({}); },
     state,
     dashboard,
     eventFor,
@@ -501,7 +577,8 @@ const PRELOAD = path.join(__dirname, "..", "preload.js");
  * The dashboard preload, loaded against a fake `electron`: `exposed` holds every
  * bridge it exposed, `api` the desktop agent's. `emit(channel)` delivers a
  * main-process send with a payload; `listening(channel)` counts its listeners.
- * `options.invoke(channel, ...args)`, when given, is what main answers an invoke.
+ * `options.invoke(channel, ...args)`, when given, is what main answers an invoke, and
+ * `options.sync` what it answers each synchronous read, by channel.
  */
 function loadPreload(options = {}) {
   // `remote` is what the shell answers the preload's remote check; given as
@@ -515,7 +592,7 @@ function loadPreload(options = {}) {
     contextBridge: { exposeInMainWorld: (key, api) => { exposed[key] = api; } },
     ipcRenderer: {
       send: (channel, ...args) => calls.push(["send", channel, ...args]),
-      sendSync: (channel) => (channel === "dashboard:is-remote-gateway" ? remote : undefined),
+      sendSync: (channel) => (channel === "dashboard:is-remote-gateway" ? remote : options.sync?.[channel]),
       invoke: (channel, ...args) => {
         calls.push(["invoke", channel, ...args]);
         return Promise.resolve(options.invoke ? options.invoke(channel, ...args) : `answer:${channel}`);

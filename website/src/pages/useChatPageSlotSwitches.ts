@@ -35,12 +35,15 @@ interface ForkSessionOptions {
 export function useForkSession({
   activeSlot, dispatch, showActionError,
 }: ForkSessionOptions) {
-  const { data: forkCfg } = useQuery<{ tail_fork_enabled?: boolean }>({ queryKey: ['dashboardConfig'], queryFn: fetchDashboardConfig, staleTime: 30_000 })
+  const { data: forkCfg } = useQuery<{ tail_fork_enabled?: boolean; fork_worktree?: boolean }>({ queryKey: ['dashboardConfig'], queryFn: fetchDashboardConfig, staleTime: 30_000 })
   // While Tail-only Fork is on the plain entry forks the tail, so the menu also offers a fork with
   // history; with it off the plain entry already forks with history. A primitive, so it can sit in
   // the transcript renderer's dependency list.
   const forkDirectionChoice = forkCfg?.tail_fork_enabled === true
-  const handleFork = useCallback(async (visibleIndex: number | undefined, messageId?: string, explicitDirection?: 'head', memoryMode?: PrivateForkMemoryMode): Promise<boolean> => {
+  // A gateway older than the fork route's `worktree` field answers no key, and would make a
+  // plain fork in this chat's folder, so the entry needs the key.
+  const forkWorktreeSupported = forkCfg?.fork_worktree === true
+  const handleFork = useCallback(async (visibleIndex: number | undefined, messageId?: string, explicitDirection?: 'head', memoryMode?: PrivateForkMemoryMode, worktree?: boolean): Promise<boolean> => {
     if (!activeSlot) return false
     let direction: 'head' | 'tail' = 'head' // hoisted so the catch advises the same way
     let control: string | undefined
@@ -70,10 +73,13 @@ export function useForkSession({
       const resolvedCfg = forkCfg ?? await api.dashboardConfig()
       // A direction named by a menu entry wins; a plain fork follows the setting.
       direction = explicitDirection ?? (resolvedCfg?.tail_fork_enabled ? 'tail' : 'head')
-      if (resolvedCfg?.tail_fork_enabled === true) {
+      // A refusal names the entry pressed: the plain one would fork into this chat's folder.
+      if (worktree) {
+        control = i18nT('pages.chat.assistantMessage.fork_into_new_folder')
+      } else if (resolvedCfg?.tail_fork_enabled === true) {
         control = i18nT(direction === 'head' ? 'pages.chat.assistantMessage.fork_earlier_messages' : 'pages.chat.assistantMessage.fork_later_messages_only')
       }
-      const result = await dispatch(forkSlot({ slot: activeSlot, atIndex: visibleIndex, messageId, direction, ...(memoryMode ? { memoryMode } : {}) })).unwrap()
+      const result = await dispatch(forkSlot({ slot: activeSlot, atIndex: visibleIndex, messageId, direction, ...(memoryMode ? { memoryMode } : {}), ...(worktree ? { worktree } : {}) })).unwrap()
       if (result.ok) {
         if (forkMayOpen(store.getState(), origin)) {
           const switching = dispatch(switchSlot({ key: result.key, requestSeq: origin.seq }))
@@ -98,7 +104,7 @@ export function useForkSession({
     return false
   }, [activeSlot, dispatch, forkCfg, showActionError])
   return {
-    handleFork, forkDirectionChoice,
+    handleFork, forkDirectionChoice, forkWorktreeSupported,
   }
 }
 

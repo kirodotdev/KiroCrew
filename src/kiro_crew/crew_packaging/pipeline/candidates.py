@@ -367,11 +367,13 @@ def mcp_candidates(agent_spec: dict) -> list[Candidate]:
         # Each option in ``args`` is read once more with the word after it, in the two
         # spellings ``spec._clean_mcp_server`` reads at build time (its docstring says why
         # each is needed): a server the build will refuse must not be listed here as
-        # includable.
+        # includable. A value that names where the secret lives is not read that way.
         args = spec.get("args")
         if isinstance(args, list):
             words = [str(element) for element in args]
             for flag, word in zip(words, words[1:]):
+                if _scan._is_secret_reference(word):
+                    continue
                 if flag.startswith("-") and "=" not in flag:
                     pairs = [json.dumps(f"{flag}={word}", ensure_ascii=False)]
                     if any(char.isspace() for char in word):

@@ -9,6 +9,7 @@ running interpreter. Shared helpers live in ``acp_client_more_coverage_helpers.p
 
 import gc
 import json
+import sys
 from typing import Any
 
 import pytest
@@ -22,7 +23,7 @@ from stray_line_helpers import too_deep_to_decode as _too_deep_to_decode
 from stray_line_helpers import too_deep_to_encode as _too_deep_to_encode
 
 import kiro_crew.acp.client as acp_client
-from kiro_crew.acp._dispatch import UNSERIALISABLE_SIBLING_VALUE
+from kiro_crew.acp._dispatch import UNSERIALISABLE_SIBLING_VALUE, _dumps_degraded
 from kiro_crew.acp.types import EVENT_TOOL_CALL, EVENT_TOOL_CALL_UPDATE, EVENT_TOOL_RESULT
 
 # ── Encoder and decoder refusal on the client's dispatch-path frames ──
@@ -287,3 +288,16 @@ class TestClientEncodeRefusalDegrades:
         results = client._read_new_tool_results_sync()
 
         assert [(r.tool_call_id, r.tool_output) for r in results] == [("t-after", "SURVIVES")]
+
+
+def test_a_payload_nested_past_the_recursion_limit_degrades_on_every_python() -> None:
+    """From 3.14 the encoder can write such a payload out, so the depth is checked first."""
+    deep: list[Any] = []
+    for _ in range(sys.getrecursionlimit() * 2):
+        deep = [deep]
+    assert _dumps_degraded({"command": "cat note.txt", "extra": deep}, indent=2) == (
+        UNSERIALISABLE_SIBLING_VALUE
+    )
+    assert _dumps_degraded({"command": "cat note.txt", "extra": [[[]]]}, indent=2) == (
+        json.dumps({"command": "cat note.txt", "extra": [[[]]]}, indent=2)
+    )

@@ -13,6 +13,11 @@ describe('readDesktopAgentOpen', () => {
     expect(readDesktopAgentOpen({ ...FRAME, extra: 1 })).toEqual(REQUEST)
   })
 
+  it('reads a routine that starts, which has no route', () => {
+    expect(readDesktopAgentOpen({ id: 'run-1', run: true, expires_at: 5000 })).toEqual({ id: 'run-1', route: '', expiresAt: 5000, run: true })
+    expect(readDesktopAgentOpen({ id: 'run-1', run: 'yes', expires_at: 5000 })).toBeNull()
+  })
+
   it('drops a frame with a missing or wrong field', () => {
     expect(readDesktopAgentOpen(null)).toBeNull()
     expect(readDesktopAgentOpen('open')).toBeNull()

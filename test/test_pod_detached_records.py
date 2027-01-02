@@ -27,7 +27,7 @@ from kiro_crew import platform_compat
 from kiro_crew.pod import detached
 from kiro_crew.pod import runtime as rt
 from kiro_crew.pod.config import PodConfig
-from kiro_crew.testing.wait import default_timeout
+from kiro_crew.testing.wait import default_timeout, wait_until
 
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="detached is Linux")
 
@@ -60,6 +60,8 @@ def child(tmp_path: Path) -> Iterator[tuple[subprocess.Popen[bytes], str]]:
             [sys.executable, "-c", "import time; time.sleep(120)", str(marker)], env=env
         )
     try:
+        # Its exec goes on for a moment after ``Popen`` returns, with no environment to read.
+        wait_until(lambda: detached._environ_carries(proc.pid, run_id))
         yield proc, run_id
     finally:
         proc.kill()
@@ -260,6 +262,26 @@ class TestIdentity:
 
     def test_an_unreadable_environment_is_none_not_false(self) -> None:
         assert detached._environ_carries(2**22 + 7, _run_id()) is None
+
+    def test_a_leader_in_its_exec_is_read_again_not_dropped(
+        self,
+        cfg: PodConfig,
+        child: tuple[subprocess.Popen[bytes], str],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The boot becomes the gateway by an exec, in which the kernel shows an empty
+        environment: that is no other run's, so the pod is still this one."""
+        proc, run_id = child
+        _write(cfg, NAME, _record_of(proc, run_id))
+        in_its_exec = [b"", b""]
+        real = detached.bounded_read
+        monkeypatch.setattr(
+            detached,
+            "bounded_read",
+            lambda fh, size: in_its_exec.pop() if in_its_exec else real(fh, size),
+        )
+        assert detached.main_pid(cfg, NAME) == proc.pid
+        assert in_its_exec == []
 
     def test_a_live_leader_whose_environment_stays_unreadable_is_refused_not_dropped(
         self,
@@ -535,6 +557,43 @@ class TestStop:
         assert refused.returncode != 0
         assert "2 process(es) of pod 'rec' are still running (pid 4242, 4243)" in refused.stderr
         assert detached.record_path(cfg, NAME).exists()
+
+    def test_a_killed_process_that_is_still_ending_is_not_a_survivor(
+        self, cfg: PodConfig, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """SIGKILL returns before the process is gone, and later on a busy host."""
+        run_id = _run_id()
+        _write(
+            cfg,
+            NAME,
+            {"name": NAME, "pid": 4242, "start_id": "1", "incarnation": "x", "run_id": run_id},
+        )
+        monkeypatch.setattr(detached, "_leader", lambda record: False)
+        killed: list[tuple[int, str]] = []
+        reads_until_gone = [2]
+
+        def carriers(
+            _run: str, _home: Path | None = None, *, unreadable: bool = False
+        ) -> list[tuple[int, str]]:
+            if unreadable:
+                return []
+            if killed:
+                reads_until_gone[0] -= 1
+            return [(4243, "2")] if reads_until_gone[0] >= 0 else []
+
+        def terminate(pids: list[tuple[int, str]], grace_secs: float) -> None:
+            killed.extend(pids)
+
+        monkeypatch.setattr(detached, "_carriers", carriers)
+        monkeypatch.setattr(
+            detached,
+            "platform_compat",
+            _ModuleProxy(platform_compat, terminate_pids_pinned=terminate),
+        )
+        done = detached.stop(cfg, NAME)
+        assert (done.returncode, done.stderr) == (0, "")
+        assert killed == [(4243, "2")]
+        assert not detached.record_path(cfg, NAME).exists()
 
     def test_a_record_that_cannot_be_removed_says_so(
         self, cfg: PodConfig, monkeypatch: pytest.MonkeyPatch

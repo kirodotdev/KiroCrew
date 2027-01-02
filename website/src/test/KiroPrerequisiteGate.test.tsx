@@ -255,7 +255,7 @@ describe('KiroPrerequisiteGate', () => {
     const footer = await screen.findByTestId('gate-footer')
     const cls = footer.className.split(/\s+/)
     expect(cls).toEqual(expect.arrayContaining(['sticky', 'bottom-0', 'bg-card', 'sm:static']))
-    expect(footer.className).toContain('env(safe-area-inset-bottom)')
+    expect(footer.className).toContain('var(--safe-area-bottom)')
   })
 
   it.each([
@@ -1342,6 +1342,51 @@ describe('KiroPrerequisiteGate', () => {
     expect(icon).toHaveClass('bg-danger/10')
     expect(icon).not.toHaveClass('bg-accent-subtle')
     expect(screen.queryByText('Dashboard loaded')).not.toBeInTheDocument()
+  })
+
+  it('gives the WSL 2 switch as a copyable command on a WSL host', async () => {
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({
+      installed: true,
+      sandbox_unavailable: true,
+      sandbox_failure_kind: 'no_backend',
+      sandbox_detail: 'unshare(CLONE_NEWUSER) failed with errno 22 (EINVAL)',
+      sandbox_remedy: 'wsl_no_user_ns',
+    }))
+
+    renderWithProviders(
+      <KiroPrerequisiteGate><div>Dashboard loaded</div></KiroPrerequisiteGate>,
+    )
+
+    expect(await screen.findByText(/WSL 1 has no user namespaces/)).toBeInTheDocument()
+    const command = screen.getByText('wsl --set-version <distribution name> 2')
+    expect(command.tagName).toBe('CODE')
+    // The command is the copy button's own content, not a code span beside it.
+    expect(command.closest('button')).toHaveAccessibleName(/copy/i)
+    // The placeholder must be filled in, so the sentence names the list command.
+    expect(screen.getByText(/wsl -l -v/)).toBeInTheDocument()
+    expect(screen.getByTestId('kiro-gate-sandbox-body').textContent).not.toContain('`')
+  })
+
+  it('fills the WSL switch in with the distribution the gateway runs in', async () => {
+    // PowerShell reserves `<`: a placeholder in the copied line would not run.
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({
+      installed: true,
+      sandbox_unavailable: true,
+      sandbox_failure_kind: 'no_backend',
+      sandbox_detail: 'unshare(CLONE_NEWUSER) failed with errno 22 (EINVAL)',
+      sandbox_remedy: 'wsl_no_user_ns',
+      wsl_distro_name: 'Ubuntu',
+    }))
+
+    renderWithProviders(
+      <KiroPrerequisiteGate><div>Dashboard loaded</div></KiroPrerequisiteGate>,
+    )
+
+    const command = await screen.findByText('wsl --set-version Ubuntu 2')
+    expect(command.closest('button')).toHaveAccessibleName(/copy/i)
+    expect(screen.getByText(/to switch Ubuntu to WSL 2/)).toBeInTheDocument()
+    expect(screen.queryByText(/distribution name/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/wsl -l -v/)).not.toBeInTheDocument()
   })
 
   it('names the AppArmor mechanism and the command that fixes it', async () => {

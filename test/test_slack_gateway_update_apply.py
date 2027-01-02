@@ -735,7 +735,9 @@ class TestBrazilInstallAndDeps:
     def test_console_script_repair_is_scheduled_only_after_http_bind(self):
         """The potentially 300-second repair must never gate socket readiness."""
         source = inspect.getsource(GatewayOrchestrator.run)
-        scheduled = source.index("self._schedule_console_script_repair()")
+        behind = inspect.getsource(GatewayOrchestrator._start_behind_saved_chats)
+        assert "self._schedule_console_script_repair()" in behind
+        scheduled = source.index("self._start_behind_saved_chats()")
         assert source.index("await self._init_dashboard()") < scheduled
         assert source.index("await self._init_api_server()") < scheduled
 

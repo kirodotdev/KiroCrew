@@ -327,7 +327,9 @@ async def capture_admission_execution(
     """Freeze live restrictions before off-loop capture, without rereading an owned parent."""
     modes = [*inherited_modes]
     live_modes = getattr(context, "_session_memory_modes", None)
-    live_resolver = getattr(context, "live_memory_mode_for_session", None)
+    live_resolver = getattr(context, "child_memory_mode_for_session", None) or getattr(
+        context, "live_memory_mode_for_session", None
+    )
     if isinstance(live_modes, dict):
         for key in dict.fromkeys(parents):
             if not key:

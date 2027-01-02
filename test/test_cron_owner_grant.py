@@ -253,3 +253,74 @@ def test_a_bots_job_starts_its_sub_agent_with_no_prompt(tmp_path, run_under):  #
     run.info.app = ""
     bot.config = _config("normal")
     assert job_mode_starts(manager, run.info) is False
+
+
+# ── what the job API says about Normal ──
+
+
+@pytest.fixture
+def _fires_on(monkeypatch):
+    """The worker a fire swaps to, for a job captured as the Bot; None on its own agent file."""
+    worker = {"now": _worker()}
+    monkeypatch.setattr(
+        "kiro_crew.execution_context.execution_from_record",
+        lambda record, **_k: SimpleNamespace(**record["execution_context"]),
+    )
+    monkeypatch.setattr(
+        "kiro_crew.mate_worker.cron_worker_execution",
+        lambda captured, _config: worker["now"] if captured.member_id == _MEMBER else None,
+    )
+    return worker
+
+
+@pytest.mark.parametrize(
+    "grant, profile, member, sequence, lends",
+    [
+        ((_MEMBER, "trust"), "trust", _MEMBER, None, True),
+        ((_MEMBER, "trust"), "trust", _MEMBER, ["a"], True),  # one entry is dormant
+        ((_MEMBER, "trust"), "trust", _MEMBER, ["a", "b"], False),  # a sequence never takes it
+        ((_MEMBER, "trust"), "normal", _MEMBER, None, False),  # the Profile was lowered
+        (("", ""), "trust", _MEMBER, None, False),  # a person's job
+        ((_MEMBER, "trust"), "trust", "m-other", None, False),  # runs as another Bot
+    ],
+)
+def test_the_job_says_whether_its_normal_runs_on_its_bots_trust(
+    tmp_path, _fires_on, grant, profile, member, sequence, lends
+) -> None:
+    job = _job(tmp_path, grant)
+    job.execution_context, job.agent_sequence = {"member_id": member}, sequence
+    assert owner_grant.lends_normal_job_trust(job, _config(profile)) is lends
+    assert owner_grant.lends_normal_job_trust(job, None) is False
+    _fires_on["now"] = None  # a user-level file answers the Bot's name: no worker, no grant
+    assert owner_grant.lends_normal_job_trust(job, _config(profile)) is False
+
+
+@pytest.mark.parametrize("kind", [{"notify_only": True}, {"command": "ls"}, {"script": "a.py"}])
+def test_a_job_that_runs_no_agent_runs_on_no_trust(tmp_path, _fires_on, kind) -> None:
+    job = _job(tmp_path, (_MEMBER, "trust"))
+    job.execution_context = {"member_id": _MEMBER}
+    assert owner_grant.lends_normal_job_trust(job, _config("trust")) is True
+    for field, value in kind.items():
+        setattr(job, field, value)
+    assert owner_grant.lends_normal_job_trust(job, _config("trust")) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile, expected", [("trust", True), ("normal", False)])
+async def test_the_job_list_carries_it(tmp_path, monkeypatch, _fires_on, profile, expected) -> None:
+    import json
+
+    from test_cron_app_owner_wire import _request_with_job
+
+    from kiro_crew.config import live
+    from kiro_crew.dashboard.handlers.cron import api_crons
+
+    monkeypatch.setattr(live, "snapshot", lambda: _config(profile))
+    request = _request_with_job(
+        command="",  # an agent's job
+        execution_context={"member_id": _MEMBER},
+        owner_member_id=_MEMBER,
+        owner_approval_mode="trust",
+    )
+    resp = await api_crons(request)
+    assert json.loads(resp.body)["jobs"][0]["bot_trust"] is expected

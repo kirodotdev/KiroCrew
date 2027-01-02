@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     import time
 
     from kiro_crew.slack.gateway import (
+        _TRANSIENT_CONTINUE_MSG,
         HEARTBEAT_KEY,
         HEARTBEAT_TASK_TIMEOUT_SECS,
         UNATTENDED_MCP_WAIT_SECS,
@@ -176,6 +177,12 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
             if getattr(ev, "text", "") == "completed":
                 _box["completed"] = True
 
+        # The turn's text at the last request limit refusal it went on from.
+        _limit_cut = {"text": ""}
+
+        def _note_limit_cut(text: str, _box: dict[str, str] = _limit_cut) -> None:
+            _box["text"] = text
+
         try:
             # Heartbeat tasks are the operator's own queue, so nothing binds
             # the heartbeat key to a crew and the shared session resolver
@@ -236,6 +243,7 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
 
             # Ask the session's spec PreToolUse hooks only where ``_hb``'s governance lets a
             # script hook run; by default it resolves deny-all and the allowlist alone decides.
+            # No agent: the derived spec has no hooks, so the gate fires only hook files.
             hooks_off = await asyncio.to_thread(
                 hooks_mod._script_hooks_capability_denied, session_key
             )
@@ -270,6 +278,8 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
                     on_complete=_note_complete,
                     on_compaction=_note_compaction,
                     fallback_models=configured_fallback_chain(),
+                    request_limit_continue=_TRANSIENT_CONTINUE_MSG,
+                    on_request_limit_continue=_note_limit_cut,
                     spec_hooks=spec_gate,
                 ),
                 timeout=HEARTBEAT_TASK_TIMEOUT_SECS,
@@ -281,9 +291,12 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
                 # Per-interaction telemetry, as every landed-turn engine reports it.
                 record_interaction_event(client, session_key, "heartbeat")
 
-            if not result_text.strip():
-                # An empty reply says nothing about whether the work is
-                # done, so it is handled like a timeout, not a completion.
+            _reply, _stop = result_text.strip(), _turn_stop["reason"]
+            _stopped_early = bool(_stop) and not classify_stop_reason(_stop).is_success
+            if not _stopped_early and _reply in ("", _limit_cut["text"].strip()):
+                # An empty reply, or none after the last refusal, says nothing
+                # about whether the work is done, so it is handled like a
+                # timeout, not a completion. What was said before is delivered.
                 logger.info(
                     "Heartbeat task wrote no reply, keeping: %s",
                     redact_log_via_context(task_text)[:80],
@@ -291,20 +304,20 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
                 kept_unfinished = True
                 result_text = (
                     "_Heartbeat task turn wrote no reply. It stays in HEARTBEAT.md "
-                    "and runs again next beat._"
-                )
-            elif _turn_stop["reason"] and not classify_stop_reason(_turn_stop["reason"]).is_success:
+                    "and runs again next beat._\n\n" + _reply
+                ).strip()
+            elif _stop and _stopped_early:
                 # The engine cut the turn (request or output cap, refusal, a
                 # cancel, an error): its text is a partial answer, so the task
                 # is not finished. ``end_turn`` and an empty reason stay done.
                 logger.info(
                     "Heartbeat task turn stopped early (%s), keeping: %s",
-                    _turn_stop["reason"],
+                    _stop,
                     redact_log_via_context(task_text)[:80],
                 )
                 kept_unfinished = True
                 result_text = (
-                    f"_Heartbeat task turn stopped early ({_turn_stop['reason'][:60]}). "
+                    f"_Heartbeat task turn stopped early ({_stop[:60]}). "
                     "It stays in HEARTBEAT.md and runs again next beat._\n\n" + result_text
                 )
             result_text = _annotate_model_fallback(

@@ -231,7 +231,12 @@ def cli_data_home_env() -> dict[str, str]:
     pod's gateway still gets a home of its own (``runtime.build_pod_env``). It is a
     per-start value, so the shared systemd template never carries it: the pod's own
     drop-in, rewritten at every start, does (``unit.render_dropin``).
+
+    Never inside a pod (``KIROCREW_POD=1``): there ``KIROCREW_HOME`` is the pod's own
+    throwaway home, which ``pod down`` deletes, so a service must not keep it.
     """
+    if os.environ.get("KIROCREW_POD") == "1":
+        return {}
     # Resolved like the override is, so an explicit default home emits nothing.
     if os.environ.get("KIROCREW_HOME") and config_dir() != _default_home().resolve():
         return {"KIROCREW_HOME": str(config_dir())}

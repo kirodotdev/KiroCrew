@@ -102,13 +102,13 @@ const installedApps = [
   // A DISABLED builtin with no published catalog row -- the case this fixture
   // exists to show. It was listed in neither tab before, so Library carrying its
   // row with an Enable button is the whole visible delta.
-  I('aws-control', 'AWS Control', 'builtin', {
+  I('cloud-drive', 'Cloud Drive', 'builtin', {
     enabled: false,
     manifest: {
-      name: 'aws-control', version: '1.0.0', displayName: 'AWS Control', author: 'kirocrew',
+      name: 'cloud-drive', version: '1.0.0', displayName: 'Cloud Drive', author: 'kirocrew',
       description: 'Your cloud accounts, in plain language, with an S3-backed drive.',
       tags: ['aws', 'storage'],
-      ui: { pages: [{ route: '/aws-control', label: 'AWS Control', icon: 'Cloud' }] },
+      ui: { pages: [{ route: '/cloud-drive', label: 'Cloud Drive', icon: 'Cloud' }] },
     },
   }),
   // A HIDDEN disabled builtin, which stays withheld: `hidden` means the product

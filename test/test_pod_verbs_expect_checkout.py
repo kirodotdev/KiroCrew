@@ -26,7 +26,7 @@ from pod_helpers import (  # noqa: F401 -- the autouse fixtures register by impo
 
 from kiro_crew import cli_parser_admin
 from kiro_crew.pod import cli as pod_cli
-from kiro_crew.pod import read_json
+from kiro_crew.pod import link, read_json
 from kiro_crew.pod import runtime as rt
 from kiro_crew.pod.config import PodConfig
 
@@ -74,6 +74,7 @@ def events(monkeypatch: pytest.MonkeyPatch) -> list[object]:
     monkeypatch.setattr(rt, "pod_api", _act("api", (200, "{}")))
     monkeypatch.setattr(read_json, "logs", _act("logs", {"name": "demo", "log": "x"}))
     monkeypatch.setattr(read_json, "running", _act("running", True))
+    monkeypatch.setattr(link, "browser_origin", _act("link", "http://kc-pod-1.localhost:1"))
     monkeypatch.setattr(rt, "restart_pod", _act("restart", None))
     monkeypatch.setattr(rt, "require_backend", lambda: None)
     monkeypatch.setattr(pod_cli, "_require_up_user_bus", lambda *_a: None)
@@ -157,6 +158,28 @@ def test_the_url_under_the_guard_says_whether_that_pod_is_up(
     rt.write_env_file(plane, "demo", {"CHECKOUT": str(mine)})
     _run("url", plane, str(mine), events)
     assert json.loads(capsys.readouterr().out)["status"] == "up"
+
+
+def test_the_url_under_the_guard_refuses_a_pod_that_does_not_hold_both_loopbacks(
+    plane: PodConfig, tmp_path: Path, events: list[object], capsys, monkeypatch
+) -> None:
+    """The host job's browser forward reaches whichever family answers on the pod's port."""
+    mine = _ready_worktree(tmp_path / "wts", "demo")
+    rt.write_env_file(plane, "demo", {"CHECKOUT": str(mine)})
+
+    def _not_held(cfg: PodConfig, name: str, port: int) -> str:
+        events.append(("link", name, port))
+        raise rt.PodError("pod 'demo' does not hold both 127.0.0.1 and [::1]")
+
+    monkeypatch.setattr(link, "browser_origin", _not_held)
+    with pytest.raises(SystemExit) as exc:
+        _run("url", plane, str(mine), events)
+    assert exc.value.code == 1
+    port = rt.derive_port(plane, "demo")
+    assert events[:3] == ["lock", "pin", "running"] and ("link", "demo", port) in events
+    assert events[-1] == "unlock"
+    out = capsys.readouterr()
+    assert out.out == "" and "does not hold both" in out.err
 
 
 def test_without_the_option_no_lock_or_pin_read_is_added(

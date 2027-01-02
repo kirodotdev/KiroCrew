@@ -42,6 +42,8 @@ from kiro_crew.sandbox_tiers import (
     _floor_mandates_sandbox,
     _governance_sandbox_floor,
     _mode_to_level,
+    has_coder_agent_env,
+    scrub_prefixes_for,
 )
 from kiro_crew.sandbox_unavailable import (
     _TRUSTED_LAUNCHER_TIMEOUT_SECS,
@@ -410,7 +412,8 @@ def _namespace_launcher_child_is_confined(pid: int, gateway_pid: int) -> bool:
       unconfined records its harness pid, never a launcher, so it cannot pass by
       exec-ing anything later;
     * *pid* has exactly one direct child, and that child names *pid* as its
-      parent. A launcher only ever forks once, so a second child refuses;
+      parent. A launcher has one child at a time (it reaps a child before it
+      forks the next), so a second child refuses;
     * that child's namespaces are not the gateway's
       (``process_namespaces_match`` is ``False``);
     * both incarnations are unchanged after the reads, so pid reuse cannot join
@@ -451,6 +454,7 @@ async def wrap_argv_async(
     strip_python_env: bool = False,
     forward_ssh_auth_sock: bool = False,
     forward_ssh_auth_sock_out: list[bool] | None = None,
+    applied_tier_out: list[str] | None = None,
     extra_hidden_dirs: tuple[str, ...] = (),
     extra_visible_dirs: tuple[str, ...] = (),
     extra_private_dirs: tuple[str, ...] = (),
@@ -480,6 +484,8 @@ async def wrap_argv_async(
         options["forward_ssh_auth_sock"] = True
     if forward_ssh_auth_sock_out is not None:
         options["forward_ssh_auth_sock_out"] = forward_ssh_auth_sock_out
+    if applied_tier_out is not None:
+        options["applied_tier_out"] = applied_tier_out
     if extra_hidden_dirs:
         options["extra_hidden_dirs"] = extra_hidden_dirs
     if extra_visible_dirs:
@@ -531,16 +537,17 @@ def scrub_env(
     keys removed.
 
     Drops every key whose name starts with one of ``_SPAWN_SCRUB_ENV_PREFIXES``
-    (the AWS key variables, SSH_AUTH_SOCK, GNUPGHOME, GIT_ASKPASS, and the
-    Slack/owner tokens seeded into ``os.environ`` for trusted children). Callers use it to
-    build the environment for agent-influenced spawns so a spawned process
-    cannot read secrets straight out of the inherited environment.
+    (the AWS key variables, SSH_AUTH_SOCK, GNUPGHOME, GIT_ASKPASS, the Coder
+    agent variables unless the owner keeps them, and the Slack/owner tokens
+    seeded into ``os.environ`` for trusted children). Callers use it to build the
+    environment for agent-influenced spawns so a spawned process cannot read
+    secrets straight out of the inherited environment.
 
     *extra_prefixes* adds more name prefixes to drop (e.g.
     ``_PYTHON_ENV_PREFIXES`` when the spawn is a foreign Python child).
     """
-    prefixes = _SPAWN_SCRUB_ENV_PREFIXES + (extra_prefixes or [])
     src = os.environ if env is None else env
+    prefixes = scrub_prefixes_for(_SPAWN_SCRUB_ENV_PREFIXES, src) + (extra_prefixes or [])
     # Windows env names are case-insensitive: a lower-case spelling there IS the
     # upper-case variable, so the (all upper-case) prefixes judge the folded name.
     # POSIX keeps the raw spelling: there the two spellings are different variables.
@@ -685,11 +692,16 @@ def scrub_agent_subprocess_env(
     no synchronous config read runs on the asyncio event loop here); it defaults
     False, so a caller that does not opt in scrubs the socket as before. When
     set, the socket value is preserved across the scrub for the agent child
-    alone.
+    alone. The Coder choice is read by :func:`scrub_env` itself, and only when a
+    Coder agent variable is present.
     """
     scrubbed = scrub_env(env, extra_prefixes=_PYTHON_ENV_PREFIXES)
     src = os.environ if env is None else env
     _log_dropped_aws_keys(src)
+    if has_coder_agent_env(src.keys() - scrubbed.keys()):
+        from kiro_crew import ssh_auth_sock_consent  # circular import: config.loader reaches here
+
+        ssh_auth_sock_consent.log_coder_env_withheld()
     if forward_ssh_auth_sock:
         # scrub_env removed it unconditionally; re-add the socket for the agent
         # child only. Restricted to the exact key, matched in the spelling the

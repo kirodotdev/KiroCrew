@@ -18,12 +18,15 @@ re-deriving it.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
+import ntpath
 import os
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -32,7 +35,16 @@ from collections.abc import Callable
 from typing import Any, NamedTuple, Optional
 
 from kiro_crew.name_grant_tables import _COMSPEC_SCRIPT_EXTENSIONS
-from kiro_crew.platform_compat import IS_WINDOWS, trusted_system_bin
+from kiro_crew.platform_compat import (
+    IS_LINUX,
+    IS_WINDOWS,
+    get_process_start_id,
+    pinned_descendants,
+    read_proc_stat,
+    signal_pid_pinned,
+    terminate_pids_pinned,
+    trusted_system_bin,
+)
 from kiro_crew.sandbox import (
     cgroup_scope_argv,
     launch_refused_pipe,
@@ -617,20 +629,97 @@ def _aws(args: list[str], profile: str) -> list[str]:
     return cmd
 
 
+# ``wsl.exe`` options that take a value, so the arg after one is never the ``--``.
+_WSL_VALUE_OPTIONS = frozenset(
+    {"-d", "--distribution", "--distribution-id", "-u", "--user", "--cd"}
+)
+# ``wsl.exe`` options that take none and leave the distro's command to come.
+_WSL_FLAG_OPTIONS = frozenset({"--system"})
+
+
+def wsl_exec_argv(argv: list[str]) -> list[str]:
+    """*argv* with a ``wsl.exe`` head's ``--`` as ``-e``, so each argument reaches Linux as given.
+
+    ``wsl.exe -d <distro> -- <command> <args>`` joins what follows ``--`` into one line
+    for ``/bin/bash -c``, so an apostrophe stops the start with a syntax error, ``$HOME``
+    expands and a backslash is dropped. ``-e`` runs the same argument list with no shell.
+    Only a ``--`` that follows the head's own known options, with a command after it, is
+    rewritten; any other shape (a bare command, ``--shell-type``, an option this table
+    does not name) keeps the argv, as does every other head.
+    """
+    if ntpath.basename(argv[0].rstrip(". ")).casefold().removesuffix(".exe") != "wsl":
+        return argv
+    i = 1
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--":
+            if i + 1 < len(argv):
+                return [*argv[:i], "-e", *argv[i + 1 :]]
+            return argv
+        if arg in _WSL_VALUE_OPTIONS:
+            i += 2
+        elif arg in _WSL_FLAG_OPTIONS:
+            i += 1
+        else:
+            return argv
+    return argv
+
+
 def aws_spawn_command(sandboxed: list[str]) -> list[str] | WindowsCommandLine:
     """*sandboxed* as the spawn takes it: for a Windows batch-file head, one cmd.exe line.
 
     AWS CLI v1 installs ``aws.cmd``, and CreateProcess runs a ``.cmd`` or ``.bat``
     through ``cmd.exe``, which parses the command line again. Such a head gets the line
     :func:`~kiro_crew.shell_quoting.windows_batch_command_line` writes, for the system
-    ``cmd.exe``, so each argument reaches the CLI as given. Every other head, every other
-    platform, and a host with no system ``cmd.exe`` keep the argv.
+    ``cmd.exe``, so each argument reaches the CLI as given. A ``wsl.exe`` head gets the
+    argv :func:`wsl_exec_argv` writes. Every other head, every other platform, and a host
+    with no system ``cmd.exe`` keep the argv.
     """
-    if IS_WINDOWS and os.path.splitext(sandboxed[0])[1].lower() in _COMSPEC_SCRIPT_EXTENSIONS:
+    # Windows drops trailing dots and spaces from a file name, so "x.cmd." runs as x.cmd.
+    head = sandboxed[0].rstrip(". ")
+    if IS_WINDOWS and os.path.splitext(head)[1].lower() in _COMSPEC_SCRIPT_EXTENSIONS:
         cmd_exe = trusted_system_bin("cmd")
         if cmd_exe:
             return windows_batch_command_line(cmd_exe, sandboxed)
+    if IS_WINDOWS:
+        return wsl_exec_argv(sandboxed)
     return sandboxed
+
+
+def end_timed_out_aws(proc: subprocess.Popen[Any]) -> None:
+    """End a timed-out ``aws`` call on POSIX: on Linux what runs under *proc* first, then *proc*.
+
+    The Linux sandbox launcher forks the CLI and only waits for it, so killing *proc*
+    alone leaves the CLI running. The launcher goes last because it collects the CLI:
+    once it is gone, a container whose first process collects no orphans keeps the CLI
+    as a zombie, which the grace of ``terminate_pids_pinned`` would wait out.
+    """
+    try:
+        if IS_LINUX:
+            with contextlib.suppress(Exception):  # a failed read must not reach the caller
+                start_id = get_process_start_id(proc.pid) or ""
+                tree = pinned_descendants(proc.pid)
+                # No child yet: stopped, the launcher cannot fork the CLI behind the next look.
+                if (
+                    not tree
+                    and proc.poll() is None
+                    and signal_pid_pinned(proc.pid, start_id, signal.SIGSTOP)
+                ):
+                    for _ in range(20):  # about 100 ms: a slow read delays the stop
+                        stat = read_proc_stat(proc.pid)
+                        if stat is None or stat.state in ("T", "Z"):  # stands, or has exited
+                            break
+                        time.sleep(0.005)
+                    tree = pinned_descendants(proc.pid)
+                    if tree:  # it has to run to collect the CLI
+                        signal_pid_pinned(proc.pid, start_id, signal.SIGCONT)
+                # A ``proc_sink`` holder polls too. Uncollected now, the pid was ours at each look.
+                if tree and proc.poll() is None:
+                    # A helper that stays a zombie costs the whole 3 s grace. Accepted: it only
+                    # delays an answer that is late already, and nothing is left running.
+                    terminate_pids_pinned(list(reversed(tree)))
+    finally:
+        proc.kill()
 
 
 def run_aws(
@@ -683,7 +772,7 @@ def run_aws(
     proc, refused = _run_aws_once(argv, timeout, extra_visible_dirs, extra_private_dirs, stdin_fd)
     if refused:
         logger.info(
-            "aws call's launch was refused by a config save under its sandbox pin; "
+            "aws call's launch was refused by a save of a file its sandbox pins; "
             "running it once more"
         )
         proc, _ = _run_aws_once(argv, timeout, extra_visible_dirs, extra_private_dirs, stdin_fd)
@@ -749,6 +838,9 @@ def _run_aws_once(
             # gateway's packages instead.
             env=env,
             pass_fds=fds,
+            # Under the Linux launcher a timeout ends the CLI it forked too, as
+            # ``cloud.aws.run_aws`` does. With no launcher the child IS the CLI.
+            end_on_timeout=end_timed_out_aws if IS_LINUX and cleanup else None,
         )
         refused = proc.returncode > 0 and refused_by_config_save(proc.stderr or "", seen, mark)
     finally:

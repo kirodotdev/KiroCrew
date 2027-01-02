@@ -511,6 +511,14 @@ def _volume_remote_verdict(kernel32: _DLL, path: Path) -> bool | None:
     root = _volume_root(str(path))
     if root is None:
         return None
+    # A share root names its server in the string, so it is remote by spelling. Asking
+    # GetDriveTypeW can leave it unclassified, or wait on a server that stopped answering.
+    # The device namespaces (\\?\, \\.\) are shares only in their UNC form.
+    upper = root.upper()
+    if upper.startswith(("\\\\?\\UNC\\", "\\\\.\\UNC\\")) or (
+        upper.startswith("\\\\") and not upper.startswith(("\\\\?\\", "\\\\.\\"))
+    ):
+        return True
     kind = int(kernel32.GetDriveTypeW(root))
     if kind == _DRIVE_REMOTE:
         return True

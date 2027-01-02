@@ -53,6 +53,14 @@ not-responding refusal, because nothing was sent. Nothing here moves the pointer
 a keystroke or writes focus, and nothing brings an element into view: that moves the
 view to an element rather than by pages, a different gesture than the one asked for.
 
+A browser scrolls once it has answered, and counts the next page from where it was then.
+So after each page the position is read until it is another one (``effect.reread_late``),
+and the next page goes out then, unless that is the requested end or the person has pressed
+Stop. A browser gets there in one step, also on a page that asks for a smooth scroll, so
+that is where it rests. In a scroll that starts at the requested end, and once a page moved
+nothing, no page is waited for. The window answers all the while, so :mod:`stuck_windows` is
+told after each page, and a long scroll keeps no other call out of it.
+
 Called from inside the driver's guarded block, so a native fault here is a refusal.
 """
 
@@ -60,7 +68,7 @@ from __future__ import annotations
 
 from typing import Sequence
 
-from kiro_crew.computer_use import disabled_windows, effect, windows_ffi
+from kiro_crew.computer_use import disabled_windows, effect, stuck_windows, windows_ffi
 from kiro_crew.computer_use.snapshot_windows import ChainElement
 from kiro_crew.computer_use.types import (
     READBACK_INCONCLUSIVE,
@@ -173,11 +181,34 @@ def _scroll_pages(
     horizontal, vertical = amounts
     sideways = horizontal != windows_ffi.ScrollAmount_NoAmount
     whole_pages = max(1, int(abs(pages)))
+    end = _ENDS[direction][1]
+    at: "float | None" = before
+    moves = before != end
+
+    def where() -> "float | None":
+        """The position now, ``None`` when it cannot be read."""
+        read = windows_ffi.scroll_percent(link.element, horizontal=sideways)
+        if read is None or read[0] != windows_ffi.S_OK:
+            return None
+        return None if read[1] == windows_ffi.UIA_ScrollPatternNoScroll else read[1]
+
+    def arrived() -> "float | None":
+        """The position, read until the scroller has left *at* while it *moves*."""
+        return effect.reread_late(where, lambda now: not moves or now != at)
+
     done = 0
     why = ""
     timed_out = False
     for _ in range(whole_pages):
         try:
+            if done and moves:
+                # A browser scrolls after it said yes, and counts a page from where it was
+                # then, so one that is sent before the last has arrived is lost.
+                now = arrived()
+                moves = now not in (None, at, end)
+                at = now
+                if now == end:
+                    break
             hr = windows_ffi.scroll_element(link.element, horizontal=horizontal, vertical=vertical)
         except windows_ffi.UiaTimedOut:
             # A read inside this page got no answer, so this page was not sent. Before
@@ -197,8 +228,11 @@ def _scroll_pages(
                 if disabled is not None:
                     return disabled
             why = "it no longer offers scrolling" if hr is None else f"0x{hr & 0xFFFFFFFF:08X}"
+            moves = False  # the pages before it have arrived
             break
         done += 1
+        # The wait that follows is no sign of a window that has stopped answering.
+        stuck_windows.answered(app.window_id)
     if done == 0:
         return DriverResult(
             ok=False,
@@ -210,10 +244,10 @@ def _scroll_pages(
     sent = f"{count} page(s)"
     if pages != whole_pages:
         sent += f" for pages={pages:g}"
-    read = None
+    after = None
     if not timed_out:
         try:
-            read = windows_ffi.scroll_percent(link.element, horizontal=sideways)
+            after = arrived()
         except windows_ffi.UiaTimedOut:
             # The pages were sent; only the reading after them got no answer.
             timed_out = True
@@ -228,10 +262,6 @@ def _scroll_pages(
             app=app,
             effect=effect.TIMED_OUT,
         )
-    after = None
-    if read is not None and read[0] == windows_ffi.S_OK:
-        if read[1] != windows_ffi.UIA_ScrollPatternNoScroll:
-            after = read[1]
     position = f"{_noun(sideways)} position"
     if after is None:
         fact = _UNREAD

@@ -1,3 +1,4 @@
+import { caretToEnd } from '../../components/composerCaretEnd'
 import { isChatPageSurface } from '../../utils/channelOrigin'
 import { activeElementIsEditable } from '../../utils/editableTarget'
 import { isTouchDevice } from '../../utils/isTouchDevice'
@@ -154,12 +155,18 @@ export function queryComposerOrExpand(then: (ta: HTMLElement) => void): void {
  * the end, so `focus()` alone is right there. The Lexical composer (Style
  * Markdown While Typing) is a contenteditable div that follows the DOM
  * selection, and a bare `focus()` puts the caret at offset 0, so the next key
- * would land in front of a pre-filled quote or `@`-mention. Collapse the
- * selection to the end there, as the side chat's seed nudge already does.
+ * would land in front of a pre-filled quote or `@`-mention. Put the caret at
+ * the end there: through the editor when it registered the element, else by
+ * collapsing the DOM selection.
  */
 export function focusComposerElement(el: HTMLElement): void {
   el.focus()
   if (el instanceof HTMLTextAreaElement) return
+  // A raw DOM point at the end of the root is mapped back by Lexical, and
+  // browsers disagree on where it lands when the draft ends in line breaks (a
+  // Quote's trailing blank line): Firefox resolves it to the end of the first
+  // line. The editor sets the caret in its own model, after those breaks.
+  if (caretToEnd(el)) return
   const sel = window.getSelection()
   if (!sel) return
   sel.selectAllChildren(el)
@@ -306,7 +313,7 @@ export function revealComposerIn(root: HTMLElement | null): void {
   })
 }
 
-function revealComposerElement(ta: HTMLElement): void {
+export function revealComposerElement(ta: HTMLElement): void {
   if (isTouchDevice()) {
     if (typeof ta.scrollIntoView === 'function') ta.scrollIntoView({ block: 'nearest' })
   } else {
@@ -408,6 +415,11 @@ export interface ActiveSlotStore {
  * sidebar's search box, a title editor, the bar opened again -- and a late
  * caret must not yank them out of it.
  *
+ * The surface's own field is the one exception. The surface closes in a render of
+ * its own, so on a busy machine this frame can come first and still find that field
+ * focused. It is read at the gesture (`field`), and the frame waits until it is gone, for a
+ * second at most: a surface that stays open gets no caret behind it later on.
+ *
  * Not a one-shot for the effect to consume: in the same-key case the effect
  * does not run at all, so a flag would need its own re-render to be read, and
  * in the other case the surface is still open when it would run. Not a place
@@ -420,9 +432,11 @@ export interface ActiveSlotStore {
  * records the failure and raises the notice, and an unhandled rejection here
  * would be reported as a page error.
  */
-export function focusComposerForOpenedSession(switched: Promise<unknown>, key: string, store: ActiveSlotStore): void {
+export function focusComposerForOpenedSession(switched: Promise<unknown>, key: string, store: ActiveSlotStore, field = document.activeElement): void {
+  const until = Date.now() + 1000
+  const closing = () => document.activeElement === field && activeElementIsEditable() && Date.now() < until
   void switched
-    .then(() => requestAnimationFrame(() => focusOnceSwitchHasLanded(key, store)))
+    .then(() => requestAnimationFrame(() => focusOnceSwitchHasLanded(key, store, closing)))
     .catch(() => {})
 }
 
@@ -431,7 +445,7 @@ export function focusComposerForOpenedSession(switched: Promise<unknown>, key: s
  * frame after a deferral: read the store NOW -- the last moment before the
  * focus moves -- and act on what it says.
  */
-function focusOnceSwitchHasLanded(key: string, store: ActiveSlotStore): void {
+function focusOnceSwitchHasLanded(key: string, store: ActiveSlotStore, closing: () => boolean): void {
   const chat = store.getState().chat
   if (chat.activeSlot !== key) return
   if (chat.slotSwitchRequestId !== null && chat.slotSwitchTarget === key) {
@@ -448,8 +462,12 @@ function focusOnceSwitchHasLanded(key: string, store: ActiveSlotStore): void {
       if (now.activeSlot !== key) return
       // The store changed inside a dispatch; the DOM for it commits later. A
       // fresh frame re-reads everything, including a claim taken meanwhile.
-      requestAnimationFrame(() => focusOnceSwitchHasLanded(key, store))
+      requestAnimationFrame(() => focusOnceSwitchHasLanded(key, store, closing))
     })
+    return
+  }
+  if (closing()) {
+    requestAnimationFrame(() => focusOnceSwitchHasLanded(key, store, closing))
     return
   }
   focusComposerNow(key)
@@ -510,6 +528,17 @@ function queryComposerForSlot(key: string | undefined): HTMLElement | null {
     return pane.querySelector<HTMLElement>('[data-composer-input]')
   }
   return null
+}
+
+/**
+ * Whether the chat page shows `key`, its active session, so that text staged
+ * for it is taken: by the pane that holds it, or by the one message box when no
+ * pane is mounted. A pane counts without its box, which an approval card puts
+ * away for a while: the pane takes the text all the same.
+ */
+export function activeSlotOnScreen(key: string): boolean {
+  const panes = chromeQueryAll(document, '[data-chat-pane]')
+  return panes.length === 0 ? queryComposer() !== null : panes.some(pane => pane.getAttribute('data-pane-slot') === key)
 }
 
 /**

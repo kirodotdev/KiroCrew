@@ -293,10 +293,11 @@ _BASELINE_LOG_SITE_CENSUS: dict[str, int] = {
     "dashboard/state_parts/slot_turns.py": 1,
     "mcp_cron_vet.py": 1,
     # The pooled-backend daemon never composes a companion context. Its
-    # declared-temp warnings therefore use the baseline pass deliberately.
+    # declared-temp warnings therefore use the baseline pass deliberately: the
+    # backend's own and the daemon's spawn transaction (``daemon/spawn.py``).
     "mcp_gateway/backend.py": 3,
-    "mcp_gateway/gatewayd.py": 1,
-    "mcp_tools/knowledge.py": 5,
+    "mcp_gateway/daemon/spawn.py": 1,
+    "mcp_tools/knowledge.py": 2,
     "mcp_tools/messaging.py": 1,
     "mcp_tools/skills.py": 2,
     "messaging/sessions_view.py": 1,
@@ -1255,6 +1256,10 @@ class TestRedactionSinkRegistry:
             # redact_exfiltration_urls_then_credentials (security/exfil.py) is
             # redact_credentials(redact_exfiltration_urls(text)), byte for byte.
             "redact_exfiltration_urls_then_credentials(",
+            # The Board's _redact_deep (dashboard/handlers/work_ledger_board.py) runs
+            # redact_via_context on every string. Named by its import, because other
+            # modules have a _redact_deep of their own that takes any redactor.
+            "from kiro_crew.dashboard.handlers.work_ledger_board import _redact_deep",
         )
         for label, module, detail in security_posture._REDACTION_SINKS:
             text = (pkg / module).read_text(encoding="utf-8")

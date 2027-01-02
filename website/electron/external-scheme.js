@@ -8,7 +8,7 @@
 //  1. The dashboard renders as a FRAME (InstancesViewport mounts each instance's
 //     dashboard in an <iframe>). A frame navigation is governed by the CSP
 //     `frame-src` directive, which the dashboard declares explicitly as
-//     `frame-src 'self' blob: https://*.cloudfront.net …` (server.py `_BASE_CSP`)
+//     `frame-src 'self' blob: https://*.cloudfront.net …` (server_response_headers.py `_BASE_CSP`)
 //     — a loopback/cloudfront allowlist that names no custom scheme. So
 //     assigning `window.location.href = 'x-apple…'` inside the pane is refused
 //     with ERR_BLOCKED_BY_CSP before it ever reaches the OS. (The same
@@ -259,10 +259,12 @@ function sendOpenFailed(contents, url) {
  * @param {object} deps
  * @param {(url: string) => Promise<void>|void} deps.openExternal shell.openExternal (REQUIRED)
  * @param {() => string} deps.getAppOrigin resolves the dashboard origin (REQUIRED)
- * @param {(url: string) => Promise<{open: boolean, remember?: boolean}>} [deps.confirmOpen]
+ * @param {(url: string, target: {scheme: string, host: string|null, share: string|null}) => Promise<{open: boolean, remember?: boolean}>} [deps.confirmOpen]
  *   asks the user before a "confirm" verdict is handed to the OS; without it
- *   those are denied. `remember` skips the prompt for later links to the same
- *   editor and machine (for a share link, the same path).
+ *   those are denied. `target` is what `editorLinkTarget` reads from the link,
+ *   so the prompt can say when it names a share. `remember` skips the prompt
+ *   for later links to the same editor and machine (for a share link, the same
+ *   path).
  * @param {Set<string>} [deps.rememberedEditorTargets] the editor and machine (or
  *   share path) keys the user chose not to be asked about again; share one
  *   across windows
@@ -307,7 +309,7 @@ function createWindowOpenHandler(deps) {
         prompting = true;
         const key = editorTargetKey(url);
         Promise.resolve()
-          .then(() => deps.confirmOpen(url))
+          .then(() => deps.confirmOpen(url, editorLinkTarget(url)))
           .then((answer) => {
             if (!answer || answer.open !== true) return;
             if (answer.remember === true) remembered.add(key);

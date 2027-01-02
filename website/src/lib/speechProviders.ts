@@ -13,6 +13,8 @@
  * built-in for the second.
  */
 
+import { i18nT } from '../i18n/t'
+
 /** What the user can do to make an unavailable provider run. */
 export interface SpeechProviderAction {
   kind: 'login'
@@ -30,6 +32,8 @@ export interface SpeechProviderEntry {
   description?: string
   /** Its page about itself, https only. */
   learnMoreUrl?: string
+  /** A duplex voice provider whose model can also talk with the person by itself. */
+  converses?: boolean
   available: boolean
   /** Why it cannot run now; null when it can or the provider gave no reason. */
   reason: string | null
@@ -64,6 +68,7 @@ function parseEntry(raw: unknown): SpeechProviderEntry | null {
     builtin: r.builtin === true,
     ...(typeof r.description === 'string' && r.description ? { description: r.description } : {}),
     ...(typeof r.learn_more_url === 'string' && r.learn_more_url.slice(0, 8).toLowerCase() === 'https://' ? { learnMoreUrl: r.learn_more_url } : {}),
+    ...(r.converses === true ? { converses: true } : {}),
     // Missing means available: a provider the gateway lists is accepted, and
     // a false here would show a reason the gateway never sent.
     available: r.available !== false,
@@ -125,4 +130,11 @@ export function speechProviderNotice(
 ): SpeechProviderEntry | null {
   const entry = served?.find(p => p.name === selected)
   return entry && !entry.builtin && !entry.available ? entry : null
+}
+
+/** Why a provider cannot run, and what to sign in to when that is the way out, as one
+ *  line: what `SpeechProviderNotice` says on two. */
+export function speechProviderRefusal(reason: string | null, account = ''): string {
+  const why = reason || i18nT('lib.speechProviders.unavailable_no_reason')
+  return account ? `${why} ${i18nT('lib.speechProviders.sign_in_hint', { account })}` : why
 }

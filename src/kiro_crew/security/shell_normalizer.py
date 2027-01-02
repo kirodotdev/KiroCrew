@@ -41,7 +41,7 @@ from typing import TYPE_CHECKING
 
 from kiro_crew.trust_patterns import ENV_ASSIGNMENT_RE
 
-from .call_views import once_per_call, substitution_budget
+from .call_views import once_per_call, read_cut_short, substitution_budget
 from .shell_normalizer_escapes import (  # noqa: F401  (also re-exported for importers)
     _ANSI_C_QUOTE_RE,
     _decode_ansi_c_body,
@@ -214,7 +214,7 @@ def _pipes_into_evaluator(tokens: "list[str]") -> bool:
             seen_pipe = True
         if not seen_pipe:
             continue
-        base = _strip_win_program_suffix(_program_basename(token))
+        base = _strip_win_program_suffix(_program_basename(token).lower())
         if (
             base in _NESTED_SHELL_PROGRAMS
             or base in _NESTED_SHELL_VERBS
@@ -515,6 +515,7 @@ def _data_consumer_exempt(
     return programs[index] in _DATA_CONSUMER_PROGRAMS
 
 
+@once_per_call(fresh=list, words=True)
 def _argv_programs(tokens: "list[str]") -> "list[str]":
     """For each token, the program name of the command that token belongs to.
 
@@ -577,7 +578,11 @@ def _xargs_reconstructed_command(tokens: "list[str]") -> str:
     if pipe <= 0:
         return ""
     xargs_at = next(
-        (i for i in range(pipe + 1, len(tokens)) if _program_basename(tokens[i]) == "xargs"),
+        (
+            i
+            for i in range(pipe + 1, len(tokens))
+            if _program_basename(tokens[i]).lower() == "xargs"
+        ),
         -1,
     )
     if xargs_at == -1:
@@ -738,6 +743,11 @@ _HEREDOC_RESET = contextvars.ContextVar("self_floor_heredoc_reset", default=Fals
 _MASK_SEPARATORS = contextvars.ContextVar("self_floor_mask_separators", default=False)
 
 
+def _reading() -> "tuple[bool, bool]":
+    """Which reading of a text is in progress: what a tokenizer's answer depends on beside it."""
+    return _HEREDOC_RESET.get(), _MASK_SEPARATORS.get()
+
+
 def _unmasked_tokens(tokens: "list[str]") -> "list[str]":
     """*tokens* with the masked reading's separators restored; as given outside it.
 
@@ -843,6 +853,9 @@ def _masked_script(script: str) -> str:
 
     try:
         return mask(_decode_shell_quoted_literals(script), outer=True)
+    except RecursionError:
+        read_cut_short()
+        return script
     except Exception:
         return script
 
@@ -975,15 +988,19 @@ def _heredoc_body_quotes_literal(command: str) -> str:
 # for the reset reading of the walk: bash matches a closing tag case-sensitively, so
 # the bodies are found on the words as written. A tuple, since redirect views key on str.
 _SUBMITTED_KEY = ("submitted_command",)
+# Where it keeps that only a remote workspace's ``sh`` runs that command.
+_GUEST_KEY = ("submitted_to_guest",)
 
 
-def _keep_submitted_command(command: str) -> None:
-    """Keep *command* as submitted for the rest of this gate call (``is_denied``)."""
+def _keep_submitted_command(command: str, *, guest: bool = False) -> None:
+    """Keep *command* as submitted, and whether only a *guest* runs it, for the rest of
+    this gate call (``is_denied``)."""
     from .shell_commands import _CALL_VIEWS  # circular import: the reader imports this module
 
     views = _CALL_VIEWS.get()
     if views is not None:
         views[_SUBMITTED_KEY] = command
+        views[_GUEST_KEY] = guest
 
 
 def _submitted_pipes_only_as_or_lists() -> bool:
@@ -1003,6 +1020,7 @@ def _cased_payload(cased: "str | None", source: str, payload: str) -> "str | Non
     return found if found is not None and found.lower() == payload else None
 
 
+@once_per_call(fresh=list, state=_reading)
 def _self_tokens(
     text_lower: str, *, resolve: bool = True, cased: "str | None" = None
 ) -> "list[str]":
@@ -1077,6 +1095,9 @@ def _self_tokens(
         if not resolve:
             return _unmasked_tokens(tokens)
         return _resolve_function_aliases(_resolve_local_assignments(tokens))
+    except RecursionError:
+        read_cut_short()
+        return []
     except Exception:
         return []
 
@@ -1136,6 +1157,24 @@ def _mint_verb_in_substitution(tokens: "list[str]", idx: int) -> bool:
     hides that half instead (``T=$(printf <verb>); <name> $T``).
     """
     return _mint_verb_in_text(" ".join(tokens[idx:]))
+
+
+@once_per_call(words=True)
+def _names_xargs(tokens: "list[str]") -> bool:
+    return any(_program_basename(token).lower() == "xargs" for token in tokens)
+
+
+@once_per_call(state=_reading)
+def _frame_payloads(
+    tokens: "tuple[str, ...]", allow_join: bool, text: "str | None"
+) -> "tuple[tuple[str, ...], frozenset[str]]":
+    """:func:`_nested_shell_payloads` of one frame and which of them it joined, once per gate
+    call: the walks of a line's several readings meet the same frames again."""
+    joined: set[str] = set()
+    found = _nested_shell_payloads(
+        list(tokens), allow_join=allow_join, joined_out=joined, text=text
+    )
+    return tuple(found), frozenset(joined)
 
 
 @once_per_call()
@@ -1431,7 +1470,7 @@ def _nested_shell_payloads(
     joined_eval = False
     first_shell: "int | None" = None
     for i, token in enumerate(tokens):
-        base = _program_basename(token)
+        base = _program_basename(token).lower()
         # A shell reached through a VARIABLE (``$SHELL -c '<payload>'``) runs the payload
         # exactly as a named shell does; the ``| $SHELL`` sink's recognizer applies here too.
         # Only ``.exe`` is dropped: cmd.exe re-parses a ``.cmd`` / ``.bat`` shell's line.
@@ -1485,7 +1524,7 @@ def _nested_shell_payloads(
                     payloads.append(tokens[j][2:])
                 elif flag.startswith("--split-string="):
                     payloads.append(tokens[j].split("=", 1)[1])
-        elif base in _NESTED_SHELL_VERBS or token in _NESTED_SHELL_VERBS:
+        elif base in _NESTED_SHELL_VERBS or token.lower() in _NESTED_SHELL_VERBS:
             # ``--`` ends option parsing, so ``eval -- '<script>'`` runs the token
             # AFTER it. Taking ``tokens[i + 1]`` blindly yielded the literal ``--``
             # as the payload and the real script was never walked. Reuse the same
@@ -1512,7 +1551,7 @@ def _nested_shell_payloads(
                 # token would be quadratic. One is enough, because it runs to the
                 # END of the token list and therefore already spans every later
                 # verb's own suffix.
-                verb = base if base in _NESTED_SHELL_VERBS else token
+                verb = base if base in _NESTED_SHELL_VERBS else token.lower()
                 if verb == "eval" and j + 1 < limit and not joined_eval and allow_join:
                     joined_eval = True
                     joined = " ".join(tokens[j:])
@@ -1526,7 +1565,7 @@ def _nested_shell_payloads(
         if "<<<" not in token:
             continue
         head, _, tail = token.partition("<<<")
-        if tail and _program_basename(head).removesuffix(".exe") in _NESTED_SHELL_PROGRAMS:
+        if tail and _program_basename(head).lower().removesuffix(".exe") in _NESTED_SHELL_PROGRAMS:
             payloads.append(tail)
     # EVERY ``-c`` carrier past the first shell token is swept, not only the
     # first-stop one.  The stop tables above read one token per spelling class,
@@ -1592,7 +1631,7 @@ def _nested_shell_payloads(
     # A MULTIWORD alias replacement is a whole command line, not just a program name
     # (``alias x='kirocrew token'`` then ``x``), so hand it to the payload walk.
     for i, token in enumerate(tokens):
-        if token == "alias" and i + 1 < len(tokens):
+        if token.lower() == "alias" and i + 1 < len(tokens):
             spec = _LOCAL_ASSIGN_RE.match(tokens[i + 1])
             if spec and spec.group(2) and " " in spec.group(2).strip():
                 payloads.append(spec.group(2))
@@ -1654,6 +1693,7 @@ def _shell_payload_walk(
     return [(source, list(tokens)) for source, tokens in frames]
 
 
+@once_per_call()
 def _path_reading(text: str) -> str:
     """*text* with each Windows path backslash in a command's first word read as ``/``."""
     if "\\" not in text:
@@ -1796,20 +1836,19 @@ def _shell_payload_walk_uncached(
         # walk's seed) reshapes nothing outside a substitution the tokenizer already
         # reads folded, and the fold preserves single-quoted and ANSI-C spans, so a
         # continuation that bash keeps literal stays literal in the body too.
-        joined_here: set[str] = set()
-        nested = _nested_shell_payloads(
-            tokens, allow_join=allow_join, joined_out=joined_here, text=source if or_lists else None
+        carried, joined_here = _frame_payloads(
+            tuple(tokens), allow_join, source if or_lists else None
         )
-        scripts = set(nested)  # each one a whole script a word carries
-        # A redirect before the ``-c`` operand hides the script from ``nested``, a chained
+        scripts = set(carried)  # each one a whole script a word carries
+        # A redirect before the ``-c`` operand hides the script from ``carried``, a chained
         # command an xargs pipeline's words from its rebuild; the reader imports this module.
         from .shell_commands import redirect_hidden_payloads, xargs_cut_rebuilds
 
-        nested = list(nested) + redirect_hidden_payloads(source)
+        nested = list(carried) + redirect_hidden_payloads(source)
         # Single-quoted text is literal only in the caller's own command line: a
         # nested or decoded payload is read quote-blind.
         literal = literal_single_quotes and source in roots  # payloads are shorter
-        feeds_xargs = any(_program_basename(token) == "xargs" for token in tokens)
+        feeds_xargs = _names_xargs(tokens)
         rebuilt = _xargs_reconstructed_command(tokens) if feeds_xargs else ""
         cut = xargs_cut_rebuilds(source, cut_rebuilds) if feeds_xargs and cuts else []
         bodies = nested + _substitution_bodies(_fold_line_continuations(source), raw_source=literal)

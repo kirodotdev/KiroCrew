@@ -163,10 +163,10 @@ describe('Conductor mode Crew tab', () => {
     expect(finished).toHaveTextContent('Finished · 251')
     const older = within(finished).getByTestId('crew-show-older')
     expect(older).toHaveTextContent('Show 200 more')
-    expect(api.crewWorkers).toHaveBeenLastCalledWith('root-1', undefined)
+    expect(api.crewWorkers).toHaveBeenLastCalledWith('root-1', undefined, expect.any(AbortSignal))
     fireEvent.click(older)
     // One page more than the one closed member listed.
-    await waitFor(() => expect(api.crewWorkers).toHaveBeenLastCalledWith('root-1', 201))
+    await waitFor(() => expect(api.crewWorkers).toHaveBeenLastCalledWith('root-1', 201, expect.any(AbortSignal)))
   })
 
   it('List: a search counts its finished matches only, not the closed members the answer left out', async () => {
@@ -331,7 +331,7 @@ describe('Conductor mode Crew tab', () => {
   it('the Crew tab finds the root from a crew member row', async () => {
     api.crewWorkers.mockResolvedValue(WORKERS)
     renderWith(<CrewWorkersTab slot="w-need" active />, [{ key: 'w-need', crew_root: 'root-1', messages: 1 }, { key: 'plain' }])
-    await waitFor(() => expect(api.crewWorkers).toHaveBeenCalledWith('root-1', undefined))
+    await waitFor(() => expect(api.crewWorkers).toHaveBeenCalledWith('root-1', undefined, expect.any(AbortSignal)))
   })
 
   it('reopenCrewSession says whether the reopened session took the view', async () => {

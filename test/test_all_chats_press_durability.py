@@ -49,7 +49,7 @@ def press(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     async def _read(request):
         return request.body, None
 
-    monkeypatch.setattr(mode_scope, "_owner_only", lambda *_a: None)
+    monkeypatch.setattr(mode_scope, "_owner_only", lambda *_a, **_k: None)
     monkeypatch.setattr(chat_handlers, "read_bounded_json", _read)
     monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_OFF)
     monkeypatch.setattr(approval_mode_policy, "session_mode_permitted", lambda _m: True)
@@ -62,7 +62,9 @@ def press(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
     monkeypatch.setattr(mode_scope, "_write_default", _write_default)
     monkeypatch.setattr(mode_scope, "apply_all_chats", AsyncMock(return_value=0))
-    monkeypatch.setattr(yolo_migration, "cancel", lambda: seen.cancels.append(True) or True)
+    monkeypatch.setattr(
+        yolo_migration, "cancel", lambda *_a, **_k: seen.cancels.append(True) or True
+    )
     import kiro_crew.sel as sel_module
 
     monkeypatch.setattr(sel_module, "sel", MagicMock())
@@ -91,6 +93,24 @@ class TestAnOverlayOwnsAllChats:
         assert press.cancels == [] and press.defaults == []
         mode_scope.apply_all_chats.assert_not_awaited()
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("overlay", [{"default_approval_mode": "trust"}, {}])
+    async def test_the_settings_read_says_whether_the_overlay_sets_the_default(
+        self,
+        config_client_app: web.Application,  # noqa: F811 -- the imported fixture
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        overlay: dict,
+    ) -> None:
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+        (tmp_path / "config.local.json").write_text(
+            json.dumps({"dashboard": overlay}), encoding="utf-8"
+        )
+        async with TestClient(TestServer(config_client_app)) as client:
+            resp = await client.get("/api/dashboard/config")
+            assert resp.status == 200
+            assert (await resp.json())["default_approval_mode_pinned"] is bool(overlay)
+
 
 class TestTheAnswerSaysWhetherTheDefaultIsSaved:
     @pytest.mark.asyncio
@@ -102,7 +122,13 @@ class TestTheAnswerSaysWhetherTheDefaultIsSaved:
         state = SimpleNamespace(_slots={}, notify=lambda _k, _t, body: notes.append(body))
         resp = await mode_scope.api_all_chats_mode(_Req(state, {"mode": "off"}))
         assert resp.status == 200
-        assert _body(resp) == {"ok": True, "mode": "off", "applied": 0, "saved": False}
+        assert _body(resp) == {
+            "ok": True,
+            "mode": "off",
+            "applied": 0,
+            "later": 0,
+            "saved": False,
+        }
         assert notes == [kept_grants.NOT_SAVED]
 
     @pytest.mark.asyncio
@@ -176,7 +202,7 @@ class TestASettingsSaveOfTheDefaultDropsTheOldYoloMove:
         config_client_app: web.Application,  # noqa: F811
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        monkeypatch.setattr(yolo_migration, "cancel", lambda: False)
+        monkeypatch.setattr(yolo_migration, "cancel", lambda *_a, **_k: False)
         async with TestClient(TestServer(config_client_app)) as client:
             resp = await client.put("/api/dashboard/config", json={"default_approval_mode": "off"})
             assert resp.status == 503
@@ -287,7 +313,8 @@ async def test_the_pressed_chats_pick_count_is_read_before_the_overlay_read(
 
     seen: list[int | None] = []
 
-    async def _press(_state, _mode, _pressed, pressed_seen, *_rest):
+    async def _press(_state, _mode, _pressed, pressed_seen, *_rest, arrived, **_order):
+        assert arrived.get(session, 0) == pressed_seen
         seen.append(pressed_seen)
         return web.json_response({"ok": True})
 
@@ -318,6 +345,37 @@ async def test_a_settings_save_after_the_check_refuses_the_press_at_the_write(
 def test_the_write_check_reads_the_document_as_the_loader_does(stored, choice) -> None:
     data = {} if stored is None else {"dashboard": {"default_approval_mode": stored}}
     assert mode_scope._all_chats_in(data) == choice
+
+
+@pytest.mark.asyncio
+async def test_a_mode_press_changed_while_it_waited_saves_no_entry(
+    press: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Refused before the save, so a crash before the answer has nothing to restore."""
+    now = {"mode": "off"}
+    saves: list[str] = []
+
+    async def _plan(*_a, **_k):
+        now["mode"] = "normal"  # another process wrote the default meanwhile
+        return []
+
+    async def _save(*_a, **_k):
+        saves.append("saved")
+        return True
+
+    async def _record(_state, yolo_saved=True):
+        pass
+
+    monkeypatch.setattr(mode_scope, "_all_chats_now", lambda: now["mode"])
+    monkeypatch.setattr(mode_scope, "all_chats_plan", _plan)
+    monkeypatch.setattr(mode_scope, "save_widening", _save)
+    monkeypatch.setattr(mode_scope, "record_or_notify", _record)
+    state = SimpleNamespace(_slots={})
+    resp = await mode_scope.api_all_chats_mode(_Req(state, {"mode": "trust", "shown": "off"}))
+    assert resp.status == 409
+    assert (_body(resp)["code"], _body(resp)["mode"]) == ("all_chats_changed", "normal")
+    assert saves == [] and press.defaults == []
+    mode_scope.apply_all_chats.assert_not_awaited()
 
 
 @pytest.mark.asyncio

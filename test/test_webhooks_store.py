@@ -923,4 +923,5 @@ class TestKillSwitchPreservesListFormStore:
         store.set_switch(False)
 
         data = json.loads(store.path.read_text(encoding="utf-8"))
+        assert data.pop("cut_at") > 0
         assert data == {"enabled": False, "tokens": []}

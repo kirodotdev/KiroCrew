@@ -30,7 +30,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.answering_mode import Answer
@@ -57,6 +57,17 @@ class RunLaunch:
     follows: bool = False
     #: Whether a dashboard user who is not the machine's owner started the run.
     teammates: bool = False
+    #: The Shared Crew teammates whose words the starting turn ran
+    #: (``deny_override.spawned_child_senders``): the run follows only while they are
+    #: admitted (:attr:`follows_now`).
+    senders: tuple[str, ...] = ()
+
+    @property
+    def follows_now(self) -> bool:
+        """:attr:`follows`, while every teammate in :attr:`senders` is still admitted."""
+        from kiro_crew.shared_crew.turn_sender import rights_hold
+
+        return self.follows and rights_hold(self.senders)
 
     @property
     def from_chat(self) -> bool:
@@ -75,7 +86,7 @@ class RunLaunch:
         if (
             self.teammates
             or is_channel_session_key(self.session_key)
-            or (self.from_chat and not self.follows)
+            or (self.from_chat and not self.follows_now)
         ):
             return None
         return self.session_key
@@ -86,7 +97,7 @@ class RunLaunch:
 
         if self.lender is None:
             return answering_mode.NOTHING
-        return answering_mode.of_session(self.state, self.lender, started=self.follows)
+        return answering_mode.of_session(self.state, self.lender, started=self.follows_now)
 
 
 #: The launch of the run whose step's turn is streaming in this context.
@@ -146,6 +157,7 @@ class RunLaunches:
         from kiro_crew.dashboard.deny_override import (
             live_run_on,
             spawned_child_follows_chat_mode,
+            spawned_child_senders,
         )
 
         if session_key == _DASHBOARD_PAGE_KEY:
@@ -164,9 +176,9 @@ class RunLaunches:
                 or getattr(run, "parent_session_key", "")
                 or session_key
             )
-        return RunLaunch(
-            self._state, root, spawned_child_follows_chat_mode(self._state, session_key)
-        )
+        follows = spawned_child_follows_chat_mode(self._state, session_key)
+        senders = spawned_child_senders(self._state, session_key)
+        return RunLaunch(self._state, root, follows, senders=senders)
 
     def of_run(self, run_id: str, session_key: str) -> RunLaunch:
         """Run *run_id*'s launch; for one this process did not start, one that follows
@@ -214,12 +226,16 @@ def step_launch(session_key: str, state: Any = None) -> RunLaunch | None:
 
 def launch_on_arrival(
     handler: Callable[[Any], Awaitable[_T]],
+    noted: Callable[[Any], str | None] | None = None,
 ) -> Callable[[Any], Awaitable[_T]]:
     """*handler*, a route that starts a run, with its caller's launch read when the request
     arrives, before the handler awaits anything (:meth:`RunLaunches.read`).
 
     The session header is believed from an internal caller, whose session the handler
     then checks, and from the machine's owner; a teammate passes the owner gate too.
+    A teammate's words are noted in the chat the run's result reaches: the caller's, or
+    the one *noted* names for the request (a rerun's prior run's); *noted* answering
+    ``None`` names no run at all, so nothing is noted and the handler refuses it.
     """
 
     @functools.wraps(handler)
@@ -239,6 +255,18 @@ def launch_on_arrival(
         except KeyError:  # an app with no dashboard state has no owner
             trusted = False
         if not trusted:
+            from kiro_crew.dashboard import deny_override
+
+            # Noted in the chat the run reports to; a run with no chat could be noted
+            # nowhere.
+            chat = noted(request) if noted is not None else key
+            not_noted = (
+                None
+                if chat is None
+                else await deny_override.note_or_refusal(state, request, "", chat)
+            )
+            if not_noted is not None:
+                return cast(_T, not_noted)
             arrived = _Arrival(key, RunLaunch(state, key, teammates=True))
         elif launches is not None:
             arrived = _Arrival(key, launches.read(key))

@@ -413,6 +413,24 @@ def confirm(key: IdentityKey, session_key: str, by: str = "") -> str:
         return earlier
 
 
+def mode_confirms() -> list[tuple[IdentityKey, str, str]]:
+    """Every ``(identity, session, mode)`` an approval mode confirmed, oldest first.
+
+    A person's yes is left out: its card says it lasts until Kiro Crew restarts.
+    """
+    with _lock:
+        return [(key, session, by) for (key, session), by in _mode_confirms.items()]
+
+
+def restore_mode_confirms(confirms: list[tuple[IdentityKey, str, str]]) -> None:
+    """Give back the confirms :func:`mode_confirms` listed before a planned restart."""
+    with _lock:
+        for key, session, by in confirms[:_MAX_CONFIRMS]:
+            if (key, session) not in _mode_confirms and len(_mode_confirms) >= _MAX_CONFIRMS:
+                _mode_confirms.pop(next(iter(_mode_confirms)))
+            _mode_confirms[(key, session)] = by
+
+
 def confirmed_in(key: IdentityKey | None, *sessions: str) -> str:
     """The session *key* was confirmed in, or ``""`` when it is not confirmed.
 

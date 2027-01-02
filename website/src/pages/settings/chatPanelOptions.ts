@@ -111,6 +111,7 @@ export const TURN_LIMIT_DEFAULT = 14400
  *  value is MIN..MAX (config/sections.py TITLE_REFRESH_EVERY_TURNS_MIN / _MAX). */
 export const TITLE_REFRESH_PATH = 'dashboard.title_refresh_every_turns'
 export const TITLE_REFRESH_ENABLED_PATH = 'dashboard.title_refresh_enabled'
+export const BACKGROUND_COMPACTION_PATH = 'session.background_compaction'
 export const TITLE_REFRESH_MIN = 4
 export const TITLE_REFRESH_MAX = 1000
 
@@ -161,6 +162,16 @@ export function memoryModeLabels(): string[] {
     i18nT('settings.chat.defaultMemoryMode.persistent'),
     i18nT('components.welcomeView.incognito'),
     i18nT('components.welcomeView.temporary'),
+  ]
+}
+
+/** What each mode does with memory, on its row in the open menu. Incognito and
+ *  Temporary use the words of the sidebar's New menu. */
+export function memoryModeNotes(): string[] {
+  return [
+    i18nT('settings.chat.defaultMemoryMode.persistent_note'),
+    i18nT('pages.chatSidebar.incognito_hint'),
+    i18nT('pages.chatSidebar.temporary_hint'),
   ]
 }
 
@@ -228,6 +239,7 @@ export type ClampNotice = { requested: number; stored: number; min: number; max:
 export type KirocrewConfigShape = {
   session?: {
     autocompact_pct?: number
+    background_compaction?: boolean
     compact_wait_secs?: number
     max_per_creator?: number
     idle_compaction?: boolean

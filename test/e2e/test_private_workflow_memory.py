@@ -9,6 +9,7 @@ import contextlib
 import json
 import os
 import re
+import socket
 import sqlite3
 import threading
 import time
@@ -17,11 +18,8 @@ import urllib.request
 import pytest
 from e2e.test_gateway_boot_matrix import _await_assistant_reply, _booted
 
-from kiro_crew.testing.wait import finished, wait_until
-from kiro_crew.testing.workflow_memory_scenario import (
-    progress_summary,
-    source,
-)
+from kiro_crew.testing.wait import default_timeout, finished, wait_until
+from kiro_crew.testing.workflow_memory_scenario import one_step_source, progress_summary
 
 pytestmark = pytest.mark.skipif(
     not os.environ.get("KIROCREW_E2E"), reason="Set KIROCREW_E2E=1 for real private workflow E2E"
@@ -178,9 +176,18 @@ def _owner_approves_workflow_starts(client):
         if isinstance(handler, urllib.request.HTTPCookieProcessor):
             handler.cookiejar.add_cookie_header(request)
 
+    # A session is good for the address it signed in from. "localhost" can be two, and the
+    # client that signed in need not pick the one aiohttp does.
+    served = ("localhost", client._port)
+    with socket.create_connection(served, timeout=default_timeout()) as dialed:
+        address = dialed.getpeername()[0]
+    if ":" in address:
+        address = f"[{address}]"
+    headers = {**dict(request.header_items()), "Host": f"localhost:{client._port}"}
+
     async def approve_each():
-        async with aiohttp.ClientSession(headers=dict(request.header_items())) as owner:
-            async with owner.ws_connect(request.full_url) as ws:
+        async with aiohttp.ClientSession(headers=headers) as owner:
+            async with owner.ws_connect(f"http://{address}:{client._port}/api/ws") as ws:
                 frame = await asyncio.wait_for(ws.receive_json(), 30)
                 assert frame.get("type") == "slots", "Owner WebSocket did not register"
                 attached.set()
@@ -327,14 +334,16 @@ def test_private_workflows_execute_over_real_projected_mcp():
                 client, "/api/workflows/author", {"intent": "[[WF_E2E:AUTHOR:A]]"}, session
             )
             assert authored["ok"], authored
-            assert authored["source"] == source("A")
+            # The launch routes run the one-step canary: what they decide is where a
+            # run's steps land. The chat starts and the reruns run the full one.
+            assert authored["source"] == one_step_source("A")
             intent = _post_as(
                 client, "/api/workflows/run_intent", {"intent": "[[WF_E2E:AUTHOR:A]]"}, session
             )
             _assert_result(_finished(client, intent["run_id"]), "A")
-            definition = client.post("/api/workflows/definitions", {"source": source("A")})[
-                "definition"
-            ]
+            definition = client.post(
+                "/api/workflows/definitions", {"source": one_step_source("A")}
+            )["definition"]
             saved = _post_as(
                 client, f"/api/workflows/definitions/{definition['id']}/run", {}, session
             )

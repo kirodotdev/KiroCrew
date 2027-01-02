@@ -55,6 +55,7 @@ def save_all_slots_to_history(state: DashboardState) -> None:
     # restart ended it. First, because it is one small file and the per-slot
     # saves below can use up the caller's shutdown deadline.
     from kiro_crew.dashboard import chat_trust_restart
+    from kiro_crew.dashboard.decision_cards_kept import hand_to_line
 
     chat_trust_restart.record(state)
     for key in list(state._slots.keys()):
@@ -77,6 +78,9 @@ def save_all_slots_to_history(state: DashboardState) -> None:
             slot = state._slots.get(key)
             if slot is None:
                 break
+            # A decision card's record keeps its waiting answer. An older gateway started
+            # next reads only the chat's file, so this last save writes it there too.
+            hand_to_line(slot)
             # A clean slot's rows are already on disk: ``_dirty`` stays True until
             # a save confirms them, and a queued prompt shows as queue drift. Its
             # metadata may not be: a model pick, for one, changes only the slot.
@@ -120,6 +124,13 @@ def save_all_slots_to_history(state: DashboardState) -> None:
                 "occupant's window is restored from disk state at next startup",
                 key,
             )
+    # A chat started ahead of its use, and never used, is no conversation to come back to.
+    from kiro_crew.dashboard import ready_worker
+
+    try:
+        ready_worker.forget_unused(state)
+    except Exception:
+        logger.debug("Shutdown: an unused chat's record was kept", exc_info=True)
     # Snapshot the open-tab set so the next startup restores them. This is
     # belt-and-braces vs the periodic flush snapshot — it ensures graceful
     # shutdown captures the very latest state, including tabs whose
@@ -128,6 +139,11 @@ def save_all_slots_to_history(state: DashboardState) -> None:
         state._persist_open_slots()
     except Exception:
         logger.debug("Shutdown: open_slots snapshot failed", exc_info=True)
+    # The rows those tabs show, read by a page that opens before the next start has
+    # rebuilt them. After the saves above, so each names its transcript as it is now.
+    from kiro_crew.dashboard import short_list
+
+    short_list.save(state, force=True)
     # Same reasoning for the context-meter readings: a graceful restart is the
     # case the reopen seed exists to serve, so the last reading must reach disk
     # rather than waiting for a periodic flush that will not come.
@@ -135,6 +151,14 @@ def save_all_slots_to_history(state: DashboardState) -> None:
         state._persist_context_snapshots()
     except Exception:
         logger.debug("Shutdown: context snapshot flush failed", exc_info=True)
+    # Last, because the next start only reads more transcripts without it.
+    log = getattr(state, "conversation_log", None)
+    save_listing = getattr(log, "save_listing_index", None)
+    if save_listing is not None:
+        try:
+            save_listing()
+        except Exception:
+            logger.debug("Shutdown: listing index save failed", exc_info=True)
 
 
 async def wait_for_unwinding_turns(state: DashboardState | None) -> None:
@@ -222,6 +246,7 @@ def _save_slot_to_history(
     dropped tail is archived first via ``_archive_dropped_lines``.
     ``retired_rows`` names the rows such a snapshot removes on purpose, so rows
     another writer appended after the snapshot survive (see ``compose_payload``).
+    An empty list says the snapshot only adds rows: it is appended when it can be.
 
     Concurrency: ``_flush_dirty_slots`` runs this in an executor thread while the
     event loop mutates ``slot.messages``, so it works only on a snapshot of the
@@ -327,6 +352,11 @@ def _save_slot_to_history(
     if not state.conversation_log:
         return True
     pending_mode_target = pending_mode_slot or slot
+    if closed:
+        from kiro_crew.dashboard.decision_cards_kept import hand_to_line
+
+        # A closed chat has only its file: a decision card's waiting answer goes there.
+        hand_to_line(slot)
     # An explicit message snapshot always means "this is the full authoritative
     # window state" → rewrite. Edit paths (rewind/regenerate/fork) pass a snapshot.
     # A slot left in _pending_rewrite by a failed inline rewrite also takes
@@ -405,6 +435,26 @@ def _save_slot_to_history(
             def _refusal_under_lock(meta: dict) -> str | None:
                 return _stale_queue_refusal(meta) or _replaced_refusal()
 
+            window_pending, log = getattr(slot, "window_pending", False), state.conversation_log
+
+            def _committed_under_lock() -> None:
+                if after_commit_under_lock is not None:
+                    after_commit_under_lock()
+                # A slot whose rows are not loaded has not read the state left for it
+                # yet, and one that was replaced must not touch its successor's.
+                if window_pending or _replaced_refusal() is not None:
+                    return
+                from kiro_crew import history_turn_state
+
+                # ``{}``: the times a reader gets now are stored again with the turn.
+                history_turn_state.record(
+                    log._path(history_key),
+                    "{}",
+                    json.dumps(log.get_metadata(history_key)),
+                    slot._turn_in_flight_generation,
+                    slot._turn_in_flight_anchor,
+                )
+
             refusal = _metadata_line.merge_empty_window(
                 state.conversation_log,
                 slot,
@@ -433,7 +483,7 @@ def _save_slot_to_history(
                 mutes_opened_override=mutes_opened_override,
                 muted_override=muted_override,
                 source_links_off_override=source_links_off_override,
-                after_commit_under_lock=after_commit_under_lock,
+                after_commit_under_lock=_committed_under_lock,
                 turn_timeout_override=turn_timeout_override,
                 autocompact_override=autocompact_override,
                 after_commit_on_transcript=after_commit_on_transcript,
@@ -599,6 +649,12 @@ def _save_slot_to_history(
                 _keep_owed_after_refusal(slot)
                 return False
             path.parent.mkdir(parents=True, exist_ok=True)
+            # A caller's snapshot that retires no row only adds some (a decision card's
+            # answer), so its bytes are an ordinary save's: the new rows appended, or
+            # the whole file when it is not the one the last save left. An edit still
+            # owed (``_pending_rewrite``) is written as the edit it is.
+            adds_only = retired_rows == [] and not slot._pending_rewrite
+            edits = rewrite and not adds_only
             meta_line, _mode, _durable_queue, retired_drop_ids, tab_id = (
                 _metadata_line.build_full_line(
                     slot,
@@ -609,7 +665,7 @@ def _save_slot_to_history(
                     window=window,
                     queue_snapshot=queue_snapshot,
                     queue_candidates=queue_candidates,
-                    rewrite=rewrite,
+                    rewrite=edits,
                     rows_only=rows_only,
                     mutes_opened_override=mutes_opened_override,
                     muted_override=muted_override,
@@ -714,8 +770,8 @@ def _save_slot_to_history(
                 digests,
                 disk_older,
                 meta_str,
-                rewrite=rewrite,
-                retired_rows=retired_rows,
+                rewrite=edits,
+                retired_rows=retired_rows or None,
             )
             # Text from a rewrite, a byte range of the transcript on a streamed
             # rewrite; on an append, the cache's entry, possibly a range.
@@ -729,6 +785,14 @@ def _save_slot_to_history(
                 # prefix grows between full writes), so it only keeps more rows.
                 meta_line["rows_before_window"] = disk_older  # ROWS_BEFORE_WINDOW_KEY
                 meta_str = json.dumps(meta_line) + "\n"
+                # A file whose rows are not UTF-8 is repaired first (its original
+                # kept, see ``repair_undecodable``): the reads composing the full
+                # write decode it strictly and would raise on every save. Only
+                # here, past every refusal above, and never on an append.
+                # Function scope: an owner imports only what the facade imports.
+                from kiro_crew.history_rewrite import repair_undecodable
+
+                repair_undecodable(state.conversation_log, history_key)
                 payload, frozen_prefix, foreign_lines, drop_archives = (
                     _transcript_merge.compose_payload(
                         state,
@@ -738,13 +802,16 @@ def _save_slot_to_history(
                         window,
                         disk_older,
                         meta_str,
-                        rewrite=rewrite,
+                        rewrite=edits,
                         retired_rows=retired_rows,
                         digests=digests,
                     )
                 )
             else:
-                # The file already holds everything but the new rows.
+                # The file already holds everything but the new rows, and its first
+                # line stays as the last full write left it.
+                assert slot._append_basis is not None  # ``appendable_tail`` compared it
+                meta_str = slot._append_basis[3]
                 # The prefix cache stays valid only while its ``disk_older`` does.
                 _cache = slot._frozen_prefix_cache
                 frozen_prefix = _cache[3] if _cache and _cache[2] == disk_older else None
@@ -778,6 +845,18 @@ def _save_slot_to_history(
                 except OSError:
                     _preserve_mtime = None
 
+            # Function scope: an owner imports only what the facade imports.
+            from kiro_crew import history_turn_state
+            from kiro_crew.dashboard.row_digests import newest_written_row
+
+            # What the rows leave off the first line goes beside the transcript. Not for
+            # a line that stays another live slot's: that slot keeps its own state.
+            keeps_turn_state = not (
+                rows_only and existing_meta and not _line_is_this_slots(slot, existing_meta)
+            )
+            if keeps_turn_state and slot._turn_in_flight_generation <= 0:
+                history_turn_state.ends_with(path, newest_written_row(window))
+
             try:
                 # The rename carries the transcript budget so a Windows reader
                 # holding the file open does not fail the save inside the
@@ -787,7 +866,7 @@ def _save_slot_to_history(
                 if tail is not None:
                     _transcript_merge.append_tail(path, tail)
                 else:
-                    if rewrite and isinstance(payload, str):
+                    if edits and isinstance(payload, str):
                         # Decided from the rows this rewrite writes, against the
                         # file under the lock. A failed read fails the save like
                         # a failed write, so the retry decides again.
@@ -834,6 +913,14 @@ def _save_slot_to_history(
             if after_commit_on_transcript is not None:
                 after_commit_on_transcript()
             _record_pending_memory_mode(pending_mode_target, _mode)
+            if keeps_turn_state:
+                history_turn_state.record(
+                    path,
+                    meta_str,
+                    json.dumps(meta_line) + "\n",
+                    slot._turn_in_flight_generation,
+                    slot._turn_in_flight_anchor,
+                )
             # The write committed: the deferred-note drop records it retired
             # are now safe to consume (see ``build_full_line``). Discard is
             # idempotent, and a record consumed here is not needed again —
@@ -918,7 +1005,7 @@ def _save_slot_to_history(
             if slot_history_key(slot) == history_key:
                 # A rewrite (archive-safe) save succeeded → clear the pending-rewrite
                 # flag so later saves return to the cheap default path.
-                if rewrite:
+                if edits:
                     slot._pending_rewrite = False
                 # The count drops by the rows the rotation took, once: only a
                 # save that read it before any other save re-based it moves it. A
@@ -960,6 +1047,10 @@ def _save_slot_to_history(
                     # check stops reporting them as owed until the queue moves
                     # again.
                     slot._queue_persisted_sig = queue_persist_signature(_durable_queue)
+                # Function scope: an owner imports only what the facade imports.
+                from kiro_crew.dashboard import late_results
+
+                late_results.committed(slot, window, digests)
             else:
                 logger.warning(
                     "Slot %s was rebound from %s while its save was in flight; "
@@ -978,19 +1069,35 @@ def _save_slot_to_history(
             # on the new generation. The next ordinary save rotates instead. Nor does
             # a save somebody waits for, or one during a turn, whose own writes would
             # wait: moving a long chat's prefix takes seconds, once.
+            from time import monotonic
+
             left = 0
             if messages is None and (not rotate or slot.running or slot.linked_turn_running):
                 from kiro_crew.history_rewrite import save_rotation_limit
 
                 slot._rotation_owed = save_rotation_limit(path, disk_older) > 0
+            elif messages is None and monotonic() < slot._rotation_retry_at:
+                # A rotation that could not write waits out its gap even when an
+                # edit brings a save here sooner: it stays owed and noted as failed.
+                pass
             elif messages is None:
                 slot._rotation_owed = False
+                failed = state.conversation_log.rotation_failed
+                failed.discard(path.stem)
                 try:
                     left = state.conversation_log._maybe_rotate(
-                        path, history_key, drop_at_most=disk_older
+                        path,
+                        history_key,
+                        drop_at_most=disk_older,
+                        may_drop=_transcript_merge.rows_before_kept_file_changes,
                     )
                 except Exception:
+                    failed.add(path.stem)
                     logger.warning("Could not rotate %s after its save", history_key, exc_info=True)
+                if path.stem in failed:
+                    # Owed still, and not on every flush: the disk may stay bad.
+                    slot._rotation_owed = True
+                    slot._rotation_retry_at = monotonic() + 300.0
             # The slot's count is re-based on the rotated file now, as the next save
             # would: a page read before that save checks the count against the file,
             # and a stale one sends every page to the archive-reading reader. Only a

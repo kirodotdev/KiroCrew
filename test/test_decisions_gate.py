@@ -35,6 +35,7 @@ from kiro_crew.config.sections import (
     DecisionsConfig,
     NudgeWakeConfig,
 )
+from kiro_crew.decisions import calibration
 from kiro_crew.decisions import consent as consent_mod
 from kiro_crew.decisions import gate as gate_mod
 from kiro_crew.decisions import log as log_mod
@@ -603,7 +604,7 @@ class TestPointName:
             "memory.recall",
             "nudge.wake",
             "browser.step",
-            "voice.addressed",
+            "computer.task",
         )
 
     @pytest.mark.parametrize("unknown", ["skills.dedupe", "cron.novelty", "", "skills.Select"])
@@ -632,8 +633,9 @@ class TestPointName:
         for name in DECISION_POINT_NAMES:
             assert is_enabled(name, config=_config()) is True
 
-    def test_the_retired_tool_risk_name_is_refused_like_any_unknown_one(
-        self, install_impl, log_home, monkeypatch
+    @pytest.mark.parametrize("retired", ["tool.risk", "voice.addressed"])
+    def test_a_retired_name_is_refused_like_any_unknown_one(
+        self, install_impl, log_home, monkeypatch, retired
     ):
         """A caller still naming the removed point sends nothing and writes no row.
 
@@ -642,9 +644,9 @@ class TestPointName:
         """
         oracle = install_impl(_ExplodingOracle())
         monkeypatch.setattr(consent_mod, "consented_tool_args", lambda *_a, **_kw: True)
-        assert asyncio.run(decide("tool.risk", "hi", QUESTIONS, config=_config())) is None
-        assert is_enabled("tool.risk", config=_config()) is False
-        assert "tool.risk" not in gate_mod.POINT_SCOPE_KEYS
+        assert asyncio.run(decide(retired, "hi", QUESTIONS, config=_config())) is None
+        assert is_enabled(retired, config=_config()) is False
+        assert retired not in gate_mod.POINT_SCOPE_KEYS
         assert oracle.entered is False
         assert log_home() == []
         assert is_enabled("skills.select", config=_config()) is True
@@ -768,6 +770,7 @@ class TestScrub:
         assert row["scrubbed"] is True
         assert row["error"] in gate_mod.SCRUB_ERRORS
         assert row["answers"] is None
+        assert "model" not in row
 
     def test_a_host_holding_eyj_is_not_a_credential(self):
         """A JWT-shaped hit refuses only when its header decodes to a JSON object."""
@@ -1000,6 +1003,42 @@ class TestScrub:
         assert row["error"] is None
         assert row["answers"]["verdict"]["value"] == "DUP"
 
+    def test_the_lane_model_survives_a_point_extra_past_the_key_cap(self, install_impl, log_home):
+        install_impl(_RecordingOracle())
+        extra = {f"k{index}": index for index in range(log_mod._MAX_EXTRA_KEYS + 5)}
+        asyncio.run(decide(POINT, "just words", QUESTIONS, config=_config(), extra=extra))
+        model = gate_mod.lane_model(_config(), lane=gate_mod.LANE_ENDPOINT)
+        assert model and log_home()[0]["model"] == model
+
+    def test_the_logged_distribution_joins_a_verdict_for_calibration(self, install_impl, log_home):
+        class _DistributionOracle:
+            async def ask(self, state, questions):
+                return {
+                    q.id: Answer(id=q.id, value="DUP", p=0.75, probabilities=(0.25, 0.75))
+                    for q in questions
+                }
+
+        install_impl(_DistributionOracle())
+        asyncio.run(
+            decide(
+                POINT,
+                "just words",
+                QUESTIONS,
+                config=_config(),
+                extra={"turn_id": "t1", "model": "not-the-lane"},
+            )
+        )
+        rows = log_home()
+        assert rows[0]["answers"]["verdict"]["probs"] == [0.25, 0.75]
+        model = gate_mod.lane_model(_config(), lane=gate_mod.LANE_ENDPOINT)
+        assert model and rows[0]["model"] == model
+        verdict = json.loads(
+            json.dumps(log_mod.build_feedback_row(turn_id="t1", verdict="wrong", side="jev"))
+        )
+        assert calibration.samples_from_rows([*rows, verdict]) == [
+            calibration.Sample(POINT, (0.25, 0.75), 1, False, model)
+        ]
+
     def test_state_and_questions_pass_through_unchanged(self, install_impl):
         oracle = install_impl(_RecordingOracle())
         state = {"candidate": "x", "existing": ["a", "b"]}
@@ -1015,10 +1054,12 @@ class TestScrub:
 class TestTimeout:
     def test_a_slow_provider_returns_none_within_the_budget(self, install_impl, log_home):
         oracle = install_impl(_SlowOracle(5.0))
-        result = asyncio.run(decide(POINT, "hi", QUESTIONS, config=_config(timeout_ms=30)))
+        config = _config(timeout_ms=30)
+        result = asyncio.run(decide(POINT, "hi", QUESTIONS, config=config))
         assert result is None
         assert oracle.finished is False, "the call must be cancelled, not merely ignored"
         assert log_home()[0]["error"] == gate_mod.ERROR_TIMEOUT
+        assert log_home()[0]["model"] == gate_mod.lane_model(config, lane=gate_mod.LANE_ENDPOINT)
 
     @pytest.mark.parametrize("timeout_ms", [0, -1])
     def test_a_nonpositive_timeout_is_floored_not_disabled(self, install_impl, timeout_ms):
@@ -1063,6 +1104,7 @@ class TestErrors:
         row = log_home()[0]
         assert row["error"] == gate_mod.ERROR_PROVIDER
         assert row["scrubbed"] is False
+        assert row["model"] == gate_mod.lane_model(_config(), lane=gate_mod.LANE_ENDPOINT)
 
     def test_a_provider_message_never_reaches_the_row(self, install_impl, log_home):
         """A provider can quote the request back; the row is on disk, so: category only."""
@@ -1097,6 +1139,7 @@ class TestErrors:
         row = log_home()[0]
         assert row["error"] == gate_mod.ERROR_INVALID_RESULT
         assert row["answers"] is None
+        assert row["model"] == gate_mod.lane_model(_config(), lane=gate_mod.LANE_ENDPOINT)
 
     @pytest.mark.parametrize(
         "question,answer",

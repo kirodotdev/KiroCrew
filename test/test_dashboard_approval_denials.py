@@ -29,9 +29,15 @@ from dashboard_approval_helpers import (
 )
 
 from kiro_crew.dashboard.chat import _run_chat
+from kiro_crew.dashboard.chat_runner import EVENT_STEER_CONSUMED
 from kiro_crew.dashboard.handlers.sessions import api_approval_resolve
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot, parse_cls_meta
-from kiro_crew.providers.base import EVENT_TEXT_CHUNK, EVENT_THINKING_CHUNK, LLMEvent
+from kiro_crew.providers.base import (
+    EVENT_TEXT_CHUNK,
+    EVENT_THINKING_CHUNK,
+    EVENT_TOOL_CALL,
+    LLMEvent,
+)
 from kiro_crew.testing.synthetic_credentials import github_classic
 from kiro_crew.testing.wait import async_wait_until
 
@@ -134,7 +140,9 @@ class TestDenialCascadeLifetime:
     no card, breaking deny → discuss → revise → retry.
     """
 
-    @pytest.mark.parametrize("resume_kind", [EVENT_TEXT_CHUNK, EVENT_THINKING_CHUNK])
+    @pytest.mark.parametrize(
+        "resume_kind", [EVENT_TEXT_CHUNK, EVENT_THINKING_CHUNK, EVENT_STEER_CONSUMED]
+    )
     @pytest.mark.asyncio
     async def test_later_sequential_call_is_evaluated_independently(self, tmp_path, resume_kind):
         """Call N+1 gets its own prompt once the model resumed after N was denied."""
@@ -143,7 +151,8 @@ class TestDenialCascadeLifetime:
         denied = _permission_event(title="tool_a")
         denied.request_id = "req-1"
         denied.tool_call_id = "tc-1"
-        # Model-authored output between the two calls: the denied group is over
+        # Model-authored output, or a steer the model read, between the two calls (it can
+        # call at once, with no text first): the denied group is over
         # and req-2 is a NEW decision, not a remaining member of that group.
         resumed = LLMEvent(kind=resume_kind, text="Understood - trying a different edit.")
         revised = _permission_event(title="tool_b")
@@ -168,9 +177,14 @@ class TestDenialCascadeLifetime:
         assert ("req-2",) not in [c.args for c in client.reject_tool.call_args_list]
         assert _card_outcomes(slot) == {"req-1": "rejected", "req-2": "approved"}
 
+    @pytest.mark.parametrize("steer_read", ["none", "another-chats", "a-sub-agents"])
     @pytest.mark.asyncio
-    async def test_same_group_still_cascades_after_the_fix(self, tmp_path):
+    async def test_same_group_still_cascades_after_the_fix(self, tmp_path, steer_read):
         """No model output between the calls → the remaining member stays denied.
+
+        *steer_read*: a receipt that waited behind the card. One that names no session
+        reaches every chat on the engine, and one that comes while a call of the group is
+        open is a sub-agent's: neither says that the agent that made the group went on.
 
         Pins the blast-radius reduction as a LIFETIME change only: suppression
         of the group the user actually refused is preserved.
@@ -183,7 +197,13 @@ class TestDenialCascadeLifetime:
         evt2 = _permission_event(title="tool_b")
         evt2.request_id = "req-2"
         evt2.tool_call_id = "tc-2"
-        _set_stream(client, [evt1, evt2, _complete_event()])
+        receipt = LLMEvent(
+            kind=EVENT_STEER_CONSUMED, text="", runtime_global=steer_read == "another-chats"
+        )
+        between = [] if steer_read == "none" else [receipt]
+        opened = LLMEvent(kind=EVENT_TOOL_CALL, tool_call_id="tc-2", title="tool_b")
+        before = [opened] if steer_read == "a-sub-agents" else []
+        _set_stream(client, [*before, evt1, *between, evt2, _complete_event()])
 
         async def _reject_first() -> None:
             await _answer_approval(slot, "req-1", "rejected")

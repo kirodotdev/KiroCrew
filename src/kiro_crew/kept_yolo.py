@@ -131,6 +131,8 @@ def _write_live(home: Path, still: Callable[[], bool]) -> bool | None:
 
     Through ``kept_grants.commit_then_publish``, with its answers, never over a newer
     write, and marked in :data:`_saved` only once durable and still the file in place.
+    While *still* holds, a write another one overtook, or whose grant changed since it
+    was read (a renewal), reads the grant again, so the newer terms reach the disk.
     """
     from kiro_crew.safety_override import safety_override
 
@@ -145,9 +147,16 @@ def _write_live(home: Path, still: Callable[[], bool]) -> bool | None:
         key, moves = _grant_key(so), _moves
         return _snapshot(so)
 
+    def _durable_now() -> bool:
+        return _saved is not None and _saved == _grant_key(safety_override())
+
     def _in_place() -> bool:
-        # Nothing moved the record since this write read it, or since it put its own.
-        return still() and (moves is None or moves == _moves)
+        # Nothing moved the record since this write read it, or since it put its own,
+        # the grant is the one it read, and no other write has made that grant's record
+        # durable: replacing it could only lose it to a failed directory sync.
+        if not still() or _durable_now():
+            return False
+        return moves is None or (moves == _moves and key == _grant_key(safety_override()))
 
     def _placed() -> None:
         nonlocal moves
@@ -158,16 +167,25 @@ def _write_live(home: Path, still: Callable[[], bool]) -> bool | None:
         global _saved
         _saved = key
 
-    return kept_grants.commit_then_publish(
-        kept_grants.YOLO_RECORD,
-        "yolo",
-        _body,
-        lock=_io_lock,
-        still=_in_place,
-        publish=_durable,
-        on_rename=_placed,
-        home=home,
-    )
+    while True:
+        moves = None
+        result = kept_grants.commit_then_publish(
+            kept_grants.YOLO_RECORD,
+            "yolo",
+            _body,
+            lock=_io_lock,
+            still=_in_place,
+            publish=_durable,
+            on_rename=_placed,
+            home=home,
+        )
+        if result is not kept_grants.STALE:
+            return result
+        with _io_lock:
+            if _durable_now():
+                return True
+            if not still():
+                return result
 
 
 def request_sync() -> None:
@@ -217,10 +235,6 @@ def request_sync() -> None:
                     _forget()
                     kept_grants.remove_record(kept_grants.YOLO_RECORD, home=home)
                     return
-                if _grant_key(so) == _saved:
-                    # Already durable for this grant: a rewrite whose directory sync
-                    # failed would only remove it.
-                    return
             # The grant is already in force; this rewrite from live state follows
             # through the one commit path, put in place only while no newer change came.
             _write_live(home, lambda: _gen == gen)
@@ -238,7 +252,13 @@ def keeps(source: str) -> bool:
 
 
 def commit_grant(
-    source: str, *, permanent: bool, ttl: int, at: float, install: Callable[[], bool]
+    source: str,
+    *,
+    permanent: bool,
+    ttl: int,
+    at: float,
+    install: Callable[[], bool],
+    current: Callable[[], bool] = lambda: True,
 ) -> bool | None:
     """Put the record of a grant about to be armed on disk, then arm it with *install*.
 
@@ -251,7 +271,8 @@ def commit_grant(
     grant, with nothing armed; :data:`kept_grants.STALE` when a newer change to the
     grant came while the record was written, with nothing armed. *at* is the
     arm's own wall-clock activation time, so the record's deadline is the one the
-    grant gets. An arm refused while no newer arm, Off or removal came (a queued
+    grant gets. *current* answers False once an off-switch overtook the request: its
+    record is then never put in place. An arm refused while no newer arm, Off or removal came (a queued
     sync does not count) sets the record to the grant in force, or removes it,
     durably, before this returns, whether or not its own record was put in place:
     an arm it overtook may have left one (a re-arm refused while the earlier grant
@@ -274,6 +295,9 @@ def commit_grant(
     with _io_lock:
         # A change of its own: a sync queued earlier, from state without this grant,
         # must not remove the record this arm puts in place.
+        if not current():
+            # Refused before it counts as a change, so it cancels no newer arm.
+            return kept_grants.STALE
         _gen += 1
         gen = _gen
         _owners += 1
@@ -301,7 +325,7 @@ def commit_grant(
             kept_grants.remove_record(kept_grants.YOLO_RECORD, home=home)
 
     def _still() -> bool:
-        return _gen == gen
+        return _gen == gen and current()
 
     result = kept_grants.commit_then_publish(
         kept_grants.YOLO_RECORD,

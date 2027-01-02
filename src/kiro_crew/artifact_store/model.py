@@ -225,6 +225,9 @@ class ArtifactComment:
     provider: str | None = None  # "<provider>" | None (for local)
     scope: CommentScope = "private"
     author: str = ""  # author user alias
+    #: The Shared Crew principal id of the person who wrote it, from the server's own
+    #: sign-in; empty when *author* does not come from one. Two people can share a label.
+    author_id: str = ""
     is_agent: bool = False  # authored by an AI agent
     body: str = ""
     anchor_quote: str | None = None  # anchored text (portable key)
@@ -350,7 +353,8 @@ class Artifact:
     #: ``source_path`` producers (``/materialize``, ``/relocate``, a direct
     #: ``store.create``) keep the live pointer; only the copy verdict sets it.
     source_copy_only: bool = False
-    #: The file's ``mtime_ns:size`` stamp when a save found ``source_path`` held
+    #: The file's ``mtime_ns:size`` stamp (then ``#`` and the sha256 of its bytes, when
+    #: read) when a save found ``source_path`` held
     #: open by another program: reads serve ``current.html`` and the next save
     #: or read retries the mirror. ``""`` when nothing is pending, and omitted.
     source_mirror_pending: str = ""

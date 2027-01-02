@@ -1,0 +1,194 @@
+"use strict";
+
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const { EventEmitter } = require("node:events");
+const { CHANNEL, createUnsavedEdits, createUnsavedQuit } = require("../unsaved-edits");
+const { LOCAL_ONLY_ITEM_IDS } = require("../windows-menu-model");
+
+/** A webContents with a main frame, and the registry `webContents.fromId` reads. */
+function rig() {
+  const ipc = new EventEmitter();
+  const all = new Map();
+  let nextId = 1;
+  function contents() {
+    const wc = new EventEmitter();
+    wc.id = nextId++;
+    wc.destroyed = false;
+    wc.isDestroyed = () => wc.destroyed;
+    wc.mainFrame = { processId: 10 + wc.id, routingId: 1 };
+    wc.destroy = () => { wc.destroyed = true; wc.emit("destroyed"); all.delete(wc.id); };
+    all.set(wc.id, wc);
+    return wc;
+  }
+  const edits = createUnsavedEdits({ ipcMain: ipc, webContents: { fromId: (id) => all.get(id) || null } });
+  const send = (wc, value, frame = wc.mainFrame) => ipc.emit(CHANNEL, { sender: wc, senderFrame: frame }, value);
+  return { edits, contents, send, ipc };
+}
+
+test("one yes/no per window, set only by that window's main frame", () => {
+  const { edits, contents, send } = rig();
+  const a = contents();
+  const b = contents();
+  assert.equal(edits.count(), 0);
+  send(a, true);
+  send(a, true);
+  assert.equal(edits.count(), 1, "two trues from one window are one window");
+  send(b, true);
+  assert.equal(edits.count(), 2);
+  send(a, false);
+  assert.equal(edits.count(), 1);
+});
+
+test("drops a non-boolean, an iframe, a missing frame and a dead sender", () => {
+  const { edits, contents, send, ipc } = rig();
+  const a = contents();
+  for (const value of ["true", 1, null, undefined, {}, [true]]) send(a, value);
+  send(a, true, { processId: a.mainFrame.processId, routingId: 7 });
+  send(a, true, null);
+  ipc.emit(CHANNEL, { sender: null, senderFrame: a.mainFrame }, true);
+  ipc.emit(CHANNEL, {}, true);
+  const dead = contents();
+  dead.destroyed = true;
+  send(dead, true);
+  assert.equal(edits.count(), 0);
+});
+
+test("a throwing sender getter is dropped, not thrown", () => {
+  const { edits, ipc } = rig();
+  const event = { get sender() { throw new Error("gone"); }, senderFrame: {} };
+  assert.doesNotThrow(() => ipc.emit(CHANNEL, event, true));
+  assert.equal(edits.count(), 0);
+});
+
+test("clears when another document commits, a gone renderer and destroyed; keeps a move that commits nothing", () => {
+  const { edits, contents, send } = rig();
+  const a = contents();
+  send(a, true);
+  a.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
+  assert.equal(edits.count(), 1, "a started navigation can still be refused or stopped, so it keeps it");
+  a.emit("did-navigate-in-page", {}, "http://localhost/x#h", true);
+  a.emit("did-frame-navigate", {}, "http://localhost/frame", 200, "OK", false);
+  a.emit("did-fail-provisional-load", {}, -324, "ERR_EMPTY_RESPONSE", "http://localhost/frame", false);
+  assert.equal(edits.count(), 1, "pushState and a subframe load or error keep it");
+  a.emit("did-navigate", {}, "http://localhost/", 200, "OK");
+  assert.equal(edits.count(), 0, "a committed reload or new page clears it");
+
+  send(a, true);
+  a.emit("did-fail-provisional-load", {}, -3, "ERR_ABORTED", "http://localhost/stopped", true);
+  assert.equal(edits.count(), 1, "an aborted main-frame navigation leaves the old document, so it keeps it");
+  a.emit("did-fail-provisional-load", {}, -324, "ERR_EMPTY_RESPONSE", "http://localhost/fail", true);
+  assert.equal(edits.count(), 0, "a committed main-frame error page clears it");
+
+  send(a, true);
+  a.emit("render-process-gone", {}, { reason: "crashed" });
+  assert.equal(edits.count(), 0);
+
+  send(a, true);
+  a.destroy();
+  assert.equal(edits.count(), 0);
+});
+
+test("a window destroyed without its event is not counted", () => {
+  const { edits, contents, send } = rig();
+  const a = contents();
+  send(a, true);
+  a.destroyed = true;
+  assert.equal(edits.count(), 0);
+});
+
+/** A quit rig: the dialog's answer is a promise the case settles. */
+function quitRig({ count = 1, quitting = false, show } = {}) {
+  const calls = [];
+  let settle;
+  const dialog = {
+    showMessageBox: show || ((options) => {
+      calls.push(["dialog", options.buttons, options.defaultId, options.cancelId]);
+      return new Promise((resolve, reject) => { settle = { resolve, reject }; });
+    }),
+  };
+  const state = { count, quitting };
+  const quitAsking = createUnsavedQuit({
+    dialog,
+    countUnsaved: () => { if (state.count instanceof Error) throw state.count; return state.count; },
+    isQuitting: () => state.quitting,
+  });
+  const quit = () => calls.push(["quit"]);
+  return { quitAsking, quit, calls, state, answer: (r) => settle.resolve(r), fail: (e) => settle.reject(e) };
+}
+const tick = () => new Promise((r) => setImmediate(r));
+
+test("nothing unsaved: quits at once, in the same tick, no dialog", () => {
+  const r = quitRig({ count: 0 });
+  r.quitAsking(r.quit);
+  assert.deepEqual(r.calls, [["quit"]]);
+});
+
+test("unsaved: one dialog before the quit; Stay changes nothing", async () => {
+  const r = quitRig({ count: 2 });
+  r.quitAsking(r.quit);
+  assert.deepEqual(r.calls, [["dialog", ["Quit", "Stay"], 1, 1]]);
+  r.answer({ response: 1 });
+  await tick();
+  assert.deepEqual(r.calls.map((c) => c[0]), ["dialog"]);
+});
+
+test("unsaved: Quit runs the same quit", async () => {
+  const r = quitRig();
+  r.quitAsking(r.quit);
+  r.answer({ response: 0 });
+  await tick();
+  assert.deepEqual(r.calls.map((c) => c[0]), ["dialog", "quit"]);
+});
+
+test("faults end as the quit: a throwing dialog, a rejecting one, an odd answer, an unreadable count", async () => {
+  const throws = quitRig({ show: () => { throw new Error("no display"); } });
+  throws.quitAsking(throws.quit);
+  assert.deepEqual(throws.calls, [["quit"]]);
+
+  const rejects = quitRig();
+  rejects.quitAsking(rejects.quit);
+  rejects.fail(new Error("closed"));
+  await tick();
+  assert.deepEqual(rejects.calls.map((c) => c[0]), ["dialog", "quit"]);
+
+  const odd = quitRig();
+  odd.quitAsking(odd.quit);
+  odd.answer(undefined);
+  await tick();
+  assert.deepEqual(odd.calls.map((c) => c[0]), ["dialog", "quit"]);
+
+  const unreadable = quitRig({ count: new Error("boom") });
+  unreadable.quitAsking(unreadable.quit);
+  assert.deepEqual(unreadable.calls, [["quit"]]);
+});
+
+test("a second Quit while asking quits at once; the late answer does nothing more", async () => {
+  const r = quitRig();
+  r.quitAsking(r.quit);
+  r.quitAsking(r.quit);
+  assert.deepEqual(r.calls.map((c) => c[0]), ["dialog", "quit"]);
+  r.state.quitting = true;
+  r.answer({ response: 0 });
+  await tick();
+  assert.deepEqual(r.calls.map((c) => c[0]), ["dialog", "quit"]);
+});
+
+test("already quitting (an update, a signal): no dialog", () => {
+  const r = quitRig({ quitting: true });
+  r.quitAsking(r.quit);
+  assert.deepEqual(r.calls, [["quit"]]);
+});
+
+test("after Stay, the next Quit asks again", async () => {
+  const r = quitRig();
+  r.quitAsking(r.quit);
+  r.answer({ response: 1 });
+  await tick();
+  r.quitAsking(r.quit);
+  assert.deepEqual(r.calls.map((c) => c[0]), ["dialog", "dialog"]);
+});
+
+test("the custom Quit item stays out of a remote sender's reach", () => {
+  assert.ok(LOCAL_ONLY_ITEM_IDS.has("quit"));
+});

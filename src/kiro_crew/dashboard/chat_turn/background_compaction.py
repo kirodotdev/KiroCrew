@@ -1,6 +1,6 @@
 """Background compaction for KAS dashboard chats (``rfc-background-compaction.md``).
 
-Behind the ``background_compaction`` Feature Preview (``background_compaction_scope``),
+With ``session.background_compaction`` on (``background_compaction_scope``),
 a KAS dashboard chat that is not a cron chat is compacted in two steps, neither of
 which stops a turn:
 
@@ -388,7 +388,7 @@ async def _bg_compact_still_wanted(
     """Whether *record*'s summary may still be sent, asked just before its prompt goes out.
 
     Once its background session is acquired, the prompt (built from the transcript
-    a while before) is sent only while the attempt owns the table, the preview is
+    a while before) is sent only while the attempt owns the table, the setting is
     on, the chat and its session are the ones it started on (a permanent delete or
     a bulk history clear removes the slot and ends the session), and the rows it
     covers are unchanged (*digest*: a rewind, an edit, a variant switch, a
@@ -415,8 +415,8 @@ async def _bg_compact_still_wanted(
     # (memory only, so nothing here blocks the loop).
     if _BG_COMPACT_SUMMARIES.get(session_key) is not record:
         return False
-    if not background_compaction_scope.preview_on():
-        _drop_background_summary(session_key, "preview_off")
+    if not background_compaction_scope.enabled():
+        _drop_background_summary(session_key, "setting_off")
         return False
     if (registered and state._slots.get(slot.key) is not slot) or state.sessions.mapped_sid(
         session_key
@@ -450,7 +450,7 @@ def _bg_compact_send_gate(
     """At the summary prompt's write: raise, dropping the attempt, unless it may still go.
 
     The same memory-only checks as the end of :func:`_bg_compact_still_wanted`,
-    against what that check saw, so a delete, a rewrite or a preview switched off
+    against what that check saw, so a delete, a rewrite or the setting switched off
     while the prompt was built or waited for the write lock sends nothing.
     """
     from kiro_crew import background_compaction_scope
@@ -461,8 +461,8 @@ def _bg_compact_send_gate(
     if _BG_COMPACT_SUMMARIES.get(session_key) is not record or record.send_marks is None:
         raise RuntimeError("the summary was dropped before it was sent")
     keys, writes, mark = record.send_marks
-    if not background_compaction_scope.preview_on():
-        why = "preview_off"
+    if not background_compaction_scope.enabled():
+        why = "setting_off"
     elif (registered and state._slots.get(slot.key) is not slot) or state.sessions.mapped_sid(
         session_key
     ) != record.sid:
@@ -669,6 +669,7 @@ async def _bg_compact_switch(
 ) -> str:
     from kiro_crew import background_compaction_scope
     from kiro_crew.context import window_for_provider_client  # circular: context -> chat
+    from kiro_crew.dashboard.background_tasks import jobs_held
     from kiro_crew.dashboard.session_directive_apply import _slot_has_pending_interaction
     from kiro_crew.dashboard.slot_retention import kas_run_held
 
@@ -790,17 +791,20 @@ async def _bg_compact_switch(
         _bg_compact_put(_BG_COMPACT_SUMMARIES, session_key, record)
 
     try:
-        # A Kiro Workflows run or a background job lives in this KAS session: the
-        # discard refuses while one is held, under the same lock as its busy check.
+        # A Kiro Workflows run or a background job lives in this KAS session, and so
+        # does the turn a job's end starts: the discard refuses while one is held, under
+        # the same lock as its busy check. ``kas_run_held`` ends with the job, and the
+        # job's turn is often the next turn start, so that turn needs ``jobs_held``.
         discarded = await _context_cap_discard(
             state,
             slot,
             session_key,
-            # The preview is read again under the discard's lock: one turned off since
+            # The setting is read again under the discard's lock: one turned off since
             # the checks above keeps the live session.
             hold=lambda: session_key in _BG_COMPACT_LAUNCHES
             or kas_run_held(state, slot)
-            or not background_compaction_scope.preview_on(),
+            or jobs_held(provider)
+            or not background_compaction_scope.enabled(),
         )
     except BaseException:
         # A Stop (a cancel) or a teardown that raised: before the discard took the

@@ -16,6 +16,15 @@ def _field(provider: object, name: str) -> str:
     return value if isinstance(value, str) else ""
 
 
+def reported_version(provider: object) -> str:
+    """The version *provider*'s engine reported at its handshake, ``""`` when unknown.
+
+    An engine reached through an adapter reports the adapter's. A KAS handshake names
+    none: there it is the version of Crew's own engine, read at spawn.
+    """
+    return _field(provider, "agent_version") or _field(provider, "kas_bundle_engine_version")
+
+
 def discards_mcp_oauth(provider: object) -> bool:
     """Whether *provider*'s engine is KNOWN to drop a remote MCP server's ``oauth``.
 

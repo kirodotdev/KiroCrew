@@ -29,7 +29,6 @@ import subprocess
 import sys as _sys
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING
 
 from aiohttp import web
@@ -84,6 +83,7 @@ from kiro_crew.dashboard.handlers.terminal_session import (
 from kiro_crew.dashboard.handlers.terminal_shell import (
     _cmd_cwd,
     _is_bash_shell,
+    _is_powershell,
     _is_windows_powershell,
     _pty_child_env,
     _resolve_cwd,
@@ -101,8 +101,8 @@ from kiro_crew.dashboard.handlers.terminal_transport import (
     _write_terminal_input,
 )
 from kiro_crew.dashboard.origin import check_origin, mark_audit_claimed
-from kiro_crew.executors import subprocess_executor  # noqa: F401 -- facade name
-from kiro_crew.executors import discovery_executor
+from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
+from kiro_crew.executors import discovery_executor, subprocess_executor
 from kiro_crew.notifications.bus import NotificationBus
 from kiro_crew.sandbox import RLIMIT_PROFILE_NONE, spawn_shim_argv
 from kiro_crew.security import (  # noqa: F401 - is_sensitive_path: tests patch it here
@@ -688,7 +688,12 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
             if _is_windows_powershell(shell):
                 env = platform_compat.windows_powershell_env(env)
             cwd = await _cmd_cwd(shell, cwd)
-            argv = _windows_shell_argv(shell, cwd)
+            win_ready_token = (
+                uuid.uuid4().hex
+                if remote_argv is None and _is_powershell(shell)
+                else None
+            )
+            argv = _windows_shell_argv(shell, cwd, win_ready_token)
             if remote_argv is not None:
                 argv, cwd = remote_argv, os.path.expanduser("~")
                 env = _remote_pty_env({"KIROCREW_TERMINAL": "1"})
@@ -713,6 +718,10 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
                 fence_shells=fence_shells, remote=remote_argv is not None,
                 chat_slot=local_chat_slot,
             )
+            if win_ready_token is not None:
+                sess.ready_marker = (
+                    f"\x1b]697;KiroCrewReady;{win_ready_token}\x07".encode("ascii")
+                )
             registry[session_id] = sess
             placeholder = False
             _sel().log_api_access(
@@ -963,10 +972,11 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
         reader_ended = False
         # The shell's own thread, never the default executor: an idle shell parks
         # this read for as long as it lives, so enough open tabs would hold every
-        # default worker and stop each to_thread caller in the gateway.
-        pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mc-pty-reader")
+        # default worker and stop each to_thread caller in the gateway. Another thread
+        # builds its pool: that starts threads, and the loop waits for no such start.
+        loop, new_pool = asyncio.get_running_loop(), EnqueueOnlyThreadPoolExecutor
+        pool = await loop.run_in_executor(subprocess_executor(), new_pool, 1, "mc-pty-reader")
         try:
-            loop = asyncio.get_running_loop()
             if sess.winpty is not None:
                 reader = lambda: sess.winpty.read(4096)  # noqa: E731
             else:

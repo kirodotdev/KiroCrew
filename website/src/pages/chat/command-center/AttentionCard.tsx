@@ -6,6 +6,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { api } from '../../../api/client'
 import { useAppDispatch, useAppSelector, useAppStore } from '../../../store'
 import { appendSlotMessage, clearQuestionCard, isAnsweredQuestionEnding, markQuestionSettled, resolveQuestionCard, selectComposerBusy, setQuestionRequestInFlight } from '../../../store/chatSlice'
+import { dismissInboxItems } from '../../../store/notificationsSlice'
 import { restoreToComposer } from '../../../utils/composerRestore'
 import { sessionDisplayTitle } from '../../../utils/sessionDisplayTitle'
 import { memberThreadTitle } from '../../../lib/memberThreadTitle'
@@ -22,15 +23,16 @@ import { ApprovalInputText } from '../../../components/ApprovalInputText'
 import { showInvisible } from '../../../utils/invisibleText'
 import ErrorNotice from '../../../components/ErrorNotice'
 import StatusNotice from '../../../components/StatusNotice'
-import { APPROVAL_MODE_KEYS, approvalTitle, questionText, type AttentionItem } from './model'
+import { APPROVAL_MODE_KEYS, approvalTitle, askWaitIds, questionText, type AttentionItem } from './model'
 import { toApiDecision } from '../../../utils/approvalDecision'
 import { coordinatorTarget, nativeTarget } from '../../../types/approvalTarget'
 import { ApiError, apiErrorCode, isTerminalApprovalRefusal, noPendingApprovalError } from '../../../api/apiError'
 import { useCrewRoot } from '../../../components/crew/useCrewRoot'
 import { reopenCrewSession } from './CrewWorkerList'
 import { spawnHoldReason } from '../../../utils/spawnApprovalText'
-import { asNamed, coversIrreversible, sessionAllowLabel } from '../../../components/chat-input/sessionAllow'
+import { approveLabel, asNamed, isIrreversible } from '../../../components/chat-input/sessionAllow'
 import { SessionRiskLine } from '../../../components/HighRiskLine'
+import { SafetyFlagLine } from '../../../components/SafetyFlagLine'
 
 export function RestoredQuestionNotice({ slot, question, title, onDismiss, onOpenSession }: {
   slot: string
@@ -119,10 +121,12 @@ function CrewCardNotice({ item, title, onOpenSession, bare }: {
   // Nothing is lost: the request waits on the server, and a retry is one click.
   const reopenNotice = reopenFailed && <ErrorNotice variant="inline" message={t('commandCenter.worker_reopen_failed')} askAgent />
   const onCard = <p className="text-[12px] text-warn break-words min-w-0 flex-1">{t('commandCenter.crew_approval_on_card', { name: rootTitle })}</p>
+  const flag = <SafetyFlagLine flagged={item.safety_flagged || item.approval?.safety_flagged} />
   // In the bell the host row already shows the heading and its session, and the way out
   // is drawn as on every other card that leaves the bell.
   if (bare && (!rootRow || onOpenSession)) return <section className={cardFrame(bare, 'space-y-2')} data-testid="crew-approval-notice">
     {onCard}
+    {flag}
     <div className="flex" data-answer-actions>
       <Btn className={LEAVE_BTN_CLASS} onClick={rootRow ? () => onOpenSession?.(root) : openClosedRoot} disabled={reopening} data-testid={rootRow ? undefined : 'crew-approval-reopen-root'}>{linkLabel}</Btn>
     </div>
@@ -140,6 +144,7 @@ function CrewCardNotice({ item, title, onOpenSession, bare }: {
     </div>
     {!bare && !rollup && <p className="text-[12px] text-muted break-words">{t('commandCenter.from_session', { name: title })}</p>}
     {!bare && onCard}
+    {flag}
     {reopenNotice}
   </section>
 }
@@ -157,6 +162,7 @@ function MateChatNotice({ item, title, bare }: { item: AttentionItem; title: str
       <Link to={mate?.agent ? `/members?member=${encodeURIComponent(mate.agent)}` : '/members'} state={mate?.agent ? openSessions : undefined} className="text-accent text-[12px] inline-flex items-center gap-1 shrink-0">{t('pages.membersPage.team_open_chat')}<ArrowUpRight size={13} /></Link>
     </div>
     <p className="text-[12px] text-warn break-words">{t('pages.membersPage.team_waiting_in_chat')}</p>
+    <SafetyFlagLine flagged={item.safety_flagged} />
   </section>
 }
 
@@ -274,17 +280,22 @@ export default function AttentionCard({ item, title, context, onDraftChange, dra
           // A follow-up choice is sent bare, as the composer chips send it: the
           // card's question text is ours, not the agent's, so prefixing it would
           // put words in the user's mouth.
-          const message = q.followUp ? Object.values(action.answers).join('\n')
+          const picked = Object.values(action.answers).join('\n')
+          // A recorded question's answer names its work item, as the conductor's panel drafts it.
+          const message = q.followUp ? picked
+            : q.ledger_ask ? t('components.crewMode.conductor_mode_reply_draft', { t: q.ledger_ask.title, id: q.ledger_ask.item_id, answer: picked })
             : Object.entries(action.answers).map(([question, answer]) => `${question}: ${answer}`).join('\n')
           // A follow-up choice is a chip send, so it takes the composer's busy
           // decision for its slot (steer, queue or auto per the busy-send mode).
-          const steer = q.followUp ? slotBusySteer(chatStore.getState(), item.slot, jevAutoConsented) : (q.native && busy ? true : undefined)
+          const steer = q.followUp || q.ledger_ask ? slotBusySteer(chatStore.getState(), item.slot, jevAutoConsented) : (q.native && busy ? true : undefined)
           // Spoken at the send, as the composer's own send is.
           announceSentIn(item.slot, message)
           // The bell names the wait its card shows: answered in another window first, the gateway
           // refuses the send rather than hand it to whatever the chat asks next. Command Center
           // keeps a draft past its card and sends it as an ordinary message.
           const answers = !bare ? undefined : q.followUp ? q.reply_ts : q.card_id
+          // Read before the send, which ends the reply: a hold leaves the question recorded.
+          const waits = q.ledger_ask ? askWaitIds({ ...q, ledger_ask: q.ledger_ask }, chatStore.getState().dashboard.slots.find(s => s.key === item.slot)) : []
           const receipt = await sendTurn({ slot: item.slot, message, ...(steer ? { steer } : {}), ...(answers ? { race: { answers } } : {}) })
           if (receipt.status !== 'dispatched' && receipt.status !== 'queued') {
             if (receipt.body.code === 'wait_over') throw new Error(t('pages.chat.elicitationCard.no_longer_pending'))
@@ -294,6 +305,9 @@ export default function AttentionCard({ item, title, context, onDraftChange, dra
           // Never resend after a confirmed acceptance, even if retiring the
           // visual card fails. The next inventory read reconciles server state.
           setDelivered(true)
+          // The ledger drops the question only once the conductor acts on the answer, so the
+          // bell takes it off now, on every device.
+          if (waits.length) await dispatch(dismissInboxItems(waits))
           if (q.card_id) {
             try {
               await api.dismissQuestionCard(item.slot, q.card_id)
@@ -371,6 +385,7 @@ export default function AttentionCard({ item, title, context, onDraftChange, dra
         and an approval the decide found gone is status too. */}
     <StatusNotice tone="info" message={expired ? t('components.approvalCard.approval_no_longer_pending') : null} />
     <ErrorNotice message={restored ? restoredNotice : expired ? null : failure} />
+    <SafetyFlagLine flagged={item.safety_flagged} />
     {restored ? null
       : delivered ? <p role="status" className="text-sm text-ok flex items-center gap-2"><Check size={15} />{t('commandCenter.recorded')}</p>
       : item.question ? <QuestionCard questions={followUpQuestions || item.question.questions} askId={item.question.ask_id} draftAnswers={seed} submitLabel={t('commandCenter.send_answer')} busy={mutation.isPending || sending} onDraftChange={keepDraft} onSubmit={answers => submit({ answers })} />
@@ -386,12 +401,13 @@ export default function AttentionCard({ item, title, context, onDraftChange, dra
           {spawnReason && <p data-testid="attention-approval-reason" className="text-sm text-warn break-words">{spawnReason}</p>}
           {!bare && <p className="text-[12px] text-muted">{t('commandCenter.reject_help')}</p>}
           {!bare && <p className="text-[12px] text-muted">{t('commandCenter.shared_request_help')}</p>}
-          <SessionRiskLine sessionAllow={item.approval.session_allow} />
+          <SessionRiskLine sessionAllow={item.approval.session_allow} softConfirm={item.approval.soft_confirm} />
+          <SafetyFlagLine flagged={item.approval.safety_flagged} />
           {beforeActions}
           {/* No `data-answer-actions` (a host card's sticky foot): these buttons
               authorize the request above, so they never stay in view without it. */}
           <div className="flex gap-2">
-            <Btn primary={!coversIrreversible(item.approval.session_allow)} className="min-h-11" disabled={mutation.isPending} onClick={() => submit({ approval: 'approve' })}>{sessionAllowLabel(item.approval.session_allow) || t('commandCenter.approve')}</Btn>
+            <Btn primary={!isIrreversible(item.approval.soft_confirm, item.approval.session_allow)} className="min-h-11" disabled={mutation.isPending} onClick={() => submit({ approval: 'approve' })}>{approveLabel(item.approval.soft_confirm, item.approval.session_allow, t('commandCenter.approve'))}</Btn>
             <Btn className="min-h-11" disabled={mutation.isPending} onClick={() => submit({ approval: 'reject_once' })}>{t('commandCenter.reject')}</Btn>
           </div>
         </>}

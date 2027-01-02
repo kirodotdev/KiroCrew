@@ -20,8 +20,14 @@ from datetime import datetime, timedelta, timezone
 import aiohttp
 
 from kiro_crew.auth.login.endpoints import AMZN_START_URL
-from kiro_crew.auth.refresh import HTTP_TIMEOUT, IdentitySignedOut, ensure_fresh
-from kiro_crew.auth.store import KasToken, TokenStore
+from kiro_crew.auth.refresh import (
+    HTTP_TIMEOUT,
+    IdentitySignedOut,
+    RefreshBlocked,
+    RefreshRejected,
+    ensure_fresh,
+)
+from kiro_crew.auth.store import KasToken, TokenStore, TokenStoreError
 from kiro_crew.auth.whoami import recorded_start_url
 
 logger = logging.getLogger(__name__)
@@ -68,8 +74,27 @@ def kas_provider(token: KasToken) -> str:
     return token.provider
 
 
+# Sent for a sign-in that has no token type; it adds no header to a request. Left
+# out, the engine keeps the type of the sign-in it was served before, so after a switch
+# away from a Work account during a turn the new token would go out under the old type.
+_NO_TOKEN_TYPE = "acp_callback"
+
+
 class NotAuthenticated(Exception):
     """No usable Kiro credential is stored."""
+
+
+def renewal_may_work_later(exc: BaseException) -> bool:
+    """Whether *exc*, raised by :meth:`KasAuthProvider.current`, leaves the sign-in good.
+
+    False when only a new sign-in helps (nothing stored, a refused renewal, one that
+    cannot be attempted) and for a vault that cannot be read. Everything else, a
+    network failure included, says nothing about the sign-in.
+    """
+    return not isinstance(
+        exc,
+        (NotAuthenticated, RefreshRejected, RefreshBlocked, IdentitySignedOut, TokenStoreError),
+    )
 
 
 class KasAuthProvider:
@@ -186,14 +211,14 @@ class KasAuthProvider:
 
     # ---- acp-callback ----------------------------------------------------------
 
-    async def get_access_token_callback(self) -> dict:
+    async def get_access_token_callback(self, *, rejected_access_token: str | None = None) -> dict:
         """Build the ``_kiro/auth/getAccessToken`` response.
 
         expiresAt is delivered as ISO-8601 UTC; ``current`` guarantees it is beyond the
         3-minute refresh margin. Refresh token is intentionally excluded — KAS only ever
-        sees the access token.
+        sees the access token. *rejected_access_token*: see :meth:`current`.
         """
-        token = await self.current()
+        token = await self.current(rejected_access_token=rejected_access_token)
         resp: dict = {
             "accessToken": token.access_token,
             "expiresAt": token.expires_at.astimezone(timezone.utc).isoformat(),
@@ -204,6 +229,5 @@ class KasAuthProvider:
         provider = kas_provider(token)
         if provider:
             resp["provider"] = provider
-        if token.auth_method:
-            resp["authMethod"] = token.auth_method
+        resp["authMethod"] = token.auth_method or _NO_TOKEN_TYPE
         return resp

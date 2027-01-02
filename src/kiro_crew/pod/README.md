@@ -384,10 +384,13 @@ that pod and still answers in every mode, as it does today.
 code, to `<pod home>/pod-sign-in`, owner-only. `pod status --json` and every
 `pod ls --json` row report them as `sign_in` and `sign_in_problem` (`null` when none). An `api_key` boot with no key
 saved records `host`, because that is what it applied. A pod booted before this record
-existed, or never booted, reports `null`. The file goes with the home at `pod down`. It is
-the boot's own account of what it handed the pod: with the preview off, the lend answers
-only a pod whose record says `host_login`, so a pod whose record is missing or could not
-be written does not borrow by the owner's consent alone. The boot writes the record and
+existed, or never booted, reports `null`. The file goes with the home at `pod down`. The
+lend does not read it, because code in the pod can rewrite it: the boot writes the same
+mode to `run/pod-sign-in-<name>` in the host's data home, which the pod's sandbox masks,
+with the pid and start identity of the process it `exec`s. With the preview off, the lend
+answers only the running gateway that record names with `host_login`, so a pod whose
+record is missing, could not be written or names another process does not borrow by the
+owner's consent alone. The boot writes the records and
 the two settings only after its last refusal: a boot that refuses (an engine root that
 does not resolve, or a check of it that times out) leaves both as the last boot that went
 on wrote them.
@@ -626,7 +629,9 @@ records `MEMORY=` / `CPU=` in the pod's env file and the drop-in carries them fo
 that pod alone. Memory is capped at 80% of host RAM (the agents slice ceiling) and
 CPU at the host CPU count. `pod restart <wt>` stops the unit, keeps the HOME, and
 starts it again with the current drop-in, so a new ceiling applies without
-reclaiming anything. On Windows `pod restart` refuses before stopping anything,
+reclaiming anything. It refuses before the stop when the pinned checkout has no
+runnable venv `kirocrew`, and `--memory` / `--cpu` are recorded only once the pod
+is stopped, so a refused restart changes nothing. On Windows `pod restart` refuses before stopping anything,
 because the Windows start will not boot over the home and run record its stop keeps.
 `Restart=on-failure` self-heals.
 
@@ -664,9 +669,11 @@ printed apart, as a unit systemd still holds, with no reclaim line; one whose st
 cannot be read is printed in a section of its own, also with no reclaim line. The
 `--json` documents do not ask the unit state, so `--orphans` still lists such a
 HOME with `unused` `true`.
-Windows has no `/proc`, so there the `gateway.lock` probe alone decides: once the
-pod's own processes are gone, a HOME whose lock is still held is not listed, and
-`pod down` refuses to delete it.
+macOS and Windows have no `/proc`, so there the `gateway.lock` probe alone decides: a
+HOME whose lock is held is not listed, and `pod down` refuses to delete one whose lock
+is still held once the pod's own service is gone (it asks again for up to 15 s on
+macOS and 3 s on Windows, since the pod's own lock can clear a moment late). On Linux a process table that cannot be listed
+counts as in use too, so no HOME is deleted on a scan that did not happen.
 `pod ls --json --orphans` prints `{pods, orphans}` for a program: `pods` is the bare
 `--json` array, unchanged, and `orphans` lists every HOME left behind, the in-use ones
 too, each with its `age` in seconds (`null` when it cannot be statted) and `unused`,
@@ -826,7 +833,7 @@ worktree build, and pinning a colliding pod's own `PORT=` remains the manual way
 | `KIROCREW_POD_BIN` | (auto) | binary baked into the Linux template unit; `pod up` replaces it with the worktree binary through a per-instance drop-in |
 | `KIROCREW_POD_KIRO_BIN` | (unset) | agent backend pinned into the service definition as `KIROCREW_KIRO_BIN` |
 | `KIROCREW_POD_KAS_ENGINE_DIR` | (unset) | KAS engine root pinned into the service definition as `KIROCREW_BUNDLED_KAS_DIR`; the offline seam for KAS chats (`kiro_crew.testing.fake_kas_engine`) |
-| `KIROCREW_HOME` | `~/.kiro/crew` | the CLI's data home; set to another folder, it is pinned into the pod's service definition each time the CLI starts the pod (`pod up` of a stopped pod, `pod restart`; on Linux in the pod's drop-in, never the shared template), so the boot's own data-home work and audit rows land there. `pod up` of a running pod leaves it as it was started. The pod's gateway still gets its own home (`runtime.build_pod_env`) |
+| `KIROCREW_HOME` | `~/.kiro/crew` | the CLI's data home; set to another folder, it is pinned into the pod's service definition each time the CLI starts the pod (`pod up` of a stopped pod, `pod restart`; on Linux in the pod's drop-in, never the shared template), so the boot's own data-home work and audit rows land there. `pod up` of a running pod leaves it as it was started. A CLI run inside a pod (`KIROCREW_POD=1`) does not pin it, because that home is the pod's own throwaway one. The pod's gateway still gets its own home (`runtime.build_pod_env`) |
 
 The `KIROCREW_POD_ENV_DIR` folder is made owner-only
 (`PodConfig.make_owner_only_pods_dir`, `restrict_dir_to_owner`) before the env
@@ -861,7 +868,14 @@ pod checkout's own interpreter is asked which engine its resolver picks with the
 pod's home and that root set, so a root with no complete engine for the
 checkout's pin, or one shadowed by an engine already in the package or the pod
 home, fails `up` before anything changes (asked with the service's engine pins,
-not the caller shell's). A recorded root that stops resolving later refuses the
+not the caller shell's). `up` and `exec` read the pins the service manager sets
+(`pod/manager_env.py`): `systemctl --user show-environment` and the pod unit's
+`Environment=` and `UnsetEnvironment=` with its drop-ins, or `launchctl getenv` on macOS
+(the caller's launchd domain). `exec` takes engine pins from the loaded unit or the
+installed plist's `EnvironmentVariables`, even if the current shell selects a different
+plane engine root. `up` reloads a stale unit before it reads it. If the definition is unavailable, `exec` uses the plane settings as
+`up` does. A unit's
+`EnvironmentFile=` and the Windows task's registry environment are not read. A recorded root that stops resolving later refuses the
 boot instead of starting the real engine; clear it with a `pod up` without that
 `--env`.
 `KIROCREW_KIRO_BIN` is refused with that migration: no chat runs kiro-cli, so a
@@ -877,8 +891,11 @@ applied after the env scrub at boot. Each `pod up` replaces the overrides, so an
 - Every pod's `config.json` forces `enabled=false` on the tunnel and on every
   channel that carries a config-level enable (`runtime.SEED_DISABLED_SECTIONS`),
   and `relay_enabled=false` on the tunnel, so a pod never dials the Kiro relay,
-  and the booted env scrubs `SLACK_*`, `WECOM_*`, `MICROSOFT_APP_*`, `FEISHU_*` and non-AWS
-  `*_TOKEN`, so a pod can never grab a live messaging identity — not even a
+  and the booted env scrubs `SLACK_*`, `WECOM_*`, `MICROSOFT_APP_*`, `FEISHU_*`, the loader's
+  credential keys and non-AWS names ending in `_TOKEN`, `_API_KEY`, `_SECRET`, `_PASSWORD` or
+  `_PAT` (bar two entries a pod keeps: `KIRO_API_KEY`, the pod agent's model credential, and
+  `KIROCREW_OWNER_ID`, the dashboard owner's ID, which is not a messaging credential), so a pod can
+  never grab a live messaging identity — not even a
   seeded one, which is the point: `--seed ~/.kiro/crew` clones the real config.
   It also drops every inherited temp or scratch variable (`TMPDIR`, `TMP`, `TEMP`,
   `KIROCREW_SCRATCH`, `KIRO_CHAT_LOG_FILE`) that points under the caller's scratch
@@ -1129,8 +1146,16 @@ launchd's `gui/<uid>`. So the Windows backend is Task Scheduler, and
   record and the port: retry while the pod still answers there, retire it when
   nothing does.
 - **Restart adoption and reclamation use different evidence.** The supervisor
-  keeps the gateway PID sidecar and handoff marker for restart visibility. Stop
-  does not use their absence, expiry or polling history as proof of writer death.
+  keeps the gateway PID sidecar and handoff marker for restart visibility. While
+  it waits for a restart successor, the pid record still names the gateway that
+  exited, so `is_active`, `unit_state` and `active_names` read the pod as running
+  while a handoff marker younger than the adoption window plus 5 s exists and the
+  run's supervisor is still that process. The supervisor retracts the marker when
+  it stops waiting, before it drains its Job; a marker another program holds open
+  so that it cannot be deleted has its time set to the epoch instead. A marker
+  older than that bound, or one whose supervisor is gone, reads as stopped, and
+  `main_pid` names no process until the successor is adopted. Stop does not use
+  their absence, expiry or polling history as proof of writer death.
   Before scheduling, the CLI reserves a unique run in `<prefix>.<name>.winrun`.
   The supervisor claims it once, attaches a mandatory owner-only lifetime Job to
   its suspended child, and publishes the plane, name, generation, publisher and
@@ -1150,7 +1175,8 @@ launchd's `gui/<uid>`. So the Windows backend is Task Scheduler, and
   CSV headers and the `Status` values are translated on a non-English Windows, so
   a reader keyed on `Status == "Running"` would report every pod down on a German
   host — the fail-open direction, where teardown deletes a live pod's HOME.
-  Liveness, the pid and the last result come from the two files above.
+  Liveness, the pid and the last result come from the two files above, and from
+  the handoff marker during a restart.
   `schtasks` is used only where the **exit code** is the answer: `/Create`,
   `/Run`, `/End`, `/Delete`, and `/Query` as an existence probe.
 - **No cgroups, so the ceiling is a Job object — and it IS enforced when it can be attached, and LOUD when it cannot.**  `supervise_gateway` creates the gateway `CREATE_SUSPENDED`, attaches a Job

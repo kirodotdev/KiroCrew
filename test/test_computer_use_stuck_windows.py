@@ -99,6 +99,36 @@ class TestTheThreshold:
         assert stuck_windows.STUCK_AFTER_SECS * 1000 == windows_ffi.UIA_TRANSACTION_TIMEOUT_MS
 
 
+class TestAWindowThatHasJustAnswered:
+    def test_the_time_of_its_calls_starts_again(self, clock, entries) -> None:
+        _enter(entries)
+        clock.advance(stuck_windows.STUCK_AFTER_SECS)
+        stuck_windows.answered(_WINDOW)
+        clock.advance(stuck_windows.STUCK_AFTER_SECS - 0.5)
+        stuck_windows.leave(_enter(entries))
+        clock.advance(0.5)
+        assert stuck_windows.enter(_WINDOW) is None, "it has not answered since"
+
+    def test_a_call_of_another_thread_is_not_let_off_with_it(self, clock, entries) -> None:
+        """That one may still be stuck, though this thread's call was answered."""
+        other = threading.Thread(target=_enter, args=(entries,))
+        other.start()
+        other.join(default_timeout())
+        assert len(entries) == 1
+        _enter(entries)
+        clock.advance(stuck_windows.STUCK_AFTER_SECS)
+        stuck_windows.answered(_WINDOW)
+        assert stuck_windows.enter(_WINDOW) is None
+
+    def test_nor_is_a_call_that_was_given_up_or_another_window(self, clock, entries) -> None:
+        stuck_windows.give_up(_enter(entries))
+        _enter(entries, _OTHER)
+        clock.advance(stuck_windows.STUCK_AFTER_SECS)
+        stuck_windows.answered(_WINDOW)
+        assert stuck_windows.enter(_WINDOW) is None
+        assert stuck_windows.enter(_OTHER) is None
+
+
 class TestAGivenUpCall:
     def test_it_refuses_the_next_call_at_once(self, clock, entries) -> None:
         stuck_windows.give_up(_enter(entries))

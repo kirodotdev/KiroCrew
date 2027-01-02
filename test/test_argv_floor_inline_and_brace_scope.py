@@ -750,6 +750,7 @@ class TestInlinePayloadNamesTheMintSurface:
         assert argv_floor._is_credential_mint(cmd.lower(), raw_text=cmd), cmd
         assert _rule_of(cmd) == _MINT, cmd
 
+    @pytest.mark.xdist_group(name="tree_scan_argv_floor_tree_derivations")
     def test_the_mint_surface_covers_every_token_producer_in_the_tree(self, product_tree):
         """Every module that can produce a dashboard token is in reach of the gate -- derived
         from the tree, not from a list.
@@ -912,6 +913,9 @@ class TestInlinePayloadNamesTheMintSurface:
             "slot_detail_field": (
                 "names the chat id GET /v1/crew/chats lists for one slot; returns the id"
             ),
+            "owner_chat_ids": "names those chat ids for the owner's slots; returns the ids",
+            # ``crew_api_closed_chats``: the key only keys the same chat-id HMAC.
+            "closed_own": "whether a chat id names an app's own closed chat; returns a bool",
         }
         misses = []
         for mod in seeds:
@@ -938,6 +942,7 @@ class TestInlinePayloadNamesTheMintSurface:
             ), entry_module
             assert re.match(r"kiro_crew\.", entry_module), entry_module
 
+    @pytest.mark.xdist_group(name="tree_scan_argv_floor_tree_derivations")
     def test_the_credential_word_covers_every_local_secret_reader_in_the_tree(self, product_tree):
         """Every function that READS the internal secret is in reach of the gate -- derived
         from the tree, not from a list.
@@ -1103,7 +1108,10 @@ class TestBraceExpansionMirrorsBash:
         # ``{``, so on Windows the call gets its spaced spelling's verdict.
         literal_deep = "{" * 600 + "pkill" + "}" * 600
         assert _glob_could_expand_to(literal_deep, frozenset({"pkill"})) is False
-        assert security.is_denied.__wrapped__(f"{literal_deep} -f kirocrew") is None
+        assert (
+            security.is_denied.__wrapped__.__wrapped__.__wrapped__(f"{literal_deep} -f kirocrew")
+            is None
+        )
         assert _rule_of(f"{literal_deep} -f kirocrew") == (
             _KILL if platform_compat.IS_WINDOWS else None
         )
@@ -1204,7 +1212,9 @@ class TestBraceExpansionMirrorsBash:
             assert _glob_could_expand_to(hostile, frozenset({"kirocrew"})) is False
             # Literal as written; PowerShell opens a script block at each ``{``, so on
             # Windows the call gets its spaced spelling's verdict.
-            assert security.is_denied.__wrapped__(f"{hostile} token") is None
+            assert (
+                security.is_denied.__wrapped__.__wrapped__.__wrapped__(f"{hostile} token") is None
+            )
             assert _rule_of(f"{hostile} token") == (_MINT if platform_compat.IS_WINDOWS else None)
             assert _rule_of(f"{hostile} -f kirocrew") is None
             return visits[0]

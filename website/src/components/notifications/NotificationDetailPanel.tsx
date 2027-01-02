@@ -18,15 +18,19 @@ import { api } from '../../api/client'
 import type { ChatSlot, Notification } from '../../types'
 import { KIND_META, DEFAULT_META, fmtFull, noteActionLabel, noteLinkLabel, noteText, safeInternalUrl, decisionFailedCopy, decidedClearFailedCopy } from './notifMeta'
 import { CrewmateNoteFace, CrewmateNoteName, CrewmateRosterError, noteMember } from './CrewmateNoteFace'
+import { NoteFeedbackReadError, NoteFeedbackRow, NoteRuleTag } from './LazyNoteFeedback'
+import { noteLearnBot, noteLearnedRule } from '../../api/noteFeedback'
 import { safeHttpUrl } from '../../lib/safeUrl'
 import { isGatewayConnected, sendErrorToChat, subscribeGatewayConnected } from '../../utils/errorReport'
 import { buildNotificationPrompt, isCutCronResult, wholeCronResult } from './notificationHandoff.prompt'
 import { useLoadedInstalledApps } from '../../hooks/panelTabRegistry'
-import { hiddenChatAppPage, memberThreadPage } from './chatPlace'
+import { hiddenChatAppPage, memberThreadPage, noteResumeTarget } from './chatPlace'
 
 import { i18nT } from '../../i18n/t'
 import { crewApiAppOf } from './crewApiNote'
-import { coversIrreversible, sessionAllowLabel } from '../chat-input/sessionAllow'
+import { KindMutedNotice, MuteKindButton, type KindMuted } from './MuteKindButton'
+import { repeatText } from './noteRepeat'
+import { approveLabel, isIrreversible } from '../chat-input/sessionAllow'
 import { SessionRiskLine } from '../HighRiskLine'
 import { uiLocation } from '../../uiLocations/uiLocation'
 /** Intentional failure diagnostic for the navigation/approval actions below. */
@@ -139,6 +143,8 @@ export default function NotificationDetailPanel({ n, onClose, onLeave }: { n: No
   }
   const km = KIND_META[n.kind] || DEFAULT_META
   const member = noteMember(n)
+  const learnBot = noteLearnBot(n)
+  const learnedRule = noteLearnedRule(n)
   const slots = useAppSelector(s => s.dashboard.slots, sameNoteRows)
   // "Fix with Crew" stages a NEW chat whose composer is pre-filled with this
   // notification, through the same channel "Ask the agent" uses. Hidden while the
@@ -190,6 +196,7 @@ export default function NotificationDetailPanel({ n, onClose, onLeave }: { n: No
   // Direct slot link from notification meta
   const directSlot = n.slot ? slots.find(s => s.key === n.slot) : null
   const { title, body } = noteText(n)
+  const [kindMuted, setKindMuted] = useState<{ ts: string; muted: KindMuted } | null>(null)
   const memberPage = memberThreadPage(n.slot, directSlot, member, slots)
   const installedApps = useLoadedInstalledApps()
   const appPage = hiddenChatAppPage(directSlot, installedApps)
@@ -226,6 +233,7 @@ export default function NotificationDetailPanel({ n, onClose, onLeave }: { n: No
         {member && <CrewmateNoteName member={member} className="text-[13px] font-semibold text-text" />}
         {!member && crewApiAppOf(n) && <span className="text-[13px] font-semibold text-text">{i18nT('components.notifications.notificationCard.from_app', { name: crewApiAppOf(n) })}</span>}
         <span className="text-[13px] text-muted font-mono">{fmtFull(n.ts)}</span>
+        {repeatText(n) && <span className="text-[13px] text-muted" data-testid="notif-repeats">{repeatText(n)}</span>}
         {n.acked
           ? <Badge variant="ok">{i18nT('components.notifications.notificationDetailPanel.read')}</Badge>
           : <Badge variant="warn">{i18nT('components.notifications.notificationDetailPanel.unread')}</Badge>
@@ -237,7 +245,11 @@ export default function NotificationDetailPanel({ n, onClose, onLeave }: { n: No
           ? <button className="text-[13px] text-muted cursor-pointer hover:text-text bg-transparent border-none font-body" onClick={() => dispatch(unackNotification(n.ts))} {...uiLocation('notifications.detail.mark-unread')}><MailOpen className="lucide-inline" /> {i18nT('components.notifications.notificationDetailPanel.mark_unread')}</button>
           : <button className="text-[13px] text-ok cursor-pointer hover:text-text bg-transparent border-none font-body" onClick={() => dispatch(ackNotification(n.ts))}><Check className="lucide-inline" /> {i18nT('components.notifications.notificationDetailPanel.mark_read')}</button>
         }
+        {/* Keyed by the note: the bell popover reuses this panel across rows,
+            and an Undo's failure belongs to the note it was pressed on. */}
+        {learnedRule && <NoteRuleTag key={n.ts} n={n} onFocusLost={() => closeRef.current?.focus({ preventScroll: true })} />}
         {member && <CrewmateRosterError className="basis-full" />}
+        {(learnBot || learnedRule) && <NoteFeedbackReadError tagged={!!learnedRule} className="basis-full" />}
       </div>
 
       {/* Kind & navigation. The row prints the note's KIND (`km.label`, the same
@@ -278,7 +290,7 @@ export default function NotificationDetailPanel({ n, onClose, onLeave }: { n: No
              renders, so a resume that failed OR landed on a surface the chat
              page cannot display is EXPLAINED there. Staying put would leave the
              button looking dead, which is the defect this touches (#5925). */
-          <button className="px-3 py-1.5 rounded-md bg-accent text-accent-fg text-[13px] font-medium cursor-pointer border-none hover:brightness-110 transition-all" onClick={() => leave(async () => { if (memberPage) { navigate(memberPage); return } try { await dispatch(resumeFromHistory({ key: n.history_key ?? n.slot!, title: n.title })).unwrap() } catch (e) { logError('Resume failed', e) } navigate('/chat') })}><MessageSquare className="lucide-inline" /> {i18nT('components.notifications.notificationDetailPanel.resume_chat')}</button>
+          <button className="px-3 py-1.5 rounded-md bg-accent text-accent-fg text-[13px] font-medium cursor-pointer border-none hover:brightness-110 transition-all" onClick={() => leave(async () => { if (memberPage) { navigate(memberPage); return } try { await dispatch(resumeFromHistory(noteResumeTarget(n.slot!, n))).unwrap() } catch (e) { logError('Resume failed', e) } navigate('/chat') })}><MessageSquare className="lucide-inline" /> {i18nT('components.notifications.notificationDetailPanel.resume_chat')}</button>
         )}
         {!directSlot && !n.slot && relatedSlot && (
           <button className="px-3 py-1.5 rounded-md bg-accent text-accent-fg text-[13px] font-medium cursor-pointer border-none hover:brightness-110 transition-all" onClick={() => leave(() => { dispatch(switchSlot({ key: relatedSlot.key, announceOnMissing: true, gesture: true })); navigate('/chat') })}><MessageSquare className="lucide-inline" /> {i18nT('components.notifications.notificationDetailPanel.go_to_chat')}</button>
@@ -326,6 +338,14 @@ export default function NotificationDetailPanel({ n, onClose, onLeave }: { n: No
           </>
         )}
 
+        {kindMuted?.ts === n.ts
+          ? <KindMutedNotice muted={kindMuted.muted} className="mt-3" />
+          : <div className="mt-3"><MuteKindButton key={`mute:${n.ts}`} n={n} onMuted={muted => setKindMuted({ ts: n.ts, muted })} /></div>}
+
+        {/* Alert me / Show quietly / Hide, keyed by the note for the same reuse
+            reason as the tag above. */}
+        {learnBot && <NoteFeedbackRow key={n.ts} n={n} className="mt-4" />}
+
         {/* Kind-specific actions. A crew member's approval is decided on its
             conductor's approval card only: "Go to chat" above opens it. */}
         {n.kind === 'approval' && !n.crew_member && !n.deny_override && (
@@ -334,10 +354,10 @@ export default function NotificationDetailPanel({ n, onClose, onLeave }: { n: No
             {!buttonsWithdrawn && typeof n.approval_reason === 'string' && n.approval_reason && (
               <p data-testid="notif-approval-reason" className="mt-4 text-[13px] text-warn break-words">{n.approval_reason}</p>
             )}
-            {!buttonsWithdrawn && <SessionRiskLine sessionAllow={n.session_allow} className="mt-4 text-[13px]" />}
+            {!buttonsWithdrawn && <SessionRiskLine sessionAllow={n.session_allow} softConfirm={n.soft_confirm} className="mt-4 text-[13px]" />}
             {!buttonsWithdrawn && (
               <div className="flex gap-3 mt-4">
-                <button className={`px-4 py-2 rounded-lg text-[13px] font-semibold cursor-pointer transition-all ${coversIrreversible(n.session_allow) ? 'border border-border-strong bg-transparent text-text hover:bg-bg-hover' : 'bg-ok text-ok-fg border-none hover:brightness-110'}`} onClick={() => decide('approve')}><CheckCircle className="lucide-inline" /> {sessionAllowLabel(n.session_allow) || i18nT('components.notifications.notificationDetailPanel.approve')}</button>
+                <button className={`px-4 py-2 rounded-lg text-[13px] font-semibold cursor-pointer transition-all ${isIrreversible(n.soft_confirm, n.session_allow) ? 'border border-border-strong bg-transparent text-text hover:bg-bg-hover' : 'bg-ok text-ok-fg border-none hover:brightness-110'}`} onClick={() => decide('approve')}><CheckCircle className="lucide-inline" /> {approveLabel(n.soft_confirm, n.session_allow, i18nT('components.notifications.notificationDetailPanel.approve'))}</button>
                 <button className="px-4 py-2 rounded-lg bg-danger text-danger-fg text-[13px] font-semibold cursor-pointer border-none hover:brightness-110 transition-all" onClick={() => decide('reject')}><Ban className="lucide-inline" /> {i18nT('components.notifications.notificationDetailPanel.reject')}</button>
               </div>
             )}

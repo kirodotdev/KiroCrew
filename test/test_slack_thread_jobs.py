@@ -26,6 +26,7 @@ SID = "sid-thread-jobs"
 class _Provider:
     def __init__(self) -> None:
         self.cancels: list[dict[str, Any]] = []
+        self.notes: list[str] = []
 
 
 @pytest.fixture
@@ -33,7 +34,11 @@ def provider(monkeypatch):
     p = _Provider()
 
     async def _job_call(prov, method, params, timeout):
-        assert prov is p and method == bt.METHOD_JOB_CANCEL
+        assert prov is p
+        if method == bt.METHOD_STEER:
+            p.notes.append(params["message"])
+            return {"queued": True}
+        assert method == bt.METHOD_JOB_CANCEL
         p.cancels.append(params)
         return {"results": [{"jobId": params["jobId"], "wasRunning": True, "confirmed": True}]}
 
@@ -79,6 +84,9 @@ async def test_jobs_stop_one_stops_only_that_job(provider):
     assert outcome == "stopped" and provider.cancels == [{"jobId": "j1"}]
     assert "Stopped 1" in reply and "npm test" in reply
     assert bt.STORE.get(SID, "j2").status == bt.STATUS_RUNNING
+    # The agent is told that a person did it, so it neither guesses nor starts it again.
+    [note] = provider.notes
+    assert "A person stopped" in note and '"npm test" (j1)' in note and "make" not in note
 
 
 @pytest.mark.asyncio
@@ -151,6 +159,17 @@ async def test_a_stop_nobody_answered_is_audited_as_unconfirmed(provider, monkey
 
 
 @pytest.mark.asyncio
+async def test_a_stop_the_engine_took_but_did_not_confirm_says_so(provider, monkeypatch):
+    async def _took(prov, method, params, timeout):
+        assert timeout > 31  # what the engine waits before it answers so
+        return {"results": [{"jobId": "j1", "wasRunning": True, "confirmed": False}]}
+
+    monkeypatch.setattr(bt, "provider_job_call", _took)
+    reply, outcome = await _run("stop j1", provider)
+    assert outcome == "stop_unconfirmed" and "did not confirm it yet: `j1` `npm test`." in reply
+
+
+@pytest.mark.asyncio
 async def test_a_commands_markup_characters_are_shown_as_typed(provider):
     bt.STORE.upsert(
         SID,
@@ -200,6 +219,8 @@ async def test_jobs_stop_all_stops_every_running_job(provider):
     _reply, outcome = await _run("stop all", provider)
     assert outcome == "stopped"
     assert sorted(c["jobId"] for c in provider.cancels) == ["j1", "j2"]
+    [note] = provider.notes
+    assert "(j1)" in note and "(j2)" in note and "(j0)" not in note
 
 
 @pytest.mark.asyncio
@@ -248,6 +269,37 @@ async def test_a_credential_split_by_emphasis_is_not_shown_whole(provider):
     bt.STORE.upsert(SID, bt.BACKEND_KAS, "j4", status=bt.STATUS_RUNNING, description=f"x {split}")
     reply, _ = await _run("", provider)
     assert token[4:] not in reply and split not in reply
+
+
+#: A credential only the active platform policy knows, not the built-in redactor.
+POLICY_TOKEN = "COMPANION-SSO-COOKIE-9f3a2b4c7d1e"
+
+
+def install_policy_redactor() -> None:
+    """Compose a context whose credential policy also redacts :data:`POLICY_TOKEN`."""
+    import dataclasses
+
+    from kiro_crew import security
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.platform import build_default_context, set_context
+
+    class _Policy:
+        def redact(self, text: str) -> str:
+            return security.redact(text).replace(POLICY_TOKEN, "[REDACTED: policy]")
+
+    base = build_default_context(KiroCrewConfig())
+    set_context(dataclasses.replace(base, credentials=_Policy()))
+
+
+@pytest.mark.asyncio
+async def test_a_credential_the_platform_policy_knows_is_redacted(provider):
+    assert POLICY_TOKEN in thread_jobs.slack_display(POLICY_TOKEN)  # the built-in misses it
+    install_policy_redactor()
+    bt.STORE.upsert(
+        SID, bt.BACKEND_KAS, "j5", status=bt.STATUS_RUNNING, description=f"x {POLICY_TOKEN}"
+    )
+    reply, _ = await _run("", provider)
+    assert POLICY_TOKEN not in reply and "[REDACTED: policy]" in reply
 
 
 # ── the router ──

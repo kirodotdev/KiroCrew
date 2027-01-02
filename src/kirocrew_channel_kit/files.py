@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 import subprocess
 import urllib.parse
 import urllib.request
@@ -195,6 +196,37 @@ def _unlink_at(name: str, dfd: int | None, folder: Path) -> None:
             os.unlink(name, dir_fd=dfd)
     except FileNotFoundError:
         pass
+
+
+def write_received(folder: Path, name: str, data: bytes, max_bytes: int) -> dict[str, Any]:
+    """Write *data*, already fetched, to ``<folder>/received/<name>``.
+
+    For a chat app whose download is not a plain URL read (WeCom decrypts each
+    file). *name* must be one :func:`safe_name` built.
+    """
+    if len(data) > max_bytes:
+        raise FileError(f"file too large: {len(data)} bytes, at most {max_bytes}")
+    out_dir = folder / RECEIVED
+    dest = out_dir / name
+    # Each write stages under its own name, so two downloads of one file never
+    # touch each other's unfinished bytes.
+    part = f"{dest.name}.{secrets.token_hex(8)}.part"
+    # Every write is relative to ``received/`` opened once without following a link,
+    # so swapping that folder (or the file) for a symlink cannot move the write.
+    dfd = _received_dir(folder)
+    try:
+        _unlink_at(part, dfd, out_dir)  # a link the bot left here is removed, never followed
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            with os.fdopen(_open_at(part, flags, dfd, out_dir), "wb") as fh:
+                fh.write(data)
+            _replace_at(part, dest.name, dfd, out_dir)
+        finally:
+            _unlink_at(part, dfd, out_dir)
+    finally:
+        if dfd is not None:
+            os.close(dfd)
+    return {"path": str(dest), "name": dest.name, "size": len(data)}
 
 
 def work_dirs(raw: str) -> dict[str, Path]:

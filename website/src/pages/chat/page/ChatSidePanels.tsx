@@ -157,6 +157,8 @@ function ChatSidePanels({
     if (panelFillWidth !== undefined && !(activitySlot && sidePanelDock === 'bottom')) dispatch(closeActivityPanel())
     return done
   }, [handlePutPinInComposer, panelFillWidth, activitySlot, sidePanelDock, dispatch])
+  // The panel stays mounted while it slides out: a close pressed then must not toggle it open.
+  const closePanel = useCallback(() => { if (activityOpen) toggleAct() }, [activityOpen, toggleAct])
   const { retireSlide } = trackpad
   const mountInput = { activityOpen, hasLiveAppTab, hasBrowserTab, hasTaskDashboard }
   const historyTab = useChatHistorySearchTab({ search, isMobile, activityOpen, tabsCtl })
@@ -340,7 +342,7 @@ function ChatSidePanels({
             sources={panelSources} selectedSourceUrl={selectedSourceUrl} onSelectSource={selectSourceUrl} onReconcileSource={reconcileSourceUrl} onDismissSource={dismissSource}
             issues={panelIssues} selectedIssueUrl={selectedIssueUrl} onSelectIssue={selectIssueUrl} onReconcileIssue={reconcileIssueUrl}
             onAddSourceToChat={addSourceCommentToChat}
-            onSubmitComments={submitComments} connected={connected} onFileSave={handleFileSave} onClose={toggleAct}
+            onSubmitComments={submitComments} connected={connected} onFileSave={handleFileSave} onClose={closePanel}
             pins={chatPins} pinsLoading={chatPinsLoading} onJumpToPin={handleJumpToPin} onPutPinInComposer={handlePutPinInComposer && putPinInComposer} onUnpin={handleUnpinById}
             slotTitle={activeSlotTitle} chatMode={mode} pinSummary={pinSummary}
             expanded={panelMaximized}

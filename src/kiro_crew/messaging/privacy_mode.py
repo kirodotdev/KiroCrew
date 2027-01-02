@@ -537,6 +537,15 @@ def is_restricted(session_key: str) -> bool:
     return is_temporary(session_key) or is_incognito(session_key)
 
 
+def is_held(session_key: str) -> bool:
+    """Whether a mode for *session_key* is held: its write or a reservation is still pending.
+
+    A held mode restricts (:func:`is_restricted`) but can still be taken back, so a
+    caller that would act for good on the restriction waits for it to settle.
+    """
+    return _held(MODE_TEMPORARY, session_key) or _held(MODE_INCOGNITO, session_key)
+
+
 def reset() -> None:
     """Drop every tracked session and pending reservation. For tests and gateway teardown only."""
     _temporary.clear()

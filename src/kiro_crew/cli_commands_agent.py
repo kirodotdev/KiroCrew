@@ -581,6 +581,7 @@ _LEFTOVER_FAILED = {
     "avatar": "the avatar",
     "goal check-in": "the goal check-ins",
     "page refresh job": "the page refresh jobs",
+    "schedule": "the schedules",
     "worktree": "the worktrees",
     "private template copy": "the private template copy",
 }
@@ -612,7 +613,8 @@ def _remove_deleted_agent_leftovers(name: str, cfg: KiroCrewConfig, bound_templa
     for outcome, kind, detail in report:
         shown = f": {safe_terminal_line(detail)}" if detail else ""
         if outcome == "failed":
-            print(f"Error: could not remove {_LEFTOVER_FAILED[kind]} of '{name}'", file=sys.stderr)
+            verb = "pause" if kind == "schedule" else "remove"
+            print(f"Error: could not {verb} {_LEFTOVER_FAILED[kind]} of '{name}'", file=sys.stderr)
             ok = False
         else:
             print(f"{outcome.capitalize()} {kind}{shown}")
@@ -655,4 +657,4 @@ def _agent_reset_model(args: argparse.Namespace) -> None:
         print(f"✅ Cleared {name}'s pinned model ({previous!r}) in {str(spec_path)!r}")
     else:
         print(f"✅ {name} had no pinned model in {str(spec_path)!r}")
-    print("   It now tracks the shipped default; restart the gateway to apply.")
+    print("   It has no pin of its own now; restart the gateway to apply.")

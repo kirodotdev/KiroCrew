@@ -6,7 +6,9 @@ keeps no part of anything the detector finds in the uncut text unless the whole 
 is kept and the detector still finds it in the kept text, where the gate refuses it.
 
 The spans are those of :func:`~kiro_crew.security.redaction._credential_redaction_plan`,
-the plan the gate's scan (``decisions.gate.scrub_reason``) reads. The gate also reads
+the plan the gate's scan (``decisions.gate.scrub_reason``) reads. Both read a text as
+written only (``redaction_structured.readings.escapes_as_written``), so a key found here
+in a request's JSON form is one the gate reads there. The gate also reads
 vendor spellings that plan leaves (a bare ``sk-`` key), so no cut falls inside a run of
 printable ASCII without a space, which every such key is.
 
@@ -275,13 +277,15 @@ def _head(text: str, end: int, noting: bool = False) -> tuple[str, list[int]]:
     stream keeps to read a value with its label or its paired key ID. A unit the detector
     has not decided by there (one longer than that) is dropped from its start."""
     from kiro_crew.security.redaction_structured import compat
+    from kiro_crew.security.redaction_structured.readings import escapes_as_written
     from kiro_crew.security.redaction_structured.stream import CONTEXT
 
     if _settled(text, end if noting else _run_start(text, end)):
         return text[: _run_start(text, end)] + MARK, []
     window = text[: end + CONTEXT]
     spans = _spans(window)
-    held = compat.stream_read("", window)
+    with escapes_as_written():
+        held = compat.stream_read("", window)
     starts = [start for start, _end in spans]
     if held is None:
         return MARK, [0]
@@ -309,6 +313,7 @@ def _settled(text: str, end: int, folded: bool = False) -> bool:
     holds nothing before the cut in *text* up to :data:`NEAR` characters past it, no more
     of the text is read. With *folded*, each reading of :func:`_line_start_keys` too."""
     from kiro_crew.security.redaction_structured import compat
+    from kiro_crew.security.redaction_structured.readings import escapes_as_written
 
     near = text[: end + NEAR]
     for reading in (near, *(_line_readings(near) if folded else ())):
@@ -317,7 +322,8 @@ def _settled(text: str, end: int, folded: bool = False) -> bool:
         cut = len(unicodedata.normalize("NFKC", reading[:end]))
         forms = [(reading, end)] if plain == reading else [(reading, end), (plain, cut)]
         for form, at in forms:
-            held = compat.stream_read("", form, boundary=True)
+            with escapes_as_written():
+                held = compat.stream_read("", form, boundary=True)
             if held is None or held.secrets or held.tail or held.cut < at:
                 return False
     return True
@@ -326,9 +332,10 @@ def _settled(text: str, end: int, folded: bool = False) -> bool:
 def _spans(text: str) -> list[tuple[int, int]]:
     """``(start, end)`` of each credential value the detector finds, in text order."""
     from kiro_crew.security.redaction import _credential_redaction_plan
+    from kiro_crew.security.redaction_structured.readings import escapes_as_written
     from kiro_crew.security.redaction_switch import always_scan
 
-    with always_scan():
+    with always_scan(), escapes_as_written():
         return [(start, end) for start, end, _tag in _credential_redaction_plan(text)[0]]
 
 

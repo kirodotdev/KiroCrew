@@ -95,7 +95,7 @@ def test_token_history_skips_a_nested_line(shard: Path) -> None:
 
 
 def test_series_shard_rows_skip_a_nested_line(shard: Path) -> None:
-    rows, _refused = _no_raise(_shard_rows, shard, 100)
+    rows, _refused, _lost = _no_raise(_shard_rows, shard, 100)
     assert len(rows) == 1
 
 

@@ -302,7 +302,7 @@ async def test_a_settings_save_of_a_whole_section_acks_the_keys_inside_it(home, 
 
     No curated section holds an auto-adopting row today, so the test lists one.
     """
-    from kiro_crew.dashboard.handlers import core_config_schema
+    from kiro_crew.dashboard import core_config_schema
 
     _write(home, _older_config())
     monkeypatch.setitem(

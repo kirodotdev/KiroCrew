@@ -20,7 +20,7 @@ Composed onto :mod:`kiro_crew.slack.handler`; see
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Callable, cast
 
 if TYPE_CHECKING:
     from kiro_crew.slack.handler import (
@@ -95,6 +95,7 @@ if TYPE_CHECKING:
         context_template,
         continue_timed_out_calls,
         credential_give_up_text,
+        credential_retry_notice,
         drop_echo,
         enter_turn,
         exit_turn,
@@ -208,6 +209,8 @@ class _SlackTurn:
     # A turn KAS started when a background job ended (``slack.wake_turns``): no sender.
     # A class default, so a turn built without ``__init__`` reads False too.
     _wake: "bool" = False
+    # Whether a Stop came since ``_run_turn`` took the session, once it knows the count.
+    stopped: "Callable[[], bool] | None" = None
 
     def __init__(
         self,
@@ -800,6 +803,7 @@ async def _run_turn(turn: _SlackTurn) -> bool:
             # Stop issued anywhere in between -- on any surface -- keeps the
             # message dropped.
             _stop_gen_at_entry = session_stop_generation(sessions, session_key)
+        turn.stopped = lambda: session_stop_generation(sessions, session_key) != _stop_gen_at_entry
         await running_bot_turns.begin_channel(
             turn, sessions, session_key, _alloc.get("agent"), _alloc.get("crew_agent")
         )
@@ -1085,7 +1089,11 @@ async def _run_turn(turn: _SlackTurn) -> bool:
         # ordered w.r.t. close_all's _closing set. Abort if closing (the outer
         # finally releases the lease).
         try:
-            turn_ceiling.gate(session_key, lambda: sessions.begin_turn(session_key))()
+            turn_ceiling.gate(
+                session_key,
+                lambda: sessions.begin_turn(session_key),
+                person=not turn.from_trusted_bot,
+            )()
         except TurnCeilingExceeded as exc:
             # At the conversation's turn ceiling, so no turn opened. This route
             # streams without a TurnDriver, so the notice is posted directly
@@ -1494,7 +1502,11 @@ async def _run_turn(turn: _SlackTurn) -> bool:
             _had_error = False
             task.complete()
             await _replay_abandoned(
-                SESSION_NOT_FOUND_RETRY_NOTICE,
+                (
+                    credential_retry_notice(e)
+                    if acp_error_needs_fresh_credentials(e)
+                    else SESSION_NOT_FOUND_RETRY_NOTICE
+                ),
                 _CompactionReplay(
                     attempt=_compaction_replay.attempt if _compaction_replay is not None else 0,
                     stop_gen_at_entry=_stop_gen_at_entry,
@@ -1536,10 +1548,15 @@ async def _run_turn(turn: _SlackTurn) -> bool:
     except SessionClosingError:  # shutdown began before a refused message's second send
         await turn.clear_working_indicators()
         return False
-    except Exception:
+    except Exception as exc:
+        # Circular import: dashboard boot imports the channel transports.
+        from kiro_crew.dashboard.host_sandbox_refusal import channel_text
+
         _had_error = True
         logger.exception("Unexpected error handling message")
-        answer.accumulated = answer.accumulated or "🔧 Something went wrong. Please try again."
+        answer.accumulated = (
+            answer.accumulated or channel_text(exc) or "🔧 Something went wrong. Please try again."
+        )
         task.fail("unexpected")
         await sessions.record_failure(session_key)
         Stats().inc_message_failed()

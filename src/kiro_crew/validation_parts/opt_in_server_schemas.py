@@ -13,7 +13,7 @@ import dataclasses
 import re
 from typing import Any
 
-from kiro_crew import member_goals as _goals
+from kiro_crew import member_goals_bounds as _goals
 from kiro_crew.constants import MAX_SHORT_STRING
 from kiro_crew.validation_parts.field_engine import FieldSpec, ToolSchema, ValidationError
 from kiro_crew.work_vocab import (
@@ -564,6 +564,8 @@ DASHBOARD_SAVE_SCHEMA = ToolSchema(
         # Optional, with the same keep-when-absent rule as ``widgets``: the page's own
         # refresh scripts. ``artifact_store.dashboard_refresh`` owns the shape.
         FieldSpec("refresh", list),
+        # The same again: summaries of the refresh data (``dashboard_summaries``).
+        FieldSpec("summaries", list),
     ],
 )
 
@@ -617,10 +619,17 @@ DASHBOARD_ROLLBACK_SCHEMA = ToolSchema(
     ],
 )
 
-#: Empty and registered, for ``PANEL_TEMPLATES_SCHEMA``'s reason. The page drawn is the
-#: calling crewmate's own page in force, resolved from the session, so there is no
-#: argument that could point it at another page or another crewmate.
-DASHBOARD_SNAPSHOT_SCHEMA = ToolSchema(tool_name="dashboard_snapshot")
+#: Only how the picture is framed. The page drawn is the calling crewmate's own page in
+#: force, resolved from the session, so there is no argument that could point it at
+#: another page or another crewmate. The gateway checks the same bounds again.
+DASHBOARD_SNAPSHOT_SCHEMA = ToolSchema(
+    tool_name="dashboard_snapshot",
+    fields=[
+        FieldSpec("scheme", str, allowed=frozenset({"light", "dark"})),
+        FieldSpec("width", int, min_val=320, max_val=1600),
+        FieldSpec("full_page", bool),
+    ],
+)
 
 MCP_PANEL_SCHEMAS: dict[str, ToolSchema] = {
     "panel_publish": PANEL_PUBLISH_SCHEMA,
@@ -688,6 +697,7 @@ MCP_GUIDE_SCHEMAS: dict[str, ToolSchema] = {
             FieldSpec("kind", str, required=True, max_len=64),
             FieldSpec("params", dict, required=True),
             FieldSpec("reason", str, max_len=500),
+            FieldSpec("after_restart_note", str, max_len=1000),
         ],
     ),
     "get_change_status": ToolSchema(
@@ -863,6 +873,55 @@ MCP_MATE_SCHEMAS: dict[str, ToolSchema] = {
         fields=[
             FieldSpec("changes", list, required=True),
             FieldSpec("reason", str, max_len=500),
+        ],
+    ),
+    # The shape only; the gateway checks every field of a card (decision_cards.validate_open).
+    # Literals, so a tool list with the preview off loads nothing of decision cards;
+    # test_decision_cards_bot_tools.py pins them equal to mcp_mate_decision_cards.
+    "decision_card": ToolSchema(
+        tool_name="decision_card",
+        fields=[
+            FieldSpec("title", str, required=True, max_len=120),
+            FieldSpec("subtitle", str, max_len=240),
+            FieldSpec(
+                "kind", str, required=True, allowed=frozenset({"choose", "go", "value", "confirm"})
+            ),
+            FieldSpec("answers", list, required=True, item_type=dict, max_items=4),
+            # A Bot with an older tool list may still send these two for a "Later" button.
+            # Cards have none, so any value is taken and ignored.
+            FieldSpec("later", (object, bool), advertised=False),
+            FieldSpec("later_send", (object, bool), advertised=False),
+            FieldSpec("look", dict),
+            FieldSpec("body_html", str, max_len=128 * 1024),
+            FieldSpec(
+                "images",
+                list,
+                item_type=dict,
+                max_items=4,
+                item_schema=ToolSchema(
+                    tool_name="decision_card.images",
+                    fields=[
+                        FieldSpec("path", str, required=True, max_len=4096),
+                        FieldSpec("caption", str, max_len=240),
+                    ],
+                ),
+            ),
+            FieldSpec("chart", dict),
+            FieldSpec("draft", str, pattern=re.compile(r"^[0-9a-f]{32}$")),
+            # From an older tool list too: still drawn.
+            FieldSpec("big", dict, advertised=False),
+        ],
+    ),
+    "decision_card_withdraw": ToolSchema(
+        tool_name="decision_card_withdraw",
+        fields=[FieldSpec("card_id", str, required=True, pattern=re.compile(r"^[0-9a-f]{32}$"))],
+    ),
+    "decision_card_list": ToolSchema(tool_name="decision_card_list", fields=[]),
+    "command_picture": ToolSchema(
+        tool_name="command_picture",
+        fields=[
+            FieldSpec("command", str, required=True, max_len=16_000),
+            FieldSpec("picture", str, required=True, max_len=16 * 1024),
         ],
     ),
 }

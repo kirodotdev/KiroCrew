@@ -95,3 +95,16 @@ export function useSmartNotification(): boolean {
   // The read value wins as soon as it is here, so this render already follows it.
   return read ? smartNotificationIn(data) : kept
 }
+
+/** The config key of its second switch: whether the bell also lists what waits on the
+ *  person on their connected crews. On unless turned off, and without effect while Smart
+ *  notification itself is off. */
+export const SMART_NOTIFICATION_REMOTE_KEY = 'dashboard.smart_notification_remote_crews'
+
+/** Whether the bell gathers the connected crews' waits too: false until the config is read,
+ *  so a person who turned it off is never sent a read of a crew. */
+export function useSmartNotificationRemoteCrews(): boolean {
+  const { data } = useQuery({ queryKey: ['kirocrewConfig'], queryFn: () => api.kirocrewConfig() })
+  const dashboard = dashboardOf(data) as { smart_notification_remote_crews?: unknown } | null
+  return smartNotificationIn(data) && dashboard?.smart_notification_remote_crews !== false
+}

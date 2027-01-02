@@ -148,6 +148,15 @@ def _read_bounded(
                 # which ends the read the same way a finished body does.
                 _raise_if_cancelled(cancel)
                 if not chunk:
+                    # read1 also ends with b"" when the connection closes early. Then a
+                    # part of the Content-Length is left, and the digest would take the blame.
+                    # Without a Content-Length the two ends look the same, so nothing is said.
+                    missing = getattr(resp, "length", None)
+                    if missing:
+                        raise WheelUpdateError(
+                            f"could not fetch {url}: the connection ended after {received:,} "
+                            f"of {received + missing:,} bytes; try again"
+                        )
                     return
                 received += len(chunk)
                 if received > cap:

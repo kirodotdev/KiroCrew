@@ -31,6 +31,7 @@ from kiro_crew.monitoring.models import (
     MAX_MONITOR_STOP_REASON_CHARS,
     MAX_MONITOR_TOKENS,
     MAX_MONITOR_WAKE_INSTRUCTIONS_CHARS,
+    MAX_NUDGE_MESSAGE_CHARS,
     MIN_MONITOR_CADENCE_SECS,
 )
 from kiro_crew.monitoring.registry import publicly_armable_kinds, publicly_armable_objectives
@@ -545,6 +546,8 @@ MONITOR_WATCH_SCHEMA = ToolSchema(
         FieldSpec("wake_instructions", str, max_len=MAX_MONITOR_WAKE_INSTRUCTIONS_CHARS),
         FieldSpec("wake_on_terminal", bool),
         _MONITOR_ALSO_WAKE_ON_FIELD,
+        # "events": the watch runs on MCP events (``control_parts.monitor._events_watch``).
+        FieldSpec("deliver", str, allowed=frozenset({"events"})),
     ],
 )
 
@@ -566,7 +569,7 @@ MONITOR_START_SCHEMA = ToolSchema(
     tool_name="monitor_start",
     custom_validator=_validate_monitor_runtime,
     fields=[
-        FieldSpec("message", str, required=True, max_len=8000),
+        FieldSpec("message", str, required=True, max_len=MAX_NUDGE_MESSAGE_CHARS),
         FieldSpec("interval_secs", int, min_val=15, max_val=86400),
         FieldSpec("max_cycles", int, min_val=1, max_val=1000),
         FieldSpec("max_runtime_secs", (int, float), min_val=1, max_val=MAX_RUNTIME_CEILING_SECS),
@@ -593,6 +596,8 @@ MONITOR_START_SCHEMA = ToolSchema(
         # the whole chain carries it: the payload, the applier and the authz forward
         # all pass it through, so a request naming it is never silently discarded.
         _MONITOR_WATCH_FIELD,
+        # "events": the gated watch runs on MCP events (``control_parts.monitor._events_start``).
+        FieldSpec("deliver", str, allowed=frozenset({"events"})),
     ],
 )
 
@@ -695,7 +700,7 @@ MONITOR_UPDATE_SCHEMA = ToolSchema(
     tool_name="monitor_update",
     custom_validator=_validate_monitor_runtime,
     fields=[
-        FieldSpec("message", str, max_len=8000),
+        FieldSpec("message", str, max_len=MAX_NUDGE_MESSAGE_CHARS),
         FieldSpec("interval_secs", int, min_val=15, max_val=86400),
         FieldSpec("max_cycles", int, min_val=1, max_val=1000),
         FieldSpec("max_runtime_secs", (int, float), min_val=1, max_val=MAX_RUNTIME_CEILING_SECS),

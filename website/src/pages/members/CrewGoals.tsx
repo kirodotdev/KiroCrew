@@ -352,6 +352,10 @@ export function CrewSpendSections({ slug, member, name, pausedAt = '' }: {
 function Reports({ goals, limit }: { goals: MemberGoals; limit: number }) {
   const { t } = useTranslation()
   const switchTab = useContext(ProfileTabSwitchContext)
+  // A check-in that writes reports is on: the line does not ask to turn one on.
+  if (!goals.reports.length && (goals.schedules.weekly || goals.schedules.monthly)) {
+    return <p className="px-3.5 py-3 text-[13px] text-muted" data-testid="crew-goals-reports-none">{t('pages.membersPage.recap_no_report')}</p>
+  }
   // The check-ins that write reports are on the Schedules tab: the empty
   // line names them and links there (the card's tab switch, when there is one).
   if (!goals.reports.length) {

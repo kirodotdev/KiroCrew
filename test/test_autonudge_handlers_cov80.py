@@ -1095,6 +1095,7 @@ async def test_legacy_patch_rejects_a_structured_monitor_id(
 
 @pytest.mark.asyncio
 async def test_list_reports_disabled_when_service_absent(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("KIROCREW_AUTONUDGE", "0")
     _svc(monkeypatch, None)
     response = await h.api_autonudge_list(_mk("GET", "/api/autonudge"))
     assert _body(response) == {"enabled": False, "loops": []}
@@ -1314,6 +1315,7 @@ async def test_prompt_gated_loop_remains_on_legacy_surface(
 
 @pytest.mark.asyncio
 async def test_get_reports_disabled_when_service_absent(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("KIROCREW_AUTONUDGE", "0")
     _svc(monkeypatch, None)
     request = _mk("GET", "/api/autonudge/chat-1-111", match={"slot_key": "chat-1-111"})
     assert _body(await h.api_autonudge_get(request)) == {"enabled": False, "loop": None}

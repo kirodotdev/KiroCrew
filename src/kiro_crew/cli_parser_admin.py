@@ -305,6 +305,11 @@ Examples:
         help="With --baseline, how far (0 to 1) a scenario's score may fall before it is named a regression (default 0)",
     )
     eval_parser.add_argument(
+        "--paired",
+        action="store_true",
+        help="With --baseline, also print a paired comparison of the two runs' pass rates (mean difference, interval, sign test and a verdict); both runs need the same --repeat, 2 or more",
+    )
+    eval_parser.add_argument(
         "--junit", metavar="PATH", help="Also write the results as a JUnit XML file at PATH"
     )
     # kirocrew eval run (rfc-builtin-eval.md §3.4): `run` as the first name selects it.
@@ -900,6 +905,14 @@ def register_pod_parser(sub: _Commands) -> None:
         action="store_true",
         help="Permit POST, PUT, PATCH, or DELETE (off by default)",
     )
+    pod_api.add_argument(
+        "--path-stdin",
+        action="store_true",
+        help=(
+            "Read the path from one line of standard input (give - as PATH), so its "
+            "query is not in this process's arguments"
+        ),
+    )
     _add_expect_checkout(pod_api, "make the request")
     pod_logs = pod_sub.add_parser(
         "logs",
@@ -1161,6 +1174,19 @@ Examples:
         action="store_true",
         help="Print the second policy that lets the launcher attach this build's "
         "host policies (only when the edition adds some)",
+    )
+    _c_iam.add_argument(
+        "--lane",
+        choices=("aws_ec2", "aws_lightsail"),
+        default="aws_ec2",
+        help="Whose documents to print: the EC2 lane's (default) or the Lightsail lane's",
+    )
+    _c_iam.add_argument(
+        "--part",
+        choices=("launcher", "node-trust", "node-policy"),
+        default="launcher",
+        help="With --lane aws_lightsail: the launcher policy (default), or the trust or "
+        "inline policy of the role its hosts' agents register under",
     )
     _c_boundary = cloud_sub.add_parser(
         "iam-boundary",

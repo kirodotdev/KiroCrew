@@ -8,6 +8,7 @@
  * The header shows the mate's identity; the X close button is rendered by
  * DialogContent itself.
  */
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { Loader2, ChevronRight, Wrench, Plug, BookOpen, ScrollText, FileText, SlidersHorizontal, type LucideIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -45,6 +46,7 @@ import MemoryRetiredCard from '../../pages/overview/MemoryRetiredCard'
 import MemoryCarveCard from '../../pages/overview/MemoryCarveCard'
 import { api } from '../../api/client'
 import { pathBasename } from '../../utils/pathBasename'
+import { titleWords } from '../../utils/titleWords'
 import { ApiError, apiErrorCode } from '../../api/apiError'
 import { isDeadlineError } from '../../api/queryClient'
 import { parseErrorField, reportForError } from '../../utils/errorReport'
@@ -79,11 +81,7 @@ function parseSkillId(id: string): { owner: string | null; name: string; display
   const slash = id.lastIndexOf('/')
   const owner = slash >= 0 ? id.slice(0, slash) : null
   const name = slash >= 0 ? id.slice(slash + 1) : id
-  const display = name
-    .replace(/[-_]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .replace(/\b\w/g, c => c.toUpperCase())
+  const display = titleWords(name.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim())
   return { owner, name, display: display || name }
 }
 
@@ -494,6 +492,7 @@ export default function CrewEditorNextDialog({
   }, [ctl.editing, ctl.open])
   // Read-only capability view of the agent template this crewmate is built on.
   // Same source the classic Capabilities pane reads; here it is display-only.
+  const deleteHeld = useOwnerOnlyAction('bot.delete')
   const capsQuery = useQuery({
     queryKey: ctl.open ? crewCapabilitiesKey(ctl.editing) : ['crew-capabilities', '__closed__'],
     queryFn: () => crewCapabilitiesApi.get(ctl.editing),
@@ -1238,7 +1237,7 @@ export default function CrewEditorNextDialog({
                       <p className="text-[12px] text-muted">
                         {i18nT('crewEditorNext.webhooks_frame')}
                       </p>
-                      <CrewWebhookSection crew={editingAgent} onNavigateAway={guardedNavigate} />
+                      <CrewWebhookSection crew={editingAgent && { ...editingAgent, slug: memberId }} onNavigateAway={guardedNavigate} />
                     </fieldset>
                   </div>
                 </div>
@@ -1370,6 +1369,7 @@ export default function CrewEditorNextDialog({
                         </span>
                       )}
                     </div>
+                    {deleteHeld && <span className="text-[12px] text-muted">{i18nT('sharedCrew.owner_only')}</span>}
                     {/* Filled, with the strong edge: the plain edge vanishes on the tint. */}
                     <div ref={confirmRef} className="flex items-center gap-2">
                       {confirmDelete ? (
@@ -1382,7 +1382,7 @@ export default function CrewEditorNextDialog({
                           </Btn>
                         </>
                       ) : (
-                        <Btn danger className="border-border-strong bg-bg-elevated" onClick={() => setConfirmDelete(true)} disabled={sheetBusy} data-testid="next-delete-crew" {...uiLocation('agents.delete')}>
+                        <Btn danger className="border-border-strong bg-bg-elevated" onClick={() => setConfirmDelete(true)} disabled={sheetBusy || deleteHeld} data-testid="next-delete-crew" {...uiLocation('agents.delete')}>
                           {i18nT('pages.kiroCrewAgentsPage.delete_crew')}
                         </Btn>
                       )}

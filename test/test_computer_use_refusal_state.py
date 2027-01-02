@@ -40,6 +40,7 @@ from mcp_computer_helpers import _dispatch, _enable
 from kiro_crew.computer_use import index as cu_index
 from kiro_crew.computer_use import render
 from kiro_crew.computer_use import tools as cu_tools
+from kiro_crew.computer_use import what_changed
 from kiro_crew.computer_use.types import (
     ERROR_PREFIX,
     MAX_TEXT_LIMIT,
@@ -55,7 +56,6 @@ from kiro_crew.testing.fake_computer_use import (
     FakeNode,
 )
 from kiro_crew.testing.synthetic_credentials import github_classic
-from kiro_crew.validation_parts.input_bounds import MAX_RESPONSE_LEN
 
 _SESSION = "dashboard:main"
 _OTHER = "dashboard:other"
@@ -130,8 +130,10 @@ class TestADriftShowsTheWindowNow:
         assert _clicks(files) == []
 
     def test_the_next_call_acts_on_an_index_from_that_tree(
-        self, files: FakeComputerUseBackend
+        self, files: FakeComputerUseBackend, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        # Nothing changes here, so the refresh would be made again for a moment.
+        monkeypatch.setattr(what_changed, "WAIT_SECS", 0.0)
         _read()
         index = _index_of("Save")
         files.restage_title(FAKE_FILES_APP.key, index, "Delete")
@@ -167,7 +169,7 @@ class TestADriftShowsTheWindowNow:
         line, _, tree = out.partition(_HEADER)
         assert "\n" not in line
         assert len(line) < render.RESPONSE_RESERVE
-        assert len(out) <= MAX_RESPONSE_LEN
+        assert render.reply_length(out) <= render.REPLY_LIMIT
         assert '"Close"' in tree
         assert _clicks(files) == []
 

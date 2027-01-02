@@ -40,6 +40,7 @@ from kiro_crew.acp._dispatch import (
     BackgroundLaunchRecord,
     InFlightIdSet,
     NativeCompactionStates,
+    TextNotice,
 )
 from kiro_crew.acp.client_permissions import _scrub_observed
 from kiro_crew.acp.client_start import CLIENT_NAME
@@ -51,6 +52,7 @@ from kiro_crew.acp.engine_fallback import EngineFallbackTracker
 from kiro_crew.acp.liveness import LivenessOracle
 from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.mcp_startable import PrunedServer
+from kiro_crew.acp.mimocode_repeated_result import RepeatedResults
 from kiro_crew.acp.prompt_blocks import SentImageLedger, StagedImages
 from kiro_crew.acp.raw_sdk_tasks import RawSdkState
 from kiro_crew.acp.runtime_models import DEFAULT_MODEL
@@ -90,6 +92,7 @@ if TYPE_CHECKING:
     from kiro_crew.acp.session_mcp import ToolsAllowlist
     from kiro_crew.acp.skill_projection import NativeSkillProjection
     from kiro_crew.computer_use.live_source import WireTurns
+    from kiro_crew.mcp_server_policy import StartedServers
 
 #: The client's own logger: this code logged under that name before the split.
 logger = logging.getLogger("kiro_crew.acp.client")
@@ -159,6 +162,8 @@ class AcpClient:
     _agent_turn_gate: asyncio.Lock | None = None
     # Prompts past that gate and not yet finished.
     _prompts_in_flight: int = 0
+    # The prompt written last, until the engine answers it, an error included.
+    _owed_prompt: int | None = None
 
     #: The subclass that serves a backend whose session contract lives in a client
     #: class of its own, keyed by backend and filled by ``__init_subclass__`` when
@@ -270,6 +275,9 @@ class AcpClient:
         # (harness-parity H13). None = not resolved yet; cleared on reset so the
         # next spawn re-reads the spec. See _session_mcp_servers.
         self._session_mcp_cache: list[dict[str, Any]] | None = None
+        # Whether the first turn still has to ask which of those servers Crew's relay
+        # stood in for (``mcp_relay_note.record_stand_ins``).
+        self._relay_notes_due = False
         # The broker stubs that array was built with, none in a session marked
         # per chat (``acp/session_shared_stubs.py``).
         self._placed_stubs: list[dict[str, Any]] = []
@@ -346,6 +354,10 @@ class AcpClient:
         # their per-tool rule in force (``SessionProjection.unhonoured_servers``). No
         # member mount may re-add one, whatever the backend's PerToolDeny says.
         self._session_mcp_unhonoured: frozenset[str] = frozenset()
+        # What the ``mcp_servers`` scope judges this session's tool calls on
+        # (``mcp_server_policy.note_session_servers``). This is its one reference, so it is
+        # gone with the array. None on a host that is given none.
+        self._started_servers: StartedServers | None = None
         # ``(server, reason code)`` for each spec server the array leaves out, recorded
         # on the MCP report by ``_begin_session_report``. Cleared on reset with the array.
         self._mcp_withheld: tuple[tuple[str, str], ...] = ()
@@ -423,6 +435,8 @@ class AcpClient:
         # Google Antigravity only: allowed toolCallIds it reported ``failed`` while
         # the call may still be running; each vouches for one later ``completed``.
         self._pi_gate_flushed_ids: set[str] = set()
+        # MiMo Code only: the finished calls it may report again.
+        self._mimocode_repeats = RepeatedResults()
         self._session_key = session_key
         # Set by ``runtime_ownership.acquire_session_lease`` once the gateway
         # registers this client's session: the one tenant of its own process,
@@ -478,6 +492,9 @@ class AcpClient:
         self._spawned = False
         # The PIDs the last reset could not show gone (``client_lifecycle._reset_state``).
         self._unreaped_pids: tuple[int, ...] = ()
+        # What the current process left in its session and a stop could not end, until
+        # the reset that judges that process reads it.
+        self._running_leftovers: tuple[int, ...] = ()
         # The Windows tree cleanup a reset left pending, retired once drained.
         self._windows_cleanup_receipt: object | None = None
         self._start_time: str | None = None  # start identity for PID-recycle detection
@@ -745,7 +762,10 @@ class AcpClient:
         # The mask set this spawn asked for, so a trusted corroboration run can
         # exercise the same mounts rather than a weaker profile.
         self._sandbox_hidden_dirs: tuple[str, ...] = ()
+        # The folders this spawn handed its wrap as its own (project, scratch).
+        self._spawn_write_dirs: tuple[str, ...] = ()  # set by the launch tail
         self._spawn_sandbox_tier = ""  # set by the launch tail
+        self._applied_sandbox_tier = ""  # set by the launch tail
         self._ssh_auth_sock_forwarded = False  # set by the launch tail
         self._child_env_names: frozenset[str] = frozenset()  # set by the launch tail
         self._jsonl_pos: int = 0  # track read position in session JSONL for tool results
@@ -1065,7 +1085,7 @@ class AcpClient:
         ``None`` until :meth:`_append_member_dispatch_server` has composed an
         array for this client (no evidence yet); after that, the answer that
         composition gave -- False on every withhold, on a non-member session and
-        on a backend outside ``ACP_BACKENDS_MEMBER_DISPATCH``.
+        on a backend ``member_dispatch_backends()`` did not name when it composed.
         """
         return getattr(self, "_member_dispatch_mounted", None)
 
@@ -1233,9 +1253,9 @@ class AcpClient:
         calls. Reached only where ``_ends_background_only_turns`` is True."""
         return None
 
-    def _harness_compaction_event(self, chunk: str) -> AcpEvent | None:
-        """The compaction event a text chunk carries, or None: on this class a text
-        chunk is only text."""
+    def _harness_text_notice(self, chunk: str, msg: JsonRpcMessage) -> TextNotice | None:
+        """The backend notice the text chunk of frame *msg* is, or None: on this class a
+        text chunk is only text."""
         return None
 
     def _settle_harness_compaction(self, reason: str) -> AcpEvent | None:
@@ -1373,6 +1393,13 @@ class AcpClient:
         this session (see ``session_allocation._collect_parent_runtime_kwargs``).
         """
         return self._shared_scratch or self._scratch_dir
+
+    @property
+    def sandbox_level(self) -> str:
+        """The live process's recorded sandbox tier; empty when not known or not running."""
+        from kiro_crew.mcp_gateway.runtime_confinement import applied_sandbox_level
+
+        return applied_sandbox_level(self)
 
     @property
     def sandbox_mode(self) -> str:
@@ -1620,6 +1647,7 @@ class AcpClient:
     background_launch = _client_turn_control.background_launch
     has_active_turn = _client_turn_control.has_active_turn
     has_unfinished_turn = _client_turn_control.has_unfinished_turn
+    prompt_owed = _client_turn_control.prompt_owed
 
     # The prompt request whose read loop takes ``_session/steering`` steers right
     # now, or None: set when a prompt turn's dispatch starts, cleared when its

@@ -359,6 +359,44 @@ class _Connection:
                 future.set_exception(exc)
 
 
+async def register_holder(conn: _Connection, spec: HolderSpec) -> None:
+    """Register *conn* as the session's caller and have the daemon start its backend.
+
+    Shared by every gateway holder (resources here, events in ``event_holder``).
+    """
+    await _send_line(conn.writer, holder_register_frame(spec))
+    registered = await _read_answer(conn.reader, HANDSHAKE_TIMEOUT_SECS)
+    if registered.get("type") != "registered":
+        raise HolderPaused(
+            f"the gateway refused to register the holder: {registered.get('reason') or registered}"
+        )
+    await _send_line(conn.writer, {"type": "ensure_backend"})
+    ready = await _read_answer(conn.reader, HANDSHAKE_TIMEOUT_SECS)
+    if ready.get("type") == "rejected" and ready.get("class") == _REJECT_CLASS_CAPACITY:
+        # The host or the moment, never the target: try again later.
+        retry_after = ready.get("retry_after_secs")
+        raise GatewayAtCapacity(
+            f"the gateway is at capacity for {spec.server!r}: {ready.get('reason') or ready}",
+            float(retry_after) if isinstance(retry_after, (int, float)) else 0.0,
+        )
+    if ready.get("type") != "ready":
+        raise HolderPaused(
+            f"the gateway could not start {spec.server!r}: {ready.get('reason') or ready}"
+        )
+
+
+def lost_backend(reply: dict[str, Any]) -> bool:
+    """Whether *reply* is the daemon's answer that the request lost its backend."""
+    error = reply.get("error")
+    message = error.get("message") if isinstance(error, dict) else None
+    return (
+        isinstance(error, dict)
+        and error.get("code") == _DAEMON_ERROR_CODE
+        and isinstance(message, str)
+        and message.startswith(_LOST_BACKEND_PREFIXES)
+    )
+
+
 class ResourceHolder:
     """Keeps one session's subscriptions on one server up across failures."""
 
@@ -530,14 +568,7 @@ class ResourceHolder:
     ) -> dict[str, Any]:
         """Send one request, reconnecting on a daemon lost-backend answer."""
         reply = await conn.request(method, params, **kwargs)
-        error = reply.get("error")
-        message = error.get("message") if isinstance(error, dict) else None
-        if (
-            isinstance(error, dict)
-            and error.get("code") == _DAEMON_ERROR_CODE
-            and isinstance(message, str)
-            and message.startswith(_LOST_BACKEND_PREFIXES)
-        ):
+        if lost_backend(reply):
             what = f"{method} received a daemon lost-backend answer"
             self._end_session(conn, what)
             raise ConnectionError(what)
@@ -657,25 +688,7 @@ class ResourceHolder:
                 await asyncio.gather(*child_tasks, return_exceptions=True)
 
     async def _handshake(self, conn: _Connection) -> None:
-        await _send_line(conn.writer, holder_register_frame(self.spec))
-        registered = await _read_answer(conn.reader, HANDSHAKE_TIMEOUT_SECS)
-        if registered.get("type") != "registered":
-            raise HolderPaused(
-                f"the gateway refused to register the holder: {registered.get('reason') or registered}"
-            )
-        await _send_line(conn.writer, {"type": "ensure_backend"})
-        ready = await _read_answer(conn.reader, HANDSHAKE_TIMEOUT_SECS)
-        if ready.get("type") == "rejected" and ready.get("class") == _REJECT_CLASS_CAPACITY:
-            # The host or the moment, never the target: try again later.
-            retry_after = ready.get("retry_after_secs")
-            raise GatewayAtCapacity(
-                f"the gateway is at capacity for {self.spec.server!r}: {ready.get('reason') or ready}",
-                float(retry_after) if isinstance(retry_after, (int, float)) else 0.0,
-            )
-        if ready.get("type") != "ready":
-            raise HolderPaused(
-                f"the gateway could not start {self.spec.server!r}: {ready.get('reason') or ready}"
-            )
+        await register_holder(conn, self.spec)
 
     async def _initialize(self, conn: _Connection) -> None:
         params = self.spec.initialize.get("params")

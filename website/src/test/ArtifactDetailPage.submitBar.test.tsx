@@ -98,8 +98,10 @@ function renderPage(
 }
 
 /** The bar lives in the comments sidebar, which auto-reveals once the artifact
- *  has comments. */
-const bar = () => screen.findByText(/to send to this chat/)
+ *  has comments. The sidebar stays mounted while closed, so the bar's text is in
+ *  the DOM before the reveal; this waits for the revealed bar, whose buttons a
+ *  role query can reach. */
+const bar = () => waitFor(() => expect(screen.getByText(/to send to this chat/)).toBeVisible())
 const submit = () => screen.getByRole('button', { name: /^Submit$/ })
 
 describe('ArtifactDetailPage comment submit bar', () => {
@@ -146,6 +148,37 @@ describe('ArtifactDetailPage comment submit bar', () => {
       .querySelector('[data-testid="comment-pending-submit"]')
     expect(screen.getAllByTestId('comment-pending-submit')).toHaveLength(2)
     expect([marked('h1'), marked('h2'), marked('a1'), marked('s1')]).toEqual([true, true, false, false])
+  })
+
+  it.each(['Hide comments', 'Collapse comments', 'Toggle agent chat'])('keeps a typed instruction when %s closes the panel', async (name) => {
+    vi.mocked(api).artifact = vi.fn().mockResolvedValue({ ...ARTIFACT, kind: 'text' })
+    renderPage([mkComment('h1')])
+    await bar()
+    fireEvent.click(screen.getByRole('button', { name: 'Add overall instruction' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Overall instruction' }), { target: { value: 'keep it short' } })
+    fireEvent.click(screen.getByRole('button', { name }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Show comments' }))
+    expect(screen.getByRole('textbox', { name: 'Overall instruction' })).toHaveValue('keep it short')
+  })
+
+  it('keeps a typed instruction while the last pending thread is resolved elsewhere and reopened', async () => {
+    vi.mocked(api).artifact = vi.fn().mockResolvedValue({ ...ARTIFACT, kind: 'text' })
+    const { queryClient } = renderPage([mkComment('h1')])
+    await bar()
+    fireEvent.click(screen.getByRole('button', { name: 'Add overall instruction' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Overall instruction' }), { target: { value: 'keep it short' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Hide comments' }))
+    const refetchAs = async (status: 'open' | 'resolved') => {
+      vi.mocked(api).artifactComments = vi.fn().mockResolvedValue({ comments: [mkComment('h1', { status })] })
+      await act(async () => { await queryClient.invalidateQueries({ queryKey: ['artifact-comments', 'cr-queue'] }) })
+    }
+    await refetchAs('resolved')
+    await waitFor(() => expect(screen.queryByText(/to send to this chat/)).toBeNull())
+    await refetchAs('open')
+    // The panel is closed here, so the bar is back but not shown.
+    await screen.findByText(/to send to this chat/)
+    fireEvent.click(screen.getByRole('button', { name: 'Show comments' }))
+    expect(screen.getByRole('textbox', { name: 'Overall instruction' })).toHaveValue('keep it short')
   })
 
   it('unmarks the rows once the batch is sent', async () => {

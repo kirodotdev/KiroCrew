@@ -10,12 +10,11 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
 from pathlib import Path
 from typing import Any
 
 import pytest
-from node_vm_child import NodeVmChild
+from node_vm_child import NodeVmChild, require_node
 
 from kiro_crew.dashboard_templates.manifest import ManifestError, load_template
 
@@ -969,8 +968,7 @@ def test_the_headline_picks_the_sentence_naming_the_stop_in_any_script(
 ) -> None:
     """The page's own ``headline`` is RUN here: it splits at a CJK mark, a danda, the
     Arabic question mark or the Urdu full stop as it splits at ". " before a capital."""
-    if shutil.which("node") is None:  # pragma: no cover - CI builds the website, so node is present
-        pytest.fail("node is required to run the page's headline function")
+    require_node()
     start = script.index("var STOP_WORDS")
     end = script.index("\n  }", script.index("function headline(text)")) + len("\n  }")
     program = script[start:end] + f"\nconsole.log(JSON.stringify(headline({json.dumps(why)})));"

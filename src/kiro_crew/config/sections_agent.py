@@ -12,7 +12,7 @@ from typing import Any
 from kiro_crew import model_registry
 from kiro_crew.acp_backends import DEFAULT_ACP_BACKEND
 from kiro_crew.config.fields import _meta, field_default
-from kiro_crew.config.sections_agent_capacity import CAPACITY_META
+from kiro_crew.config.sections_agent_capacity import CAPACITY_META, DEFAULT_SUBAGENT_MAX_DEPTH
 from kiro_crew.config.sections_agent_env import (
     STRANDS_PROVIDER_CHOICES,
     coerce_agent_env,
@@ -38,6 +38,8 @@ from kiro_crew.config.sections_agent_fields import (
     KAS_WORKFLOWS_HELP,
     OPTIMIZER_INSTRUCTIONS_HELP,
     PROVIDER_LIST_META,
+    REQUEST_LIMIT_GATE_HELP,
+    REQUEST_LIMIT_WAIT_HELP,
     YOLO_UNTIL_SHUTDOWN,
     _chat_runtime_sharing_harness_defaults,
     coerce_model_context_tokens,
@@ -55,7 +57,7 @@ from kiro_crew.constants import (
     DEFAULT_SUBAGENT_QUEUE_MAX_WAIT_SECS as _DEFAULT_SUBAGENT_QUEUE_MAX_WAIT_SECS,
 )
 from kiro_crew.constants import DEFAULT_SUBAGENT_TIMEOUT_SECS as _DEFAULT_SUBAGENT_TIMEOUT_SECS
-from kiro_crew.crewmate_worktree import BRANCH_PREFIX as _BRANCH_PREFIX
+from kiro_crew.crewmate_branch import BRANCH_PREFIX as _BRANCH_PREFIX
 from kiro_crew.effort import EFFORT_LEVELS
 
 logger = logging.getLogger("kiro_crew.config.loader")
@@ -98,11 +100,9 @@ class AgentConfig:
         default="auto",
         metadata=_meta(
             "Approval Mode",
-            "Tool approval mode. Every channel dispatcher resolves it once at start "
-            "(with the CLI --approval override), so a change takes effect at the "
-            "next restart.",
+            "Tool approval mode. Every channel reads it at its next turn; the CLI "
+            "--approval flag overrides it for that launch.",
             enum=["auto", "interactive"],
-            restart=True,
         ),
     )
     streaming: bool = field(
@@ -122,8 +122,10 @@ class AgentConfig:
             "sub-agents), 'subagent_light' (sub-agents a spawn marks "
             "light, while Light Sub-agent Tier is on), 'subagent_coding', 'subagent_research', "
             "'subagent_writing' and 'subagent_review' (sub-agents a spawn names that kind of work "
-            "for, spawn_run task_kind; each outranks 'subagent') and 'optimizer' (Optimize "
-            "prompt, which runs on the 'background' model while this is unset). An empty value or 'auto' defers to the chat default "
+            "for, spawn_run task_kind; each outranks 'subagent'), 'optimizer' (Optimize "
+            "prompt, which runs on the 'background' model while this is unset) and 'ask_panel' "
+            "(new Ask Kiro Crew chats: unset, they start on Claude Sonnet 5.6 at low effort where "
+            "your account has it; 'auto' starts them on the chat default). An empty value or 'auto' defers to the chat default "
             "(agent.model) and then to the provider default, so an unpinned "
             "role stays usable on every subscription tier. Pin a cheaper model "
             "here to run background / sub-agent work on it without changing the "
@@ -142,7 +144,8 @@ class AgentConfig:
             "(same keys as role_models; a task-kind effort outranks the 'subagent' one). "
             "Empty for a role inherits the chat "
             "default (agent.reasoning_effort) and then the provider/model default; "
-            "an empty 'optimizer' runs Optimize prompt at the 'background' effort. "
+            "an empty 'optimizer' runs Optimize prompt at the 'background' effort, and an empty "
+            "'ask_panel' is low only while its model is unset too. "
             "Only applies on reasoning-capable models. A 'subagent' effort "
             "runs each spawned sub-agent in its own runtime (about 0.55 GB of "
             "memory each) where it could otherwise share the parent chat's.",
@@ -268,6 +271,18 @@ class AgentConfig:
             "one-click reset) or the server's command, args, env or url changes. 0 turns it off.",
         ),
     )
+    scratch_rescue_cap_gb: int = field(
+        default=10,
+        metadata=_meta(
+            "Scratch Rescue Size Cap (GB)",
+            "Total size, in GB, of <data home>/rescue, where the hourly scratch sweep saves "
+            "the unpushed commits (a git bundle) and uncommitted changes (a patch) of a dead "
+            "agent's git repositories before it deletes them. Each saved entry is deleted 14 "
+            "days after it was saved; while the folder is over this size, the oldest entries "
+            "are deleted first. Work larger than this on its own is moved whole into the "
+            "scratch quarantine instead. Values below 1 count as 1.",
+        ),
+    )
     acp_backend: str = field(
         default=DEFAULT_ACP_BACKEND,
         metadata=_meta(
@@ -345,7 +360,7 @@ class AgentConfig:
             "KAS: sign in with KIRO_API_KEY on Kiro Crew's own engine",
             KAS_API_KEY_HELP["kas_api_key_sign_in"],
             # A running KAS process keeps the environment it started with.
-            restart=True,
+            component="kas_engines",
         ),
     )
     kas_api_key_first: bool = field(
@@ -354,7 +369,7 @@ class AgentConfig:
             "KAS: use KIRO_API_KEY before a stored sign-in",
             KAS_API_KEY_HELP["kas_api_key_first"],
             # Read at spawn: a running KAS process keeps the sign-in it started on.
-            restart=True,
+            component="kas_engines",
         ),
     )
     kas_persist_mcp_sign_in: bool = field(
@@ -373,7 +388,7 @@ class AgentConfig:
             "be read, keeps sign-ins in memory.",
             # Declared in the engine's initialize, so a running KAS process keeps
             # what it declared until it is replaced.
-            restart=True,
+            component="kas_engines",
         ),
     )
     kas_repair_kiro_cli_extract: bool = field(
@@ -445,35 +460,41 @@ class AgentConfig:
             "KAS: engine credential",
             KAS_MACHINE_HELP["kas_auth"],
             enum=list(KAS_AUTH_MODES),
-            restart=True,
+            component="kas_engines",
         ),
     )
     kas_token_path: str = field(
         default=KAS_MACHINE_TOKEN_PATH_DEFAULT,
-        metadata=_meta("KAS: machine token file", KAS_MACHINE_HELP["kas_token_path"], restart=True),
+        metadata=_meta(
+            "KAS: machine token file", KAS_MACHINE_HELP["kas_token_path"], component="kas_engines"
+        ),
     )
     kas_endpoint: str = field(
         default="",
-        metadata=_meta("KAS: machine endpoint", KAS_MACHINE_HELP["kas_endpoint"], restart=True),
+        metadata=_meta(
+            "KAS: machine endpoint", KAS_MACHINE_HELP["kas_endpoint"], component="kas_engines"
+        ),
     )
     kas_control_plane_endpoint: str = field(
         default="",
         metadata=_meta(
             "KAS: machine control plane endpoint",
             KAS_MACHINE_HELP["kas_control_plane_endpoint"],
-            restart=True,
+            component="kas_engines",
         ),
     )
     kas_region: str = field(
         default="",
-        metadata=_meta("KAS: machine region", KAS_MACHINE_HELP["kas_region"], restart=True),
+        metadata=_meta(
+            "KAS: machine region", KAS_MACHINE_HELP["kas_region"], component="kas_engines"
+        ),
     )
     kas_machine_env_drop: list[str] = field(
         default_factory=list,
         metadata=_meta(
             "KAS: variables kept from the engine",
             KAS_MACHINE_HELP["kas_machine_env_drop"],
-            restart=True,
+            component="kas_engines",
         ),
     )
     native_skill_projection: bool = field(
@@ -490,7 +511,7 @@ class AgentConfig:
             "which still disables projection whatever this says.",
             # Latched at spawn: a running native process keeps the mode it was
             # launched under until it is replaced.
-            restart=True,
+            component="kas_engines",
         ),
     )
     default_agent: str = field(
@@ -724,7 +745,9 @@ class AgentConfig:
             "state directories read-only breaks the agent there. Not enforced where "
             "Kiro Crew applies no sandbox of its own: agent.sandbox 'off', a macOS "
             "spawn delegated to kiro-cli's internal sandbox, and Windows, which logs "
-            "a SECURITY warning. A change applies to sessions started after it.",
+            "a SECURITY warning. Under WSL 2 it binds Linux programs only: a Windows "
+            "program started from an agent shell runs outside the sandbox. A change "
+            "applies to sessions started after it.",
         ),
     )
     sandbox_readonly_exceptions: list[str] = field(
@@ -869,12 +892,11 @@ class AgentConfig:
         metadata=_meta(
             "Dangerously Skip Permissions",
             "Skip EVERY tool approval confirmation, permanently. Declaring it here "
-            "is a standing instruction: the grant does not expire and is "
-            "re-established on every startup. This is the advanced, "
-            "config-file-only escape hatch — there is deliberately no dashboard "
-            "toggle for it. An enterprise policy can forbid it, which falls back "
-            "to the ad-hoc duration below.",
-            restart=True,
+            "is a standing instruction: the grant does not expire, is "
+            "re-established on every startup, and a change applies at once. This "
+            "is the advanced, config-file-only escape hatch — there is "
+            "deliberately no dashboard toggle for it. An enterprise policy can "
+            "forbid it, which falls back to the ad-hoc duration below.",
         ),
     )
     yolo_duration: str = field(
@@ -1120,6 +1142,12 @@ class AgentConfig:
     dependency_wake_spacing_secs: float = field(
         default=1.0,
         metadata=CAPACITY_META["dependency_wake_spacing_secs"],
+    )
+    request_limit_gate: bool = field(
+        default=True, metadata=_meta("Kiro Request Limit Gate", REQUEST_LIMIT_GATE_HELP)
+    )
+    request_limit_wait_secs: float = field(
+        default=900.0, metadata=_meta("Kiro Request Limit Wait (seconds)", REQUEST_LIMIT_WAIT_HELP)
     )
     interactive_command_policy: str = field(
         default="cancel",
@@ -1424,6 +1452,10 @@ class AgentConfig:
     subagent_max_credits: float = field(
         default=_DEFAULT_SUBAGENT_MAX_CREDITS,
         metadata=CAPACITY_META["subagent_max_credits"],
+    )
+    subagent_max_depth: int = field(
+        default=DEFAULT_SUBAGENT_MAX_DEPTH,
+        metadata=CAPACITY_META["subagent_max_depth"],
     )
     subagent_stall_idle_secs: int = field(
         default=120,

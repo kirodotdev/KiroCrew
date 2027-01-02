@@ -28,7 +28,7 @@ from kiro_crew.decisions.points import MAX_KEY_CHARS, as_text
 from kiro_crew.decisions.points import skills_select as sel
 from kiro_crew.decisions.types import Answer
 from kiro_crew.testing.clock import ManualClock
-from kiro_crew.testing.wait import wait_until
+from kiro_crew.testing.wait import default_timeout, wait_until
 
 
 class _FakeLoader:
@@ -43,7 +43,7 @@ class _FakeLoader:
         self.sized = []
         self.seen_project = "unset"
 
-    def load_skill(self, name, project_dir=None):
+    def load_visible_skill(self, name, project_dir=None):
         self.sized.append(name)
         return self._bodies.get(name)
 
@@ -433,7 +433,10 @@ def enabled(monkeypatch):
     monkeypatch.setattr(core, "is_enabled", lambda *args, **kwargs: True)
     monkeypatch.setattr(core, "timeout_secs", lambda *args, **kwargs: 0.0)
     monkeypatch.setattr(sel, "WAIT_MARGIN_SECS", 0.0)
-    monkeypatch.setattr(sel, "MIN_WAIT_SECS", 0.5)
+    # Only a hang runs into this: the answer comes as soon as the loop's thread runs. A
+    # test that waits for the expiry sets its own.
+    for bound in ("MIN_WAIT_SECS", "MAX_WAIT_SECS"):
+        monkeypatch.setattr(sel, bound, default_timeout())
 
 
 def test_a_pick_is_returned_to_the_caller(bg_loop, enabled, monkeypatch):
@@ -606,7 +609,7 @@ def _record_select_waits(monkeypatch, started, budget=None):
     the future of the ``select_skills`` coroutine is instrumented; every other
     submission passes through. Before the wait proceeds, *started* must hold
     (bounded by ``wait_until``'s lost-run fallback), so the abandoned call has
-    begun on the loop. A wait above *budget* (the fixture's 0.5s floor by
+    begun on the loop. A wait above *budget* (the point's floor by
     default), or one with no timeout, is recorded and answered as an expiry at
     once, so that regression fails by name on the recorded value instead of
     being sat out.
@@ -654,11 +657,12 @@ def test_an_expired_budget_cancels_the_call_and_keeps_the_baseline(bg_loop, enab
         return _answers("review")  # pragma: no cover - the sleep is cancelled
 
     monkeypatch.setattr(core, "decide", _slow)
+    monkeypatch.setattr(sel, "MIN_WAIT_SECS", 0.5)  # flake-ok: this wait has to run out
     waits = _record_select_waits(monkeypatch, lambda: observed.get("started"))
     loader = _loader(("review", {"triggers": "code review"}))
     picked = sel.selected_skills(loader, "review this", None, session_key="s", loop=bg_loop)
     assert picked is None
-    # The fixture's budget is the 0.5s floor, and the caller waits for it exactly once.
+    # The budget is the 0.5s floor set above, and the caller waits for it exactly once.
     assert waits == [sel.MIN_WAIT_SECS], f"the caller waited {waits}, not its own budget once"
     wait_until(lambda: observed.get("cancelled"), describe=lambda: observed)
     assert observed == {"started": True, "cancelled": True}, "no detached call may survive"
@@ -1211,7 +1215,7 @@ def test_tokens_saved_is_negative_when_the_pick_costs_more():
 
 def test_an_unreadable_body_measures_as_nothing():
     class _NoBody(_FakeLoader):
-        def load_skill(self, name, project_dir=None):
+        def load_visible_skill(self, name, project_dir=None):
             raise OSError("gone")
 
     loader = _NoBody(rows=[], meta={})

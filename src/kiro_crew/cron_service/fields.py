@@ -27,6 +27,9 @@ from kiro_crew.cron_service.identity import agent_sequence_dispatches
 from kiro_crew.cron_service.model import (
     _ALERT_AFTER_DEFAULT,
     _AUTO_PAUSE_THRESHOLD,
+    APP_SCHEDULE_HOOK,
+    HOOK_JOB_DEFAULT_TIMEOUT_SECS,
+    HOOK_JOB_MAX_TIMEOUT_SECS,
     CronJob,
     CronSchedule,
     validate_alert_after_failures,
@@ -42,14 +45,21 @@ from kiro_crew.cron_service.schedule import (
     runs_more_than_once_a_day,
     validate_cron_expr,
 )
-from kiro_crew.cron_service.store import _is_representable_number
+from kiro_crew.cron_service.store import _is_representable_number, job_record
 from kiro_crew.cron_service.zone_default_migration import release_legacy_zone
 from kiro_crew.validation import CHANNEL_MAX_LEN, MAX_CRON_MESSAGE, MAX_SHORT_STRING
 
 _MIN_INTERVAL_SECS = 60
+#: What a loop job's target begins with (``scheduling.loops``): its interval may be edited
+#: down to the quiet time it is armed with (``scheduling.idle.SOONEST_SECS``).
+LOOP_TARGET_PREFIX = "wakes-loop:"
 #: The longest ``every`` interval, 30 days: the MCP ``cron_add`` and ``cron_update``
 #: schemas' ``max_val`` for ``every`` (``validation_parts/cron_schemas.py``).
 _MAX_INTERVAL_SECS = 86400 * 30
+_EVERY_PAST_CEILING = (
+    "An interval can be at most 30 days. For a longer gap, use a cron expression, "
+    "such as 0 9 1 */2 * for 9:00 on the 1st of every second month."
+)
 
 
 def refuse_every_past_ceiling(every_secs: float | None) -> None:
@@ -67,7 +77,7 @@ def refuse_every_past_ceiling(every_secs: float | None) -> None:
         and _is_representable_number(every_secs)
         and every_secs > _MAX_INTERVAL_SECS
     ):
-        raise ValueError(f"every: must be <= {_MAX_INTERVAL_SECS}")
+        raise ValueError(_EVERY_PAST_CEILING)
 
 
 _PROJECT_PATH_AGENT_ONLY = (
@@ -212,6 +222,8 @@ _CRON_STRING_FIELD_CAPS: tuple[tuple[str, int], ...] = (
     ("model", MAX_SHORT_STRING),
     ("command", 5000),
     ("script", 200),
+    # A hook job's hook name (``APP_SCHEDULE_HOOK``); ``check_hook_job`` holds the value.
+    ("hook", MAX_SHORT_STRING),
     ("timezone", 50),
     # Written by the app bridge alone (a sha256 hex digest); listed so the
     # create and update gates type-check it like every other persisted string.
@@ -401,6 +413,68 @@ def check_wake_budget_covers(timeout_secs: int, timeout: int, *, script: bool) -
         )
 
 
+#: Refusals for a hook job (``CronJob.hook``), shared by every create and update path.
+HOOK_JOB_APP_ONLY = (
+    "A job that calls an app's on_schedule hook is made by that app, for itself: "
+    "through ctx.cron or a crons entry in its app.json."
+)
+HOOK_JOB_UNKNOWN_HOOK = f'hook must be "{APP_SCHEDULE_HOOK}"'
+#: The fields a hook job cannot carry: it runs its app's hook, not an agent, a
+#: command or a script, so these would read as settings that do nothing.
+HOOK_JOB_REFUSED_FIELDS = (
+    "message",
+    "agent",
+    "agent_sequence",
+    "command",
+    "script",
+    "env",
+    "persistent_session",
+    "approval_mode",
+    "timeout",
+)
+
+
+def hook_job_field_refusal(field_name: str) -> str:
+    """The refusal for *field_name* set on a hook job."""
+    return f"a hook job cannot set {field_name!r}: it runs its app's {APP_SCHEDULE_HOOK} hook"
+
+
+def check_hook_timeout_secs(timeout_secs: int) -> int:
+    """A hook job's ``timeout_secs`` (``0`` is the default, 60); ``ValueError`` outside 1..600."""
+    value = whole_seconds("timeout_secs", timeout_secs) if timeout_secs else 0
+    if not value:
+        return HOOK_JOB_DEFAULT_TIMEOUT_SECS
+    if not 1 <= value <= HOOK_JOB_MAX_TIMEOUT_SECS:
+        raise ValueError(
+            f"timeout_secs of a hook job must be within 1..{HOOK_JOB_MAX_TIMEOUT_SECS}, "
+            f"got {value}"
+        )
+    return value
+
+
+def check_hook_job(
+    hook: str,
+    *,
+    created_by: str,
+    set_fields: dict[str, Any],
+    timeout_secs: int,
+) -> int:
+    """Refuse a hook job a create path may not make; its ``timeout_secs`` when it may.
+
+    *set_fields* maps each of :data:`HOOK_JOB_REFUSED_FIELDS` to whether the create set
+    it. Only an app makes a hook job, for itself (``created_by`` is ``app:<name>``,
+    stamped by the host), and only ``on_schedule``. Raises ``ValueError``.
+    """
+    if not str(created_by or "").startswith("app:") or created_by == "app:":
+        raise ValueError(HOOK_JOB_APP_ONLY)
+    if hook != APP_SCHEDULE_HOOK:
+        raise ValueError(HOOK_JOB_UNKNOWN_HOOK)
+    for field_name in HOOK_JOB_REFUSED_FIELDS:
+        if set_fields.get(field_name):
+            raise ValueError(hook_job_field_refusal(field_name))
+    return check_hook_timeout_secs(timeout_secs)
+
+
 def _stored_timezone(timezone: str) -> str:
     """The spelling a validated *timezone* is stored in: ``local`` in one case, else as given."""
     return LOCAL_TIMEZONE if timezone and is_local_timezone(timezone) else timezone
@@ -447,6 +521,7 @@ def build_job(
     app_manifest_digest: str = "",
     auto_pause_after_failures: int | None = None,
     alert_after_failures: int | None = None,
+    hook: str = "",
 ) -> CronJob:
     """Validate inputs and construct the :class:`CronJob` (no I/O, no lock).
 
@@ -507,6 +582,7 @@ def build_job(
             "model": model,
             "command": command,
             "script": script,
+            "hook": hook,
             "timezone": timezone,
             "app_manifest_digest": app_manifest_digest,
         },
@@ -526,6 +602,27 @@ def build_job(
         raise ValueError(_NOTIFY_ONLY_MESSAGE_ONLY)
     if notify_only and silent:
         raise ValueError(_NOTIFY_ONLY_NOT_SILENT)
+    if hook:
+        # The rest of the create checks still run: a hook job has a schedule, a
+        # name, a zone and failure limits like any other.
+        timeout_secs = check_hook_job(
+            hook,
+            created_by=created_by,
+            set_fields={
+                "message": message,
+                "agent": agent_id or member_id,
+                "agent_sequence": agent_sequence,
+                "command": command,
+                "script": script,
+                "env": env,
+                "persistent_session": not persistent_session,
+                "approval_mode": approval_mode,
+                "timeout": timeout,
+            },
+            timeout_secs=timeout_secs,
+        )
+        if notify_only or new_chat_per_run or project_path or delete_after_run or at_ts:
+            raise ValueError("a hook job runs on a repeating schedule (every or cron_expr)")
     project_path = resolve_project_path(project_path)
     validate_create_timeouts(timeout, timeout_secs, command=command, script=script)
     _auto_pause = (
@@ -602,7 +699,64 @@ def build_job(
         app_manifest_digest=app_manifest_digest or "",
         auto_pause_after_failures=_auto_pause,
         alert_after_failures=_alert_after,
+        hook=hook,
     )
+
+
+#: What an update may change of a routine: what it is called, where it is listed, a note, and
+#: the owner's own switch, whether it asks (:data:`_ROUTINE_MODES`).
+_ROUTINE_KEEPS = ("name", "folder_id", "last_error", "approval_mode")
+#: What the owner's own edit on the Schedule page may change besides, and leave it their routine:
+#: what it does and when. The rest would change who acts, where it runs or what asks.
+_ROUTINE_OWNERS = (
+    "message",
+    "schedule",
+    "delete_after_run",
+    "timezone",
+    "skip_dates",
+    "timeout_secs",
+    "strict_schedule",
+    "wait_for_host_sign_in",
+    "auto_pause_after_failures",
+    "alert_after_failures",
+)
+#: Its chat is on Normal or, for the run, on the routine's Trust.
+_ROUTINE_MODES = (job_modes.NORMAL, job_modes.TRUST)
+_ROUTINE_MODE_REFUSED = "A routine that works in apps can be on Normal or on Trust."
+
+
+def _asked_for(job: CronJob) -> dict[str, Any]:
+    """What the person asked the panel for, as *job* is stored: all but :data:`_ROUTINE_KEEPS`."""
+    return {key: value for key, value in job_record(job).items() if key not in _ROUTINE_KEEPS}
+
+
+def _still_theirs(job: CronJob, asked_for: dict[str, Any], *, by_owner: bool) -> bool:
+    """Whether the routine *job*, which was *asked_for*, is what the person asked for after an
+    update: nothing of it changed, or the owner's own hand changed what is theirs to change."""
+    now = _asked_for(job)
+    changed = {key for key in now.keys() | asked_for.keys() if now.get(key) != asked_for.get(key)}
+    return not changed or (by_owner and changed.issubset(_ROUTINE_OWNERS))
+
+
+def edited_since(run: CronJob, listed: CronJob) -> bool:
+    """Whether the routine that *run* fired is another one by now, as *listed*: somebody changed
+    what the owner can change of it, or it is none any more."""
+    owners = {*_ROUTINE_OWNERS, *_ROUTINE_KEEPS} - {"last_error"}  # which the run writes too
+    return not listed.works_in_apps or any(getattr(run, n) != getattr(listed, n) for n in owners)
+
+
+def take_owner_edits(job: CronJob, listed: CronJob | None) -> bool:
+    """A routine's run *job* that has not begun does what the owner's edits since, in *listed*,
+    say: the words, the mode and what the run is held to. Its time is its own. Whether there were any.
+    """
+    if listed is None or not listed.works_in_apps:
+        return False
+    held_to = "timeout_secs", "wait_for_host_sign_in", "alert_after_failures"
+    edits = {name: getattr(listed, name) for name in ("name", "message", "approval_mode", *held_to)}
+    changed = any(getattr(job, name) != value for name, value in edits.items())
+    for name, value in edits.items():
+        setattr(job, name, value)
+    return changed
 
 
 def apply_job_update(
@@ -610,8 +764,11 @@ def apply_job_update(
     kwargs: dict[str, Any],
     chat_folder_out: dict[str, str] | None,
     resolved_project_path: str | None = None,
+    *,
+    by_owner: bool = False,
 ) -> None:
-    """Validate the update ``kwargs`` against ``job``, then apply it.
+    """Validate the update ``kwargs`` against ``job``, then apply it. A loop job's interval
+    minimum is the quiet time it is armed with; every other job's is 60 s.
 
     Every check runs before the first assignment, so a rejected update raises
     ``ValueError`` with ``job`` untouched. ``chat_folder_out`` is the caller's
@@ -619,7 +776,8 @@ def apply_job_update(
     prior ``chat_folder_id`` only when this update actually changes it.
     ``resolved_project_path`` is ``resolve_project_path(kwargs["project_path"])``
     as the caller ran it before taking the store lock, so the filesystem probe
-    stays outside that lock; ``None`` resolves it here.
+    stays outside that lock; ``None`` resolves it here. *by_owner*: the owner made the
+    change with their own hand, on the Schedule page.
     """
     # An app's job is named by its app (``app.json``), and the chats it opens record
     # that name (``identity.app_cron_creator``), so a rename would cut it off from them.
@@ -629,6 +787,8 @@ def apply_job_update(
     # Validate approval_mode if provided
     if "approval_mode" in kwargs:
         kwargs["approval_mode"] = job_modes.normalize(kwargs["approval_mode"])
+        if job.works_in_apps and kwargs["approval_mode"] not in _ROUTINE_MODES:
+            raise ValueError(_ROUTINE_MODE_REFUSED)
         if job.approval_mode != kwargs["approval_mode"]:
             # Refuse only a NEW grant: an edit that resends the stored value must
             # still save; the fire path already runs it as asking.
@@ -694,8 +854,13 @@ def apply_job_update(
             # timer-arming path) -- same writer mirror as
             # _build_job, one predicate.
             raise ValueError(f"Invalid interval: {kwargs['every_secs']}")
-        if val < _MIN_INTERVAL_SECS:
-            raise ValueError(f"Interval must be >= {_MIN_INTERVAL_SECS}s, got {val}")
+        floor = _MIN_INTERVAL_SECS
+        if str(job.target_session_key or "").startswith(LOOP_TARGET_PREFIX):
+            from kiro_crew.scheduling.idle import SOONEST_SECS
+
+            floor = SOONEST_SECS
+        if val < floor:
+            raise ValueError(f"Interval must be >= {floor}s, got {val}")
     # The once-a-day floor, judged on the schedule and switch this update
     # leaves; only a request that names either one is checked.
     _schedule = job.schedule
@@ -740,6 +905,10 @@ def apply_job_update(
     _alert_after: int | None = None
     if "alert_after_failures" in kwargs and kwargs["alert_after_failures"] is not None:
         _alert_after = validate_alert_after_failures(kwargs["alert_after_failures"])
+    if "hook" in kwargs and kwargs["hook"] != job.hook:
+        raise ValueError("a job's hook is set when it is made and cannot change")
+    if job.hook:
+        _check_hook_job_update(kwargs, _tsecs)
     # Script/command subprocess timeout. MCP cron_update passes this
     # field, so a branch has to consume it here — otherwise the
     # update is accepted and silently dropped.
@@ -826,6 +995,7 @@ def apply_job_update(
         from kiro_crew.cron_service.identity import recapture_cron_template
 
         recaptured = recapture_cron_template(job, kwargs["agent_id"] or "")
+    asked_for = _asked_for(job)
     if "name" in kwargs and kwargs["name"]:
         job.name = kwargs["name"]
     if "message" in kwargs and kwargs["message"]:
@@ -834,6 +1004,7 @@ def apply_job_update(
         job.agent_id = kwargs["agent_id"] or ""
         if recaptured is not None:
             job.execution_context = recaptured
+    destination = job.destination
     if "channel" in kwargs:
         channel = kwargs["channel"] or None
         if "thread_ts" not in kwargs and job.channel != channel:
@@ -851,9 +1022,21 @@ def apply_job_update(
     if "target_id" in kwargs:
         # In the grant's delivery fingerprint too, like ``thread_ts``.
         job.target_id = kwargs["target_id"] or ""
+    if job.destination != destination:
+        # The last result and the last failure were posted somewhere else, so the new place
+        # gets the next one even when it says the same.
+        job.last_posted_hash, job.consecutive_dupes, job.last_posted_at = "", 0, 0.0
+        job.last_failure_hash, job.last_failure_at = "", 0.0
     if "approval_mode" in kwargs:
+        # Judged on the row under the store lock, so no earlier read can be stale.
+        dropped = job.approval_mode if kwargs.get("approval_reset") else ""
         job.approval_mode = kwargs["approval_mode"] or ""
-        from kiro_crew.cron_service.auto_vouch import LEGACY_STRIPPED_NOTE, STRIPPED_NOTE
+        from kiro_crew.cron_service.auto_vouch import (
+            LEGACY_STRIPPED_NOTE,
+            STRIPPED_NOTE,
+            with_edited_note,
+            without_edited_note,
+        )
 
         # The owner turned a grant back on: the "auto was turned off" note is answered.
         if job_modes.is_grant(job.approval_mode) and job.last_error in (
@@ -861,6 +1044,10 @@ def apply_job_update(
             LEGACY_STRIPPED_NOTE,
         ):
             job.last_error = None
+        if job_modes.is_grant(job.approval_mode):
+            job.last_error = without_edited_note(job.last_error)
+        elif job_modes.is_grant(dropped):
+            job.last_error = with_edited_note(job_modes.normalize(dropped), job.last_error)
     if "silent" in kwargs:
         job.silent = bool(kwargs["silent"])
     if "header" in kwargs:
@@ -979,6 +1166,40 @@ def apply_job_update(
     elif "every_secs" in kwargs and kwargs["every_secs"]:
         job.schedule = CronSchedule(kind="every", every_secs=int(kwargs["every_secs"]))
         job.delete_after_run = False
+    if job.works_in_apps and not _still_theirs(job, asked_for, by_owner=by_owner):
+        from kiro_crew.cron_service.auto_vouch import without_edited_note
+
+        job.end_routine()
+        job.last_error = without_edited_note(job.last_error)  # said by ``routine_ended``
+
+
+#: Update keywords a hook job refuses when they carry a value, by the field they set.
+_HOOK_UPDATE_REFUSED = {
+    "message": "message",
+    "agent_id": "agent",
+    "approval_mode": "approval_mode",
+    "timeout": "timeout",
+    "project_path": "project_path",
+    "new_chat_per_run": "new_chat_per_run",
+    # No update applies these to any job; a hook job says so instead of ignoring them.
+    "env": "env",
+    "command": "command",
+    "script": "script",
+    "agent_sequence": "agent_sequence",
+}
+
+
+def _check_hook_job_update(kwargs: dict[str, Any], tsecs: int | None) -> None:
+    """Refuse an update that would give hook *job* a field it cannot carry, or a
+    ``timeout_secs`` outside 1..600. Times, ``every``, the zone and the rest stay
+    editable. Runs before the first assignment, like every check in the update."""
+    for key, field_name in _HOOK_UPDATE_REFUSED.items():
+        if kwargs.get(key):
+            raise ValueError(hook_job_field_refusal(field_name))
+    if kwargs.get("persistent_session") is False:
+        raise ValueError(hook_job_field_refusal("persistent_session"))
+    if tsecs is not None:
+        check_hook_timeout_secs(tsecs)
 
 
 def refuse_policy_denied_auto(approval_mode: str) -> None:
@@ -1122,23 +1343,36 @@ def approval_wait_marker(job: CronJob, approver: Any) -> Any:
     (``_execute_with_timeout``), so the run is reported as timed out while that
     call waited for approval, not as a refused call. *approver* must raise a
     cancelled wait rather than answer ``False`` (``_interactive_approval``'s
-    ``on_host_decision``); a cancellation leaves the mark for the handler to read.
+    ``on_host_decision``); the deadline's cancellation leaves the mark for the handler
+    to read. A run can go on with a card open, so more than one can be, and can close one
+    itself: the mark is always a call whose card is open, the last asked for.
     """
+    from kiro_crew.cron_service.held_fires import before_deadline
+
+    waiting: dict[object, str] = {}
+
+    def _over(ask: object) -> None:
+        del waiting[ask]
+        job.awaiting_approval = next(reversed(waiting.values()), "")
 
     async def _approve(event: Any) -> bool:
         from kiro_crew.cron_history import keep_ends
         from kiro_crew.messaging.renderer import display_safe
 
         title = str(getattr(event, "title", "") or "") or "a tool call"
-        job.awaiting_approval = keep_ends(display_safe(title), _AWAITING_TITLE_CAP)
+        ask = object()
+        waiting[ask] = keep_ends(display_safe(title), _AWAITING_TITLE_CAP)
+        job.awaiting_approval = waiting[ask]
         try:
             approved = bool(await approver(event))
         except asyncio.CancelledError:
+            if before_deadline():
+                _over(ask)
             raise
         except Exception:
-            job.awaiting_approval = ""
+            _over(ask)
             raise
-        job.awaiting_approval = ""
+        _over(ask)
         return approved
 
     return _approve

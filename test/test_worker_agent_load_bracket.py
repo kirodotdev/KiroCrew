@@ -790,6 +790,7 @@ class _FakeHandle:
         self.native_context_documents = {}
         # Set by ``AcpSessionHandle.__init__``; ``_finish_create_session`` extends it.
         self.kas_launch_snapshots: list[str] = []
+        self._session_key = ""
 
     def store_session_config(self, resp):
         return None

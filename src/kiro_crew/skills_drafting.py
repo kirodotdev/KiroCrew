@@ -1,13 +1,15 @@
-"""Whether a skill-detection pass is running in this process, and who is told.
+"""Whether a skill-detection pass is running in this process, who is told, and how the last ended.
 
-``GET /api/skills/-/pending`` reports it as ``drafting``, and the gateway's observer turns
-a change into a ``skills.drafting_changed`` WebSocket frame.
+``GET /api/skills/-/pending`` reports these as ``drafting`` and ``last_check``, and the
+gateway's observer turns a change of the first into a ``skills.drafting_changed``
+WebSocket frame.
 """
 
 from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
@@ -16,7 +18,18 @@ logger = logging.getLogger(__name__)
 _LOCK = threading.Lock()
 _RUNNING: set[object] = set()
 _CHANGE: list[object] = [None]  # a new token each time a wait starts or ends
+_LAST: list[dict[str, float | bool] | None] = [None]  # in memory only: a restart forgets it
 _HOOK: Callable[[bool], None] | None = None
+
+
+def note_check(found: bool) -> None:
+    """Record that a pass got its answer; *found*: the model named a skill."""
+    _LAST[0] = {"at": time.time(), "found": found}
+
+
+def last_check() -> dict[str, float | bool] | None:
+    """When the last answered pass ended (epoch seconds, ``at``) and whether it ``found`` a skill."""
+    return _LAST[0]
 
 
 def set_skill_drafting_hook(fn: Callable[[bool], None] | None) -> None:

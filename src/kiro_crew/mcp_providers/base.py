@@ -30,11 +30,22 @@ class ProviderUnavailableError(Exception):
 
 
 @dataclass(frozen=True)
+class McpInstallPlan:
+    """What an install would write into mcp.json (preview + install source)."""
+
+    method: str
+    """One of 'npx', 'uvx', 'docker', 'url'."""
+
+    spec: dict[str, Any]
+    """The mcp.json server entry (command/args/env or url)."""
+
+
+@dataclass(frozen=True)
 class McpSearchResult:
     """A single MCP server result from a provider search."""
 
     id: str
-    """Provider-specific identifier (official: reverse-DNS name; capability: backend-defined id)."""
+    """Provider-specific identifier (a registry: reverse-DNS name; capability: backend-defined id)."""
 
     name: str
     """Short display name (last path segment for official registry names)."""
@@ -43,7 +54,7 @@ class McpSearchResult:
     """Short description of what the server does."""
 
     provider: str
-    """Which provider returned this result (e.g. 'official', 'capability')."""
+    """Which provider returned this result (e.g. 'official', 'github', 'capability')."""
 
     title: str = ""
     """Optional prettier human title ("" if none)."""
@@ -68,16 +79,13 @@ class McpSearchResult:
     without its tag or digest) and package URL that is not a local address, and
     each remote URL. Empty when the provider names none."""
 
+    install_plan: McpInstallPlan | None = None
+    """What an install of the row would write, when the listing says enough to know.
+    Read to tell a row the organization's policy refuses."""
 
-@dataclass(frozen=True)
-class McpInstallPlan:
-    """What an install would write into mcp.json (preview + install source)."""
-
-    method: str
-    """One of 'npx', 'uvx', 'docker', 'url'."""
-
-    spec: dict[str, Any]
-    """The mcp.json server entry (command/args/env or url)."""
+    connection: str = ""
+    """The slug of the connection that covers this server, for a row that names no
+    launch to tell it by (a bundled featured row)."""
 
 
 @dataclass(frozen=True)
@@ -179,6 +187,22 @@ class McpSearchResponse:
 
     results: list[McpSearchResult]
     provider_outcomes: list[McpProviderOutcome]
+
+
+def _fair_share(pages: list[list[McpSearchResult]], limit: int) -> list[McpSearchResult]:
+    """At most *limit* rows of *pages*, in provider order, none crowded out by the first.
+
+    Each provider answers with up to *limit* rows of its own, so cutting the joined list
+    would show only the first catalog whenever that one fills the page.
+    """
+    take = [0] * len(pages)
+    left = limit
+    while left > 0 and any(n < len(page) for n, page in zip(take, pages)):
+        for i, page in enumerate(pages):
+            if left > 0 and take[i] < len(page):
+                take[i] += 1
+                left -= 1
+    return [row for n, page in zip(take, pages) for row in page[:n]]
 
 
 class ProviderRegistry:
@@ -284,9 +308,8 @@ class ProviderRegistry:
         ready, not_ready = await asyncio.to_thread(_split)
 
         responses = await asyncio.gather(*[_search_one(name, p) for name, p in ready])
-        merged: list[McpSearchResult] = []
         outcomes: list[McpProviderOutcome] = []
         for response in responses:
-            merged.extend(response.results)
             outcomes.extend(response.provider_outcomes)
-        return McpSearchResponse(results=merged[:limit], provider_outcomes=outcomes + not_ready)
+        rows = _fair_share([response.results for response in responses], limit)
+        return McpSearchResponse(results=rows, provider_outcomes=outcomes + not_ready)

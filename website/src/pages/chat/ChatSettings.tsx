@@ -7,6 +7,7 @@ import { safeGetItem, safeSetItem } from '../../utils/safeStorage'
 import { markCompositeFieldsDirty } from '../../lib/uiPrefs'
 import { DEFAULT_MESSAGE_FONT_SIZE, MAX_MESSAGE_FONT_SIZE, MIN_MESSAGE_FONT_SIZE } from './contentWidth'
 import { isCardLineCount, type CardLineCount } from './cardLineCount'
+import type { SessionFavorite } from '../../lib/sessionFavoritesWire'
 
 export type ContentWidth = 'compact' | 'comfortable' | 'full'
 
@@ -46,7 +47,6 @@ export interface ChatConfig {
    *  and reloads. `auto` (the default, until the first press) keeps each block's
    *  own default: prose fences wrap, code scrolls sideways. */
   codeWrap: CodeWrap
-  historyExpanded: boolean
   showTimestamps: boolean
   showTurnStats: boolean
   sendOnEnter: SendMode
@@ -204,7 +204,7 @@ const LS_KEY = 'mc-chat-config'
  *  it. The sidebar's view toggle persists this flag BEFORE creating its first
  *  column, so a deliberate board user always has an explicit `true` stored and
  *  is unaffected by the default. */
-const DEFAULTS: ChatConfig = { historyExpanded: true, showTimestamps: true, showTurnStats: true, sendOnEnter: 'enter', collapseAllSteps: true, showSectionMarkers: false, confirmCloseSession: false, simplifiedToolNames: true, contentWidth: 'compact', widenTables: false, codeWrap: 'auto', tagColumnsEnabled: false, fileChipStyle: 'expanded', followUpLayout: 'scroll', streamMode: 'smooth', showContextPct: false, showContextTokens: false, pinLastPrompt: true, hideEmptyFolderBody: false, countSubfolderContents: false, hideEmptyFolders: false, sidebarClickOpensTab: false, spellcheck: true, arrowKeyPromptHistory: true, inlineMarkdown: false, optimizeBeforeSend: false, showOptimizePrompt: true, showFullPastes: false, fencePastedCode: true, toolCallsStartExpanded: false, reasoningStartsExpanded: false, doubleClickToEdit: false, scrollOnSend: true, dimInactivePanes: true, minimapSide: 'left', messageFontSize: DEFAULT_MESSAGE_FONT_SIZE, fullTitlesOnScroll: false, needsMeHoverCard: true, sidePanelSwipe: true, sidePanelReclick: true, sessionTitleLines: 1, sessionPreviewLines: 1, showAgentNameOnCards: true, compactSessionCards: false }
+const DEFAULTS: ChatConfig = { showTimestamps: true, showTurnStats: true, sendOnEnter: 'enter', collapseAllSteps: true, showSectionMarkers: false, confirmCloseSession: false, simplifiedToolNames: true, contentWidth: 'compact', widenTables: false, codeWrap: 'auto', tagColumnsEnabled: false, fileChipStyle: 'expanded', followUpLayout: 'scroll', streamMode: 'smooth', showContextPct: false, showContextTokens: false, pinLastPrompt: true, hideEmptyFolderBody: false, countSubfolderContents: false, hideEmptyFolders: false, sidebarClickOpensTab: false, spellcheck: true, arrowKeyPromptHistory: true, inlineMarkdown: false, optimizeBeforeSend: false, showOptimizePrompt: true, showFullPastes: false, fencePastedCode: true, toolCallsStartExpanded: false, reasoningStartsExpanded: false, doubleClickToEdit: false, scrollOnSend: true, dimInactivePanes: true, minimapSide: 'left', messageFontSize: DEFAULT_MESSAGE_FONT_SIZE, fullTitlesOnScroll: false, needsMeHoverCard: true, sidePanelSwipe: true, sidePanelReclick: true, sessionTitleLines: 1, sessionPreviewLines: 1, showAgentNameOnCards: true, compactSessionCards: false }
 
 const clampMessageFontSize = (n: number): number =>
   Math.max(MIN_MESSAGE_FONT_SIZE, Math.min(MAX_MESSAGE_FONT_SIZE, Math.round(n)))
@@ -452,6 +452,8 @@ export interface DashboardConfig {
   default_memory_mode: MemoryMode
   /** The All chats mode (`dashboard.default_approval_mode`); `off` opens new chats on Normal. */
   default_approval_mode?: 'off' | 'normal' | 'trust_reads' | 'approve_for_me' | 'trust'
+  /** `config.local.json` sets the mode, so no save takes effect; absent on an older gateway. */
+  default_approval_mode_pinned?: boolean
   /** New chats start in conductor mode where it is offered (`dashboard.new_chat_crew_mode`). */
   new_chat_crew_mode?: boolean
   /** New chats open in the previous chat's working directory (`dashboard.new_chat_previous_project`). */
@@ -466,6 +468,8 @@ export interface DashboardConfig {
   fork_inherits_pin: boolean
   link_previews: boolean
   link_patterns: { pattern: string; url: string }[]
+  /** Saved ways to start a chat (`dashboard.session_favorites`); absent on an older gateway. */
+  session_favorites?: SessionFavorite[]
   mcp_app_panel: boolean
   auto_open_git_panel: boolean
   side_panel_always_open?: boolean

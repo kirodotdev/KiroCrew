@@ -87,6 +87,10 @@ function openSettingsWindow(baseUrl, token = "") {
     resizable: true,
     minimizable: false,
     maximizable: false,
+    // Not fullscreenable: a fullscreenable window created while the app is in native
+    // full screen gets a full-screen Space of its own on macOS, and the display
+    // switches to it, hiding the main window. snipWindow.js does the same.
+    fullscreenable: false,
     backgroundColor: "#1e1e2e",
     show: false,
     webPreferences: {

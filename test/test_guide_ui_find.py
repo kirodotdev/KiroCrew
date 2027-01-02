@@ -644,23 +644,27 @@ def test_the_agents_own_ceiling_is_never_offered_as_a_guide(
 def test_a_preview_feature_is_answered_in_words_not_by_flipping_its_switch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    out = _next_for(monkeypatch, "webhooks")
+    out = _next_for(monkeypatch, "artifact deploy")
     ids = [r["id"] for r in out["results"]]
-    assert "setting:developer.webhooks" in ids  # the switch is found, never offered
+    assert "setting:developer.artifact-deploy" in ids  # the switch is found, never offered
     assert out["next"].startswith("This is a preview feature")
-    # Once the user's tab shows the page reachable, the preview is on: guide
-    # normally, never to the switch. The Webhooks page has no entry to point
-    # at, so the tie goes to the Settings tab of the same name that opens it.
+    # Once the user's tab shows the control, the preview is on: guide normally, never to
+    # the switch.
     rows = [{**r, "live": {"status": "pointable"}} for r in out["results"]]
-    assert out["ambiguous"] is True
     hint = mcp_guide._find_ui_next({**out, "results": rows}) or ""
-    assert hint.startswith("settings.tab.webhooks has a find_ref")
-    # The page alone, preview on: no guide, its path is given in words.
-    page = [r for r in rows if r["id"] == "page.webhooks"]
-    assert (
-        mcp_guide._find_ui_next({**out, "results": page, "ambiguous": False})
-        == mcp_guide._NO_GUIDE_NOTE
-    )
+    assert hint.startswith("artifacts.deploy has a find_ref")
+
+
+def test_webhooks_is_guided_to_its_settings_tab(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The full page has no entry to point at, so the tie goes to the Settings tab of
+    # the same name, which links it.
+    out = _next_for(monkeypatch, "webhooks")
+    assert out["ambiguous"] is True
+    assert out["next"].startswith("settings.tab.webhooks has a find_ref")
+    # The page alone: no guide, its path is given in words.
+    page = [r for r in out["results"] if r["id"] == "page.webhooks"]
+    alone = mcp_guide._find_ui_next({**out, "results": page, "ambiguous": False})
+    assert alone == mcp_guide._NO_GUIDE_NOTE
 
 
 def test_find_ui_tells_the_agent_to_start_the_find_ref(monkeypatch: pytest.MonkeyPatch) -> None:

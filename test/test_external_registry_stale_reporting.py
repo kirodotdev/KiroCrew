@@ -799,7 +799,7 @@ class TestProvenanceRaiseAfterDurableSuccessReportsRetainedStale:
             error = None
 
         def _boom(*a, **k):
-            raise OSError("provenance store unwritable")
+            raise OSError("bookkeeping store unwritable")
 
         with (
             patch(
@@ -820,7 +820,7 @@ class TestProvenanceRaiseAfterDurableSuccessReportsRetainedStale:
             patch("kiro_crew.apps.registry.get_app", return_value=None),
             patch("kiro_crew.apps.registry.install_app", return_value=_Ok()),
             patch("kiro_crew.apps.registry.app_source_dir", return_value=pkg_dir),
-            patch("kiro_crew.apps.registry.set_app_provenance", side_effect=_boom),
+            patch("kiro_crew.apps.store_origin.count_install", side_effect=_boom),
             patch("kiro_crew.apps.registry._sweep_stale_checkouts", new=AsyncMock()),
             patch("kiro_crew.apps.registry.sel"),
         ):
@@ -834,7 +834,7 @@ class TestProvenanceRaiseAfterDurableSuccessReportsRetainedStale:
         assert (stale_dir / "my-work.txt").read_text(encoding="utf-8") == "important"
         # ...and it is NAMED in the outcome log, not stranded until the sweep.
         assert f"Previous checkout retained at: {stale_dir}" in result.get("log", ""), (
-            "a provenance raise after durable success must still report the "
+            "a raise after durable success must still report the "
             "genuinely-retained restorable stale"
         )
 

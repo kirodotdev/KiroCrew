@@ -77,10 +77,10 @@ logger = logging.getLogger(__name__)
 #: again) rather than silently authorizing the wrong service.
 SERVICE_POLLY = "polly"
 SERVICE_TRANSCRIBE = "transcribe"
-#: AWS Control's paid services (spec: docs/system-specs/modules/aws-control.md).
-#: Declared ahead of the first billable call — S3 backs the cloud drive (P1),
-#: Cost Explorer backs the bill page (~$0.01 per query) — so the consent cards
-#: can be confirmed per account before either capability ships.
+#: The paid services an app's ``ctx.aws_cli`` calls bill (``apps.aws_cli_operations``;
+#: docs/system-specs/modules/app-kit-platform.md § 51): S3 storage and requests, and
+#: Cost Explorer (~$0.01 per query). Every such call needs the owner's grant, so an app
+#: that keeps files in S3 or reads the bill asks for one here.
 SERVICE_S3 = "s3"
 SERVICE_COST_EXPLORER = "ce"
 #: Bedrock KB retrieval (knowledge sources of type ``bedrock_kb``): each
@@ -88,8 +88,20 @@ SERVICE_COST_EXPLORER = "ce"
 #: NAME currently resolves to, and knowledge search triggers it with nobody
 #: watching -- the same shape as Polly/Transcribe above, so the same gate.
 SERVICE_BEDROCK_KB = "bedrock-kb"
+#: Amazon Nova Sonic, the duplex voice provider (``duplex_nova``). Its profile and region are
+#: this grant's own: no other setting names who hears the microphone.
+SERVICE_BEDROCK_VOICE = "bedrock-voice"
+#: The services whose target comes from the form that asks, since no config holds it. A grant
+#: of one is told from the next by its ``grant_id``, and is revoked only as the one compared.
+REQUEST_TARGET_SERVICES: frozenset[str] = frozenset({SERVICE_BEDROCK_KB, SERVICE_BEDROCK_VOICE})
 GATED_SERVICES: frozenset[str] = frozenset(
-    {SERVICE_POLLY, SERVICE_TRANSCRIBE, SERVICE_S3, SERVICE_COST_EXPLORER, SERVICE_BEDROCK_KB}
+    {
+        SERVICE_POLLY,
+        SERVICE_TRANSCRIBE,
+        SERVICE_S3,
+        SERVICE_COST_EXPLORER,
+        *REQUEST_TARGET_SERVICES,
+    }
 )
 
 #: Human-facing service names for the confirmation surfaces and the log lines.
@@ -99,6 +111,7 @@ SERVICE_LABELS: dict[str, str] = {
     SERVICE_S3: "Amazon S3 (cloud drive storage)",
     SERVICE_COST_EXPLORER: "AWS Cost Explorer",
     SERVICE_BEDROCK_KB: "Amazon Bedrock (knowledge base retrieval)",
+    SERVICE_BEDROCK_VOICE: "Amazon Nova Sonic",
 }
 
 #: Serialises the read-modify-write of the consent store. Every writer below
@@ -127,8 +140,8 @@ SERVICE_LABELS: dict[str, str] = {
 #: One writing PROCESS is what makes this sufficient. Every writer of this store
 #: runs in the gateway process, on its ``asyncio.to_thread`` pool: the
 #: owner-gated dashboard handler, :func:`authorize`'s drift revoke,
-#: :func:`reconcile_drift`, and :func:`revoke_for_profile` from the AWS Control
-#: route. There is no CLI verb, for the reason the module docstring gives. The
+#: :func:`reconcile_drift`, and :func:`revoke_for_profile` from the profile registry an
+#: app edits (``apps.aws_profiles_sdk``). There is no CLI verb, for the reason the module docstring gives. The
 #: racing actors are therefore THREADS, which is exactly what a
 #: ``threading.Lock`` serialises; an OS file lock would guard against a second
 #: writing process this design does not have.
@@ -175,6 +188,24 @@ _PROBE_CACHE_MAX_ENTRIES = 64
 
 #: The identity probe's subprocess timeout for a caller that sets no budget.
 _PROBE_TIMEOUT_SECS = 15
+
+#: What the AWS CLI says when a new sign-in is the way out.
+_SIGN_IN_HELPS = (
+    "expired",
+    "unable to locate credentials",
+    "error loading sso token",
+    "invalidclienttokenid",
+)
+#: What it says where none is, though a word above is there too: a profile's name, a certificate
+#: that ran out, and a clock that is wrong. Whole phrases: a name can hold "certificate".
+_SIGN_IN_DOES_NOT_HELP = (
+    "could not be found",
+    "certificate verify failed",
+    "certificate_verify_failed",
+    "certificate has expired",
+    "signature expired",
+    "requestexpired",
+)
 
 _probe_cache: dict[tuple[str, str], tuple[float, "Identity"]] = {}
 
@@ -246,6 +277,8 @@ class Identity:
     arn: str = ""
     #: Operator-facing reason the probe failed. Already credential-redacted.
     detail: str = ""
+    #: The CLI ran and the profile's credentials did not work, so a new sign-in may help.
+    sign_in: bool = False
 
 
 def credential_source(profile: str) -> str:
@@ -396,10 +429,10 @@ def record_grant(
         account=account,
         arn=arn,
         granted_at=granted_at,
-        # Only the Bedrock grant is revoked by compare-and-delete, so only it
-        # needs an identity per recording; the other services' rows keep the
+        # Only these grants are revoked by compare-and-delete, so only they
+        # need an identity per recording; the other services' rows keep the
         # shape they had before the field existed.
-        grant_id=uuid.uuid4().hex if service == SERVICE_BEDROCK_KB else "",
+        grant_id=uuid.uuid4().hex if service in REQUEST_TARGET_SERVICES else "",
     )
     with _STORE_LOCK:
         # Inside the lock, before the read: a concurrent writer must not be able
@@ -490,7 +523,7 @@ def _revoke_on_drift(service: str, grant: Grant) -> bool:
     row's own ``service`` field, so a hand-edited row cannot redirect the
     revoke to another service's grant. Returns True when a grant was removed.
     """
-    if service != SERVICE_BEDROCK_KB:
+    if service not in REQUEST_TARGET_SERVICES:
         return revoke(service)
     return revoke_if_matches(
         service,
@@ -1069,10 +1102,7 @@ async def probe_identity(
     if not await asyncio.to_thread(_aws_cli_resolvable):
         return Identity(
             ok=False,
-            detail=(
-                "The AWS CLI could not be found, so the account cannot be shown. "
-                "Install it, or choose a local provider that needs no AWS account."
-            ),
+            detail=("Install the AWS CLI on the machine running this gateway."),
         )
 
     # Only a budgeted probe passes ``timeout``, so every other probe keeps the
@@ -1096,7 +1126,12 @@ async def probe_identity(
         return identity
 
     if rc != 0:
-        identity = Identity(ok=False, detail=_redacted(err) or "Credentials did not resolve.")
+        detail = _redacted(err) or "Credentials did not resolve."
+        said = detail.lower()
+        sign_in = any(why in said for why in _SIGN_IN_HELPS) and not any(
+            why in said for why in _SIGN_IN_DOES_NOT_HELP
+        )
+        identity = Identity(ok=False, detail=detail, sign_in=sign_in)
     else:
         try:
             parsed = json.loads(out or "{}")
@@ -1167,15 +1202,17 @@ def reconcile_drift(
 
     ``probed_profile``/``probed_region`` name the target the identity was
     probed FROM, and ``expected_grant_id`` the grant the caller captured
-    before probing. Both are for ``bedrock-kb``, the one service whose target
-    comes from the request. When given, the comparison only proceeds if the
+    before probing. The target is given for the services whose target is not
+    always the grant's: ``bedrock-kb``, whose target comes from the request, and
+    ``s3`` and ``ce``, whose app may be away. The grant id is ``bedrock-kb``'s
+    alone. When given, the comparison only proceeds if the
     stored grant is for that same target -- checked HERE, against the same
     read whose grant would be revoked, so a grant recorded concurrently for a
     different target cannot be judged by another target's identity (a
     caller-side pre-check reads the grant once and reconcile reads it again;
     the gap between those two reads is exactly where a concurrent POST
-    landed). The other services' callers pass neither, and their revoke is the
-    key-wise one it was before ``bedrock-kb`` existed.
+    landed). The voice services' callers pass neither. The revoke of every
+    service but ``bedrock-kb`` is key-wise.
     """
     if not identity.ok or not identity.account:
         return False

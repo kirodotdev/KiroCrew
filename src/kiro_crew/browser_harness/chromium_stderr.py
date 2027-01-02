@@ -20,7 +20,11 @@ stderr, and both buffers stay empty there.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
+from collections.abc import AsyncIterator, Callable
+
+from kiro_crew.browser_harness.relay import RelayClosed
 
 #: How much of Kiro's Chromium's stderr is kept, newest bytes only, and how many of
 #: its lines a start failure quotes: room for the dynamic loader's report of a
@@ -40,6 +44,9 @@ STDERR_HEAD_LINES = 2
 _HEAD_SEVERITY = "FATAL:"
 #: Marks the bytes left out between the quoted head and the quoted tail.
 GAP = "..."
+#: How long a start whose connection to the browser closed waits for the browser's
+#: own exit, which names the cause the closed connection does not.
+EXIT_WAIT_SECS = 2.0
 #: Joins the quoted lines.
 _SEP = " | "
 
@@ -89,6 +96,33 @@ def keep_ends(fd: int) -> tuple[bytearray, bytearray]:
 
     loop.add_reader(fd, _read)
     return head, tail
+
+
+@contextlib.asynccontextmanager
+async def naming_exit(
+    browser: asyncio.subprocess.Process | None, detail: Callable[[int], str]
+) -> AsyncIterator[None]:
+    """Turn a :class:`RelayClosed` or ``BrowserUnavailable`` in the body into
+    ``BrowserUnavailable`` with *detail* of *browser*'s exit code.
+
+    A browser that dies at load closes the relay before its exit is seen, and neither
+    "relay is not connected" nor the step that could not be done over it (the sign-in
+    interception) says why. *browser* is the Kiro's Chromium this
+    start launched; ``None``, or one still running after :data:`EXIT_WAIT_SECS`,
+    leaves the error as it is.
+    """
+    from kiro_crew.browser_harness.supervisor import BrowserUnavailable
+
+    try:
+        yield
+    except (RelayClosed, BrowserUnavailable) as exc:
+        if browser is None:
+            raise
+        try:
+            code = await asyncio.wait_for(browser.wait(), EXIT_WAIT_SECS)
+        except asyncio.TimeoutError:
+            raise exc from None
+        raise BrowserUnavailable(detail(code)) from exc
 
 
 def exit_detail(code: int, head: bytearray, tail: bytearray) -> str:

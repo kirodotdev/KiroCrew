@@ -25,8 +25,8 @@
  *   supposed to name and `.` collapses to it.
  * - `/` and `\` are refused for the same reason: they would let one app's id
  *   address a second namespace.
- * - Uppercase is refused because keys are compared byte-wise. `Aws-Control` and
- *   `aws-control` would be two namespaces for one app, and which one a user's
+ * - Uppercase is refused because keys are compared byte-wise. `My-App` and
+ *   `my-app` would be two namespaces for one app, and which one a user's
  *   state landed in would depend on which caller wrote it first.
  */
 const APP_ID_RE = /^[a-z0-9-]+$/

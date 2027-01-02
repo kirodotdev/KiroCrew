@@ -141,6 +141,7 @@ def test_the_sample_reads_disk_in_the_worker_thread_and_publishes(monkeypatch):
             decision_posture=POSTURE_AMPLE,
             available_gb=9.0,
             agent_ceiling=None,
+            memory_pressure_level=None,
         ),
         disk_fn=lambda: (POSTURE_TIGHT, "/tmp 7% free"),
         on_posture_change=lambda: pulls.append(1),
@@ -920,7 +921,7 @@ def test_the_watchdog_hands_over_only_own_runtime_sizes(monkeypatch):
     from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP
 
     seen: list[dict] = []
-    monkeypatch.setattr(rp, "note_session_rss", lambda sizes: seen.append(dict(sizes)))
+    monkeypatch.setattr(rp, "note_session_rss", lambda sizes, _unmeasured: seen.append(dict(sizes)))
     monkeypatch.setattr(RUNTIME_OWNERSHIP, "leases_on_pid", lambda pid: 3 if pid == 12 else 1)
     sessions = [("chat-a", 11, None), ("chat-b", 12, None), ("chat-c", 13, None)]
     rp.note_watchdog_sizes(sessions, {11: 900, 12: 5000})

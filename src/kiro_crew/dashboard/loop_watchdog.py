@@ -151,6 +151,11 @@ while :meth:`LoopStallWatchdog.default_executor_live` answers ``True``: a
 no-op probe that has waited :data:`EXECUTOR_STALL_SECS` withholds the beat,
 and the stages above take it from there.
 
+**An app that starts is not a wedge.**  An app's ``on_startup`` runs on the loop, and one
+that blocks it, on a server that does not answer yet, say, would end the gateway at every
+start.  So the exit comes :data:`APP_START_GRACE_SECS` later while an app's hooks are being
+loaded at a gateway start (:meth:`LoopStallWatchdog.while_an_app_starts`).
+
 The class is deliberately split so the decision logic (:meth:`check`) is a
 pure, synchronous step that can be driven from tests with injected clocks
 and a dump callback, and the alarm arm/cancel calls are injectable too — so
@@ -169,7 +174,7 @@ import sys
 import threading
 import time
 import typing
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 
 from kiro_crew.dashboard.crash_dump_store import (
     FAULTHANDLER_MAX_FRAMES,
@@ -208,6 +213,13 @@ logger = logging.getLogger("kiro_crew.dashboard.loop_watchdog")
 #: two clocks otherwise advance in lock-step; on the wall-clock fallback a
 #: small NTP slew stays far below this floor.
 SUSPEND_SKEW_MIN_SECS: float = 2.0
+#: A late poll whose process used at least this share of the gap in CPU time was
+#: late because this process's own threads kept the watchdog from the GIL, not
+#: because the host stopped the process: a paused process uses no CPU at all.
+#: shortcut: a pause that follows seconds of several busy native threads can reach
+#: this share too and then counts as the process's own time; lower the share's
+#: window to the late part only if that shows up.
+OWN_CPU_SHARE: float = 0.9
 
 #: Longest a silence may outlast the exit budget while the loop thread keeps
 #: taking major page faults.  Bounds the deferral so a thread that never stops
@@ -525,6 +537,11 @@ def disarm_inherited_alarm() -> bool:
     return arm_process_alarm(0.0)
 
 
+#: How much later the exit comes while an app's hooks are loaded at a gateway start. Under
+#: the five minutes the desktop app's liveness probe waits for the deadline in the header.
+APP_START_GRACE_SECS: float = 240.0
+
+
 class LoopStallWatchdog:
     """Detects a wedged asyncio loop and captures the frozen stacks.
 
@@ -643,8 +660,12 @@ class LoopStallWatchdog:
         progress: LoopProgress | None = None,
         tree_hold: "TreeHold | None" = None,
         reasons: Callable[[dict[str, typing.Any]], object] | None = None,
+        cpu_clock: Callable[[], float] = time.process_time,
     ) -> None:
         self._stall_after = stall_after
+        # The budget as configured, and the one in force (:meth:`while_an_app_starts`).
+        self._budget = exit_after
+        self._apps_starting = 0
         self._exit_after = exit_after
         self._poll_interval = poll_interval
         self._now = now
@@ -740,7 +761,10 @@ class LoopStallWatchdog:
         self._exit_due = exit_after or 0.0
         self._exit_started = False
         self._pause_logged = False
+        self._own_pause_logged = False
         self._last_check_mono: float | None = None
+        self._cpu_clock = cpu_clock
+        self._last_check_cpu: float | None = None
         # Counts beats, so a paging deferral can tell that the loop beat after
         # it sampled and must leave the beat's fresh deadline alone.
         self._beat_generation = 0
@@ -809,6 +833,22 @@ class LoopStallWatchdog:
                 self._rearm_alarm(self._exit_after + HOST_STALL_GRACE_MAX_SECS)
             else:
                 self._rearm_alarm(self._exit_after + self._backstop_slack)
+
+    @contextlib.contextmanager
+    def while_an_app_starts(self) -> Iterator[None]:
+        """Move the exit :data:`APP_START_GRACE_SECS` later for the body. Loop thread only."""
+        self._count_app_start(1)
+        try:
+            yield
+        finally:
+            self._count_app_start(-1)
+
+    def _count_app_start(self, change: int) -> None:
+        self._apps_starting += change
+        if self._budget is not None:
+            self._exit_after = self._budget + (APP_START_GRACE_SECS if self._apps_starting else 0)
+            # The alarm, and the daemon thread's own exit, are measured from a beat.
+            self.beat()
 
     def default_executor_live(self, loop: asyncio.AbstractEventLoop) -> bool:
         """Probe *loop*'s default executor; ``False`` once a probe has waited too long.
@@ -1311,16 +1351,34 @@ class LoopStallWatchdog:
         current silence, and reset by a beat.  Logged once per silence.
         """
         prev, self._last_check_mono = self._last_check_mono, mono
+        cpu = self._cpu_clock()
+        prev_cpu, self._last_check_cpu = self._last_check_cpu, cpu
         if self._paused_generation != generation:
             self._paused_generation = generation
             self._paused = 0.0
             self._exit_due = self._exit_after or 0.0
             self._exit_started = False
             self._pause_logged = False
+            self._own_pause_logged = False
         if prev is None:
             return
         late = mono - prev - self._poll_interval
         if late <= 0:
+            return
+        used = cpu - prev_cpu if prev_cpu is not None else 0.0
+        if used >= OWN_CPU_SHARE * (mono - prev):
+            # This process ran the whole time: its own threads held the GIL. That is
+            # no host pause, so it counts toward the exit like any other silence.
+            if self._decides_exit and not self._own_pause_logged and late >= SUSPEND_SKEW_MIN_SECS:
+                self._own_pause_logged = True
+                self._log.warning(
+                    "the stall watchdog's own thread could not run for about %.0fs while "
+                    "this process used %.0fs of CPU: its other threads held the GIL. The "
+                    "time counts toward the %.0fs stall exit",
+                    late,
+                    used,
+                    self._exit_after,
+                )
             return
         self._paused = min(silence, self._paused + late)
         if self._decides_exit and not self._pause_logged and late >= SUSPEND_SKEW_MIN_SECS:
@@ -1444,6 +1502,7 @@ class LoopStallWatchdog:
             step = None
         # The step's own scan and stop are this thread's work, not a host pause.
         self._last_check_mono = self._now()
+        self._last_check_cpu = self._cpu_clock()
         if step is not None:
             self._hold_idle = step.idle
             self._hold_left = step.left
@@ -1667,6 +1726,7 @@ class LoopStallWatchdog:
         self._last_poll_mono = None
         self._last_poll_suspend = None
         self._last_check_mono = self._last_beat
+        self._last_check_cpu = self._cpu_clock()
         # Prime the authoritative dump-then-exit before the first beat.
         if self._exit_after is not None:
             try:

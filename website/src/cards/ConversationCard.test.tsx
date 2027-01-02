@@ -20,7 +20,7 @@ import { i18nT } from '../i18n/t'
 import { applyCardUpdate, cardsQueryKey, CARD_KINDS, type Card, type CardChange } from '../api/cards'
 import { CARD_REGISTRY } from './cardRegistry'
 import { fillBody } from './runPlan'
-import ConversationCard, { readCardRef } from './ConversationCard'
+import ConversationCard, { CardRecordLine, readCardRef } from './ConversationCard'
 import { cardsRereadMs } from './useChangeCards'
 import { answerWindow, STOPPED_LINE_GRACE_MS } from './ChangeCard'
 import type { ChatMessage } from '../types'
@@ -731,8 +731,8 @@ describe('change card', () => {
   // wait that spans both gets this ceiling instead of Testing Library's 1 s.
   const CARD_THEN_STATUS_MS = 5000
   const ROW_KEY = ['connections-status', 'crew-sign-in-row', 'gmail']
-  const KAS = 'Gmail did not ask for a sign-in, so nothing was connected. Turn on MCP sign-in by Kiro Crew to connect it.'
-  const OTHER = "Gmail did not ask for a sign-in, so nothing was connected. Connecting again won't change that here."
+  const KAS = 'Turn on MCP sign-in by Kiro Crew, then connect Gmail again.'
+  const OTHER = 'Gmail did not ask for a sign-in. Connecting again here ends the same way.'
   const RECORDED = 'not completed'
   const gmail = (over: Record<string, unknown>) => ({ slug: 'gmail', status: 'not_connected', grantPresent: false, ...over })
 
@@ -1001,10 +1001,10 @@ describe('change card', () => {
   })
 
   it('keeps a widening card disabled until the risk is acknowledged', async () => {
-    pending = [card({ kind: 'trust.app', risk: 'widen' })]
+    pending = [card({ kind: 'trust.app', risk: 'widen', params: { name: 'radar' } })]
     renderCards()
     const apply = await screen.findByTestId('change-card-apply') as HTMLButtonElement
-    expect(screen.getByTestId('change-card-risk').textContent).toContain(L('risk_widen'))
+    expect(screen.getByTestId('change-card-risk').textContent).toContain(L('risk_trust_app_ack', { name: 'radar' }))
     expect(apply.disabled).toBe(true)
     fireEvent.click(apply)
     expect(stepCalls()).toHaveLength(0)
@@ -1021,6 +1021,15 @@ describe('change card', () => {
     expect((await screen.findByTestId('change-card-risk')).textContent).toContain(L('risk_code_exec'))
     expect(screen.queryByTestId('change-card-widen-ack')).toBeNull()
     expect((screen.getByTestId('change-card-apply') as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('names the attached machine, not this one, in an attach card\'s code warning', async () => {
+    pending = [card({ kind: 'owner.action', risk: 'code_exec', params: { kind: 'host.attach', facts: { name: 'builder@lab-1', user: 'builder', notice_id: 'attach_notice' } } })]
+    renderCards()
+    const risk = (await screen.findByTestId('change-card-risk')).textContent
+    expect(risk).toBe(L('risk_code_exec_on', { machine: 'builder@lab-1' }))
+    expect(risk).toContain('builder@lab-1')
+    expect(risk).not.toContain(L('risk_code_exec'))
   })
 
   it('names the servers an import card would run without asking in its widen warning', async () => {
@@ -1624,5 +1633,21 @@ describe('card re-read', () => {
     expect(cardsRereadMs([card({ status: 'applied', step_running: true })])).toBe(60_000)
     expect(cardsRereadMs([card({ status: 'applied' })])).toBe(false)
     expect(cardsRereadMs([card({ status: 'pending' })])).toBe(60_000)
+  })
+})
+
+describe('the record of a card the store no longer holds', () => {
+  it('keeps the gateway summary of an outcome nobody knows', () => {
+    const summary = 'The owner said yes, but whether it was done is not known, so check it: Restart the gateway'
+    const ref = readCardRef(row({ id: 'gone', kind: 'owner.action', title: 'Restart the gateway', status: 'partial' }, { summary }))
+    expect(ref?.summary).toBe(summary)
+    render(<CardRecordLine card={ref!} />)
+    expect(screen.getByTestId('change-card-record').textContent).toBe(summary)
+  })
+
+  it('words a partial record with no summary as before', () => {
+    const ref = readCardRef(row({ id: 'gone', kind: 'owner.action', title: 'Restart', status: 'partial' }))
+    render(<CardRecordLine card={ref!} />)
+    expect(screen.getByTestId('change-card-record').textContent).toBe('Partly done: Restart')
   })
 })

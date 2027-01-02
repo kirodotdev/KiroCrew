@@ -21,6 +21,9 @@ vi.mock('../../utils/errorReport', async importOriginal => {
   return { ...mod, sendErrorToChat: vi.fn() }
 })
 
+const held = vi.hoisted(() => ({ on: false }))
+vi.mock('../../hooks/sharedCrew/useOwnerOnlyAction', () => ({ useOwnerOnlyAction: () => held.on }))
+
 import McpRowClientSecret, { clientSecretHref } from './McpRowClientSecret'
 import { recordError, sendErrorToChat } from '../../utils/errorReport'
 import { ApiError } from '../../api/apiError'
@@ -54,6 +57,7 @@ const state = () => screen.getByTestId('mcp-client-secret-state').textContent ??
 
 describe('McpRowClientSecret', () => {
   beforeEach(() => {
+    held.on = false
     setSecret.mockReset().mockResolvedValue({ ok: true })
     clearSecret.mockReset().mockResolvedValue({ ok: true })
   })
@@ -74,6 +78,14 @@ describe('McpRowClientSecret', () => {
     draw(server('none', 'notes', { clientSecretRequired: true }))
     expect(state()).toBe('not set')
     expect(screen.getByTestId('mcp-client-secret-state').className).toContain('text-warn')
+  })
+
+  it('shows a teammate the state and who may change it, with no control', () => {
+    held.on = true
+    draw(server('vault'))
+    expect(state()).not.toBe('')
+    expect(screen.getByTestId('mcp-client-secret-owner-only')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /remove|replace/i })).toBeNull()
   })
 
   it('opens a masked field on Add', () => {

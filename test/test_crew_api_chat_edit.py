@@ -17,7 +17,6 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 import test_crew_api_app_credential as kit
-import yaml
 from aiohttp import web
 from aiohttp.streams import StreamReader
 from aiohttp.test_utils import make_mocked_request
@@ -28,6 +27,7 @@ from real_dashboard_state import (  # noqa: F401 -- autouse fixture
 )
 from test_crew_api_chats import _grant
 from token_auth_helpers import clear_nonces  # noqa: F401 -- autouse fixture
+from yaml_helpers import load_yaml_file
 
 from kiro_crew import model_registry
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX, ACP_BACKEND_KIRO
@@ -46,6 +46,7 @@ from kiro_crew.dashboard import (
     crew_api_conversations,
     crew_api_models,
     crew_api_owner,
+    owed_tabs,
     route_access,
     session_control,
 )
@@ -60,8 +61,8 @@ OWNER = "U_HOST_OWNER"
 ROUTE_KEY = ("PATCH", names.CHAT_PATH)
 _SECRET = b"s" * 32
 _SPEC = Path(__file__).resolve().parents[1] / "docs/request-for-change/assets/crew-api"
-_COMPONENTS = yaml.safe_load((_SPEC / "components.yaml").read_text(encoding="utf-8"))["components"]
-_PUBLIC = yaml.safe_load((_SPEC / "crew-public.yaml").read_text(encoding="utf-8"))
+_COMPONENTS = load_yaml_file(_SPEC / "components.yaml")["components"]
+_PUBLIC = load_yaml_file(_SPEC / "crew-public.yaml")
 _AGENTS = [
     {"id": "kirocrew", "crew": {"kind": "agent"}},
     {"id": "helper", "crew": {"kind": "agent"}},
@@ -239,6 +240,18 @@ async def test_a_chat_the_list_does_not_list_is_not_found(world) -> None:
     for chat in (_id(hidden), gone, "chat_" + "0" * 32, "c1"):
         await _refused(world, {"title": "New"}, 404, "not_found", chat)
     assert hidden.title == "Plan"
+
+
+@pytest.mark.asyncio
+async def test_a_chat_still_coming_back_is_unavailable_and_not_unknown(world, monkeypatch) -> None:
+    """An open chat waits for none. An id no open chat has may be one that is on its way."""
+    monkeypatch.setattr(owed_tabs, "CHANGE_WAIT_SECONDS", 0)
+    unknown = "chat_" + "f" * 32
+    world.state.begin_slot_list_rebuild()
+    assert (await _patch(world, {"title": "Now"}))[0] == 200
+    await _refused(world, {"title": "Now"}, 503, "instance_unavailable", unknown)
+    owed_tabs.end(world.state)
+    await _refused(world, {"title": "Now"}, 404, "not_found", unknown)
 
 
 @pytest.mark.asyncio

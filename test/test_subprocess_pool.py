@@ -147,6 +147,25 @@ class TestChildIsolation:
         assert proc.returncode == 0
         assert _first_response_ok(proc.stdout)
 
+    def test_the_child_is_spawned_with_no_console_window(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Under a console-less gateway Windows opens a visible window for a console
+        # child unless the spawn carries CREATE_NO_WINDOW. The flag value is
+        # pinned to Windows' own, so the check means the same on every host.
+        no_window = 0x08000000
+        monkeypatch.setattr(executor_mod, "_SUBPROCESS_NO_WINDOW", no_window, raising=False)
+        seen: dict[str, object] = {}
+
+        def _record(*args: object, **kwargs: object) -> object:
+            seen.update(kwargs)
+            raise OSError("recorded, not spawned")
+
+        monkeypatch.setattr(executor_mod.subprocess, "Popen", _record)
+        with pytest.raises(OSError, match="recorded, not spawned"):
+            executor_mod._Child("pass")._spawn()
+        assert seen.get("creationflags") == no_window
+
 
 class TestResolutionParity:
     """The child must answer what the thread it replaces answered."""

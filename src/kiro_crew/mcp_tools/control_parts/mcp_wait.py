@@ -105,9 +105,11 @@ _UNKNOWN_LEFT_OUT = (
     "{count} of its reports were left out, and this server may be one of them"
 )
 _TIMED_OUT_TEXT = (
-    "MCP server {server} is still not ready after {secs:g} s. Tell the user so "
-    "plainly, do what you can of the task without it, and say they can ask again "
-    "in a moment. Do not call this again in this turn."
+    "MCP server {server} is still not ready after {secs:g} s. It may be slow, or "
+    "wait its turn behind other servers that do not answer: a few start at a time. "
+    "Tell the user so plainly, say that the MCP page shows which servers fail and "
+    "can switch them off, do what you can of the task without it, and say they can "
+    "ask again in a moment. Do not call this again in this turn."
 )
 _UNREADABLE_TEXT = (
     "Kiro Crew could not read this session's MCP servers{why}. Check your tool "

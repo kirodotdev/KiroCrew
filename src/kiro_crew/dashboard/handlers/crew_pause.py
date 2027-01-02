@@ -6,8 +6,9 @@ notice row (``meta["bot"]``) and, on Resume, the Bot's waiting wakes flushed.
 
 ``POST /api/chat/slots/{slot}/crew-workers/pause`` stops the root's turn and every
 running crew member's turn at every depth with the Stop button's own mechanism
-(``stop_slot_turn``), leaves a member that waits on the person (a tool approval or
-an open question card) as it is, and records the pause (``kiro_crew.crew_pause``):
+(``stop_slot_turn``), and the commands they run in the background
+(``dashboard.crew_pause_jobs``), leaves a member that waits on the person (a tool
+approval or an open question card) as it is, and records the pause (``kiro_crew.crew_pause``):
 while it stands the root and the stopped members start no turn (their queued
 messages stay queued, the root's patrol wakes are refused as busy) and no one in
 the crew may open a new session. The root's chat gets one notice row.
@@ -26,13 +27,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from functools import partial
-from typing import Any
+from typing import Any, NamedTuple
 
 from aiohttp import web
 
-from kiro_crew import crew_pause
+from kiro_crew import crew_mode, crew_pause
+from kiro_crew.dashboard import crew_pause_jobs, pause_cut_note, remote_ended, remote_woken
 from kiro_crew.dashboard.handlers.crew_workers import (
     ROOT_KIND_CREW,
     ROOT_KIND_MATE,
@@ -56,16 +58,24 @@ _NOTICE_TEXT = "You paused the crew. {n} workers stopped. Resume from the Board.
 #: The same row on a Bot's thread (``meta["bot"]``): a Bot resumes from its profile.
 _BOT_NOTICE_TEXT = "You paused this bot. {n} workers stopped. Resume from its profile."
 
+#: The same row when the end of a remote credential paused the Bot (``meta["credential_ended"]``).
+_CREDENTIAL_NOTICE_TEXT = (
+    "The remote credential that woke this bot ended, so it is paused. {n} workers stopped. "
+    "Resume from its profile."
+)
+#: And what of its work Resume does not continue (``meta["dropped"]``, named in ``meta["items"]``).
+_DROPPED_NOTICE_TEXT = (
+    "The remote credential that woke this bot ended, so its unfinished work was dropped: {n} in "
+    "all. Tell the bot again if you still want it."
+)
+#: And what came in after that, at Resume (``meta["at_resume"]``).
+_DROPPED_LATE_NOTICE_TEXT = (
+    "What came in while this bot was paused, and you did not type, was dropped: {n} in all. Tell "
+    "the bot again if you still want it."
+)
+
 #: The roots Pause all and Resume all answer: a conductor mode chat and a Bot's thread.
 _PAUSABLE_KINDS = frozenset({ROOT_KIND_CREW, ROOT_KIND_MATE})
-
-
-def _waits_on_person(row: Mapping[str, Any]) -> bool:
-    return bool(row.get("pending_approval") or row.get("needs_input"))
-
-
-def _is_running(row: Mapping[str, Any]) -> bool:
-    return bool(row.get("running") or row.get("linked_turn_running"))
 
 
 #: ``stop_slot_turn`` answers that mean the turn did NOT stop: nothing ran, or the
@@ -113,7 +123,76 @@ async def api_crew_pause(request: web.Request) -> web.Response:
     if refused is not None:
         return refused
     async with _ROOT_LOCKS.hold(request.match_info.get("slot", "")):
-        return await _pause(request)
+        return await _pause(request.app["state"], request.match_info.get("slot", ""))
+
+
+class _Ended(NamedTuple):
+    """The end of a remote credential that a pause is for."""
+
+    #: The chats the Bot has and had: their workers are its crew.
+    chats: list[str]
+    #: What the notice says of it: ``credential``, ``why`` and ``end``, the end's own id.
+    cause: dict[str, str]
+    #: Writes down the turns that Resume will not continue, before they are stopped.
+    counts: Callable[[list[remote_ended.Dropped]], Awaitable[None]]
+
+
+async def pause_for_ended_credential(state: Any, root: str, *ended: Any) -> None:
+    """Pause the Bot of chat *root* as its profile's Pause does, and say in the chat that a remote
+    credential ended (*ended*: :class:`_Ended`'s fields). A closed chat's workers stop too. Raises
+    unless the pause and all it owes is on record; asked again, it does what is left."""
+    end = _Ended(*ended)
+    crew_mode.note_mate_root(root)
+    async with _ROOT_LOCKS.hold(root):
+        await crew_pause.ensure_loaded()
+        before = crew_pause.record(root) or {}
+        if not before.get("owner_only"):
+            # A turn that an earlier Pause stopped goes too, when Resume still owed it.
+            owed = set(before.get("stopped") or []) - set(before.get("ended") or [])
+            runs = {k for k in owed if (s := state.get_slot(k)) is not None and s.running}
+            lost = sorted(owed - (runs - _not_typed(state, [*runs])))
+            await end.counts([await remote_ended.turn_of(state, end.chats, key) for key in lost])
+        resp = await _pause(state, root, end)
+    if resp.status != 200 or not crew_pause.root_paused(root):
+        raise RuntimeError("the Bot is not paused, or not all that Resume owes is stored")
+
+
+async def _say(state: Any, root: str, role: str, cls: str, text: str, meta: dict[str, Any]) -> None:
+    """Write a row in the chat *root*. One of a credential's end is written once, whoever asks
+    again, and raises while it is not in the chat's file."""
+    from kiro_crew.dashboard.state import append_and_surface
+
+    if (slot := state.get_slot(root)) is None:
+        return
+    if end := meta.get("end"):
+        await remote_ended.read_rows(state, [root])
+        told = [row["meta"] for row in slot.messages if (row.get("meta") or {}).get("end") == end]
+        if any(("dropped" in one) is ("dropped" in meta) for one in told):
+            role = ""
+    if role:
+        await asyncio.to_thread(append_and_surface, state, slot, role, text, cls, meta=meta)
+    if end and not await asyncio.to_thread(state.flush_slot_now, slot):
+        raise OSError("the chat's file does not hold the notice yet")
+
+
+async def say_dropped(
+    state: Any, root: str, count: int, items: list[dict[str, str]], cause: dict[str, str] | None
+) -> None:
+    """Write in the chat *root* that *count* pieces of its work were dropped, *items* of them by
+    name: with the end of a credential (*cause*), or at Resume (``None``). A card row, which the
+    Bot's own chat draws and no turn is read from."""
+    if count:
+        from kiro_crew.dashboard.chat_cards import ROLE_CARD
+
+        meta = {"kind": CREW_PAUSED_NOTICE_KIND, "stopped": 0, "bot": True, "dropped": count}
+        meta |= {"items": items, **({"at_resume": True} if cause is None else cause)}
+        words = _DROPPED_LATE_NOTICE_TEXT if cause is None else _DROPPED_NOTICE_TEXT
+        await _say(state, root, ROLE_CARD, "msg msg-card", words.format(n=count), meta)
+
+
+def _not_typed(state: Any, keys: list[str]) -> set[str]:
+    """Of *keys*, those whose running turn the owner did not type, or nobody can say."""
+    return {k for k in keys if not remote_woken.owner_typed(state.get_slot(k))}
 
 
 def _job_wakes(state: Any, keys: list[str]) -> set[str]:
@@ -129,6 +208,24 @@ def _job_wakes(state: Any, keys: list[str]) -> set[str]:
     from kiro_crew.dashboard.background_tasks import may_wake
 
     return {k for k in keys if (slot := state.get_slot(k)) is not None and may_wake(state, slot)}
+
+
+def _already_stopped(state: Any, keys: list[str], rows: list[dict[str, Any]]) -> set[str]:
+    """Of *keys*, those of *rows* whose turn a person's own Stop is ending: held, but owed no Continue.
+
+    On the others a Stop's mark names an earlier turn, so it is dropped before the record.
+    Not where only a background job runs: a Stop of its last turn stands, and the record
+    keeps it (``crew_pause``'s ``ended``), so Resume all does not continue that session."""
+    ended = set()
+    turns = {str(row.get("key")) for row in rows if crew_pause_jobs.turn_runs(row)}
+    for key in keys:
+        if key not in turns or (slot := state.get_slot(key)) is None:
+            continue
+        if crew_pause.stopping(slot):
+            ended.add(key)
+        else:
+            crew_pause.forget_stop(slot)
+    return ended
 
 
 async def _stop_reading_wake(state: Any, key: str) -> tuple[bool, bool]:
@@ -150,24 +247,37 @@ async def _stop_reading_wake(state: Any, key: str) -> tuple[bool, bool]:
     return stopped, slot_asks_nobody(slot)
 
 
-async def _pause(request: web.Request) -> web.Response:
-    state = request.app["state"]
-    root = request.match_info.get("slot", "")
+async def _pause(state: Any, root: str, end: _Ended | None = None) -> web.Response:
+    """*end* is given when a remote credential ended. Resume all then continues no turn or job
+    that nobody can say the owner typed (*void*: their sessions)."""
+    void: set[str] = set()
+
+    def _crew(rows: list[dict[str, Any]]) -> list[Mapping[str, Any]]:
+        chats = [root] if end is None else end.chats
+        live = {row.get("key"): row for row in rows}
+        # A chat the Bot had is held too: a move that was cut in two leaves the Bot in it.
+        had = [live.get(chat, {"key": chat}) for chat in chats[1:]]
+        return had + [row for chat in chats for row in _tree_workers(rows, chat)]
+
     rows = await _stamped_rows(state)
     kind, root_row = _live_root(rows, root)
-    if kind not in _PAUSABLE_KINDS or root_row is None:
+    if end is not None and not kind:
+        kind, root_row = ROOT_KIND_MATE, None  # its chat is closed
+    elif kind not in _PAUSABLE_KINDS or root_row is None:
         return _not_root()
     bot = kind == ROOT_KIND_MATE
-    members = _tree_workers(rows, root)
+    members = _crew(rows)
     tree = [str(row.get("key")) for row in members]
-    targets = [
-        str(row.get("key")) for row in members if _is_running(row) and not _waits_on_person(row)
-    ]
+
+    def _stops(row: Mapping[str, Any]) -> bool:
+        return crew_pause_jobs.pause_stops(state, row, state.get_slot(str(row.get("key"))))
+
+    targets = [str(row.get("key")) for row in members if _stops(row)]
     # The root is held for the whole pause; it is continued on resume only when
-    # the pause stopped a turn of its own.
+    # the pause stopped a turn or a background job of its own.
     # A root waiting on the person (an approval, a question card) is left as it
     # is, like a member in that state: stopping it would cancel the wait.
-    own = [root] if _is_running(root_row) and not _waits_on_person(root_row) else []
+    own = [root] if root_row is not None and _stops(root_row) else []
     # What an earlier Pause all already owes Resume all: a stop below that finds
     # such a turn gone (it ended during the write) must not erase that obligation.
     await crew_pause.ensure_loaded()
@@ -175,27 +285,42 @@ async def _pause(request: web.Request) -> web.Response:
     # Recorded BEFORE the stops: a stopped turn's own end must already find its
     # queue held, or it would start the next queued message on its way out.
     wakes = _job_wakes(state, own + targets)
+    ended = _already_stopped(state, own + targets, rows)
+    if end is not None:
+        ended |= _not_typed(state, own + targets)
     await asyncio.to_thread(
-        crew_pause.pause, root, tree, [k for k in own + targets if k not in wakes]
+        crew_pause.pause,
+        root,
+        tree,
+        [k for k in own + targets if k not in wakes | ended],
+        ended,
+        **({} if end is None else {"owner_only": True}),
     )
     asked = [*own, *targets]
     # Read again now the hold is published: a turn that started during the write
     # (a patrol wake, a send) is stopped too, and a member created meanwhile is held.
     rows = await _stamped_rows(state)
-    late_members = _tree_workers(rows, root)
+    late_members = _crew(rows)
     _kind, late_root = _live_root(rows, root)
     late = [
         str(row.get("key"))
         for row in [*late_members, *([late_root] if late_root is not None else [])]
-        if str(row.get("key")) not in asked and _is_running(row) and not _waits_on_person(row)
+        if str(row.get("key")) not in asked and _stops(row)
     ]
     late_tree = [str(row.get("key")) for row in late_members]
     saved = True
     if late or set(late_tree) - set(tree):
         try:
             late_wakes = _job_wakes(state, late)
+            ended |= _already_stopped(state, late, rows)
+            if end is not None:
+                ended |= _not_typed(state, late)
             await asyncio.to_thread(
-                crew_pause.pause, root, late_tree, [k for k in late if k not in late_wakes]
+                crew_pause.pause,
+                root,
+                late_tree,
+                [k for k in late if k not in late_wakes | ended],
+                ended & set(late),
             )
             wakes |= late_wakes
         except OSError:
@@ -209,12 +334,44 @@ async def _pause(request: web.Request) -> web.Response:
     #: Typed turns whose early write failed: written again once the stops settled.
     unwritten: list[str] = []
 
+    from kiro_crew.dashboard.chat_runner import _keep_retry_past_pause
+
     async def _stop_and_record(key: str) -> tuple[bool, bool]:
+        """Stop *key*'s turn and jobs: whether Resume all owes it a Continue, and whether
+        all of it stopped."""
+        slot = state.get_slot(key)
+        if end is not None and slot is not None and (slot.running or slot.linked_turn_running):
+            if not crew_pause.stopping(slot) and not remote_woken.owner_typed(slot):
+                await end.counts([await remote_ended.turn_of(state, end.chats, key)])
+        # Read again with no await before the stop: the turn a person's Stop was ending
+        # may have made way for a queued one, which that Stop did not name.
+        slot = state.get_slot(key)
+        named = slot is not None and crew_pause.stopping(slot)
+        if slot is not None and not named:
+            crew_pause.forget_stop(slot)
+            if end is not None and not remote_woken.owner_typed(slot):
+                # As if a person had stopped it, whatever the record said of an earlier turn.
+                crew_pause.note_stop(slot)
+                named = True
+                void.add(key)
         ok, wake = await _stop_reading_wake(state, key)
-        if ok and not wake and key in wakes:
-            # A Bot's typed turn that stopped, and was not a job wake nor read one:
-            # continued. Recorded as soon as its own stop returns, not after every
-            # other stop, and shielded so a cancelled request still writes it.
+        if key in void:
+            await crew_pause.save_stops(slot)
+        await _record(key, slot, ok, wake, named)
+        refused = not ok and slot is not None and (slot.running or slot.linked_turn_running)
+        job_stopped, job_runs = await crew_pause_jobs.stop_jobs(state, slot)
+        if job_stopped and not ok:
+            ok = True
+            await _record(key, slot, ok, wake, named)
+        return ok, ok and not job_runs and not refused
+
+    async def _record(key: str, slot: Any, ok: bool, wake: bool, named: bool) -> None:
+        stopped_since = (crew_pause.record(root) or {}).get("ended") or []
+        if ok and not wake and not named and key in {*wakes, *ended, *stopped_since}:
+            # A Bot's typed turn that stopped, and was not a job wake nor read one, or
+            # the queued turn above: continued. Recorded as soon as its own stop returns,
+            # not after every other stop, and shielded so a cancelled request still
+            # writes it.
             # shortcut: a restart before this write still loses its Continue; closing
             # that needs the wake reading (``bt.STORE``, memory only) kept on disk.
             try:
@@ -222,14 +379,17 @@ async def _pause(request: web.Request) -> web.Response:
             except OSError:
                 # Tried again below, once ``settle_stopped`` may have freed room.
                 unwritten.append(key)
-        return ok, wake
+        elif ok and wake and not named and not crew_pause.stop_pressed(slot):
+            _keep_retry_past_pause(state, slot)
 
     results = await asyncio.gather(*(_stop_and_record(key) for key in asked))
-    really = [key for key, (ok, _wake) in zip(asked, results, strict=True) if ok]
-    # Only a turn that stopped is continued on resume. One that kept running (a
+    owed = [key for key, (ok, _all) in zip(asked, results, strict=True) if ok]
+    # A job the engine did not stop goes on: its session is not reported as stopped.
+    really = [key for key, (_ok, all_of_it) in zip(asked, results, strict=True) if all_of_it]
+    # Only what stopped is continued on resume. A turn that kept running (a
     # compaction declined the cancel) stays held when it ends, like the rest.
-    if len(really) != len(asked):
-        await asyncio.to_thread(crew_pause.settle_stopped, root, asked, really, earlier)
+    if len(owed) != len(asked):
+        await asyncio.to_thread(crew_pause.settle_stopped, root, asked, owed, earlier)
     if unwritten:
         try:
             await asyncio.to_thread(crew_pause.pause, root, [], unwritten)
@@ -239,24 +399,20 @@ async def _pause(request: web.Request) -> web.Response:
                 "crew pause: could not record the typed turns of %s", root, exc_info=True
             )
             settled = False
+            for key in unwritten if end is not None else ():
+                # Owed in memory until a write takes it: this pause is asked for again.
+                await asyncio.to_thread(crew_pause.owe_turn, key, owner=True)
     workers_stopped = [key for key in really if key != root]
-    slot = state.get_slot(root)
-    if slot is not None:
-        from kiro_crew.dashboard.state import append_and_surface
-
-        await asyncio.to_thread(
-            append_and_surface,
-            state,
-            slot,
-            "notice",
-            (_BOT_NOTICE_TEXT if bot else _NOTICE_TEXT).format(n=len(workers_stopped)),
-            "msg msg-info",
-            meta={
-                "kind": CREW_PAUSED_NOTICE_KIND,
-                "stopped": len(workers_stopped),
-                **({"bot": True} if bot else {}),
-            },
-        )
+    text = _BOT_NOTICE_TEXT if bot else _NOTICE_TEXT
+    meta = {
+        "kind": CREW_PAUSED_NOTICE_KIND,
+        "stopped": len(workers_stopped),
+        **({"bot": True} if bot else {}),
+    }
+    if end is not None:
+        text = _CREDENTIAL_NOTICE_TEXT
+        meta |= {"credential_ended": True, **end.cause}
+    await _say(state, root, "notice", "msg msg-info", text.format(n=len(workers_stopped)), meta)
     state.push_slots_update()
     # The root too: a Bot's own turn a compaction kept running is still finishing.
     not_stopped = [key for key in [*own, *targets, *late] if key not in really]
@@ -296,6 +452,16 @@ def _queue_is_restored(slot: Any) -> bool:
     return bool(queue) and all(entry.get(RESTORED_QUEUE_KEY) for entry in queue)
 
 
+def runs_queued(slot: Any, *, stopped: bool, cards_wait: bool) -> bool:
+    """Whether what waits in *slot*'s queue runs as its hold is lifted, by Resume all or by its
+    own Continue. Of a queue wholly from disk, a member the pause *stopped* sends its first card,
+    unless its *cards_wait* (``crew_pause.cards_wait``), and any member one marked chosen."""
+    from kiro_crew.dashboard.slot_queue_repository import RESTORED_SEND_CHOSEN_KEY
+
+    restored = _queue_is_restored(slot) and not slot._queue[0].get(RESTORED_SEND_CHOSEN_KEY)
+    return bool(slot.queue_depth) and ((stopped and not cards_wait) or not restored)
+
+
 async def memory_ready_for_drain(state: Any) -> bool:
     """Wait a turn's own grace for memory preparation; ``False`` when it is still not ready.
 
@@ -324,6 +490,19 @@ async def memory_ready_for_drain(state: Any) -> bool:
     except MemoryStartupUnavailable:
         return False
     return True
+
+
+async def continues_first(state: Any, slot: Any) -> bool:
+    """Whether the turn a pause stopped on *slot* is continued before its queue runs.
+
+    A pause that lands while that turn's retry waits for the old session's teardown
+    revokes the retry as any Stop does, so the retry is dropped here: left at the head,
+    the drain would drop it and start what queued behind it instead of the stopped turn.
+    """
+    from kiro_crew.dashboard import chat_runner
+
+    await chat_runner._drop_revoked_replays(state, slot)
+    return not _queue_is_restored(slot) and crew_pause.only_automatic_queued(slot)
 
 
 async def drain_held_queue(state: Any, slot: Any, *, send_restored: bool = False) -> str:
@@ -386,7 +565,7 @@ _SETTLE_TRIES = 25
 _SETTLE_STEP_SECS = 0.2
 
 
-def _rearm_withheld_synthesis(state: Any, slot: Any) -> None:
+def rearm_withheld_synthesis(state: Any, slot: Any) -> None:
     """Re-ask a sub-agent synthesis the pause withheld, for an idle session.
 
     While paused the synthesis stays armed, and the recheck that found it held
@@ -402,6 +581,17 @@ def _rearm_withheld_synthesis(state: Any, slot: Any) -> None:
     chat_runner._arm_synthesis_recheck(state, slot)
 
 
+_STOPPED_CODE = "stopped_by_person"
+
+
+def _refuse_stopped(slot: Any) -> None:
+    """Continue's last check: a Stop pressed while it was prepared wins."""
+    from kiro_crew.dashboard.chat_handlers import SlotContinueRefusal
+
+    if crew_pause.stop_pressed(slot):
+        raise SlotContinueRefusal("the turn was stopped", _STOPPED_CODE)
+
+
 async def _hand_back(
     state: Any, key: str, *, stopped: bool = True, started: int | None = None
 ) -> str:
@@ -415,11 +605,16 @@ async def _hand_back(
     before the hold lifted: a turn this slot started since carries the thread
     on, so it gets no Continue and is not held again while it runs. A dispatch
     that ends before its turn starts does not count.
+
+    The stopped turn goes before a queue that holds nothing a person sent; those
+    entries follow it. A person's queued words run first and carry the thread on. A
+    person's Stop on the session meanwhile ends the obligation, as if the pause had
+    not stopped it.
     """
     from kiro_crew.dashboard import chat_handlers
     from kiro_crew.dashboard.state import load_window_off_loop
 
-    slot = state.get_slot(key)
+    slot, cards_wait = state.get_slot(key), crew_pause.cards_wait(key)
     if slot is None:
         return "closed"
     # A stopped turn may still be tearing down: give it a short while to settle,
@@ -428,6 +623,10 @@ async def _hand_back(
         if not (slot.running or slot.linked_turn_running):
             break
         await asyncio.sleep(_SETTLE_STEP_SECS)
+    if stopped and crew_pause.stop_pressed(slot):
+        if slot.running or slot.linked_turn_running:
+            return "idle"  # its own end drains the queue
+        stopped = False
     if started is not None and slot._turns_started != started:
         return "drained"
     if slot.running or slot.linked_turn_running:
@@ -441,22 +640,29 @@ async def _hand_back(
     if state.get_slot(key) is not slot:
         return "closed"
     try:
-        if slot.queue_depth and (stopped or not _queue_is_restored(slot)):
-            # What queued while paused runs first; it carries the thread on.
-            # A member the pause stopped sends its first restored card too.
+        continue_first = stopped and await continues_first(state, slot)
+        if runs_queued(slot, stopped=stopped, cards_wait=cards_wait) and not continue_first:
+            # What the person queued while paused runs first; it carries the thread on.
             outcome = await drain_held_queue(state, slot, send_restored=stopped)
             if outcome != "dropped":
                 return outcome
             # The restored card was stale and is gone: the stopped turn is
             # still owed, so Continue it (or stay paused when that is refused).
         if not stopped:
-            _rearm_withheld_synthesis(state, slot)
+            rearm_withheld_synthesis(state, slot)
             return "idle"
         await chat_handlers.continue_slot_turn(
-            state, slot, directive_user_origin=True, allow_restored_queue=True
+            state,
+            slot,
+            directive_user_origin=True,
+            allow_restored_queue=True,
+            past_automatic_queue=True,
+            before_dispatch=partial(_refuse_stopped, slot),
         )
         return "continued"
     except chat_handlers.SlotContinueRefusal as exc:
+        if exc.code == _STOPPED_CODE:
+            return await _hand_back(state, key, stopped=False)
         return exc.code
     except Exception:
         logger.warning("crew resume: continue failed for %s", key, exc_info=True)
@@ -475,7 +681,8 @@ async def api_crew_resume(request: web.Request) -> web.Response:
     root = request.match_info.get("slot", "")
     async with _ROOT_LOCKS.hold(root):
         await crew_pause.ensure_loaded()
-        if crew_pause.record(root) is None:
+        held = crew_pause.record(root)
+        if held is None:
             return await _resume(request)  # not paused: answered there, marking nothing
         # A Bot's job wake meanwhile is cancelled, as while paused (``turn_dispatch_gates``).
         try:
@@ -484,6 +691,7 @@ async def api_crew_resume(request: web.Request) -> web.Response:
         finally:
             # After the mark, which holds them, and however the Resume ended.
             _flush_bot_wakes(request.app["state"], root)
+            _drain_waiting(request.app["state"], {root, *held["tree"], *held["stopped"]})
 
 
 async def _resume(request: web.Request) -> web.Response:
@@ -494,8 +702,12 @@ async def _resume(request: web.Request) -> web.Response:
     held = crew_pause.record(root)
     if kind not in _PAUSABLE_KINDS and held is None:
         return _not_root()
-    if (held or {}).get("stopped") and not await memory_ready_for_drain(state):
-        # A stopped member's card would only park: the pause stays as it is.
+    still = "the work of the ended credential is still being stopped; try again in a moment"
+    if remote_woken.ending(root):
+        return _bad("still_stopping", still, status=503)
+    owed = set((held or {}).get("stopped") or []) - set((held or {}).get("ended") or [])
+    if owed and not await memory_ready_for_drain(state):
+        # An owed member's card would only park: the pause stays as it is.
         return _bad("memory_preparing", "memory is still being prepared; try again", status=503)
     # Read while the hold stands: once it lifts, a stopped turn's own tail may
     # start the next turn before its hand-back looks. Every session the hold
@@ -505,6 +717,12 @@ async def _resume(request: web.Request) -> web.Response:
     started = {
         key: slot._turns_started for key in held_keys if (slot := state.get_slot(key)) is not None
     }
+    # A person's queued words will run in place of a stopped turn's Continue: mark them
+    # while the hold still stands, so their turn is told what the pause cut.
+    for key in owed:
+        pause_cut_note.mark(state.get_slot(key))
+    if (held or {}).get("owner_only") and not await remote_woken.clear(state, root):
+        return _bad("still_stopping", still, status=503)
     dropping = asyncio.ensure_future(asyncio.to_thread(crew_pause.resume, root))
     try:
         record = await asyncio.shield(dropping)
@@ -518,10 +736,11 @@ async def _resume(request: web.Request) -> web.Response:
     # the record itself: after a restart with the root's tab closed, or once a
     # member left the tree, the live stamps do not name them, and their held
     # queues must still drain.
-    stopped = set(record.get("stopped") or [])
+    named = set(record.get("stopped") or [])
+    stopped = named - set(record.get("ended") or [])  # a person stopped those since
     keys = sorted(
         key
-        for key in set(record.get("tree") or []) | stopped
+        for key in set(record.get("tree") or []) | named
         if key != root and state.get_slot(key) is not None
     )
     done: set[str] = set()
@@ -589,6 +808,31 @@ async def _resume(request: web.Request) -> web.Response:
     )
 
 
+def _drain_waiting(state: Any, keys: set[str]) -> None:
+    """Start what waited in the queue of *keys* for the Resume that just ended.
+
+    A session whose stopped turn was continued drains at that turn's end. One whose
+    turn ended before the Resume did, or was stopped by a person, has no turn end left
+    to do it. The drain re-asks every hold, so a session paused again keeps its queue.
+    A sub-agent summary that turn's end held back is asked for again too.
+    """
+    for key in keys:
+        slot = state.get_slot(key)
+        if slot is None or slot.running or slot.linked_turn_running:
+            continue
+        task = asyncio.ensure_future(_start_waiting(state, slot))
+        state._background_tasks.add(task)
+        task.add_done_callback(state._background_tasks.discard)
+
+
+async def _start_waiting(state: Any, slot: Any) -> None:
+    if not _queue_is_restored(slot) and crew_pause.only_automatic_queued(slot):
+        if await drain_held_queue(state, slot) == "drained":
+            return
+    if not crew_pause.holds_slot(slot):
+        rearm_withheld_synthesis(state, slot)
+
+
 def _flush_bot_wakes(state: Any, root: str) -> None:
     """Deliver what waited for a Bot's thread while it was paused or resumed (worker
     reports, app and program wakes).
@@ -599,9 +843,11 @@ def _flush_bot_wakes(state: Any, root: str) -> None:
     slot = state.get_slot(root)
     if slot is None:
         return
-    from kiro_crew.dashboard import mate_thread_wakes
+    from kiro_crew.dashboard import mate_limited_reports, mate_thread_wakes
 
     if mate_thread_wakes.is_crewmate_thread(slot):
+        # A person's Resume asks, as a turn end does, for a batch a usage limit held.
+        mate_limited_reports.ask_flush(state, root, slot)
         mate_thread_wakes.schedule_flush(state, root)
 
 

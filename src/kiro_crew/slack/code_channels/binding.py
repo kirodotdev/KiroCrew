@@ -35,6 +35,7 @@ import asyncio
 import contextlib
 import dataclasses
 import logging
+import sys
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
@@ -46,8 +47,17 @@ logger = logging.getLogger(__name__)
 
 
 def live_config(orch: Any | None = None) -> Any | None:
-    """The gateway's live config (reload-aware), or None when it cannot be read."""
+    """The gateway's live config (reload-aware), or None when it cannot be read.
+
+    What ``slack.handler.slack_cfg`` answers. Before the Slack handler is loaded no
+    orchestrator has given it a config, so its other sources are read here without it.
+    """
     try:
+        if "kiro_crew.slack.handler" not in sys.modules:
+            from kiro_crew.config import KiroCrewConfig, live
+
+            cfg = getattr(orch, "_cfg", None)
+            return cfg if cfg is not None else live.snapshot() or KiroCrewConfig.load()
         from kiro_crew.slack.handler import slack_cfg
 
         return slack_cfg(orch)

@@ -11,6 +11,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.crew_log import emit as crew_log_emit
+from kiro_crew.dashboard import yolo_lineage
 from kiro_crew.dashboard.chat_fork import (
     _FORK_DIRECTION_HEAD,
     ForkResult,
@@ -37,7 +38,10 @@ from kiro_crew.dashboard.session_control_parts.crew_filing import (
     _in_turned_on_crew_tree,
 )
 from kiro_crew.dashboard.session_control_parts.session_create import _record_spawn
-from kiro_crew.dashboard.session_control_parts.session_titles import _clean_new_session_title
+from kiro_crew.dashboard.session_control_parts.session_titles import (
+    _clean_new_session_title,
+    _refuse_key_shaped_title,
+)
 from kiro_crew.dashboard.session_control_parts.target_authorization import (
     _refuse_ineligible_creator,
     _resolve_slot,
@@ -233,10 +237,7 @@ async def fork_session(
         if not await state.read_folders(_exists):
             raise SessionControlError("folder not found", code="folder_not_found")
         # A mate's home takes sessions only from that mate, as in `create_session`.
-        from kiro_crew.dashboard.mate_folders import (
-            MateHomeLockedError,
-            refuse_foreign_home_filing,
-        )
+        from kiro_crew.dashboard.mate_folders import MateHomeLockedError, refuse_foreign_home_filing
 
         try:
             await refuse_foreign_home_filing(state, slot_history_key(caller_slot), folder_id)
@@ -265,6 +266,10 @@ async def fork_session(
     )
     # A fork spends the same budget and counts against the same ceilings as a
     # create: it is a session the caller manufactured, whatever it starts with.
+    session_create._refuse_if_crew_paused(caller_key, live_caller)
+    # A title that is another live session's key would make that key ambiguous.
+    # Checked after every caller gate, so a refused caller cannot probe keys.
+    _refuse_key_shaped_title(state, clean_title)
     if not allow_create(SESSION_CREATE, caller_key):
         raise SessionControlError(
             "too many sessions created recently; retry shortly",
@@ -361,6 +366,9 @@ async def fork_session(
                 )
         if folder_id and not _folder_exists_now():
             raise SessionControlError("folder not found", code="folder_not_found")
+        # Again here: a session holding the title as its key may have opened
+        # during the awaits. The child itself, once minted, is not a collision.
+        _refuse_key_shaped_title(state, clean_title, own=child)
         # The ceilings, re-read here rather than only at entry: two forks in
         # flight could each pass the entry check and both suspend before their
         # mints. The rate budget above is consumed atomically and bounds the
@@ -471,6 +479,7 @@ async def fork_session(
     if not isinstance(result, ForkResult):
         raise _fork_refusal(result)
     child = result.slot
+    yolo_lineage.opened(child)
     if posture.get("profile_seeded"):
         # Seeded now that its record is bound, as a created worker is, so the audit
         # names what it was born with; its first turn on the kit still holds it to
@@ -994,7 +1003,7 @@ async def adopt_target(
                 if previous_parent
                 else ""
             )
-            settled, landed = _tree_append_waiter(slot.key)
+            settled, landed = _tree_append_waiter(state, slot.key)
             # The edge this adoption will add, visible to a concurrent verb's loop guard
             # for as long as the append is in flight. Cleared with the fence by the same
             # future, so a settled or dropped append takes it away.
@@ -1172,7 +1181,7 @@ async def release_target(
             previous_parent_sid = _freshest_sid(
                 state, previous_parent, previous_parent_sid, previous_at_resolve
             )
-            settled, landed = _tree_append_waiter(slot.key)
+            settled, landed = _tree_append_waiter(state, slot.key)
             crew_log_emit.on_session_released(
                 target_sid,
                 slot=slot.key,
@@ -1365,7 +1374,9 @@ def _reaches_through_pending(target: str, start: str, nodes: "dict[str, Any]") -
     return False
 
 
-def _tree_append_waiter(slot: str) -> "tuple[Callable[[bool], None], asyncio.Future[bool]]":
+def _tree_append_waiter(
+    state: "DashboardState", slot: str
+) -> "tuple[Callable[[bool], None], asyncio.Future[bool]]":
     """A ``(on_settled, future)`` pair for one tree append, fencing *slot* until it lands.
 
     The emitter calls ``on_settled`` from the WRITER's thread, so the result is handed
@@ -1383,6 +1394,9 @@ def _tree_append_waiter(slot: str) -> "tuple[Callable[[bool], None], asyncio.Fut
     that would close through the queued edge is caught by :func:`_reaches_through_pending`
     reading that edge, not by fencing the parent -- which would only refuse a manager
     adopting a second child in parallel, a move that forms no cycle.
+
+    Every move of an open session comes through here, so the record of what the chats are
+    told after a crash is written again too: it names each worker's conductor.
     """
     loop = asyncio.get_running_loop()
     future: "asyncio.Future[bool]" = loop.create_future()
@@ -1398,8 +1412,14 @@ def _tree_append_waiter(slot: str) -> "tuple[Callable[[bool], None], asyncio.Fut
         if _tree_pending_slots.get(slot) is future:
             del _tree_pending_slots[slot]
 
+    def _moved(_f: "asyncio.Future[bool]") -> None:
+        from kiro_crew.dashboard import approval_news
+
+        approval_news.note_open_cards(state)
+
     _tree_pending_slots[slot] = future
     future.add_done_callback(_unfence)
+    future.add_done_callback(_moved)
     return _settled, future
 
 

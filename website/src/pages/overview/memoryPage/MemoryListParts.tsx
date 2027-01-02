@@ -116,7 +116,7 @@ export const FacetCheck = memo(function FacetCheck({ label, count, on, warn, hin
 
 /** A rail group's values, at most 16 rows high; past that the group scrolls, with a
  *  fade and a hint at its foot until the last row is in view. */
-export function GroupScroll({ capped, children }: { capped: boolean; children: ReactNode }) {
+export function GroupScroll({ capped, fade = 'from-bg', children }: { capped: boolean; /** The colour behind it. */ fade?: string; children: ReactNode }) {
   const { t } = useTranslation()
   const ref = useRef<HTMLDivElement>(null)
   const [more, setMore] = useState(false)
@@ -131,7 +131,7 @@ export function GroupScroll({ capped, children }: { capped: boolean; children: R
   return <div>
     <div className="relative">
       <div ref={ref} onScroll={check} data-scroll="y" className="max-h-[32rem] overflow-y-auto overscroll-contain" data-testid="facet-group-scroll">{children}</div>
-      {more && <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-bg to-transparent" />}
+      {more && <div aria-hidden="true" className={`pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t ${fade} to-transparent`} />}
     </div>
     {more && <p aria-hidden="true" className="pt-0.5 text-right text-[11px] leading-4 text-muted" data-testid="facet-group-more">{t('memoryPage.scroll_more')}</p>}
   </div>

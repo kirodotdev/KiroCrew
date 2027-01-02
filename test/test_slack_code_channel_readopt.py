@@ -372,6 +372,9 @@ def test_an_adoption_is_remembered_only_by_the_passes_running(world: Any) -> Non
             assert surface.adopted_since_pass(CH) and not surface.adopted_since_pass("C0OTHER")
             with surface.own_pass():
                 assert not surface.adopted_since_pass(CH)  # begun after the adoption
+        # An executor thread holds the context it ran in (and so the pass) until it
+        # takes its next item, which can be after the awaiting caller resumed.
+        await asyncio.get_running_loop().shutdown_default_executor(timeout=default_timeout())
         gc.collect()
         assert set(surface._passes) <= before
         assert CH not in commands._locks and CH not in notices._locks

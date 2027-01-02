@@ -101,6 +101,7 @@ class TestEngineRootTheGatewayRuns:
         assert env_overrides.engine_root_refusal(root, co, tmp_path / "absent-home") == ""
 
     def test_a_root_with_an_empty_launcher_is_refused(self, tmp_path: Path) -> None:
+        """The checkout's resolver reads an empty launcher as no complete engine."""
         from kiro_crew.agent_sdk.kas_bundle import pinned_version
 
         co = _with_python(_ready_worktree(tmp_path, "co"))
@@ -109,7 +110,7 @@ class TestEngineRootTheGatewayRuns:
         launcher.write_text("")
         launcher.chmod(0o755)
         why = env_overrides.engine_root_refusal(str(root), co, tmp_path / "absent-home")
-        assert "empty or unreadable launcher" in why
+        assert "holds no complete engine" in why
 
     def test_a_root_without_a_complete_engine_is_refused(self, tmp_path: Path) -> None:
         from kiro_crew.agent_sdk.kas_bundle import pinned_version

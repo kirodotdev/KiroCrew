@@ -24,6 +24,7 @@ vi.mock('../api/client', () => ({
 }))
 
 import { useTheme, ThemeProvider } from '../hooks/useTheme'
+import { scopeOverridesCss } from '../hooks/themeCss'
 
 interface CorpusCase {
   name: string
@@ -103,7 +104,15 @@ describe('theme CSS parser corpus — runtime scoper column (shared with backend
       seedScopedTheme()
       const marker = /--m:(c\d+)/.exec(c.css)?.[1]
       expect(marker, `corpus case ${c.name} must carry a --m:cN marker`).toBeTruthy()
-      const out = await injectedOverrides(`body{--m:keeper}\n${c.css}`)
+      const sheet = `body{--m:keeper}\n${c.css}`
+      // A sheet the scoper refuses whole (an escaped url name, quote or brace)
+      // injects nothing, so the keeper rule cannot mount; that is a drop too.
+      const whole = scopeOverridesCss(sheet)
+      if (!c.runtimeKeeps && whole.css === '') {
+        expect(whole.dropped).toBeGreaterThan(0)
+        return
+      }
+      const out = await injectedOverrides(sheet)
       expect(out).toContain('keeper')
       if (c.runtimeKeeps) {
         expect(out, `${c.name} should be KEPT by the runtime scoper`).toContain(marker!)

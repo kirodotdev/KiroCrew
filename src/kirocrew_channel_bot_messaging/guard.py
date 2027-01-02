@@ -1,11 +1,12 @@
 """Who is calling, what they may list, and what they may pass.
 
-The Slack server's guard (``kirocrew_channel_kit.guard``) with one more caller
-kind. Three keys, told apart by the bearer key on each HTTP request:
+The Slack server's callers and keys (``kirocrew_channel_kit.guard``), with this
+server's own UI tools and scoped facade. Three keys, told apart by the bearer key on
+each HTTP request:
 
 * a bot's action key: the model tools (send, read, react, list);
-* a bot's events key: ``events_poll`` and ``set_posting``, held by Kiro Crew's
-  channel host, never by the model;
+* a bot's events key: the SEP-3415 ``events/*`` methods and ``set_posting``,
+  held by Kiro Crew's channel host, never by the model;
 * a UI key: the Crew API's own routes (make a channel, add or remove a member,
   post or react as a person, read a channel's status);
 * anything else: nothing.
@@ -27,37 +28,17 @@ from typing import Any
 from mcp.server.context import CallNext, HandlerResult, ServerMiddleware, ServerRequestContext
 from mcp_types import CallToolResult, ListToolsResult, TextContent
 
-#: ``_meta`` key that marks which caller kind a tool is for.
-AUDIENCE = "io.kirocrew/audience"
-AUDIENCE_MODEL = "model"
-AUDIENCE_HARNESS = "harness"
-AUDIENCE_UI = "ui"
+from kirocrew_channel_kit.events import gate as events_gate
 
-
-class Keys:
-    """Bearer key -> (who, audience). For a UI key, *who* is a label only."""
-
-    def __init__(
-        self,
-        action: Mapping[str, str],
-        events: Mapping[str, str],
-        ui: Mapping[str, str] | None = None,
-    ):
-        self._by_key: dict[str, tuple[str, str]] = {}
-        for key, bot in action.items():
-            self._by_key[key] = (bot, AUDIENCE_MODEL)
-        for key, bot in events.items():
-            self._by_key[key] = (bot, AUDIENCE_HARNESS)
-        for key, label in (ui or {}).items():
-            self._by_key[key] = (label, AUDIENCE_UI)
-
-    def lookup(self, headers: Mapping[str, str] | None) -> tuple[str, str] | None:
-        raw = ""
-        if headers is not None:
-            raw = headers.get("authorization") or headers.get("Authorization") or ""
-        key = raw.removeprefix("Bearer ").strip()
-        return self._by_key.get(key) if key else None
-
+# One caller table with the Slack server's: this guard adds only the scoped facade.
+# AUDIENCE_UI is re-exported for ``ui_tools``.
+from kirocrew_channel_kit.guard import (  # noqa: F401
+    AUDIENCE,
+    AUDIENCE_HARNESS,
+    AUDIENCE_MODEL,
+    AUDIENCE_UI,
+    Keys,
+)
 
 #: Set by Kiro Crew's scoped facade (``kiro_crew.channel_host.facade_bridge``).
 ONLY_HEADER = "x-bot-messaging-only"
@@ -91,9 +72,10 @@ class Posting:
 
     Enforced here, at the server's own dispatch, because a bot that reads its action
     key can call this server without Kiro Crew's facade. A bot posts only once the
-    host said so (``set_posting``, harness only, asked of the bot's
-    ``capabilities.messaging`` grant and ``channels`` member), so a host that cannot
-    ask the policy leaves it unable to post.
+    host said so (``set_posting``, harness only). For the built-in server the host
+    asks only that the bot has a chat session; for a ``channel_servers`` entry
+    running this package it asks the bot's ``capabilities.messaging`` grant and
+    ``channels`` member, so a host that cannot ask leaves it unable to post.
 
     *conversation*, when set, asks the policy's posture whether this chat may use
     a conversation; every model tool call that names one is asked, and
@@ -123,9 +105,13 @@ class Guard(ServerMiddleware[Any]):
     async def __call__(
         self, ctx: ServerRequestContext[Any, Any], call_next: CallNext
     ) -> HandlerResult:
+        who = self.keys.lookup(request_headers(ctx))
+        # The Events extension: a bot's events key only (``kirocrew_channel_kit.events``).
+        answer = events_gate(ctx, call_next, who is not None and who[1] == AUDIENCE_HARNESS)
+        if answer is not None:
+            return await answer
         if ctx.method not in ("tools/list", "tools/call"):
             return await call_next(ctx)
-        who = self.keys.lookup(request_headers(ctx))
         if ctx.method == "tools/list":
             result = await call_next(ctx)
             audience = who[1] if who else None

@@ -65,6 +65,7 @@ def env(request, tmp_path: Path):
             "kiro_crew.dashboard.handlers.mcp._GLOBAL_MCP_JSON",
             _unreadable_global(request.param, tmp_path),
         ),
+        patch("kiro_crew.dashboard.handlers.mcp._MCP_LOCK_PATH", tmp_path / "mcp.lock"),
         patch(
             "kiro_crew.dashboard.handlers.agents._installed_agent_config", return_value=agent_cfg
         ),
@@ -111,6 +112,7 @@ def test_batch_sync_still_syncs_the_servers_it_has(env):
 async def test_capability_install_answers_ok(env):
     """The handler that reaches the copy: the package is installed before the sync,
     so a raise there answered 500 for an install that had already happened."""
+    from kiro_crew.dashboard.handlers import mcp
     from kiro_crew.dashboard.handlers.agents import api_capability_mcp_install
     from kiro_crew.platform.interfaces import CapabilityResult
 
@@ -120,7 +122,17 @@ async def test_capability_install_answers_ok(env):
     req = MagicMock()
     req.json = AsyncMock(return_value={"server_id": "slack-mcp"})
     req.app = {"state": MagicMock()}
-    with patch("kiro_crew.dashboard.handlers.agents._capability_manager", return_value=mgr):
+    lock, sync = mcp._get_mcp_lock(), mcp._sync_mcp_to_agent
+
+    def sync_locked(*args):
+        assert not lock._fd.closed
+        return sync(*args)
+
+    with (
+        patch("kiro_crew.dashboard.handlers.agents._capability_manager", return_value=mgr),
+        patch.object(mcp, "_get_mcp_lock", return_value=lock),
+        patch.object(mcp, "_sync_mcp_to_agent", sync_locked),
+    ):
         resp = await api_capability_mcp_install(req)
 
     assert resp.status == 200, resp.text

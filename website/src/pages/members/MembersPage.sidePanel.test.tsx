@@ -47,6 +47,8 @@ beforeEach(() => {
   resetSidePanelCase()
   // A case may hold the channel read pending; every other case wants it answered.
   vi.mocked(api.channelTargets).mockImplementation(() => Promise.resolve([]))
+  // A case may refuse the thread open; `renderPage` sets each case's own answer.
+  vi.mocked(api.memberThread).mockReset()
 })
 
 // Real timers back after every case: the status-strip and bounded-create cases
@@ -620,7 +622,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
       expect(screen.getByTestId('bot-sessions-panel')).toHaveTextContent('Fix login bug')
       expect(screen.queryByTestId('bot-session-view')).toBeNull()
       expect(screen.getAllByTestId('chat-pane-stub').map((p) => p.firstChild?.textContent)).toEqual(['member-oncall'])
-      expect(api.crewWorkerRecap).toHaveBeenCalledWith('member-oncall', 'chat-other')
+      expect(api.crewWorkerRecap).toHaveBeenCalledWith('member-oncall', 'chat-other', expect.any(AbortSignal))
     })
 
     it("a link in one Bot's thread to another Bot's session opens it on that Bot's Sessions tab, in place", async () => {
@@ -1337,8 +1339,9 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     // Artifacts — pinned on the chat page, but this page's standing set is
     // Dashboard + Files —, Subagents, Workflows, Git and the diagnostics group
     // (Logs, Context, Crew log). Terminal, Preview, Side Chat and app tabs
-    // stay reachable from +.
-    expect([...MEMBERS_UNFED_VIEWS].sort()).toEqual(['changes', 'issues', 'links', 'pins', 'summary'])
+    // stay reachable from +. Pins is fed by this page itself (#63176).
+    expect([...MEMBERS_UNFED_VIEWS].sort()).toEqual(['changes', 'issues', 'links', 'summary'])
+    expect(MEMBERS_WITHHELD_VIEWS).not.toContain('pins')
     expect([...MEMBERS_WITHHELD_VIEWS].sort()).toEqual(
       [...MEMBERS_UNFED_VIEWS, 'command-center', 'artifacts', 'subagents', 'workflows', 'git', 'logs', 'context', 'crewlog'].sort(),
     )
@@ -1369,11 +1372,11 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
       { button: 0, ctrlKey: false, pointerType: 'mouse' },
     )
     const menu = await screen.findByRole('menu')
-    for (const name of ['Side Chat', 'Terminal', 'Preview']) {
+    for (const name of ['Side Chat', 'Terminal', 'Preview', 'Pins']) {
       expect(within(menu).getByRole('menuitem', { name })).toBeInTheDocument()
     }
     for (const name of [
-      'Pins', 'Issues', 'Links', 'Summary', 'Artifacts', 'Changes', 'Command Center',
+      'Issues', 'Links', 'Summary', 'Artifacts', 'Changes', 'Command Center',
       'Subagents', 'Workflows', 'Git', 'Logs', 'Context breakdown', 'Crew log',
     ]) {
       expect(within(menu).queryByRole('menuitem', { name })).toBeNull()

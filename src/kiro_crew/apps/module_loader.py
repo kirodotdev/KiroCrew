@@ -6,6 +6,7 @@ namespaced keys to prevent collisions between apps.
 """
 from __future__ import annotations
 
+import asyncio
 import importlib.machinery
 import importlib.util
 import logging
@@ -171,6 +172,23 @@ def _app_namespace_root(app_name: str) -> str:
     return f"_kirocrew_app_{app_name}"
 
 
+def _log_through_kiro_crew(logger_name: str) -> None:
+    """Make the app logger *logger_name* a child of the ``kiro_crew`` logger.
+
+    App code logs under names outside ``kiro_crew``: a module's ``__name__`` is under
+    its ``_kirocrew_app_<name>`` root, and ``ctx.logger`` is ``kirocrew.app.<name>``.
+    Both would inherit the root's WARNING and never reach ``gateway.log`` or the Logs
+    page. As a child of ``kiro_crew`` they follow ``agent.log_level`` and its handlers,
+    the same routing ``platform.discovery._log_through_kiro_crew`` gives an edition
+    companion. A level the app sets on its own logger still wins.
+    """
+    app_logger = logging.getLogger(logger_name)
+    app_logger.parent = logging.getLogger("kiro_crew")
+    # Re-setting the level clears logging's isEnabledFor caches, which still hold
+    # answers computed against the old parent.
+    app_logger.setLevel(app_logger.level)
+
+
 def _module_namespace(app_name: str, dotted_path: str) -> str:
     """Build a unique sys.modules key for an app module."""
     return f"{_app_namespace_root(app_name)}.{dotted_path}"
@@ -180,7 +198,8 @@ def _app_module_keys(app_name: str) -> list[str]:
     """Every sys.modules key owned by this app — the synthetic root included."""
     root = _app_namespace_root(app_name)
     prefix = f"{root}."
-    return [k for k in sys.modules if k == root or k.startswith(prefix)]
+    # Copied first: an import on another thread may add to it meanwhile.
+    return [k for k in list(sys.modules) if k == root or k.startswith(prefix)]
 
 
 def _normalized_dir(path: str | os.PathLike[str]) -> str:
@@ -333,7 +352,7 @@ def _app_module_snapshot(app_name: str) -> dict[str, Any]:
     and leave the overwriting object in place on rollback, diverging from the
     module the first hook's registered handlers came from.
     """
-    return {k: sys.modules[k] for k in _app_module_keys(app_name)}
+    return {k: m for k in _app_module_keys(app_name) if (m := sys.modules.get(k)) is not None}
 
 
 def _rollback_app_modules(app_name: str, keep: dict[str, Any]) -> None:
@@ -425,6 +444,21 @@ def load_app_module(app_name: str, app_dir: Path, module_path: str) -> Callable[
                 f"Module path escapes app directory: {file_path} "
                 f"(resolved to {resolved}, app root is {app_resolved})"
             )
+        # SECURITY: ``data/`` stays writable to sandboxed spawns (``sandbox_app_seal``),
+        # so the gateway never runs a hook or route module that resolves into it. The
+        # check is by file identity, since ``resolve()`` keeps a ``Data`` spelling on a
+        # case-insensitive volume.
+        data = app_resolved / "data"
+        data_stat = data.stat() if data.is_dir() else None
+        if data_stat is not None and any(
+            os.path.samestat(parent.stat(), data_stat)
+            for parent in resolved.parents
+            if parent.is_relative_to(app_resolved) and parent != app_resolved
+        ):
+            raise ImportError(
+                f"Module path is inside the app's writable data directory: {file_path} "
+                f"(resolved to {resolved})"
+            )
     except (OSError, ValueError) as exc:
         raise ImportError(f"Path resolution failed: {exc}") from exc
 
@@ -465,6 +499,8 @@ def load_app_module(app_name: str, app_dir: Path, module_path: str) -> Callable[
     # The dotted key makes __package__ point at a synthetic parent — register the
     # whole ancestor chain so relative imports in the module body can resolve.
     _ensure_namespace_packages(app_name, dotted_path, app_dir)
+    # Before the module body runs, so records logged at import time are routed too.
+    _log_through_kiro_crew(_app_namespace_root(app_name))
 
     module = importlib.util.module_from_spec(spec)
     sys.modules[unique_name] = module
@@ -511,6 +547,24 @@ def load_app_module(app_name: str, app_dir: Path, module_path: str) -> Callable[
         resources=f"{app_name}:{module_path} ({'third_party' if third_party else 'builtin'})",
     )
     return func
+
+
+async def import_off_loop(
+    load: Callable[..., Callable[..., Any]], *args: Any
+) -> Callable[..., Any]:
+    """``load(*args)``, which imports a hook module of an app, on a worker thread.
+
+    An import can take seconds, and apps start while people use the dashboard. A module
+    whose body fails there is run once more on the loop: it may ask for the running loop,
+    or for something else only that thread has.
+    """
+    try:
+        return await asyncio.to_thread(load, *args)
+    except Exception as exc:
+        if isinstance(exc, ImportError) and exc.__cause__ is None:
+            raise  # no such file or callable, or the app may not run: the body did not fail
+        logger.debug("Importing a hook module off the loop failed; trying on it", exc_info=True)
+        return load(*args)
 
 
 def resolve_loaded_callable(app_name: str, module_path: str) -> Callable[..., Any] | None:

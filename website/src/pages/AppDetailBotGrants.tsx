@@ -11,6 +11,7 @@
  * Owner only, like every app setting: `PUT /api/apps/{name}/bot-grants` refuses
  * any other caller, the app's own token included.
  */
+import OwnerOnly from '../components/OwnerOnly'
 import { useEffect, useState } from 'react'
 import { Trans } from 'react-i18next'
 import { Link } from 'react-router-dom'
@@ -157,6 +158,7 @@ export default function AppDetailBotGrants({ appName, declared, crewApi }: { app
           ? i18nT('pages.appDetailPage.bots_pick_hint_made')
           : i18nT('pages.appDetailPage.bots_pick_hint')}</div>
       )}
+      <OwnerOnly action="app_bot_grants.write">
       <div className="mt-2 grid gap-1">
         {pickable.map(bot => {
           const id = `bot-grant-${appName}-${bot.slug}`
@@ -184,6 +186,7 @@ export default function AppDetailBotGrants({ appName, declared, crewApi }: { app
           {saved && <span className="text-[12px] text-ok-text" role="status">{i18nT('pages.appDetailPage.bots_saved')}</span>}
         </div>
       )}
+      </OwnerOnly>
     </Card>
   )
 }

@@ -282,7 +282,9 @@ def test_the_title_is_net_wm_name_then_wm_name(tmp_path: Path) -> None:
     d.set_property(windows[0], "WM_NAME", "STRING", 8, b"fallback")
     d.set_property(windows[1], "WM_NAME", "STRING", 8, "Café".encode("latin-1"))
     d.set_property(windows[2], "_NET_WM_NAME", utf8, 8, b"ab\xffcd")
-    d.set_property(windows[3], "_NET_WM_NAME", utf8, 8, ("x" * 600).encode("ascii"))
+    d.set_property(
+        windows[3], "_NET_WM_NAME", utf8, 8, ("x" * (xwin.MAX_TITLE_CHARS + 90)).encode("ascii")
+    )
     d.set_property(windows[4], "_NET_WM_NAME", utf8, 8, b"")
     d.set_property(windows[4], "WM_NAME", "STRING", 8, b"plain\0junk")
 

@@ -48,7 +48,7 @@ Current status:
 - **Settings command hints are proved against the installed bundle**
   (`.github/scripts/test-windows-installer.ps1`). The bundled interpreter prints
   `kiro_crew.agent._resolve_kirocrew_bin()`, which must equal
-  `<install>\resources\backend-dist\kirocrew-backend\bin\kirocrew.cmd`, and that value
+  `<install>\resources\backend-dist\kirocrew-backend\bin\kirocrew.exe`, and that value
   goes to `config_set_hints_for_launcher`; the PowerShell and cmd prefixes are asserted
   exactly. The script then resets `skills.extra_paths` through the bundled CLI before each of
   three runs (Windows PowerShell 5.1, PowerShell 7, and a `.cmd` driver under `cmd /s /c`)
@@ -63,7 +63,12 @@ Current status:
   `perMachine` is false, so the installer offers an install-mode page whose
   default is a per-user install into a directory named from the product name,
   with no UAC prompt. Choosing "for all users" on that page opts into an
-  elevated install under Program Files instead. The restored native flow does
+  elevated install under Program Files instead, which takes the place of your own
+  install: that one is uninstalled, its shortcuts included. This is done without
+  administrator rights, because any program of yours can write into that folder. A Setup
+  that you start as an administrator has no way to do that. It leaves your own install
+  where it is, and says so, as it does when the uninstall did not work. Each of the two
+  then updates itself. The restored native flow does
   not expose the former custom destination, desktop-shortcut, or start-with-
   Windows controls. The per-user default is what
   keeps a nightly install (`KiroCrew Nightly`) side by side with a stable one
@@ -79,16 +84,88 @@ Current status:
   missing even though its `.exe` is untouched. Either mode leaves
   the Kiro Crew home alone (`deleteAppDataOnUninstall` stays false, and
   `~/.kiro/crew` is outside the install directory).
-- **Auto-updates stay visible without becoming interactive** — after the app
-  stops its local gateway and closes, the update path skips Welcome, install
-  scope, and Finish, but leaves the native NSIS extraction page on screen with
-  real progress. At 100% it closes automatically. After a plain quit the app
-  stays closed; after a restart (Restart now, or a scheduled overnight update)
-  the installer reopens it. A persistent message on that progress page warns
-  that the handoff can take several minutes. New clients call `quitAndInstall`
-  with `isSilent=false` so NSIS is visible; the installer also converts a legacy
-  `/S --updated` launch back to this same visible path, which covers the first
-  upgrade from clients that predate the change.
+- **An update is unpacked beside the running app and switched in when you quit.**
+  After the download the app starts the same installer in the background with
+  `--prepare`. It unpacks the new version into a folder of its own inside the
+  install folder (`.0` to `.9`), has Windows write all of it to the disk, counts the
+  files, checks that the app, the gateway's Python, its launcher and the archives of its
+  modules are among them, and lets the new version's own programs open what its first
+  start needs, so that Windows Defender is done with them. Settings → About says
+  "Preparing the update." meanwhile, and only then offers the restart. Restart now, or
+  your next quit, runs the installer a second time: it renames the old version out of the
+  way and the new one into place, which takes about a tenth of a second, and shows no
+  window. On a 4-processor machine with Defender on,
+  the first session row is back about 10 seconds after Restart now. Five minutes after
+  its start the new version deletes the old one. If you shut Windows down or sign out with
+  the app open, the update is not installed, nothing opens by itself at the next sign-in,
+  and what was unpacked serves the next day.
+- **After a quit that puts in an update the app opens again by itself.** It comes back
+  behind the other windows and does not take the keyboard; a window that was maximized is
+  that again once you go to it. After Restart now it comes back in front, and also when you
+  open the app while the update goes in. A quit without an update leaves the app closed. So
+  does a run of Setup that you start yourself, which offers to open the app at its end.
+- **What still shows the installer's progress window.** An install for all users, the
+  first update from a release that could not prepare one, and a quit while an update
+  is still being unpacked: the installer then unpacks first, or waits for the rest,
+  which takes about a minute, while the old version stays in place. It waits at most five
+  minutes. After that you keep the old version, and a box says that it was not updated.
+  The window asks nothing, closes by itself, and the app opens. Before it updates an
+  install for all users, Windows can ask for an administrator's consent. Without that the
+  version you have stays, and the app stays closed until you open it. A folder of your own
+  choice, outside `Programs` and `Program Files`, takes longer, because Defender scans
+  there while the files are written.
+- **An update downloads only what differs from the installer before it**, which is kept
+  as `%LOCALAPPDATA%\<package-name>-updater\installer.exe`. The installer puts itself
+  there, except for all users: with administrator rights it writes nothing into a folder
+  that a person can fill with links, and the app keeps the file after each download. So
+  only the first update after an install for all users is downloaded whole (about 370 MB).
+- **You can open the app again while an update is unpacked.** The version you had
+  opens, and the installer leaves it alone. The new one goes in at your next quit,
+  within a second or two. An install for all users is unpacked again then.
+- **An update that cannot go in leaves the version you have.** If another program
+  holds a file of the install open, the installer tries for 10 seconds, puts
+  everything back each time, and opens the old version again, after a plain quit behind the
+  other windows; About then says that the update did not install. Programs of the app that
+  have ended but not yet closed their files, as on a computer whose processors are all
+  busy, are given the processor for that. A shell that works inside the install folder does
+  not stop an update. When the next quit's update cannot go in either, the app stays closed,
+  so that you can always quit it. Then, and in an update with a progress window, a box says
+  for half a minute why it did not go in and what you
+  can do. If the installer is ended half way, run it
+  again: it always puts a whole version in place. The new version is written to the disk
+  before it takes the place of the old one, so a power cut after that leaves an app that
+  starts. What the installer did is in
+  `%LOCALAPPDATA%\kirocrew-desktop-updater\install.log` (an install for all users
+  writes no log).
+- **An update needs about 2 GB of free disk space**, because the old and the new
+  version are both there for a while. Leftovers of an interrupted update are deleted
+  first when it is short. With less, About says so while the app runs, and nothing is
+  installed. The first update from a release that cannot prepare one finds out only
+  after the quit: the installer then says how much is needed and how much is free. The
+  version you have stays, and opens again.
+- **An install folder can be at most 81 characters long.** That is
+  `%LOCALAPPDATA%\Programs\KiroCrew Nightly` with a profile folder name of 32
+  characters. In a longer one the installer unpacks nothing, because Windows would
+  refuse the longest file names. It says so when you run it, and after the quit when
+  it is an update. The way out is to uninstall Kiro Crew and install it again, which puts
+  it into the default folder and keeps your sessions and settings. Where the default
+  folder is the one that is too long, install it for all users. The build keeps every packed path within what is left
+  (`packaging/check_windows_path_budget.py`).
+- **The installer takes over only a folder that is its own.** An update moves
+  everything in the install folder out and deletes it. So when the folder you name
+  with `/D=` holds something else, the app goes into a `KiroCrew` folder below it,
+  for one person and for all users. What makes a folder the app's own is the file
+  `LICENSE.electron.txt` together with the folder `resources\backend-dist\kirocrew-backend`,
+  in it or in one of `.0` to `.9`. Another app made with Electron has only the first. The
+  files that stay when you delete or uninstall the app while its gateway runs do not make it
+  one, nor does an uninstaller. A
+  registered install stays where it is, unless you have deleted the app from its folder
+  and keep files of your own there.
+- **The app does not update an install that something else manages.** That is one with
+  an `EXTERNALLY-MANAGED` marker in its `resources` folder. The installer changes nothing
+  there when the app starts it: `--updated` ends with exit code 2, `--prepare` with 3.
+  When you or your packager runs Setup, also with `/S`, it installs there. The marker
+  goes with the version it lies in, so a packager puts it back afterwards.
 - **Guided Kiro Crew artwork** — the welcome and finish pages use the existing
   Kiro Crew logo and ghost family in the native NSIS sidebar, and intermediate
   pages retain a compact branded header. Buttons, progress, install-mode copy,
@@ -100,58 +177,20 @@ Current status:
   Windows' client-area animation setting. The fade contains no timer-driven
   bitmap swap or UI-thread sleep, so extraction keeps the native progress path;
   CI performs a real silent first install, records its duration, and fails if
-  it exceeds 2 minutes. The auto-update path remains visible.
-- **Single-pass payload publication** — the differential-aware updater still
-  verifies and fully extracts its 7z payload into a staging directory before it
-  changes the installation. On the normal same-volume per-user Windows layout,
-  the installer then renames Electron's large `resources` and `locales`
-  directories into place instead of asking Defender and the filesystem to
-  process thousands of Python files in a second copy pass. Per-machine installs
-  retain electron-builder's original `CopyFiles` path so the payload inherits
-  the Program Files ACL. A cross-volume temporary directory, occupied
-  destination, or failed rename also falls back to that copy path and its
-  bounded retry prompts. The build-time patch is
-  pinned to the installed app-builder-lib version and fails closed if its NSIS
-  template changes, so an upgrade cannot silently remove that fallback.
-- **An update never meets a file the old uninstaller cannot move** — an update
-  runs the previous version's uninstaller, which moves every installed file into
-  `%TEMP%\nsXXXX.tmp\old-install`, a path about 11 characters longer than the
-  installed one; it also cannot move a file whose installed path passes 259
-  characters, which in an install folder nested a few levels deep
-  (`...\Programs\KiroCrew\KiroCrew\...`) is the longer of the two. Before it
-  runs, `KiroClearUnmovableFiles` in `website/electron/build/installer.nsh`
-  measures every installed file by the longer of the two, and tests and deletes
-  it through the extended-length (`\\?\`) form, which reaches past that
-  limit. A too-deep bytecode cache (a `.pyc` in `__pycache__`) is deleted,
-  since Python compiles the module from its source, and so is a too-deep file of
-  the bundled engine's Node distribution (`resources\backend-dist\kas\<version>\node`),
-  since the engine runs only its `node.exe` (never deleted, nor the `LICENSE`
-  beside it). Any other too-deep file stops
-  the installer with exit code 2 before anything moves, naming the file: the
-  installed version keeps working, and uninstalling then installing again (which
-  keeps your sessions and settings) gets the update, except in a folder nested
-  five or more levels deep (see below). The release build also drops
-  over-budget caches and fails on any other over-budget file
-  (`packaging/check_windows_path_budget.py --prune-caches`), and measures the
-  staged engine the same way; a file also counts as over budget when its
-  directory is. The budget leaves room for a profile folder name of up to 32
-  characters in `%TEMP%`. An install of an earlier release that ships the
-  sketch-pad fonts keeps them deeper, so its first update with a name of 27
-  characters or more still stops as above, and so does one installed five or
-  more folders deep. There, uninstalling leaves those long-path files behind and
-  the next install would go one folder deeper, so after uninstalling delete what
-  is left of `%LOCALAPPDATA%\Programs\KiroCrew` (`rd /s /q
-  "\\?\%LOCALAPPDATA%\Programs\KiroCrew"` reaches the long paths), then install.
+  it exceeds 200 seconds.
 - **Uninstall removes the app and its caches, and keeps your data.** Removed:
   the install directory, the Start Menu shortcut, the uninstall registry key,
-  and any “start with Windows” Run entry left by an earlier custom installer,
-  and — via the `customUnInstall` macro in `website/electron/build/installer.nsh`
+  any “start with Windows” Run entry left by an earlier custom installer,
+  the `kirocrew://` link handler when it starts this install (one that another
+  channel holds stays), and — via the `customUnInstall` macro in `website/electron/build/installer.nsh`
   — this channel's electron-updater cache under
   `%LOCALAPPDATA%\<package-name>-updater`, which holds a full installer payload
-  (~200MB) that nothing else would ever reclaim. Two things scope that removal.
-  It is guarded on `isUpdated`, because an auto-update runs the same uninstaller
-  and the cache is what the next update diffs against to avoid re-downloading the
-  whole installer. And the path is **per channel**: stable resolves
+  (about 370 MB) that nothing else would ever reclaim. An install for all users keeps that
+  cache, because its uninstaller runs with administrator rights and deletes nothing in
+  a folder that a person can fill with links. Two things scope the removal.
+  It is guarded on `isUpdated`, because an installer of an earlier release runs the
+  same uninstaller during an update, and the cache is what the next update diffs
+  against to avoid re-downloading the whole installer. And the path is **per channel**: stable resolves
   `kirocrew-desktop-updater`, nightly `kirocrew-desktop-nightly-updater`
   (`build-desktop.sh` overrides `extraMetadata.name`), so uninstalling one
   channel cannot touch the other's pending download or window state. An install
@@ -176,9 +215,13 @@ Current status:
   controls remain on the right.
 - **Precompiled Windows gateway startup** — packaging traces the real
   `kiro_crew.cli_server` import after pruning and ships hash-based (unchecked) bytecode for
-  that import closure beside its sources. It also traces the MCP stub
+  that import closure beside its sources, most of both in two archives
+  ([desktop-app: Windows: packed](../build/desktop-app.md)), because every single file costs
+  an install and an update time. It also traces the MCP stub
   (`kiro_crew.mcp_gateway.stub`), whose modules the gateway never imports, so a
   stub start on a per-machine install the user cannot write to compiles nothing.
+  The gateway itself reads its modules from one file, the boot image the build
+  puts beside them, so a start does not open thousands of small files.
   Windows consumes those caches directly,
   avoiding the thousand-file cache-population burst that otherwise overlaps
   Defender's post-install scanning. Linux consumes the checked-hash caches it
@@ -214,13 +257,13 @@ Current status:
   wrote, that the bundled CLI runs, that the staged KAS engine root is in the
   installed tree and the installed `kirocrew kas status` reports it `(built
   into the app)` when `KIROCREW_BUNDLED_KAS_DIR` names it, that the installed
-  gateway answers `/api/health`, and that a silent uninstall removes the
+  gateway answers `/api/ready`, and that a silent uninstall removes the
   registration, the install-info key and the tree. `build-windows.yml` is `workflow_call`-only from `nightly.yml` and
   `release.yml` plus a `workflow_dispatch` packaging probe, so this leg costs a
   PR nothing and a packaging change that only breaks a real install is caught by
   the next nightly — or before merge by dispatching that probe. There is **no
   `PATH` edit to check**: the installer makes none, so the CLI is exercised at
-  `resources\backend-dist\kirocrew-backend\bin\kirocrew.cmd` rather than by name.
+  `resources\backend-dist\kirocrew-backend\bin\kirocrew.exe` rather than by name.
 - **The fail-closed sandbox opt-in contract IS checked per PR.**
   `test/test_windows_fail_closed_optin.py` runs on `windows-latest` in the
   `backend-test-windows` shards and again in a dedicated
@@ -242,8 +285,8 @@ The source install below remains the fully supported path.
 |------|-----|--------|
 | **Git for Windows** | clone the repo | https://git-scm.com/download/win |
 | **kiro-cli** | the agent backend (ACP); it also relays the default KAS harness; install and sign in separately | https://kiro.dev/cli/ |
-| **Python 3.12-3.13** | the venv runtime. `python_requires` is `>=3.12` and 3.13 is in the supported range, but **3.12 is the tested Windows runtime** (it is what the Windows CI shard runs, and numpy 1.x ships no 3.13 Windows wheel) | https://python.org (install user-scoped), or `winget install Python.Python.3.12`. On a Windows on ARM PC that command installs the native ARM64 build, for which no vector memory library, whisper wheel or decoder is built (see [Per-feature status](#per-feature-status-on-windows)) |
-| **Node.js 22.12+** | required by `make.ps1 build` to build and stage the React dashboard; installed desktop/wheel artifacts already contain the bundle | `winget install OpenJS.NodeJS.LTS` |
+| **Python 3.12-3.13** | the venv runtime. `python_requires` is `>=3.12` and 3.13 is in the supported range, but **3.12 is the tested Windows runtime** (it is what the Windows CI shard runs, and numpy 1.x ships no 3.13 Windows wheel) | https://python.org (install user-scoped), or `winget install --source winget Python.Python.3.12`. On a Windows on ARM PC that command installs the native ARM64 build, for which no vector memory library, whisper wheel or decoder is built (see [Per-feature status](#per-feature-status-on-windows)) |
+| **Node.js 22.12+** | required by `make.ps1 build` to build and stage the React dashboard; installed desktop/wheel artifacts already contain the bundle | `winget install --source winget OpenJS.NodeJS.LTS` |
 
 No admin is required — everything installs user-scoped under `%USERPROFILE%`.
 
@@ -340,10 +383,12 @@ gateway can't find the built-in `kirocrew-cron` / `kirocrew-core` MCP servers,
 that dir is appended to the MCP spawn `PATH` automatically
 (`env.augmented_path`), and the managed-server invocation falls back to
 `python -m kiro_crew <sub>` when the `kirocrew.exe` wrapper isn't resolvable.
-In the desktop bundle the relocatable `bin\kirocrew.cmd` shim is preferred
-over `Scripts\kirocrew.exe` (whose embedded interpreter path names the build
-machine) and is unwrapped to `<root>\python.exe -P -s -m kiro_crew <sub>` when
-spawned.
+In the desktop bundle `bin\kirocrew.exe` comes first, then the `bin\kirocrew.cmd`
+shim. Both are preferred over `Scripts\kirocrew.exe` (whose embedded interpreter
+path names the build machine) and are unwrapped to
+`<root>\python.exe -P -s -m kiro_crew <sub>` when spawned. Call the `.exe`:
+cmd.exe reads a `.cmd`'s arguments first, cuts them at the first line break and
+re-reads `&`, `|`, `^` and `%NAME%`.
 
 ## Kiro sandbox delegation and the unsandboxed-exec opt-in
 
@@ -358,8 +403,8 @@ on this platform, so it takes the same no-backend path as the other harnesses
 below. It can read your home directory, including `.aws` and `.ssh`. A saved
 `"acp_backend": "kiro"` runs on that same engine, so it now runs unconfined on
 KAS too: no kiro-cli sandbox applies to a chat, and the one-time removal notice
-says so. Refusing these chats is tracked in
-[#55680](https://github.com/kirodotdev/KiroCrew/issues/55680). A fresh desktop install still needs no config
+says so. Kiro Crew does not refuse these chats, because that would block normal
+use. A fresh desktop install still needs no config
 edit before the first chat. With the opt-out below declared, a KAS chat is refused
 with a message naming `sandbox_allow_unsandboxed_exec`. To keep agent chat from
 running unconfined on Windows, declare that opt-out, which refuses chat instead of
@@ -416,8 +461,8 @@ default:
 - Turn on the built-in rule `credential-exfil-kirocrew-token` in **Settings →
   Security**. It is a command check on what the agent's shell runs, not a fence
   around the files, so it does not stop a read of either file.
-- Use Codex, OpenCode, Copilot CLI or Strands, behind the
-  [harness mask](#codex-opencode-copilot-cli-and-strands-the-harness-mask), which keeps
+- Use Codex, OpenCode, Copilot CLI, Pi or Strands, behind the
+  [harness mask](#codex-opencode-copilot-cli-pi-and-strands-the-harness-mask), which keeps
   the data folder's secrets unreadable. The copy of the local secret that a
   script cron run puts in `%TEMP%` is unreadable to it too, unless its folder
   cannot be labelled; the gateway log then warns.
@@ -459,11 +504,11 @@ while the other 503s. Concretely:
   an explicit `"off"` logs a one-time `SECURITY` warning where no OS-level
   isolation ends up active.
 
-### Codex, OpenCode, Copilot CLI and Strands: the harness mask
+### Codex, OpenCode, Copilot CLI, Pi and Strands: the harness mask
 
-These four harnesses approve some of their own file reads, so Kiro Crew starts
+These five harnesses approve some of their own file reads, so Kiro Crew starts
 them only where it can keep them away from your credential files. Windows still
-has no Kiro Crew sandbox backend. For these four, Kiro Crew uses a narrower
+has no Kiro Crew sandbox backend. For these five, Kiro Crew uses a narrower
 mechanism, the Windows harness mask:
 
 - The harness, and everything it starts, runs as a standard user at **Low
@@ -475,7 +520,8 @@ mechanism, the Windows harness mask:
   on a credential file is edited.
 - Kiro Crew prepares these folders for the harness to write: its project folder, its
   own state folder (`%USERPROFILE%\.codex`, `.copilot`, OpenCode's four folders,
-  `.strands`), its session scratch and its temp folder. Those folders get a Low label,
+  Pi's `.pi\agent` and `.pi\pi-acp`, `.strands`), its session scratch and its temp
+  folder. Those folders get a Low label,
   which is not per chat: another chat's harness can write them too. Your approval
   cannot make a protected folder, such as your user folder, writable. The agent
   is told this when its session starts, and the chat says it once, before the first
@@ -503,8 +549,12 @@ What to know before you rely on it:
   keep the linked file inside a masked folder.
 - Once two of these harnesses have run, each can read the other's state folder,
   sign-in file included: one integrity level cannot keep them apart.
-- `agent.sandbox` must not be `"off"`. With `"off"` the four harnesses are
-  refused, and the message names the setting.
+- The session's sandbox tier must not be `"off"`. That tier is `agent.sandbox`,
+  raised by the harness's own `agent.harness_sandbox` entry when that entry is
+  `"auto"` or `"strict"`. To keep `agent.sandbox: "off"` for the rest of Kiro
+  Crew, set `agent.harness_sandbox.pi: "auto"` (or the entry for the harness you
+  use). With an `"off"` tier the five harnesses are refused, and the message
+  names `agent.sandbox`.
 - A session whose project folder is your user folder, the Kiro Crew data folder, a
   folder that contains either, or a drive root is refused. Start it in a folder
   below.
@@ -516,6 +566,11 @@ What to know before you rely on it:
   and a project folder that is, or sits in, its `agents`, `hooks` or `settings`
   folder. Kiro runs what it loads from there outside the mask. Use another folder;
   its `skills` folder opened on its own works.
+- A project folder that holds the hooks folder `agent.kiro_hooks_dir` names starts.
+  The harness can read the hooks in it but not write them, in that project or any
+  other. It can still rename or
+  replace that folder from the project around it, as it can a default `.kiro/hooks`
+  folder in a project, so keep the setting pointed outside your projects.
 - Kiro Crew's own tools that call the gateway (schedules, messages to other
   sessions) are refused inside these sessions: the channel that carries their
   credential into a masked child exists on Linux and macOS only. The harness's own
@@ -551,6 +606,19 @@ What to know before you rely on it:
   chat. OpenCode's own sign-in file stays readable to it. While a Codex session is
   running, `.aws\config` is readable to OpenCode too, because these sessions share
   one set of labels.
+- Pi's built-in `bash` tool runs Git Bash, which cannot start at Low integrity. On
+  Windows, when Pi's tool selection includes `bash` (it does unless your
+  `defaultTools` leaves it out), Kiro Crew gives the model Pi's `powershell` tool
+  in its place. The rest of your `defaultTools` stays as you set it, and so does
+  a selection without `bash`. Deny rules read the PowerShell text as written, so
+  a rule for this shell needs the PowerShell spelling, such as `Remove-Item` for
+  `rm -rf`. This needs Pi 1.1.0 or newer. An older Pi whose version Kiro Crew can
+  read is refused by name, and Settings reports it as not installed.
+- Another Kiro Crew gateway of an older release, running at the same time under
+  your account, does not know Pi's state folder and keeps hiding Pi's
+  `auth.json`. Pi chats then report that Pi is not signed in. Stop that gateway,
+  or set `PI_CODING_AGENT_DIR` for this gateway to a folder outside your user
+  folder's `.pi`.
 - The sign-in of GitHub Copilot CLI lives in Windows Credential Manager, which a
   Low-integrity process of your account can read. The mask does not cover it.
 - A program that reads the Windows certificate store, such as a credential
@@ -591,7 +659,7 @@ What to know before you rely on it:
   `$json` first. A session started afterwards gets the variable. Run the
   export again when a root certificate changes.
 
-Every other enforced harness (goose, pi, MiMo Code and the rest) is still refused
+Every other enforced harness (goose, MiMo Code and the rest) is still refused
 on native Windows.
 
 ## Per-feature status on Windows
@@ -600,7 +668,7 @@ on native Windows.
 
 | Feature | Status on Windows |
 |---------|-------------------|
-| OpenAI Codex, OpenCode, GitHub Copilot CLI and Strands harnesses | work behind the Windows harness mask: Low integrity, credential files unreadable, project, state, scratch and temp folders prepared for writes (see [above](#codex-opencode-copilot-cli-and-strands-the-harness-mask)). Refused with `agent.sandbox` `"off"`. Kiro Crew tools that call the gateway are refused inside these sessions. Every other enforced harness is refused on native Windows |
+| OpenAI Codex, OpenCode, GitHub Copilot CLI, Pi and Strands harnesses | work behind the Windows harness mask: Low integrity, credential files unreadable, project, state, scratch and temp folders prepared for writes (see [above](#codex-opencode-copilot-cli-pi-and-strands-the-harness-mask)). Refused when the session's sandbox tier is `"off"`: `agent.sandbox` is `"off"` and the harness has no `agent.harness_sandbox` entry set to `"auto"` or `"strict"` (to allow a single harness, set that harness's entry, for example `agent.harness_sandbox.pi: "auto"`). Kiro Crew tools that call the gateway are refused inside these sessions. Every other enforced harness is refused on native Windows |
 | Core gateway / chat / dashboard | works without `sandbox_allow_unsandboxed_exec`. The default KAS harness runs unconfined under this platform's default (declare `sandbox_allow_unsandboxed_exec=false` to refuse it); a saved Kiro CLI pick runs on KAS too, unconfined or refused like any KAS chat, and no chat is confined by Kiro CLI's sandbox (see [above](#kiro-sandbox-delegation-and-the-unsandboxed-exec-opt-in)). An unconfined agent can also obtain an owner dashboard credential; the same section lists the opt-ins that narrow it. The parent scrubs sensitive environment variables either way. A source install with a built `website/dist` is linked into `src/kiro_crew/static/dist` at gateway start via a **directory junction** (`platform_compat.symlink_or_junction`), which needs no privilege; a symlink there would need `SeCreateSymbolicLinkPrivilege` and would leave a non-elevated install serving the "not built" page |
 | Project skills (`<project>/.kiro/skills`) | not yet — Python on Windows does not expose handle-relative directory traversal that can reject every reparse point before resolving it. Catalog, consent and loading fail closed before canonicalizing the project path, preventing a raced junction to a UNC share from initiating SMB authentication. Global and installed skills continue to work. |
 | Theme-pack install, detail, assets, overlays, topbars, and removal | works — opened pack files are contained with `GetFinalPathNameByHandleW`; descriptor resolution fails closed instead of trusting a pathname-only check |
@@ -645,10 +713,10 @@ on this PC. From a clone, `install.ps1` installs both and then starts the wizard
 The AWS CLI installer is a per-machine install, so adding it usually needs
 administrator rights; with both already installed, the launch itself needs none.
 The desktop installer does not add `kirocrew` to `PATH`, so from a desktop install
-call the bundled shim by its full path:
+call the bundled launcher by its full path:
 
 ```powershell
-& "<install dir>\resources\backend-dist\kirocrew-backend\bin\kirocrew.cmd" cloud launch
+& "<install dir>\resources\backend-dist\kirocrew-backend\bin\kirocrew.exe" cloud launch
 ```
 
 The crew it launches joins your Remote Crew list like one launched from the
@@ -676,6 +744,13 @@ they are.
 The WSL gateway listens on port 5476, the same default as the Windows desktop
 app. Quit the desktop app first, or start the WSL gateway on another port with
 `KIROCREW_PORT=5477 kirocrew gateway`.
+
+Each install keeps its own data home by default. If you point both at one folder on a
+Windows drive with `KIROCREW_HOME`, only one gateway can run at a time. The second one
+does not start, and says which system has the folder. Stop the first gateway to change
+over, or give each install its own folder. A WSL service that gave up while Windows had
+the folder stays stopped until you start it again. Update both installs: an older one does not
+check. This was tested with WSL 2 on Windows Server 2025, not on Windows 11.
 
 ### Windows interop in the WSL install
 
@@ -1181,10 +1256,10 @@ software-rendering relaunch described under [Troubleshooting](#troubleshooting).
 
 1. **Start the gateway.** From a source install, run `kirocrew gateway`. The
    desktop installer does not add the CLI to `PATH`, so from a desktop install
-   call the bundled shim by its full path:
+   call the bundled launcher by its full path:
 
    ```powershell
-   & "<install dir>\resources\backend-dist\kirocrew-backend\bin\kirocrew.cmd" gateway
+   & "<install dir>\resources\backend-dist\kirocrew-backend\bin\kirocrew.exe" gateway
    ```
 
    Leave that window open; closing it stops the gateway.
@@ -1224,8 +1299,8 @@ installs while it runs:
   default folder instead.
   `kirocrew restart` returns as soon as the installer takes over; the gateway
   answers again a few minutes later. Close other shells that run the bundled
-  `kirocrew.cmd` first: the install waits for them.
-- **From a shell:** run `kirocrew update` (the bundled shim). With the gateway
+  `kirocrew.exe` or `kirocrew.cmd` first: the install waits for them.
+- **From a shell:** run `kirocrew update` (the bundled launcher). With the gateway
   running it verifies the release and arms it for the next `kirocrew restart`;
   with no gateway running it installs at once. `kirocrew stop` also installs an
   armed update, and leaves the gateway stopped.
@@ -1413,6 +1488,15 @@ is `desktop-update.log` in the data home.
   handler. The web terminal itself works here on a
   ConPTY shell; only its tab title, completions and the live cwd handed to chat are POSIX-only (see
   the per-feature table).
+- **A lesson or cron message lost its double quotes** — Windows PowerShell 5.1
+  drops the embedded double quotes of a native command's argument before Kiro
+  Crew starts, so `kirocrew learn add 'say "hi" now'` stores `say hi now` and
+  nothing can tell. Pipe the text instead and pass `-` in its place:
+  `'say "hi" now' | kirocrew learn add -`. The same `-` works for the `cron add`
+  message (not for a `--command` job, which keeps `-` as typed), `cron update
+  --message`, `cron preview --message` and `chat -m`. A
+  pipe sends the text in `$OutputEncoding`, so for text beyond ASCII set
+  `$OutputEncoding = [System.Text.UTF8Encoding]::new()` first.
 
 ## Related
 

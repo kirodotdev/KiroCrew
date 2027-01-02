@@ -25,9 +25,9 @@ reads `main`, `origin/main` and `refs/remotes/origin/main` alike as origin's `ma
 |---|---|---|---|
 | `preflight.py` | 0 | repo/branch/base/auth/permission/dirty/divergence/existing-PR blockers; fails closed on fetch failure | 0 ready · 30 blocker · 2 env |
 | `resolve_profile.py [root] [base_ref]` | 0 | the project profile as JSON | 0 · 2 env/parse, or a bundled profile that is not the base ref's |
-| `diff_signals.py [base] [--check-body]` | 1 / 2 / 3 | changed files + flagged signals; `--check-body` adds the two body checks and CI's template check on `<git-dir>/prepare-pr-body.md` | **0 · 20 unaccounted area · 21 `What changed` over `WORD_LIMIT` · 22 template section · 23 sibling list · 24 proof line · 25 a `Gate proof:` line the recorded proof contradicts · 26 Pattern harvest heading or line missing on a `fix`/`revert` · 27 Real-machine verification section missing, empty or not filled in · 28 PR Hygiene's adopted-app wheel-copy check fails (all `--check-body` only) · 2 env / body file missing** |
+| `diff_signals.py [base] [--check-body]` | 1 / 2 / 3 | changed files + flagged signals; `--check-body` adds the two body checks and CI's own body checks on `<git-dir>/prepare-pr-body.md` | **0 · 20 unaccounted area · 21 `What changed` over `WORD_LIMIT` · 22 template section · 23 sibling list · 24 proof line · 25 a `Gate proof:` line the recorded proof contradicts · 26 Pattern harvest heading or line missing on a `fix`/`revert` · 27 Real-machine verification section missing, empty or not filled in · 28 PR Hygiene's adopted-app wheel-copy check fails · 29 a take-away diff with no `Reader:` line · 30 evidence that is a placeholder or names another head · 31 a visual change with no frame and no justified waiver (all `--check-body` only) · 2 env / body file missing** |
 | `push_guard.py` | 1 / 2 / 3 | builds every commit and guards every push; each mode is shown at the step that runs it, and each refusal names its fix | **0 safe · 40 refused · 41 stray staged paths / op mid-way · 2 env · 64 usage** |
-| `pre_push_gate.py` | 2 / 3 | **optional, advisory**: runs the cheap CI gates on the diff, prints every failure, records a proof for the tree; nothing refuses a push (`references/pre-push-gate.md`) | **0 proof written · 50 a gate failed · 51 a gate could not run, no skip, or a dirty tree · 52 `--verify` found no proof · 2 env** |
+| `pre_push_gate.py` | 2 / 3 | the one Kiro Crew gate: the CI checks the diff can fail and this machine can run, related tests included, side by side; prints every failure, records a proof for the tree. Advisory: nothing refuses a push (`references/pre-push-gate.md`) | **0 all passed (a proof, for a committed tree) · 50 a gate failed · 51 a gate could not run, no skip, or a dirty tree · 52 `--verify` found no proof · 2 env** |
 | `pr_status.py [pr#]` | 3 | readiness, rollup, threads, current-head runs and reviewer stamps; `--reviewers` pins the fleet; `--json` appends a machine line | **0 clean · 10 running · 20 failing/findings · 2 env** |
 | `regen_shared.py [base]` | 1 | rebuild shared generated files after the rebase (`references/split-and-regen.md`) | **0 · 20 rewrote · 2 env** |
 | `green_age.py [--base B] [--pr N]` | 3 | has the base moved in this PR's files since its CI ran? Information, never a gate | **0 fresh · 30 STALE · 2 env** |
@@ -40,8 +40,8 @@ reads `main`, `origin/main` and `refs/remotes/origin/main` alike as origin's `ma
 | `post_signoff.py --pr N --asked Q --answer A (--override X \| --sensitive-file F \| --pr-size R \| --waiver-label L)` | 3 / 4 | after the person's yes, posts an agent sign-off quoting the yes and the question, and reads it back (`references/overrides.md`) | **0 posted · 3 refused · 1 call failed · 2 usage** |
 | `enable_automerge.py [pr#] [method]` | 4 | `gh pr merge --auto` (default `squash`); idempotent | 0 enabled · 20 could-not-enable · 2 env |
 
-`pr_status.py` drives the loop: **10** → hand the next poll to `monitor_start` and
-end the turn; **20** → drill in and fix; **0** → Phase 4; **2** → fix env or
+`pr_status.py` drives the loop: **10** → hand the next poll to `monitor_start`, do
+what the result cannot change, and end the turn; **20** → drill in and fix; **0** → Phase 4; **2** → fix env or
 escalate. A `NOTICE: CI check status UNAVAILABLE/DISCARDED` line means the token
 cannot read Checks; it still fails closed at 20. Use a token with Checks read.
 
@@ -81,6 +81,15 @@ the batch read needs nothing newer. `preflight.py`, `prove.py`, `regen_shared.py
 timed children through the sibling `_bounded_run.py`, so a process the child started (behind Git for Windows' `cmd\git.exe`
 or a `.cmd` shim, or one pytest or a generator started) cannot hold a call on Windows
 past its timeout.
+`prove.py` bounds every test it runs: the baseline run by the suite's default
+per-test timeout of 120 s (a test's own timeout marker still applies), a reverted run
+by five times the slowest baseline test and never less than 120 s. A reverted run
+also stops starting tests after `max(60 s, 3 × the baseline's wall time)` plus that
+per-test bound. A timeout or a stop that pytest records in its report is an error
+rather than an assertion, so such a revert reads INCONCLUSIVE (exit 21) unless an
+assertion caught it. When pytest dies before it writes its report (a hang under the
+thread timeout method on Windows) or the whole run passes its outer timeout
+(verdict TIMED_OUT), the result is an environment failure (exit 2).
 `prove.py` locks its throwaway worktree for the
 run, so a `git worktree prune` from another checkout cannot drop it. The lock names the
 run's PID, and the next run clears the worktree of a run that was killed. Naming it

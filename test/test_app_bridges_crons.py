@@ -7,7 +7,7 @@ import json
 import threading
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import ANY, AsyncMock
+from unittest.mock import ANY, AsyncMock, MagicMock
 
 import pytest
 from app_bridges_helpers import _stub_venv_probe  # noqa: F401
@@ -24,6 +24,7 @@ from kiro_crew.apps.bridges import (
 )
 from kiro_crew.apps.manager import APP_MANIFEST_FILENAME, install_app
 from kiro_crew.apps.manifest import AppManifest
+from kiro_crew.cron import CronStoreUnreadable
 
 pytestmark = pytest.mark.usefixtures("command_crons_run_here")
 
@@ -240,6 +241,7 @@ class TestCronRegistration:
         with monkeypatch.context() as patched:
             patched.setattr(Path, "write_text", _half_write_text)
             patched.setattr(atomic_mod, "_write_all", _half_write_all)
+            manifest.crons[0].cron_expr = "0 6 * * *"
             with pytest.raises(OSError):
                 _register_crons("test-app", manifest)
 
@@ -391,7 +393,7 @@ class TestCronServiceBridge:
         monkeypatch.setattr(
             bridges_mod,
             "list_apps",
-            lambda: [{"name": "test-app", "enabled": True}],
+            lambda **_kw: [{"name": "test-app", "enabled": True}],
         )
         monkeypatch.setattr(
             execution_mod,
@@ -399,14 +401,50 @@ class TestCronServiceBridge:
             lambda: False,
         )
         mock_service = MagicMock()
-        mock_service.list_jobs.return_value = []
+        mock_service.list_jobs_async = AsyncMock(
+            return_value=[SimpleNamespace(created_by="app:test-app")]
+        )
         mock_service.remove_jobs_by_owner = AsyncMock(return_value=["job-id"])
 
         disarmed = await bridges_mod.reconcile_app_crons_for_execution(mock_service)
 
         assert disarmed == ["test-app"]
-        mock_service.list_jobs.assert_called_once_with(include_disabled=True)
-        mock_service.remove_jobs_by_owner.assert_awaited_once_with("app:test-app")
+        mock_service.list_jobs_async.assert_awaited_once_with(include_disabled=True)
+        mock_service.remove_jobs_by_owner.assert_awaited_once_with(
+            "app:test-app", delete_history=True
+        )
+
+    @pytest.mark.asyncio
+    async def test_boot_asks_only_about_apps_that_own_a_job(self, app_env, monkeypatch):
+        """Every installed app would be a store transaction and an audit row per start."""
+        import kiro_crew.apps.bridges as bridges_mod
+
+        rows = [{"name": "with-job", "enabled": False}, {"name": "without", "enabled": False}]
+        monkeypatch.setattr(bridges_mod, "list_apps", lambda **_kw: rows)
+        service = MagicMock()
+        service.list_jobs_async = AsyncMock(
+            return_value=[SimpleNamespace(created_by="app:with-job")]
+        )
+        service.remove_jobs_by_owner = AsyncMock(return_value=["job-id"])
+
+        assert await bridges_mod.reconcile_app_crons_for_execution(service) == ["with-job"]
+        service.remove_jobs_by_owner.assert_awaited_once_with("app:with-job", delete_history=True)
+
+    @pytest.mark.asyncio
+    async def test_boot_with_an_unreadable_store_still_refuses_to_go_on(self, app_env, monkeypatch):
+        """It lists as empty, so no job says whose it is; the removal is what raises, and
+        the caller then arms no timer."""
+        import kiro_crew.apps.bridges as bridges_mod
+
+        rows = [{"name": "off", "enabled": False}]
+        monkeypatch.setattr(bridges_mod, "list_apps", lambda **_kw: rows)
+        service = MagicMock()
+        service.list_jobs_async = AsyncMock(return_value=[])
+        service.raise_if_store_unreadable.side_effect = CronStoreUnreadable("crons.json")
+        service.remove_jobs_by_owner = AsyncMock(side_effect=CronStoreUnreadable("crons.json"))
+
+        with pytest.raises(CronStoreUnreadable):
+            await bridges_mod.reconcile_app_crons_for_execution(service)
 
     @pytest.mark.asyncio
     async def test_boot_disarms_orphaned_app_cron_owner(self, app_env, monkeypatch):
@@ -416,7 +454,7 @@ class TestCronServiceBridge:
         import kiro_crew.apps.execution as execution_mod
 
         events = []
-        monkeypatch.setattr(bridges_mod, "list_apps", lambda: [])
+        monkeypatch.setattr(bridges_mod, "list_apps", lambda **_kw: [])
         monkeypatch.setattr(
             execution_mod,
             "third_party_execution_allowed",
@@ -428,14 +466,18 @@ class TestCronServiceBridge:
             lambda: SimpleNamespace(log_api_access=lambda **kwargs: events.append(kwargs)),
         )
         mock_service = MagicMock()
-        mock_service.list_jobs.return_value = [SimpleNamespace(created_by="app:ghost-app")]
+        mock_service.list_jobs_async = AsyncMock(
+            return_value=[SimpleNamespace(created_by="app:ghost-app")]
+        )
         mock_service.remove_jobs_by_owner = AsyncMock(return_value=["ghost-job"])
 
         disarmed = await bridges_mod.reconcile_app_crons_for_execution(mock_service)
 
         assert disarmed == ["ghost-app"]
-        mock_service.list_jobs.assert_called_once_with(include_disabled=True)
-        mock_service.remove_jobs_by_owner.assert_awaited_once_with("app:ghost-app")
+        mock_service.list_jobs_async.assert_awaited_once_with(include_disabled=True)
+        mock_service.remove_jobs_by_owner.assert_awaited_once_with(
+            "app:ghost-app", delete_history=True
+        )
         denial = [event for event in events if event.get("outcome") == "denied"]
         assert denial == [
             {
@@ -446,6 +488,77 @@ class TestCronServiceBridge:
                 "error": "orphaned app cron owner has no installed app",
             }
         ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("allowed", [True, False])
+    async def test_boot_keeps_crons_of_app_whose_killed_update_is_not_undone_yet(
+        self, app_env, monkeypatch, allowed
+    ):
+        import kiro_crew.apps.bridges as bridges_mod
+        import kiro_crew.apps.execution as execution_mod
+        from kiro_crew.apps import protected_app_state
+
+        protected_app_state.write_update_stem("cut-app", "1-0badf00d")
+        monkeypatch.setattr(bridges_mod, "list_apps", lambda **_kw: [])
+        monkeypatch.setattr(execution_mod, "third_party_execution_allowed", lambda: allowed)
+        job = SimpleNamespace(id="j1", created_by="app:cut-app", enabled=True)
+        service = MagicMock()
+        service.list_jobs_async = AsyncMock(return_value=[job])
+        service.enable_job_async = AsyncMock(return_value=True)
+        service.remove_jobs_by_owner = AsyncMock()
+
+        assert await bridges_mod.reconcile_app_crons_for_execution(service) == []
+
+        service.remove_jobs_by_owner.assert_not_awaited()
+        assert service.enable_job_async.await_count == (0 if allowed else 1)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("on", [True, False])
+    async def test_boot_judges_an_app_whose_update_ended_after_the_listing(
+        self, app_env, monkeypatch, on
+    ):
+        import kiro_crew.apps.bridges as bridges_mod
+        import kiro_crew.apps.execution as execution_mod
+
+        app_root = app_env["home"] / "apps" / "late-app"
+        app_root.mkdir(parents=True, exist_ok=True)
+
+        def _list(**_kw: object) -> list[dict[str, object]]:
+            record = {"name": "late-app", "enabled": on}
+            (app_root / "installed.json").write_text(json.dumps(record), encoding="utf-8")
+            return []  # listed just before the record was there
+
+        monkeypatch.setattr(bridges_mod, "list_apps", _list)
+        monkeypatch.setattr(execution_mod, "third_party_execution_allowed", lambda: True)
+        service = MagicMock()
+        service.list_jobs_async = AsyncMock(
+            return_value=[SimpleNamespace(id="j1", created_by="app:late-app", enabled=True)]
+        )
+        service.remove_jobs_by_owner = AsyncMock(return_value=["j1"])
+
+        disarmed = await bridges_mod.reconcile_app_crons_for_execution(service)
+
+        # An app the update turned off keeps no armed job.
+        assert disarmed == ([] if on else ["late-app"])
+
+    @pytest.mark.asyncio
+    async def test_boot_reads_no_update_record_when_every_owner_is_listed(
+        self, app_env, monkeypatch
+    ):
+        import kiro_crew.apps.bridges as bridges_mod
+        from kiro_crew.apps import interrupted_updates
+
+        def _refused() -> list[str]:
+            raise PermissionError("app-update-trees")
+
+        rows = [{"name": "off", "enabled": False}]
+        monkeypatch.setattr(bridges_mod, "list_apps", lambda **_kw: rows)
+        monkeypatch.setattr(interrupted_updates, "recorded_updates", _refused)
+        service = MagicMock()
+        service.list_jobs_async = AsyncMock(return_value=[SimpleNamespace(created_by="app:off")])
+        service.remove_jobs_by_owner = AsyncMock(return_value=["job-id"])
+
+        assert await bridges_mod.reconcile_app_crons_for_execution(service) == ["off"]
 
     @pytest.mark.asyncio
     async def test_boot_keeps_crons_of_app_whose_record_is_not_an_object(
@@ -463,7 +576,9 @@ class TestCronServiceBridge:
         monkeypatch.setattr(bridges_mod, "list_apps", list_apps)
         monkeypatch.setattr(execution_mod, "third_party_execution_allowed", lambda: True)
         mock_service = MagicMock()
-        mock_service.list_jobs.return_value = [SimpleNamespace(created_by="app:damaged-app")]
+        mock_service.list_jobs_async = AsyncMock(
+            return_value=[SimpleNamespace(created_by="app:damaged-app")]
+        )
         mock_service.remove_jobs_by_owner = AsyncMock(return_value=["job-id"])
 
         disarmed = await bridges_mod.reconcile_app_crons_for_execution(mock_service)
@@ -484,7 +599,7 @@ class TestCronServiceBridge:
         app_root.mkdir(parents=True, exist_ok=True)
         if record is None:
             monkeypatch.setattr(
-                bridges_mod, "list_apps", lambda: [{"name": "some-app", "enabled": True}]
+                bridges_mod, "list_apps", lambda **_kw: [{"name": "some-app", "enabled": True}]
             )
         else:
             from kiro_crew.apps.manager import list_apps
@@ -500,7 +615,9 @@ class TestCronServiceBridge:
 
         monkeypatch.setattr(bridges_mod, "_registration_denied", _denied)
         mock_service = MagicMock()
-        mock_service.list_jobs.return_value = [SimpleNamespace(created_by="app:some-app")]
+        mock_service.list_jobs_async = AsyncMock(
+            return_value=[SimpleNamespace(created_by="app:some-app")]
+        )
         mock_service.remove_jobs_by_owner = AsyncMock(return_value=[])
 
         assert await bridges_mod.reconcile_app_crons_for_execution(mock_service) == []
@@ -521,7 +638,9 @@ class TestCronServiceBridge:
         monkeypatch.setattr(bridges_mod, "list_apps", list_apps)
         monkeypatch.setattr(execution_mod, "third_party_execution_allowed", lambda: True)
         mock_service = MagicMock()
-        mock_service.list_jobs.return_value = [SimpleNamespace(created_by="app:odd-app")]
+        mock_service.list_jobs_async = AsyncMock(
+            return_value=[SimpleNamespace(created_by="app:odd-app")]
+        )
         mock_service.remove_jobs_by_owner = AsyncMock(return_value=["job-id"])
 
         disarmed = await bridges_mod.reconcile_app_crons_for_execution(mock_service)
@@ -616,7 +735,9 @@ class TestCronServiceBridge:
         )
         monkeypatch.setattr(execution_mod, "trusted_local_app_names", lambda: frozenset())
         mock_service = MagicMock()
-        mock_service.list_jobs.return_value = [SimpleNamespace(created_by="app:nameless-app")]
+        mock_service.list_jobs_async = AsyncMock(
+            return_value=[SimpleNamespace(created_by="app:nameless-app")]
+        )
         mock_service.remove_jobs_by_owner = AsyncMock(return_value=["job-id"])
 
         # The record reads, so the repository-bound denial is confirmed even though
@@ -627,7 +748,9 @@ class TestCronServiceBridge:
         disarmed = await bridges_mod.reconcile_app_crons_for_execution(mock_service)
 
         assert disarmed == ["nameless-app"]
-        mock_service.remove_jobs_by_owner.assert_awaited_once_with("app:nameless-app")
+        mock_service.remove_jobs_by_owner.assert_awaited_once_with(
+            "app:nameless-app", delete_history=True
+        )
 
     @pytest.mark.asyncio
     async def test_boot_keeps_shipped_builtin_app_cron_armed(self, tmp_path, app_env, monkeypatch):
@@ -660,10 +783,12 @@ class TestCronServiceBridge:
         monkeypatch.setattr(
             bridges_mod,
             "list_apps",
-            lambda: [{"name": "builtin-app", "enabled": True}],
+            lambda **_kw: [{"name": "builtin-app", "enabled": True}],
         )
         mock_service = MagicMock()
-        mock_service.list_jobs.return_value = [SimpleNamespace(created_by="app:builtin-app")]
+        mock_service.list_jobs_async = AsyncMock(
+            return_value=[SimpleNamespace(created_by="app:builtin-app")]
+        )
         mock_service.remove_jobs_by_owner = AsyncMock(return_value=[])
 
         disarmed = await bridges_mod.reconcile_app_crons_for_execution(mock_service)
@@ -685,7 +810,7 @@ class TestCronServiceBridge:
         monkeypatch.setattr(
             bridges_mod,
             "list_apps",
-            lambda: [{"name": "third-party-app", "enabled": True}],
+            lambda **_kw: [{"name": "third-party-app", "enabled": True}],
         )
         monkeypatch.setattr(
             execution_mod,
@@ -693,7 +818,9 @@ class TestCronServiceBridge:
             lambda: True,
         )
         mock_service = MagicMock()
-        mock_service.list_jobs.return_value = [SimpleNamespace(created_by="app:third-party-app")]
+        mock_service.list_jobs_async = AsyncMock(
+            return_value=[SimpleNamespace(created_by="app:third-party-app")]
+        )
         mock_service.remove_jobs_by_owner = AsyncMock(return_value=[])
 
         disarmed = await bridges_mod.reconcile_app_crons_for_execution(mock_service)
@@ -902,6 +1029,35 @@ class TestCronServiceBridge:
         assert existing.enabled is False
         assert existing.user_paused is True
 
+    def test_judges_a_command_off_the_event_loop(self, tmp_path, app_env, monkeypatch):
+        """Enable and the gateway's start await this on the loop that serves every chat."""
+        import asyncio
+        from unittest.mock import MagicMock, patch
+
+        from kiro_crew import mcp_cron
+        from kiro_crew.apps.bridges import register_app_crons_with_service
+
+        on_loop: list[bool] = []
+
+        def vet(command):
+            try:
+                asyncio.get_running_loop()
+                on_loop.append(True)
+            except RuntimeError:
+                on_loop.append(False)
+            return "refused for the test"
+
+        monkeypatch.setattr(mcp_cron, "_vet_shell_command", vet)
+        job = {"name": "test-app/collect", "every": 60, "command": "python3 collect.py"}
+        self._write_app_crons(tmp_path, "test-app", [job])
+        sdk = MagicMock()
+        sdk.list_jobs.return_value = []
+        refused: list[str] = []
+        with patch("kiro_crew.apps.bridges.CronSDK", return_value=sdk):
+            assert _run(register_app_crons_with_service("test-app", MagicMock(), refused)) == []
+        assert on_loop == [False]
+        assert "refused for the test" in refused[0]
+
     def test_registers_command_type_cron(self, tmp_path, app_env, monkeypatch):
         """Apps declaring command-type crons get them registered as command jobs."""
         from unittest.mock import MagicMock, patch
@@ -1022,7 +1178,7 @@ class TestCronServiceBridge:
         self._write_app_crons(tmp_path, "test-app", cron_defs)
 
         mock_cron_service = MagicMock()
-        existing_job = MagicMock()
+        existing_job = MagicMock(hook="")
         existing_job.name = "test-app/refresh"
         existing_job.app_manifest_digest = app_cron_manifest_digest(cron_defs[0])
         mock_sdk = MagicMock()
@@ -1046,7 +1202,7 @@ class TestCronServiceBridge:
         self._write_app_crons(tmp_path, "test-app", cron_defs)
 
         existing_job = MagicMock(
-            id="job-1", command="", script="", agent_sequence=[], env={}, enabled=True
+            id="job-1", hook="", command="", script="", agent_sequence=[], env={}, enabled=True
         )
         existing_job.name = "test-app/refresh"
         existing_job.app_manifest_digest = "stale"

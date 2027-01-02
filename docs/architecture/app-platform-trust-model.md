@@ -17,8 +17,8 @@ The `AppContext` capability permissions (`permissions.cron`,
 `permissions.events`, `permissions.spawn`, `permissions.storage`,
 `permissions.jobs`, `permissions.proposeCrewmate`, `permissions.agentTurns`,
 `permissions.chatSlots`, `permissions.workerAutoApprove`,
-`permissions.webhookSource`, `permissions.mcpInventory` and
-`permissions.browser`) gate only which SDK
+`permissions.webhookSource`, `permissions.webhookConnections`,
+`permissions.mcpInventory` and `permissions.browser`) gate only which SDK
 objects `context.py` populates.
 A non-empty `permissions.mcpTools` scopes the app's OWN agents: when they are
 materialized, every host-managed (`kirocrew-*`) tool the app did not declare is
@@ -57,9 +57,10 @@ where a sandbox backend applies, which does not bound the in-process modules.
     window. It reports what it could not stop rather than claiming success, and
     `agent.apps_allow_third_party` is excluded from the generic settings PATCH so
     no caller reaches the setting without that sequencing.
-  - `start_enabled_app_backends` revokes at boot: an app the ceiling does not
-    admit has its agents, skills, and MCP entries deregistered and its backend
-    is not spawned. A policy tightened while the gateway was down therefore does
+  - `vet_enabled_apps` revokes at boot, before anything that can reach an app is
+    answered (app-kit-platform.md §7.5): an
+    app the ceiling does not admit has its agents, skills, and MCP entries
+    deregistered and its backend is not spawned. A policy tightened while the gateway was down therefore does
     not survive the restart.
   - the per-backend liveness watch re-reads the ceiling each sweep and stops a
     backend the ceiling does not admit. This is what closes the CLI and the
@@ -168,7 +169,12 @@ queued send restored after a gateway restart has lost that attribution), and
 its SSE stream ends with the app's own turn. Mode changes must name a live allowed slot, which
 prevents one app call from silently widening every session, and are limited to
 Normal, Reads and Trust. YOLO is a process-global override: an app token can
-neither arm it nor revoke it, so it stays a dashboard-only decision.
+neither arm it nor revoke it, so it stays a dashboard-only decision. The channel
+agent approve route (`POST /api/channels/{id}/agents/{aid}/approve`) asks an app
+token for the same grant; with it the app may answer a channel agent's pending
+tool request with any of that route's actions, the standing ones included, and
+the consent text says so for an app whose declared paths admit the route for
+ids the gateway issues.
 
 Every `/api/chat/slots/{slot}/*` route takes the same ownership decision before
 its handler runs (`dashboard/slot_ownership.py`). This holds because a

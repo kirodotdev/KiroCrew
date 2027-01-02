@@ -1170,6 +1170,15 @@ def test_a_truncated_finished_answer_under_a_reap_points_at_its_transcript(user_
     assert "finished its answer" in report.detail
 
 
+def _stopped_on_disk(info: SubagentInfo) -> None:
+    """The next start reads the run as stopped by the person, not as lost to the restart."""
+    import kiro_crew.subagent_persistence as sp
+
+    tombstone = sp.read_tombstone(info.id) or {}
+    assert (tombstone.get("cause"), tombstone.get("outcome")) == ("user_stop", "stopped")
+    assert info.id not in {orphan["id"] for orphan in sp.list_orphans()}
+
+
 @pytest.mark.asyncio
 async def test_a_user_stop_no_reap_has_reached_yet_records_the_neutral_stop():
     """``cancel()`` stamps ``user_stopped`` synchronously and only then awaits
@@ -1229,6 +1238,7 @@ async def test_a_user_stop_no_reap_has_reached_yet_records_the_neutral_stop():
     assert (sp.read_state(info.id) or {}).get("result_complete") is False
     sessions.record_success.assert_not_called()
     stats.return_value.inc_subagent_completed.assert_not_called()
+    _stopped_on_disk(info)
 
 
 @pytest.mark.asyncio
@@ -1772,6 +1782,7 @@ async def test_user_stop_keeps_the_neutral_record_contract():
     assert info.stop_class == STOP_CLASS_CANCELLED
     assert info.partial is True
     assert mgr._sessions.record_success.call_count == 0
+    _stopped_on_disk(info)
 
 
 @pytest.mark.asyncio

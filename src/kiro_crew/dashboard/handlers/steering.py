@@ -63,6 +63,7 @@ from kiro_crew.executors import discovery_executor, subprocess_executor
 from kiro_crew.frontmatter import STEERING_LOADER, set_frontmatter_fields, split_frontmatter
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
 from kiro_crew.platform_compat_links import is_link_or_junction, strip_extended_length_prefix
+from kiro_crew.program_resolution import home_collapsed
 from kiro_crew.security import is_sensitive_path, is_sensitive_write_path
 from kiro_crew.slugs import slug_hash_fallback
 
@@ -277,11 +278,15 @@ def _redact_meta(text: str) -> str:
 
 
 def _display_path(path: Path | str) -> str:
-    """Collapse the real home prefix to ``~`` so responses never leak it."""
-    out = str(path)
-    for home in {str(Path.home()), str(Path.home().resolve())}:
-        out = out.replace(home, "~")
-    return out
+    """*path* with the real home at its front written as ``~``, so a response does not show it.
+
+    The home is matched exactly, as given and as resolved through a link, and only
+    as the path's leading folders, with any Windows extended-length prefix dropped
+    from the path and from the home.
+    """
+    home = Path.home()
+    homes = tuple(strip_extended_length_prefix(str(h)) for h in (home, home.resolve()))
+    return home_collapsed(strip_extended_length_prefix(str(path)), homes, fold_case=False)
 
 
 def steering_roots(project_dir: Path | None = None) -> list[tuple[str, Path]]:
@@ -631,6 +636,11 @@ def _split_key(key: str) -> tuple[str, str] | None:
     if source not in STEERING_SOURCES or not rel:
         return None
     if rel.startswith("/") or rel.startswith("~") or ".." in rel.split("/"):
+        return None
+    # A Windows name cannot hold ':', so a segment with one is a drive
+    # ("C:" makes ``root / rel`` leave the root) or a stream name. POSIX
+    # file names may hold ':' and keep working.
+    if _IS_WINDOWS and ":" in rel:
         return None
     if not rel.endswith(".md"):
         return None
@@ -1374,7 +1384,7 @@ async def api_steering(request: web.Request) -> web.Response:
     state: DashboardState = request.app["state"]
     project_dir, project_state = active_project_state(state, _read_session_key(request))
     # A tree walk + per-file stat/head-read over two roots is browser-triggerable
-    # blocking FS work: keep it off the event loop (same pool as /api/skills).
+    # blocking FS work: keep it off the event loop (same pool as /api/prompts).
     result = await _offload(list_steering_blocking, project_dir)
     # Kiro cloud's documents, list-only. Added here and not in the scan above: that
     # scan also feeds the per-chat steering list, whose rows a chat can switch off.

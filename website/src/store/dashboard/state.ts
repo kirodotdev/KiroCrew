@@ -4,13 +4,14 @@ import type { OfflineCause, UnlistedMember } from '../dashboardSlice'
 import type { CloseHold } from './closeHold'
 import type { UnreadFrom } from './unread'
 import type { CloseWatchState } from './closeWatch'
+import type { ShortListState } from './shortList'
 
 /**
  * The shape of the dashboard slice's state. `../dashboardSlice` owns the
  * reducers that write it and re-exports this type, so callers import
  * `DashboardState` from there.
  */
-export interface DashboardState extends CloseWatchState {
+export interface DashboardState extends CloseWatchState, ShortListState {
   status: StatusData | null
   /** The ad-hoc auto-approve duration this tab last saved in Settings, or
    *  undefined when it has saved none. Applied over every status write: the
@@ -124,7 +125,9 @@ export interface DashboardState extends CloseWatchState {
    *  arrived, its key set (`completeKeys`) is the authority the reply's drain
    *  defers to, so the reply drains only what both lists omit. `listedKeys` is
    *  the key set of the last frame, complete or not: its rows still on screen stay
-   *  when the reply omits them. Entries leave when the request settles. */
+   *  when the reply omits them. `framedKeys` are the keys whose row a frame changed,
+   *  added or dropped since the dispatch: the reply leaves those rows as the frame
+   *  left them. Entries leave when the request settles. */
   slotFetchWriteMark: Record<string, {
     writeSeq: number
     unreadDrainHeld: boolean
@@ -132,6 +135,7 @@ export interface DashboardState extends CloseWatchState {
     holdChannels: boolean
     completeKeys: string[] | null
     listedKeys: string[]
+    framedKeys: string[]
   }>
   // Slot keys in the order the session sidebar actually DISPLAYS them
   // (pinned-first + the user's sort, flat-view aware). Published by

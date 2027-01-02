@@ -21,7 +21,13 @@ import test_crew_api_installed_grant_routes as _routes
 from aiohttp import web
 from test_crew_api_app_credential import _bearer
 from test_crew_api_installed_grant_routes import ALL, APP, OTHER_APP, OWNER, _on, _tok
-from test_crew_api_response_withdrawal import UNVERIFIED, WITHDRAWN, _change, _withdraw
+from test_crew_api_response_withdrawal import (
+    UNVERIFIED,
+    WITHDRAWN,
+    _change,
+    _lease_checked,
+    _withdraw,
+)
 
 from kiro_crew.dashboard import crew_api_auth, crew_api_grant_turn, crew_api_owner
 from kiro_crew.dashboard import crew_api_response_background as backgrounds
@@ -247,11 +253,14 @@ async def test_a_json_answer_keeps_its_id_and_not_the_output(
     real, store, monkeypatch, grant_id, kind
 ) -> None:
     """The turn ran: its caller is told so, or it would send the request again."""
+    checked = _lease_checked(monkeypatch)
     real.turn.release = asyncio.Event()
     asking = asyncio.ensure_future(
         real.post(PATH, headers=_bearer(_tok(store)), json={**ASKED, "metadata": {"k": "v"}})
     )
     await await_until(real.turn.started, what="the turn")
+    # The lease's first check is over: one that read the change would stop the turn.
+    await await_until(checked, what="the lease's first check")
     await _withdraw(kind, monkeypatch, store, grant_id)
     real.turn.release.set()
     answer = await await_until(asking, what="the answer")
@@ -354,10 +363,14 @@ def test_a_turn_refused_between_two_attempts_starts_no_other() -> None:
 async def test_the_owners_change_stops_that_grants_waiting_turn_alone(
     real, store, monkeypatch, grant_id
 ) -> None:
+    checked = _lease_checked(monkeypatch)
+
     async def _held(headers: dict[str, str]) -> "asyncio.Future[Any]":
         ran = len(real.turn.entered)
+        checked.clear()
         asked = asyncio.ensure_future(real.post(PATH, headers=headers, json=ASKED))
         await async_wait_until(lambda: len(real.turn.entered) > ran)
+        await await_until(checked, what="the lease's first check")
         return asked
 
     real.turn.release = asyncio.Event()
@@ -934,9 +947,10 @@ async def test_a_grant_that_cannot_be_read_ends_its_bot_list_as_unavailable(
     [
         ("other", {"namespace": None}, None),
         ("other", {"created_at": None}, None),
-        ("own", {"created_at": None}, (503, "instance_unavailable")),
-        ("own", {"bots": ["alpha"]}, (503, "instance_unavailable")),
+        # When it began is only shown.
+        ("own", {"created_at": None}, None),
         # The credential itself cannot be verified.
+        ("own", {"bots": ["alpha"]}, (401, "invalid_token")),
         ("own", {"namespace": None}, (401, "invalid_token")),
         ("file", {}, (401, "invalid_token")),
     ],

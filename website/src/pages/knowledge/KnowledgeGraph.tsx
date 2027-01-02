@@ -131,7 +131,7 @@ export default function KnowledgeGraph({ selectedEntity = null, onSelectEntity, 
   const filter = sources && sources.length > 1 ? <span className="flex shrink-0 items-center gap-1">
     <Filter size={10} />
     <SimpleSelect options={sources.map(s => s.id)} optionLabels={sources.map(s => s.name)} value={selectedSourceId} onChange={setSelectedSourceId}
-      clearLabel={i18nT('pages.knowledge.knowledgeGraph.all_sources')} aria-label={i18nT('pages.knowledge.knowledgeGraph.filter_by_source')} className={phone ? 'min-w-[9rem]' : 'h-6 min-w-[8.5rem] text-[11px] px-1.5'} />
+      clearLabel={i18nT('pages.knowledge.knowledgeGraph.all_sources')} aria-label={i18nT('pages.knowledge.knowledgeGraph.filter_by_source')} variant={phone ? undefined : 'dense'} className={phone ? 'min-w-[9rem]' : 'h-6 min-w-[8.5rem] text-[11px] px-1.5'} />
   </span> : null
   return <GraphCanvas layout={layout} loadError={<>{sourcesNotice}{loadError}</>} counts={counts} filter={filter}
     selectedEntity={selectedEntity} onSelectEntity={onSelectEntity} onOpenItem={onOpenItem} sheet={sheet} />

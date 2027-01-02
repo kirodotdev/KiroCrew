@@ -36,7 +36,7 @@ import secrets
 import time
 from dataclasses import replace
 from functools import partial
-from typing import Any, Final, NamedTuple
+from typing import Any, Callable, Final, NamedTuple
 
 from aiohttp import web
 
@@ -116,7 +116,9 @@ def _refuse(code: str, status: int, message: str = "") -> web.Response:
     return web.json_response({"error": message or code, "code": code}, status=status)
 
 
-def _audit(caller: str, operation: str, outcome: str, error: str = "") -> None:
+def _audit(
+    caller: str, operation: str, outcome: str, error: str = "", *, resources: str = ROUTE_PREFIX
+) -> None:
     try:
         import kiro_crew.dashboard.handlers as _pkg
 
@@ -125,15 +127,17 @@ def _audit(caller: str, operation: str, outcome: str, error: str = "") -> None:
             operation=operation,
             outcome=outcome,
             source="mcp",
-            resources=ROUTE_PREFIX,
+            resources=resources,
             error=error,
         )
     except Exception:
         logger.debug("SEL audit for %s failed", operation, exc_info=True)
 
 
-async def _desktop_caller(request: web.Request, operation: str) -> tuple[Any, web.Response | None]:
-    """The calling desktop agent chat, or the refusal."""
+async def _desktop_caller(
+    request: web.Request, operation: str, *, resources: str = ROUTE_PREFIX
+) -> tuple[Any, web.Response | None]:
+    """The calling desktop agent chat, or the refusal, audited under *resources*."""
     session_key = request.headers.get("X-Session-Key", "").strip()
     attested = (
         request.get("internal_auth") is True
@@ -142,11 +146,13 @@ async def _desktop_caller(request: web.Request, operation: str) -> tuple[Any, we
         and await asyncio.to_thread(session_key_is_attested, request, session_key)
     )
     if not attested:
-        _audit(session_key or "unknown", operation, "denied", "session_unattested")
+        _audit(
+            session_key or "unknown", operation, "denied", "session_unattested", resources=resources
+        )
         return None, _refuse("session_unattested", 403, "caller session is not attested")
     slot = desktop_chat_of(request.app["state"], session_key)
     if slot is None:
-        _audit(session_key, operation, "denied", "not_desktop_agent")
+        _audit(session_key, operation, "denied", "not_desktop_agent", resources=resources)
         return None, _refuse(
             "not_desktop_agent", 403, "these tools answer the desktop agent's own chat only"
         )
@@ -154,7 +160,7 @@ async def _desktop_caller(request: web.Request, operation: str) -> tuple[Any, we
     if agent is None or not agent.is_macos():
         return None, _refuse("not_found", 404)
     if not await _preview_admits():
-        _audit(session_key, operation, "denied", "feature preview off")
+        _audit(session_key, operation, "denied", "feature preview off", resources=resources)
         return None, _refuse(ERR_OFF, 409, "the person has turned Ask Kiro Crew off")
     # The owner's session list is an owner surface: a desktop chat that runs as a crew
     # member is refused, as ``GET /api/sessions`` refuses that member's tools.
@@ -171,9 +177,9 @@ async def _roster(request: web.Request) -> tuple[Roster, web.Response | None]:
         return Roster([]), _refuse("roster_unavailable", 503, str(exc))
 
 
-async def _push(request: web.Request, event: str, data: dict[str, Any]) -> int:
+async def _push(state: Any, event: str, data: dict[str, Any]) -> int:
     """Send *event* to the host owner's sockets; the count reached. Never raises."""
-    deliver = getattr(request.app["state"], "deliver_ws_host_owners", None)
+    deliver = getattr(state, "deliver_ws_host_owners", None)
     if deliver is None:
         return 0
     try:
@@ -184,10 +190,11 @@ async def _push(request: web.Request, event: str, data: dict[str, Any]) -> int:
 
 
 async def api_desktop_agent_sessions_overview(request: web.Request) -> web.Response:
-    """GET .../overview: ``{"ok", "say", "counts", "sessions", "more"}``."""
+    """GET .../overview?room=: ``{"ok", "say", "counts", "sessions", "more"}``, in at most
+    *room* characters when the tool names what its engine takes."""
     from kiro_crew.dashboard import desktop_agent_sessions_find as finder
 
-    slot, refused = await _desktop_caller(request, OP_OVERVIEW)
+    _slot, refused = await _desktop_caller(request, OP_OVERVIEW)
     if refused is not None:
         return refused
     roster, failed = await _roster(request)
@@ -209,11 +216,10 @@ async def api_desktop_agent_sessions_overview(request: web.Request) -> web.Respo
         )
     except RosterUnavailable as exc:
         return _refuse("roster_unavailable", 503, str(exc))
-    from kiro_crew.skills_body_reads import kas_read_budget
-
-    sessions = getattr(request.app["state"], "sessions", None)
-    budget = kas_read_budget(sessions, f"{DASHBOARD_PREFIX}{slot.key}").get("read_budget")
-    return web.json_response({"ok": True, **overview(whole, budget)})
+    room = request.query.get("room", "")
+    return web.json_response(
+        {"ok": True, **overview(whole, int(room) if room.isdecimal() else None)}
+    )
 
 
 async def api_desktop_agent_sessions_find(request: web.Request) -> web.Response:
@@ -341,20 +347,38 @@ async def _open_on_panel(
     """Ask the panel to show *target*, for *caller*'s *run* (:func:`may_still_open`): its answer,
     ``False`` with no panel to ask, or ``None`` when no answer came, which leaves open
     whether the window moved."""
+    return await _ask_panel(
+        request.app["state"],
+        {"route": target.route},
+        lambda answer: _Open(answer, caller, run, target.entry),
+    )
+
+
+async def panel_takes_run(state: Any) -> bool:
+    """Whether the desktop agent's panel is there and the app took its report that a run
+    starts, so that the run has its Stop on screen."""
+    asked = await _ask_panel(state, {"run": True}, lambda answer: _Open(answer, "", 0, None))
+    return asked is True
+
+
+async def _ask_panel(
+    state: Any, what: dict[str, Any], waits: Callable[["asyncio.Future[bool]"], "_Open"]
+) -> bool | None:
+    """Put *what* to the panel: its answer, ``False`` with no panel to ask, or ``None``."""
     open_id = secrets.token_urlsafe(16)
     answer: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
-    _pending[open_id] = _Open(answer, caller, run, target.entry)
+    _pending[open_id] = waits(answer)
     # One limit from the push on: a tab that is slow to take the frame holds up neither the
     # panel's answer nor the end of the wait.
     loop = asyncio.get_running_loop()
     end = loop.time() + OPEN_ANSWER_TIMEOUT_S
     delivery = asyncio.ensure_future(
         _push(
-            request,
+            state,
             OPEN_EVENT,
             {
                 "id": open_id,
-                "route": target.route,
+                **what,
                 "expires_at": int((time.time() + OPEN_SHOW_WITHIN_S) * 1000),
             },
         )

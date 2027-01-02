@@ -414,6 +414,13 @@ TYPES: tuple[EntryType, ...] = (
             Field("created_at", JSON_STRING, note="The item's committed creation stamp."),
             Field("last_report_at", JSON_STRING, note="The item's committed last-report stamp."),
             Field(
+                "last_report_status",
+                JSON_STRING,
+                enum=WORK_WORKER_STATUSES,
+                enum_closed=True,
+                note="On a baseline entry: the status of the item's last report, which a bind keeps.",
+            ),
+            Field(
                 "received_at",
                 JSON_STRING,
                 note=(
@@ -447,6 +454,14 @@ TYPES: tuple[EntryType, ...] = (
                     "What the item needs from the person, set by ask: {what, why, options: "
                     "[{label, outcome}], pick, pick_why, written_at}, written_at the "
                     "store's stamp. decide and close clear it without logging the field."
+                ),
+            ),
+            Field(
+                "wake_ref",
+                JSON_STRING,
+                note=(
+                    "The ref of the owner's wake the item is for, set by create and "
+                    "repeated by close. The gateway stamps it; absent when it is for none."
                 ),
             ),
             Field(
@@ -598,6 +613,11 @@ TYPES: tuple[EntryType, ...] = (
             ),
             Field("credits", JSON_FLOAT, note="What the closer billed. Absent is not zero."),
             Field("duration_ms", JSON_INT, note="How long the closer's work ran."),
+            Field(
+                "wake_ref",
+                JSON_STRING,
+                note="The ref of the owner's wake the worker's item is for, when it is for one.",
+            ),
         ),
         note=(
             "Written when a turn, subagent or background closer lands in a session bound "

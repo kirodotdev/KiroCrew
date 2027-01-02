@@ -69,9 +69,8 @@ logger = logging.getLogger(__name__)
 #: renew before that.
 _TOKEN_MAX_AGE = 240.0
 _RETRY_DELAYS = (0.2, 1.0)
-#: A backend can start before the gateway serves HTTP: the boot pass spawns backends first,
-#: so startup hooks find theirs running, and the listener accepts after it. For this long
-#: after the client is built a queued row that the gateway did not take is retried every
+#: A backend starts beside the rest of the gateway's own start, which can keep a request
+#: waiting. For this long after the client is built a queued row that the gateway did not take is retried every
 #: ``_BOOT_RETRY_SECS`` instead of dropped after two retries. The window follows the
 #: restart's ready wait (60 s, "a boot needs 25-35s, so the default carries margin",
 #: ``cli_server_restart._RESTART_READY_TIMEOUT_DEFAULT``). A CRITICAL write is not retried

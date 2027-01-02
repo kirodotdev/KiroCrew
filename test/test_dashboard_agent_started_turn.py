@@ -32,12 +32,17 @@ from dashboard_approval_helpers import (
 from kiro_crew.acp.client import AcpClient
 from kiro_crew.acp.transport_errors import AcpError, AcpProcessDied
 from kiro_crew.acp.types import STOP_REASON_STALE_RECOVER
+from kiro_crew.agent_sdk import background_settle
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KIRO
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.dashboard import gateway_notice as gn
 from kiro_crew.dashboard.chat import _run_chat
 from kiro_crew.dashboard.chat_turn import turn_ledgers
-from kiro_crew.dashboard.chat_utils import TRANSIENT_GIVE_UP_TEXT, TRANSIENT_RETRY_KIND
+from kiro_crew.dashboard.chat_utils import (
+    SYNTHETIC_RECOVERY_KIND,
+    TRANSIENT_GIVE_UP_TEXT,
+    TRANSIENT_RETRY_KIND,
+)
 from kiro_crew.essential_delivery import EssentialDelivery
 from kiro_crew.hooks import ToolHookResult
 from kiro_crew.providers import acp_turns
@@ -282,6 +287,52 @@ async def test_a_failing_turn_gives_up_without_announcing_a_retry(
         assert shown[-1]["content"] == given_up
 
 
+@pytest.mark.parametrize(
+    "stream",
+    [
+        _dies(AcpProcessDied("Process exited during prompt")),
+        lambda *_a, **_kw: _async_iter(
+            [
+                _text("The background build"),
+                LLMEvent(kind=EVENT_COMPLETE, stop_reason="error: process exited"),
+            ]
+        ),
+    ],
+    ids=["process-died", "stop-reason"],
+)
+@pytest.mark.asyncio
+async def test_a_job_turn_whose_engine_dies_is_followed_by_the_turn_that_goes_on(
+    tmp_path, stream, monkeypatch
+):
+    from kiro_crew.dashboard import failed_job_turns
+
+    state, client = _make_state(tmp_path)
+    slot = _make_slot()
+    _agent_turn_client(state, client, [])
+    client.stream_unsolicited = MagicMock(side_effect=stream)
+    went_on: list[bool] = []
+
+    def job_turn(_state, _slot, turn, _client) -> None:
+        turn._kas_wake = True
+
+    async def go_on(_state, _slot, turn) -> None:
+        went_on.append(turn.died_notice is None)
+
+    monkeypatch.setattr(chat_runner, "_note_kas_wake", job_turn)
+    monkeypatch.setattr(failed_job_turns, "_go_on", go_on)
+
+    with _patch_stats():
+        await _run_agent_turn(state, slot)
+        await asyncio.gather(*list(state._background_tasks))
+
+    assert went_on == [True]
+    # The chat says that it goes on by itself, not that the person must write.
+    (row,) = _rows(slot, "error")
+    assert row["meta"]["kind"] == TRANSIENT_RETRY_KIND
+    assert "retrying" in row["content"].lower()
+    assert slot._queue == []
+
+
 @pytest.mark.asyncio
 async def test_a_declined_recovery_nobody_announced_posts_no_give_up_row(tmp_path):
     state, client = _make_state(tmp_path)
@@ -300,6 +351,41 @@ async def test_a_declined_recovery_nobody_announced_posts_no_give_up_row(tmp_pat
 
     assert slot._queue == []
     assert not any(m.get("content") == TRANSIENT_GIVE_UP_TEXT for m in slot.messages)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_job_turn_is_gone_on_from_in_a_hidden_job_wake_turn(tmp_path, monkeypatch):
+    # KAS ends the turn with ``error`` and starts none again; the retry of the turn Kiro
+    # Crew starts instead is a job's wake too.
+    state, client = _make_state(tmp_path)
+    slot = _make_slot()
+    state._slots[slot.key] = slot
+    _agent_turn_client(state, client, [LLMEvent(kind=EVENT_COMPLETE, stop_reason="error")])
+    client.stream = MagicMock(
+        side_effect=lambda *a, **kw: _async_iter([_text("42"), _complete_event()])
+    )
+    monkeypatch.setattr(background_settle, "FAILED_WAKE_SETTLE_SECS", 0.0, raising=False)
+    turns: list[tuple[bool, bool]] = []
+
+    def _kas_wake(_state, _slot, turn, _client) -> None:
+        turn._kas_wake = True
+
+    def _hook(turn) -> None:
+        turns.append((turn._agent_started, turn._job_wake))
+        if len(turns) == 2:
+            assert turn_ledgers._queue_recovery(turn, 0, "go on", kind=SYNTHETIC_RECOVERY_KIND)
+
+    with (
+        _patch_stats(),
+        patch.object(chat_runner, "_note_kas_wake", new=_kas_wake),
+        patch.object(chat_runner, "_turn_stop_hook", new=AsyncMock(side_effect=_hook)),
+    ):
+        await _run_agent_turn(state, slot)
+        await async_wait_until(lambda: len(turns) == 3 and (slot.task is None or slot.task.done()))
+
+    assert turns == [(True, False), (False, True), (False, True)]
+    assert background_settle.FAILED_WAKE_PROMPT in str(client.stream.call_args_list[0].args[0])
+    assert [m["content"] for m in _rows(slot, "assistant")] == ["42", "42"]
 
 
 @pytest.mark.parametrize(
@@ -359,6 +445,190 @@ async def test_a_turn_a_prompt_already_read_ends_before_it_opens(tmp_path):
     _agent_turn_client(state, client, [_text("never read"), _complete_event()])
     client.agent_turn_pending = MagicMock(return_value=False)
 
+    with _patch_stats():
+        await _run_agent_turn(state, slot)
+
+    client.stream_unsolicited.assert_not_called()
+    assert _rows(slot, "assistant") == []
+
+
+@pytest.mark.parametrize(
+    "reset", ["_consume_pending_reset", "_cap_conductor_context", "_switch_background_compaction"]
+)
+@pytest.mark.asyncio
+async def test_a_reset_that_can_wait_does_not_end_the_session_the_turn_is_in(
+    tmp_path, monkeypatch, reset
+):
+    state, client = _make_state(tmp_path)
+    slot = _make_slot()
+    _agent_turn_client(state, client, [_text("the job printed 42"), _complete_event()])
+
+    async def _ends_the_session(*_args, **_kwargs) -> str:
+        client.agent_turn_pending.return_value = False  # the turn went with its session
+        return ""
+
+    monkeypatch.setattr(chat_runner, reset, _ends_the_session)
+    with _patch_stats():
+        await _run_agent_turn(state, slot)
+
+    assert [row["content"] for row in _rows(slot, "assistant")] == ["the job printed 42"]
+
+
+@pytest.mark.parametrize("next_turn", ["second job", "person"])
+@pytest.mark.asyncio
+async def test_a_queued_reset_waits_for_each_jobs_turn_or_a_person(
+    tmp_path, monkeypatch, next_turn
+):
+    from kiro_crew.agent_sdk import background_tasks
+
+    state, client = _make_state(tmp_path)
+    slot = _make_slot()
+    key = chat_runner.effective_session_key(slot)
+    slot._pending_reset_history_key = key
+    provider = state.sessions.get_provider(key)
+    state.sessions.get_provider.side_effect = {key: provider}.get
+    jobs = {"first job", "second job"}
+    monkeypatch.setattr(
+        background_tasks, "provider_jobs_held", lambda p: p is provider and bool(jobs)
+    )
+    retry = MagicMock()
+    monkeypatch.setattr(chat_runner, "_arm_pending_reset_retry", retry)
+    monkeypatch.setattr(chat_runner, "schedule_eager_spawn", MagicMock())
+    state.sessions.reset = AsyncMock(
+        side_effect=lambda key, *, refuse_if=None, **kw: not (refuse_if and refuse_if())
+    )
+
+    def result_turn(job):
+        jobs.remove(job)
+        _agent_turn_client(state, client, [_text(job), _complete_event()])
+        return _run_agent_turn(state, slot)
+
+    with _patch_stats():
+        await result_turn("first job")
+        assert [row["content"] for row in _rows(slot, "assistant")] == ["first job"]
+        assert slot._pending_reset_history_key == key
+        retry.assert_called_with(state, slot)
+        if next_turn == "second job":
+            await result_turn("second job")
+            assert _rows(slot, "assistant")[-1]["content"] == "second job"
+        else:
+
+            def reply(*args, **kwargs):
+                assert slot._pending_reset_history_key is None
+                assert jobs == {"second job"}
+                return _async_iter([_text("new project"), _complete_event()])
+
+            client.stream = MagicMock(side_effect=reply)
+            await _run_chat(state, slot, "status?")
+            if slot.task:
+                await slot.task
+            assert _rows(slot, "assistant")[-1]["content"] == "new project"
+    assert slot._pending_reset_history_key is None
+
+
+@pytest.mark.parametrize("reset_owed", [True, False])
+@pytest.mark.asyncio
+async def test_the_usage_row_names_the_model_the_agents_turn_ran_on(
+    tmp_path, monkeypatch, reset_owed
+):
+    """A pick whose reset waits for the turn is not the model that answered it."""
+    from kiro_crew.acp.types import TurnUsage
+
+    state, client = _make_state(tmp_path)
+    slot = _make_slot()
+    slot.model = "picked-model"
+    if reset_owed:
+        slot._pending_reset_history_key = chat_runner.effective_session_key(slot)
+    done = LLMEvent(kind=EVENT_COMPLETE, stop_reason="end_turn", usage=TurnUsage(credits=1.0))
+    _agent_turn_client(state, client, [_text("the job printed 42"), done])
+    monkeypatch.setattr(chat_runner, "read_turn_model", lambda _c: "old-model")
+    rows: list[str] = []
+
+    async def _capture(_slot_key, model, _event, **_kwargs) -> None:
+        rows.append(model)
+
+    monkeypatch.setattr(chat_runner, "persist_token_record_async", _capture)
+    with _patch_stats():
+        await _run_agent_turn(state, slot)
+
+    assert rows == ["old-model" if reset_owed else "picked-model"]
+
+
+@pytest.mark.parametrize("last_turn", ["ended", "failed", "none seen"])
+@pytest.mark.asyncio
+async def test_a_queued_reset_waits_for_a_notice_the_engine_still_owes_a_turn(
+    tmp_path, monkeypatch, last_turn
+):
+    """The job ended long before the turn that held its notice did. The engine starts
+    a turn for it only once that turn ended well, and none in a restored session."""
+    from kiro_crew.agent_sdk import background_tasks as bt
+
+    state, _client = _make_state(tmp_path)
+    slot = _make_slot()
+    key = chat_runner.effective_session_key(slot)
+    slot._pending_reset_history_key = key
+    monkeypatch.setattr(chat_runner, "_arm_pending_reset_retry", MagicMock())
+    monkeypatch.setattr(bt, "STORE", bt.BackgroundTaskStore())
+    monkeypatch.setattr(bt, "provider_session", lambda _p: ("sid-1", bt.BACKEND_KAS))
+    provider = MagicMock(agent_turn_pending=MagicMock(return_value=False))
+    state.sessions.get_provider = MagicMock(return_value=provider)
+    state.sessions.reset = AsyncMock(
+        side_effect=lambda key, *, refuse_if=None, **kw: not (refuse_if and refuse_if())
+    )
+    bt.STORE.upsert("sid-1", bt.BACKEND_KAS, "job-1", status=bt.STATUS_RUNNING)
+    bt.STORE.note_wake_notification("sid-1", "job-1", notice_id="notify-job-1", held=True)
+    bt.STORE.upsert("sid-1", bt.BACKEND_KAS, "job-1", status=bt.STATUS_COMPLETED)
+    bt.STORE._records["sid-1"].ended_awaiting_wake = 0.0  # past the grace
+    pending = bt.STORE.pending_wakes("sid-1")
+    if last_turn != "none seen":
+        pending.note_turn_end(failed=last_turn == "failed")
+    assert not bt.provider_jobs_held(provider)
+
+    if last_turn == "ended":
+        assert not await chat_runner._consume_pending_reset(state, slot, holds_for_jobs=True)
+        assert slot._pending_reset_history_key == key
+        pending.note_read("notify-job-1")
+    assert await chat_runner._consume_pending_reset(state, slot, holds_for_jobs=True)
+    assert slot._pending_reset_history_key is None
+
+
+@pytest.mark.asyncio
+async def test_a_model_change_waits_for_the_turn_after_the_agents(tmp_path, monkeypatch):
+    from kiro_crew.dashboard import session_control
+
+    state, client = _make_state(tmp_path)
+    slot = _make_slot()
+    _agent_turn_client(state, client, [_text("the job printed 42"), _complete_event()])
+    monkeypatch.setattr(chat_runner, "_live_session_off_chat", lambda *_a, **_k: True)
+    seen: list[bool] = []
+    monkeypatch.setattr(
+        session_control,
+        "arm_model_switch_reset",
+        lambda *_a: seen.append(client.agent_turn_pending()),
+    )
+
+    with _patch_stats():
+        await _run_agent_turn(state, slot)
+
+    assert seen == []
+    assert [row["content"] for row in _rows(slot, "assistant")] == ["the job printed 42"]
+
+
+@pytest.mark.parametrize(
+    "moved", ["_live_session_off_slot_agent", "_live_session_off_slot_backend"]
+)
+@pytest.mark.asyncio
+async def test_a_session_on_another_agent_or_harness_is_still_reset(tmp_path, monkeypatch, moved):
+    """Its tool calls would run under the hooks of the agent the chat is on now."""
+    state, client = _make_state(tmp_path)
+    slot = _make_slot()
+    _agent_turn_client(state, client, [_text("never read"), _complete_event()])
+
+    async def _ends_the_session(*_args, **_kwargs) -> None:
+        client.agent_turn_pending.return_value = False
+
+    monkeypatch.setattr(chat_runner, moved, lambda *_a, **_k: True)
+    monkeypatch.setattr(chat_runner, "_consume_pending_reset", _ends_the_session)
     with _patch_stats():
         await _run_agent_turn(state, slot)
 

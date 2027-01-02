@@ -23,7 +23,9 @@ import functools
 import importlib as _importlib
 import logging
 import math
+import os
 import sys as _sys
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from aiohttp import web
@@ -32,6 +34,7 @@ import kiro_crew  # noqa: F401
 from kiro_crew import _facade_mirror
 from kiro_crew.apps.version import versions_compatible  # noqa: F401
 from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.config.paths import data_home
 from kiro_crew.dashboard.body_numbers import body_int
 from kiro_crew.dashboard.chat_persistence import (  # noqa: F401
     cap_effort_capability_levels,
@@ -145,6 +148,19 @@ async def api_instances_list(request: web.Request) -> web.Response:
     # Resolved here rather than served raw, so the browser always receives a
     # concrete integer and needs no notion of automatic.
     instances_cfg = (await asyncio.to_thread(KiroCrewConfig.load)).instances
+    pod = data_home().name if os.environ.get("KIROCREW_POD") == "1" else ""
+    pod_paths = None
+    root = os.environ.get("KIROCREW_POD_ROOT")
+    registry = os.environ.get("KIROCREW_POD_ENV_DIR")
+    if pod and os.name == "posix" and (root or registry):
+        from kiro_crew.pod.provision import venv_bin
+
+        checkout = os.environ.get("KIROCREW_PROJECT_DIR")
+        pod_paths = {
+            "root": root,
+            "registry": registry,
+            "launcher": str(venv_bin(Path(checkout))) if checkout else "kirocrew",
+        }
     _audit("list", "success")
     return web.json_response(
         {
@@ -164,6 +180,11 @@ async def api_instances_list(request: web.Request) -> web.Response:
             # whether to open a pane through the relay instead of the loopback
             # forward port. Off by default, so the SPA behaves exactly as today.
             "pane_relay": instances_cfg.pane_relay,
+            # This pod's name when the gateway is a pod, else "". A `kirocrew config set`
+            # in the owner's terminal changes the main install, so the SPA names the pod
+            # in the command that turns the relay on here.
+            "pod": pod,
+            "pod_paths": pod_paths,
         }
     )
 
@@ -412,11 +433,11 @@ async def api_instances_update(request: web.Request) -> web.Response:
         return web.json_response(
             {
                 "error": (
-                    "connection_method/ssm_target/aws_profile/aws_region cannot be "
-                    "edited on an instance Kiro Crew launched — Stop/Start/Delete "
-                    "resolve the real EC2 stack through these fields, so changing "
-                    "them here would strand a running, billing instance with no "
-                    "dashboard path to reach it"
+                    (
+                        "Connection method, SSM target, AWS profile and AWS region cannot be "
+                        "edited on a crew that Kiro Crew launched. Stop, Start and Delete use "
+                        "them to reach the running instance."
+                    )
                 ),
                 "code": "cloud_instance_addressing_locked",
             },
@@ -504,8 +525,10 @@ async def api_instances_update(request: web.Request) -> web.Response:
         return web.json_response(
             {
                 "error": (
-                    "could not close the current tunnel, so the new settings were "
-                    "not saved; disconnect this crew and try again"
+                    (
+                        "The current tunnel could not be closed. Disconnect this crew,"
+                        " then try again."
+                    )
                 ),
                 "code": "tunnel_teardown_failed",
             },
@@ -606,8 +629,10 @@ async def api_instances_remove(request: web.Request) -> web.Response:
                     return web.json_response(
                         {
                             "error": (
-                                f"crew {candidate} could not be disconnected, so its forward "
-                                f"is still running. Nothing was removed. Retry once it is down."
+                                (
+                                    f"Crew {candidate} could not be disconnected. Remove this crew again "
+                                    "once that crew is disconnected."
+                                )
                             ),
                             "code": "remove_teardown_failed",
                         },
@@ -1392,6 +1417,10 @@ async def api_instances_send_session(request: web.Request) -> web.Response:
             {"error": "slot must be a non-empty string", "code": "transfer_missing_slot"},
             status=400,
         )
+    from kiro_crew.dashboard import tab_waits
+
+    if (loading := await tab_waits.hold_for_chat(request, slot_key)) is not None:
+        return loading
     slot = state._slots.get(slot_key)
     if slot is None:
         _audit("send_session", "denied", request_id=instance_id, error="slot not found")
@@ -1653,6 +1682,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _PEER_SLOT_STR_FIELDS,
         _PROXY_ALLOWED_PREFIXES,
         _PROXY_ALLOWED_ROUTES,
+        _PROXY_APPROVAL_ROUTES,
         _PROXY_METHODS,
         _PROXY_PATH_DENIED_REASON,
         _PROXY_RESP_ALLOW_CONTENT_TYPES,
@@ -1672,6 +1702,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _clean_peer_parent,
         _clean_peer_slot,
         _peer_version,
+        _proxy_approval_target_ok,
         _proxy_canonical_path,
         _proxy_room_post_body,
         _proxy_route_matches,

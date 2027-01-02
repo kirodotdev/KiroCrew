@@ -626,7 +626,8 @@ describe('every api method issues one well-formed /api request', () => {
   // anchor navigates to and issues no fetch, so the one-request probe below
   // cannot apply. Covered by a direct URL assertion in `query-string builders`
   // (`ApiClient.coverage.construction.test.tsx`).
-  const HAND_TESTED = new Set(['sttTranscribe', 'uploadFiles', 'uploadCrewAvatar', 'uploadCanvasImage', 'installFromRegistryStream', 'exportPlanYaml', 'skills', 'slashCommands', 'appSessionStatus', 'wakatimeExportUrl'])
+  // `chatSlotMoved` asks nobody about a chat this page holds nothing of (`earlyChat.test.ts`).
+  const HAND_TESTED = new Set(['sttTranscribe', 'uploadFiles', 'uploadCrewAvatar', 'uploadCanvasImage', 'installFromRegistryStream', 'exportPlanYaml', 'skills', 'slashCommands', 'appSessionStatus', 'wakatimeExportUrl', 'chatSlotMoved'])
 
   type AnyFn = (...args: unknown[]) => unknown
   const methods = Object.entries(api as unknown as Record<string, AnyFn>)
@@ -646,7 +647,6 @@ describe('every api method issues one well-formed /api request', () => {
     'projectTree',
     'sessionFiles',
     'sessionFileDiff',
-    'desktopAgentAddressed',
     // A Stop sent once under its own 45 s deadline (it takes no caller signal).
     'runBackgroundJobStop',
   ])

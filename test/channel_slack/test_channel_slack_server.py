@@ -396,6 +396,7 @@ def test_a_listed_senders_backfilled_message_is_live_and_a_journal_row_is_not(
 def test_ack_keeps_events_another_bot_still_needs(tmp_path: Path) -> None:
     box = _inbox(tmp_path, {"momo": ["alice"], "rusty": ["alice"]})
     box.events = [box._event(_update(n)) for n in (1, 2, 3)]
+    box.fetched = 3
     box.ack("momo", 3)
     assert len(box.events) == 3
     box.ack("rusty", 2)
@@ -1799,7 +1800,7 @@ def test_an_error_that_is_not_slack_s_ends_the_pass_and_its_rest_is_read_later(
 
 
 def test_a_restored_pending_message_is_passed_to_on_event(tmp_path: Path) -> None:
-    event = {"data": {"message_id": "m1", "conversation_id": "C1"}}
+    event = {"cursor": "1", "eventId": "e1", "data": {"message_id": "m1", "conversation_id": "C1"}}
     (tmp_path / "inbox.json").write_text(
         json.dumps({"acked": {}, "pending": [event], "fetched": 1}), encoding="utf-8"
     )

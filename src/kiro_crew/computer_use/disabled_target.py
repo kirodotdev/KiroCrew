@@ -11,7 +11,8 @@ the control, such as scrolling it into view, is not refused.
 
 This module owns only the wording, so every driver that makes the check refuses in
 the same words. Each driver owns its own read, because "enabled" is an OS attribute
-(``AXEnabled`` on macOS, the live ``IsEnabled`` on Windows, :mod:`disabled_windows`).
+(``AXEnabled`` on macOS, the live ``IsEnabled`` on Windows, :mod:`disabled_windows`, the
+states ENABLED and SENSITIVE on Linux, ``atspi_actions.refuse_disabled``).
 Only an explicit false refuses: many elements carry no enabled attribute at all, and an
 unreadable one is not evidence that the control is disabled. The text says nothing was
 sent, so it is only for a refusal made before the action.

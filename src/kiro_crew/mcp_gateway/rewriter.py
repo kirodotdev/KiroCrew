@@ -44,6 +44,7 @@ from kiro_crew import __version__, _facade_mirror, platform_compat
 from kiro_crew.agent_spec_format import iter_agent_spec_files, iter_agent_spec_files_strict
 from kiro_crew.atomic_write import atomic_write, replace_with_retry
 from kiro_crew.env import mcp_search_path, resolved_command_casing
+from kiro_crew.mcp_file_save import HalfSaved, read_mcp_text
 from kiro_crew.mcp_gateway.launch_approval import LaunchApprovals, filter_target_env
 from kiro_crew.mcp_gateway.mate_overlays import (
     MATE_IDENTITY_PREFIX,
@@ -133,7 +134,8 @@ _FINGERPRINT_NAME = ".rewrite-fingerprint"
 # ``CREW_ADDED_KEY``.
 # 22: a source file's ``CREW_ADDED_KEY`` is dropped; each pass records the maps it
 # wrote in ``_CREW_PROVENANCE_NAME``.
-_FINGERPRINT_SCHEMA = 22
+# 23: a stub of a server that declares no env carries ``--later-env-file``.
+_FINGERPRINT_SCHEMA = 23
 
 # The fingerprint inputs of the latest pass into each overlay directory, kept so
 # a caller can read the settings a pass was built from without a second scan.
@@ -207,6 +209,11 @@ def _rewrite_inputs_fingerprint(
     * ``mate_sources`` — present only on a pass that also rewrites the crewmate
       files (:mod:`kiro_crew.mcp_gateway.mate_overlays`): their folder, the
       accepted files' signatures, and whether that set was fully established.
+
+    Not an input: ``rewriter_env.session_env_overlay`` and
+    ``credential_shaped_env_key`` import the fixed ``agent.env`` name tables, but
+    only a session's own array calls them (with a session env); the pass never
+    passes one, so they change nothing it writes.
     """
     sources: dict[str, list[Any] | None] = {
         p.name: _source_sig(p)
@@ -918,7 +925,7 @@ def rewrite_agents(
     settings_read_transient = False
     if kiro_settings_json.is_file():
         try:
-            loaded = loads_user_json(kiro_settings_json.read_text(encoding="utf-8"))
+            loaded = loads_user_json(read_mcp_text(kiro_settings_json))
             _note_declared(
                 approvals, loaded.get("mcpServers", {}) if isinstance(loaded, dict) else None
             )
@@ -935,7 +942,7 @@ def rewrite_agents(
                 )
             # Valid JSON but not a dict: deterministic bad content, cacheable
             # (fixing it changes the stat signature); nothing to inject.
-        except OSError as exc:
+        except (OSError, HalfSaved) as exc:
             # Transient read failure: same reasoning as the per-agent site —
             # do not cache a pass that treated an existing settings file as
             # absent, and keep the previous per-agent overlays.
@@ -1602,6 +1609,7 @@ __all__ = sorted(
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     # The names the unsplit module imported from the rest of kiro_crew and that only
     # an owner reads now, from their home modules.
+    from kiro_crew import mcp_server_policy  # noqa: F401
     from kiro_crew.agent_sdk.mcp_refs import parse_tools_refs, per_tool_grants  # noqa: F401
     from kiro_crew.config.paths import config_dir  # noqa: F401
     from kiro_crew.env import saved_command_casing, spec_path_key  # noqa: F401
@@ -1632,8 +1640,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.mcp_gateway.launch_approval_heal import prefold_digests  # noqa: F401
     from kiro_crew.mcp_gateway.manager import is_credential_env_key  # noqa: F401
     from kiro_crew.mcp_gateway.rewriter_env import (  # noqa: F401
+        _CAMEL_BOUNDARY,
         _ENV_NAMES_CASE_INSENSITIVE,
         _ENV_VAR_PLACEHOLDER,
+        _NON_ALNUM,
         _collision_warn_lock,
         _collision_warned_keys,
         _configured_agent_env,
@@ -1647,6 +1657,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _placeholder_value,
         _reset_collision_warnings,
         _withheld_env_count,
+        credential_shaped_env_key,
+        session_env_overlay,
+        with_session_env,
     )
     from kiro_crew.mcp_gateway.rewriter_launch import (  # noqa: F401
         _CMD_UNSAFE,

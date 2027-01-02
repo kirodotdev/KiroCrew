@@ -15,6 +15,7 @@ the adapter's own seams; no real binary starts.
 
 from __future__ import annotations
 
+import asyncio
 import subprocess
 
 import pytest
@@ -22,6 +23,7 @@ from test_acp_opencode_backend import _OpencodeLaunchRig
 
 from kiro_crew.acp.client import AcpError, AcpToolGateUnroutable
 from kiro_crew.acp.harness import opencode as opencode_mod
+from kiro_crew.agent_sdk.drivers.acp import self_served_cached_negative
 from kiro_crew.slack.transport_dispatch import _transport_error_text
 from kiro_crew.telegram.transport_dispatch import _user_safe_failure_reason
 
@@ -78,7 +80,7 @@ def test_a_version_refused_start_shows_its_reason_on_every_chat_surface(
         f"the version refusal reached {len(shown)} of 3 chat surfaces ({shown}); the rest "
         "show their generic try-again text for a start that refuses every time"
     )
-    # A respawn probes the same binary, so the refusal is not a retry candidate.
+    # A respawn refuses again until a release is installed: not a retry candidate.
     assert exc.transient is False
 
 
@@ -108,6 +110,35 @@ def test_a_version_check_that_did_not_finish_asks_for_a_retry(
     assert "Send the message again to retry" in text
     assert _surfaces_showing(exc) == ["telegram", "slack", "side-chat"]
     assert exc.transient is False
+
+
+def test_a_refused_release_is_not_kept_for_the_next_start(monkeypatch, tmp_path) -> None:
+    """The release that the refusal names can lie in another folder, beside this file."""
+
+    def _timed_out(argv, **kwargs):
+        raise subprocess.TimeoutExpired(argv, 15.0)
+
+    launch_mod, backend = opencode_mod.launch_mod, opencode_mod.ACP_BACKEND_OPENCODE
+    resolve = launch_mod.resolve_self_served_launch  # the rig below puts a fake in its place
+    old, new = tmp_path / "old-opencode", tmp_path / "new-opencode"
+    old.touch()
+    new.touch()
+    found = [str(new)]
+    monkeypatch.setattr(launch_mod, "_resolve_self_served_bin", lambda _b: (found[0], "/bin"))
+    monkeypatch.setitem(launch_mod._self_served_bin_caches, backend, (str(old), ""))
+
+    _refused(monkeypatch, tmp_path, probe_run=_timed_out)
+    assert asyncio.run(resolve(backend))[0] == str(old)  # it says nothing about the file
+
+    _refused(monkeypatch, tmp_path, probe_stdout="opencode 2.0.27")
+    # A start while no release is installed finds none, and that miss is not kept.
+    found[0] = None
+    with pytest.raises(AcpError, match="not found"):
+        asyncio.run(resolve(backend))
+    assert self_served_cached_negative(backend) is False
+    found[0] = str(new)
+    assert asyncio.run(resolve(backend))[0] == str(new)
+    assert launch_mod._self_served_bin_caches[backend][0] == str(new)
 
 
 def test_the_routing_read_back_refusal_keeps_its_flags(monkeypatch, tmp_path) -> None:

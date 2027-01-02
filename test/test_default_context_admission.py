@@ -815,8 +815,8 @@ def test_confined_pinned_body_preserves_reference_delivery(
         assert skills.load_skill("pinned", project) is None
         return
     skill_trust.grant_project_trust(project)
-    reader = Mock(wraps=skills.load_skill)
-    monkeypatch.setattr(skills, "load_skill", reader)
+    reader = Mock(wraps=skills.load_selected_skill)
+    monkeypatch.setattr(skills, "load_selected_skill", reader)
     text, _ = builder.build_message("hi", fresh, project=str(project), needs_reinjection=reinject)
     assert body in text
     assert str(path) not in text

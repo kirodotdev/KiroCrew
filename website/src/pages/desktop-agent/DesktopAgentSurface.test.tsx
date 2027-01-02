@@ -1,7 +1,7 @@
 /**
  * The desktop agent panel's one surface (`DesktopAgentSurface.tsx`): it stays
- * the same element through every face, with the ghost on it, while its size
- * and keeps its 18 pt corners on every face; it tells the fit only once it arrived; the
+ * the same element through every face while its size moves,
+ * and keeps the same round corners on each; it tells the fit only once it arrived; the
  * face it leaves fades out as a still copy that names nothing; and under
  * reduced motion it takes each size at once with no copy. Its edge follows
  * what it shows: a change of face or of size is one motion, the move and both
@@ -88,10 +88,11 @@ const painted = () => act(async () => {
   await new Promise<void>(resolve => { setTimeout(resolve) })
 })
 
+import { actAs } from './desktopAgentActs'
 import DesktopAgentSurface from './DesktopAgentSurface'
 import { FACE_CHANGE } from './desktopAgentMotion'
 import { ROOM_HEIGHT_VAR, ROOM_WIDTH_VAR, WINDOW_GROW_WAIT_MS, useIslandFit, type IslandFit, type IslandReport, type IslandSize } from './useIslandWindow'
-import { MARK_FADE_MS, type IslandView } from './useIslandView'
+import type { IslandView } from './useIslandView'
 
 const PILL = { width: 480, height: 56 }
 const MARK = { width: 160, height: 54 }
@@ -102,12 +103,11 @@ const contentRef = vi.fn()
 const fitAt = (box: IslandSize | null, held = false, clamp: IslandSize | null = null): IslandFit =>
   ({ box, held, clamp, contentRef, settled, check: () => ({ held, clamp, box }) })
 
-type CoverPress = NonNullable<Parameters<typeof DesktopAgentSurface>[0]['coverPress']>
-function Faces({ face, box, still = false, held = false, clamp = null, coverPress, words = 'Working', fading = false, onShow }: { face: IslandView; box: IslandSize | null; still?: boolean; held?: boolean; clamp?: IslandSize | null; coverPress?: CoverPress; words?: string; fading?: boolean; onShow?: (shown: boolean) => void }) {
+function Faces({ face, box, still = false, held = false, clamp = null, onOpen, words = 'Working', onShow }: { face: IslandView; box: IslandSize | null; still?: boolean; held?: boolean; clamp?: IslandSize | null; onOpen?: () => void; words?: string; onShow?: (shown: boolean) => void }) {
   return (
-    <DesktopAgentSurface onShow={onShow} face={face} fit={fitAt(box, held, clamp)} still={still} ghost={<span data-testid="ghost" />} coverPress={coverPress} fading={fading}>
+    <DesktopAgentSurface onShow={onShow} face={face} fit={fitAt(box, held, clamp)} still={still} onOpen={onOpen}>
       {face === 'mark' ? (
-        <div data-testid="mark-face" role="status">{words}</div>
+        <div data-testid="mark-face" role="status" {...actAs('open')}>{words}</div>
       ) : (
         <div data-testid="pill-face" style={{ overflow: 'auto' }}>
           <input id="field" data-testid="field" defaultValue="" aria-label="Ask" />
@@ -161,23 +161,21 @@ describe('DesktopAgentSurface', () => {
     expect(onShow).toHaveBeenLastCalledWith(true)
   })
 
-  it('stays one element through every face, and so does the ghost on it', () => {
+  it('stays one element through every face', () => {
     const view = render(<Faces face="pill" box={PILL} />)
     const first = surface()
-    const ghost = screen.getByTestId('ghost')
     for (const face of ['mark', 'island', 'mark', 'pill'] as const) {
       view.rerender(<Faces face={face} box={face === 'mark' ? MARK : PILL} />)
       expect(surface()).toBe(first)
       expect(surface()).toHaveAttribute('data-face', face)
-      expect(screen.getByTestId('ghost')).toBe(ghost)
     }
   })
 
-  it('rounds every face, the orb included, at 18 pt', () => {
+  it('rounds every face the same', () => {
     const view = render(<Faces face="orb" box={{ width: 36, height: 36 }} />)
     for (const face of ['orb', 'pill', 'mark', 'island'] as const) {
       view.rerender(<Faces face={face} box={PILL} still />)
-      expect(surface()).toHaveClass('rounded-[18px]')
+      expect(surface()).toHaveClass('rounded-(--da-round)')
     }
   })
 
@@ -268,113 +266,6 @@ describe('DesktopAgentSurface', () => {
     expect(surface().style.width).toBe('')
     expect(settled).not.toHaveBeenCalled()
     expect(contentRef).toHaveBeenLastCalledWith(expect.objectContaining({ dataset: expect.objectContaining({ desktopAgentFace: 'pill' }) }))
-  })
-})
-
-describe('DesktopAgentSurface: a run\'s ending fades the whole surface', () => {
-  const fader = () => screen.getByTestId('desktop-agent-fade')
-  const fadesOf = (el: Element) => fx.runs.filter(run => run.target === el && 'opacity' in run.keyframes)
-  /** The ending's fade out, started, and stood at *at* when a frame drew it. */
-  const fadedTo = async (at: number) => {
-    const view = render(<Faces face="mark" box={MARK} />)
-    view.rerender(<Faces face="mark" box={MARK} fading />)
-    const out = fadesOf(fader())
-    expect(out).toHaveLength(1)
-    expect(out[0].keyframes).toEqual({ opacity: [1, 0] })
-    expect(out[0].options).toEqual({ duration: MARK_FADE_MS / 1000 })
-    if (at <= 0) out[0].finish()
-    else out[0].to({ opacity: at })
-    await painted()
-    return { view, out: out[0] }
-  }
-
-  /** Every move and fade under way ends. */
-  const endAll = () => act(async () => { for (const run of fx.runs.filter(open)) run.finish(); await drain() })
-
-  it('taken back with a new face, the surface holds where its fade stood while the face it ended with fades out and the new one in, then comes up from there', async () => {
-    const { view, out } = await fadedTo(0.05)
-    // A summons as the fade nears its end: the ended run's face gives way to the pill.
-    view.rerender(<Faces face="pill" box={PILL} />)
-    expect(out.cancelled).toBe(true)
-    // What the screen shows of the face it ended with only falls: the surface
-    // holds while its copy fades out over the new face, as the surface moves.
-    expect(fader().style.opacity).toBe('0.05')
-    expect(fadesOf(fader()).filter(open)).toHaveLength(0)
-    const copy = leaving().firstElementChild as HTMLElement
-    const fade = fadesOf(copy).filter(open)
-    expect(fade.map(run => [run.keyframes, run.options])).toEqual([[{ opacity: [1, 0] }, FACE_CHANGE]])
-    expect(fadesOf(faceEl()).filter(open).map(run => run.keyframes)).toEqual([{ opacity: [0, 1] }])
-    const morph = morphs().filter(open)
-    expect(morph).toHaveLength(1)
-    // It comes up once the last of them ended, not before.
-    await act(async () => { morph[0].finish(); fade[0].finish(); await drain() })
-    expect(fadesOf(fader()).filter(open)).toHaveLength(0)
-    await endAll()
-    const back = fadesOf(fader()).filter(open)
-    expect(back.map(run => [run.keyframes, run.options])).toEqual([[{ opacity: [0.05, 1] }, FACE_CHANGE]])
-    await endAll()
-    expect(fader().style.opacity).toBe('')
-  })
-
-  it('a move while it comes up holds it where it stands, and it comes up from there once the move ended', async () => {
-    const { view } = await fadedTo(0.05)
-    view.rerender(<Faces face="pill" box={PILL} />)
-    await endAll()
-    const rise = fadesOf(fader()).filter(open)[0]
-    act(() => rise.to({ opacity: 0.4 }))
-    // The words heard grow the face: the surface moves, and the way up holds.
-    view.rerender(<Faces face="pill" box={{ width: 480, height: 80 }} />)
-    expect(rise.paused).toBe(true)
-    expect(fadesOf(fader()).filter(open)).toHaveLength(0)
-    await endAll()
-    expect(rise.cancelled).toBe(true)
-    expect(fadesOf(fader()).filter(open).map(run => run.keyframes)).toEqual([{ opacity: [0.4, 1] }])
-  })
-
-  it('taken back once it faded out in full, nothing of the face it ended with comes back: the new face and its box come at once, and the surface comes up with them', async () => {
-    const { view } = await fadedTo(0)
-    expect(fader().style.opacity).toBe('0')
-    const moves = morphs().length
-    view.rerender(<Faces face="pill" box={PILL} />)
-    expect(leaving().childElementCount).toBe(0)
-    expect(morphs()).toHaveLength(moves)
-    expect(drawnOf(surface())).toEqual(PILL)
-    expect(settled).toHaveBeenLastCalledWith(PILL)
-    expect(faceEl().style.opacity).toBe('')
-    expect(fadesOf(faceEl())).toHaveLength(0)
-    expect(fadesOf(fader()).filter(open).map(run => [run.keyframes, run.options])).toEqual([[{ opacity: [0, 1] }, FACE_CHANGE]])
-    // Up in full, it moves again as any surface does.
-    await endAll()
-    view.rerender(<Faces face="pill" box={{ width: 480, height: 80 }} />)
-    expect(morphs().filter(open)).toHaveLength(1)
-  })
-
-  it('taken back with a face that waits for room, the surface holds where the fade left it under what the last frame showed, then comes up once the face is in view and still', async () => {
-    const { view } = await fadedTo(0.05)
-    view.rerender(<Faces face="pill" box={MARK} held />)
-    expect(inView(faceEl())).toBe(false)
-    expect(fader().style.opacity).toBe('0.05')
-    expect(fadesOf(fader()).filter(open)).toHaveLength(0)
-    const copy = leaving().firstElementChild as HTMLElement
-    expect(copy.style.opacity).toBe('')
-    expect(fadesOf(copy).filter(open)).toHaveLength(0)
-    await painted()
-    expect(fadesOf(fader()).filter(open)).toHaveLength(0)
-    // The window answered: the copy fades out under a surface that holds.
-    view.rerender(<Faces face="pill" box={PILL} />)
-    expect(fadesOf(fader()).filter(open)).toHaveLength(0)
-    expect(fadesOf(copy).filter(open).map(run => run.keyframes)).toEqual([{ opacity: [1, 0] }])
-    await endAll()
-    expect(fadesOf(fader()).filter(open).map(run => run.keyframes)).toEqual([{ opacity: [0.05, 1] }])
-  })
-
-  it('under reduced motion the surface fades out and comes back at once', () => {
-    const view = render(<Faces face="mark" box={MARK} still />)
-    view.rerender(<Faces face="mark" box={MARK} still fading />)
-    expect(fader().style.opacity).toBe('0')
-    view.rerender(<Faces face="pill" box={PILL} still />)
-    expect(fader().style.opacity).toBe('')
-    expect(fadesOf(fader())).toHaveLength(0)
   })
 })
 
@@ -516,12 +407,11 @@ describe('DesktopAgentSurface: a face only inside room it fits', () => {
     expect(leaving().style.pointerEvents).toBe('auto')
   })
 
-  it('a press on a copy of the capsule does what a press on the capsule does, and one on a copy of another face does nothing', async () => {
+  it('a press on a copy of the one line opens the run, and one on a copy of another face does nothing', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const opens = vi.fn()
-    const press = { mark: opens }
-    const view = render(<Faces face="mark" box={MARK} coverPress={press} />)
-    view.rerender(<Faces face="pill" box={MARK} held coverPress={press} />)
+    const view = render(<Faces face="mark" box={MARK} onOpen={opens} />)
+    view.rerender(<Faces face="pill" box={MARK} held onOpen={opens} />)
     fireEvent.pointerDown(leaving(), { pointerId: 1, button: 0 })
     expect(opens).not.toHaveBeenCalled()
     fireEvent.pointerUp(leaving(), { pointerId: 1, button: 0 })
@@ -529,10 +419,10 @@ describe('DesktopAgentSurface: a face only inside room it fits', () => {
     pointer('pointerup')
     act(() => { vi.runOnlyPendingTimers() })
     // The pill shows, then waits for the island under a copy of the pill.
-    view.rerender(<Faces face="pill" box={PILL} coverPress={press} />)
+    view.rerender(<Faces face="pill" box={PILL} onOpen={opens} />)
     await act(async () => { for (const run of fx.runs.filter(open)) run.finish(); await drain() })
     expect(inView(faceEl())).toBe(true)
-    view.rerender(<Faces face="island" box={PILL} held coverPress={press} />)
+    view.rerender(<Faces face="island" box={PILL} held onOpen={opens} />)
     expect(leaving().style.pointerEvents).toBe('auto')
     fireEvent.pointerDown(leaving(), { pointerId: 1, button: 0 })
     fireEvent.pointerUp(leaving(), { pointerId: 1, button: 0 })
@@ -771,7 +661,7 @@ describe('DesktopAgentSurface with the fit: nothing shows past the size the wind
   function Panel({ face, size, win, still = false }: { face: IslandView; size: IslandSize; win: Win; still?: boolean }) {
     const fit = useIslandFit(win.report)
     return (
-      <DesktopAgentSurface face={face} fit={fit} still={still} ghost={<span data-testid="ghost" />}>
+      <DesktopAgentSurface face={face} fit={fit} still={still}>
         <div data-natural={`${size.width}x${size.height}`}><input aria-label="Ask" data-testid="field" /></div>
       </DesktopAgentSurface>
     )

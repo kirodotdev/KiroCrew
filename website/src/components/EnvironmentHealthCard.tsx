@@ -76,7 +76,7 @@ export default function EnvironmentHealthCard({ slot, name, icon }: {
   const { t } = useTranslation()
   const health = useQuery({
     queryKey: ['slot-environment-health', slot],
-    queryFn: () => api.chatSlotEnvironmentHealth(slot),
+    queryFn: ({ signal }) => api.chatSlotEnvironmentHealth(slot, signal),
     refetchInterval: HEALTH_POLL_MS,
     refetchIntervalInBackground: false,
     staleTime: 10_000,

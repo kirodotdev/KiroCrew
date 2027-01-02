@@ -254,6 +254,8 @@ def test_a_builtin_is_not_refused_by_admission_under_require_signature(tmp_path,
             lifecycle="locked",
         ),
     )
+    # Its copy ships here; an install record that says builtin is not enough.
+    monkeypatch.setattr("kiro_crew.apps.execution.shipped_builtin_app_root", lambda _name: tmp_path)
     result = enable_app("builtin-demo")
     # Other gates may still refuse this synthetic entry; the ADMISSION gate
     # must not, or an enforcing fleet would make every core app un-enableable.

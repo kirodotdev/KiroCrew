@@ -1,5 +1,6 @@
 # A Conductor thread admits every shared Slack user
 
+Summary: A Slack thread is open to every shared user (`slack.shared_access`), whether a Conductor runs it or a Bot answers it; a code channel, a Channel Conductor and the owner's controls in the thread are unchanged.
 Decided by: Joe Guo (maintainer, @iamwhatever)
 Date: 2026-11-28
 

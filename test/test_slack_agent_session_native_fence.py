@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from test_slack_agent_session_status import _caps, make_client  # noqa: F401 - autouse fixture
 
+from kiro_crew.deny_notice import HostSaid
 from kiro_crew.slack import handler
 from kiro_crew.slack.agent_sessions import fence
 from kiro_crew.testing.wait import await_until
@@ -232,6 +233,7 @@ def _ladder_turn(answer: Any) -> Any:
         context_builder=None,
         session_key="slack:probe-ladder",
         user_id="UOWNER",
+        stopped=None,
         _agent=None,
         spec_agent=None,
         status_ctrl=status,
@@ -270,9 +272,19 @@ def _patch_ladder(monkeypatch: pytest.MonkeyPatch, outcome: str) -> Rec:
     return rec
 
 
-@pytest.mark.parametrize("outcome", ["approved", "rejected"])
+@pytest.mark.parametrize(
+    "outcome, why",
+    [
+        ("approved", {"reason": "interactive"}),
+        ("rejected", {"reason": "interactive"}),
+        (
+            HostSaid("rejected", "approval_timeout"),
+            {"reason": "host_declined", "cause": "approval_timeout"},
+        ),
+    ],
+)
 async def test_every_interactive_outcome_resumes_processing(
-    monkeypatch: pytest.MonkeyPatch, outcome: str
+    monkeypatch: pytest.MonkeyPatch, outcome: str, why: dict[str, str]
 ) -> None:
     sent: list[tuple[Any, ...]] = []
 
@@ -288,7 +300,7 @@ async def test_every_interactive_outcome_resumes_processing(
     )
     assert rejected is (outcome == "rejected")
     assert sent == [("C1", "1700.1", "processing")]
-    assert [r["outcome"] for r in rec.rows] == [outcome]
+    assert [(r["outcome"], r["metadata"]) for r in rec.rows] == [(outcome, why)]
 
 
 async def test_the_decision_audit_survives_a_cancel_during_the_resume_call(

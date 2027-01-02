@@ -20,20 +20,27 @@
 //   No vibrancy: a macOS material follows the system's light or dark, not the
 //   theme the page paints its text in, so a custom palette would put its text
 //   on the wrong material. The shadow is the window's own, which macOS draws
-//   from the page's opaque shapes, and it is redrawn after each fit, a size
+//   from the page's opaque shapes (with no corners of the window's own,
+//   `roundedCorners: false`), and it is redrawn after each fit, a size
 //   the window already has included: the surface may have changed shape
 //   inside it.
 // - The top-left corner is the spot of the orb the panel rests as
 //   (panel-placement.js `placeOrigin`): the orb is centered on the display,
 //   under the menu bar, and every face grows right and down from it, so the
-//   orb never moves when the size changes. Its first size is the orb.
+//   orb never moves when the size changes. Its first size is the orb, as large
+//   as the person chose it (`orb`). The page tells how large it draws the orb with
+//   each size, and the window is placed for that one: a page that says nothing
+//   draws PANEL_ORB_SIZE.
 //
 // - `type: "panel"` on macOS gives it the non-activating panel style: showing
 //   it (`showInactive()`) or making it the key window does not activate the
 //   app. It is on every Space, above ordinary windows. A shortcut press or the
 //   tray's Ask also makes it the key window, so typing reaches it while the app
-//   in front stays in front. A click in the panel does activate the app as a
-//   rule; the gateway's takeover check allows for both.
+//   in front stays in front. A click in the panel does activate the app: the
+//   window server lets a click pass without that only for a real NSPanel, and
+//   Electron's "panel" is an NSWindow. The gateway's takeover check allows for
+//   both, and the app that was in front has the front back once the panel hides
+//   (front-return.js).
 // - Kiro Crew keeps its Dock tile, and stays the active app, while the panel
 //   shows and after it hides. On macOS the call that puts the panel on every
 //   Space and over full-screen apps would otherwise turn the app into an
@@ -65,21 +72,31 @@
 
 const { createTokenRetryHandler, dashboardUrlFor, loadDashboardWithToken } = require("../../token-retry");
 const { EXTERNAL_URLS } = require("../../external-scheme");
-const { placeOrigin, rememberInset, PANEL_ORB_SIZE } = require("./panel-placement");
+const { orbSize, placeOrigin, rememberInset, PANEL_ORB_MOST, PANEL_ORB_SIZE } = require("./panel-placement");
 
-/** The widest the panel gets, main's cap. The page holds its own faces to
- *  340 pt; an older page's pill is 480 pt wide. */
-const PANEL_MAX_WIDTH = 480;
-/** The narrowest the panel gets: the orb. */
-const PANEL_MIN_WIDTH = PANEL_ORB_SIZE;
-/** The shortest the panel gets: the orb, as tall as every face's first row. */
-const PANEL_MIN_HEIGHT = PANEL_ORB_SIZE;
-/** The most the island grows to; past it, its step list and reply scroll. */
+/** The widest the panel gets, main's cap: the largest orb and the widest pill, 8 and 352 pt,
+ *  beside it. */
+const PANEL_MAX_WIDTH = PANEL_ORB_MOST + 360;
+/** The narrowest and the shortest the panel gets: the orb of a page from before
+ *  it grew, whose window would else take clicks beside it. */
+const PANEL_MIN_WIDTH = 36;
+const PANEL_MIN_HEIGHT = 36;
+/** The most the panel grows to; past it, a card's body scrolls. */
 const PANEL_MAX_HEIGHT = 360;
-/** The panel's first size: the orb. */
+/** The orb alone, at its usual size. */
 const PANEL_FIRST_SIZE = Object.freeze({ width: PANEL_ORB_SIZE, height: PANEL_ORB_SIZE });
 const PANEL_TITLE = "Kiro Crew";
 const PANEL_PATH = "/desktop-agent";
+/** A press this soon, in ms, after the window got its keys is the one that gave
+ *  it them. */
+const FIRST_CLICK_MS = 200;
+/** How long after it went down that press may still go on (`pressAgain`), in ms: as long as the
+ *  page waits for the count it asks for, which a busy computer answers late. */
+const PRESS_AGAIN_MS = 800;
+/** A load that the next one replaced (Chromium). */
+const ERR_ABORTED = -3;
+/** A page that is loaded this long, in ms, and did not report is no working panel. */
+const REPORTS_WITHIN_MS = 10_000;
 /** Electron `screen` events after which a shown panel is placed again. */
 const DISPLAY_EVENTS = Object.freeze(["display-added", "display-removed", "display-metrics-changed"]);
 
@@ -157,6 +174,9 @@ function originOf(url) {
  *   reloading, its renderer died)
  * @param {() => void} [deps.onHidden] the panel's window hid, whatever hid it
  * @param {() => void} [deps.onShown] the panel's window shows, whatever showed it, or was placed again
+ * @param {{ looked: () => void, tookKeys: () => void, pressed: () => void, typed: () => void, keysLeft: () => void, shown: () => void, hiding: (hasKeys: boolean) => unknown, giving: () => boolean }} [deps.front]
+ *   gives the front back to the app a click on the panel took it from (front-return.js)
+ * @param {number} [deps.orb] the orb's size the person chose, in CSS pixels
  * @param {(line: string) => void} [deps.log]
  */
 function createPanelWindow({
@@ -172,16 +192,25 @@ function createPanelWindow({
   onGone = () => {},
   onHidden = () => {},
   onShown = () => {},
+  front = { looked: () => {}, tookKeys: () => {}, pressed: () => {}, typed: () => {}, keysLeft: () => {}, shown: () => {}, hiding: () => {}, giving: () => false },
+  orb = PANEL_ORB_SIZE,
   log = () => {},
 }) {
   const dashboardOrigin = originOf(backendUrl);
   let win = null;
   let loaded = false;
-  /** The page's size in CSS pixels, kept across a hide, a reload and a new window. */
-  let size = PANEL_FIRST_SIZE;
+  /** The last load of the page ended with no page. */
+  let failed = false;
+  /** When the page finished loading. */
+  let loadedAt = 0;
+  /** The document that last reported (`heard`). */
+  let reported = -1;
+  /** The page's size in CSS pixels, and that of the orb in it, kept across a hide, a reload
+   *  and a new window. */
+  let size = { width: orb, height: orb, orb };
   /** Where the panel was last placed: the display's id, its work area, the
-   *  orb's spot on it, and the page's zoom then. A fit at that zoom keeps the
-   *  spot. */
+   *  orb's spot on it, and the page's zoom and the orb's size then. A fit at both
+   *  keeps the spot. */
   let spot = null;
   /** Menu bar heights by display id, from each display placed on while its
    *  menu bar showed (`rememberInset`). */
@@ -196,6 +225,11 @@ function createPanelWindow({
    *  another document, as it starts and as it commits. Never reused, so a
    *  number names one document only (`panelDocument`). */
   let documents = 0;
+  /** When `show` asked for keys that have not come yet. */
+  let focusedAt = -Infinity;
+  /** The left press that activated the panel last, its release once that came, and when it
+   *  went down, until the page wants them (`pressAgain`). */
+  let activating = null;
 
   const alive = () => Boolean(win) && !win.isDestroyed();
 
@@ -233,7 +267,10 @@ function createPanelWindow({
     const panel = new BrowserWindow({
       ...bounds,
       // "panel" is a macOS window type only; other platforms have no such value.
-      ...(platform === "darwin" ? { type: "panel" } : {}),
+      // The panel mostly shows without the keys, over the app the person is in.
+      // Without this macOS spends the first click on making it the key window and
+      // says nothing of it, and a close button needs two (`before-mouse-event`).
+      ...(platform === "darwin" ? { type: "panel", acceptFirstMouse: true } : {}),
       title: PANEL_TITLE,
       show: false,
       frame: false,
@@ -244,6 +281,9 @@ function createPanelWindow({
       fullscreenable: false,
       skipTaskbar: true,
       hasShadow: true,
+      // macOS else cuts the window to its own corners, and draws the shadow and its
+      // rim for that rounded square: a square frame around the round icon.
+      roundedCorners: false,
       // The page draws the island; around its rounded corners is the desktop.
       transparent: true,
       backgroundColor: "#00000000",
@@ -255,6 +295,7 @@ function createPanelWindow({
       },
     });
     win = panel;
+    passing = false;
     loaded = false;
     documents += 1;
     // The window facade's locality check reads the backend a window shows.
@@ -267,13 +308,81 @@ function createPanelWindow({
     panel.setContentProtection(true);
     panel.on("resize", () => redrawShadow());
     panel.on("hide", () => {
-      if (panel === win) onHidden();
+      if (panel !== win) return;
+      setPassing(false);
+      onHidden();
     });
     panel.on("show", () => {
       if (panel === win) onShown();
     });
 
     const wc = panel.webContents;
+    // The click that activates the panel does nothing on the page, as without
+    // `acceptFirstMouse`, whatever it lands on: a person may click only to get
+    // here, and a draft would go or a card be answered. One press for each time
+    // the keys come, heard before them or right after; the next one goes on,
+    // however soon, and keys the app gave itself (`show`) have none. The page is
+    // told where that press went down and came up: it is input on the panel, which
+    // is no takeover of the run's app, and one button takes such a click.
+    //
+    // The keys are told of by the contents and by the window, and either may stay
+    // silent on macOS: the contents as another window of this app takes the keys,
+    // the window as they come to a panel of an app that is not active. So both are
+    // heard, and no event is trusted to come: after one press was stopped every
+    // later one goes on until the keys are seen to go.
+    let hasKeys = false;
+    /** When keys came whose press is still to be heard, or null. */
+    let owedSince = null;
+    /** A press was stopped since the keys last went. */
+    let stopped = false;
+    /** The activating press is held. */
+    let first = false;
+    activating = null;
+    const tell = (down, { x, y }) => notify("desktop-agent:first-click", { down, x: x / zoomNow(), y: y / zoomNow(), when: Date.now() });
+    const recent = (at) => performance.now() - at < FIRST_CLICK_MS;
+    const keysCame = () => {
+      if (hasKeys) return;
+      hasKeys = true;
+      owedSince = recent(focusedAt) ? null : performance.now();
+      focusedAt = -Infinity;
+    };
+    const keysWent = () => {
+      front.keysLeft();
+      hasKeys = stopped = false;
+      owedSince = null;
+      focusedAt = -Infinity;
+    };
+    for (const from of [wc, panel]) {
+      from.on("focus", keysCame);
+      from.on("blur", keysWent);
+    }
+    wc.on("before-input-event", (_event, input) => {
+      if (input.type !== "keyDown") return;
+      activating = null;
+      front.typed();
+    });
+    wc.on("before-mouse-event", (event, mouse) => {
+      if (mouse.type === "mouseUp" && mouse.button === "left" && first) {
+        first = false;
+        if (activating) activating.up = mouse;
+        tell(false, mouse);
+      }
+      if (mouse.type !== "mouseDown") {
+        if (!hasKeys) front.looked();
+        return;
+      }
+      front.pressed();
+      // The person went on: the press before does not come after this one.
+      activating = null;
+      const activates = !stopped && (!hasKeys || (owedSince !== null && recent(owedSince)));
+      owedSince = null;
+      first = activates && mouse.button === "left";
+      if (!activates) return;
+      stopped = true;
+      event.preventDefault();
+      if (first) activating = { down: mouse, up: null, at: performance.now() };
+      tell(true, mouse);
+    });
     unadmit = admitLocalSurface(wc, panel);
     // The dashboard preload asks this on every load; only an explicit false
     // exposes its local-only bridges, as for a dashboard window.
@@ -316,6 +425,7 @@ function createPanelWindow({
       if (isMainFrame !== true || isInPlace) return;
       documents += 1;
       loaded = false;
+      setPassing(false);
       onGone();
     });
     // The top frame's new document is in: what the one before sent while it
@@ -325,6 +435,7 @@ function createPanelWindow({
     });
     wc.on("did-finish-load", () => {
       loaded = true;
+      loadedAt = performance.now();
       flush();
     });
     // A gateway that rotated its secret answers 403: sign in again, as the
@@ -351,8 +462,17 @@ function createPanelWindow({
       pending.clear();
       onGone();
     });
-    load().catch((err) => log(`desktop agent panel: load failed: ${err && err.message}`));
+    wc.on("did-fail-load", (_event, code, _description, _url, isMainFrame) => {
+      if (isMainFrame === true && code !== ERR_ABORTED) failed = true;
+    });
+    start();
     return panel;
+  }
+
+  function start() {
+    // What is sent from here on is for the page that comes.
+    failed = loaded = false;
+    load().catch((err) => log(`desktop agent panel: load failed: ${err && err.message}`));
   }
 
   /** Whether `webContents` is the panel's own document. */
@@ -363,8 +483,8 @@ function createPanelWindow({
   function placeOn(display) {
     rememberInset(insets, display);
     const zoom = zoomNow();
-    const origin = placeOrigin(display, insets, inPoints(PANEL_FIRST_SIZE, zoom).width);
-    spot = { id: display.id, area: display.workArea, origin, zoom };
+    const origin = placeOrigin(display, insets, Math.ceil(size.orb * zoom));
+    spot = { id: display.id, area: display.workArea, origin, zoom, orb: size.orb };
     return panelBounds(spot.area, spot.origin, inPoints(size, zoom));
   }
 
@@ -422,8 +542,39 @@ function createPanelWindow({
     }
   }
 
+  /** Whether clicks go to what lies under the window, as last set on it. */
+  let passing = false;
+  function setPassing(on) {
+    if (passing === on || !alive()) return;
+    passing = on;
+    // The moves still reach the page, which says when the pointer is on it again.
+    if (on) win.setIgnoreMouseEvents(true, { forward: true });
+    else win.setIgnoreMouseEvents(false);
+  }
+
+  /**
+   * Deliver `channel`, with *payload* if any, to the document the panel shows now, at
+   * once. Never kept for a document that loads later: it says what the
+   * window is doing now.
+   */
+  function notify(channel, ...payload) {
+    if (!alive()) return false;
+    try {
+      win.webContents.send(channel, ...payload);
+    } catch (err) {
+      log(`desktop agent panel: send ${channel} failed: ${err && err.message}`);
+      return false;
+    }
+    return true;
+  }
+
+  /** The panel's window, with its page on the way or there. One that failed to load is tried
+   *  again: loaded for a routine, nobody saw it fail. So is one that loaded and never reported. */
   function ensure() {
-    return alive() ? win : create();
+    if (!alive()) return create();
+    const silent = loaded && reported !== documents && performance.now() - loadedAt > REPORTS_WITHIN_MS;
+    if (failed || silent) start();
+    return win;
   }
 
   return {
@@ -436,30 +587,76 @@ function createPanelWindow({
      */
     show({ focus = false } = {}) {
       const panel = ensure();
+      front.shown();
       if (!panel.isVisible()) {
         panel.setBounds(boundsUnderPointer());
         panel.showInactive();
       }
-      if (focus === true) panel.focus();
+      if (focus === true) {
+        focusedAt = performance.now();
+        const had = panel.isFocused();
+        panel.focus();
+        if (!had) front.tookKeys();
+      } else if (!panel.isFocused()) {
+        front.looked();
+      }
       return panel;
     },
+    /** The page reported, so it works. */
+    heard() {
+      reported = documents;
+    },
+    /** Have the panel's page loaded, and show nothing. */
+    load() {
+      ensure();
+    },
     hide() {
-      if (alive() && win.isVisible()) win.hide();
+      if (!alive() || !win.isVisible()) return;
+      void front.hiding(win.isFocused());
+      win.hide();
+    },
+    /** The page has no use for the keys: they go back to where the person was, and the
+     *  panel stays in view (front-return.js). */
+    giveKeys() {
+      if (alive() && win.isVisible() && win.isFocused() && front.giving()) win.blur();
+    },
+    /** The page found that the keys count as here still, so the press that activated the
+     *  panel goes on to it after all, and with it its release when that came already: a
+     *  later one goes on by itself. The panel has the keys now, so neither is stopped
+     *  again. Once a click is over for the person, or they pressed something else here, it is
+     *  not made. Answers whether it was. */
+    pressAgain() {
+      const press = activating;
+      activating = null;
+      if (!press || !alive() || !win.isVisible() || !win.isFocused() || performance.now() - press.at >= PRESS_AGAIN_MS) return false;
+      for (const one of [press.down, press.up]) {
+        if (one) win.webContents.sendInputEvent({ type: one.type, button: "left", x: one.x, y: one.y, clickCount: one.clickCount ?? 1 });
+      }
+      return true;
+    },
+    /** Where the pointer is, in the page's CSS pixels from its corner, also outside the window.
+     *  Null while the panel does not show. */
+    pointerAt() {
+      if (!alive() || !win.isVisible()) return null;
+      const { x, y } = screen.getCursorScreenPoint();
+      const at = win.getBounds();
+      return { x: (x - at.x) / zoomNow(), y: (y - at.y) / zoomNow() };
     },
     /**
      * Take the size the page reported, in CSS pixels. Not two finite numbers: ignored.
      * Otherwise clamped (`clampPanelSize`), at the orb's spot the panel was
      * placed at, so its top-left corner stays where it is
-     * while the page's zoom does; at a new zoom the orb is centered again.
+     * while the page's zoom and the orb's size (`value.icon`) do; at a new one of
+     * either the orb is centered again.
      * The shadow is drawn again even when the size is the window's already.
      * Returns whether the window changed.
      */
     fitSize(value) {
       const next = clampPanelSize(value);
       if (next === null) return false;
-      size = next;
+      size = { ...next, orb: orbSize(value.icon) };
       if (!alive() || !spot) return false;
-      const target = spot.zoom === zoomNow() ? panelBounds(spot.area, spot.origin, inPoints(next, spot.zoom)) : boundsAgain();
+      const target = spot.zoom === zoomNow() && spot.orb === size.orb ? panelBounds(spot.area, spot.origin, inPoints(next, spot.zoom)) : boundsAgain();
       const now = win.getBounds();
       if (now.x === target.x && now.y === target.y && now.width === target.width && now.height === target.height) {
         redrawShadow();
@@ -467,6 +664,11 @@ function createPanelWindow({
       }
       win.setBounds(target);
       return true;
+    },
+    /** The page says whether the pointer is over a clear corner of the window:
+     *  a click there is for the app under it, which macOS would not give it. */
+    passClicks(on) {
+      setPassing(on === true);
     },
     /** The room the page has, in whole CSS pixels, when its display holds less
      *  than the size it reported at its zoom; else null. */
@@ -492,21 +694,7 @@ function createPanelWindow({
     drop(channel) {
       pending.delete(channel);
     },
-    /**
-     * Deliver `channel` (no payload) to the document the panel shows now, at
-     * once. Never kept for a document that loads later: it says what the
-     * window is doing now.
-     */
-    notify(channel) {
-      if (!alive()) return false;
-      try {
-        win.webContents.send(channel);
-      } catch (err) {
-        log(`desktop agent panel: send ${channel} failed: ${err && err.message}`);
-        return false;
-      }
-      return true;
-    },
+    notify,
     isPanelContents,
     /**
      * Which document the panel shows now, for `webContents` the panel's own: a

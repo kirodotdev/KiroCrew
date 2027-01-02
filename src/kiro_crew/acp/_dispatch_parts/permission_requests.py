@@ -21,6 +21,7 @@ from typing import Any, NamedTuple, cast
 
 from kiro_crew import session_directive
 from kiro_crew.acp._dispatch_parts.surfaced_text import (
+    UNSERIALISABLE_SIBLING_VALUE,
     _dumps_degraded,
     _loggable_request_id,
     _redact,
@@ -162,6 +163,16 @@ def reject_option_id(params: dict) -> str | None:
     return None
 
 
+def rejects_once(params: dict, option_id: str | None) -> bool:
+    """Whether *option_id* is *params*' one-time Deny, the one answer KAS reads a reason on."""
+    raw = params.get("options")
+    return bool(option_id) and any(
+        opt.get("kind") == "reject_once" and (opt.get("optionId") or opt.get("id")) == option_id
+        for opt in (raw if isinstance(raw, list) else ())
+        if isinstance(opt, dict)
+    )
+
+
 def asks_allow_always(option_id: str | None, event: AcpEvent | None, *, always: bool) -> bool:
     """Whether an approval answering with *option_id* asks for an allow-always.
 
@@ -269,6 +280,9 @@ _DENY_OPTION_IDS: frozenset[str] = frozenset(
 #: wire contract between two pieces of Kiro Crew's own code, and any harness whose
 #: gate is one of these extensions speaks it.
 GATE_ENVELOPE_MARKER = "kiro-crew-gate"
+
+
+_PI_SHELL_TOOLS = frozenset({"bash", "powershell"})
 
 
 def gate_envelope(tool_call: dict[str, Any], nonce: str | None) -> dict[str, Any] | None:
@@ -857,19 +871,26 @@ def _is_cached_command(own: str, cached: str) -> bool:
     script itself, so a reused id that names another script is still refused.
     """
     script = _posix_wrapped_script(cached)
+    if script is not None and (own == script or _shell_words(own) == [script]):
+        return True
+    return _approved_script(own) == cached
+
+
+def _approved_script(own: str) -> str | None:
+    """The script in an approval's ``command`` that is it as one shell-quoted word, or the
+    PowerShell that runs it (the first two spellings of :func:`_is_cached_command`)."""
     words = _shell_words(own)
-    if script is not None and (own == script or words == [script]):
-        return True
-    if not words or words[-1] != cached:
-        return False
+    if not words:
+        return None
     if len(words) == 1:
-        return True
+        return words[0]
     shell = words[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
-    return (
+    runs = (
         shell.removesuffix(".exe") in ("powershell", "pwsh")
         and words[-2].lower() == "-command"
         and all(flag.lower() in _POWERSHELL_WRAPPER_FLAGS for flag in words[1:-2])
     )
+    return words[-1] if runs else None
 
 
 def _shell_words(line: str) -> list[str] | None:
@@ -959,7 +980,7 @@ def build_permission_event(
         return None, None
     # A float id is kept exactly as the frame sent it, so the answer echoes it.
     request_id = cast("str | int", msg.id)
-    from kiro_crew.acp.kas_approve_for_me import auto_approval_by
+    from kiro_crew.acp.kas_approve_for_me import auto_approval_by, flagged_reason
 
     params = msg.params or {}
     tool_call = params.get("toolCall", {})
@@ -1182,6 +1203,8 @@ def build_permission_event(
         # envelope's owner decides: only the harness's own ``shell`` built-in is a
         # command. An unclassified call resolves nothing (and is refused).
         cached_shell = strands_identity.is_shell if strands_identity is not None else None
+    elif harness_backend == ACP_BACKEND_PI and envelope is not None:
+        cached_shell = is_shell_kind(envelope["kind"]) or envelope["title"] in _PI_SHELL_TOOLS
     elif cached_shell is None and envelope is not None:
         # The envelope's kind is the gate extension's own rendering of the
         # harness's tool name -- Kiro Crew's code reading the harness's event, the
@@ -1215,6 +1238,8 @@ def build_permission_event(
     # toolCallId; fallback: an inline dict on the permission frame itself.
     _resolved_raw_params: dict | None = None
     _raw_params_trusted = False
+    _stated_commands: tuple[str, ...] = ()
+    _stated_input = ""
     if tool_call_id and raw_params_cache is not None:
         # .get() (not .pop()), matching the sibling shell/MCP/tool-name caches:
         # a second permission frame for the same toolCallId (re-ask after
@@ -1225,7 +1250,39 @@ def build_permission_event(
         _resolved_raw_params = raw_params_cache.get(_ck)
         _raw_params_trusted = _resolved_raw_params is not None
     if _resolved_raw_params is None:
+        # Imported at the one call, so the dispatch facade re-binds no name for them.
+        from kiro_crew.acp.codex_child_reads import titled_as_started_read
+        from kiro_crew.acp_backends import ACP_BACKEND_CODEX
+        from kiro_crew.security.paths import MAX_SCANNABLE_COMMAND_CHARS
+
         _inline = tool_call.get("input") or tool_call.get("params")
+        if not _inline and harness_backend == ACP_BACKEND_CODEX and not is_shell:
+            # codex-acp names a command it parsed as one read, search or listing by that
+            # ("Read file 'a'") and gives no arguments with the call; only its approval
+            # states the command. It is kept beside the call and never becomes its
+            # arguments, so nothing but a rule that refuses reads it.
+            _stated = tool_call.get("rawInput")
+            _line = _stated.get("command") if isinstance(_stated, dict) else None
+            if isinstance(_line, str) and len(_line) > MAX_SCANNABLE_COMMAND_CHARS:
+                # The gate refuses it for its length; reading it here would hold the loop.
+                _stated_commands = (_line,)
+            elif isinstance(_line, str) and _line:
+                # As the frame of any other command has it: the script, without its quoting.
+                # The line around it, a PowerShell by name, is a text the rules read too.
+                _script = _approved_script(_line) or _line
+                _stated_commands = tuple(dict.fromkeys((_script, _line)))
+                # A yes runs the PowerShell too, by a path the agent chose: the card shows it.
+                _shown = _script if _shell_words(_line) == [_script] else _line
+                _text = _dumps_degraded({**_stated, "command": _shown}, indent=2)
+                # No card for a call whose first frame was not seen, or that no card can show,
+                # or for a request that asks for more than the read (a host, a permission).
+                if (
+                    cached_shell is False
+                    and titled_as_started_read(tool_call)
+                    and _text != UNSERIALISABLE_SIBLING_VALUE
+                    and redact_text(_text) == _text
+                ):
+                    _stated_input = _text
         if isinstance(_inline, dict):
             _resolved_raw_params = _inline
             # Trusted when they came out of the gate envelope, and only then: the
@@ -1666,6 +1723,30 @@ def build_permission_event(
     if _purpose:
         _purpose = _redact(_purpose)
 
+    # codex-acp's read/search command frames carry no params; its approval request
+    # states the command. Picked out here as an untrusted candidate only; the
+    # session handle rebuilds a child's request from it as that child's unknown
+    # command (``codex_child_reads.rebuild_as_unknown_command``).
+    # Imported at the one call, so the dispatch facade re-binds no name for it.
+    from kiro_crew.acp.codex_child_reads import codex_read_command_candidate
+
+    _codex_read_command = codex_read_command_candidate(
+        harness_backend=harness_backend,
+        tool_call=tool_call,
+        cached_shell=cached_shell,
+        cached_params=_resolved_raw_params,
+        harness_tool_name=(
+            harness_tool_name_cache.get(_ck, "")
+            if harness_tool_name_cache is not None and tool_call_id
+            else ""
+        ),
+        mcp_server_name=_mcp_server_name,
+        envelope_present=envelope is not None,
+        tool_call_id_reused=_tool_call_id_reused,
+    )
+
+    if _mcp_server_name or _tool_call_id_reused:
+        _stated_commands, _stated_input = (), ""
     event = AcpEvent(
         kind=EVENT_PERMISSION_REQUEST,
         request_id=request_id,
@@ -1673,6 +1754,9 @@ def build_permission_event(
         tool_kind=tool_kind,
         raw_params_trusted=_raw_params_trusted,
         tool_call_id_reused=_tool_call_id_reused,
+        codex_read_command=_codex_read_command,
+        stated_commands=_stated_commands,
+        stated_input=_stated_input,
         connection_mcp_identity=_pi_connection_identity(
             harness_backend, envelope, harness_mcp_servers
         )
@@ -1725,5 +1809,6 @@ def build_permission_event(
         ),
         # The engine's own verdict, read only off a KAS request; Crew's checks decide.
         kas_auto_approval=auto_approval_by(params) if kas_consent_meta else "",
+        kas_flagged=flagged_reason(params) if kas_consent_meta else "",
     )
     return event, recorded

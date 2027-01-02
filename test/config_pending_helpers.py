@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 from aiohttp import web
+from real_data_home import refuse_real_home
 
 from kiro_crew.config import loosening_provenance as lp
 from kiro_crew.config.paths import config_dir
@@ -27,8 +28,10 @@ def make_config_json_pending(monkeypatch: pytest.MonkeyPatch) -> Path:
     The bytes on disk become the endorsed copy, so every read still serves them, and
     the file is then changed outside Kiro Crew.
     """
+    refuse_real_home()
     monkeypatch.setattr(lp, "enforcement_active", lambda: True)
     path = config_dir() / lp.LEAF_CONFIG
+    refuse_real_home(path)  # what is written, when a test patched the resolver
     lp.record(lp.LEAF_CONFIG, path.read_bytes(), strict=True)
     path.write_bytes(HAND_EDIT)
     assert lp.leaf_pending(lp.LEAF_CONFIG)

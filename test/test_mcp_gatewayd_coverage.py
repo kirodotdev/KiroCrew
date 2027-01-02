@@ -100,7 +100,7 @@ class TestDefaultCliSocketPath:
 class TestIdleSweeper:
     @pytest.mark.asyncio
     async def test_evicts_until_stop_event(self):
-        pool = MagicMock()
+        pool = MagicMock(keep_alive_servers=frozenset())
         pool.evict_idle = AsyncMock(return_value=2)
         stop = asyncio.Event()
         task = asyncio.create_task(gw._idle_sweeper(cast(Any, pool), 300, 0.01, stop))

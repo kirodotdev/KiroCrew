@@ -26,7 +26,7 @@ from chat_runner_coverage_helpers import (
 import kiro_crew
 from kiro_crew.acp.transport_errors import AcpProcessDied
 from kiro_crew.dashboard import chat_runner
-from kiro_crew.dashboard.chat_turn.queue_drain import _mark_turn_end, _tell_turn_end
+from kiro_crew.dashboard.chat_runner import _mark_turn_end, _tell_turn_end
 from kiro_crew.dashboard.chat_utils import HOST_DECLINE_CAUSE_META_KEY, SYNTHETIC_RECOVERY_KIND
 from kiro_crew.dashboard.chat_utils_completion import SYNTHESIS_CLEAR
 from kiro_crew.providers.base import EVENT_TEXT_CHUNK, LLMEvent
@@ -36,7 +36,7 @@ def test_no_writer_marks_its_own_row() -> None:
     """The mark has one writer, so an error row written mid-turn can never carry it."""
     root = Path(kiro_crew.__file__).parent
     said = [p.name for p in root.rglob("*.py") if '"turn_end": True' in p.read_text("utf-8")]
-    assert said == ["queue_drain.py"]
+    assert said == ["turn_end_row.py"]
 
 
 def _marked(slot: Any) -> list[int]:

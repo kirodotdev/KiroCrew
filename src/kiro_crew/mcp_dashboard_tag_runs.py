@@ -153,8 +153,8 @@ def _run_chat_tag_create(args: dict[str, Any], ctx: ToolContext) -> str:
     got_name = str(d.get("name") or safe_name)
     marker = " (status tag)" if d.get("status") else ""
     if got_name.lower() != safe_name.lower():
-        # Cannot happen through the endpoint's own dedup (it matches on the
-        # lowered name), but the response is the record: report what exists.
+        # A tag stored in the other spelling (decomposed). The response is the
+        # record: report what exists.
         return redact(f"Tag `{got_name}` (id={tid}){marker} already covers `{safe_name}`.")
     return redact(f"Tag `{got_name}` (id={tid}, color={d.get('color', '?')}){marker} is available.")
 

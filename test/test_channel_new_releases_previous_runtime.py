@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from kiro_crew.config import KiroCrewConfig
+from kiro_crew.dashboard.handlers import computer_use_desktop_agent as panel
 from kiro_crew.messaging.conversation import reserve_new_generation
 from kiro_crew.messaging.link import build_dm_session_key
 from kiro_crew.session import SessionManager
@@ -72,4 +73,49 @@ async def test_a_session_used_after_the_new_keeps_the_ordinary_timeout() -> None
     await manager._expire_idle(TIMEOUT)
 
     assert _key(0) in manager._sessions
+    await manager.close_all()
+
+
+def _left_by_the_panel(manager: SessionManager, key: str) -> None:
+    grace = panel.LEFT_CHAT_IDLE_SECS
+    manager.supersede(key, grace_secs=grace)  # flake-ok: the clock is set, nothing waits for it
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("past_grace", "used_since", "ends"),
+    [(-30, False, False), (30, False, True), (30, True, False)],
+    ids=["inside-its-grace", "past-it", "used-since"],
+)
+async def test_the_chat_that_new_on_the_panel_left_ends_after_its_grace(
+    past_grace: int, used_since: bool, ends: bool
+) -> None:
+    manager = _manager()
+    left, other = "dashboard:chat-1", "dashboard:chat-2"
+    await _turn(manager, left)
+    await _turn(manager, other)
+    _left_by_the_panel(manager, left)
+    _left_by_the_panel(manager, "dashboard:never-started")
+    quiet = panel.LEFT_CHAT_IDLE_SECS + past_grace
+    now = time.monotonic()
+    for key in (left, other):
+        manager._sessions[key].last_used = now - quiet
+    manager._sessions[left].superseded_at = now - quiet + (-30 if used_since else 30)
+
+    await manager._expire_idle(TIMEOUT)
+
+    assert sorted(manager._sessions) == ([other] if ends else [left, other])
+    await manager.close_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("automated", [False, True])
+async def test_the_grace_never_lengthens_a_shorter_timeout(automated: bool) -> None:
+    manager = _manager()
+    await _turn(manager, "dashboard:chat-1")
+    manager._sessions["dashboard:chat-1"].last_turn_automated = automated
+    manager._cfg.session.automated_idle_timeout_secs = IDLE_FOR // 2 if automated else 0
+    _left_by_the_panel(manager, "dashboard:chat-1")
+    await manager._expire_idle(TIMEOUT if automated else IDLE_FOR // 2)
+    assert not manager._sessions
     await manager.close_all()

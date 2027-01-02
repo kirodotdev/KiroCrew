@@ -1,5 +1,6 @@
 # A claude Bot worker's native-tool excludes ride an allow-list of the built-ins it keeps
 
+Summary: On claude, a Bot worker whose file excludes a native tool runs with a `tools` allow-list of the built-ins it keeps instead of being refused; a native entry no claude built-in covers is still refused.
 Decided by: @bolichen97 (maintainer)
 Date: 2026-11-10
 

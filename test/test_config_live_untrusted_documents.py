@@ -153,18 +153,20 @@ class TestApplierTimeout:
     async def test_a_deferred_skip_is_retried_when_the_repair_diffs_empty(
         self, cfg_file: Path
     ) -> None:
-        """The forgotten-skip hole: a fail-closed applier refuses the degraded
-        document, the watcher adopts that document as its snapshot (the section
-        at DEFAULTS), and the operator repairs the file to values that EQUAL
-        those defaults -- an empty diff. Nothing would ever re-run the applier,
-        and the pre-degradation authorization state would stay live for good.
-        ``ConfigDeferred`` keeps the skipped paths stale until a clean load, and
-        that load applies them even with nothing to diff."""
+        """The forgotten-skip hole: a fail-closed applier refuses a degraded
+        document, the watcher adopts that document as its snapshot, and the
+        operator repairs the file to values that EQUAL it -- an empty diff.
+        Nothing would ever re-run the applier, and the earlier authorization
+        state would stay live for good. ``ConfigDeferred`` keeps the skipped
+        paths stale until a clean load, and that load applies them even with
+        nothing to diff. The watcher adopts a degraded section as it is only
+        when it holds no section a read parsed (booted on the bad section, as
+        here); otherwise it keeps that one and nothing is dispatched."""
         from dataclasses import replace
 
         _write(cfg_file, {"wecom": {"allow_all_users": True}})
         w = ConfigWatch()
-        w.prime(KiroCrewConfig.load())
+        w.prime(replace(KiroCrewConfig(), _degraded_sections=frozenset({"wecom"})))
         adopted: list[Any] = []
 
         def _fail_closed(c: ConfigChange) -> None:
@@ -173,10 +175,11 @@ class TestApplierTimeout:
             adopted.append(c.new.wecom.allow_all_users)
 
         w.subscribe("wecom", callback=_fail_closed, name="wecom-fail-closed")
-        # The loader's answer to a torn section: DEFAULTS (allow_all_users False,
-        # a revocation the roster must eventually honour) plus the mark.
+        # A later read that still marks the section, with what of it parsed.
         degraded = replace(KiroCrewConfig(), _degraded_sections=frozenset({"wecom"}))
+        degraded.wecom.allow_all_users = True
         repaired = KiroCrewConfig()  # byte-identical document, clean read
+        repaired.wecom.allow_all_users = True
         assert degraded.to_dict() == repaired.to_dict()
         with patch.object(
             ConfigWatch, "_load", side_effect=[degraded, degraded, repaired, repaired]
@@ -194,11 +197,11 @@ class TestApplierTimeout:
             # -- and the applier still runs, against the clean document.
             _write(cfg_file, {"edit": 3})
             assert await w.refresh_now() is None, "no diff against the degraded snapshot"
-            assert adopted == [False]
+            assert adopted == [True]
             assert not w._stale
             # A further clean tick does not re-run a settled applier.
             assert await w.refresh_now() is None
-            assert adopted == [False]
+            assert adopted == [True]
 
     @pytest.mark.asyncio
     async def test_a_deferred_skip_logs_once_then_quietly(

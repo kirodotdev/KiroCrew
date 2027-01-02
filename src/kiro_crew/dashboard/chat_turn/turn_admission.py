@@ -13,6 +13,7 @@ from kiro_crew.agent_sdk.kas_telemetry_notice import deliver as deliver_kas_tele
 from kiro_crew.agent_sdk.mcp_problems import APP_CHAT_MCP_WAIT_SECS, wait_for_declared_mcp
 from kiro_crew.config.loader import normalize_agent_model
 from kiro_crew.context import discard_memory_prefetch
+from kiro_crew.dashboard import turn_credit_cap
 from kiro_crew.dashboard.chat_utils import (
     _KIRO_ONLY_BLOCKED_SLASH_COMMANDS,
     APP_AGENT_REFUSED_KIND,
@@ -23,7 +24,7 @@ from kiro_crew.dashboard.claude_project_settings_notice import (
     offer_settings_for_refused_start,
     surface_claude_project_settings,
 )
-from kiro_crew.dashboard.crew_api_app_turn import grant_of, runs_listed_bot
+from kiro_crew.dashboard.crew_api_app_turn import grant_of
 from kiro_crew.dashboard.effort_overlay_mark import (
     effort_overlay_clear_kwargs,
     settle_effort_overlay_clear,
@@ -33,11 +34,16 @@ from kiro_crew.dashboard.project_mcp_cards import (
     offer_cards_for_refused_start,
     offer_project_mcp_cards,
 )
+from kiro_crew.dashboard.session_channel import session_channel_id
 from kiro_crew.dashboard.slot_queue_repository import UNREADABLE_SOURCE_CHANNEL
 from kiro_crew.dashboard.state import durable_row_count
 from kiro_crew.llm_helpers import _billing_stats
 from kiro_crew.members import DM_SLOT_MODE, is_dispatchable_member_name, member_lifecycle
-from kiro_crew.messaging.dispatch import guest_allocation_kwargs, is_guest_session_key
+from kiro_crew.messaging.dispatch import (
+    guest_allocation_kwargs,
+    is_guest_session_key,
+    is_shared_session_key,
+)
 from kiro_crew.platform import redact_log_via_context
 from kiro_crew.prompt_segments import SOURCE_USER, SegmentedPrompt, segments_of
 from kiro_crew.quick_prompts import QUICK_PROMPTS, user_quick_prompt
@@ -66,6 +72,7 @@ if TYPE_CHECKING:
         reproject_claimed_session,
         resolve_agent_bindings,
         resolve_session_agent_bindings,
+        runs_listed_bot,
         sel,
         slot_switch_session_lock,
         subprocess_executor,
@@ -83,6 +90,7 @@ if TYPE_CHECKING:
         _runs_app_agent_launch,
         app_agent_binding_applies,
     )
+    from kiro_crew.dashboard.chat_turn.bot_workspace import take_bot_workspace
     from kiro_crew.dashboard.chat_turn.crew_log_attribution import (
         _crew_log_class,
         _crew_log_inherited_parent,
@@ -129,6 +137,7 @@ if TYPE_CHECKING:
         _read_and_tighten_turn_execution,
         unavailable_agent_message,
     )
+    from kiro_crew.dashboard.chat_turn.turn_entry import _stop_pressed
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
     from kiro_crew.dashboard.chat_turn.turn_marker import (
         _begin_local_turn_marker,
@@ -398,6 +407,9 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     turn_timing.mark("memory_ready")
     _memory_preparation_admitted = True
     turn._memory_preparation_admitted = _memory_preparation_admitted
+    # After the line above, or the drain holds what waits behind the refused turn.
+    if turn_credit_cap.refuse_spent(turn):
+        return _Flow.END
     # A Slack code channel's session is moved into its workspace before the
     # turn's bindings are read (a move after that would read as a binding
     # change and refuse the turn), and the reset the move arms is consumed
@@ -438,8 +450,15 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     _local_turn_marker_generation = _local_turn_generation_for(slot)
     turn._local_turn_marker_generation = _local_turn_marker_generation
     # The row the dispatcher started this turn from, when it handed one over.
+    # ``0`` for a turn whose prompt carries worker reports the record still keeps: a restart
+    # gives those again, so it has no cut turn to show before they are sent.
+    from kiro_crew.dashboard import mate_limited_reports
+
     await _begin_local_turn_marker(
-        state, slot, _local_turn_marker_generation, getattr(turn, "_current_message", None)
+        state,
+        slot,
+        0 if mate_limited_reports.carries_unsent(turn) else _local_turn_marker_generation,
+        getattr(turn, "_current_message", None),
     )
 
     # Resolve agent bindings early so we pass the correct kiro-cli
@@ -511,6 +530,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     await _dispatch_lock.acquire()
     turn._dispatch_lock_held = True
     turn_timing.mark("dispatch_lock")
+    await take_bot_workspace(turn)
     selected_binding = _current_binding(turn)
     turn.selected_binding = selected_binding
     registered_slot = state._slots.get(slot.key)
@@ -864,6 +884,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
                 session_key,
                 execution_context,
                 expected=previous_execution,
+                unless_bound=True,
                 replace_existing=previous_execution is not None,
             )
         _require_current_binding(turn)
@@ -884,13 +905,15 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         from kiro_crew import running_bot_turns
 
         running_bot_turns.begin(turn, execution_context)
-        # A crewmate's conductor chat and each of its workers take the
-        # crewmate's Profile Permissions before the provider is claimed, so a
-        # session restored after a restart (slot trust is in memory only) does
-        # not fall back to asking for every tool.
-        from kiro_crew.dashboard.crewmate_approval import seed_for_turn
+        # The turn of a Bot's own chat is looked at until it ends, its engine start included.
+        from kiro_crew.dashboard import crew_api_owner_bot_health
 
-        seed_for_turn(state, slot, loaded_cfg, execution_context)
+        crew_api_owner_bot_health.watch(state, slot)
+        # A crewmate's chat and its workers take its Profile Permissions before the claim,
+        # so one restored after a restart does not fall back to asking for every tool.
+        from kiro_crew.dashboard.crewmate_approval import settle_for_turn
+
+        await settle_for_turn(state, slot, loaded_cfg, execution_context)
         # A crewmate's worker runs in the crewmate's own git worktree of the
         # repository this turn is about, unless the edition works it in place.
         from kiro_crew.dashboard.crewmate_worktree_scope import scope_worker_turn
@@ -957,20 +980,9 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             person_projection=False,
             require_binding=functools.partial(_require_current_binding, turn),
             switch_background=not _workflow_turn,
+            reads_agent_turn=turn._agent_started,
         )
     ).default_model
-    # A linked channel can retain a dashboard-owned key. Resolve both the
-    # dedicated Slack field and any inbound-capable channel-neutral mirror
-    # before provider construction, so a restart cannot erase the dispatcher
-    # signal that distinguishes a linked turn from a direct dashboard turn.
-    # Outbound-only mirrors do not own inbound resume and stay direct turns.
-    _mirror_link = state.sessions.get_mirror_link(session_key)
-    _mirror_resumes = state.sessions.mirror_accepts_inbound(session_key)
-    _provider_channel_id = getattr(slot, "_slack_channel", "") or (
-        getattr(_mirror_link, "channel_id", "")
-        if _mirror_link is not None and _mirror_resumes
-        else ""
-    )
     # The model this turn SELECTS for the session: the slot's own pin, then the
     # crew's pin. With neither, the turn selects nothing and the allocation
     # resolves the default-model ladder itself (the allocation's stamp then
@@ -992,10 +1004,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         cwd=slot.project or None,
         # The chat says when its folder is an earlier run's hidden scratch folder.
         fallback_hidden_cwd=True,
-        # The persisted channel stays separate from the dashboard-owned key
-        # so provider startup can distinguish a linked dispatcher from a
-        # direct dashboard turn.
-        channel_id=_provider_channel_id or None,
+        channel_id=session_channel_id(state.sessions, slot, session_key),
         reasoning_effort_override=slot.reasoning_effort or None,
         start_priority=_turn_priority,
         **_overlay_mark,
@@ -1010,6 +1019,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     _guest_kwargs = await guest_allocation_kwargs(session_key, _allocation_kwargs["agent"])
     _allocation_kwargs.update(_guest_kwargs)
     turn._guest_session = is_guest_session_key(session_key)
+    turn._shared_session = is_shared_session_key(session_key)
     turn._allocation_kwargs = _allocation_kwargs
 
     # The switch lock is held for the COLD START only: the window it
@@ -1062,6 +1072,13 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         # of the chat's skill scope that is due starts now, beside the claim, and
         # not beside that build, when the session's MCP servers are starting too.
         read_beside_claim(state, selected_binding[1] or "")
+    # A person's own turn marks its claims, so a ``cron:``-keyed KAS session it
+    # starts projects the folder agent's hooks (``kas_project_hooks.PERSON_TURN``).
+    from kiro_crew.agent_sdk.kas_project_hooks import person_turn_claim
+    from kiro_crew.agent_sdk.spec_hooks_reproject import reproject_person_turn
+    from kiro_crew.agent_sdk.start_tries import MessageStarts, one_try
+    from kiro_crew.dashboard.slot_preparing import slow_start_shown
+
     # The crew log this slot was last writing to, read BEFORE allocation
     # publishes the successor's id over it. A slot outlives its ACP session, so
     # when the session below cold-starts under a NEW id the crew log gains a new
@@ -1099,6 +1116,13 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     # latch prefers: this process's `session/opened` is queued to the writer
     # thread, so a second allocation inside that window finds no unit on disk and
     # only the record can name the store it must cite.
+    #
+    # ONE allocation site, ``_claim_session`` (this latch must sit right before
+    # it): the cold-start branch claims under the lock without waiting for
+    # a lease; a busy refusal there means a session registered underneath
+    # us, so drop the lock and claim again with the normal lease wait. The
+    # re-projection below claims through the same site; the latch is
+    # write-once, so the store it cites stays the one this turn found.
     _previous = await _slot_predecessor_store(state.sessions, slot, session_key)
     slot.latch_crew_log_previous(
         _previous.sid,
@@ -1106,28 +1130,26 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         from_mapping=_previous.from_mapping,
     )
 
-    # ONE allocation site (the crew-log latch above must sit right before
-    # it): the cold-start branch claims under the lock without waiting for
-    # a lease; a busy refusal there means a session registered underneath
-    # us, so drop the lock and claim again with the normal lease wait. The
-    # re-projection below claims through the same site; the latch is
-    # write-once, so the store it cites stays the one this turn found.
-    # ``identity_checked``: this turn ran the account check itself above, as
-    # the attended caller and before the switch-lock decision, so the claim
-    # skips the unattended check the manager runs for every other acquire.
-    # A person's own turn marks its claims, so a ``cron:``-keyed KAS session it
-    # starts projects the folder agent's hooks (``kas_project_hooks.PERSON_TURN``).
-    from kiro_crew.agent_sdk.kas_project_hooks import person_turn_claim
-    from kiro_crew.agent_sdk.spec_hooks_reproject import reproject_person_turn
-
     async def _claim_session(wait_if_busy: bool) -> tuple[Any, bool, bool]:
-        with person_turn_claim(_person_turn):
-            return await state.sessions.get_or_create(
-                session_key,
-                wait_if_busy=wait_if_busy,
-                identity_checked=True,
-                **_allocation_kwargs,
-            )
+        # A loop, not a call of itself: that would keep the turn alive in a cycle.
+        starts = MessageStarts()
+        with person_turn_claim(_person_turn), slow_start_shown(state, slot, session_key):
+            while True:
+                try:
+                    with one_try(starts.last, spent=starts.note_spent):
+                        return await state.sessions.get_or_create(
+                            session_key,
+                            wait_if_busy=wait_if_busy,
+                            # This turn ran the account check itself above, as the
+                            # attended caller and before the switch-lock decision, so the
+                            # claim skips the check the manager runs for every other acquire.
+                            identity_checked=True,
+                            **_allocation_kwargs,
+                        )
+                except Exception as exc:
+                    if not starts.once_more(exc) or _stop_pressed(turn):
+                        raise
+                logger.info("Slot %s: account unread at the start, starting once more", slot.key)
 
     turn_timing.mark("claim_start")
     turn_timing.note(priority=getattr(_turn_priority, "value", _turn_priority))
@@ -1333,7 +1355,9 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         # formatter's message), which a token cannot localize without losing it.
         slot.append("error", refusal, "msg msg-err", meta={"kind": APP_AGENT_REFUSED_KIND})
         return _Flow.END
-    if _grant_engine.refuse_claimed(slot, session_key, client):
+    if _grant_engine.refuse_claimed(slot, session_key, client) or turn_credit_cap.refuse_claimed(
+        turn, client
+    ):
         needs_session_reset = True
         turn.needs_session_reset = needs_session_reset
         return _Flow.END
@@ -1964,4 +1988,5 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
 
     _request_prefix_context = ""
     turn._request_prefix_context = _request_prefix_context
+    turn.skill_expanded = False
     return None

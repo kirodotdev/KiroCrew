@@ -27,6 +27,7 @@ if TYPE_CHECKING:
         _mark_permission_resolved,
         _pending_elicitation_ids,
         _shared_crew_teammate,
+        _teammate_outside_session,
         base_consent_pattern,
         base_trust_patterns,
         deny_app_session_control,
@@ -127,6 +128,7 @@ def _deny_trust_pattern(name: str, request_id: str, action: str, code: str) -> w
         "approval_not_slot_owned": "command-scoped trust requires a live slot approval",
         "ttl_unsupported": "only a command or command-family grant can be timed",
         "ttl_invalid": "ttl_seconds must be a whole number of seconds from 1 to 86400",
+        "reads_not_offered": "a call the safety check flagged is answered on its own",
     }
     return web.json_response({"error": errors[code], "code": code}, status=400)
 
@@ -235,6 +237,8 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
     ``shared_crew.teammate_access``), or an app with the session approval grant.
     """
     state: DashboardState = request.app["state"]
+    # Before any wait: a card's YOLO pressed before an off-switch never outlives it.
+    off_fence = safety_override().off_epoch
     denied = await deny_session_approval_caller(request, "chat_slot_approve")
     if denied is not None:
         return denied
@@ -247,7 +251,12 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
     name = delegated[0] if delegated else request.match_info["slot"]
 
     def audit_caller() -> str:
-        return f"app:{request_app}" if request_app else f"dashboard:{name}"
+        if request_app:
+            return f"app:{request_app}"
+        # A teammate's card answer names them, so the record says who decided it.
+        if _shared_crew_teammate(request):
+            return ":".join((f"dashboard:{name}", str(request.get("user") or "teammate")))
+        return f"dashboard:{name}"
 
     slot = state._slots.get(name)
     if not slot:
@@ -307,6 +316,11 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
         return denied
     if isinstance(request_id, str) and request_id in _pending_elicitation_ids(slot):
         return _elicitation_not_an_approval()
+    if action == "approved_trust_reads":
+        # What this route makes of a Reads press once that was checked: no caller sends it.
+        return web.json_response(
+            {"error": "invalid approval target", "code": "invalid_approval_target"}, status=400
+        )
     strict_native = "origin" in body
     # The one owner a strict native decide resolves on (``_strict_native_owner``).
     strict_owner: _ChatSlot | None = None
@@ -487,15 +501,28 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
     )
     if _override_refusal is not None:
         return _override_refusal
-    # A card's Trust / Trust-reads press sets a session mode, so the policy that
-    # governs ``api_chat_mode`` governs it too. Checked before any side effect.
-    if action in ("trust", "trust_reads") and not session_mode_permitted(action):
-        return _deny_approval_mode(
-            caller=audit_caller(),
-            operation=f"tool_approval:{action}",
-            mode=action,
-            resource=request_id,
-        )
+    from kiro_crew.dashboard.deny_override import teammate_access_ended, teammate_still_acting
+
+    def _refused_now() -> web.Response | None:
+        # A card's Trust / Trust-reads press sets a session mode, so the policy that
+        # governs ``api_chat_mode`` governs it too.
+        if original_action in ("trust", "trust_reads") and not session_mode_permitted(
+            original_action
+        ):
+            return _deny_approval_mode(
+                caller=audit_caller(),
+                operation=f"tool_approval:{original_action}",
+                mode=original_action,
+                resource=request_id,
+            )
+        # The caller gate ran before the body read and the waits above: a teammate whose
+        # access ended meanwhile settles nothing (asked again before the answer below).
+        return None if teammate_still_acting(request) else teammate_access_ended()
+
+    # Before any side effect.
+    refused_now = _refused_now()
+    if refused_now is not None:
+        return refused_now
     # Trust: auto-approve remaining tools for this slot. The approval policy MUST
     # be keyed by the OWNER's EFFECTIVE session key — a linked cron/workflow or
     # channel-surfaced slot runs under ``linked_session_key``, not
@@ -507,21 +534,44 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
     # A card's Trust or Reads is a mode pick, as a picker pick is (``api_chat_mode``):
     # it starts a pick before its first write, so an All chats press in flight
     # yields to it, and only the owner's press makes it the chat's own pick
-    # (``mode_scope.begin_pick``); a later All chats press still reaches it.
+    # (``mode_scope.begin_pick``); a later All chats press still reaches it. In the first
+    # moments of a start it then waits, as that one does (``mode_scope.until_kept_is_read``).
     card_owner_set = (
         not request_app
         and request.get("internal_auth") is not True
-        and not _shared_crew_teammate(request)
+        and not _teammate_outside_session(request, owner)
     )
+    # A pending-card trust decision may widen the slot only when this exact
+    # live card carries the server's durable-grant proof.  This check MUST
+    # precede every side effect: a forged/expired/state-owned request id
+    # must not leave _trust or the session policy enabled before the common
+    # resolver eventually returns 400/404.  Explicit session-mode changes
+    # use api_chat_mode and remain independent of this card-bound proof.
+    grantable = (
+        _get_pattern_from_pending(owner, request_id, "trust_grantable") if action == "trust" else ""
+    )
+    if action == "trust_reads" and _get_pattern_from_pending(owner, request_id, "safety_flagged"):
+        # Its card offers no Reads, which would take the chat off the check that flagged it.
+        return _deny_trust_pattern(name, request_id, action, "reads_not_offered")
+    #: The pick of this press, undone below if the press does not settle the card.
     card_pick: Callable[[], None] | None = None
+    if fut and not fut.done() and (action == "trust_reads" or grantable == "1"):
+        from kiro_crew.dashboard import mode_scope, tab_waits
+
+        pick = card_pick = mode_scope.begin_pick(state, owner, own=card_owner_set)
+        known = await mode_scope.until_kept_is_read(state)
+        refused_now = _refused_now()
+        if refused_now is None and not pick.is_newest():
+            refused_now = mode_scope.superseded_response()
+        if refused_now is None and not known:
+            refused_now = tab_waits.sessions_loading()
+        if refused_now is not None:
+            pick()
+            return refused_now
+        if fut.done():
+            pick()
+            card_pick = None
     if action == "trust":
-        # A pending-card trust decision may widen the slot only when this exact
-        # live card carries the server's durable-grant proof.  This check MUST
-        # precede every side effect: a forged/expired/state-owned request id
-        # must not leave _trust or the session policy enabled before the common
-        # resolver eventually returns 400/404.  Explicit session-mode changes
-        # use api_chat_mode and remain independent of this card-bound proof.
-        grantable = _get_pattern_from_pending(owner, request_id, "trust_grantable")
         if not fut or fut.done():
             # No state-level fallback for a trust grant.  The early state-owner
             # guard above returns 400; a genuinely missing/expired id keeps the
@@ -530,18 +580,18 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
         elif grantable != "1":
             return _deny_trust_pattern(name, request_id, original_action, "pattern_underivable")
         else:
-            from kiro_crew.dashboard import mode_scope
+            from kiro_crew.dashboard import chat_trust_restart, mode_scope
 
-            # The restore could give this chat its older kept mode over the press.
-            loading = mode_scope.refuse_while_restoring(state)
-            if loading is not None:
-                return loading
-            mode_scope.begin_pick(state, owner, own=card_owner_set)
+            # The card's Trust takes effect here: its own-pick mark is final.
+            card_pick = None
+            # An older mode the chat kept over a restart does not come back over the press.
+            chat_trust_restart.note_mode_pick(state, owner, "trust")
             if card_owner_set:
-                # The card's Trust takes effect here: its own-pick mark is final.
                 mode_scope.note_own_pick(state, owner, True)
             owner._trust = True
             owner._trust_owner_set = card_owner_set
+            if card_owner_set and not delegated:
+                mode_scope.keep_own_mode(state, owner, "trust")
             # A person chose this slot's mode: its creator's changes stop reaching it.
             owner._posture_inherited = False
             # A conductor card's "Trust this worker" is marked: it is not kept across a
@@ -555,6 +605,7 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
             card_root = str(request.get("kirocrew_crew_worker_root") or "")
             if (
                 card_owner_set
+                and not _shared_crew_teammate(request)
                 and owner is slot
                 and slot_is_owners(owner)
                 and (not delegated or creator_vouches(state, owner, card_root))
@@ -568,14 +619,6 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
     # Defer setting _trust_reads until after the approval future is consumed
     # to prevent the frontend from seeing trust_reads=true while still pending.
     elif action == "trust_reads":
-        if fut and not fut.done():
-            from kiro_crew.dashboard import mode_scope
-
-            loading = mode_scope.refuse_while_restoring(state)  # as the card's Trust
-            if loading is not None:
-                return loading
-            # Undone below if this click does not settle the card.
-            card_pick = mode_scope.begin_pick(state, owner, own=card_owner_set)
         action = "approved_trust_reads"
     # Trust-command: bind the grant to the SERVER-DERIVED pending command.  The
     # client pattern is only proof that the card the user clicked describes the
@@ -687,8 +730,12 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
                 mode="yolo",
                 resource=str(request_id or ""),
             )
-        result = await asyncio.to_thread(safety_override().activate, "dashboard")
-        if not result.active:
+        result = await asyncio.to_thread(
+            safety_override().activate, "dashboard", off_fence=off_fence
+        )
+        # An off-switch that ran after the arm went in refuses it too: no session
+        # gets the inherited approval of a grant already ended.
+        if not result.active or safety_override().off_epoch != off_fence:
             # Same two-reason split as ``api_chat_mode``: an ``approval_modes``
             # deny of ``yolo`` is a permanent policy answer the client can render
             # (403 + the code the picker already understands), while anything else
@@ -699,6 +746,10 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
                     operation="tool_approval:yolo",
                     mode="yolo",
                     resource=request_id,
+                )
+            if safety_override().off_epoch != off_fence:
+                return await mode_scope.refuse_yolo_off(
+                    audit_caller(), "tool_approval:yolo", str(request_id or "")
                 )
             return web.json_response(
                 {"ok": False, "error": "safety override activation refused"},
@@ -731,6 +782,11 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
                     state.sessions.set_approval_policy(effective_session_key(s), "")
             state.push_slots_update()
         action = "approved"
+    if not teammate_still_acting(request):
+        # A YOLO or grant branch above awaited: the answer is not given for them.
+        if card_pick is not None:
+            card_pick()
+        return teammate_access_ended()
     resolved = (
         action
         if action in ("approved", "approved_trust_reads", "rejected_once")
@@ -809,11 +865,17 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
     else:
         fut.set_result(resolved)
         resolution = None
-    if card_pick is not None and card_owner_set:
-        from kiro_crew.dashboard import mode_scope
+    if card_pick is not None:
+        from kiro_crew.dashboard import chat_trust_restart, mode_scope
 
-        # The card's Reads settled the card: its own-pick mark is final.
-        mode_scope.note_own_pick(state, owner, True)
+        # The card's Reads settled the card: an older mode the chat kept over a restart does
+        # not come back over it, and its own-pick mark is final.
+        chat_trust_restart.note_mode_pick(state, owner, "trust_reads")
+        if card_owner_set:
+            mode_scope.note_own_pick(state, owner, True)
+            if not delegated:
+                # The turn turns Reads on once it takes the answer.
+                mode_scope.keep_own_mode(state, owner, "trust_reads")
     # Persist resolved state into the permission message so it survives tab
     # switches — on the owner slot, whose messages hold the permission card.
     # Flagging the slot dirty is required for it to survive a RESTART too: the

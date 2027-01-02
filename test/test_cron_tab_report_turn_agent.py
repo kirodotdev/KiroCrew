@@ -225,6 +225,33 @@ async def test_a_report_turn_with_another_senders_words_in_its_prompt_spawns_as_
     assert ("a teammate's note" in state.built[0]) is (in_front == "note")
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["set_project", "chat_tag", "chat_rename", "monitor_start"])
+async def test_a_refused_request_leaves_the_next_result_turn_the_jobs_trust(tmp_path, kind):
+    """The first result turn asks for something the applier refuses; the next one reads that
+    and still runs on the job's Trust, so its ordinary calls draw no card."""
+    from kiro_crew.cron_service import run_mode
+    from kiro_crew.dashboard.session_directive_apply import apply_session_directive
+
+    run_mode.begin(_KEY, mode := lambda: "auto")
+    run_mode.end(_KEY, mode)
+    seen: list = []
+    state, slot = _tab_turn(tmp_path, seen, builds=True, reads=_what_the_job_lends)
+    entry = {"id": "q1", "content": "report", "kind": SUBAGENT_COMPLETION_KIND}
+    entry[_REPORT_AGENT_KEY] = ""
+
+    with patch(
+        "kiro_crew.dashboard.chat_runner._session_replay_history", AsyncMock(return_value="")
+    ):
+        await _run_chat(state, slot, "report", _queued_entries=(entry,))
+        said = await apply_session_directive(state, slot, _KEY, kind, {})
+        assert said
+        await _run_chat(state, slot, "report two", _queued_entries=({**entry, "id": "q2"},))
+
+    assert f"Your {kind} request in an earlier turn did not go through" in state.built[1]
+    assert seen == [(True,) * 3] * 2
+
+
 @pytest.mark.parametrize("words", ["my own words", "report"])
 def test_a_report_card_a_person_edits_no_longer_reports_as_the_runs_agent(tmp_path, words):
     slot = _make_state(tmp_path).get_or_create_slot("cron-j1")

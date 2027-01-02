@@ -43,6 +43,7 @@ async def start_pool(self: SessionManager, *, blocking: bool = True) -> None:
     with the first allocation left a gateway that serves dashboards and probes,
     and never allocates, with none of them. Starting it is idempotent.
     """
+    await self._starts_released()
     await self._pool.start_pool(blocking=blocking)
     self._ensure_cleanup_task()
 
@@ -149,6 +150,7 @@ async def get_subagent_runtime(
 ) -> "AcpRuntime":
     """Get or spawn the shared companion runtime for a parent (the priority
     and clock callbacks: the allocation boundary's ``get_subagent_runtime``)."""
+    await self._starts_released()
     return await self._allocation_boundary().get_subagent_runtime(
         parent_session_key,
         agent=agent,
@@ -201,8 +203,15 @@ async def open_task_session(
     rule ``kiro_crew.start_priority``), after the Kiro account check
     (:meth:`_acquire_after_identity_check`). *runtime*: a live process the
     caller chose instead (``SessionAllocationService.open_task_session``)."""
+    from kiro_crew.chat_sandbox_floor import (
+        ChatBelowSandboxFloor,
+        refuse_below_floor,
+        restore_saved_floor,
+    )
+
+    await restore_saved_floor(session_key)
     async with self._acquire_after_identity_check(identity_checked=False):
-        return await self._allocation_boundary().open_task_session(
+        result = await self._allocation_boundary().open_task_session(
             parent_session_key,
             session_key,
             agent=agent,
@@ -212,6 +221,12 @@ async def open_task_session(
             start_priority=start_priority,
             runtime=runtime,
         )
+        try:
+            refuse_below_floor(result[0], session_key)
+        except ChatBelowSandboxFloor:
+            self.release(session_key)
+            raise
+        return result
 
 
 async def _fill_warm_pool(self: SessionManager) -> None:
@@ -299,23 +314,24 @@ def _companion_runtime_pids(self: SessionManager) -> set[int]:
     Their live PIDs are unioned into the active set, like ``_pool_pids`` and
     ``_in_flight_pids``. Dead runtimes are left out so they get reaped. Returns a copy.
     """
-    pids: set[int] = set()
+    return {pid for _runtime, pid in _companion_runtimes(self)}
+
+
+def _companion_runtimes(self: SessionManager) -> list[tuple[Any, int]]:
+    """``(runtime, pid)`` of each live runtime ``_companion_runtime_pids`` names."""
+    found: list[tuple[Any, int]] = []
     for runtime in [
         *self._subagent_runtimes.values(),
         *self._draining_subagent_runtimes,
+        self._bg_runtime,
+        *self._draining_bg_runtimes,
     ]:
         try:
             if runtime is not None and runtime.is_alive() and isinstance(runtime.pid, int):
-                pids.add(runtime.pid)
+                found.append((runtime, runtime.pid))
         except Exception:
             logger.debug("companion runtime pid probe failed", exc_info=True)
-    for bg in [self._bg_runtime, *self._draining_bg_runtimes]:
-        try:
-            if bg is not None and bg.is_alive() and isinstance(bg.pid, int):
-                pids.add(bg.pid)
-        except Exception:
-            logger.debug("bg runtime pid probe failed", exc_info=True)
-    return pids
+    return found
 
 
 _POOL_HEALTH_INTERVAL = 30  # seconds between health sweeps
@@ -357,6 +373,11 @@ async def _retire_kiro_warm_pool(self: SessionManager) -> bool:
 def _mark_identity_epoch(self: SessionManager) -> None:
     """Disqualify already-pooled providers from claims after an account change."""
     self._pool.mark_identity_epoch()
+
+
+def prestart_stamp(self: SessionManager) -> tuple[float, int]:
+    """Delegate the mark a session started ahead is judged by (``SessionPool``)."""
+    return self._pool.prestart_stamp()
 
 
 async def drain_warm_pool(self: SessionManager) -> list:

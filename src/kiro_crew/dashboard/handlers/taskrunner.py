@@ -19,11 +19,19 @@ from kiro_crew.chat_names import ClearedName
 from kiro_crew.config.fields import _coerce_bool
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
 from kiro_crew.credential_cut import cut_head
+from kiro_crew.dashboard import sandboxed_internal_caller as _sandboxed
 from kiro_crew.dashboard.chat_utils import TEXT_INJECTED_META_KEY
 from kiro_crew.dashboard.handlers._shared import (
     _run_of_key,
+    internal_memory_scope,
     read_bounded_json,
     require_owner_for_dashboard_caller,
+)
+from kiro_crew.dashboard.handlers.taskrunner_app_agent import (
+    _file_agent_row,
+    _foreign_agent_refusal,
+    _kept_agent,
+    _not_own_agent,
 )
 from kiro_crew.dashboard.host_sandbox_refusal import plan_error_text
 from kiro_crew.dashboard.inbox_settle import settle_paused_run
@@ -31,10 +39,15 @@ from kiro_crew.dashboard.request_priority import owner_start_priority
 from kiro_crew.dashboard.slot_ownership import TASK_REVIEW_SLOT_PREFIX, task_review_session_key
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.dashboard.task_run_notices import runs_the_bell_leads_to
+from kiro_crew.deny_notice import host_reject_kwargs
 from kiro_crew.execution_context import ExecutionContext, bind_session_execution
 from kiro_crew.hooks import FileTooLargeError, validate_file_path
 from kiro_crew.llm_helpers import RefusalHopText, _steer_host_deny, unfinished_turn_error
-from kiro_crew.messaging.driver import strip_steering_markers
+from kiro_crew.messaging.driver import (
+    _SteeringMarkerFilter,
+    drop_steering_acks,
+    strip_steering_markers,
+)
 from kiro_crew.security import (
     is_sensitive_path,
     is_sensitive_resolved_path,
@@ -55,11 +68,88 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-async def _taskrunner_request_origin(request: web.Request) -> tuple[str, web.Response | None]:
-    """Use the session named by an ordinarily authenticated internal request."""
+async def _taskrunner_request_origin(
+    request: web.Request, operation: str = "taskrunner"
+) -> tuple[str, web.Response | None]:
+    """The session an internal request names, once its transport attests it.
+
+    A named session nothing attests is refused 409 ``member_identity_unavailable``
+    (``internal_memory_scope``), so no run is filed under another chat. A caller
+    naming none (the host CLI) gets ``""``, a run with no origin, as before.
+    """
     if request.get("internal_auth") is not True:
         return "", None
-    return request.headers.get("X-Session-Key", ""), None
+    session = request.headers.get("X-Session-Key", "")
+    _, refusal = await internal_memory_scope(request, operation, claimed_session=session or None)
+    return ("", refusal) if refusal is not None else (session, None)
+
+
+async def _foreign_run_refusal(request: web.Request, reference: object) -> web.Response | None:
+    """Refuse a sandboxed internal caller on a run another session started.
+
+    *reference* is the run id or name the route takes; the one origin every run it
+    names was registered with (``_register_run_origin``) must be the caller's
+    attested session. An unknown run, or a name two origins share, has no owner.
+    """
+    runner = request.app["state"].task_runner
+    if runner is None or not await _sandboxed.is_sandboxed_internal_caller(request):
+        return None
+    runs = runner._runs
+    named = (
+        [reference]
+        if reference in runs
+        else [r.task_id for r in runs.values() if r.name == reference]
+    )
+    origins = {runner._run_session_keys.get(task_id, "") for task_id in named}
+    refusal = await _sandboxed.own_target_refusal(request, *(origins if len(origins) == 1 else ()))
+    if refusal is None:
+        request[_OWN_RUN_SESSION] = await _sandboxed.attested_session(request)
+    return refusal
+
+
+#: The session a sandboxed caller was admitted as by :func:`_foreign_run_refusal`.
+_OWN_RUN_SESSION = "taskrunner.own_run_session"
+
+
+async def _run_gone_refusal(request: web.Request, task_id: str) -> web.Response | None:
+    """Synchronously, right before the act: 404 when the admitted run is gone or changed hands.
+
+    A route that awaits between its check and its act (a body read, an admission)
+    would otherwise reach the runner's name lookup, which can pick another run.
+    """
+    session = request.get(_OWN_RUN_SESSION)
+    if session is None:
+        return None
+    runner = request.app["state"].task_runner
+    if task_id in runner._runs and _sandboxed.owns_target(
+        session, runner._run_session_keys.get(task_id, "")
+    ):
+        return None
+    # The ownership check recorded ``allowed``; this recheck's refusal gets its own row.
+    await _sandboxed.audit(request, session, "the run is gone or no longer the caller's own")
+    return web.json_response({"error": "not found", "code": "task_not_found"}, status=404)
+
+
+async def _foreign_refine_refusal(request: web.Request) -> web.Response | None:
+    """Refuse a sandboxed internal caller on a refine another session started.
+
+    A refine replaced while the caller is verified is refused 409, so the handler,
+    which acts without awaiting after this, acts on the refine that was judged.
+    """
+    state = request.app["state"]
+    # Captured before the first await, so the pair judged is the pair acted on.
+    task, origin = getattr(state, "_refine_task", None), getattr(state, "_refine_origin", "")
+    if not await _sandboxed.is_sandboxed_internal_caller(request):
+        return None
+    if (refusal := await _sandboxed.own_target_refusal(request, origin)) is not None:
+        return refusal
+    if state._refine_task is not task or state._refine_origin != origin:
+        session = await _sandboxed.attested_session(request)
+        await _sandboxed.audit(request, session, "the refine changed", outcome="error")
+        return web.json_response(
+            {"error": "the refine changed; ask again", "code": "refine_changed"}, status=409
+        )
+    return None
 
 
 def _canonical_task_reference(runner: TaskRunner, reference: str, *, first: bool = False) -> str:
@@ -273,6 +363,24 @@ async def api_taskrunner_status(request: web.Request) -> web.Response:
         for r in data["runs"]
         if r.get("source") in visible_sources or r.get("task_id") in asked_about
     ]
+    if await _sandboxed.is_sandboxed_internal_caller(request):
+        own = await _sandboxed.attested_session(request)
+        origins = state.task_runner._run_session_keys
+        data["runs"] = [
+            r
+            for r in data["runs"]
+            if _sandboxed.owns_target(own, origins.get(r.get("task_id"), ""))
+        ]
+        await _sandboxed.audit(
+            request,
+            own,
+            outcome="allowed",
+            operation="taskrunner.status",
+            resources=f"runs={len(data['runs'])}",
+        )
+        # The top-level agent is the latest run's; here, the latest run it can see.
+        # The registry keeps runs oldest first, as ``current_run`` reads them.
+        data["agent"] = data["runs"][-1].get("agent", "") if data["runs"] else ""
     data["running"] = any(row.get("running") for row in data["runs"])
     for run in data["runs"]:
         if run.get("error"):
@@ -299,12 +407,17 @@ async def api_taskrunner_status(request: web.Request) -> web.Response:
     return web.json_response(data)
 
 
-def _validate_spec_path(raw: str) -> tuple[str | None, str]:
+def _validate_spec_path(raw: str, *, real: bool = False) -> tuple[str | None, str]:
     """Resolve and validate a caller-supplied spec path off the event loop.
 
     Returns ``(resolved_path, "")`` on success, or ``(None, code)`` where
     ``code`` is the machine-readable failure identifier the handler maps to
     its error response (``invalid_spec_path`` or ``access_denied``).
+
+    *real* says *raw* is the real path of a file the calling chat read. One that
+    now leads elsewhere is refused: the run would keep its progress there. It is a
+    name and proves nothing, so the file is also opened through the gate that a run
+    reading it here would use.
 
     Canonicalization goes through :func:`hooks.validate_file_path`, the same
     gate the dashboard's file I/O uses: it screens a Windows UNC path AND a
@@ -327,11 +440,28 @@ def _validate_spec_path(raw: str) -> tuple[str | None, str]:
         if is_sensitive_resolved_path(anchored, follow_expansions=False):
             return None, "access_denied"
         return None, "invalid_spec_path"
+    if real and os.path.normcase(canonical) != os.path.normcase(raw):
+        return None, "invalid_spec_path"
     if ".." in Path(raw).parts or not Path(canonical).is_file():
         return None, "invalid_spec_path"
-    if is_sensitive_path(canonical):
+    if is_sensitive_path(canonical) or (real and not _spec_gate_opens(canonical)):
         return None, "access_denied"
     return canonical, ""
+
+
+def _spec_gate_opens(path: str) -> bool:
+    """Whether the run's own file gate opens *path*: no hard link, no protected file."""
+    from kiro_crew.taskrunner_parts.run_inputs import _read_spec_text
+
+    try:
+        return _read_spec_text(path, 1) is not None
+    except UnicodeDecodeError:
+        return True  # The gate let it through; the text that runs is the one sent.
+
+
+def _text_digest(text: str) -> str:
+    """What stands for a sent spec in the replay identity. A large one is slow to hash."""
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def _write_inline_spec(work_dir: str | Path, content: str) -> Path:
@@ -470,6 +600,8 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
 
     Body: ``{"spec": "path/to/file.md"}`` or ``{"spec": "__inline__:# Task content..."}``
     Inline specs are written to a temp file in the work directory.
+    ``"content"`` is a spec file's text as the calling chat read it (``task_run``
+    sends it, with the file's real path): the run uses it, and the path only names the run.
     Every step gets the memory group unless the body sends ``"include_memory":
     false``. ``"memory_default": true`` (sent only by the model's ``task_run``
     when the call named no include_memory) lets ``agent.subagent_memory`` decide.
@@ -496,6 +628,9 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
     if body_err is not None:
         return body_err
     assert body is not None  # read_bounded_json returns (dict, None) on success
+    foreign = await _foreign_agent_refusal(request, body.get("agent", ""), "start")
+    if foreign is not None:
+        return foreign
     spec_path = body.get("spec", "")
     if not spec_path:
         return web.json_response({"error": "spec path required"}, status=400)
@@ -504,12 +639,21 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
             {"error": "spec must be a string", "code": "invalid_field_type"}, status=400
         )
 
+    # The spec as the calling chat read it, with its real path, which only names the run.
+    sent = body.get("content")
+    if sent is not None and not isinstance(sent, str):
+        return web.json_response(
+            {"error": "content must be a string", "code": "invalid_field_type"}, status=400
+        )
+
     # Validate non-inline paths against traversal, then forward the *validated*
     # resolved path (not the raw input) to the sink below so the guard and the
     # use share one value — no gap where spec_path could differ from what was
     # checked, and the containment guard is visible to static analysis.
     if not spec_path.startswith("__inline__:"):
-        validated, failure = await asyncio.to_thread(_validate_spec_path, spec_path)
+        validated, failure = await asyncio.to_thread(
+            _validate_spec_path, spec_path, real=sent is not None
+        )
         if validated is None:
             if failure == "access_denied":
                 return web.json_response(
@@ -543,6 +687,7 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
         cancel=lambda task_id: runner.cancel(task_id, exact=True),
         body=(
             spec_path,
+            *(() if sent is None else (await asyncio.to_thread(_text_digest, sent),)),
             body.get("agent", ""),
             body.get("name", ""),
             body.get("workspace_dir", ""),
@@ -562,10 +707,11 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
 
     # Handle inline spec content
     created_spec: Path | None = None
-    inline_content: str | None = None
+    inline_content: str | None = sent
     try:
         if spec_path.startswith("__inline__:"):
             content = spec_path[len("__inline__:") :]
+            inline_content = None
             if not content.strip():
                 await run_admission.abandon()
                 return web.json_response({"error": "empty spec content"}, status=400)
@@ -651,7 +797,17 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
     await run_admission.attach_child(
         str(task_id), session_key=origin, also=(f"taskrunner:{task_id}",)
     )
-    return web.json_response({"ok": True, "spec": spec_path, "task_id": task_id})
+    started = state.task_runner._runs.get(task_id)
+    return web.json_response(
+        {
+            "ok": True,
+            "spec": spec_path,
+            "task_id": task_id,
+            # What the run was started for, seldom the spec's folder. In a git repository the
+            # steps work at the top of a checkout made later (``git_coord.init_workspace``).
+            **({"work_dir": started.work_dir} if started is not None else {}),
+        }
+    )
 
 
 async def api_taskrunner_cancel(request: web.Request) -> web.Response:
@@ -676,6 +832,8 @@ async def api_taskrunner_cancel(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "Use the task's canonical ID.", "code": "task_scope_denied"}, status=404
         )
+    if task_id and (foreign := await _foreign_run_refusal(request, task_id)) is not None:
+        return foreign
     if not task_id and request.get("internal_auth") is True:
         _, refusal = await _taskrunner_request_origin(request)
         if refusal is not None:
@@ -701,7 +859,13 @@ async def api_taskrunner_pause(request: web.Request) -> web.Response:
     task_id = _canonical_task_reference(
         state.task_runner, request.match_info["task_id"], first=True
     )
+    # The canonical id, so the run judged is the run paused: a rename while the
+    # caller is verified cannot point the name at another run.
+    if (foreign := await _foreign_run_refusal(request, task_id)) is not None:
+        return foreign
     runner = state.task_runner
+    if (gone := await _run_gone_refusal(request, task_id)) is not None:
+        return gone
     run = runner._runs.get(task_id)
     if not run:
         matches = [r for r in runner._runs.values() if r.name == task_id]
@@ -746,6 +910,8 @@ async def api_taskrunner_delete(request: web.Request) -> web.Response:
     if not state.task_runner:
         return web.json_response({"error": "task runner not available"}, status=400)
     task_id = request.match_info["task_id"]
+    if (foreign := await _foreign_run_refusal(request, task_id)) is not None:
+        return foreign
     run = state.task_runner._runs.get(task_id)
     if not run:
         return web.json_response({"error": "not found"}, status=404)
@@ -777,6 +943,8 @@ async def api_taskrunner_rename(request: web.Request) -> web.Response:
     if not state.task_runner:
         return web.json_response({"error": "task runner not available"}, status=400)
     task_id = request.match_info["task_id"]
+    if (foreign := await _foreign_run_refusal(request, task_id)) is not None:
+        return foreign
     run = state.task_runner._runs.get(task_id)
     if not run:
         return web.json_response({"error": "not found"}, status=404)
@@ -803,6 +971,8 @@ async def api_taskrunner_update_task(request: web.Request) -> web.Response:
     if not state.task_runner:
         return web.json_response({"error": "task runner not available"}, status=400)
     task_id = _canonical_task_reference(state.task_runner, request.match_info["task_id"])
+    if (foreign := await _foreign_run_refusal(request, task_id)) is not None:
+        return foreign
     try:
         index = int(request.match_info["index"])
     except ValueError:
@@ -811,6 +981,8 @@ async def api_taskrunner_update_task(request: web.Request) -> web.Response:
     if data_err is not None:
         return data_err
     assert data is not None  # read_bounded_json returns (dict, None) on success
+    if (gone := await _run_gone_refusal(request, task_id)) is not None:
+        return gone
     try:
         result = await state.task_runner.update_task(task_id, index, data)
         # SEL audit for all task field changes
@@ -873,6 +1045,12 @@ async def api_taskrunner_retry(request: web.Request) -> web.Response:
     if (disabled := await _task_runner_disabled()) is not None:
         return disabled
     task_id = _canonical_task_reference(state.task_runner, request.match_info["task_id"])
+    if (foreign := await _foreign_run_refusal(request, task_id)) is not None:
+        return foreign
+    # Retry takes no agent: an app's retry of a run that keeps none is refused.
+    run = (state.task_runner, task_id)
+    if (foreign := await _foreign_agent_refusal(request, "", "retry", None, run)) is not None:
+        return foreign
     body, body_err = await read_bounded_json(request, allow_absent=True)
     if body_err is not None:
         return body_err
@@ -892,6 +1070,9 @@ async def api_taskrunner_retry(request: web.Request) -> web.Response:
     run_principal = None if run_admission.work is None else run_admission.work.budget_key
     if (refused := await _link_existing_run(run_admission, str(task_id))) is not None:
         return refused
+    if (gone := await _run_gone_refusal(request, task_id)) is not None:
+        await run_admission.abandon()
+        return gone
     try:
         with principal_scope(run_principal):
             await state.task_runner.retry_from_task(task_id, from_step)
@@ -918,6 +1099,8 @@ async def api_taskrunner_plan_context(request: web.Request) -> web.Response:
     if not state.task_runner:
         return web.json_response({"error": "task runner not available"}, status=400)
     task_id = request.match_info["task_id"]
+    if (foreign := await _foreign_run_refusal(request, task_id)) is not None:
+        return foreign
     run = state.task_runner._runs.get(task_id)
     if not run or run.status != "planned":
         return web.json_response({"error": "not found or not planned"}, status=404)
@@ -938,6 +1121,8 @@ async def api_taskrunner_export_yaml(request: web.Request) -> web.Response:
     if not state.task_runner:
         return web.json_response({"error": "task runner not available"}, status=400)
     task_id = request.match_info["task_id"]
+    if (foreign := await _foreign_run_refusal(request, task_id)) is not None:
+        return foreign
     run = state.task_runner._runs.get(task_id)
     if not run:
         # Generic 404 — do not reflect the requested id or reveal existence.
@@ -982,6 +1167,8 @@ async def api_taskrunner_to_chat(request: web.Request) -> web.Response:
     if not state.task_runner:
         return web.json_response({"error": "task runner not available"}, status=400)
     task_id = request.match_info["task_id"]
+    if (foreign := await _foreign_run_refusal(request, task_id)) is not None:
+        return foreign
     run = state.task_runner._runs.get(task_id)
     if not run:
         return web.json_response({"error": "not found"}, status=404)
@@ -1176,6 +1363,8 @@ async def api_taskrunner_plan(request: web.Request) -> web.Response:
     spec_path = body.get("spec", "")
     agent = body.get("agent", "")
     workspace_dir = body.get("workspace_dir", "")
+    if (foreign := await _foreign_agent_refusal(request, agent, "plan")) is not None:
+        return foreign
     if source == "file":
         validated, failure = await asyncio.to_thread(_validate_spec_path, spec_path)
         if validated is None:
@@ -1284,6 +1473,8 @@ async def api_taskrunner_update_plan(request: web.Request) -> web.Response:
     if not state.task_runner:
         return web.json_response({"error": "task runner not available"}, status=400)
     task_id = request.match_info["task_id"]
+    if (foreign := await _foreign_run_refusal(request, task_id)) is not None:
+        return foreign
     body, body_err = await read_bounded_json(request, max_bytes=None)
     if body_err is not None:
         return body_err
@@ -1330,11 +1521,36 @@ async def api_taskrunner_execute_plan(request: web.Request) -> web.Response:
     if (disabled := await _task_runner_disabled()) is not None:
         return disabled
     task_id = request.match_info["task_id"]
+    if (foreign := await _foreign_run_refusal(request, task_id)) is not None:
+        return foreign
     body, body_err = await read_bounded_json(request, allow_absent=True)
     if body_err is not None:
         return body_err
     assert body is not None  # read_bounded_json returns (dict, None) on success
     agent = body.get("agent", "")
+    kept = _kept_agent(state.task_runner, task_id) if request.get("app") and agent else None
+    run = (state.task_runner, task_id)
+    if (foreign := await _foreign_agent_refusal(request, agent, "execute", kept, run)) is not None:
+        return foreign
+    from kiro_crew.apps.agent_turn_sdk import AgentTurnRefused
+
+    # An app's named agent passed the check. ONE app-isolation row is filed for the request, in the
+    # ``finally``, whatever way it ends: the denial when the runner refused the agent, else the allow.
+    named: dict[str, Any] = {"app_agent": agent} if request.get("app") and agent else {}
+    verdict: list[str] = []
+    try:
+        return await _execute_checked(request, state, task_id, body, agent, named, verdict)
+    except AgentTurnRefused:  # the run began after the first read above
+        return _not_own_agent()
+    finally:
+        if named:
+            await _file_agent_row(request["app"], "taskrunner.execute", agent, "".join(verdict))
+
+
+async def _execute_checked(
+    request: web.Request, state: Any, task_id: str, body: Any, agent: Any, named: Any, verdict: Any
+) -> web.Response:
+    """The execute route after its ownership check; *named* is the runner's ``app_agent``, if any."""
     # bool("false") is True: the shared reader maps the usual spellings, and any
     # other value keeps the plain ``bool()`` truth test.
     fresh = body.get("fresh", False)
@@ -1362,6 +1578,7 @@ async def api_taskrunner_execute_plan(request: web.Request) -> web.Response:
         from kiro_crew.shared_crew.admission_entry import background_replay_response
 
         return background_replay_response(run_admission, execution_key="task_id")
+    from kiro_crew.apps.agent_turn_sdk import AgentTurnRefused
     from kiro_crew.shared_crew.containment import principal_scope
 
     run_principal = None if run_admission.work is None else run_admission.work.budget_key
@@ -1377,7 +1594,12 @@ async def api_taskrunner_execute_plan(request: web.Request) -> web.Response:
                 fresh=fresh,
                 workspace_dir=workspace_dir,
                 auto_approve=auto_approve,
+                **named,
             )
+    except AgentTurnRefused as exc:  # recorded before the cleanup, which a cancel can cut short
+        verdict.append(str(exc))
+        await run_admission.abandon()
+        raise
     except WorkflowInitializing as exc:
         await run_admission.abandon()
         return web.json_response({"error": str(exc), "code": exc.code}, status=503)
@@ -1422,6 +1644,8 @@ async def api_taskrunner_from_chat(request: web.Request) -> web.Response:
         # This path allocates its own placeholder before calling update_plan.
         state.task_runner._require_workflow_ready()
         if task_id:
+            if (foreign := await _foreign_run_refusal(request, task_id)) is not None:
+                return foreign
             run = await state.task_runner.update_plan(task_id, steps)
         else:
             original_input = str(body.get("original_input", ""))
@@ -1532,6 +1756,7 @@ async def _run_refine(
     )
 
     session_key = f"taskrunner:refine:{int(_time.time() * 1000)}"
+    notes = _SteeringMarkerFilter()
     _last_push = 0.0
     state._refine_session_key = session_key
     state._refine_answer_future = None  # type: ignore[attr-defined]
@@ -1554,7 +1779,7 @@ async def _run_refine(
             session_key, start_priority=start_priority
         )
         refusal = RefusalHopText()
-        async for event in client.stream(prompt):
+        async for event in drop_steering_acks(client.stream(prompt), notes):
             state._refine_text = refusal.fold(event, state._refine_text)
             if event.kind == EVENT_TEXT_CHUNK:
                 state._refine_text += event.text
@@ -1578,10 +1803,17 @@ async def _run_refine(
                     source="taskrunner_refine",
                     request_id=str(event.request_id),
                 )
-                await _steer_host_deny(
-                    client, event, _REFINE_DENY_REASON, cause=DENY_CAUSE_SURFACE_POLICY
+                reject_kwargs = host_reject_kwargs(
+                    event, _REFINE_DENY_REASON, cause=DENY_CAUSE_SURFACE_POLICY
                 )
-                await client.reject_tool(event.request_id)
+                await _steer_host_deny(
+                    client,
+                    event,
+                    _REFINE_DENY_REASON,
+                    cause=DENY_CAUSE_SURFACE_POLICY,
+                    reason_sent=bool(reject_kwargs),
+                )
+                await client.reject_tool(event.request_id, **reject_kwargs)
             elif event.kind == EVENT_COMPLETE:
                 # A refine the backend never finished, or cut at a limit, is not a
                 # finished spec: the error branch below sets status "error", and the
@@ -1594,17 +1826,23 @@ async def _run_refine(
         _push()
         state._refine_status = "done"
     except asyncio.CancelledError:
-        state._refine_status = "cancelled"
+        if _refine_owns_state(state):
+            state._refine_status = "cancelled"
     except Exception as exc:
         logger.exception("Task refine error")
-        state._refine_error = str(exc)
-        state._refine_status = "error"
+        if _refine_owns_state(state):
+            state._refine_error = str(exc)
+            state._refine_status = "error"
     finally:
         # kiro-cli's [STEERING steer-…] ack and a quoted directive marker line are
-        # protocol: drop them before any await below.
-        state._refine_text = strip_quoted_markers(strip_steering_markers(state._refine_text))
-        state._refine_answer_future = None  # type: ignore[attr-defined]
-        state._refine_session_key = ""  # type: ignore[attr-defined]
+        # protocol: drop them before any await below. A refine already replaced
+        # leaves the shared state to its replacement and only ends its own session.
+        if _refine_owns_state(state):
+            # A cancelled turn did not reach the event that ends the held text.
+            state._refine_text += notes.finish()
+            state._refine_text = strip_quoted_markers(strip_steering_markers(state._refine_text))
+            state._refine_answer_future = None  # type: ignore[attr-defined]
+            state._refine_session_key = ""  # type: ignore[attr-defined]
         try:
             state.sessions.release(session_key)
         except Exception:
@@ -1613,18 +1851,26 @@ async def _run_refine(
             await state.sessions.reset(session_key)
         except Exception:
             logger.exception("Refine session reset failed: %s", session_key)
-        state._refine_task = None
-        final_text, _ = redact_exfiltration_urls(state._refine_text)
-        final_text, _ = redact_credentials(final_text)
-        state.broadcast_ws(
-            "refine",
-            {
-                "status": state._refine_status,
-                "text": final_text,
-                "error": state._refine_error,
-            },
-        )
-        state.push_refresh("taskrunner")
+        if _refine_owns_state(state):
+            state._refine_task = None
+            final_text, _ = redact_exfiltration_urls(state._refine_text)
+            final_text, _ = redact_credentials(final_text)
+            state.broadcast_ws(
+                "refine",
+                {
+                    "status": state._refine_status,
+                    "text": final_text,
+                    "error": state._refine_error,
+                },
+            )
+            state.push_refresh("taskrunner")
+
+
+def _refine_owns_state(state: DashboardState) -> bool:
+    """Whether the running refine still owns the shared refine fields: no replacement
+    task was installed over it (a direct call, with no task recorded, owns them)."""
+    task = getattr(state, "_refine_task", None)
+    return task is None or task is asyncio.current_task()
 
 
 async def api_taskrunner_refine(request: web.Request) -> web.Response:
@@ -1633,7 +1879,9 @@ async def api_taskrunner_refine(request: web.Request) -> web.Response:
     if owner_denied is not None:
         return owner_denied
     state: DashboardState = request.app["state"]
-    origin, _ = await _taskrunner_request_origin(request)
+    origin, refusal = await _taskrunner_request_origin(request, "taskrunner.refine")
+    if refusal is not None:
+        return refusal
     execution = (
         await capture_admission_execution(
             state.task_runner._ctx, origin, capture_fn=state.task_runner._capture_execution
@@ -1657,13 +1905,22 @@ async def api_taskrunner_refine(request: web.Request) -> web.Response:
         return disabled
 
     # Cancel any existing refine
-    if state._refine_task and not state._refine_task.done():
-        state._refine_task.cancel()
+    running = state._refine_task
+    if running and not running.done():
+        if (foreign := await _foreign_refine_refusal(request)) is not None:
+            return foreign
+        if state._refine_task is not running:
+            # Replaced during the check, by any caller: one refine runs at a time.
+            return web.json_response(
+                {"error": "the refine changed; ask again", "code": "refine_changed"}, status=409
+            )
+        running.cancel()
 
     state._refine_text = ""
     state._refine_error = ""
     state._refine_status = "running"
     state._refine_input = user_input
+    state._refine_origin = origin
     # The owner pressed Refine and watches it stream; an app token does not.
     task = asyncio.create_task(
         _run_refine(state, user_input, execution, owner_start_priority(request))
@@ -1679,6 +1936,8 @@ async def api_taskrunner_refine_status(request: web.Request) -> web.Response:
     denied = await require_owner_for_dashboard_caller(request, "taskrunner.refine_status")
     if denied is not None:
         return denied
+    if (foreign := await _foreign_refine_refusal(request)) is not None:
+        return foreign
     state: DashboardState = request.app["state"]
     return web.json_response(
         {
@@ -1696,6 +1955,8 @@ async def api_taskrunner_refine_cancel(request: web.Request) -> web.Response:
     owner_denied = await require_owner_for_dashboard_caller(request, "taskrunner.refine_cancel")
     if owner_denied is not None:
         return owner_denied
+    if (foreign := await _foreign_refine_refusal(request)) is not None:
+        return foreign
     state: DashboardState = request.app["state"]
     if state._refine_task and not state._refine_task.done():
         state._refine_task.cancel()
@@ -1720,6 +1981,8 @@ async def api_taskrunner_refine_answer(request: web.Request) -> web.Response:
     answer = answer.strip()
     if not answer:
         return web.json_response({"error": "answer required"}, status=400)
+    if (foreign := await _foreign_refine_refusal(request)) is not None:
+        return foreign
     future = getattr(state, "_refine_answer_future", None)
     if not future or future.done():
         return web.json_response({"error": "no pending question"}, status=409)

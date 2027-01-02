@@ -48,7 +48,7 @@ const storeWithApp = () => {
   return store
 }
 const list = (rows: ChatMessage[], running: boolean, appInPanel?: boolean | 'pending' | 'refused') => (
-  <ChatMessageList messages={filterCrewmateChatWithLiveCards(rows)} running={running} renderers={crewmateLiveCardRenderers(SLOT, false, { appInPanel })} />
+  <ChatMessageList messages={filterCrewmateChatWithLiveCards(rows)} running={running} renderers={crewmateLiveCardRenderers(SLOT, { appInPanel })} />
 )
 
 beforeEach(() => {
@@ -96,19 +96,6 @@ describe("an MCP App in a Bot's chat", () => {
     // The full-screen sheet has no chat over it.
     fireEvent.click(screen.getByRole('button', { name: /full screen/i }))
     expect(head).not.toHaveClass('sticky')
-  })
-
-  // The app runs only in its iframe, so with none mounted and no way to open
-  // one, it can neither call its server nor send to the chat.
-  it.each([false, true])('starts no app from a read-only pane, whose payload is held (side panel: %s)', async (appInPanel) => {
-    const onOpenApp = vi.fn()
-    const { container } = renderWithProviders(
-      <ChatPane slotKey={SLOT} crewmate={{ name: 'Radar' }} readOnly appInPanel={appInPanel} onOpenApp={onOpenApp} />, { store: storeWithApp() },
-    )
-    expect(await screen.findByText(/boards.*not viewable here/i)).toBeInTheDocument()
-    expect(container.querySelector('iframe')).toBeNull()
-    expect(screen.queryByRole('button', { name: /opened in the side panel/i })).toBeNull()
-    expect(onOpenApp).not.toHaveBeenCalled()
   })
 
   it('draws the side-panel control when the host shows apps in its panel', async () => {

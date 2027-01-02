@@ -264,6 +264,9 @@ async function mountOpen() {
   })
   const ws = WS_INSTANCES[0]
   await act(async () => { ws.open() })
+  // The socket's first frame, which starts its one decision cards read; an unrouted
+  // type, so it does nothing else and the scenario's first frame is not the socket's.
+  act(() => { ws.frame({ type: 'no_such_frame', data: {} }) })
   await act(async () => { await new Promise(r => setTimeout(r, 0)) })
   act(() => { drainFrames() })
   trace = []
@@ -300,6 +303,11 @@ const FRAME_CASES: Array<[string, Frame[], Frame[]]> = [
   ['credential_redaction_changed without a boolean', [], [{ type: 'credential_redaction_changed', data: { enabled: 'yes', changed_at: 3 } }]],
   ['skills.pending_changed', [], [{ type: 'skills.pending_changed', data: {} }]],
   ['skills.drafting_changed', [], [{ type: 'skills.drafting_changed', data: { active: true } }]],
+  ['kas_workflow_revision', [], [{ type: 'kas_workflow_revision', data: { revision: 4 } }]],
+  ['kas_step_transcript_changed', [], [
+    { type: 'kas_step_transcript_changed', data: { workflowId: 'wf-1', nodeId: 'plan' } },
+    { type: 'kas_step_transcript_changed', data: { workflowId: 'wf-1' } },
+  ]],
   ['todo_update', [], [{ type: 'todo_update', data: { slot: ACTIVE, todo: { items: [] } } }, { type: 'todo_update', data: { todo: null } }]],
   ['mcp_report_update', [], [{ type: 'mcp_report_update', data: { slot: ACTIVE, mcp_report: null } }, { type: 'mcp_report_update', data: { mcp_report: {} } }]],
   ['slot_title', [], [{ type: 'slot_title', data: { key: ACTIVE, title: 'Renamed' } }]],
@@ -748,7 +756,7 @@ describe('useWebSocket lifecycle trace', () => {
   it('uses a secure socket on https and keeps the socket across a re-render', async () => {
     const original = window.location
     const { ws, view } = await mountOpen()
-    expect(ws.url).toMatch(/^ws:\/\/[^/]+\/api\/ws\?caps=slot_patch,slot_diff\.1,fold_delta\.1,fold_delta\.2,chunk_scope\.1&tab=[^&]+$/)
+    expect(ws.url).toMatch(/^ws:\/\/[^/]+\/api\/ws\?caps=slot_patch,slot_diff\.1,slot_diff\.2,fold_delta\.1,fold_delta\.2,chunk_scope\.1&tab=[^&]+$/)
     // A re-render keeps the socket: no owner identity changes, so neither
     // the mount effect nor the connect it runs fires again.
     act(() => { view.rerender() })
@@ -761,7 +769,7 @@ describe('useWebSocket lifecycle trace', () => {
       wrapper: ({ children }) => createElement(Provider, { store: testStore },
         createElement(QueryClientProvider, { client: qc }, children)),
     })
-    expect(WS_INSTANCES[0].url).toBe(`wss://crew.test/api/ws?caps=slot_patch,slot_diff.1,fold_delta.1,fold_delta.2,chunk_scope.1${TAB_Q}`)
+    expect(WS_INSTANCES[0].url).toBe(`wss://crew.test/api/ws?caps=slot_patch,slot_diff.1,slot_diff.2,fold_delta.1,fold_delta.2,chunk_scope.1${TAB_Q}`)
   })
 
   it('unmount', async () => {
@@ -1072,6 +1080,7 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
     'query resetQueries ["file-diff-hunks"]',
     'query resetQueries ["file-diff-lines"]',
     'query resetQueries ["notifications","inbox"]',
+    'query resetQueries ["file-peek"]',
   ],
   "credential_redaction_changed without a boolean": [
     'query invalidateQueries ["credential-redaction"]',
@@ -1081,6 +1090,7 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
     'query resetQueries ["file-diff-hunks"]',
     'query resetQueries ["file-diff-lines"]',
     'query resetQueries ["notifications","inbox"]',
+    'query resetQueries ["file-peek"]',
   ],
   "skills.pending_changed": [
     'query invalidateQueries ["skills-pending"]',
@@ -1090,6 +1100,12 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
   "skills.drafting_changed": [
     'query cancelQueries ["skills-pending"]',
     'query invalidateQueries ["skills-pending"]',
+  ],
+  "kas_workflow_revision": [
+    'query invalidateQueries ["kas-workflows","state"] {"cancelRefetch":false}',
+  ],
+  "kas_step_transcript_changed": [
+    'query invalidateQueries ["kas-workflows","transcript","wf-1","plan"] {"cancelRefetch":false}',
   ],
   "todo_update": [
     'action dashboard/sseTodoUpdate {"slot":"slot-a","todo":{"items":[]}}',
@@ -1217,7 +1233,7 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
     'action notifications/endApprovalRow "1790000007"',
     'action chat/resolveApprovalRow {"target":{"origin":"coordinator","id":"spawn:agent-2","slot":"slot-a","instance":"inst-agent-2"},"decision":"stale"}',
     'action chat/sseActivityEvent {"slot":"slot-a","kind":"approval_resolved","text":"","approval_id":"spawn:agent-2","approval_type":"spawn","approval_target":{"origin":"coordinator","id":"spawn:agent-2","slot":"slot-a","instance":"inst-agent-2"}}',
-    'action chat/sseSubagentDone {"slot":"slot-a","id":"agent-2","elapsed":0,"error":"The approval wait expired, so the request was denied."}',
+    'action chat/sseSubagentDone {"slot":"slot-a","id":"agent-2","elapsed":0,"error":"The approval wait expired. The request was denied."}',
   ],
   "approval_resolved without a slot": [
     'query invalidateQueries ["global-approvals"]',
@@ -1254,7 +1270,6 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
     'query invalidateQueries ["artifacts"]',
     'query invalidateQueries ["artifact-folders"]',
     'query invalidateQueries ["mcp-servers"] {"exact":true}',
-    'action chat/fetchHistory/pending',
   ],
   "slot_clear active and background": [
     'action chat/clearMessages undefined',
@@ -1441,6 +1456,7 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
   "subagent status and text dispatch nothing": [],
   "app_reload": [
     'event mc:app-reload {"app":"notes"}',
+    'query invalidateQueries ["skills"] {"cancelRefetch":false}',
   ],
   "wave markers and heartbeat": [],
   "workflow_run_event progress and a terminal status": [
@@ -1530,6 +1546,7 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
   "voice frames without a request": [],
   "sessions_restarting and refine": [
     'action dashboard/triggerRefresh undefined',
+    'query invalidateQueries ["cron-trace"]',
     'query invalidateQueries ["cron-jobs"]',
     'query invalidateQueries ["crons"]',
     'query invalidateQueries ["cron-history-all"]',
@@ -1559,6 +1576,7 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
     'query invalidateQueries ["mcp-servers"] {"exact":true}',
     'action dashboard/triggerCronRefresh undefined',
     'action dashboard/triggerRefresh undefined',
+    'query invalidateQueries ["cron-trace"]',
     'query invalidateQueries ["cron-jobs"]',
     'query invalidateQueries ["crons"]',
     'query invalidateQueries ["cron-history-all"]',
@@ -1630,11 +1648,17 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
 
 const EXPECTED_LIFECYCLE: Record<string, string[]> = {
   "first connect": [
-    `connect ws:/api/ws?caps=slot_patch,slot_diff.1,fold_delta.1,fold_delta.2,chunk_scope.1${TAB_Q}`,
+    `connect ws:/api/ws?caps=slot_patch,slot_diff.1,slot_diff.2,fold_delta.1,fold_delta.2,chunk_scope.1${TAB_Q}`,
+    'query cancelQueries ["decision-cards"]',
     'send {"type":"chunk_watch","slots":["slot-a"]}',
     'query invalidateQueries ["crew-log-projections"] {"cancelRefetch":false}',
     'query invalidateQueries ["config-pending"] {"cancelRefetch":false}',
+    'query invalidateQueries ["bots-missing"] {"cancelRefetch":false}',
     'query invalidateQueries ["mcpGatewayStatus"] {"cancelRefetch":false}',
+    'query invalidateQueries ["workflow-engine"] {"cancelRefetch":false}',
+    'query invalidateQueries ["kas-workflows","state"] {"cancelRefetch":false}',
+    'query invalidateQueries ["kas-workflows","transcript"] {"cancelRefetch":false}',
+    'query invalidateQueries ["kas-workflows","recipes"] {"cancelRefetch":false}',
     'query invalidateQueries ["shared-crew"] {"cancelRefetch":false}',
     'action dashboard/sseConnected undefined',
     'query invalidateQueries ["autonudge-loops"]',
@@ -1655,11 +1679,17 @@ const EXPECTED_LIFECYCLE: Record<string, string[]> = {
   ],
   "reconnect catch-up": [
     'action dashboard/sseDisconnected undefined',
-    `connect ws:/api/ws?caps=slot_patch,slot_diff.1,fold_delta.1,fold_delta.2,chunk_scope.1${TAB_Q}`,
+    `connect ws:/api/ws?caps=slot_patch,slot_diff.1,slot_diff.2,fold_delta.1,fold_delta.2,chunk_scope.1${TAB_Q}`,
+    'query cancelQueries ["decision-cards"]',
     'send {"type":"chunk_watch","slots":["slot-a"]}',
     'query invalidateQueries ["crew-log-projections"] {"cancelRefetch":false}',
     'query invalidateQueries ["config-pending"] {"cancelRefetch":false}',
+    'query invalidateQueries ["bots-missing"] {"cancelRefetch":false}',
     'query invalidateQueries ["mcpGatewayStatus"] {"cancelRefetch":false}',
+    'query invalidateQueries ["workflow-engine"] {"cancelRefetch":false}',
+    'query invalidateQueries ["kas-workflows","state"] {"cancelRefetch":false}',
+    'query invalidateQueries ["kas-workflows","transcript"] {"cancelRefetch":false}',
+    'query invalidateQueries ["kas-workflows","recipes"] {"cancelRefetch":false}',
     'query invalidateQueries ["shared-crew"] {"cancelRefetch":false}',
     'action stream/flush {"slots":[{"slot":"slot-a","thinking":"kept","status":{"content":true,"thinking":true}}],"subagents":[],"recency":[]}',
     'cancel-frame 1',
@@ -1671,12 +1701,14 @@ const EXPECTED_LIFECYCLE: Record<string, string[]> = {
     'query invalidateQueries ["command-center"]',
     'query invalidateQueries ["bot-channels"]',
     'query invalidateQueries ["voiceConfig"]',
+    'query invalidateQueries ["cron-trace"]',
     'query invalidateQueries ["global-approvals"]',
     'query invalidateQueries ["artifact"] <predicate>',
     'query invalidateQueries ["artifact-versions"] <predicate>',
     'query invalidateQueries ["artifact-events"]',
     'query invalidateQueries ["artifact-comments"]',
     'query invalidateQueries ["notification-dnd"]',
+    'query invalidateQueries ["notification-bot-rules"]',
     'query invalidateQueries ["artifacts"]',
     'query invalidateQueries ["artifact-folders"]',
     'query invalidateQueries ["cron-jobs"]',
@@ -1695,6 +1727,8 @@ const EXPECTED_LIFECYCLE: Record<string, string[]> = {
     'query invalidateQueries ["mcp-servers"] {"exact":true}',
     'query invalidateQueries ["monitor-contract"]',
     'query invalidateQueries ["instances"] {"exact":true}',
+    'query invalidateQueries ["cloud","launches"]',
+    'query invalidateQueries ["cloud","launch"]',
     'query fetchQuery ["credential-redaction"] {"staleTime":0}',
     'query invalidateQueries ["chat-thread"]',
     'query invalidateQueries ["chat-threads"]',
@@ -1709,6 +1743,8 @@ const EXPECTED_LIFECYCLE: Record<string, string[]> = {
     'query invalidateQueries undefined <predicate>',
     'action dashboard/triggerRefresh undefined',
     'action dashboard/triggerCronRefresh undefined',
+    'event mc:apps-changed',
+    'query invalidateQueries ["skills"] {"cancelRefetch":false}',
     'query invalidateQueries ["autonudge-loops"]',
     'query fetchQuery ["automation-seed","legacy"] {"staleTime":0,"retry":false}',
     'query fetchQuery ["automation-seed","structured"] {"staleTime":0,"retry":false}',
@@ -1722,17 +1758,24 @@ const EXPECTED_LIFECYCLE: Record<string, string[]> = {
     'action chat/reconcileWorkflowRuns []',
     'query setQueryData ["command-center","workflows"]',
     'action chat/setAutomations {"records":[],"legacyComplete":true,"structuredComplete":true,"protectedSlots":[]}',
+    'query invalidateQueries ["session-automation"]',
     'action notifications/fetch/fulfilled',
     'action chat/resyncWaitingSideConversations/fulfilled',
     'action chat/refreshSlot/fulfilled',
   ],
   "reconnect after an update restart reloads": [
     'action dashboard/sseDisconnected undefined',
-    `connect ws:/api/ws?caps=slot_patch,slot_diff.1,fold_delta.1,fold_delta.2,chunk_scope.1${TAB_Q}`,
+    `connect ws:/api/ws?caps=slot_patch,slot_diff.1,slot_diff.2,fold_delta.1,fold_delta.2,chunk_scope.1${TAB_Q}`,
+    'query cancelQueries ["decision-cards"]',
     'send {"type":"chunk_watch","slots":["slot-a"]}',
     'query invalidateQueries ["crew-log-projections"] {"cancelRefetch":false}',
     'query invalidateQueries ["config-pending"] {"cancelRefetch":false}',
+    'query invalidateQueries ["bots-missing"] {"cancelRefetch":false}',
     'query invalidateQueries ["mcpGatewayStatus"] {"cancelRefetch":false}',
+    'query invalidateQueries ["workflow-engine"] {"cancelRefetch":false}',
+    'query invalidateQueries ["kas-workflows","state"] {"cancelRefetch":false}',
+    'query invalidateQueries ["kas-workflows","transcript"] {"cancelRefetch":false}',
+    'query invalidateQueries ["kas-workflows","recipes"] {"cancelRefetch":false}',
     'query invalidateQueries ["shared-crew"] {"cancelRefetch":false}',
     'reload',
   ],
@@ -1744,11 +1787,17 @@ const EXPECTED_LIFECYCLE: Record<string, string[]> = {
   ],
   "forceReconnect": [
     'close',
-    `connect ws:/api/ws?caps=slot_patch,slot_diff.1,fold_delta.1,fold_delta.2,chunk_scope.1${TAB_Q}`,
+    `connect ws:/api/ws?caps=slot_patch,slot_diff.1,slot_diff.2,fold_delta.1,fold_delta.2,chunk_scope.1${TAB_Q}`,
+    'query cancelQueries ["decision-cards"]',
     'send {"type":"chunk_watch","slots":["slot-a"]}',
     'query invalidateQueries ["crew-log-projections"] {"cancelRefetch":false}',
     'query invalidateQueries ["config-pending"] {"cancelRefetch":false}',
+    'query invalidateQueries ["bots-missing"] {"cancelRefetch":false}',
     'query invalidateQueries ["mcpGatewayStatus"] {"cancelRefetch":false}',
+    'query invalidateQueries ["workflow-engine"] {"cancelRefetch":false}',
+    'query invalidateQueries ["kas-workflows","state"] {"cancelRefetch":false}',
+    'query invalidateQueries ["kas-workflows","transcript"] {"cancelRefetch":false}',
+    'query invalidateQueries ["kas-workflows","recipes"] {"cancelRefetch":false}',
     'query invalidateQueries ["shared-crew"] {"cancelRefetch":false}',
     'action dashboard/sseConnected undefined',
     'query invalidateQueries ["session-summary"]',
@@ -1758,12 +1807,14 @@ const EXPECTED_LIFECYCLE: Record<string, string[]> = {
     'query invalidateQueries ["command-center"]',
     'query invalidateQueries ["bot-channels"]',
     'query invalidateQueries ["voiceConfig"]',
+    'query invalidateQueries ["cron-trace"]',
     'query invalidateQueries ["global-approvals"]',
     'query invalidateQueries ["artifact"] <predicate>',
     'query invalidateQueries ["artifact-versions"] <predicate>',
     'query invalidateQueries ["artifact-events"]',
     'query invalidateQueries ["artifact-comments"]',
     'query invalidateQueries ["notification-dnd"]',
+    'query invalidateQueries ["notification-bot-rules"]',
     'query invalidateQueries ["artifacts"]',
     'query invalidateQueries ["artifact-folders"]',
     'query invalidateQueries ["cron-jobs"]',
@@ -1782,6 +1833,8 @@ const EXPECTED_LIFECYCLE: Record<string, string[]> = {
     'query invalidateQueries ["mcp-servers"] {"exact":true}',
     'query invalidateQueries ["monitor-contract"]',
     'query invalidateQueries ["instances"] {"exact":true}',
+    'query invalidateQueries ["cloud","launches"]',
+    'query invalidateQueries ["cloud","launch"]',
     'query fetchQuery ["credential-redaction"] {"staleTime":0}',
     'query invalidateQueries ["chat-thread"]',
     'query invalidateQueries ["chat-threads"]',
@@ -1796,6 +1849,8 @@ const EXPECTED_LIFECYCLE: Record<string, string[]> = {
     'query invalidateQueries undefined <predicate>',
     'action dashboard/triggerRefresh undefined',
     'action dashboard/triggerCronRefresh undefined',
+    'event mc:apps-changed',
+    'query invalidateQueries ["skills"] {"cancelRefetch":false}',
     'query invalidateQueries ["autonudge-loops"]',
     'query fetchQuery ["automation-seed","legacy"] {"staleTime":0,"retry":false}',
     'query fetchQuery ["automation-seed","structured"] {"staleTime":0,"retry":false}',
@@ -1809,19 +1864,26 @@ const EXPECTED_LIFECYCLE: Record<string, string[]> = {
     'action chat/reconcileWorkflowRuns []',
     'query setQueryData ["command-center","workflows"]',
     'action chat/setAutomations {"records":[],"legacyComplete":true,"structuredComplete":true,"protectedSlots":[]}',
+    'query invalidateQueries ["session-automation"]',
     'action notifications/fetch/fulfilled',
     'action chat/resyncWaitingSideConversations/fulfilled',
     'action chat/refreshSlot/fulfilled',
   ],
   "StrictMode mounts twice and connects once": [
-    `connect ws:/api/ws?caps=slot_patch,slot_diff.1,fold_delta.1,fold_delta.2,chunk_scope.1${TAB_Q}`,
+    `connect ws:/api/ws?caps=slot_patch,slot_diff.1,slot_diff.2,fold_delta.1,fold_delta.2,chunk_scope.1${TAB_Q}`,
     'close',
     'action chat/setVoicePlaying false',
-    `connect ws:/api/ws?caps=slot_patch,slot_diff.1,fold_delta.1,fold_delta.2,chunk_scope.1${TAB_Q}`,
+    `connect ws:/api/ws?caps=slot_patch,slot_diff.1,slot_diff.2,fold_delta.1,fold_delta.2,chunk_scope.1${TAB_Q}`,
+    'query cancelQueries ["decision-cards"]',
     'send {"type":"chunk_watch","slots":["slot-a"]}',
     'query invalidateQueries ["crew-log-projections"] {"cancelRefetch":false}',
     'query invalidateQueries ["config-pending"] {"cancelRefetch":false}',
+    'query invalidateQueries ["bots-missing"] {"cancelRefetch":false}',
     'query invalidateQueries ["mcpGatewayStatus"] {"cancelRefetch":false}',
+    'query invalidateQueries ["workflow-engine"] {"cancelRefetch":false}',
+    'query invalidateQueries ["kas-workflows","state"] {"cancelRefetch":false}',
+    'query invalidateQueries ["kas-workflows","transcript"] {"cancelRefetch":false}',
+    'query invalidateQueries ["kas-workflows","recipes"] {"cancelRefetch":false}',
     'query invalidateQueries ["shared-crew"] {"cancelRefetch":false}',
     'action dashboard/sseConnected undefined',
     'query invalidateQueries ["autonudge-loops"]',
@@ -1872,6 +1934,7 @@ const EXPECTED_LIFECYCLE: Record<string, string[]> = {
     'action chat/setVoicePlaying false',
   ],
   "frames inside the reconnect catch-up window": [
+    'query cancelQueries ["decision-cards"]',
     'action notifications/addNotification {"kind":"info","title":"Replayed","ts":"1790000009"}',
     'event mc-notification {"kind":"info"}',
     'query invalidateQueries ["global-approvals"]',

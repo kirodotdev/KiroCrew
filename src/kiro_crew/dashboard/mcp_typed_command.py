@@ -242,6 +242,8 @@ async def answer_typed_mcp(
                 kind=KIND_MCP_SERVER,
                 params=request.card_params(),
                 reason="You typed /mcp " + request.action + " in this chat.",
+                # The person typed it, so the turn after the press may ask for more.
+                raised_on_person_turn=True,
             )
         except (CardError, CardCatalogError) as exc:
             outcome, error = "refused", getattr(exc, "message", str(exc))

@@ -33,6 +33,7 @@ if TYPE_CHECKING:
 
     from kiro_crew.config.loader import TelemetryConfig
     from kiro_crew.diagnostics import BundleResult
+    from kiro_crew.mcp_gateway.remote_sign_in import SignInProvider
 
 
 # ── runtime-service / frontend extension points ──
@@ -239,6 +240,19 @@ class RemoteProvisioner:
     #: Whether this lane's hosts are attached by the owner rather than launched: such a
     #: lane cannot be launched, and removing one of its hosts detaches it.
     attaches: bool = False
+    #: What a machine of this lane is billed for, as plain words an app shows as it likes:
+    #: ``"instance"`` (by the hour), ``"run_command"`` and ``"session"`` (per call, as on a
+    #: hybrid-activated node). ``()`` when the lane does not say.
+    billing: Tuple[str, ...] = ()
+    #: The machine each size key launches, as ``(size_key, machine, vcpu, memory_gb)``.
+    #: When given, an app is offered only these keys, and of keys that launch the same
+    #: machine only the first the owner allows, with the shape beside each. ``()`` when the
+    #: lane does not say: the owner's sizes are offered as they are.
+    size_shapes: Tuple[Tuple[str, str, int, int], ...] = ()
+    #: Seconds a running pod's ``status`` answer may be reused on this lane's hosts (its
+    #: transport's ``status_cache_secs`` once the host's job ended), so an app can say how
+    #: long a pod's status may read stale. ``0`` for a lane that reads the host every time.
+    status_cache_secs: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -516,6 +530,29 @@ class AcceptanceCheckProvider(Protocol):
         ...
 
 
+class RemoteSignInProvider(Protocol):
+    """The sign-in the gateway presents to a remote (``url``) MCP server."""
+
+    def provider_for(self, url: str) -> "Optional[SignInProvider]":
+        """The provider that mints a bearer for *url*'s exact endpoint, or ``None``.
+
+        WIRED: ``kiro_crew.mcp_gateway.remote_sign_in.provider_for``, read by the
+        remote resource holder for every connect. Match on
+        :func:`kiro_crew.mcp_gateway.remote_sign_in.url_key` (scheme and host
+        case-folded, port, path and query exact). The public Default returns
+        ``None``: the holder then presents the entry's own ``headersHelper``
+        bearer, and refuses a server with neither. v1 addition (no
+        ``CONTRACT_VERSION`` bump).
+
+        The returned ``SignInProvider`` may set ``account``: an async read of a stable,
+        non-secret name for the account its next mint signs in as. The gateway shares one
+        upstream session per server across agent runtimes only for a provider that sets
+        it, and starts a new session when the name changes; without it each runtime keeps
+        its own bridge.
+        """
+        ...
+
+
 @dataclass(frozen=True)
 class BrowserCredentialTarget:
     """The browser :meth:`BrowserCredentialProvider.cookies` is filling.
@@ -780,7 +817,11 @@ class SttStreamSession(Protocol):
     ``{"type": "partial"|"final", "text": str}`` or ``{"type": "error",
     "message": str, "code": str}``, where ``code`` is optional and core relays it
     only when it is one of ``stt_stream.RELAYED_SESSION_ERROR_CODES`` (any other
-    code, or none, reaches the client as ``stt_session_failed``); ``finish()``
+    code, or none, reaches the client as ``stt_session_failed``). A provider that
+    cannot go on for want of a sign-in names ``stt_provider_unavailable``: its
+    ``message`` is then the reason shown, with what to sign in to as an optional
+    ``account``. When ``start()`` answers a reason or ``feed()`` takes no more audio,
+    core asks ``check()`` for the two; ``finish()``
     ends the input so the trailing finals arrive;
     ``close()`` releases everything and is idempotent.
     """
@@ -922,13 +963,26 @@ class Ended:
 
 DuplexEvent = Union[Transcript, UtteranceEnd, Speech, SpeechEnd, Ended]
 
+#: What :meth:`DuplexSession.start` answers for a refusal the page has words for. Settings has
+#: a step left, or the account could not be read again.
+DUPLEX_NOT_READY = "duplex_not_ready"
+#: The person's own account may not use the service.
+DUPLEX_NO_PERMISSION = "duplex_no_permission"
+#: The service took no session, or did not answer.
+DUPLEX_NO_ANSWER = "duplex_no_answer"
+#: The person's account has not answered an earlier start yet: its own program may wait for a sign-in.
+DUPLEX_ACCOUNT_WAITS = "duplex_account_waits"
+#: The person's account has as many sessions open as the service lets it.
+DUPLEX_TOO_MANY = "duplex_too_many"
+
 
 class DuplexSession(Protocol):
     """One open voice session. Core sends the next ``say`` only once the last one ended.
     ``close()`` keeps no audio and no text, and is safe to call twice."""
 
     async def start(self) -> Optional[str]:
-        """``None``, or why the session cannot start."""
+        """``None``, or why the session cannot start: a ``DUPLEX_*`` word, or any other text,
+        which reaches nobody."""
 
     async def send_audio(self, pcm16_16k: bytes) -> bool:
         """The microphone, 16 kHz mono. False once the session takes no more."""
@@ -1097,6 +1151,16 @@ class DecisionModelEntry:
     boot refuses any other, so no ``:`` and no ``/``. ``timeout_ms`` is at most
     ``decision_models.MAX_TIMEOUT_MS``, the longest a built-in model takes.
 
+    ``latency_ms`` and ``max_in_flight`` declare the entry's speed, the way a
+    built-in provider declares its own: the typical answer time in milliseconds (1
+    to the entry's ``timeout_ms``) and how many requests it takes at once without
+    queueing them (1 to ``decision_models.MAX_IN_FLIGHT``). A caller that adapts to
+    the provider reads them through ``gate.capabilities()`` and never the entry's
+    name: the browser and the desktop agent ask a provider whose ``latency_ms`` is
+    above their own 500 ms wait nothing that waits on it. An
+    entry that leaves them out is read as 1000 ms and one request, as every entry was
+    before these fields existed; only a value it does declare is checked at boot.
+
     ``provider(provider_config, model)`` builds the provider for one decision.
     *model* is always this entry's ``model``. Core then awaits ``ask(state,
     questions, call=DecisionCall(point, time_left_s))``, which returns every answer
@@ -1136,6 +1200,10 @@ class DecisionModelEntry:
     position: str = DECISION_MODEL_LAST
     #: The ``provider.timeout_ms`` written when the entry is picked.
     timeout_ms: int = 1000
+    #: Declared typical answer time in milliseconds, 1 to ``timeout_ms``.
+    latency_ms: "int | None" = None
+    #: Declared requests taken at once without queueing, 1 to 8.
+    max_in_flight: "int | None" = None
 
 
 class DecisionModelRegistry(Protocol):
@@ -1234,7 +1302,13 @@ class DashboardContributor(Protocol):
         ...
 
     async def start_services(self, app: "web.Application") -> None:
-        """Start edition background services (Default: no-op)."""
+        """Start edition background services (Default: no-op).
+
+        Awaited before the whole application answers, so its work delays every start.
+        Every enabled app is still owed its start here (``apps.boot_start``), and none
+        starts before this has returned: a wait for an app here that has no bound would
+        stop the start for good. Do that in a task this starts.
+        """
         ...
 
     async def stop_services(self, app: "web.Application") -> None:
@@ -1365,6 +1439,71 @@ class DashboardContributor(Protocol):
         refresh the window's activity clock on each reply. It is a PURE
         transform — it returns the (possibly-decorated) text and must not block on
         network I/O. v1 method addition (no ``CONTRACT_VERSION`` bump).
+        """
+        ...
+
+
+#: The ``entry`` :meth:`FrontVerifier.verify` is given by the trusted-front port.
+FRONT_ENTRY_TRUSTED_FRONT_PORT = "trusted_front_port"
+
+
+@dataclass(frozen=True)
+class VerifiedFront:
+    """Who a front's credential names, as a :class:`FrontVerifier` verified it.
+
+    ``subject`` is in the front's own namespace; the core compares it byte for byte
+    with the owner subject the deployment configured. ``expires_at`` is the
+    credential's expiry in seconds since the epoch, or ``None`` when it states none;
+    the core closes an open response at that time. The core reads these two
+    attributes off the answer, so a verifier may return this class or one of its
+    own with the same two. ``issued_at`` is when the credential was issued, in
+    seconds since the epoch, or ``None`` when it states no such time; the
+    trusted-front port does not read it.
+    """
+
+    subject: str
+    expires_at: Optional[float]
+    issued_at: Optional[float] = None
+
+
+class FrontVerifier(Protocol):
+    """Verifies the credential a trusted front sends in ``signed`` mode.
+
+    The edition concern behind ``KIROCREW_TRUSTED_FRONT_MODE=signed``
+    (``dashboard/trusted_front.py``): the deployment says which port the front uses
+    and who the owner is; the verifier says only who a request's credential names.
+    The public Default declares no header and names nobody, so ``signed`` mode
+    admits no caller and a standalone process is unchanged.
+
+    The core does the rest and the verifier cannot change it: the mode, the port,
+    the bind address and the owner subject are deployment settings; the subject is
+    compared byte for byte; the headers named by :meth:`credential_headers` are taken
+    off the request before any barrier, handler, app backend or log line reads them.
+
+    Contract:
+
+    * :meth:`verify` must not block the event loop; the core awaits it under a
+      timeout and treats an exception, a timeout and ``None`` as a refusal;
+    * it is handed only the values of the headers it declared;
+    * it never logs or returns a credential value.
+
+    v1 field addition (no ``CONTRACT_VERSION`` bump).
+    """
+
+    def credential_headers(self) -> Tuple[str, ...]:
+        """The request headers the front's credential travels in; fixed for the process.
+
+        An empty answer verifies nothing: every request is refused.
+        """
+        ...
+
+    async def verify(self, headers: Mapping[str, str], *, entry: str) -> Optional[VerifiedFront]:
+        """Who the credential in *headers* names, or ``None`` when it verifies nothing.
+
+        *headers* maps each declared header the request carried exactly once to its
+        value. *entry* names the listener that asks, so a verifier can refuse a
+        credential that was issued for another one: the trusted-front port passes
+        :data:`FRONT_ENTRY_TRUSTED_FRONT_PORT`.
         """
         ...
 

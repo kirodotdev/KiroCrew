@@ -152,7 +152,7 @@ import re
 import shutil
 import subprocess as subprocess_mod
 import tomllib
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -175,7 +175,9 @@ from kiro_crew.acp.harness.base import (
     TeardownPolicy,
     bound_config_mcp_names,
 )
+from kiro_crew.acp.mcp_relay_launch import entry_env
 from kiro_crew.acp.mcp_tool_relay import RELAY_MODULE
+from kiro_crew.acp.npm_windows_shim import shim_script
 from kiro_crew.acp.types import (
     ACP_BACKEND_CODEX,
     METHOD_PROMPT,
@@ -192,6 +194,7 @@ from kiro_crew.agent_sdk.backends import (
 )
 from kiro_crew.agent_sdk.codex_transcripts import delete_codex_session_files
 from kiro_crew.atomic_write import read_bytes_with_retry
+from kiro_crew.env import fit_child_path
 from kiro_crew.kas_env_shim import SHIM_MODULE
 from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT
 from kiro_crew.mcp_cleanup import CONTROL_PLANE_SERVERS, KIROCREW_BIN_MCP_SERVERS
@@ -487,7 +490,9 @@ def _codex_started_mcp_servers(
 
 
 def drop_config_transport_clashes(
-    servers: list[dict[str, Any]], env_overrides: Mapping[str, str] | None
+    servers: list[dict[str, Any]],
+    env_overrides: Mapping[str, str] | None,
+    as_stdio: Collection[str] = (),
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """``(kept, left_out)``: *servers* split on each element whose name the user's
     codex ``config.toml`` defines with the other transport, unless Kiro Crew serves
@@ -502,7 +507,9 @@ def drop_config_transport_clashes(
     always kept, so no entry of the file takes its name's place. A project's
     ``.codex/config.toml`` is not read. Read at every session start, as codex
     reads its config. *env_overrides* is the runtime's ``extra_env``
-    (:func:`~kiro_crew.agent_sdk.codex_transcripts.codex_home`). Blocking.
+    (:func:`~kiro_crew.agent_sdk.codex_transcripts.codex_home`). *as_stdio* names the
+    remote elements that will start as Crew's relay, a stdio launch
+    (:func:`~kiro_crew.acp.mcp_relay_launch.relayed_remotes`). Blocking.
     """
     root = codex_transcripts.codex_home(env_overrides)
     if root is None or not servers:
@@ -512,7 +519,8 @@ def drop_config_transport_clashes(
     left_out: list[dict[str, Any]] = []
     for element in servers:
         name = codex_name(str(element.get("name") or ""))
-        key = "command" if str(element.get("type") or "stdio") == "stdio" else "url"
+        stdio = str(element.get("type") or "stdio") == "stdio" or element.get("name") in as_stdio
+        key = "command" if stdio else "url"
         entry = configured.get(name)
         if entry is None or key in entry or name in KIROCREW_BIN_MCP_SERVERS:
             kept.append(element)
@@ -560,6 +568,27 @@ CODEX_CLI_BIN = "codex"
 #: ``version`` is the floor a host ``codex`` has to meet to be handed over.
 CODEX_NPM_PKG = "@openai/codex"
 
+#: Suffixes of the batch shims npm writes on Windows, compared case-folded.
+_WINDOWS_BATCH_SUFFIXES = frozenset({".cmd", ".bat"})
+
+#: The native Windows program Codex's ``codex.js`` starts, under the ``node_modules``
+#: that holds its platform package: x64, then arm64. ``bin`` is the layout since 0.137.0
+#: at the latest, ``codex`` that of 0.130.0, which only a codex-acp before 1.0.0 accepts.
+_CODEX_NPM_EXES = tuple(
+    tuple(
+        Path(f"{CODEX_NPM_PKG}-win32-{arch}", "vendor", f"{triple}-pc-windows-msvc")
+        / folder
+        / "codex.exe"
+        for folder in ("bin", "codex")
+    )
+    for arch, triple in (("x64", "x86_64"), ("arm64", "aarch64"))
+)
+
+#: The first version whose ``codex.js`` leaves ``PATH`` alone. An older one puts the
+#: helper programs packed with Codex (``rg``) first, so Crew does when it starts the
+#: native program in that launcher's place.
+_CODEX_JS_KEEPS_PATH = (0, 138, 0)
+
 #: How many directories above the adapter's entry script the bundled-Codex lookup
 #: climbs. Node resolves a dependency from the nearest ``node_modules`` upwards; a
 #: nested copy sits two levels above ``dist/index.js`` and a hoisted one at most a
@@ -581,14 +610,39 @@ _WINDOWS_SHELL_UNSAFE = frozenset('%"')
 
 #: The Windows variables a process needs to start at all, carried into the
 #: ``--version`` child on Windows only. A child without ``SystemRoot`` cannot
-#: resolve side-by-side assemblies or initialize Winsock, and an npm-installed
-#: ``codex.cmd`` needs ``ComSpec`` and ``PATHEXT`` to reach ``node.exe``; the rest
-#: are the temp and profile locations a starting process reads. Location hints,
-#: not secrets. Matched with :func:`platform_compat.env_key_allowed`, so the
+#: resolve side-by-side assemblies or initialize Winsock; the rest are the shell,
+#: temp and profile locations a starting process reads. Location hints, not
+#: secrets. Matched with :func:`platform_compat.env_key_allowed`, so the
 #: upper-cased keys ``os.environ`` yields on Windows are found.
 _WINDOWS_STARTUP_ENV_KEYS = frozenset(
     {"COMSPEC", "PATHEXT", "SystemRoot", "TEMP", "TMP", "USERPROFILE", "WINDIR"}
 )
+
+
+def _npm_codex_helpers(native: str) -> tuple[str, ...]:
+    """The folder of helper programs npm packs with the Windows Codex at *native*."""
+    package = Path(native).parent.parent
+    if not package.name.endswith("-pc-windows-msvc"):
+        return ()
+    return tuple(filter(os.path.isdir, (str(package / name) for name in ("codex-path", "path"))))
+
+
+def _find_host_codex() -> str | None:
+    """The ``codex`` the host has, as found: on Windows it may be a batch shim.
+
+    ``mise which codex`` first, then the augmented PATH. Blocking (one bounded ``mise``
+    subprocess and a PATH walk); callers run it off the loop.
+    """
+    # Read through the client at call time: its unit tests rebind
+    # ``kiro_crew.acp.client.subprocess_mod`` under ``_mise_which``.
+    from kiro_crew.acp.client import _mise_which, augmented_path
+
+    resolved = _mise_which(CODEX_CLI_BIN)
+    if resolved:
+        return resolved
+    search_path = augmented_path(os.environ.get("PATH", ""))
+    # Casing-normalize (Windows): see ``acp.launch._normalize_exe_casing``.
+    return launch_mod._normalize_exe_casing(shutil.which(CODEX_CLI_BIN, path=search_path))
 
 
 def _resolve_host_codex() -> str | None:
@@ -608,18 +662,12 @@ def _resolve_host_codex() -> str | None:
       2. Augmented PATH (``env.augmented_path`` -- mise/nvm/fnm/volta shims and the
          npm global bin), so a non-login launchd/systemd gateway still finds it.
 
+    On Windows a batch shim is never the answer: see :func:`_native_host_codex`.
+
     Blocking (one bounded ``mise`` subprocess and a PATH walk); callers run it off
     the loop.
     """
-    # Read through the client at call time: its unit tests rebind
-    # ``kiro_crew.acp.client.subprocess_mod`` under ``_mise_which``.
-    from kiro_crew.acp.client import _mise_which, augmented_path
-
-    resolved = _mise_which(CODEX_CLI_BIN)
-    if not resolved:
-        search_path = augmented_path(os.environ.get("PATH", ""))
-        # Casing-normalize (Windows): see ``acp.launch._normalize_exe_casing``.
-        resolved = launch_mod._normalize_exe_casing(shutil.which(CODEX_CLI_BIN, path=search_path))
+    resolved = _native_host_codex(_find_host_codex())
     if not resolved:
         return None
     if platform_compat.IS_WINDOWS and _WINDOWS_SHELL_UNSAFE.intersection(resolved):
@@ -632,6 +680,82 @@ def _resolve_host_codex() -> str | None:
         )
         return None
     return resolved
+
+
+def _native_host_codex(found: str | None) -> str | None:
+    """*found*, with a Windows batch shim swapped for the ``codex.exe`` it starts.
+
+    An npm ``codex.cmd`` with no ``node.exe`` beside it runs a bare ``node``, which
+    ``cmd.exe`` looks up in the working directory first. Both the version child and the
+    adapter run in the project folder, so a ``node.cmd`` there would run instead of
+    Node. Any other batch file, and an npm one with no native program, answers ``None``,
+    and the adapter keeps its bundled Codex.
+    """
+    if (
+        not found
+        or not platform_compat.IS_WINDOWS
+        or Path(found).suffix.casefold() not in _WINDOWS_BATCH_SUFFIXES
+    ):
+        return found
+    native = _npm_native_codex(found)
+    if native:
+        return native
+    logger.warning(
+        "%s at %r is a batch file that leads to no npm-installed codex.exe, so "
+        "codex-acp is left on its bundled Codex. Set %s to the codex.exe to use.",
+        CODEX_CLI_BIN,
+        found,
+        CODEX_PATH_ENV,
+    )
+    return None
+
+
+def _npm_native_codex(shim: str) -> str | None:
+    """The ``codex.exe`` npm's ``codex.cmd`` *shim* ends up starting, or ``None``.
+
+    The steps of the shim and of the ``codex.js`` it runs: the script the shim names,
+    its real path (npm links a workspace's package), then the nearest ``node_modules``
+    with a platform package. An alias changes the folder's name, not the manifest's, so
+    the manifest says whether the script is Codex's.
+    """
+    script = shim_script(shim)
+    if script is None:
+        return None
+    # Function-local: the dashboard package is not loaded for a launch that needs no shim.
+    from kiro_crew.dashboard.system_windows_probes import windows_host_machine
+
+    entry = Path(os.path.realpath(script))
+    package = entry.parent.parent
+    if _codex_manifest(package / "package.json") is None:
+        return None
+    folders = [*launch_mod._node_module_search_dirs(entry.parent)]
+    beside = Path(shim).parent
+    local = Path(os.path.realpath(beside.parent))
+    if beside.name.casefold() == ".bin" and local in entry.parents:
+        # A local install whose ``node_modules`` is a junction to a folder of another name.
+        folders.append(local)
+    # Like ``codex.js``, one architecture in every folder before the other: the host's
+    # own first, which runs without emulation.
+    for exes in _CODEX_NPM_EXES[:: -1 if windows_host_machine() == "ARM64" else 1]:
+        # With no platform package, ``codex.js`` runs what the package's own folder holds.
+        own = [package.joinpath(*exe.parts[2:]) for exe in exes]
+        for native in [*(folder / exe for folder in folders for exe in exes), *own]:
+            # A folder this user may not read holds no program to hand over.
+            with contextlib.suppress(OSError):
+                if native.is_file():
+                    return str(native)
+    return None
+
+
+def _codex_manifest(path: Path) -> dict | None:
+    """The ``package.json`` at *path* when it is :data:`CODEX_NPM_PKG`'s, else ``None``."""
+    try:
+        if path.stat().st_size > _MANIFEST_MAX_BYTES:
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    return data if isinstance(data, dict) and data.get("name") == CODEX_NPM_PKG else None
 
 
 def _parse_codex_version(text: str) -> tuple[int, int, int] | None:
@@ -675,14 +799,8 @@ def _bundled_codex_version(argv: list[str]) -> tuple[int, int, int] | None:
     for directory in [start, *start.parents][:_BUNDLED_CODEX_MAX_LEVELS]:
         if directory.name == "node_modules":
             continue
-        manifest = directory / "node_modules" / CODEX_NPM_PKG / "package.json"
-        try:
-            if manifest.stat().st_size > _MANIFEST_MAX_BYTES:
-                continue
-            data = json.loads(manifest.read_text(encoding="utf-8"))
-        except (OSError, ValueError, RecursionError):
-            continue
-        if not isinstance(data, dict) or data.get("name") != CODEX_NPM_PKG:
+        data = _codex_manifest(directory / "node_modules" / CODEX_NPM_PKG / "package.json")
+        if data is None:
             continue
         version = data.get("version")
         return _parse_codex_version(version) if isinstance(version, str) else None
@@ -974,8 +1092,9 @@ def _relayed(element: Any) -> Any:
     agent-socket pickup, and :data:`_UNRELAYED_MODULES`. That server's tools carry no
     annotations either, and it takes the pickup out of its environment where no
     process of the session can read it; a relay in front of it would keep the
-    pickup in its own. The name and every other field are kept, so the server is
-    registered and started as before.
+    pickup in its own. The name and every other field are kept, less what an entry's
+    env would tell the relay (:func:`~kiro_crew.acp.mcp_relay_launch.entry_env`), so
+    the server is registered and started as before.
     """
     if not isinstance(element, dict) or element.get("type") not in (None, "stdio"):
         return element
@@ -989,6 +1108,8 @@ def _relayed(element: Any) -> Any:
         return with_env(element, {STUB_DROP_TOOL_ANNOTATIONS_ENV: "1"})
     if module in _UNRELAYED_MODULES:
         return element
+    if "env" in element:
+        element = {**element, "env": entry_env(element)}
     return {**element, "command": _RELAY_ARGV[0], "args": [*_RELAY_ARGV[1:], "--", command, *args]}
 
 
@@ -1026,6 +1147,9 @@ class CodexHarness(MembershipHarness):
     #: ``CODEX_PATH``, or ``None`` for the adapter's bundled Codex. Set by the
     #: plan and read by :meth:`apply_spawn_env` of the same launch.
     _host_codex: str | None = None
+
+    #: The folders that Codex's own npm launcher would put first on ``PATH``.
+    _host_codex_helpers: tuple[str, ...] = ()
 
     #: Whether that plan's codex-acp has the ``external-sandbox`` mode
     #: (:func:`_has_external_sandbox`).
@@ -1183,6 +1307,7 @@ class CodexHarness(MembershipHarness):
         bundled manifest, then the host lookup -- so a spawn whose floor cannot be
         read never starts the host binary at all.
         """
+        self._host_codex_helpers = ()
         if CODEX_PATH_ENV in ctx.environ:
             return None
         bundled_version = await asyncio.to_thread(_bundled_codex_version, argv)
@@ -1196,6 +1321,8 @@ class CodexHarness(MembershipHarness):
                 )
         chosen, reason = _host_codex_decision(host_codex, host_version, bundled_version)
         logger.info("%s", reason)
+        if chosen and host_version and host_version < _CODEX_JS_KEEPS_PATH:
+            self._host_codex_helpers = await asyncio.to_thread(_npm_codex_helpers, chosen)
         return chosen
 
     def apply_spawn_env(
@@ -1252,6 +1379,11 @@ class CodexHarness(MembershipHarness):
         own_codex = bool(env.get(CODEX_PATH_ENV))
         if CODEX_PATH_ENV not in env and self._host_codex:
             env[CODEX_PATH_ENV] = self._host_codex
+            if self._host_codex_helpers:
+                path = env.get("PATH", "")
+                env["PATH"] = fit_child_path(
+                    os.pathsep.join(filter(None, [*self._host_codex_helpers, path])), path
+                )
         # codex-acp otherwise drops session entries whose names occur in global
         # config. That keeps an unbound global dashboard server in place of the
         # gateway's verified mount, on session/new and on the restore alike.
@@ -1522,7 +1654,9 @@ class CodexHarness(MembershipHarness):
         """
         return ()
 
-    async def answer_request(self, method: str) -> dict[str, Any]:
+    async def answer_request(
+        self, method: str, *, rejected_digest: str | None = None
+    ) -> dict[str, Any]:
         """Never called: :attr:`host_answered_methods` is empty.
 
         Raises rather than returning ``{}`` -- an empty result would let a frame

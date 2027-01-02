@@ -328,6 +328,7 @@ const settingsSubs = {
   security: keyMap('src/pages/settings/SecurityPanel.tsx', 'SECTION_LABEL_KEY'),
   // Channel names are product names, rendered untranslated in every locale.
   channels: adapter('src/pages/settings/ChannelsPanel.tsx', { container: 'CHANNELS', labelProp: 'name' }),
+  connections: adapter('src/pages/settings/ConnectionsMcpPanel.tsx', { container: 'railItems' }),
 }
 
 // Registered controls: scan production sources for markers. The same pass

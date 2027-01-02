@@ -306,16 +306,19 @@ def _scan_installed_dev_apps() -> set[str]:
     root = apps_dir()
     if not root.is_dir():
         return keep
-    for entry in sorted(root.iterdir()):
-        if _is_sidecar_entry(entry.name) or not entry.is_dir():
-            continue
-        try:
-            meta = _read_installed(entry.name)
-        except Exception:
-            # An install record that fails to load is left out, like a missing one.
-            continue
-        if meta is not None and meta.dev:
-            keep.add(entry.name)
+    from kiro_crew.gate_walk import one_walk
+
+    with one_walk():
+        for entry in sorted(root.iterdir()):
+            if _is_sidecar_entry(entry.name) or not entry.is_dir():
+                continue
+            try:
+                meta = _read_installed(entry.name, check_consent=False)
+            except Exception:
+                # An install record that fails to load is left out, like a missing one.
+                continue
+            if meta is not None and meta.dev:
+                keep.add(entry.name)
     return keep
 
 

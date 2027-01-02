@@ -47,10 +47,9 @@ from kiro_crew.testing.fake_computer_use import FakeComputerUseBackend
 # The service caches each walk under the caller's session; the parts are read back from it.
 _SESSION = "dashboard:main"
 _PLACEHOLDER = "<one line: why this size changed>"
-_CUT = "the cut note names the full node budget and the larger one that shows more"
-_UNLISTED = "rows leave out AXShowMenu and AXScrollToVisible"
-_NOTE = "the screenshot note is shorter"
-_DRAWN = "a frame-only tree ends with the coordinate route; flat depths hide the frame, so indent counts it"
+_FITTED = "a tree is cut to what KAS passes on whole, so the model reads rows, not a stub"
+_NOTE = "the Effect line says whether the window changed, and what"
+_YET = "the Effect line says that nothing happened yet: an app can take a press after the walk"
 
 
 class Pin(NamedTuple):
@@ -70,26 +69,19 @@ class Pin(NamedTuple):
 # One row per modeled window. Update a row in the diff that moves it, and say why.
 PINS: dict[str, Pin] = {
     "mac-textedit": Pin(
-        3051, 2969, 791, 192, 134, "the frame keeps to the pixel budget: 1207x951, not 1280x1008"
+        3051, 2940, 791, 192, 134, "the frame keeps to the pixel budget: 1207x951, not 1280x1008"
     ),
-    "mac-calculator": Pin(1828, 1605, 496, 250, 50, _NOTE),
-    "mac-settings": Pin(8970, 9549, 3454, 380, 1308, _NOTE),
-    "mac-canvas": Pin(1003, 808, 102, 40, 244, _DRAWN),
-    "win-notepad": Pin(2179, 2117, 578, 173, 184, _NOTE),
-    "win-calculator": Pin(3097, 2890, 906, 304, 246, _NOTE),
-    "win-settings": Pin(3664, 3445, 1038, 322, 370, _NOTE),
-    "win-canvas": Pin(1037, 851, 104, 43, 256, _DRAWN),
-    "web-508-r42": Pin(23302, 23107, 10499, 30, 4378, _NOTE),
-    "web-508-r86": Pin(28726, 28540, 11133, 900, 4888, _NOTE),
-    "web-1200-r42": Pin(54969, 54924, 25282, 30, 10418, _CUT),
-    "web-1200-r86": Pin(
-        67912,
-        67876,
-        26801,
-        2100,
-        11630,
-        "rows leave out the two web actions, so the whole walk fits one response",
-    ),
+    "mac-calculator": Pin(1828, 1581, 496, 250, 50, _NOTE),
+    "mac-settings": Pin(8970, 9502, 3454, 380, 1308, _NOTE),
+    "mac-canvas": Pin(1003, 823, 102, 40, 244, _YET),
+    "win-notepad": Pin(2179, 2197, 578, 173, 184, _NOTE),
+    "win-calculator": Pin(3097, 2883, 906, 304, 246, _NOTE),
+    "win-settings": Pin(3664, 3418, 1038, 322, 370, _NOTE),
+    "win-canvas": Pin(1037, 866, 104, 43, 256, _YET),
+    "web-508-r42": Pin(23302, 23078, 10499, 30, 4378, _NOTE),
+    "web-508-r86": Pin(24981, 25094, 8963, 900, 4290, _FITTED),
+    "web-1200-r42": Pin(24967, 25077, 11182, 30, 4658, _FITTED),
+    "web-1200-r86": Pin(24971, 25062, 7122, 1530, 4078, _FITTED),
 }
 
 

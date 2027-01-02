@@ -37,6 +37,7 @@ class TestApiChatDrainOnDisconnect:
             _directive_user_origin,
             _directive_owner_origin=False,
             _from_composer=False,
+            _directive_teammate_origin=False,
             _current_message=None,
         ):
             assert _directive_user_origin is True
@@ -93,6 +94,7 @@ class TestApiChatMemoryModeForwarding:
             _directive_user_origin,
             _directive_owner_origin=False,
             _from_composer=False,
+            _directive_teammate_origin=False,
             _current_message=None,
         ):
             assert _directive_user_origin is True
@@ -136,6 +138,7 @@ class TestApiChatMemoryModeForwarding:
             _directive_user_origin,
             _directive_owner_origin=False,
             _from_composer=False,
+            _directive_teammate_origin=False,
             _current_message=None,
         ):
             assert _directive_user_origin is True
@@ -175,6 +178,7 @@ class TestApiChatMemoryModeForwarding:
             _directive_user_origin,
             _directive_owner_origin=False,
             _from_composer=False,
+            _directive_teammate_origin=False,
             _current_message=None,
         ):
             assert _directive_user_origin is True
@@ -258,6 +262,7 @@ class TestApiChatModeForwarding:
             _directive_user_origin,
             _directive_owner_origin=False,
             _from_composer=False,
+            _directive_teammate_origin=False,
             _current_message=None,
         ):
             assert _directive_user_origin is True
@@ -374,6 +379,7 @@ class TestApiChatNoBrowseMarker:
             _directive_user_origin,
             _directive_owner_origin=False,
             _from_composer=False,
+            _directive_teammate_origin=False,
             _current_message=None,
         ):
             assert _directive_user_origin is True
@@ -587,6 +593,7 @@ class TestApiChatSendReceiptMid:
             _directive_user_origin,
             _directive_owner_origin=False,
             _from_composer=False,
+            _directive_teammate_origin=False,
             _current_message=None,
         ):
             # The frontend can see this turn's first chunk before the HTTP
@@ -630,6 +637,7 @@ class TestApiChatSendReceiptMid:
             _directive_user_origin,
             _directive_owner_origin=False,
             _from_composer=False,
+            _directive_teammate_origin=False,
             _current_message=None,
         ):
             sl.append("chunk", "ack", "chunk")
@@ -1124,6 +1132,7 @@ def _long_turn(n_chunks: int, finished: asyncio.Event):
         _directive_user_origin,
         _directive_owner_origin=False,
         _from_composer=False,
+        _directive_teammate_origin=False,
         _current_message=None,
     ):
         for i in range(n_chunks):

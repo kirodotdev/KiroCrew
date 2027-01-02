@@ -16,7 +16,8 @@ Instance fields written: ``_dead_reason``, ``_gateway_ending``, ``_gone_broadcas
 
 Instance fields read: ``_inbox_lock``, ``_init_done_event``,
 ``_last_ping_response_mono``, ``_shutdown_lock``, ``_stderr_tail``, ``_stub_inboxes``,
-``pool_key``, ``process``, ``refcount``, ``reports_inflight``, ``start_id``, ``stdin``.
+``launch_argv``, ``pool_key``, ``process``, ``refcount``, ``reports_inflight``, ``start_id``,
+``stdin``.
 """
 
 from __future__ import annotations
@@ -29,9 +30,11 @@ from typing import TYPE_CHECKING, Any, Mapping, Optional
 
 from kiro_crew import platform_compat
 from kiro_crew.constants import SUBAGENT_TIMEOUT_SECS
+from kiro_crew.mcp_gateway import resolve_once as _resolve_once
 from kiro_crew.mcp_gateway.backend_leases import _RESOURCES_SUBSCRIBE_METHOD
 from kiro_crew.mcp_gateway.backend_log import logger
 from kiro_crew.mcp_gateway.backend_mcp_apps import _APPS_STUB_SENTINEL
+from kiro_crew.mcp_gateway.backend_stubs import _EVENTS_STREAM_METHOD
 from kiro_crew.mcp_gateway.backend_wire import (
     _STDERR_TAIL_LINES,
     BackendGone,
@@ -114,6 +117,8 @@ def _is_heartbeat_id(msg_id: Any) -> bool:
 #: The newer MCP protocol's change stream: a client keeps this one request open
 #: for its whole session, so neither its age nor its abandonment is tool work.
 _LISTEN_METHOD = "subscriptions/listen"
+#: The requests that are streams, not work: never aged, waited for or recycled on.
+_STREAM_METHODS = frozenset({_LISTEN_METHOD, _EVENTS_STREAM_METHOD})
 
 #: Requests a departing stub may abandon without the backend being recycled:
 #: a ping and the read-only listings run no tool work, so there is nothing a
@@ -132,7 +137,7 @@ _RECYCLE_EXEMPT_METHODS = frozenset(
         "resources/list",
         "resources/templates/list",
         "server/discover",
-        _LISTEN_METHOD,
+        *_STREAM_METHODS,
     }
 )
 
@@ -423,7 +428,7 @@ async def _heartbeat_once(self: Backend, now: float) -> str:
         # skipped the same way: it is the stream a client keeps for its
         # whole session, not work that can get stuck.
         oldest_any_age = max(oldest_any_age, age)
-        if pending.cancelled or pending.method == _LISTEN_METHOD:
+        if pending.cancelled or pending.method in _STREAM_METHODS:
             continue
         if age > oldest_age:
             oldest_age = age
@@ -539,6 +544,117 @@ async def _cancel_background_tasks(self: Backend) -> None:
             setattr(self, attr, None)
 
 
+async def _wait_root_exit(process: asyncio.subprocess.Process, timeout: float) -> None:
+    """Wait for the root's return code; ``asyncio.TimeoutError`` if there is none in time.
+
+    ``process.wait()`` alone can also wait for the pipes, which a helper may hold open.
+    So on POSIX no kill by pid follows for a root that has exited: its pid may be a
+    stranger's by then. On Windows such a helper must reach the tree kill.
+    """
+    if platform_compat.IS_WINDOWS:
+        await asyncio.wait_for(process.wait(), timeout=timeout)
+        return
+    deadline = time.monotonic() + timeout
+    waiter = asyncio.ensure_future(process.wait())
+    try:
+        while process.returncode is None and not waiter.done():
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise asyncio.TimeoutError
+            await asyncio.wait({waiter}, timeout=min(left, _EXITED_TREE_RETRY_SECS))
+        if process.returncode is None:
+            waiter.result()
+    finally:
+        waiter.cancel()
+
+
+def _exited_root_group(backend: Backend) -> Optional[int]:
+    """The POSIX process group *backend*'s exited root left members in, else None.
+
+    ``spawn_backend`` starts the root in a session of its own, so its pid is the
+    group's id, and the kernel does not reuse a pid while a group carries it. A live
+    process under the reaped root's pid therefore means the group emptied and the
+    number is someone else's now. ``start_id`` is not asked for: a launcher that
+    exits at once can be reaped before the spawn reads one. A group of zombies
+    only, which a container whose init reaps nothing keeps, is empty.
+
+    On Linux a standing group is read from all of /proc, so a coroutine calls this,
+    and :func:`_kill_exited_group`, through ``asyncio.to_thread``.
+    """
+    if platform_compat.IS_WINDOWS or backend.process.returncode is None:
+        return None
+    pid = backend.process.pid
+    if platform_compat.pid_exists(pid):
+        return None
+    for _scan in range(2):  # one scan misses a server whose launcher forks it and exits meanwhile
+        if not platform_compat.pgroup_exists(pid):
+            return None
+        # None off Linux, where pgroup_exists has already told zombies apart.
+        if platform_compat.linux_pgroup_members(pid) != {}:
+            return pid
+    return None
+
+
+def _kill_exited_group(backend: Backend) -> bool:
+    """SIGKILL and audit what *backend*'s exited root left in its group.
+
+    The group's number is never signalled: once the group empties, the kernel may
+    give it to a stranger between any check and a ``killpg``. The members are found
+    by the ``KIROCREW_SPAWN_INSTANCE`` of this spawn, and each is signalled through
+    a pidfd alone (``signal_orphaned_spawn_group``). That vouch is Linux-only; on
+    other hosts, and for a member that dropped the token or whose pidfd is refused,
+    nothing is signalled and the kill is audited as failed.
+
+    True when a signal was sent and nothing is left running.
+    """
+    pgid = _exited_root_group(backend)
+    if pgid is None:
+        return False
+    killed: dict[int, Optional[str]] = {}
+    for _pass in range(2):  # the kill's own scan can miss a handed-over server too
+        vouched, signalled = _resolve_once._kill_group_until_empty(
+            pgid, backend.backend_generation_id, pinned_only=True
+        )
+        killed.update(signalled)
+        left = _exited_root_group(backend) is not None
+        if vouched or not left:
+            break
+    if not killed and not left:
+        return False  # emptied since the check
+    failure = "members not vouched for, or not stopped, were left running" if left else ""
+    logger.warning(
+        "backend pid=%s exited and left processes in its group: %s",
+        pgid,
+        failure or "killed",
+    )
+    try:
+        SecurityEventLog().log_api_access(
+            caller="gatewayd",
+            operation="mcp-gateway.backend-exited-group-kill",
+            outcome="failed" if left else "killed",
+            source="gateway",
+            resources=f"pgid={pgid} server={backend.pool_key.server_name}",
+            error=failure,
+        )
+    except Exception:  # pragma: no cover — audit must never break teardown
+        logger.debug("SEL audit for exited backend group kill failed", exc_info=True)
+    return not left
+
+
+async def _end_exited_group(backend: Backend, deadline: float) -> None:
+    """Give what the exited root left until *deadline*, then SIGKILL it.
+
+    The caller has closed stdin: a wrapped server that inherited it leaves on the EOF.
+    """
+    if await asyncio.to_thread(_exited_root_group, backend) is None:
+        return
+    while time.monotonic() < deadline:
+        await asyncio.sleep(_EXITED_TREE_RETRY_SECS)
+        if await asyncio.to_thread(_exited_root_group, backend) is None:
+            return
+    await asyncio.to_thread(_kill_exited_group, backend)
+
+
 async def recycle_if_idle(self: Backend) -> bool:
     """Kill this backend if refcount == 0 (Scope B fallback).
 
@@ -558,6 +674,14 @@ async def recycle_if_idle(self: Backend) -> bool:
             self.refcount,
         )
         return False
+    if self.process.returncode is not None and not platform_compat.IS_WINDOWS:
+        # The root is gone, but the server it wrapped or a helper may still run the
+        # cancelled work. The death stays the backend's own, so no reason is
+        # recorded here: whoever sees it next names it. Only here is there an await
+        # before the kill: a live backend could gain a stub during one.
+        with contextlib.suppress(Exception):
+            self.stdin.close()
+        return await asyncio.to_thread(_kill_exited_group, self)
     # No consumers left — hard kill the backend process
     if self.is_alive:
         pid = self.process.pid
@@ -618,6 +742,10 @@ async def recycle_if_idle(self: Backend) -> bool:
                     pid,
                     kill_failed,
                 )
+            try:
+                _warn_wsl_survivor(self.process.pid, self.launch_argv)
+            except Exception:  # a log line must never cut a stop short
+                logger.debug("wsl survivor warning failed", exc_info=True)
             # SEL audit: SIGKILLing a pooled backend is a security-relevant
             # action — record it in the HMAC-chained event log regardless
             # of which path (abort frame or plain disconnect) got us here.
@@ -637,9 +765,58 @@ async def recycle_if_idle(self: Backend) -> bool:
     return False
 
 
+def _wsl_distribution(argv: tuple[str, ...]) -> str:
+    """The distribution ``wsl.exe``'s own options pick (``-d``, ``--distribution-id``,
+    ``--system``), else ``""`` for the default one.
+
+    Reading stops at ``--``, ``-e``, ``--exec`` or the first bare word: past those
+    the args are the Linux command's, whose ``-d`` is not a distribution.
+    """
+    i = 1
+    while i < len(argv):
+        arg = argv[i]
+        if arg in ("-d", "--distribution"):
+            return argv[i + 1] if i + 1 < len(argv) else ""
+        if arg == "--distribution-id":
+            return f"id {argv[i + 1]}" if i + 1 < len(argv) else ""
+        if arg == "--system":
+            return "system"
+        if arg in ("-u", "--user", "--cd", "--shell-type"):
+            i += 2
+        elif arg.startswith("-") and arg not in ("--", "-e", "--exec"):
+            i += 1
+        else:
+            return ""
+    return ""
+
+
+def _warn_wsl_survivor(pid: int, argv: tuple[str, ...]) -> None:
+    """Say that a stop aimed at a ``wsl.exe`` backend may have left its Linux server running.
+
+    The Linux server runs under the distribution's init, so ``taskkill /T`` and
+    ``TerminateProcess`` never reach it: a server that ignores stdin EOF and
+    SIGHUP keeps running. The gateway holds no Linux-side handle to end it. The
+    args are left out of the line: they can carry a credential.
+    """
+    # Same test as ``doctor_deadpath._runs_in_wsl``, spelled here: that module is not
+    # loaded in the daemon, and a late import after the kill can raise mid-stop. No
+    # ``ntpath`` import either: the facade re-exports this module's bindings.
+    name = argv[0].replace("\\", "/").rsplit("/", 1)[-1] if argv else ""
+    if name.casefold().removesuffix(".exe") != "wsl":
+        return
+    logger.warning(
+        "backend pid=%s was a wsl.exe launch (distribution=%s): the stop acted on the "
+        "Windows launcher, so a Linux server that ignores stdin EOF and SIGHUP may "
+        "still be running inside the distribution",
+        pid,
+        _wsl_distribution(argv) or "default",
+    )
+
+
 async def shutdown(self: Backend, timeout: float = 5.0) -> None:
     """Close stdin, wait for the process to exit, escalate to SIGKILL
-    after ``timeout`` seconds. Idempotent and safe to call from
+    after ``timeout`` seconds. What an exited root left in its process group
+    gets the same EOF, deadline and SIGKILL. Idempotent and safe to call from
     multiple call-sites concurrently (``_shutdown_lock``).
     """
     async with self._shutdown_lock:
@@ -651,12 +828,17 @@ async def shutdown(self: Backend, timeout: float = 5.0) -> None:
                     # death. An eviction drops the backend right after this,
                     # before the heartbeat could name it.
                     await self._report_backend_exit(f"exit rc={self.process.returncode}")
+                if not platform_compat.IS_WINDOWS:
+                    # Group or not: a server in its own session may read this stdin.
+                    with contextlib.suppress(Exception):
+                        self.stdin.close()
+                    await _end_exited_group(self, time.monotonic() + timeout)
                 if platform_compat.IS_WINDOWS and self.start_id is not None:
                     # Windows has no process group to outlive the root, so the
                     # children it left (npx's cmd.exe and node) are reached only
                     # from the root's process object, which asyncio still holds
                     # while they keep a pipe open. Pinned to start_id, so a
-                    # reused pid is never signalled; POSIX is unchanged.
+                    # reused pid is never signalled. POSIX: _end_exited_group.
                     deadline = time.monotonic() + timeout
                     while True:
                         try:
@@ -695,12 +877,13 @@ async def shutdown(self: Backend, timeout: float = 5.0) -> None:
         # Marked before stdin closes, and kept when this is cancelled: the
         # server exits on that EOF whether or not anything still waits here.
         self._gateway_ending = True
+        deadline = time.monotonic() + timeout
         try:
             self.stdin.close()
         except Exception:  # pragma: no cover — stdin may already be closed
             pass
         try:
-            await asyncio.wait_for(self.process.wait(), timeout=timeout)
+            await _wait_root_exit(self.process, timeout)
         except asyncio.TimeoutError:
             logger.warning(
                 "backend pid=%s did not exit within %.1fs after stdin close; "
@@ -732,12 +915,17 @@ async def shutdown(self: Backend, timeout: float = 5.0) -> None:
                 except ProcessLookupError:
                     pass
             try:
-                await asyncio.wait_for(self.process.wait(), timeout=2.0)
+                _warn_wsl_survivor(self.process.pid, self.launch_argv)
+            except Exception:  # a log line must never cut a stop short
+                logger.debug("wsl survivor warning failed", exc_info=True)
+            try:
+                await _wait_root_exit(self.process, 2.0)
             except asyncio.TimeoutError:
                 logger.error(
                     "backend pid=%s survived SIGKILL (uninterruptible sleep?)",
                     self.process.pid,
                 )
+        await _end_exited_group(self, deadline)
         await self._cancel_background_tasks()
         if self._dead_reason is None:
             self._dead_reason = f"shutdown rc={self.process.returncode}"

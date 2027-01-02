@@ -22,8 +22,9 @@ Rules the note is held to:
 * **A Bot's own chat and a dispatch-only conductor get their own line**
   (``agent_files.DISPATCH_ONLY_CONDUCTORS``): their workers do AWS work.
 * **A chat gets the first steps** (:func:`chat_note`): run ``aws`` plainly, guess no
-  profile, do not retry, call Kiro Crew's access tool (``aws_vend``) once. A chat that
-  can read the owner's files needs nothing more. What hides them is said by that tool's
+  profile; where the owner's AWS files are visible, refresh with the owner's own
+  credential command; otherwise do not retry, and call Kiro Crew's access tool
+  (``aws_vend``) once. What hides them is said by that tool's
   refusal (``mcp_tools.aws_access``), when it explains something.
 * **An agent without that tool keeps the whole note** (:func:`note_text`): no refusal
   will explain it there. Any doubt counts as without (:func:`_has_access_tool`).
@@ -75,13 +76,22 @@ _CHAT_OPENING = (
     "it uses the owner's default setup."
 )
 
-#: What a reader that has the access tool does once ``aws`` found nothing.
-_FAILED_LOOKUP = (
-    "finds no credentials or no profile, do not retry it, with a profile flag or a "
-    "credential command such as `ada`, and do not conclude the host has no AWS access: "
-    f"call Kiro Crew's `{_ACCESS_TOOL}` tool once, with a profile name the owner gave you "
-    "or with nothing"
-)
+
+def _failed_lookup() -> str:
+    """What a reader that has the access tool does once ``aws`` found nothing.
+
+    Where the owner's AWS files are visible it runs the owner's own credential
+    command; only where they are hidden is Kiro Crew's access tool the route.
+    """
+    from kiro_crew import deny_guidance
+
+    return (
+        "finds no credentials or no profile, do not conclude the host has no AWS access. "
+        f"{deny_guidance.AWS_OWN_COMMAND_LINE} Otherwise, or if that did not help, do not "
+        f"retry it or add a profile flag: call Kiro Crew's `{_ACCESS_TOOL}` tool once, with "
+        "a profile name the owner gave you or with nothing"
+    )
+
 
 _BOT_NOTE = (
     f"{AWS_ACCESS_HEADER} Your worker does AWS work. This chat mounts only Kiro "
@@ -109,7 +119,7 @@ def chat_note(*, bound_folders: bool = False) -> str:
     from kiro_crew import deny_guidance
 
     return (
-        f"{_CHAT_OPENING} {deny_guidance.AWS_PROFILE_LINE} If `aws` {_FAILED_LOOKUP}. Its "
+        f"{_CHAT_OPENING} {deny_guidance.AWS_PROFILE_LINE} If `aws` {_failed_lookup()}. Its "
         "answer gives the words to put in front of each `aws` command in this chat. If it "
         "gives no access, say once which command you ran and what it answered. "
         f"{deny_guidance.AWS_PROJECT_LOGIN_LINE}{_BOUND_LINE if bound_folders else ''}\n\n"
@@ -136,7 +146,7 @@ def conductor_note() -> str:
     return (
         f"{AWS_ACCESS_HEADER} AWS work is a work item: dispatch it, and the worker's chat "
         "is told how AWS works there. Where your charter lets you run `aws` yourself, "
-        f"run it plainly. {deny_guidance.AWS_PROFILE_LINE} If it {_FAILED_LOOKUP}, "
+        f"run it plainly. {deny_guidance.AWS_PROFILE_LINE} If it {_failed_lookup()}, "
         f"and say once what it answered. {deny_guidance.AWS_PROJECT_LOGIN_LINE}\n\n"
     )
 
@@ -147,10 +157,12 @@ def subagent_line() -> str:
 
     return (
         f"{AWS_ACCESS_HEADER} Run `aws` plainly. {deny_guidance.AWS_PROFILE_LINE} If "
-        "`aws` finds no credentials, or says a profile could not be found, do not retry "
-        "it: this session may not be able to see the owner's AWS files. Ask Kiro Crew "
-        "for access once with its `aws_access` tool, which a person, or the Trust or "
-        "YOLO of the chat that started you, confirms. If that gives no access, say so "
+        "`aws` finds no credentials, or says a profile could not be found, the owner's "
+        "AWS files may be out of date or hidden from this session. "
+        f"{deny_guidance.AWS_OWN_COMMAND_LINE} Leave any refresh or sign-in that needs the "
+        "owner's code or a browser to the owner: do not start it, and say so once in your result. "
+        "Otherwise, or if that did not help, do not retry it: ask Kiro Crew "
+        "for access once with its `aws_access` tool. If that gives no access, say so "
         "once in your result.\n\n"
     )
 

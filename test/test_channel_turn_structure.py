@@ -113,6 +113,7 @@ _EXPORTED_NAMES = frozenset(
         "kiro_crew.messaging.dispatch.hold_inbound_callback",
         "kiro_crew.messaging.dispatch.inbound_permitted",
         "kiro_crew.messaging.dispatch.is_guest_session_key",
+        "kiro_crew.messaging.dispatch.is_shared_session_key",
         "kiro_crew.messaging.dispatch.open_turn_crew_log",
         "kiro_crew.messaging.dispatch.rearm_reinjection",
         "kiro_crew.messaging.dispatch.reinjection_landed",

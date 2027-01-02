@@ -14,7 +14,7 @@ import re
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
-from chat_test_helpers import _make_state
+from chat_test_helpers import _make_state, move_transcript_past
 
 from kiro_crew.config.loader import KiroCrewConfig, SessionSummaryConfig
 from kiro_crew.dashboard import chat_handlers, chat_summary
@@ -127,6 +127,7 @@ async def test_a_turn_end_pass_reads_the_archive_only_for_a_new_user_turn(rotate
     state, slot, key = rotated
     log = state.conversation_log
     await _summarize(state, slot, monkeypatch)
+    sig = log.session_mtime(key)
     monkeypatch.setattr("kiro_crew.history._SESSION_MAX_BYTES", 10_000_000)
     full_reads: list[str] = []
     read_full = log.derive_messages_chained_full_with_keys
@@ -145,6 +146,7 @@ async def test_a_turn_end_pass_reads_the_archive_only_for_a_new_user_turn(rotate
 
     log.append(key, "user", "one more request from the person")
     log.append(key, "assistant", "done")
+    move_transcript_past(log, key, sig)  # don't rely on the OS tick
     assert await chat_summary.generate_session_summary(state, slot, cfg=cfg)
     assert full_reads == [key]
     assert log.get_cached_intent_summary(key)["user_turns"] == _TURNS + 1
@@ -506,6 +508,7 @@ async def test_a_wake_after_summarizing_only_archived_turns_calls_no_model(tmp_p
     cfg.session_summary = SessionSummaryConfig(enabled=True, min_user_turns=2)
     state = _State(log)
     assert await chat_summary.generate_session_summary(state, slot, cfg=cfg)
+    sig = log.session_mtime(key)
     monkeypatch.setattr("kiro_crew.history._SESSION_MAX_BYTES", 10_000_000)
     full_reads: list[str] = []
     read_full = log.derive_messages_chained_full_with_keys
@@ -522,5 +525,6 @@ async def test_a_wake_after_summarizing_only_archived_turns_calls_no_model(tmp_p
 
     log.append(key, "user", "one more request from the person")
     log.append(key, "assistant", "done")
+    move_transcript_past(log, key, sig)  # don't rely on the OS tick
     assert await chat_summary.generate_session_summary(state, slot, cfg=cfg)
     assert (len(prompts), full_reads) == (2, [key])

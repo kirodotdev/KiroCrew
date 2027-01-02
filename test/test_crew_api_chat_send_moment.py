@@ -118,7 +118,9 @@ class _Moment:
         async def _stored(target: Any, message_id: str) -> bool:
             self.ids.append(message_id)
             n = len(self.ids)
-            if end == TAKEN_OUT and n == _SAVE_OF.get(time, 1):
+            # After the look both saves must hold the message: only an earlier take-out's
+            # save, which never holds it, gets the short deadline.
+            if end == TAKEN_OUT and time != AFTER_LOOK and n == _SAVE_OF.get(time, 1):
                 monkeypatch.setattr(send, "STORE_WAIT_SECS", 0.3)  # flake-ok: no save holds it
             if time == BEFORE_FIRST and n == 1:
                 await self._happen()
@@ -243,6 +245,10 @@ async def test_the_answer_is_what_was_true_when_the_gateway_looked(
         return
 
     retried = 202 if cell.retry == SAME else 404
+    if end == TAKEN_OUT and cell.http == 503:
+        # The refusal can come while its last save still runs in its thread, and the retry
+        # reads the file: it is asked once the chat owes the file no queue change.
+        await async_wait_until(lambda: not slot.queue_persist_pending)
     again = await crew.post(chat, {"text": text}, status=retried, headers=KEY)
     assert again == sent if cell.retry == SAME else _code(again) == cell.retry
     if end == CLOSED:

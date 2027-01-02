@@ -2,7 +2,7 @@ import { useMutation, type QueryClient } from '@tanstack/react-query'
 
 import { api } from '../../../api/client'
 import type { KiroCrewAgent } from '../../../components/AgentSelector'
-import { filterInteractiveModels, legacyCodexEffort, modelWithoutEffort } from '../../../hooks/useInteractiveModels'
+import { effortToCarry, filterInteractiveModels, legacyCodexEffort, modelIdToPin, modelWithoutEffort } from '../../../hooks/useInteractiveModels'
 import { useDefaultEffort } from '../../../hooks/useDefaultEffort'
 import { useProjectGit } from '../../../hooks/useProjectGit'
 import { useSettingsDefaultModel } from '../../../hooks/useSettingsDefaultModel'
@@ -34,7 +34,7 @@ interface ComposerChipsOptions {
   selectionCapabilitiesQ: {
     isError: boolean
     error?: unknown
-    data?: { models_backend?: string; effort_supported?: boolean | null; effort_levels?: string[]; effort_unapplied?: string; effort_running?: string; effort_inherited?: boolean; pin_row?: { pin: string; row: string } }
+    data?: { models_backend?: string; effort_supported?: boolean | null; effort_levels?: string[]; effort_unapplied?: string; effort_running?: string; effort_inherited?: boolean; effort_harness_default?: string; pin_row?: { pin: string; row: string } }
   }
   dispatch: AppDispatch
   queryClient: QueryClient
@@ -190,19 +190,20 @@ export function useComposerChips({
   )
   // True when the pin row would be a no-op: the agent already stores the
   // selected base model. 'auto' is the inherit spelling, never a stored pin.
-  // Read the slot's pin through displayPin, not the fallback shownModel: a
+  // Read the slot's pin (modelPin), not the fallback shownModel: a
   // withheld model must never become the value saved to the agent template.
-  const _modelPinActive = displayPin
+  const _modelPinActive = modelIdToPin(modelPin, codexPairModels, availableModels)
   const _modelPinPinned =
     !!_modelPinCfg?.model &&
-    (codexPairModels ? modelWithoutEffort(_modelPinCfg.model) : _modelPinCfg.model) === _modelPinActive &&
+    (_modelPinCfg.model === _modelPinActive || (!!effortToCarry(_modelPinCfg.model, '', null, false, codexPairModels) && modelWithoutEffort(_modelPinCfg.model) === _modelPinActive)) &&
     _modelPinActive !== 'auto'
   // The configured default effort for new sessions. A slot that has never
   // touched the effort control carries '' (no override) but still RUNS at this
   // default — the backend applies `slot.reasoning_effort or agent.reasoning_effort`
   // — so the composer must show the inherited value rather than a bare
   // "Default", which read as "the model decides" and hid the real setting.
-  const defaultEffort = useDefaultEffort(provider.capabilities.reasoningEffort)
+  // With none configured, a level the harness chose itself is that default.
+  const defaultEffort = useDefaultEffort(provider.capabilities.reasoningEffort) || effortCaps?.effort_harness_default || ''
   // Effort actually in force for the active slot: per-slot override, else the
   // configured default, else what runs when the model does not offer that
   // level. Display only — the slot's raw value still drives the picker so "no

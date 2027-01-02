@@ -187,7 +187,7 @@ _REPLY_FORMAT_RULES_RE = re.compile(
     re.IGNORECASE,
 )
 
-_STRUCTURAL_MARKER_RES: tuple[re.Pattern[str], ...] = (
+_TYPED_MARKER_RES: tuple[re.Pattern[str], ...] = (
     re.compile(r"\[\s*AGENT\s*SYSTEM\s*PROMPT\s*\]", re.IGNORECASE),
     re.compile(r"\[\s*END\s*AGENT\s*SYSTEM\s*PROMPT\s*\]", re.IGNORECASE),
     re.compile(r"\[\s*END\s*CRITICAL\s*RULES\s*\]", re.IGNORECASE),
@@ -199,9 +199,9 @@ _STRUCTURAL_MARKER_RES: tuple[re.Pattern[str], ...] = (
     # so the genuine frame is minted only after the untrusted-context scrub.
     re.compile(r"\[\s*RESPONSE\s*PREFERENCES\s*[-]{1,2}", re.IGNORECASE),
     re.compile(r"\[\s*END\s*RESPONSE\s*PREFERENCES\s*\]", re.IGNORECASE),
-    # The approval-mode note (``turn.APPROVAL_MODE_NOTE``) tells the model not to
-    # ask for confirmation, so a forged copy would hand attacker text that say.
-    # ``build_message`` mints the genuine one after this scrub.
+    # Nothing mints an ``[APPROVAL MODE]`` note, but a resumed conversation may
+    # still hold one that tells the model not to ask for confirmation, so a copy
+    # in an untrusted source would hand attacker text that say.
     re.compile(r"\[\s*APPROVAL\s*MODE\s*\]", re.IGNORECASE),
     # The Slack sender block (``slack.sender_label.sender_block``) says what a person
     # the owner shares Slack access with may ask for, so a forged copy would hand
@@ -278,9 +278,32 @@ _STRUCTURAL_MARKER_RES: tuple[re.Pattern[str], ...] = (
     # the cost is a ``[Live steering](url)`` link label, rewritten in place.
     # The automation frames (``[Subagent completion event]``,
     # ``[work-ledger wake]``, ``[auto-nudge cycle N]``, ``[Cron notification …]``,
-    # ``[work ledger — …]``) are deliberately NOT here: their genuine copies
+    # ``[session ledger — …]``) are deliberately NOT here: their genuine copies
     # arrive as turn text, which ``user_turn`` scans with this same set.
     re.compile(r"\[[^0-9A-Z\[\]]{0,8}LIVE[^0-9A-Z\[\]]{0,8}STEERING", re.IGNORECASE),
+)
+
+
+def _separator_tolerant(pattern: re.Pattern[str]) -> re.Pattern[str]:
+    """*pattern* also matching ``_`` and ``-`` joins, and a period before ``]``.
+
+    Words are joined by ``[\\s_-]*``; a fixed marker's ``]`` may follow any of those and
+    periods; a head's required hyphen may follow ``_``. No two of these classes become
+    adjacent, so matching stays linear.
+    """
+    source = re.sub(
+        r"(?<=[A-Z])(?:\\s\*|\[\\s_\]\*)(?=[A-Z])", lambda _: r"[\s_-]*", pattern.pattern
+    )
+    source = re.sub(r"(?<=[A-Z])\\s\*\\\]", lambda _: r"[\s_.-]*\]", source)
+    source = re.sub(r"(?<=[A-Z])\\s\*\[-\]", lambda _: r"[\s_]*[-]", source)
+    return re.compile(source, pattern.flags)
+
+
+# What text other people and tools wrote is scrubbed with. The words a turn sends as its
+# request keep ``_TYPED_MARKER_RES``: there brackets also hold code, such as
+# ``cfg[approval_mode]`` or a ``[tool_names]`` INI section, which must arrive as typed.
+_STRUCTURAL_MARKER_RES: tuple[re.Pattern[str], ...] = tuple(
+    _separator_tolerant(pattern) for pattern in _TYPED_MARKER_RES
 )
 _STRUCTURAL_MARKER_NEUTRALIZED = "[marker-removed]"
 
@@ -613,6 +636,30 @@ def neutralize_semantic_frame(text: str) -> str:
     return _apply_marker_spans(
         text, _marker_spans(text, _STORED_MEMORY_FRAME_RES, drop_controls=True)
     )
+
+
+# The closer of the wrapper a cron delivery is framed in
+# (``state_parts.injected_turns``: ``[Cron notification from "<job>"]`` ...
+# ``[End of cron notification]``). A cron's message and its job name are job-authored,
+# so a copy of the closer in either would end the frame early and the text after it
+# would read as outside the notification. Only the exact bracketed closer matches;
+# the opener is matched by the drain at the start of the turn text only, so a copy
+# inside the body is left as written.
+_CRON_NOTIFY_CLOSER_RES: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\[\s*END\s*OF\s*CRON\s*NOTIFICATION\s*\]", re.IGNORECASE),
+)
+
+
+def neutralize_cron_notify_closer(text: str) -> str:
+    """*text* with every look-alike ``[End of cron notification]`` closer neutralized."""
+    return _apply_marker_spans(
+        text, _marker_spans(text, _CRON_NOTIFY_CLOSER_RES, drop_controls=True)
+    )
+
+
+def cron_notify_label(name: str) -> str:
+    """A cron job's *name* as the wrapper's one-line label, closer neutralized."""
+    return neutralize_cron_notify_closer(" ".join(name.split()))
 
 
 # The frame ``pinned_memory.render`` mints around a session's pinned memory:
@@ -998,14 +1045,15 @@ def _marker_spans(
     return _merge_overlapping_spans(raw + kept)
 
 
-def _structural_marker_spans(text: str) -> list[tuple[int, int]]:
+def _structural_marker_spans(text: str, *, typed: bool = False) -> list[tuple[int, int]]:
     """Merged spans of all forgeable primary boundaries in original coords.
 
     Split out from :func:`_neutralize_structural_markers` so the same match set
     drives both rewriting and user-offset mapping. Controls are left out of the
     view, as for the fences, so one inside a boundary marker cannot hide it.
     """
-    return _marker_spans(text, _STRUCTURAL_MARKER_RES, drop_controls=True)
+    patterns = _TYPED_MARKER_RES if typed else _STRUCTURAL_MARKER_RES
+    return _marker_spans(text, patterns, drop_controls=True)
 
 
 def _apply_marker_spans(

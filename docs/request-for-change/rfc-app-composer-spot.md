@@ -1,5 +1,6 @@
 ---
 title: A startup app may draw in its own box beside the docked composer's send button
+summary: "Accepted 2026-12-12 by maintainer bolichen97 on [#50298](https://github.com/kirodotdev/KiroCrew/pull/50298#issuecomment-7656732349), with the box display-only: an app that calls the hook may not send for the person. Nothing on main. [#50298](https://github.com/kirodotdev/KiroCrew/pull/50298) builds the hook, the region and the two-app cap at seam level 99, first come, first served; the owner setting and its notice come in a follow-up PR. Answers [#46334](https://github.com/kirodotdev/KiroCrew/issues/46334). Verified at `c9e555fef4`: apps can already send into a person's session (`useHostSessions().send`), but `website/src/app-sdk/index.ts` exports no place to draw beside send, no docked-composer session key and no empty-draft state."
 status: accepted
 author: Wunders, with Kiro Crew
 created: 2026-12-03

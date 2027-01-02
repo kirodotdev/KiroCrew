@@ -1,3 +1,5 @@
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
+import { OwnerOnlyNotice } from '../../components/OwnerOnly'
 import { useEffect, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
@@ -26,9 +28,11 @@ import {
   DECISIONS_NUDGE_WAKE_PROVIDER_PATH,
   judgeLaneNote,
   POINT_ACTIVE,
+  POINT_FAILURES,
   POINT_NEEDS_SCOPE,
   POINT_REFUSED,
   POINT_TOO_SLOW,
+  addressWithoutSecrets,
   browserEgressLine,
   readDecisions,
   readModelRoute,
@@ -43,6 +47,7 @@ import {
   DECISIONS_RUNTIME_QUERY_KEY,
   PRESET_NONE,
   allModelsRefused,
+  chosenModel,
   configuredModelRefused,
   currentRuntime,
   decisionsHold,
@@ -221,6 +226,8 @@ const SAVE_ERROR_TESTID = 'decisions-save-error'
 /** A point id is dotted; a DOM id may not be, so one spelling of the swap. */
 const domSafe = (id: string) => id.replace(/[^a-zA-Z0-9]+/g, '-')
 const pointRowId = (id: string) => `decisions-point-row-${domSafe(id)}`
+/** Statuses that ask something of the reader. */
+const WARNS: readonly string[] = [POINT_NEEDS_SCOPE, POINT_TOO_SLOW, ...POINT_FAILURES]
 const pointStatusId = (id: string) => `decisions-point-status-${domSafe(id)}`
 
 export function DecisionsCard() {
@@ -388,11 +395,13 @@ export function DecisionsCard() {
   const readFailed = consentReadFailed || modelsQ.isError || backendMissing
   const loading = configQ.isLoading || consentQ.isLoading
   const frozen = loading || readFailed || !view.supported
+  // What leaves the machine is the Crew owner's; the share, tiers and judge are not.
+  const consentHeld = useOwnerOnlyAction('data_sharing.consent')
   // The main switch is held ONLY by the reads it needs. Holding it on an auxiliary
   // failure left a consented seam sending with no way for its owner to withdraw --
   // the vault being unreachable is not a reason to keep conversation leaving the
   // machine. Every dependent control still rides `frozen`.
-  const switchFrozen = loading || consentReadFailed || !view.supported
+  const switchFrozen = loading || consentReadFailed || !view.supported || consentHeld
   // With no decision model chosen there is nothing to consent to sending to; the
   // gateway refuses an enabling write, and the switch says so instead of offering one.
   const noModel = provider?.active === PRESET_NONE || view.configuredEndpoint === PRESET_NONE
@@ -437,7 +446,7 @@ export function DecisionsCard() {
     'memory.recall': i18nT('pages.developer.featurePreviewsTab.decisions_point_memory_recall'),
     'nudge.wake': i18nT('pages.developer.featurePreviewsTab.decisions_point_nudge_wake'),
     'browser.step': i18nT('pages.developer.featurePreviewsTab.decisions_point_browser_step'),
-    'voice.addressed': i18nT('pages.developer.featurePreviewsTab.decisions_point_voice_addressed'),
+    'computer.task': i18nT('pages.developer.featurePreviewsTab.decisions_point_computer_task'),
   }
   const POINT_WHAT: Record<string, string> = {
     'skills.select': i18nT('pages.developer.featurePreviewsTab.decisions_what_skills_select'),
@@ -451,17 +460,21 @@ export function DecisionsCard() {
     ),
     'nudge.wake': i18nT('pages.developer.featurePreviewsTab.decisions_what_nudge_wake'),
     'browser.step': i18nT('pages.developer.featurePreviewsTab.decisions_what_browser_step'),
-    'voice.addressed': i18nT('pages.developer.featurePreviewsTab.decisions_what_voice_addressed'),
+    'computer.task': i18nT('pages.developer.featurePreviewsTab.decisions_what_computer_task'),
   }
   const STATUS_WORD: Record<string, string> = {
     [POINT_ACTIVE]: i18nT('pages.developer.featurePreviewsTab.decisions_status_active'),
     [POINT_NEEDS_SCOPE]: i18nT('pages.developer.featurePreviewsTab.decisions_status_needs_scope'),
     [POINT_TOO_SLOW]: i18nT('pages.developer.featurePreviewsTab.decisions_status_too_slow'),
     [POINT_REFUSED]: i18nT('pages.developer.featurePreviewsTab.decisions_status_refused'),
+    key_refused: i18nT('pages.developer.featurePreviewsTab.decisions_status_key_refused'),
+    quota_used: i18nT('pages.developer.featurePreviewsTab.decisions_status_quota_used'),
+    no_key: i18nT('pages.developer.featurePreviewsTab.decisions_status_no_key'),
   }
   const smallModelJudgeWord = i18nT(
     'pages.developer.featurePreviewsTab.decisions_status_judged_by_small_model',
   )
+  const onThisMachine = (view.loopback ?? provider?.loopback) === true
   // The watching loop's switch names who gets the text and who then decides, and the judge
   // setting changes both: with the small model chosen, nothing goes to the decision model,
   // and the switch is about loops with no conditions of their own.
@@ -475,7 +488,7 @@ export function DecisionsCard() {
     compaction: i18nT('pages.developer.featurePreviewsTab.decisions_compaction'),
     memory_text: i18nT('pages.developer.featurePreviewsTab.decisions_memory_text'),
     nudge_evidence: i18nT('pages.developer.featurePreviewsTab.decisions_nudge_evidence'),
-    desktop_text: i18nT('pages.developer.featurePreviewsTab.decisions_desktop_text'),
+    desktop_app_text: i18nT('pages.developer.featurePreviewsTab.decisions_desktop_app_text'),
     browser: i18nT('pages.developer.featurePreviewsTab.decisions_browser'),
   }
   // An older gateway may send a known key whole, so nothing is said of keys there.
@@ -492,6 +505,22 @@ export function DecisionsCard() {
       <span className="block mt-1.5">{limits}</span>
       {textKeys}
     </>
+  )
+  // "The decision model" is a role: a reader who is asked for the text of a window needs the
+  // name of who gets it, and to know when that model is a local one.
+  // An answer kept from before a failed read can name the model of before.
+  const named = providerQ.isError ? undefined : provider
+  const chosen = chosenModel(named, view.configuredEndpoint)
+  // A read that failed, or an older gateway's: the address is known, and not whose model it is.
+  const unread = named === undefined && !providerQ.isLoading
+  const toModel = chosen && (
+    unread
+      ? i18nT('pages.developer.featurePreviewsTab.decisions_desktop_app_text_to_unread', { model: chosen.name })
+      : chosen.local
+        ? i18nT('pages.developer.featurePreviewsTab.decisions_desktop_app_text_to_local', { model: chosen.name })
+        : onThisMachine && named?.active === 'custom'
+          ? i18nT('pages.developer.featurePreviewsTab.decisions_desktop_app_text_to_server', { model: chosen.name })
+          : i18nT('pages.developer.featurePreviewsTab.decisions_desktop_app_text_to', { model: chosen.name })
   )
   const textLimits = i18nT('pages.developer.featurePreviewsTab.decisions_text_limits')
   const SCOPE_DESC: Record<string, ReactNode> = {
@@ -515,7 +544,17 @@ export function DecisionsCard() {
         {textKeys}
       </>
     ),
-    desktop_text: i18nT('pages.developer.featurePreviewsTab.decisions_desktop_text_desc'),
+    // In words of its own: they say to whom the text goes, where the shared lines leave it open.
+    desktop_app_text: (
+      <>
+        <span className="block">{i18nT('pages.developer.featurePreviewsTab.decisions_desktop_app_text_desc')}</span>
+        <span className="block mt-1.5">{i18nT('pages.developer.featurePreviewsTab.decisions_desktop_app_text_guard')}</span>
+        <span className="block mt-1.5 [overflow-wrap:anywhere]">
+          {toModel}{toModel && ' '}{i18nT('pages.developer.featurePreviewsTab.decisions_desktop_app_text_to_agent')}
+        </span>
+        {textKeys}
+      </>
+    ),
     browser: inBlocks(
       i18nT('pages.developer.featurePreviewsTab.decisions_browser_desc'),
       i18nT('pages.developer.featurePreviewsTab.decisions_browser_desc_limits'),
@@ -531,7 +570,11 @@ export function DecisionsCard() {
       textLimits,
     ].join(' '),
     browser: i18nT('pages.developer.featurePreviewsTab.decisions_browser_hint'),
-    desktop_text: i18nT('pages.developer.featurePreviewsTab.decisions_desktop_text_hint'),
+    desktop_app_text: [
+      i18nT('pages.developer.featurePreviewsTab.decisions_desktop_app_text_hint'),
+      i18nT('pages.developer.featurePreviewsTab.decisions_desktop_app_text_hint_more'),
+      i18nT('pages.developer.featurePreviewsTab.decisions_desktop_app_text_hint_password'),
+    ].join(' '),
   }
   const BROWSER_LINE: Record<BrowserEgressLine, string> = {
     start_both: i18nT('pages.developer.featurePreviewsTab.decisions_egress_start_both'),
@@ -578,7 +621,7 @@ export function DecisionsCard() {
     compaction: view.compaction,
     memory_text: view.memoryText,
     nudge_evidence: view.nudgeEvidence,
-    desktop_text: view.desktopText,
+    desktop_app_text: view.desktopAppText,
     browser: view.browser,
   }
 
@@ -604,6 +647,15 @@ export function DecisionsCard() {
     }
     return STATUS_WORD[row.status] ?? offWord
   }
+
+  // The terms the panel's own line is drawn on, so the row and its panel agree.
+  const scopeLapsedOn = (row: DecisionPointRow) =>
+    row.needsScope !== null &&
+    view.enabled && !view.endpointMoved && !view.withdrawn &&
+    row.needsScope in SCOPE_LAPSED && view.lapsedScopes.includes(row.needsScope) &&
+    SCOPE_GRANTED[row.needsScope] !== true &&
+    row.status !== POINT_REFUSED
+  const lapsedWord = i18nT('pages.developer.featurePreviewsTab.decisions_point_ok_lapsed')
 
   /* ── Keyboard: the list is one tab stop and the arrows move within it ────── */
   const moveHighlight = (delta: number) => {
@@ -661,7 +713,6 @@ export function DecisionsCard() {
       {view.olderGateway && view.browserSends?.screenshots && <>{' '}{i18nT('pages.developer.featurePreviewsTab.decisions_egress_images_if_taken')}</>}
     </span>
   )
-  const onThisMachine = (view.loopback ?? provider?.loopback) === true
   const egressText =
     (refusedDefault && !recordedConsentLive) || (noModel && allRefused && !recordedConsentLive) || refusedNotSending || (stuck && !noModel)
       ? null
@@ -681,6 +732,11 @@ export function DecisionsCard() {
   // The label of the edition entry the config names, for the "Sent to" line; `null`
   // for every other address.
   const sentToEntry = sentToEntryLabel(providerQ.data, view.configuredEndpoint)
+  // Both addresses of the moved warning. Drawn only as a pair that reads as two: with no old
+  // address recorded, or where only a part that is not shown differs, they explain nothing.
+  const agreedAddress = sentToEntryLabel(providerQ.data, view.consentedEndpoint) ?? addressWithoutSecrets(view.consentedEndpoint)
+  const currentAddress = sentToEntry ?? addressWithoutSecrets(view.configuredEndpoint)
+  const movedAddresses = moved && agreedAddress !== null && currentAddress !== null && agreedAddress !== currentAddress
 
   // Controls once drawn stay MOUNTED, hidden, while governance withholds them, so what
   // the reader typed into them (the hosted API key, a SageMaker endpoint, a budget)
@@ -689,6 +745,7 @@ export function DecisionsCard() {
   return (
     <>
     <div hidden={controlsWithheld}>
+    {consentHeld && <OwnerOnlyNotice />}
     <SettingsCard>
       {/* ── GLOBAL: what the whole seam shares ──────────────────────────────── */}
       {/* The consent switch. Held while a read has not succeeded -- a keystone nobody
@@ -707,7 +764,6 @@ export function DecisionsCard() {
           is asserted against. `settingsCoverage.test.ts` fails when that happens. */}
       <SettingsToggle
         label={i18nT('pages.developer.featurePreviewsTab.decisions')}
-        hint={i18nT('pages.developer.featurePreviewsTab.decisions_desc')}
         descriptionBadge={heldBy && <span className="font-medium text-warn" data-testid="decisions-held-by">{heldBy}</span>}
         checked={view.enabled}
         onChange={value => consentMut.mutate({ value, endpoint: view.configuredEndpoint })}
@@ -741,7 +797,19 @@ export function DecisionsCard() {
       {moved && (
         <p id={MOVED_NOTE_ID} role="alert" data-testid="decisions-endpoint-moved" className="text-[12px] text-warn m-0 flex items-start gap-1.5">
           <AlertTriangle size={13} className="flex-none mt-0.5" aria-hidden="true" />
-          <span>{i18nT('pages.developer.featurePreviewsTab.decisions_endpoint_moved')}</span>
+          <span className="min-w-0 [overflow-wrap:anywhere]">
+            {i18nT('pages.developer.featurePreviewsTab.decisions_endpoint_moved')}
+            {movedAddresses && (
+              <>
+                <span className="block mt-1" data-testid="decisions-agreed-address">
+                  {i18nT('pages.developer.featurePreviewsTab.decisions_endpoint_moved_agreed', { address: agreedAddress })}
+                </span>
+                <span className="block" data-testid="decisions-current-address">
+                  {i18nT('pages.developer.featurePreviewsTab.decisions_endpoint_moved_current', { address: currentAddress })}
+                </span>
+              </>
+            )}
+          </span>
         </p>
       )}
       {/* The egress fact carries body weight, not muted fine print: it is what a
@@ -865,7 +933,7 @@ export function DecisionsCard() {
       {view.supported && (
         <Suspense fallback={<div className="h-24" aria-hidden />}>
           <DecisionsProviderPicker
-            frozen={frozen}
+            frozen={frozen || consentHeld}
             cardReadFailed={readFailed}
             consentOn={view.enabled && !consentInert}
           />
@@ -987,7 +1055,7 @@ export function DecisionsCard() {
                 if (!Number.isSafeInteger(next) || next === historyBudget) return
                 budgetMut.mutate({ chars: next, endpoint: draft.endpoint })
               }}
-              disabled={frozen || !view.enabled || consentInert}
+              disabled={frozen || consentHeld || !view.enabled || consentInert}
             />
             {/* Held while consent is OFF, and it SAYS so. The keystone writer stores
                 this ceiling as 0 whenever the switch is off, so a write would answer
@@ -1102,23 +1170,35 @@ export function DecisionsCard() {
                       reachable on hover. A row whose name is cut off is a row a reader
                       cannot scan, and the widest consent this card governs is the one
                       with the longest name. */}
-                  <span className="truncate" title={nameOf(row.id)}>
-                    {nameOf(row.id)}
-                  </span>
-                  {/* Trailing: the status chip. The name yields before it does — the
-                      state is what the row is scanned for. `aria-hidden` because the
-                      row's description states it in full below. */}
-                  <span
-                    aria-hidden
-                    className={`ml-auto shrink-0 rounded px-1 text-[10px] font-medium ${
-                      row.status === POINT_ACTIVE
-                        ? 'text-accent'
-                        : row.status === POINT_NEEDS_SCOPE || row.status === POINT_TOO_SLOW
-                          ? 'text-warn'
-                          : 'text-muted'
-                    }`}
-                  >
-                    {statusWord(row)}
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span className="truncate" title={nameOf(row.id)}>
+                        {nameOf(row.id)}
+                      </span>
+                      {/* Trailing: the status chip. The name yields before it does — the
+                          state is what the row is scanned for. `aria-hidden` because the
+                          row's description states it in full below. */}
+                      <span
+                        aria-hidden
+                        className={`ml-auto shrink-0 rounded px-1 text-[10px] font-medium ${
+                          row.status === POINT_ACTIVE
+                            ? 'text-accent'
+                            : WARNS.includes(row.status)
+                              ? 'text-warn'
+                              : 'text-muted'
+                        }`}
+                      >
+                        {statusWord(row)}
+                      </span>
+                    </span>
+                    {/* On a line of its own: the chip keeps saying what runs now, which for the
+                        judge can be the small model. */}
+                    {scopeLapsedOn(row) && (
+                      <span aria-hidden className="flex items-start gap-1 text-[11px] font-medium text-warn" data-testid="decisions-row-lapsed">
+                        <AlertTriangle size={11} className="mt-0.5 flex-none" aria-hidden="true" />
+                        <span className="min-w-0">{lapsedWord}</span>
+                      </span>
+                    )}
                   </span>
                 </button>
               ))}
@@ -1137,6 +1217,7 @@ export function DecisionsCard() {
                     what: POINT_WHAT[row.id] ?? row.id,
                     status: statusWord(row),
                   })}
+                  {scopeLapsedOn(row) && <>{' '}{lapsedWord}</>}
                 </p>
               ))}
             </div>
@@ -1156,6 +1237,7 @@ export function DecisionsCard() {
                     row={shownRow}
                     name={nameOf(shownRow.id)}
                     what={POINT_WHAT[shownRow.id] ?? shownRow.id}
+                    keyless={onThisMachine}
                     scopeLabel={shownRow.needsScope ? SCOPE_LABEL[shownRow.needsScope] : undefined}
                     scopeDescription={
                       shownRow.needsScope ? SCOPE_DESC[shownRow.needsScope] : undefined
@@ -1172,7 +1254,7 @@ export function DecisionsCard() {
                     // Consent has to stand FOR THE ADDRESS IN FORCE before a wider
                     // category can be offered; the gateway refuses the write otherwise.
                     scopeOffered={view.enabled && !consentInert}
-                    scopeDisabled={frozen || consentMut.isPending || scopeMut.isPending}
+                    scopeDisabled={frozen || consentHeld || consentMut.isPending || scopeMut.isPending}
                     onScopeChange={v =>
                       saveScope(shownRow.needsScope as string, v)
                     }

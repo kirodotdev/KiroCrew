@@ -32,6 +32,7 @@ except ImportError:  # pragma: no cover — KiroCrew targets py3.10.
 # (read-only ``$HOME``, HMAC-key write failure) via its broad except.
 from kiro_crew import gateway_lock, pinned_fs, platform_compat
 from kiro_crew.config.paths import _default_home, _legacy_home
+from kiro_crew.gateway_system_guard import GUARD_FILENAME, HeldByOtherSystemError, take
 from kiro_crew.sel import sel
 
 # Exit codes.
@@ -804,7 +805,9 @@ def _seed_holding_gateway_lock(src: Path, dst: Path, *, replace: bool) -> None:
         ) from exc
     try:
         _refuse_a_moved_home(dst, home_fd)
-        entries = [name for name in os.listdir(where) if name != gateway_lock.LOCK_FILENAME]
+        # The guard file stays: removing its name would end a hold another process has on it.
+        lock_files = (gateway_lock.LOCK_FILENAME, GUARD_FILENAME)
+        entries = [name for name in os.listdir(where) if name not in lock_files]
         if entries and not replace:
             raise SeedError(
                 f"$KIROCREW_HOME is not empty: {dst}. "
@@ -833,8 +836,12 @@ def _seed_holding_gateway_lock(src: Path, dst: Path, *, replace: bool) -> None:
 
 
 def _open_home(dst: Path) -> int | None:
-    """A descriptor on the home *dst*, opened without following a link; None on Windows."""
+    """A descriptor on the home *dst*, opened without following a link; None on Windows.
+
+    Windows checks for a link here, because taking the lock leaves the guard file behind.
+    """
     if not pinned_fs.supports_pinned_tree_walk():
+        _refuse_a_moved_home(dst, None)
         return None
     try:
         return pinned_fs.open_dir_pinned(dst, what="seed target")
@@ -886,8 +893,9 @@ def _remove_quietly(dst: Path, home_fd: int | None, name: str) -> None:
 def _held_home_inside(root: Path) -> str | None:
     """Why a home below *root* is a gateway's, or ``None`` when none is seen held.
 
-    Each directory below *root* is asked through ``gateway_lock.lock_holder``; a probe
-    that cannot answer counts as held. Links are not followed; an unlistable directory raises.
+    Each directory below *root* is asked through ``gateway_lock.lock_holder`` and, where it
+    has one, its system guard; a probe that cannot answer counts as held. Links are not
+    followed; an unlistable directory raises.
     shortcut: a probe, not a held lock, so an inner gateway that starts after it is not
     seen; hold each inner lock through the wipe if homes inside a home become supported.
     """
@@ -906,6 +914,16 @@ def _held_home_inside(root: Path) -> str | None:
             return f"whether a gateway holds {here} cannot be determined ({exc})"
         if holder.pid is not None:
             return f"{here} is a home a gateway (pid {holder.pid}) still holds"
+        # A gateway of the other system shows only on its guard file.
+        if (here / GUARD_FILENAME).exists():
+            try:
+                fd = take(here)
+            except HeldByOtherSystemError as exc:
+                return str(exc)
+            except OSError as exc:
+                return f"whether a gateway holds {here} cannot be determined ({exc})"
+            if fd is not None:
+                os.close(fd)
     return None
 
 

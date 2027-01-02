@@ -35,6 +35,7 @@ from crewmate_worktree_helpers import (  # noqa: F401 - fixtures
     _git,
     _init,
     _not_a_worktree_reason,
+    _Slot,
     edition_runtime_fixture,
     git_here_fixture,
     repo_fixture,
@@ -187,7 +188,7 @@ def test_a_repository_the_edition_works_in_place_has_no_worktree(
 
     scope, config = _scope_env(monkeypatch, ws)
     monkeypatch.setattr(scope, "_worker_crewmate", lambda _c, _e: "Atlas")
-    slot = SimpleNamespace(project=repo, key="w1", _dirty=False)
+    slot = _Slot(project=repo, key="w1", _dirty=False)
     out = asyncio.run(
         scope.scope_worker_turn(SimpleNamespace(), slot, config, None, f'build "{repo}/docs"')
     )
@@ -610,7 +611,7 @@ def test_the_unfinished_add_lock_is_read_anywhere(tmp_path, monkeypatch, lock, r
     monkeypatch.setattr(cw, "repo_root", lambda _p: str(repo))
     monkeypatch.setattr(cw, "_works_in_place", lambda _r: False)
     monkeypatch.setattr(wt, "_worktree_branches", lambda _r: {wt._norm_path(dest): "crew/x"})
-    monkeypatch.setattr(wt, "_lock_reason", lambda _r, d: lock if d == dest else None)
+    monkeypatch.setattr(wt, "_lock_reason", lambda _r, d, _u: lock if d == dest else None)
     monkeypatch.setattr(wt, "_git_toplevel", lambda _p: None)
     if refused:
         with pytest.raises(cw.WorktreeRefused, match="did not finish"):
@@ -848,6 +849,19 @@ def test_paths_on_different_drives_are_not_contained(monkeypatch):
 
     monkeypatch.setattr(cw.os.path, "commonpath", other_drive)
     assert cw._contains("C:\\repo", "D:\\ws") is False
+
+
+def test_a_project_on_another_drive_than_its_repository_gets_the_worktree_root(
+    tmp_path, monkeypatch
+):
+    def other_drive(_path, _start):
+        raise ValueError("path is on mount 'C:', start on mount 'Z:'")
+
+    if os.name != "nt":  # Windows raises this itself for the paths below
+        monkeypatch.setattr(cw.os.path, "relpath", other_drive)
+    no_toplevel = SimpleNamespace(_git_toplevel=lambda _path: None)
+    dest = str(tmp_path / "wt")
+    assert cw._mapped_cwd(no_toplevel, "Z:\\repo", dest, str(tmp_path)) == dest
 
 
 def test_the_extended_spelling_of_a_folder_is_that_folder(tmp_path):
@@ -1245,7 +1259,7 @@ def test_a_path_of_the_same_repository_leaves_a_worker_in_its_worktree(repo, tmp
     spelled = "~/" + os.path.relpath(os.path.join(found.path, "README.md"), str(tmp_path))
     state = SimpleNamespace(sessions=SimpleNamespace(get_provider=lambda _k: object()))
     for named in (spelled, repo):
-        slot = SimpleNamespace(project=found.cwd, key="w1", _dirty=False)
+        slot = _Slot(project=found.cwd, key="w1", _dirty=False)
         out = asyncio.run(scope.scope_worker_turn(state, slot, config, None, f'edit "{named}"'))
         assert out == "" and slot.project == found.cwd, named
         assert not hasattr(slot, "_pending_reset_history_key") and slot._dirty is False
@@ -1276,11 +1290,12 @@ def test_a_new_worktree_moves_the_project_and_resets_a_running_session(monkeypat
 
     monkeypatch.setattr(scope, "_worker_crewmate", lambda *_a: "Atlas")
     monkeypatch.setattr(scope, "resolve_worker_project", lambda *_a: hit)
+    monkeypatch.setattr(scope, "_settled_place", lambda *_a: None)  # the paths are made up
     monkeypatch.setattr(chat_utils, "effective_session_key", lambda slot: "dashboard:" + slot.key)
     state = SimpleNamespace(
         sessions=SimpleNamespace(get_provider=lambda _key: object()), push_slots_update=push
     )
-    slot = SimpleNamespace(project="/r/src", key="w1", _dirty=False)
+    slot = _Slot(project="/r/src", key="w1", _dirty=False)
     # A failed push is repaired by the next one.
     assert asyncio.run(scope.scope_worker_turn(state, slot, None, None, "")) == hit.cwd
     assert (slot.project, slot._dirty) == (hit.cwd, True)
@@ -1291,7 +1306,7 @@ def test_a_new_worktree_moves_the_project_and_resets_a_running_session(monkeypat
     monkeypatch.setattr(scope, "resolve_worker_project", lambda *_a: None)
     assert asyncio.run(scope.scope_worker_turn(state, slot, None, None, "")) == ""
     # No running session: the move arms no reset.
-    idle = SimpleNamespace(project="", key="w2", _dirty=False)
+    idle = _Slot(project="", key="w2", _dirty=False)
     monkeypatch.setattr(scope, "resolve_worker_project", lambda *_a: hit)
     assert asyncio.run(scope.scope_worker_turn(SimpleNamespace(), idle, None, None, "")) == hit.cwd
     assert not hasattr(idle, "_pending_reset_history_key")
@@ -1305,6 +1320,7 @@ def test_a_project_a_person_picked_is_kept_on_later_turns(monkeypatch):
     hit = cw.CrewmateWorktree(repo="/r", path="/ws/wt/atlas/r", branch="crew/atlas/r", cwd="/ws/a")
     monkeypatch.setattr(scope, "_worker_crewmate", lambda *_a: "Atlas")
     monkeypatch.setattr(scope, "resolve_worker_project", lambda *_a: hit)
+    monkeypatch.setattr(scope, "_settled_place", lambda *_a: None)  # the paths are made up
     slot = _ChatSlot("w3")
     slot.project = "/r"
     slot._project_picked = True
@@ -1332,6 +1348,7 @@ def test_a_pick_made_during_the_worktree_lookup_stands(monkeypatch):
 
     monkeypatch.setattr(scope, "_worker_crewmate", lambda *_a: "Atlas")
     monkeypatch.setattr(scope, "resolve_worker_project", lookup)
+    monkeypatch.setattr(scope, "_settled_place", lambda *_a: None)  # the paths are made up
     assert asyncio.run(scope.scope_worker_turn(SimpleNamespace(), slot, None, None, "")) == ""
     assert slot.project == "/r"
 
@@ -1347,7 +1364,7 @@ def test_a_drive_path_on_a_posix_gateway_never_reaches_the_gateways_own_checkout
     ws = str(tmp_path / "ws-atlas")
     scope, config = _scope_env(monkeypatch, ws)
     monkeypatch.setattr(scope, "_worker_crewmate", lambda _c, _e: "Atlas")
-    slot = SimpleNamespace(project="", key="w1", _dirty=False)
+    slot = _Slot(project="", key="w1", _dirty=False)
     out = asyncio.run(
         scope.scope_worker_turn(SimpleNamespace(), slot, config, None, "fix C:\\tools\\x now")
     )

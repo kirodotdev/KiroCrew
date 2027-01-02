@@ -1,5 +1,6 @@
 ---
 title: Computer Use desktop agent
+summary: "Accepted 2026-12-15 by maintainer bolichen97 in [the sign-off on #53400](https://github.com/kirodotdev/KiroCrew/pull/53400#issuecomment-7732583864). Built: Phase 1 in [#53569](https://github.com/kirodotdev/KiroCrew/pull/53569), and a first cut of Phase 2, fast runs with no planner, which its section 8 (\"As built\") describes. Not built: the planner, the mode chip, named keys and scrolling, and Phases 3 and 4. The current-state claims were verified at `334954e14c`: Computer Use is reached only from a chat turn through the 11 tools and `_dispatch` in `computer_use/tools.py`; the shell registers one recordable global hotkey (`website/electron/global-hotkey.js`) and other chords through `website/electron/shell-shortcut-reservations.js`; a fast, code-owned decision loop exists only for the browser (`browser_harness/reflex.py`); and nothing reads the person's input idle time (no `CGEventSourceSecondsSinceLastEventType` binding in `computer_use/macos_ffi_bind.py`)."
 status: partial
 author: bolichen97
 created: 2026-12-15
@@ -14,7 +15,7 @@ superseded-by: []
 
 # RFC: Computer Use desktop agent
 
-**Status:** Accepted 2026-12-15 by maintainer bolichen97 in [the sign-off on #53400](https://github.com/kirodotdev/KiroCrew/pull/53400#issuecomment-7732583864). Phase 1 (the panel, Plan mode, voice and the safety controls) is on main from [#53569](https://github.com/kirodotdev/KiroCrew/pull/53569); Phases 2 to 4 (Realtime and Auto, starting while speaking, the keyboard tap) are not built. The current-state claims below were read at `origin/main` 334954e14c.
+**Status:** Accepted 2026-12-15 by maintainer bolichen97 in [the sign-off on #53400](https://github.com/kirodotdev/KiroCrew/pull/53400#issuecomment-7732583864). Phase 1 (the panel, Plan mode, voice and the safety controls) is on main from [#53569](https://github.com/kirodotdev/KiroCrew/pull/53569); Of Phase 2, a first cut is built: a fast run inside the chat turn the ask starts, with no planner ("As built" in section 8). The mode chip, the planner, named keys and scrolling, and Phases 3 and 4 (starting while speaking, the keyboard tap) are not built. The current-state claims below were read at `origin/main` 334954e14c.
 
 ## Summary
 
@@ -30,7 +31,7 @@ The agent has two speeds:
 The person stays in control:
 
 - The panel shows every action as it happens.
-- Stop is always visible.
+- Stop shows as the person points at the icon or presses it (settled point 8, as built, says each way to it).
 - Pressing the shortcut again stops a run.
 - The person's own input to the driven app pauses the run.
 - Screenshots never leave the Mac unless the person turns on one switch.
@@ -109,12 +110,18 @@ The repository owner decided the following points. This RFC designs within them.
    - The panel window is pinned at its left edge, so every face grows right and down from the orb, and the orb and Stop never move.
    - The menu bar item shows a badge for an ending the person has not seen. A live run, or a card waiting on the person, has no badge there: the panel stays on screen with its ring or its card.
 
+   As built since, on the owner's direction that the panel shows no text box while the mouse is not on it and is a good-looking, animated small icon: the panel is the 36 pt icon alone, in every state, until the person points at it, presses it, moves the keyboard to it or asks for it with the shortcut. The icon's ring, pose and a small mark say what goes on. Stop, the newest step, the cards and the reply show on that attention, a card no longer opens by itself, and Stop is one step away in every live state: point at the icon and it is there first, or press the icon and it is in the opened run's head row, always; press the shortcut again or choose Stop from the menu bar, while those are turned on. The menu bar item shows a card that waits and a microphone that is on as well as an unread ending. This reverses "Stop beside it for the whole run" above, and "always-visible Stop" in point 1 and in goal 4.
+
+   As built since, on the owner's words of 2026-12-29 ([recorded on #62828](https://github.com/kirodotdev/KiroCrew/pull/62828#issuecomment-8216525101)): first that the icon is a bit too small, then, of a 56 pt one, "twice as large again; the X is not there all the time, it comes only with the pointer on it; while it works no steps come out, just Working in Notes, and no Ask Kiro Crew either; the ways to type show only with the pointer on it". The icon is 112 pt, with one place and one size. What there is to say or do stands in a pill beside it, no longer in a face around it. At rest there is the icon alone, and while a run is live or a card still waits one quiet line beside it: what it does, or that it waits for the person. The pointer on the panel, a press or the shortcut brings Stop, Pause, the field, the switch to voice and the reply, and the button that hides the panel shows only with the pointer or once Tab reaches it. A run's steps are in the chat on the dashboard and no longer on the panel. The panel can also be hidden during a run while the shortcut or the menu bar icon works: the shortcut stops the run and shows the panel, and the menu bar has Stop and Ask Kiro Crew. This reverses "The panel shows each action" in point 1, "each action as it happens" in goal 4, and the newest step and the opened run's steps above. Stop is still one step away in every live state, in the ways named above.
+
+   As built since, on the owner's direction of 2026-12-31 ([recorded on #63438](https://github.com/kirodotdev/KiroCrew/pull/63438#issuecomment-8266312124)) that the person sets the size of the icon by dragging: a small grip shows at the icon's lower right edge while the pointer is on it, and dragging it makes the icon 36 to 224 pt wide, in the same place. The size is kept for every display; a double-click on the grip gives 112 pt back, and the arrow keys do the same as the drag. This reverses "one size" above.
+
 ## Goals
 
 1. Summon from any app with one shortcut, then speak or type.
 2. Plan: the operator's normal agent with the 11 tools, in one desktop chat that shows in History.
 3. Realtime: short tasks that fit finish in a few seconds, with no new tool and no bypass of `_dispatch`.
-4. The person always sees what is happening and can stop it: each action as it happens, an always-visible Stop, the shortcut pressed again, and a pause when they take over.
+4. The person always sees what is happening and can stop it: each action as it happens, an always-visible Stop, the shortcut pressed again, and a pause when they take over. As built since: the icon always shows that a run works, and Stop is drawn only while the person attends to the panel (settled point 8 says each way to it).
 5. Screenshots stay on the Mac unless the person turns on the switch.
 6. No permission prompt except from the person's click on a step. Setup never operates System Settings for the person.
 7. The design fits the existing seams:
@@ -192,13 +199,15 @@ The shortcut works differently depending on state:
 | Listening | Sends what was heard. |
 | A run or Plan turn is live | Stops it. |
 
+**As built:** while only sub-agents of the run work, the chat's own turn being over, the first press opens the panel with its field and Stop, and the next one stops. People do ask for something else then, and nothing on screen said where. While the chat's own turn acts, one press stops, as recorded.
+
 ### 3. Panel
 
 The panel loads a compact single-chat route from the dashboard SPA, next to the existing `/popout/chat/:slug?` route. It holds:
 
 - one input row: the field, a mic state indicator, and a mode chip (Auto, Plan or Realtime);
 - a step feed underneath;
-- Stop, which is always visible while a run or turn is live;
+- Stop, while a run or turn is live (settled point 8 says when it is drawn);
 - New.
 
 Command+D switches between voice and typing, matching the letter that the layout types. Enter sends. An Esc pressed inside the panel while nothing is running hides the panel.
@@ -253,17 +262,30 @@ The check is lock-free, never raises, and answers "desktop" whenever it cannot t
 1. The ask route places a pending-context entry on the desktop slot through `append_pending_context`. The entry is headed `[Desktop agent request]` and holds:
    - the name of the target app: the app in front at the newest summon while the person stayed in the panel and no turn ran since, else the app in front as the request is asked;
    - its front window title;
+   - as built, also the text selected there and the document or page open there, each only when the panel showed it as a chip and the person left it in;
+   - as built, the order of routes to take: a connector, files or a command, the browser, then the app;
    - what is shared ("on-screen text only" or "screenshots on").
 2. The panel sends the person's words through the chat send route that the composer already uses.
 3. The agent acts with the 11 tools exactly as today. The built-in `computer-use` skill gains a short section for desktop requests.
 4. The panel shows the harness's own permission prompts and answers them through the existing `/api/approvals/{id}/{action}` route.
-5. The panel never changes the session's trust or approval mode. It never infers approval from stored state, matching the stance of `api_computer_use_invoke`, which records `approval_recorded=False`.
+5. The panel never changes the session's trust or approval mode. It never infers approval from stored state, matching the stance of `api_computer_use_invoke`, which records `approval_recorded=False`. **As built since 2026-12-30, on the owner's decision:** the gateway starts a chat that the panel opens on Approve for me, with Claude Sonnet 5.6 and low effort, instead of on Normal with model "auto" (section 5). It is a default of a new chat only; the panel still changes no chat that exists. What wins over it and where it falls back: [`computer-use.md`](../system-specs/modules/computer-use.md#the-desktop-agent-macos), "What a new chat starts with".
 
 ### 8. Realtime mode
 
+**As built (first cut).** [`computer-use.md`, "Fast runs"](../system-specs/modules/computer-use.md#fast-runs) owns the behaviour. It differs from the design below in these points:
+
+- **No planner (8.2).** One decision request says whether the request fits, and code cuts the text to type out of it; the request itself is the goal. A model turn before the loop would cost more than the loop: on a recorded real Mac the model took about 17 s of a 29 s run, and the calls took 2 s.
+- **Inside the chat turn (8.1, 9).** The loop runs in the turn the person's words start, before an agent session is claimed. So a hand-over is the same turn going on, and the panel needs no new frame. There is no mode setting and no chip: the consent switch turns fast runs on, and they always behave as Auto.
+- **A smaller move set (8.3).** Press, type and wait, and starting the app. No named keys, no set-value and no scroll yet.
+- **Hard to undo (8.5).** Stricter: anything but a clear "it can be undone" stops the run before the move, a missing answer hands it to the agent, and code refuses closed lists of acts and apps first. A request that names such an act does not start a run: it goes to the agent as before, where every gate and permission card applies. "Needs you" is for a move that a run meets on its way.
+- **No resume (9).** A pause, or the person taking the app back, ends the run and hands it to the agent, which the same pause holds. The design let the loop wait and read again.
+- **Scope (8.4, 13).** `desktop_app_text`, not `desktop_text`. That name was taken in the meantime for what is heard near the Mac, and a yes to one category never covers another.
+- **`dispatch_structured`** wraps `dispatch_tool` rather than splitting `_dispatch`. The rows are collected where the tree becomes text.
+- **The shortcut (8.1 item 5)** is not checked: the gateway cannot see the registration, and the panel that is the only way to ask shows Stop.
+
 #### 8.1 Where it starts
 
-Realtime starts only from the person's own send: `POST /api/computer-use/desktop-agent/ask` with mode `realtime`, or `auto` when Auto picks Realtime. No agent turn, MCP tool, cron job or sub-agent can start a run.
+Realtime starts only from the person's own send: `POST /api/computer-use/desktop-agent/ask` with mode `realtime`, or `auto` when Auto picks Realtime. No agent turn, MCP tool, cron job or sub-agent can start a run. **As built:** a routine that the person asked for in the panel starts one when it is due, an agent run and never a Realtime one.
 
 Realtime is offered only when all of the following hold:
 
@@ -377,7 +399,7 @@ Budgets are code constants that mirror `browser_harness/reflex.py`:
 | Steps | 60 | 300 |
 | Decisions | 600 | 2000 |
 
-At most one decision request and one dispatch are in flight at a time, so a run never holds more than one of the four dispatch workers. One run per owner can be live at a time; a second ask during a run gets 409.
+At most one decision request and one dispatch are in flight at a time, so a run never holds more than one of the four dispatch workers. One run per owner can be live at a time; a second ask during a run gets 409. **As built:** the panel's ask says that it may wait (`"waits": true`) and is taken, and its words start by themselves once the run before it is over; one Stop ends the run and all that wait ([the owner's decision, 2026-12-31](https://github.com/kirodotdev/KiroCrew/pull/63244#issuecomment-8249378193)).
 
 #### 8.7 Records
 
@@ -409,11 +431,13 @@ Pointer-moving verbs get one more rule. Any input from the person less than 1 s 
 **How stops reach the agent**
 
 - **Plan mode.** Stop calls the existing slot stop route and sets the latch, so a tool call already queued by the agent is refused in band.
+- **As built:** a run lasts as long as its work, not as long as its turn. Sub-agents the turn started keep the desktop until they have reported, an ask meanwhile joins the run, and the one Stop ends the turn, the sub-agents and their cards. A run whose sub-agents cannot be read ends and says so. The run starts with the turn of the person's words, and the ask only prepares it. [`computer-use.md`, "The run and its helpers"](../system-specs/modules/computer-use.md#the-desktop-agent-macos) owns the behaviour.
 - **Realtime.** The loop checks the latch between steps.
 
 **Takeover detection**
 
 - While a desktop run or Plan turn is live, a gateway thread polls `CGEventSourceSecondsSinceLastEventType` every 50 to 100 ms. It reads the HID system state once per event type, for key down, the three mouse-button downs and scroll wheel; mouse moves are ignored for pausing. It never reads the any-event value: measured on a real Mac on 2026-12-15, an AXPress left every per-type idle time unchanged, and a key posted to the app's pid moved the any-event idle time but not the key-down one. The function is newly bound through ctypes in `macos_ffi_bind.py` and needs no Input Monitoring.
+- **As built:** every app the run has driven is watched, not only the target of the last call, and input in any of them pauses the whole run, sub-agents included. One target was enough while a run was one worker.
 - The time of the person's last input is compared with the run's start and with the last Resume. Input newer than both, while the target app is frontmost (`apps_macos.is_frontmost`; a `None` answer counts as frontmost), sets a sticky pause.
 - The person's own Enter, Stop or Resume click happens before the route call it triggers, so it never pauses the run it starts or resumes.
 - A probe read that fails counts as "the person is active".
@@ -457,6 +481,7 @@ A desktop session refuses exactly what every chat refuses. This RFC adds no app 
 | Shortcut | electron-store `desktopAgent.hotkey` | empty until setup | Prefilled Command+Shift+Space. |
 | Mode | config `computer_use.desktop_agent.mode` | `auto` | `auto`, `plan` or `realtime`. A preference, not a scope; live, no restart. |
 | Speak replies | config `computer_use.desktop_agent.speak_replies` | `false` | |
+| Approval mode for new chats | config `computer_use.desktop_agent.start_mode` | `approve_for_me` | As built since: Normal, Reads or Approve for me; a stricter choice for every chat wins. |
 | Share screenshots | keystone `computer_use.json` leaf `desktop_agent_screenshots` | absent (off) | Only literal `true` counts. |
 | Desktop text to the decision model | decisions consent scope `desktop_text` | absent (no) | Strict, like `memory_text`. |
 
@@ -548,7 +573,7 @@ Exit criteria, on a real Mac, with a data home of its own and every grant clicke
 7. The pointer position is unchanged unless the model named a pointer-moving method.
 8. A shortcut press without a mic grant shows the step and raises no prompt.
 
-**Phase 2: Realtime and Auto.** Contents: `dispatch_structured` (executor RFC section 3.5), the point `computer.task`, the scope `desktop_text`, the planner, the loop, the records and the Decisions card row.
+**Phase 2: Realtime and Auto.** Partly built (section 8, "As built"). Contents: `dispatch_structured` (executor RFC section 3.5), the point `computer.task`, the scope `desktop_text`, the planner, the loop, the records and the Decisions card row.
 
 Exit criteria:
 1. "In Calculator, 12 plus 30" shows 42, with the front app unchanged and the pointer unmoved.
@@ -627,7 +652,7 @@ Exit criteria:
   - the budgets;
   - Stop.
 - **Plan mode is the operator's normal agent.** If the agent has shell access, it could capture the screen with a system tool. The switch governs the observations that Kiro Crew's `computer_*` tools return, not the agent's shell.
-- **Scheduled work escapes the desktop rules.** Work that the desktop agent schedules, such as a cron job, runs as its own session under the operator's normal settings, not under the desktop rules.
+- **Scheduled work escapes the desktop rules.** Work that the desktop agent schedules, such as a cron job, runs as its own session under the operator's normal settings, not under the desktop rules. **As built:** except a routine that works in apps, which runs under the desktop rules as a run in a panel chat of its own, as often as its schedule says, and waits up to four hours for a request that goes on or a locked screen. Only the person's own request in the panel makes one, and no card is shown for it, as the repository owner decided on 2026-12-26. [`computer-use.md`, "Routines"](../system-specs/modules/computer-use.md#the-desktop-agent-macos) owns the behaviour.
 - **Content protection.** It hides the panel from the person's own screen shares and recordings.
 - **Unrelated unresolved callers.** An `unresolved:` caller from another chat during a live desktop run gets the stricter desktop treatment.
 - **Synthetic input and the idle probe.** The per-type idle times ignored the driver's own AXPress and pid-posted key in the 2026-12-15 measurement. A macOS release that changes that would make runs pause on their own moves; the proof re-measures it, and takeover detection would then move to Phase 4.
@@ -656,6 +681,6 @@ Exit criteria:
 
 ## Open questions
 
-1. Does focusing the field of a `type: "panel"` window activate Kiro Crew? If it does, the panel returns focus to the recorded front app when it hides.
+1. Does focusing the field of a `type: "panel"` window activate Kiro Crew? If it does, the panel returns focus to the recorded front app when it hides. *As built:* a click on the panel does, the shortcut does not. The focus goes back when the panel hides, and also while it stays, once a run is live and nothing in the panel is to be typed in.
 2. How does Phase 4 ask for Input Monitoring from the person's click without a native addon, given that grants follow the responsible process?
 3. Are the per-run defaults (20 s, 60 steps, 600 decisions) right for desktop apps?

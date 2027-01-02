@@ -6,7 +6,7 @@
  * message the composer's mark turns it off again, after that nothing does. WelcomeView is mocked to nothing, so
  * a Crew Mode page found here comes from ChatPage's own branch.
  */
-import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, it, expect, vi } from 'vitest'
 import { render, screen, act, fireEvent, waitFor, within } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
@@ -113,9 +113,15 @@ import { turnOffCrewModeAsLts } from './crewModeOff'
 import { pressMouse } from './mousePress'
 import { isComposerSendHeld, takeComposerArrivals } from '../utils/composerSendHolds'
 import { captureMockDefaults } from './mockDefaults'
+import { pressSplitChord } from './splitChordPress'
 
 const restoreApiDefaults = captureMockDefaults(api)
 beforeEach(restoreApiDefaults)
+
+// ChatPage loads the split view (SessionGridView) lazily. Its first load is a transform
+// that can take seconds on a busy runner, so it is done once here; after that a split
+// draws its grid a few ticks after the chord.
+beforeAll(async () => { await import('../components/SessionGridView') })
 
 type Slot = {
   messages: Msg[]; mode?: string; agent?: string; agentKind?: string; origin?: string; memoryMode?: string; slotKeys?: string[]
@@ -266,8 +272,10 @@ describe('Conductor mode on ChatPage', () => {
     expect(crumb).toHaveTextContent('Sample goal')
     expect(crumb).toHaveTextContent('Worker B')
     expect(screen.getByTestId('crew-steer-composer')).toBeInTheDocument()
-    // The root crumb is the header's only control; there is no Back button beside it.
-    expect(within(crumb).getAllByRole('button')).toEqual([within(crumb).getByRole('button', { name: 'Back to Sample goal' })])
+    // The root crumb is the header's only navigation control; there is no Back button beside it.
+    // The session menu trigger after the worker's name is the one other button.
+    expect(within(crumb).getAllByRole('button').filter(b => b.getAttribute('aria-haspopup') !== 'menu')).toEqual([within(crumb).getByRole('button', { name: 'Back to Sample goal' })])
+    expect(within(crumb).getByRole('button', { name: 'Session options' })).toBeInTheDocument()
     expect(screen.queryByTestId('crew-back-to-conductor')).toBeNull()
     expect(screen.queryByText(/Back to conductor/)).toBeNull()
     await act(async () => { fireEvent.click(within(crumb).getByRole('button', { name: 'Back to Sample goal' })) })
@@ -333,8 +341,9 @@ describe('Conductor mode on ChatPage', () => {
     await act(async () => { openCrewSession(store.dispatch, 'root-1', true) })
     await waitFor(() => expect(store.getState().chat.activeSlot).toBe('root-1'))
     // Split View on the conductor: the grid replaces the single chat.
-    await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
-    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Split right' }).length).toBeGreaterThan(0))
+    await pressSplitChord()
+    // Waits for the lazy SessionGridView boundary to render the grid (docs/testing.md).
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Split right' }).length).toBeGreaterThan(0), { timeout: 5000 })
     // The Workers panel's open action.
     await act(async () => { openCrewSession(store.dispatch, 'slot-a', true) })
     await waitFor(() => expect(screen.getByTestId('crew-worker-breadcrumb')).toHaveTextContent('Worker B'))
@@ -347,7 +356,7 @@ describe('Conductor mode on ChatPage', () => {
     dashboardConfig.mockResolvedValue({ session_grid: true })
     try {
       const store = await renderWith({ messages: [] })
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       const row = await screen.findByTestId('chat-pane-chip-row')
       fireEvent.click(within(row).getByTestId('crew-mode-chip'))
       await waitFor(() => expect(store.getState().dashboard.slots[0].agent).toBe('kirocrew-conductor'))
@@ -370,7 +379,7 @@ describe('Conductor mode on ChatPage', () => {
       const store = await renderWith({ messages: [] })
       // The main chat's own draft, which the pane showing this chat opens with.
       fireEvent.change(within(screen.getByTestId('composer-dock')).getByRole('textbox'), { target: { value: 'plan the release' } })
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       const row = await screen.findByTestId('chat-pane-chip-row')
       fireEvent.click(within(row).getByTestId('memory-mode-chip'))
       fireEvent.click(screen.getByText('Temporary').closest('button')!)
@@ -403,7 +412,7 @@ describe('Conductor mode on ChatPage', () => {
       await act(async () => { fireEvent.click(within(screen.getByTestId('composer-dock')).getByTitle('Add files & options')) })
       await act(async () => { fireEvent.click(screen.getByText('Screenshot')) })
       await waitFor(() => expect(screenshot).toHaveBeenCalled())
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       const row = await screen.findByTestId('chat-pane-chip-row')
       fireEvent.click(within(row).getByTestId('memory-mode-chip'))
       fireEvent.click(screen.getByText('Temporary').closest('button')!)
@@ -452,7 +461,7 @@ describe('Conductor mode on ChatPage', () => {
       await act(async () => { fireEvent.click(within(screen.getByTestId('composer-dock')).getByTitle('Add files & options')) })
       await act(async () => { fireEvent.click(screen.getByText('Screenshot')) })
       await waitFor(() => expect(screenshot).toHaveBeenCalled())
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       const paneChip = () => within(screen.getByTestId('chat-pane-chip-row')).getByTestId('memory-mode-chip')
       fireEvent.click(within(await screen.findByTestId('chat-pane-chip-row')).getByTestId('memory-mode-chip'))
       fireEvent.click(within(screen.getByTestId('memory-mode-popover')).getByText('Temporary').closest('button')!)

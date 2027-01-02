@@ -1,5 +1,6 @@
 ---
 title: An edition extension point on the Kiro CLI first-run sign-in card
+summary: "Nothing built; it changes no code. Verified at `9268b103b0`: main detects a signed-out Kiro CLI (`session_provider._connection_failure_is_signed_out`), posts a sign-in error card (`turn_failures._on_auth_required`; on KAS it links to the sign-in card, on the native Kiro CLI backend it is `KiroCliSignInRow` with the sign-in commands and Check again) and holds the queue until the next turn, and the first-run gate shows copyable personal and SSO sign-in commands (`KiroCliSignInCommands.SignInCommands`). Proposes one frontend seam, `registerKiroSignInAction`, so an edition can add a sign-in action to that first-run card; no-op when empty. Keeps `cb1a54371` (the core never runs `kiro-cli login`) and #820 (no standing sign-in banner); the chat's `KiroCliSignInRow` and the queue release are left out on purpose (open question 1). Tracks [#15346](https://github.com/kirodotdev/KiroCrew/issues/15346)."
 status: draft
 author: RohanK6
 created: 2026-11-09

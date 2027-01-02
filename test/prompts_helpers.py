@@ -245,6 +245,7 @@ class _Slot:
         self._pending_steers: list[str] = []
         self._steer_retract = None
         self._steer_clear = None
+        self._desktop_ask = None
 
     def append(self, role, text, cls, *, meta=None):
         self.messages.append((role, text, cls))

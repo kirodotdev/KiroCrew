@@ -37,6 +37,7 @@ import {
   consentOf,
   pointRow,
   openPoint,
+  openPanel,
   toolArgsSwitch,
   DERIVE_ON_CONFIG,
   PANEL_DRAWS,
@@ -135,7 +136,7 @@ describe('Decisions preview card', () => {
     stubGateway(new Error('offline'))
     renderSection()
     await waitFor(() => {
-      expect(screen.getByText(/could not read the settings/i)).toBeInTheDocument()
+      expect(screen.getByText(/The settings did not load/i)).toBeInTheDocument()
     })
     expect(screen.queryByText(/older than this feature/i)).toBeNull()
     expect(decisionsSwitch().getAttribute('aria-disabled')).toBe('true')
@@ -247,7 +248,7 @@ describe('Decisions preview card', () => {
     })
     decisionsSwitch().click()
     await waitFor(() => {
-      expect(screen.getByText(/could not save this change/i)).toBeInTheDocument()
+      expect(screen.getByText(/Couldn’t confirm the change\. Check the current setting/i)).toBeInTheDocument()
     })
     // The same notice serves the tier pickers, the history number box and the key
     // field, none of which is a switch, so its words name no control.
@@ -268,16 +269,12 @@ describe('Decisions preview card', () => {
     })
   })
 
-  it('names Jev as the recipient and the fallback as the shipped rule', async () => {
-    // The two things the shadow-only copy did not have to say, now that the
-    // answer is acted on: where the data goes, and what happens when the answer
-    // does not arrive.
+  it('says that data goes to the decision model once it is on', async () => {
     stubGateway({ enabled: true })
     renderSection()
     await waitFor(() => {
       expect(screen.getByText(/sent over the internet to the decision model/i)).toBeInTheDocument()
     })
-    expect(screen.getByTitle(/the built-in rule decides instead/i)).toBeInTheDocument()
   })
 
   it('holds the switch and says why while no decision model is chosen', async () => {
@@ -461,7 +458,7 @@ describe('Decisions preview card', () => {
       expect.stringContaining('Which recalled memories reach the prompt'),
       expect.stringContaining('Quiet check-ins: wake or skip'),
       expect.stringContaining('Browser steps: pick and check'),
-      expect.stringContaining('Voice: speech meant for Kiro Crew'),
+      expect.stringContaining('Desktop: short tasks done fast'),
     ])
     expect(screen.getByText(/what the decision model decides while this is on/i)).toBeInTheDocument()
   })
@@ -504,7 +501,7 @@ describe('Decisions preview card', () => {
     await waitFor(
       () => {
         expect(screen.getByRole('tabpanel').textContent ?? '').toContain(
-          "whose own model picker shows Auto (decision model)",
+          'For chat turns, only in chats set to Auto (decision model).',
         )
       },
       { timeout: 5000 },
@@ -529,16 +526,50 @@ describe('Decisions preview card', () => {
 
   it('says the selected model is too slow on a point it cannot answer in time, in the needs-attention colour', async () => {
     const points = pointsOf(true, false, false, 'auto', false, true, true).map(row =>
-      row.id === 'voice.addressed' ? { ...row, status: 'too_slow' } : row,
+      row.id === 'computer.task' ? { ...row, status: 'too_slow' } : row,
     )
-    stubGateway({ enabled: true, desktop_text: true, points })
+    stubGateway({ enabled: true, desktop_app_text: true, points })
     renderSection()
-    const row = await waitFor(() => pointRow('Voice: speech meant for Kiro Crew'))
+    const row = await waitFor(() => pointRow('Desktop: short tasks done fast'))
     expect(row.textContent).toContain('Model too slow')
     expect(row.textContent).not.toContain('Switched on')
     // Not running, so not marked as one of the running rows.
     expect(row.getAttribute('aria-current')).toBeNull()
     expect(within(row).getByText('Model too slow').className).toContain('text-warn')
+  })
+
+  it.each([
+    ['key_refused', 'Key refused', 'Save a valid key'],
+    ['quota_used', 'Quota used up', 'Wait until it renews'],
+    ['no_key', 'No key', 'no key or sign-in'],
+  ])('says why the model gave a point no answer, and what to do: %s', async (status, word, hint) => {
+    const points = pointsOf(true, false, false, 'auto', false, true).map(row =>
+      row.id === 'computer.task' ? { ...row, status } : row,
+    )
+    stubGateway({ enabled: true, desktop_app_text: true, points })
+    renderSection()
+    const row = await waitFor(() => pointRow('Desktop: short tasks done fast'))
+    expect(within(row).getByText(word).className).toContain('text-warn')
+    openPoint('Desktop: short tasks done fast')
+    // flake-ok: the panel is behind a lazy boundary whose chunk may still load
+    const notice = await screen.findByTestId('decisions-point-failure', {}, { timeout: 5000 })
+    expect(notice.textContent).toContain(hint)
+    expect(within(notice).queryByRole('button', { name: /ask the agent/i })).toBeNull()
+  })
+
+  it('says that the proxy adds the key when an address on this machine refuses it', async () => {
+    const points = pointsOf(true, false, false, 'auto', false, true).map(row =>
+      row.id === 'computer.task' ? { ...row, status: 'key_refused' } : row,
+    )
+    stubGateway({ enabled: true, desktop_app_text: true, points, loopback: true })
+    // The points came with their address; the picker's own read is not needed for this.
+    vi.spyOn(api, 'getDecisionsProvider').mockRejectedValue(new Error('unreachable'))
+    renderSection()
+    await waitFor(() => pointRow('Desktop: short tasks done fast'))
+    openPoint('Desktop: short tasks done fast')
+    // flake-ok: the panel is behind a lazy boundary whose chunk may still load
+    const notice = await screen.findByTestId('decisions-point-failure', {}, { timeout: 5000 })
+    expect(notice.textContent).toContain('A local proxy to hosted Jev must add the key itself')
   })
 
   it('reads each point\'s hidden status as its own paragraph, worded by one catalog message', async () => {
@@ -562,10 +593,10 @@ describe('Decisions preview card', () => {
         expect(tab).toHaveAccessibleDescription(described[i]?.textContent as string)
       }
       expect(pointRow('スキルの自動選択')).toHaveAccessibleDescription(
-        'いま送ったメッセージがどのスキルを読み込むか、あるいはどれも合わないかを選びます。オン',
+        'メッセージが読み込むスキルを選びます。オン',
       )
       expect(pointRow('呼び出した記憶のどれがプロンプトに入るか')).toHaveAccessibleDescription(
-        'アシスタントが自身の記憶に問い合わせたとき、役に立たない記憶を除きます。除くだけで、記憶を追加することはありません。許可が必要',
+        '役に立たない思い出した記憶を外します。追加はしません。許可が必要',
       )
     } finally {
       await act(async () => { await i18next.changeLanguage('en') })
@@ -606,13 +637,11 @@ describe('Decisions preview card', () => {
       expect(pointRow('Automatic skill choice')).toBeInTheDocument()
     })
     // The first row's panel, unasked: one panel is always rendered.
-    expect(screen.getByRole('tabpanel').textContent).toContain('which one of your skills')
-    expect(within(screen.getByRole('tabpanel')).getByTitle('logged as skills.select')).toBeInTheDocument()
-    // The id is in the tip, not the panel's copy.
-    expect(screen.getByRole('tabpanel').textContent).not.toContain('logged as')
+    await waitFor(() => expect(openPanel()).toBe('Automatic skill choice'), PANEL_DRAWS)
+    expect(screen.getByRole('tabpanel').textContent).toContain('Picks which of your skills a message loads.')
     openPoint('Mid-turn message handling')
     await waitFor(() => {
-      expect(screen.getByRole('tabpanel').textContent).toContain('steers that turn')
+      expect(screen.getByRole('tabpanel').textContent).toContain('Steers the running turn with your message, or queues it.')
     })
     // Exactly one panel, so the wall of prose cannot come back.
     expect(screen.getAllByRole('tabpanel')).toHaveLength(1)
@@ -631,36 +660,34 @@ describe('Decisions preview card', () => {
     stubGateway({ enabled: true })
     renderSection()
     const first = await waitFor(() => pointRow('Automatic skill choice'))
-    // The point the panel is for, by the id its tip names.
-    const panel = () => within(screen.getByRole('tabpanel')).queryByTitle(/^logged as /)?.getAttribute('title') ?? ''
     // The panel rides a chunk boundary, so its first paint is awaited like any other.
-    await waitFor(() => expect(panel()).toContain('skills.select'))
+    await waitFor(() => expect(openPanel()).toBe('Automatic skill choice'))
 
     fireEvent.keyDown(first, { key: 'ArrowDown' })
-    await waitFor(() => expect(panel()).toContain('message.steer'), PANEL_DRAWS)
+    await waitFor(() => expect(openPanel()).toBe('Mid-turn message handling'), PANEL_DRAWS)
     fireEvent.keyDown(pointRow('Mid-turn message handling'), { key: 'ArrowUp' })
-    await waitFor(() => expect(panel()).toContain('skills.select'))
+    await waitFor(() => expect(openPanel()).toBe('Automatic skill choice'))
 
     // End and Home are the ends of the PROJECTED list, whatever the gateway sent.
     fireEvent.keyDown(pointRow('Automatic skill choice'), { key: 'End' })
-    await waitFor(() => expect(panel()).toContain('voice.addressed'))
-    fireEvent.keyDown(pointRow('Voice: speech meant for Kiro Crew'), {
+    await waitFor(() => expect(openPanel()).toBe('Desktop: short tasks done fast'))
+    fireEvent.keyDown(pointRow('Desktop: short tasks done fast'), {
       key: 'Home',
     })
-    await waitFor(() => expect(panel()).toContain('skills.select'))
+    await waitFor(() => expect(openPanel()).toBe('Automatic skill choice'))
 
     // ArrowRight/ArrowLeft are the same move: a horizontal list is what some platforms
     // read this shape as, and a reader should not have to know which.
     fireEvent.keyDown(pointRow('Automatic skill choice'), { key: 'ArrowRight' })
-    await waitFor(() => expect(panel()).toContain('message.steer'), PANEL_DRAWS)
+    await waitFor(() => expect(openPanel()).toBe('Mid-turn message handling'), PANEL_DRAWS)
     fireEvent.keyDown(pointRow('Mid-turn message handling'), { key: 'ArrowLeft' })
-    await waitFor(() => expect(panel()).toContain('skills.select'))
+    await waitFor(() => expect(openPanel()).toBe('Automatic skill choice'))
 
     // Named on purpose and inert on purpose, and an unhandled key is not swallowed.
     fireEvent.keyDown(pointRow('Automatic skill choice'), { key: 'Enter' })
     fireEvent.keyDown(pointRow('Automatic skill choice'), { key: ' ' })
     fireEvent.keyDown(pointRow('Automatic skill choice'), { key: 'a' })
-    expect(panel()).toContain('skills.select')
+    expect(openPanel()).toBe('Automatic skill choice')
     expect(screen.getAllByRole('tabpanel')).toHaveLength(1)
     // Not one keystroke was a write: moving through the list is reading, not consenting.
     expect(save).not.toHaveBeenCalled()
@@ -1739,7 +1766,7 @@ describe('Decisions preview card', () => {
       expect(notice).toHaveAttribute('role', 'status')
       expect(notice.textContent).toContain('Decisions')
       expect(notice.textContent).toContain(
-        "Your administrator's policy turns off decision models for this dashboard, so their settings are not shown here.",
+        "Your administrator's policy turns off decision models for this dashboard. Their settings are hidden here.",
       )
       // About this dashboard only: a policy can still permit Slack or another channel.
       expect(notice.textContent).not.toMatch(/Nothing is sent|none runs|built-in rules/)
@@ -1779,7 +1806,7 @@ describe('Decisions preview card', () => {
       await act(async () => {
         await client.invalidateQueries({ queryKey: ['dashboardConfig'] })
       })
-      await waitFor(() => expect(screen.getByText(/could not read the settings/i)).toBeInTheDocument(), HOSTED_KEY_DRAWS)
+      await waitFor(() => expect(screen.getByText(/The settings did not load/i)).toBeInTheDocument(), HOSTED_KEY_DRAWS)
       expect(screen.queryByTestId('decisions-admin-disabled')).toBeNull()
       // And it offers no write against a ceiling it could not read.
       expect(decisionsSwitch().getAttribute('aria-disabled')).toBe('true')
@@ -1791,7 +1818,7 @@ describe('Decisions preview card', () => {
       stubGateway({ enabled: true }, { decisions: { bucket: 100 } }, {})
       renderSection()
       await waitFor(() => {
-        expect(screen.getByRole('switch', { name: /Webhooks/i })).toBeInTheDocument()
+        expect(screen.getByRole('switch', { name: /Artifact Deploy/i })).toBeInTheDocument()
       })
       expect(screen.queryByRole('switch', { name: 'Decisions' })).toBeNull()
     })
@@ -1806,7 +1833,7 @@ describe('Decisions preview card', () => {
       vi.spyOn(api, 'dashboardConfig').mockRejectedValue(new Error('offline'))
       renderSection()
       await waitFor(() => {
-        expect(screen.getByText(/could not read the settings/i)).toBeInTheDocument()
+        expect(screen.getByText(/The settings did not load/i)).toBeInTheDocument()
       })
       // The card is PRESENT — that is the whole point — and offers no write against a
       // ceiling it could not read.
@@ -1823,10 +1850,10 @@ describe('Decisions preview card', () => {
       vi.spyOn(api, 'dashboardConfig').mockReturnValue(new Promise(() => {}) as never)
       renderSection()
       await waitFor(() => {
-        expect(screen.getByRole('switch', { name: /Webhooks/i })).toBeInTheDocument()
+        expect(screen.getByRole('switch', { name: /Artifact Deploy/i })).toBeInTheDocument()
       })
       expect(screen.queryByRole('switch', { name: 'Decisions' })).toBeNull()
-      expect(screen.queryByText(/could not read the settings/i)).toBeNull()
+      expect(screen.queryByText(/The settings did not load/i)).toBeNull()
     })
 
     it('draws the card when the ceiling permits it', async () => {

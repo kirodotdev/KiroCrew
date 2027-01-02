@@ -104,15 +104,22 @@ async def test_a_fire_deferred_for_a_persons_batch_logs_one_warning(caplog) -> N
 
 
 @pytest.mark.asyncio
-async def test_a_fire_deferred_for_a_session_under_another_agent_logs_one_warning(caplog) -> None:
+@pytest.mark.parametrize(
+    ("enabled", "again"),
+    [(True, "It runs at its next time"), (False, "It is paused: run it again")],
+)
+async def test_a_fire_deferred_for_a_session_under_another_agent_logs_one_warning(
+    caplog, enabled, again
+) -> None:
     caplog.set_level(logging.INFO, logger=gateway_module.logger.name)
     gw = _make_gw_for_llm()
-    job = _make_llm_job(id="agent-mismatch", name="agent-mismatch")
+    job = _make_llm_job(id="agent-mismatch", name="agent-mismatch", enabled=enabled)
     with patch.object(gw, "_retained_session_agent_mismatch", return_value="other-agent"):
         _, stream = await _run_llm_callback(gw, job)
 
     stream.assert_not_awaited()
     assert job.run_never_started
+    assert f"{again} once that session has ended." in job.last_error
     (line,) = _lines(caplog, job.id, logging.WARNING)
     assert line.startswith(
         f"Cron '{job.name}' ({job.id}): session retained under agent 'other-agent'"

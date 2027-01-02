@@ -321,6 +321,28 @@ async def test_the_narrowed_answer_keeps_every_other_field() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("tools", [{}, {"x": 1, "listChanged": False}])
+async def test_the_client_is_told_the_tool_list_can_change(tools: dict) -> None:
+    """The gateway sends ``tools/list_changed`` itself, and a client drops it from a
+    server that did not declare it. A reconnect compares the server's own words."""
+    result = {"serverInfo": {"name": "s"}, "capabilities": {"tools": tools}}
+    session = _session(None)
+    stdout, _ = await _bridge(
+        session, [_request("initialize", 1)], [[{"jsonrpc": "2.0", "id": None, "result": result}]]
+    )
+    told = json.loads(stdout)["result"]
+    assert told == {**result, "capabilities": {"tools": {**tools, "listChanged": True}}}
+    assert session.init_result == result
+
+
+@pytest.mark.asyncio
+async def test_a_server_without_tools_is_not_said_to_have_a_list() -> None:
+    answer = {"jsonrpc": "2.0", "id": None, "result": {"capabilities": {"prompts": {}}}}
+    stdout, sent = await _bridge(_session(None), [_request("initialize", 1)], [[answer]])
+    assert stdout == b"".join(sent)
+
+
+@pytest.mark.asyncio
 async def test_a_whole_server_stub_forwards_the_answer_byte_for_byte() -> None:
     stdout, sent = await _bridge(
         _session(None), [_request("tools/list", 1)], [[_tools_answer(None, _SRV_TOOLS)]]

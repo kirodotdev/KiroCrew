@@ -15,7 +15,8 @@ The rules:
 * **Screenshot suppression** (:func:`screenshot_permitted`,
   :func:`harden_snapshot`): no pixels leave a backend for a window that holds a
   secure element, whose walk was truncated or depth-truncated (``has_secure``
-  then means "none seen", not "none present"), or whose window id is unknown.
+  then means "none seen", not "none present", unless only ``walk_stop.UNSEEN``
+  cut it), or whose window id is unknown.
   Whole-window, because a sub-rectangle of an encoded JPEG cannot be reliably
   blanked.
 * **Secure values never travel**: a secure element's value is dropped, and the
@@ -64,11 +65,13 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 
-from kiro_crew.computer_use import enable_state, live_source, policy
+from kiro_crew.computer_use import enable_state, live_source, policy, walk_stop
 from kiro_crew.computer_use.types import (
     OMITTED_BLANK_FRAME,
     OMITTED_MINIMIZED,
     OMITTED_WINDOW_CHANGED,
+    PAGE_OFF_SCREEN,
+    PAGE_PLACE_UNKNOWN,
     AppRef,
     Snapshot,
     SnapshotRequest,
@@ -80,6 +83,8 @@ logger = logging.getLogger(__name__)
 WITHHELD_SECURE = "secure"
 WITHHELD_INCOMPLETE = "incomplete"
 WITHHELD_NO_WINDOW = "no_window"
+WITHHELD_PAGE_OFF_SCREEN = PAGE_OFF_SCREEN
+WITHHELD_PAGE_PLACE_UNKNOWN = PAGE_PLACE_UNKNOWN
 
 ERR_POINT_OUTSIDE_WINDOW = (
     "the point ({x}, {y}) is outside {app}'s window, so the click could land in another "
@@ -118,11 +123,11 @@ def screenshot_withheld_reason(snap: Snapshot) -> "str | None":
     """Why *snap*'s window must not be captured, or ``None`` when it may be."""
     if snap.has_secure or any(e.secure for e in snap.elements):
         return WITHHELD_SECURE
-    if snap.truncated or snap.depth_truncated:
+    if (snap.truncated or snap.depth_truncated) and snap.walk_stop != walk_stop.UNSEEN:
         return WITHHELD_INCOMPLETE
     if snap.app.window_id <= 0:
         return WITHHELD_NO_WINDOW
-    return None
+    return snap.page_unseen or None
 
 
 def screenshot_permitted(snap: Snapshot) -> bool:
@@ -164,6 +169,8 @@ _LIVE_WITHHELD_REASONS = {
     WITHHELD_SECURE: live_source.REASON_SECURE_FIELD,
     WITHHELD_INCOMPLETE: live_source.REASON_WALK_INCOMPLETE,
     WITHHELD_NO_WINDOW: live_source.REASON_WINDOW_UNAVAILABLE,
+    WITHHELD_PAGE_OFF_SCREEN: live_source.REASON_WINDOW_UNAVAILABLE,
+    WITHHELD_PAGE_PLACE_UNKNOWN: live_source.REASON_WINDOW_UNAVAILABLE,
 }
 _LIVE_OMITTED_REASONS = {
     OMITTED_MINIMIZED: live_source.REASON_MINIMIZED,
@@ -327,6 +334,11 @@ def check_point_in_window(
     return None
 
 
+def same_frame(recorded: "tuple[float, ...]", live: "tuple[float, ...]") -> bool:
+    """Whether two readings of a window's rect agree within :data:`WINDOW_MOVE_TOLERANCE`."""
+    return all(abs(a - b) <= WINDOW_MOVE_TOLERANCE for a, b in zip(recorded, live))
+
+
 def check_window_unmoved(
     app: AppRef,
     recorded: "tuple[float, float, float, float] | None",
@@ -342,7 +354,7 @@ def check_window_unmoved(
     x, y = int(point[0]), int(point[1])
     if recorded is None or live is None:
         return ERR_WINDOW_FRAME_UNKNOWN.format(app=app.name, x=x, y=y)
-    if any(abs(a - b) > WINDOW_MOVE_TOLERANCE for a, b in zip(recorded, live)):
+    if not same_frame(recorded, live):
         return ERR_WINDOW_MOVED.format(app=app.name, x=x, y=y)
     return None
 
@@ -384,6 +396,8 @@ __all__ = [
     "ERR_POINT_UNCONFINED",
     "WITHHELD_INCOMPLETE",
     "WITHHELD_NO_WINDOW",
+    "WITHHELD_PAGE_OFF_SCREEN",
+    "WITHHELD_PAGE_PLACE_UNKNOWN",
     "WITHHELD_SECURE",
     "LIVE_WALK_REUSE_SECS",
     "LiveWalks",

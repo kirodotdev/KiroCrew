@@ -247,7 +247,7 @@ def _as_kas(provider: Any) -> None:
 
 def _background_compaction_preview(monkeypatch: pytest.MonkeyPatch, provider: Any) -> None:
     """Turn the ``background_compaction`` preview on for *provider*'s KAS session."""
-    monkeypatch.setattr(background_compaction_scope, "preview_on", lambda cfg=None: True)
+    monkeypatch.setattr(background_compaction_scope, "enabled", lambda cfg=None: True)
     provider.session_id = "acp-background"
 
 

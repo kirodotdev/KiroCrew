@@ -1,7 +1,7 @@
 """Tool schemas for messaging, crews, knowledge, chat history and session control.
 
 ``send_message`` and its routing rules, notifications, Slack profile and reaction
-fields, ``wait``, ``register_hook``, crew routing and selection, the knowledge and
+fields, ``wait``, ``register_hook``, ``webhook_connection``, crew routing and selection, the knowledge and
 chat-history tools, and the ``session_*`` control tools the dashboard server serves.
 
 Callers import these names from :mod:`kiro_crew.validation`, which serves them; this
@@ -34,6 +34,8 @@ from kiro_crew.validation_parts.input_bounds import (
     MAX_LONG_STRING,
     MAX_MEDIUM_STRING,
     MAX_OPEN_IN_APP_TARGET,
+    MAX_SCREEN_CLEAR_IDS,
+    MAX_SCREEN_DRAW_ITEMS,
     MAX_SESSIONS_FIND_QUERY,
     MAX_TRIGGER_SKILL_KEY_LEN,
     MAX_TRIGGER_SKILLS,
@@ -255,10 +257,12 @@ WAIT_SCHEMA = ToolSchema(
     fields=[
         FieldSpec("seconds", int, required=True, min_val=60, max_val=WAIT_TOOL_MAX_SECS),
         FieldSpec("reason", str, required=True, max_len=MAX_SHORT_STRING),
-        # 0 and negative pids name process groups to kill(2), and 1 is init,
-        # which never exits. Above pid_t's range os.kill overflows, and
-        # pid_exists reads that as alive.
-        FieldSpec("until_pid", int, min_val=2, max_val=2**31 - 1),
+        # Negative pids name process groups to kill(2), so they are refused. 0
+        # (the caller's group) and 1 (init, which never exits) are taken and
+        # ignored: agents send them when there is no process to watch, and the
+        # wait runs its plain duration. Above pid_t's range os.kill overflows,
+        # and pid_exists reads that as alive.
+        FieldSpec("until_pid", int, min_val=0, max_val=2**31 - 1),
     ],
 )
 
@@ -272,6 +276,26 @@ REGISTER_HOOK_SCHEMA = ToolSchema(
     fields=[
         FieldSpec("hook_id", str, required=True, max_len=MAX_SHORT_STRING),
         FieldSpec("context_summary", str, required=True, max_len=MAX_MEDIUM_STRING),
+    ],
+)
+
+# The bounds are ``kiro_crew.webhook_connections``'s and ``kiro_crew.webhooks``'s, which
+# import the validation facade, so they are spelled here and pinned equal by
+# ``test_mcp_webhook_connection_tool.py``.
+WEBHOOK_CONNECTION_SCHEMA = ToolSchema(
+    tool_name="webhook_connection",
+    fields=[
+        FieldSpec(
+            "action",
+            str,
+            required=True,
+            allowed=frozenset({"create", "list", "rotate", "remove"}),
+        ),
+        FieldSpec("label", str, max_len=64),
+        FieldSpec("instruction", str, max_len=2000),
+        FieldSpec("expires_in_hours", int, min_val=1, max_val=720),
+        FieldSpec("id", str, max_len=MAX_SHORT_STRING),
+        FieldSpec("overlap_seconds", int, min_val=0, max_val=3600),
     ],
 )
 
@@ -431,6 +455,23 @@ SESSIONS_FIND_SCHEMA = ToolSchema(
 OPEN_IN_APP_SCHEMA = ToolSchema(
     tool_name="open_in_app",
     fields=[FieldSpec("target", str, required=True, max_len=MAX_OPEN_IN_APP_TARGET)],
+)
+
+# The desktop agent's drawing tools. The route judges each item by itself
+# (``computer_use.drawing_items``), so one wrong item does not refuse the others.
+SCREEN_DRAW_SCHEMA = ToolSchema(
+    tool_name="screen_draw",
+    fields=[
+        FieldSpec("items", list, required=True, max_items=MAX_SCREEN_DRAW_ITEMS),
+        FieldSpec("app", str, max_len=MAX_SHORT_STRING),
+        FieldSpec("display", int, min_val=1, max_val=16),
+        FieldSpec("seconds", int, min_val=1),
+    ],
+)
+
+SCREEN_CLEAR_SCHEMA = ToolSchema(
+    tool_name="screen_clear",
+    fields=[FieldSpec("ids", list, max_items=MAX_SCREEN_CLEAR_IDS, item_type=str, item_max_len=20)],
 )
 
 #: ``skills`` on ``session_create`` and ``work_dispatch``: a worker's trigger list.

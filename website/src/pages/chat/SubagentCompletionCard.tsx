@@ -12,7 +12,7 @@
  * still receives the complete result as context.
  */
 import { memo, useId, type ReactNode } from 'react'
-import { Bot, CheckCircle2, AlertCircle, Square, ChevronDown, CircleDashed, Loader2 } from 'lucide-react'
+import { Bot, CheckCircle2, AlertCircle, Ban, CircleStop, ChevronDown, CircleDashed, Loader2 } from 'lucide-react'
 import { SidePanelGlyph } from '../../components/SidePanelGlyph'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
 import MarkdownRenderer from '../../components/MarkdownRenderer'
@@ -54,6 +54,24 @@ export function headline(parsed: ParsedSubagentCompletion): string {
   // live count read as fact months later is simply wrong. The ratio carries it —
   // "10 of 18 delivered" says what had landed without asserting a present tense.
   if (parsed.final) {
+    // A rejected start never ran, so a wave with one is headed by the launch card's
+    // rule: rejected, how many ran when the rest finished, or the plain count.
+    const rejected = parsed.startRejected ?? 0
+    if (rejected > 0) {
+      const ran = parsed.ok + (parsed.partial ?? 0)
+      if (rejected >= parsed.total) return i18nT('pages.chat.recoveryCard.approval_answered_no')
+      return ran + rejected >= parsed.total
+        ? i18nT('pages.chat.subagentRunCard.agent_ran_of_total', { count: ran, total: parsed.total })
+        : i18nT('pages.chat.subagentRunCard.agent', { count: parsed.total })
+    }
+    // Every run was stopped, so none of them finished: what this card reports is
+    // that their results came back. The launch card above says they were stopped.
+    if (parsed.total > 0 && parsed.stopped >= parsed.total) {
+      return i18nT('pages.chat.subagentCompletionCard.n_of_n_results_delivered', {
+        done: parsed.total,
+        total: parsed.total,
+      })
+    }
     return i18nT('pages.chat.subagentCompletionCard.n_of_n_subagents_finished', {
       done: parsed.total,
       total: parsed.total,
@@ -100,6 +118,7 @@ const SubagentCompletionCard = memo(function SubagentCompletionCard({
   sessions,
   activeSession,
   messageTs,
+  peekSlot,
   disclosureKey,
   onOpenPanel,
 }: {
@@ -117,6 +136,11 @@ const SubagentCompletionCard = memo(function SubagentCompletionCard({
    *  slot numbers are reused, so without a write time no short name resolves. */
   messageTs?: string
   activeSession?: string
+  /** The local chat this row belongs to, for a file link's hover peek alone
+   *  (`MarkdownRenderer`'s `peekSlot`): the peek reads on its behalf, so a chat
+   *  on a remote environment is refused this machine's copy. Omitted by a host
+   *  whose rows are not this gateway's chat. */
+  peekSlot?: string
   disclosureKey?: string
   /** Opens the Subagents side panel. Omitted by hosts that have no side panel
    *  (the embed SDK), which then render the card without the button. */
@@ -144,6 +168,7 @@ const SubagentCompletionCard = memo(function SubagentCompletionCard({
           sessions={sessions}
           activeSession={activeSession}
           messageTs={messageTs}
+          peekSlot={peekSlot}
           softBreaks
           // The row's blocked-link records: a link the server blocked is its chip
           // here too, never a live anchor.
@@ -203,7 +228,15 @@ export function CompletionCardFrame({
   const headlineId = useId()
   const live = running > 0
 
-  const stopped = parsed.kind === 'single' && parsed.outcome === 'stopped'
+  // A batch is stopped when stops are all it has to report: no run succeeded.
+  const stopped = parsed.kind === 'single'
+    ? parsed.outcome === 'stopped'
+    : parsed.stopped > 0 && parsed.ok === 0
+  // The person said no to every start behind those stops: "Rejected", as the
+  // Subagents panel says, and never "Stopped", which is a run that was cut off.
+  const batchRejected = parsed.kind === 'batch' ? parsed.startRejected ?? 0 : 0
+  const batchStopped = parsed.kind === 'batch' ? parsed.stopped - batchRejected : 0
+  const rejected = stopped && (parsed.kind === 'single' ? parsed.startRejected === true : batchStopped <= 0)
   // The model the run actually served (issue #3582), shown as a chip on the
   // single-agent card. When the spawn pinned a model AND the served id differs,
   // it is a downgrade (routing/config/availability) — flag it so a model-pinned
@@ -248,8 +281,10 @@ export function CompletionCardFrame({
             <AlertCircle size={15} className="text-warn" data-testid="glyph-no-final-reply" />
           ) : partial ? (
             <CircleDashed size={15} className="text-muted" data-testid="glyph-partial" />
+          ) : rejected ? (
+            <Ban size={15} className="text-muted" data-testid="glyph-rejected" />
           ) : stopped ? (
-            <Square size={15} className="text-muted" />
+            <CircleStop size={15} className="text-muted" data-testid="glyph-stopped" />
           ) : (
             <CheckCircle2 size={15} className="text-ok" />
           )}
@@ -266,7 +301,11 @@ export function CompletionCardFrame({
                   ? i18nT('pages.chat.subagentCompletionCard.state_partial')
                   : noFinalReply
                     ? i18nT('pages.chat.subagentCompletionCard.state_some_no_final_reply')
-                    : i18nT('pages.chat.subagentCompletionCard.completed')}
+                    : rejected
+                      ? i18nT('pages.chat.recoveryCard.approval_answered_no')
+                    : stopped
+                      ? i18nT('pages.chat.subagentCompletionCard.stopped')
+                      : i18nT('pages.chat.subagentCompletionCard.completed')}
             </span>
           )}
         </span>
@@ -288,7 +327,9 @@ export function CompletionCardFrame({
           >
             {noFinalReply
               ? i18nT('pages.chat.subagentCompletionCard.no_final_reply')
-              : outcomeLabel(parsed.outcome)}
+              : rejected
+                ? i18nT('pages.chat.recoveryCard.approval_answered_no')
+                : outcomeLabel(parsed.outcome)}
           </span>
         ) : (
           <>
@@ -312,10 +353,15 @@ export function CompletionCardFrame({
                 <span className="sr-only">{i18nT('pages.chat.subagentCompletionCard.chip_failed', { count: parsed.failed })}</span>
               </span>
             )}
-            {parsed.stopped > 0 && (
+            {batchRejected > 0 && (
+              <span className={`${CHIP} bg-bg-hover border-border text-muted`} data-testid="chip-rejected">
+                <Ban size={10} aria-hidden /> {batchRejected} {i18nT('pages.chat.recoveryCard.approval_answered_no')}
+              </span>
+            )}
+            {batchStopped > 0 && (
               <span className={`${CHIP} bg-bg-hover border-border text-muted`} data-testid="chip-stopped">
-                <Square size={10} aria-hidden /> <span aria-hidden="true">{parsed.stopped}</span>
-                <span className="sr-only">{i18nT('pages.chat.subagentCompletionCard.chip_stopped', { count: parsed.stopped })}</span>
+                <CircleStop size={10} aria-hidden /> <span aria-hidden="true">{batchStopped}</span>
+                <span className="sr-only">{i18nT('pages.chat.subagentCompletionCard.chip_stopped', { count: batchStopped })}</span>
               </span>
             )}
           </>

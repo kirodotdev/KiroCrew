@@ -216,29 +216,39 @@ class TestImportSafety:
         """The one permitted spawn carries nothing agent-supplied.
 
         Asserted structurally: the argv builder must be exactly
-        ``platform_compat.isolated_python_argv("-P", "-m", module)``, and ``module``
-        must be one of the two child module constants, one per platform. The only
+        ``platform_compat.isolated_python_argv("-P", "-m", self._module())``, and
+        ``_module`` must answer one of the child module constants: the two cursors, one per
+        platform, and the drawing child of ``annotation.py``. The only
         agent-influenced values in the whole overlay subsystem are numeric
-        coordinates, and they travel as JSON on the child's stdin; a spawn that
+        coordinates (and what is drawn), and they travel as JSON on the child's stdin; a spawn that
         started interpolating anything into its argv would be a new, unreviewed
         injection surface.
         """
-        tree = ast.parse((_PACKAGE_ROOT / "overlay.py").read_text(encoding="utf-8"))
-
-        def assigned(name: str) -> list[ast.expr]:
-            return [
-                node.value
-                for node in ast.walk(tree)
-                if isinstance(node, ast.Assign)
-                and any(getattr(t, "id", None) == name for t in node.targets)
-            ]
-
-        argvs = [ast.unparse(value) for value in assigned("argv")]
-        assert argvs == ["platform_compat.isolated_python_argv('-P', '-m', module)"], argvs
-        [module] = assigned("module")
-        assert isinstance(module, ast.IfExp), ast.unparse(module)
-        chosen = {getattr(branch, "id", None) for branch in (module.body, module.orelse)}
-        assert chosen == {"OVERLAY_WIN_MODULE", "OVERLAY_MODULE"}, ast.unparse(module)
+        nodes = {
+            name: list(ast.walk(ast.parse((_PACKAGE_ROOT / name).read_text(encoding="utf-8"))))
+            for name in ("overlay.py", "annotation.py")
+        }
+        argvs = [
+            ast.unparse(node.value)
+            for node in nodes["overlay.py"]
+            if isinstance(node, ast.Assign)
+            and any(getattr(t, "id", None) == "argv" for t in node.targets)
+        ]
+        assert argvs == ["platform_compat.isolated_python_argv('-P', '-m', self._module())"]
+        chosen = {
+            name: {
+                ast.unparse(answer.value)
+                for node in found
+                if isinstance(node, ast.FunctionDef) and node.name == "_module"
+                for answer in ast.walk(node)
+                if isinstance(answer, ast.Return) and answer.value is not None
+            }
+            for name, found in nodes.items()
+        }
+        assert chosen == {
+            "overlay.py": {"OVERLAY_WIN_MODULE", "OVERLAY_MODULE"},
+            "annotation.py": {"DRAWING_MODULE"},
+        }
 
     def test_the_accessibility_child_spawn_is_a_fixed_module_launch(self):
         """The grant read's child carries nothing but this interpreter and its module.

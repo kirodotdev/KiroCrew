@@ -33,6 +33,10 @@ runs in its own process group, which a timeout, an error and the gateway's exit 
 (:func:`stop_fill`) kill whole. A ``.complete`` file inside the directory, written
 before the directory is renamed into place, records what it was compiled from; a
 later start refills only when that differs. Other versions' directories are deleted.
+
+The same fill then records the dataclass methods and patterns the servers' boot compiles,
+into one more file there (:mod:`kiro_crew.helper_codegen`) the servers answer those
+compiles from.
 """
 
 from __future__ import annotations
@@ -45,11 +49,11 @@ import re
 import shutil
 import subprocess
 import sys
-import threading
 from collections.abc import Mapping, MutableMapping
 from pathlib import Path
 
 from kiro_crew.atomic_write import rename_with_retry
+from kiro_crew.background_compile import BackgroundCompile, log_tail
 
 logger = logging.getLogger(__name__)
 
@@ -69,15 +73,16 @@ _FILL_SCRIPT = Path(__file__).with_name("opt2_fill.py")
 #: Upper bound on one fill; a normal one takes about 20 s.
 _FILL_TIMEOUT_SECS = 240
 
+#: The recorder of the servers' dataclass methods and patterns, and its bound; it takes
+#: about 2 s.
+_CODEGEN_MODULE = "kiro_crew.helper_codegen_record"
+_CODEGEN_TIMEOUT_SECS = 60
+
 _STAGING = ".fill-"
 _COMPLETE = ".complete"
 
-#: The running compile, for :func:`stop_fill`, and whether a stop has closed this
-#: process to new fills. Both change only under ``_running_lock``, which also spans
-#: the spawn, so a compile is either refused or published before a stop reads it.
-_running: subprocess.Popen[bytes] | None = None  # process-cache-ok: cleared by each fill
-_stopping = False
-_running_lock = threading.Lock()
+#: The compile's child, one at a time.
+_compile = BackgroundCompile("opt-2 bytecode fill")
 
 #: This process's launch decision (:func:`ready_cache_dir`), made once.
 _UNDECIDED = object()
@@ -189,22 +194,8 @@ def refresh(python: str) -> None:
 
 
 def stop_fill() -> None:
-    """Kill a running compile's whole process group, and refuse any later one in this
-    process (the gateway is exiting or restarting). Safe to repeat; never raises."""
-    global _stopping
-    with _running_lock:
-        _stopping = True
-        proc = _running
-    if proc is not None:
-        _kill_group(proc)
-
-
-def _kill_group(proc: subprocess.Popen[bytes]) -> None:
-    """SIGKILL the compile's own group (``start_new_session``: its id is the pid)."""
-    from kiro_crew import platform_compat  # noqa: PLC0415  package init imports the launcher
-
-    with contextlib.suppress(OSError, ValueError):
-        platform_compat.kill_process_group(proc.pid, platform_compat.SIGKILL)
+    """Kill a running compile and refuse any later one (:meth:`BackgroundCompile.stop`)."""
+    _compile.stop()
 
 
 def _delete_other_entries(root: Path, keep: str) -> None:
@@ -246,75 +237,96 @@ def _fingerprint(python: str, target: Path) -> str:
 
 
 def _fill(python: str, target: Path, fingerprint: str) -> None:
-    global _running
     root = target.parent
     staging = root / f"{_STAGING}{os.getpid()}"
     log = root / f"{_STAGING}{os.getpid()}.log"
-    command = [python, "-s", "-P", str(_FILL_SCRIPT), _package_dir()]
-    from kiro_crew import platform_compat  # noqa: PLC0415  package init imports the launcher
-
-    # Never from PATH: it can lead with agent-writable dirs (a venv's bin).
-    ionice = (
-        platform_compat.trusted_system_bin_quiet("ionice")
-        if sys.platform.startswith("linux")
-        else None
-    )
-    if ionice:
-        command = [ionice, "-c", "3", *command]  # idle I/O class: never ahead of a chat
     try:
-        # stderr goes to a file, never a pipe: a pipe would keep this wait open
-        # for as long as any orphaned worker holds it.
-        with open(log, "wb") as err, _running_lock:
-            if _stopping:
-                logger.info("opt-2 bytecode fill not started: the gateway is stopping")
-                return
-            proc = subprocess.Popen(
-                command,
-                env={
-                    **os.environ,
-                    "PYTHONPYCACHEPREFIX": str(staging),
-                    _NO_DEBUG_RANGES_ENV: "1",
-                },
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=err,
-                cwd=str(root),  # anything it leaves (a core file) is in the cache root
-                start_new_session=True,  # its own group: killed whole, workers included
-            )
-            _running = proc
-        try:
-            returncode = proc.wait(timeout=_FILL_TIMEOUT_SECS)
-        except subprocess.TimeoutExpired:
-            returncode = None
-        finally:
-            if proc.returncode != 0:
-                _kill_group(proc)  # a timeout, or a parent that died before its workers
-                proc.wait()
-            with _running_lock:
-                _running = None
+        # Private before the compiler writes into it: under a loose umask (0002) its
+        # bytecode is group-writable, and the recorder imports from it below.
+        shutil.rmtree(staging, ignore_errors=True)  # a leftover from a reused pid
+        staging.mkdir(mode=0o700)
+        returncode = _compile.run(
+            [python, "-s", "-P", str(_FILL_SCRIPT), _package_dir()],
+            env={
+                **os.environ,
+                "PYTHONPYCACHEPREFIX": str(staging),
+                _NO_DEBUG_RANGES_ENV: "1",
+            },
+            cwd=str(root),  # anything it leaves (a core file) is in the cache root
+            log=log,
+            timeout=_FILL_TIMEOUT_SECS,
+        )
         if returncode != 0:
             # The script exits 0 even when a file does not compile, so this is a
-            # timeout, a signal or a crash: record nothing; the next start fills again.
-            logger.warning(
-                "opt-2 bytecode fill ended with %s; not recorded: %s",
-                "a timeout" if returncode is None else f"exit {returncode}",
-                _tail(log),
-            )
+            # timeout, a stop, a signal or a crash: record nothing; the next start
+            # fills again.
+            if not _compile.stopping:  # the gateway's own exit ended it
+                logger.warning(
+                    "opt-2 bytecode fill ended with %s; not recorded: %s",
+                    "a timeout" if returncode is None else f"exit {returncode}",
+                    log_tail(log),
+                )
             return
         staging.mkdir(exist_ok=True)
+        _record_codegen(python, staging, root)
+        if _compile.stopping:  # the gateway's exit ended the recording: fill again next start
+            return
+        # Readable by the servers; only its owner may swap what they load (helper-codegen.bin).
+        # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions -- a directory the servers must list, writable by its owner only
+        os.chmod(staging, 0o755)
         (staging / _COMPLETE).write_text(json.dumps({"fingerprint": fingerprint}), encoding="utf-8")
         if target.exists():  # an outdated cache: swap it out
             rename_with_retry(target, root / f"{_STAGING}{os.getpid()}-old")
         rename_with_retry(staging, target)
-        logger.info("opt-2 bytecode ready at %s (%s)", target, _tail(log) or "nothing skipped")
+        logger.info("opt-2 bytecode ready at %s (%s)", target, log_tail(log) or "nothing skipped")
     finally:
         shutil.rmtree(staging, ignore_errors=True)
         with contextlib.suppress(OSError):
             os.unlink(log)
 
 
-def _tail(log: Path) -> str:
+def _record_codegen(python: str, staging: Path, root: Path) -> None:
+    """Add the servers' compiled dataclass methods and patterns (:mod:`kiro_crew.helper_codegen`).
+
+    Run with the servers' own flags, over the bytecode just compiled, which it never
+    writes to: only the fill's own compile, which never reads through a link, adds
+    bytecode. A recording that fails leaves no file: the servers then compile that
+    text themselves, as before.
+    """
+    from kiro_crew import platform_compat  # noqa: PLC0415  the fill only
+    from kiro_crew.helper_codegen import FILE_NAME  # noqa: PLC0415  same
+
+    log = root / f"{_STAGING}{os.getpid()}-codegen.log"
     try:
-        return log.read_bytes()[-600:].decode("utf-8", errors="replace")
-    except OSError:
-        return ""
+        # The servers' own launch (``kirocrew_launcher``), so a user-site install
+        # resolves the same package.
+        argv = platform_compat.isolated_python_argv(
+            "-B",  # it reads the bytecode just compiled, never adds to it
+            "-OO",
+            "-X",
+            NO_DEBUG_RANGES,
+            "-X",
+            f"pycache_prefix={staging}",
+            "-P",
+            "-m",
+            _CODEGEN_MODULE,
+            str(staging / FILE_NAME),
+            executable=python,
+        )
+        returncode = _compile.run(
+            argv,
+            env=dict(os.environ),
+            cwd=str(root),
+            log=log,
+            timeout=_CODEGEN_TIMEOUT_SECS,
+        )
+        if returncode != 0 and not _compile.stopping:
+            logger.warning("chat servers' codegen not recorded (%s): %s", returncode, log_tail(log))
+    except (OSError, subprocess.SubprocessError):
+        logger.warning("chat servers' codegen not recorded", exc_info=True)
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(log)
+        for leftover in staging.glob(f"{FILE_NAME}.*.tmp"):  # a recorder that died writing
+            with contextlib.suppress(OSError):
+                os.unlink(leftover)

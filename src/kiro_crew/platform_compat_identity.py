@@ -1174,7 +1174,11 @@ def process_command_line(pid: int) -> str:
 
     Linux: ``/proc/<pid>/cmdline`` (NUL-joined → spaces).
     macOS: ``ps -o command= -p <pid>``.
-    Windows: ``Win32_Process.CommandLine`` via WMI (PowerShell ``Get-CimInstance``).
+    Windows: ``NtQueryInformationProcess`` in this process
+    (:mod:`kiro_crew.windows_command_line`), then ``Win32_Process.CommandLine`` via
+    WMI (PowerShell ``Get-CimInstance``) when that read fails. WMI answers an empty
+    string for the user's own processes in a standard user's network logon (an SSH
+    session), which ``kirocrew stop`` would take as "not a gateway".
     It confirms a listener PID is actually a Kiro Crew gateway when the image
     name alone is ambiguous (the venv ``kirocrew.exe`` re-execs ``python.exe``).
     """
@@ -1198,8 +1202,11 @@ def process_command_line(pid: int) -> str:
             # top: the facade exports every top-level binding of this owner, and
             # ``test_the_static_shape_of_the_facade`` pins that export set, so even a
             # module binding fails it.
-            from kiro_crew import process_command_line_log
+            from kiro_crew import process_command_line_log, windows_command_line
 
+            native = (windows_command_line.read_command_line(pid) or "").strip()
+            if native:
+                return native
             started = time.monotonic()
             # Query WMI for the exact PID's command line. PowerShell is always
             # present on supported Windows; -NoProfile keeps it fast.
@@ -1258,10 +1265,8 @@ def process_argv(pid: int) -> list[str] | None:
     ``/proc/<pid>/cmdline``, exact. macOS: ``KERN_PROCARGS2`` through
     :func:`darwin_process_argv`, exact, for the same user or root. Windows: a
     process has only one command-line string, so it is :func:`process_command_line`
-    split the way ``cli_server_stop`` splits it (``shlex``, non-POSIX): a quoted
-    argument keeps its quotes, so a caller that must know where a value with a
-    space ends treats a token with a quote as unreadable. An empty argv (a zombie)
-    is ``None`` too.
+    split by the C runtime's rules, as the process itself split it: an argument that
+    was quoted comes without its quotes. An empty argv (a zombie) is ``None`` too.
     """
     if type(pid) is not int or pid <= 0:
         return None
@@ -1274,9 +1279,9 @@ def process_argv(pid: int) -> list[str] | None:
         elif sys.platform == "darwin":
             argv = darwin_process_argv(pid) or []
         elif IS_WINDOWS:
-            import shlex
+            from kiro_crew.windows_command_line import split_command_line
 
-            argv = shlex.split(process_command_line(pid), posix=False)
+            argv = split_command_line(process_command_line(pid))
         else:
             return None
     except (OSError, ValueError):

@@ -281,8 +281,9 @@ def test_the_least_recently_searched_caches_go_first_past_the_disk_cap(log):
         _update(log, key)
     # Closed first: the close checkpoints the WAL, which moves the mtime.
     store.close_all()
+    old = 1_600_000_000
     for n, key in enumerate(keys):
-        os.utime(store.path(key), (1_000_000 + n, 1_000_000 + n))
+        os.utime(store.path(key), (old + 2 * n, old + 2 * n))
 
     def size(key):
         base = store.path(key)
@@ -290,7 +291,7 @@ def test_the_least_recently_searched_caches_go_first_past_the_disk_cap(log):
 
     sizes = {key: size(key) for key in keys}
     # "a" was searched again last.
-    os.utime(store.path("dashboard:a"), (2_000_000, 2_000_000))
+    os.utime(store.path("dashboard:a"), (old + 1_000_000, old + 1_000_000))
 
     left = store.evict(cap=sizes["dashboard:a"] + sizes["dashboard:c"])
 
@@ -858,7 +859,7 @@ def test_a_drop_leaves_the_other_caches_unwritten(log, monkeypatch):
     store.close_all()
     old = 1_600_000_000
     for i, key in enumerate(others):
-        os.utime(store.path(key), (old + i, old + i))
+        os.utime(store.path(key), (old + 2 * i, old + 2 * i))
     opened = []
     real_open = csc._Handle.open
 
@@ -871,7 +872,7 @@ def test_a_drop_leaves_the_other_caches_unwritten(log, monkeypatch):
     assert csc.drop(log._dir, ["dashboard:unrelated"])
 
     assert opened == []
-    assert [store.path(key).stat().st_mtime for key in others] == [old, old + 1]
+    assert [store.path(key).stat().st_mtime for key in others] == [old, old + 2]
 
 
 def test_reopening_a_cache_does_not_write_it(log):

@@ -25,6 +25,13 @@ on the record either way, and a boot that resumes none of the stop's chats logs
 how many it names and that ``kirocrew resume`` resumes them
 (:func:`log_last_stop`).
 
+A stop can come before this start has resumed the chats its own records name: in the
+seconds the saved chats come back, or while the resume waits for the boot's MCP apply.
+Each chat is then judged by what cut *it*. The ones this start owed go back into the
+planned restart's record with the time they were cut (:func:`_carry_over`), so the next
+start resumes them on any build; the ones this stop cuts are in the last-stop record,
+with this build.
+
 :func:`record_running_slots` also records the sub-agent runs it cuts, by the
 same kind and build, for :mod:`kiro_crew.subagent_restart_resume`.
 """
@@ -32,16 +39,20 @@ same kind and build, for :mod:`kiro_crew.subagent_restart_resume`.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import os
 import time
+from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew import remote_turn
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.bounded_read import bounded_read
 from kiro_crew.config.paths import config_dir
+from kiro_crew.dashboard import owed_tabs
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState
@@ -55,6 +66,12 @@ _INTENT_MAX_BYTES = 256 * 1024
 #: happened left it, and a later crash boot must not resume those chats.
 _INTENT_MAX_AGE_SECS = 30 * 60
 
+
+#: Set on the dashboard state once this start has taken its records
+#: (:func:`resume_after_restart`).
+_TAKEN_ATTR = "_boot_records_taken"
+#: When the chats in ``_boot_resume_held`` were cut, the earliest of them.
+_SINCE_ATTR = "_boot_resume_since"
 
 #: The name ``POST /v1/responses`` gives the session of one request
 #: (``crew_api_responses``); a test holds the two spellings together.
@@ -123,10 +140,17 @@ def running_build() -> str:
     return _running_build
 
 
-def write_last_stop(names: list[str]) -> None:
-    """Write *names* with this build, or remove an earlier record when no chat is running."""
+def write_last_stop(names: list[str], *, woken: frozenset[str] = frozenset()) -> None:
+    """Write *names* with this build, or remove an earlier record when no chat is running.
+
+    *woken*: the chats among them whose cut turn the next start gives again with its
+    interrupted jobs (``interrupted_job_turns.saved_cut_wakes``). An update's resume
+    leaves them out; ``kirocrew resume`` still names them.
+    """
     if names:
-        record = {"names": names, "build": running_build()}
+        record: dict[str, object] = {"names": names, "build": running_build()}
+        if left_to_wake := [name for name in names if name in woken]:
+            record["woken"] = left_to_wake
         atomic_write(last_stop_path(), json.dumps(record), restrict_to_owner=True)
     else:
         last_stop_path().unlink(missing_ok=True)
@@ -215,6 +239,7 @@ def cut_by_removed_install(slot: Any, *, since: float | None = None) -> bool:
     from kiro_crew.dashboard import gateway_notice as gn
     from kiro_crew.dashboard.slot_projection import summary_rows
     from kiro_crew.dashboard.state import is_turn_interrupted
+    from kiro_crew.dashboard.system_notices import is_gateway_subagent_card
     from kiro_crew.history_schema import transcript_sort_key
 
     try:
@@ -238,6 +263,8 @@ def cut_by_removed_install(slot: Any, *, since: float | None = None) -> bool:
                 return True
             bucket, at = transcript_sort_key(str(row.get("ts") or ""))
             return bucket == 0 and at >= since
+        if is_gateway_subagent_card(row):
+            continue
         if row.get("role") in ("user", "assistant"):
             return False
     return False
@@ -259,16 +286,57 @@ async def record_running_slots(state: DashboardState | None, *, stop: bool = Fal
     and a failure is logged: the restart goes on without the record. *stop*
     writes the last-stop record instead of the one the next boot resumes, and
     skips the approval-write wait: the stop runs its own after the closes.
+
+    A restart or stop that comes before this start has acted on its own records
+    (:func:`resume_after_restart`), or before the resume it began has taken the chats,
+    keeps what the records owe (:func:`_write_over_owed`, :func:`_write_stop`).
+
+    With no *state* this process has shown no chat: it cuts none, and has acted on no
+    record, so the ones on disk are the next start's.
     """
+    if state is not None:
+        await _record_cut_work(state, stop=stop)
+    if stop:
+        return
+    # The other record a planned restart must not cut short: an approval answered
+    # just now is still being written. Imported here: that module imports handlers.
+    from kiro_crew.dashboard.crew_api_approvals import finish_writes_before_restart
+
+    await finish_writes_before_restart(state)
+
+
+async def _record_cut_work(state: DashboardState, *, stop: bool) -> None:
+    """The chats' and the sub-agent runs' records of :func:`record_running_slots`."""
     try:
         slots = list(getattr(state, "_slots", {}).items())
+        from kiro_crew.dashboard import interrupted_job_turns  # it imports this module
+
         names = [n for n, _s in cut_slots(state)[0]]
         names += removed_install_slots(state, set(names))
         # Chats this boot took from the records and has not handed to a resume run
         # yet (held for the boot's MCP apply, or refused by a run already going).
-        names += [n for n in getattr(state, "_boot_resume_held", ()) if n not in set(names)]
-        write = write_last_stop if stop else write_intent
-        await asyncio.wait_for(asyncio.to_thread(write, names), 5.0)
+        held = [n for n in getattr(state, "_boot_resume_held", ()) if n not in set(names)]
+        owed = _records_owed(state)
+        # A cut turn that names a chat's interrupted jobs is started again by the next
+        # start, from the record the stop saved before this: the automatic resume's text
+        # would name none of them. Only that resume leaves them out.
+        woken = await interrupted_job_turns.saved_cut_wakes(state)
+        write: Callable[[], None]
+        if stop:
+            since = getattr(state, _SINCE_ATTR, None)
+            write = functools.partial(
+                _write_stop,
+                names,
+                held=held,
+                since=since if isinstance(since, float) else time.time(),
+                owed=owed,
+                woken=woken,
+            )
+        else:
+            names += held
+            resumed = [n for n in names if n not in woken]
+            write = functools.partial(_write_over_owed if owed else write_intent, resumed)
+        await asyncio.wait_for(asyncio.to_thread(write), 5.0)
     except Exception:
         logger.warning("Resume record (%s) failed", "stop" if stop else "restart", exc_info=True)
     try:
@@ -280,21 +348,145 @@ async def record_running_slots(state: DashboardState | None, *, stop: bool = Fal
         cut = set(names)
         cut_chats = frozenset(effective_session_key(s) for n, s in slots if n in cut)
         run_ids = subagent_restart_resume.running_ids(getattr(state, "subagents", None), cut_chats)
-        await asyncio.wait_for(
-            asyncio.to_thread(
-                subagent_restart_resume.write_record, run_ids, stop=stop, build=running_build()
-            ),
-            5.0,
+        write_runs = functools.partial(
+            subagent_restart_resume.write_record, run_ids, stop=stop, build=running_build()
         )
+        if owed_tabs.expected(state) and not state.startup_tabs_rebuilt.is_set():
+            # The sweep that takes the record waits for the tabs its runs report to.
+            write_runs = functools.partial(write_runs, owed=True)
+        await asyncio.wait_for(asyncio.to_thread(write_runs), 5.0)
     except Exception:
         logger.warning("Sub-agent resume record failed", exc_info=True)
-    if stop:
-        return
-    # The other record a planned restart must not cut short: an approval answered
-    # just now is still being written. Imported here: that module imports handlers.
-    from kiro_crew.dashboard.crew_api_approvals import finish_writes_before_restart
 
-    await finish_writes_before_restart(state)
+
+def _records_owed(state: DashboardState | None) -> bool:
+    """Whether *state*'s start has records it has not acted on yet."""
+    return owed_tabs.expected(state) and getattr(state, _TAKEN_ATTR, False) is not True
+
+
+def cut_known(state: DashboardState) -> bool:
+    """Whether :func:`still_to_resume` can name the chats whose turn the last stop cut."""
+    return getattr(state, "_boot_resume_settled", False) is True or not _records_owed(state)
+
+
+def still_to_resume(state: DashboardState) -> frozenset[str]:
+    """The chats whose cut turn a resume holds and has not started."""
+    from kiro_crew.dashboard.chat_resume_all import waiting_names
+
+    return waiting_names(state) | {*(getattr(state, "_boot_resume_held", None) or ())}
+
+
+def let_go(state: DashboardState, names: Collection[str]) -> None:
+    """Take *names* from every resume that has not started their turn: none starts it later."""
+    from kiro_crew.dashboard import chat_resume_all
+
+    state._boot_resume_held = [n for n in getattr(state, "_boot_resume_held", ()) if n not in names]
+    (getattr(state, chat_resume_all._WAITING_ATTR, None) or set()).difference_update(names)
+    chat_resume_all.push_held_rows(state)
+
+
+def resume_comes_first(state: DashboardState, name: str) -> bool:
+    """Whether this start may still resume a turn a restart cut in chat *name*.
+
+    True until it has read its records, then for the chats they name until a resume run
+    has started or refused their turn. A new message that ran first would leave the cut
+    turn behind it, where the resume does not look.
+    """
+    from kiro_crew.dashboard.chat_resume_all import waiting_names
+
+    if name in waiting_names(state):
+        return True
+    held = name in (getattr(state, "_boot_resume_held", None) or ())
+    if getattr(state, "_boot_resume_settled", False) is True:
+        from kiro_crew.dashboard import remote_woken
+
+        return held and remote_woken.unsettled(state, name)
+    return _records_owed(state) or held
+
+
+def _intent_owed() -> tuple[float, list[str]] | None:
+    """The planned restart's record while a start still resumes it. BLOCKING.
+
+    ``None`` too for one that cannot be read, as for :func:`_stop_owed`: what is written now
+    must not be lost to it.
+    """
+    try:
+        found = _read(intent_path())
+    except OSError:
+        logger.warning("Could not read the planned restart's record", exc_info=True)
+        return None
+    if found is None or not record_resumes(found[0]):
+        return None
+    return found[0], _names(found[1])
+
+
+def _stop_owed() -> tuple[float, list[str], frozenset[str]] | None:
+    """The last stop's record while this start resumes its chats: when it was, its chats, and
+    the ones among them whose cut turn the wake gives again (:func:`_woken_of`). BLOCKING."""
+    try:
+        stopped = _stop_record()
+    except OSError:
+        logger.warning("Could not read the last stop's record", exc_info=True)
+        return None
+    if stopped is None or not _stop_resumes(*stopped, build=running_build()):
+        return None
+    return stopped[0], _names_of(stopped[1]), _woken_of(stopped[1])
+
+
+def _write_over_owed(names: list[str]) -> None:
+    """Write what a planned restart cuts, and keep what its record still owes. BLOCKING.
+
+    What a stop's record owes stays there for the next start.
+    """
+    owed = _intent_owed()
+    write_intent(list(dict.fromkeys([*(owed[1] if owed is not None else ()), *names])))
+
+
+def _write_stop(
+    names: list[str], *, held: list[str], since: float, owed: bool, woken: frozenset[str]
+) -> None:
+    """Write what a stop cuts, and carry over what this start still had to resume. BLOCKING.
+
+    *held* are the chats it took from its records *since* that time and no resume run has
+    yet; with *owed* it has not taken them, and the last stop's record still says which an
+    update cut. They are in the new last-stop record too, for ``kirocrew resume``. A chat
+    whose cut turn the next start's wake gives again (*woken*, and the ones the last stop's
+    record names) is not carried over: that wake is still owed
+    (``interrupted_job_turns.record_stop``).
+    """
+    if owed and (stopped := _stop_owed()) is not None:
+        since, left, left_to_wake = stopped
+        held = [name for name in left if name not in set(names)]
+        woken |= left_to_wake.intersection(held)
+    if resumed := [name for name in held if name not in woken]:
+        _carry_over(resumed, since)
+    write_last_stop(names + held, woken=woken)
+
+
+def _carry_over(names: list[str], since: float) -> None:
+    """Put *names*, cut at *since*, into the planned restart's record. BLOCKING.
+
+    That record resumes on any build, which is what this start had decided about them. Its
+    age counts from the earliest cut in it, so a chat is never resumed later than its own
+    record allowed.
+    """
+    path = intent_path()
+    owed = _intent_owed()
+    if owed is not None:
+        names = [*owed[1], *names]
+        since = min(since, owed[0])
+    atomic_write(path, json.dumps(list(dict.fromkeys(names))), restrict_to_owner=True)
+    os.utime(path, (since, since))
+
+
+def _stop_resumes(mtime: float, record: dict[str, object], *, build: str) -> bool:
+    """Whether a start on *build* resumes the chats the stop *record* names."""
+    if record.get("boot_seen") is True or not _names_of(record):
+        return False
+    stop_build = record.get("build")
+    return record_resumes(
+        mtime, stop_build=stop_build if isinstance(stop_build, str) else "", build=build
+    )
 
 
 def _read(path: Path) -> tuple[float, bytes] | None:
@@ -320,6 +512,12 @@ def _names_of(record: object) -> list[str]:
     if not isinstance(names, list):
         return []
     return [name for name in names if isinstance(name, str)]
+
+
+def _woken_of(record: dict[str, object]) -> frozenset[str]:
+    """The chats of a stop *record* the next start's wake gives their cut turn again
+    (:func:`write_last_stop`)."""
+    return frozenset(_names_of({"names": record.get("woken")}))
 
 
 def _names(raw: bytes) -> list[str]:
@@ -365,24 +563,22 @@ def recorded_slot_names() -> frozenset[str]:
 
     The open-tab restore builds these past its budget: a recorded chat it left in
     History would be dropped by the resume, which acts only on built tabs. Same
-    freshness rules as the takes; an unreadable record names nothing.
+    freshness rules as the takes; an unreadable record names nothing and does not
+    hide the other one's chats.
     """
     names: list[str] = []
     try:
         found = _read(intent_path())
         if found is not None and record_resumes(found[0]):
             names += _names(found[1])
-        stop = _stop_record()
-        if stop is not None and stop[1].get("boot_seen") is not True:
-            stop_build = stop[1].get("build")
-            if record_resumes(
-                stop[0],
-                stop_build=stop_build if isinstance(stop_build, str) else "",
-                build=running_build(),
-            ):
-                names += _names_of(stop[1])
     except OSError:
-        logger.warning("Could not read the restart records for the restore", exc_info=True)
+        logger.warning("Could not read the restart's record for the restore", exc_info=True)
+    try:
+        stop = _stop_record()
+        if stop is not None and _stop_resumes(*stop, build=running_build()):
+            names += _names_of(stop[1])
+    except OSError:
+        logger.warning("Could not read the last stop's record for the restore", exc_info=True)
     return frozenset(names)
 
 
@@ -410,13 +606,11 @@ def take_stop_cut_by_update_ordered() -> list[str]:
     if found is None:
         return []
     mtime, record = found
-    names = _names_of(record)
+    woken = _woken_of(record)
+    names = [name for name in _names_of(record) if name not in woken]
     if record.get("boot_seen") is True or not names:
         return []
-    stop_build = record.get("build")
-    resume = record_resumes(
-        mtime, stop_build=stop_build if isinstance(stop_build, str) else "", build=build
-    )
+    resume = _stop_resumes(mtime, record, build=build)
     record["boot_seen"] = True
     try:
         _rewrite_last_stop(record, mtime)
@@ -430,13 +624,20 @@ def take_intent_ordered() -> list[str]:
     """Read and delete the record, in the order it was written. The delete comes first, so a boot tries once.
 
     A record too old to resume is still deleted; when it names chats, a warning gives how many,
-    its age and the limit.
+    its age and the limit. A record that cannot be read or deleted (Windows refuses the delete
+    while another program holds the file open) resumes nothing.
     """
     path = intent_path()
-    record = _read(path)
-    if record is None:
+    try:
+        record = _read(path)
+        if record is None:
+            return []
+        path.unlink(missing_ok=True)
+    except OSError:
+        logger.warning(
+            "Could not take the restart's record %s; resuming none of it", path, exc_info=True
+        )
         return []
-    path.unlink(missing_ok=True)
     mtime, raw = record
     names = list(dict.fromkeys(_names(raw)))
     now = time.time()
@@ -464,14 +665,32 @@ def last_stop_record() -> tuple[float, list[str]] | None:
     return None if found is None else (found[0], _names_of(found[1]))
 
 
+def last_stop_was_another_build() -> bool:
+    """Whether another build than this process's wrote the last stop's record.
+
+    ``kirocrew restart`` asks it after an update: the gateway it started then resumes the
+    stop's chats by itself (:func:`take_stop_cut_by_update`). Read by the build alone,
+    because that start may have marked the record already.
+    """
+    found = _stop_record()
+    return found is not None and found[1].get("build") != running_build()
+
+
 def read_last_stop() -> list[str]:
     """The chats the last stop cut."""
     record = last_stop_record()
     return [] if record is None else record[1]
 
 
-def log_last_stop() -> None:
-    """Log how many chats the last stop's record names and how to resume them.
+def _cut_since() -> float:
+    """When the chats this start's records would resume were cut, the earliest. BLOCKING."""
+    owed = (_intent_owed(), _stop_owed())
+    return min([time.time(), *(record[0] for record in owed if record is not None)])
+
+
+def log_last_stop(resumed: Collection[str] = ()) -> None:
+    """Log how many chats the last stop's record names and how to resume them, without the
+    ones this start resumes anyway (*resumed*).
 
     Never resumes and never raises: it runs after the planned restart's record is
     deleted, so a failure must not spend that record's one attempt. A warning, so
@@ -481,11 +700,12 @@ def log_last_stop() -> None:
     """
     try:
         record = last_stop_record()
-        if record is None or not record[1]:
+        left = [] if record is None else [name for name in record[1] if name not in resumed]
+        if record is None or not left:
             return
         logger.warning(
             "%d chat(s) were cut by the last stop (%s). To resume them, run: kirocrew resume",
-            len(record[1]),
+            len(left),
             time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(record[0])),
         )
     except Exception:
@@ -500,69 +720,152 @@ async def resume_after_restart(state: DashboardState) -> None:
     logs them instead (:func:`log_last_stop`).
     """
     try:
+        # A Bot whose remote credential may have ended meanwhile is held back below.
+        from kiro_crew.dashboard import remote_woken
+
+        await remote_woken.first_look(state)
+        # Held from the moment a record is gone: a restart or stop records these chats as
+        # cut (``record_running_slots``) for as long as they have not resumed.
+        setattr(state, _SINCE_ATTR, await asyncio.to_thread(_cut_since))
+        await _restore_owner_action_notes(state)
+        from kiro_crew.dashboard import approval_news  # the boot path loads this module
+
+        await approval_news.take_after_start(state)
         ordered = await asyncio.to_thread(take_intent_ordered)
+        state._boot_resume_held = list(ordered)
         cut_by_update = await asyncio.to_thread(take_stop_cut_by_update_ordered)
-        if not cut_by_update:
-            await asyncio.to_thread(log_last_stop)
+        from kiro_crew.dashboard import crash_marks  # taken: no later start acts on them
+
+        crash_marks.restore_step_ended("chats")
         # Each record in the order it was written (running turns by when their run
         # started): the planned restart's chats, then the stop's (the desktop app's
         # overnight install stops the gateway, which writes that one).
         ordered += [name for name in cut_by_update if name not in set(ordered)]
+        # Never recorded (:func:`cut_slots`), but sandboxed code can write the record: a
+        # remote credential's turn starts by a request alone, which checks the credential.
+        ordered = [name for name in ordered if not remote_turn.is_turn(name)]
+        state._boot_resume_held = list(ordered)
+        setattr(state, _TAKEN_ATTR, True)
+        if not cut_by_update:
+            await asyncio.to_thread(log_last_stop, frozenset(ordered))
         names = frozenset(ordered)
+        # Before they resume: each chat that asked for a restart card gets a turn with its
+        # note, a chat resumed here once its resumed turn is over.
+        from kiro_crew.dashboard.pending_restart import continue_after_restart
+
+        await continue_after_restart(state, names)
         if not names:
             return
         from kiro_crew import shutdown_event
-        from kiro_crew.dashboard.chat_resume_all import _RUN_ATTR as RESUME_ALL_RUN_ATTR
-        from kiro_crew.dashboard.chat_resume_all import RESTART_RESUME_MODES, start_resume_all
         from kiro_crew.mcp_gateway.live_manager import wait_for_boot_apply
 
         # A chat that starts before the boot's MCP apply lands runs its own copy of
         # every routed server until it is reset, so the resume waits for it (bounded,
-        # then they start anyway). The records are taken already: while it waits, a
-        # restart or stop records these chats as cut (``record_running_slots``), and
-        # one that began during the wait leaves them to the next start.
-        state._boot_resume_held = list(ordered)
+        # then they start anyway). A restart or stop that began during the wait leaves
+        # them to the next start.
         await wait_for_boot_apply("the resume after restart")
         if shutdown_event.is_set():
             return
-
-        # crew_mode off: a Crew Mode worker the restart cut resumes too. The button
-        # leaves a listed conductor's worker to its conductor, but nothing wakes a
-        # cut worker after a restart, so the gateway's own resume owns it.
-        # modes: a Bot thread too, which the button (chat page rows only) never counts.
-        # user_origin: the gateway resumes these, not a person. A cut turn may have
-        # been a check-in, a cron or a loop wake, and the record is a data-home
-        # file that sandboxed code can write.
-        while True:
-            status, body = start_resume_all(
-                state,
-                {"app": ""},
-                crew_mode=False,
-                only=names,
-                order=ordered,
-                modes=RESTART_RESUME_MODES,
-                user_origin=False,
-            )
-            running = getattr(state, RESUME_ALL_RUN_ATTR, None)
-            if status != 409 or running is None:
-                break
-            # A Resume All the owner started during the wait holds the run: once it
-            # ends, the recorded chats it did not take are submitted. Only those
-            # still interrupted are collected, so none resumes twice.
-            await asyncio.wait({running[0]})
-            if shutdown_event.is_set():
-                return
-        if status < 300:
-            # The run holds them from here (``chat_resume_all.waiting_names``).
-            state._boot_resume_held = []
-        logger.info(
-            "Resume after restart: %d chat(s) recorded, %s started (status %d)",
-            len(names),
-            body.get("total", 0),
-            status,
-        )
+        if doubt := [name for name in ordered if remote_woken.unsettled(state, name)]:
+            task = asyncio.create_task(_resume_settled(state, doubt), name="resume-settled-bots")
+            state._background_tasks.add(task)
+            task.add_done_callback(state._background_tasks.discard)
+        await _start_resume(state, [name for name in ordered if name not in doubt])
     except Exception:
         logger.warning("Resume after restart failed", exc_info=True)
+    finally:
+        # The chats still held stay recorded as cut, but no run will start them now,
+        # so their rows stop saying they wait (``slots_frame._resume_waiting``).
+        # Nor does a message for any chat wait on this (:func:`resume_comes_first`).
+        state._boot_resume_settled = True
+        if getattr(state, "_boot_resume_held", None):
+            from kiro_crew.dashboard.chat_resume_all import push_held_rows as _push
+
+            _push(state)
+
+
+async def _start_resume(state: DashboardState, ordered: list[str]) -> None:
+    """Start the run that resumes the chats *ordered*, after one that runs now."""
+    from kiro_crew import shutdown_event
+    from kiro_crew.dashboard.chat_resume_all import _RUN_ATTR as RESUME_ALL_RUN_ATTR
+    from kiro_crew.dashboard.chat_resume_all import (
+        RESTART_RESUME_MODES,
+        push_held_rows,
+        start_resume_all,
+    )
+
+    # crew_mode off: a Crew Mode worker the restart cut resumes too. The button
+    # leaves a listed conductor's worker to its conductor, but nothing wakes a
+    # cut worker after a restart, so the gateway's own resume owns it.
+    # modes: a Bot thread too, which the button (chat page rows only) never counts.
+    # user_origin: the gateway resumes these, not a person. A cut turn may have
+    # been a check-in, a cron or a loop wake, and the record is a data-home
+    # file that sandboxed code can write.
+    while True:
+        ordered = [name for name in ordered if name in state._boot_resume_held]  # :func:`let_go`
+        if not ordered:
+            return
+        status, body = start_resume_all(
+            state,
+            {"app": ""},
+            crew_mode=False,
+            only=frozenset(ordered),
+            order=ordered,
+            modes=RESTART_RESUME_MODES,
+            user_origin=False,
+        )
+        running = getattr(state, RESUME_ALL_RUN_ATTR, None)
+        if status != 409 or running is None:
+            break
+        # A Resume All the owner started during the wait holds the run: once it
+        # ends, the recorded chats it did not take are submitted. Only those
+        # still interrupted are collected, so none resumes twice.
+        await asyncio.wait({running[0]})
+        if shutdown_event.is_set():
+            return
+    if status < 300:
+        # The run holds them from here (``chat_resume_all.waiting_names``).
+        state._boot_resume_held = [n for n in state._boot_resume_held if n not in ordered]
+        push_held_rows(state)
+    logger.info(
+        "Resume after restart: %d chat(s) recorded, %s started (status %d)",
+        len(ordered),
+        body.get("total", 0),
+        status,
+    )
+
+
+async def _resume_settled(state: DashboardState, doubt: list[str]) -> None:
+    """Resume each chat of *doubt* once its Bot's remote credential is known to work, or its Bot
+    is paused for that one's end and so refuses the turn. Until then it stays held, and a stop
+    records it as cut."""
+    from kiro_crew import shutdown_event
+    from kiro_crew.dashboard import remote_woken
+
+    while doubt and not shutdown_event.is_set():
+        ready = [name for name in doubt if not remote_woken.unsettled(state, name)]
+        doubt = [name for name in doubt if name not in ready]
+        try:
+            await _start_resume(state, ready)
+        except Exception:
+            logger.warning("Resume after restart failed", exc_info=True)
+        await asyncio.sleep(remote_woken.RETRY_SECS)
+
+
+async def _restore_owner_action_notes(state: DashboardState) -> None:
+    """Queue the lines an owner action kept for the chats its restart cut, before they resume.
+
+    A yes that restarts the gateway (``owner_actions.notes.ENDS_TURN``) keeps the asking
+    chat's line on disk, as the in-memory queue does not survive the restart.
+    """
+    from kiro_crew.owner_actions import notes
+
+    try:
+        told = await asyncio.to_thread(notes.take_kept)
+        for rec in told:
+            notes.queue_kept(state, rec)
+    except Exception:  # noqa: BLE001 - a lost line never holds the resume back
+        logger.warning("owner action notes not restored", exc_info=True)
 
 
 def schedule_resume_after_restart(state: DashboardState) -> None:

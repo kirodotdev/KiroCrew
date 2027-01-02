@@ -5,18 +5,18 @@ import { isEmbeddableLoopbackOrigin } from '../lib/tunnelOrigin'
 
 // A cross-LANGUAGE contract, so no type can hold it. `isEmbeddableLoopbackOrigin`
 // claims to match `_LOOPBACK_FRAME_SRC` + `_INSTANCES_FRAME_SRC_EXTRA` in
-// server.py EXACTLY. Edit either literal without the client and a remote-crew pane
+// server_response_headers.py EXACTLY. Edit either literal without the client and a remote-crew pane
 // is mounted where the CSP blanks it, or refused where the CSP now allows it.
 // Exact match, so both directions are checked.
 
-/** The space-separated sources of a `NAME = (...)` or `NAME = "..."` literal in server.py. */
+/** The space-separated sources of a `NAME = (...)` or `NAME = "..."` literal in server_response_headers.py. */
 function serverSources(name: string): string[] {
   const server = readFileSync(
-    join(__dirname, '../../../src/kiro_crew/dashboard/server.py'),
+    join(__dirname, '../../../src/kiro_crew/dashboard/server_response_headers.py'),
     'utf8',
   )
   const m = new RegExp(`^${name} = (\\([\\s\\S]*?\\n\\)|"[^"\\n]*")`, 'm').exec(server)
-  expect(m, `${name} literal not found in server.py`).not.toBeNull()
+  expect(m, `${name} literal not found in server_response_headers.py`).not.toBeNull()
   const text = [...m![1].matchAll(/"([^"]*)"/g)].map(s => s[1]).join('')
   return text.split(/\s+/).filter(Boolean)
 }

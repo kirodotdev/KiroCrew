@@ -162,6 +162,34 @@ def test_the_spawn_folders_project_files_are_sealed_on_both_launchers(
 
 
 @_POSIX_ONLY
+def test_the_project_folder_itself_is_guarded_by_an_unlink_deny_on_seatbelt(tmp_path, monkeypatch):
+    # A literal write deny on the project folder makes ``access(W_OK)`` on it false,
+    # and Gradle 9 then refuses to configure the build. Only renaming it is refused.
+    from kiro_crew.sandbox_seatbelt import render_seatbelt_profile
+
+    (tmp_path / ".kiro" / "settings").mkdir(parents=True)
+    host, plan = _project_host(monkeypatch, tmp_path, "seatbelt")
+    root = os.path.realpath(tmp_path)
+    profile = render_seatbelt_profile(plan)
+    assert f'(deny file-write* (literal "{root}"))' not in profile
+    assert f'(deny file-write-unlink (literal "{root}"))' in profile
+    assert root in host.project_root_guards
+    assert root not in (*host.project_ancestor_guards, *plan.runtime_ancestor_guards)
+    # The MCP files and the folders under the project keep their full write deny.
+    for sealed in (root + "/.mcp.json", root + "/.kiro/settings/mcp.json", root + "/.kiro"):
+        assert f'(deny file-write* (literal "{sealed}"))' in profile, sealed
+
+
+@_POSIX_ONLY
+def test_the_namespace_launcher_still_pins_the_project_folder(tmp_path, monkeypatch):
+    host, plan = _project_host(monkeypatch, tmp_path, "namespace")
+    # A bind of the folder over itself refuses a rename and leaves it writable.
+    assert os.path.realpath(tmp_path) in plan.runtime_ancestor_guards
+    assert host.project_root_guards == ()
+    assert plan.project_root_guards == ()
+
+
+@_POSIX_ONLY
 def test_an_absent_kiro_folder_is_never_guarded_so_the_agent_can_create_it(tmp_path, monkeypatch):
     host, plan = _project_host(monkeypatch, tmp_path, "seatbelt")
     assert str(tmp_path / KIRO_PROJECT_MCP_FILE) in plan.readonly

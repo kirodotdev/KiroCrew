@@ -44,7 +44,7 @@ describe('minimal context in the job form', () => {
     renderWithProviders(<JobForm
       layout="vertical" agents={[]} onSaved={onSaved}
       memberId={editing ? 'different-member' : 'reviewer'} providerAgent="reviewer-provider"
-      job={editing ? makeJob({ member_id: 'reviewer', message: prompt, minimal_context: true }) : undefined}
+      job={editing ? makeJob({ member_id: 'reviewer', agent: 'reviewer-provider', message: prompt, minimal_context: true }) : undefined}
     />)
     if (!editing) {
       await userEvent.type(await screen.findByLabelText('Name'), 'Private check')
@@ -60,9 +60,9 @@ describe('minimal context in the job form', () => {
     else expect(toggle).toBeChecked()
     await userEvent.click(screen.getByRole('button', { name: editing ? 'Save' : 'Create' }))
     await waitFor(() => expect(onSaved).toHaveBeenCalledOnce())
-    const body = expect.objectContaining({ member_id: 'reviewer', agent: 'reviewer-provider', minimal_context: !editing })
-    if (editing) expect(api.updateCron).toHaveBeenCalledWith('mc1', body)
-    else expect(api.createCron).toHaveBeenCalledWith(body)
+    // An edit leaves the binding out: neither the member nor its template moved.
+    if (editing) expect(api.updateCron).toHaveBeenCalledWith('mc1', { minimal_context: false })
+    else expect(api.createCron).toHaveBeenCalledWith(expect.objectContaining({ member_id: 'reviewer', agent: 'reviewer-provider', minimal_context: true }))
   })
 
   it('keeps script advice for an explicitly Global-bound job', async () => {
@@ -91,8 +91,8 @@ describe('minimal context in the job form', () => {
   })
 
   it('sends it as false rather than omitting it, so turning it back off persists', () => {
-    const f = { ...parseJobDefaults(makeJob({ minimal_context: true })), minimalContext: false }
-    const body = buildBody(f, 'UTC', () => {}, true)
+    const opened = parseJobDefaults(makeJob({ minimal_context: true }))
+    const body = buildBody({ ...opened, minimalContext: false }, 'UTC', () => {}, { ...opened, tz: null })
     expect(body!.minimal_context).toBe(false)
   })
 

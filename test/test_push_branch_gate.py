@@ -384,6 +384,151 @@ class TestGitPushEnforcement:
         ):
             assert "rule=git-publish-push-protected-branch-name" in (is_denied(cmd) or ""), cmd
 
+    def test_a_feature_push_after_a_double_quoted_substitution_is_allowed(
+        self, captured_sel_events
+    ) -> None:
+        """A ``"$( )"`` body is a fresh command line, so it ends at its own
+        ``)`` and the literal feature push after ``;`` or ``&&`` is read as written,
+        while a protected push before, after or inside such a body stays refused."""
+        for cmd in (
+            f'git commit -m "x $(date)" && {PUSH} origin feature/x',
+            f'echo "$(date)"; {PUSH} origin feature/x',
+            f'git commit -m "x $(date +%Y-%m-%d)" && {PUSH} origin feature/x',
+            f'echo "$(echo ")")"; {PUSH} origin feature/x',  # main's answer: allowed there too
+        ):
+            assert is_denied(cmd) is None, cmd
+        # A ``"`` the body holds as data flips the flat quote walk, so a live ``<(``
+        # or ``>(`` after the body looks quoted: it keeps main's long body.
+        for opener in ("<(", ">("):
+            for body in ("echo '\"'", 'echo \\"', "echo '\"' \\'"):
+                for target in ("ma${x}in", "main"):
+                    cmd = f"echo \"$({body})\" {opener}bash -c '{PUSH} origin {target}')"
+                    for line in (cmd, f'{cmd} # "'):  # the second one's quotes balance
+                        assert "rule=git-publish-" in (is_denied(line) or ""), line
+        # A lone quote inside the body flips it too; the later push keeps main's refusal.
+        lead = 'git commit -m "x $(echo "don\'t stop")" && '
+        for hidden in (
+            f"{{ {PUSH} origin main; }}",
+            f"bash -c '{PUSH} origin main'",
+            f'"git" {PUSH[4:]} origin main',
+            f"{PUSH} origin $b",
+            f"{PUSH} origin feature/x && {{ {PUSH} origin main; }}",
+        ):
+            line = f"{lead}{hidden} # it's pushed"
+            assert "rule=git-publish-" in (is_denied(line) or ""), line
+        assert "rule=git-publish-" in (
+            is_denied(f"echo \"$(date +'%H')\"; {PUSH} origin feature/x") or ""
+        ), "a quote in the body keeps main's refusal"
+        for cmd in (
+            f'git commit -m "x $(date)" && {PUSH} origin main',
+            f'echo "$(date)"; {PUSH} origin mainline',
+            f'git commit -m "a <( b $(date)" && {PUSH} origin main',
+            f'git commit -m "a <( b $(date)" && {PUSH} origin feature/x',
+            f'echo "<($({PUSH} origin main))"',
+            f'echo "$(echo ")")"; {PUSH} origin main',
+            f'echo "$({PUSH} origin main)"; {PUSH} origin feature/x',
+            f'echo "$(echo ")"; {PUSH} origin main)"',
+            f'{PUSH} origin feature/x; echo "$(date)" && {PUSH} origin mainline',
+            f"bash -c 'echo \"$(date)\"; {PUSH} origin main'",
+            f'echo "$(date)"; {PUSH} origin "$(echo main)"',
+            f'echo "$(date)"; {PUSH} origin',
+            # A body in a push argument or a program word changes what runs: it stays unverifiable.
+            f'{PUSH} origin "ma$(echo in)"',
+            f'{PUSH} origin feature/x "$(echo main)"',
+            f'{PUSH} origin "feature/x$(echo :main)"',
+            f'{PUSH} origin feature"$(echo :main)"',
+            f'{PUSH} origin "$(echo --mirror)" feature/x',
+            f'"$(echo git)" {PUSH[4:]} origin main',
+            f'env "$(echo git)" {PUSH[4:]} origin main',
+            f'{PUSH} origin "x;echo $(date)"',
+            f'git commit -m "x $(date)" && {PUSH} origin "ma$(echo in)"',
+            f'echo"$(echo git)" {PUSH[4:]} origin main',
+            f'echo "$(date)" "; {PUSH} origin feature/x',  # an unbalanced quote
+            f'git commit -m "x $(date)" && {PUSH} origin feature/x "',
+            f'echo "$(date)"; {PUSH} origin feature/x; echo "',
+        ):
+            assert "rule=git-publish-" in (is_denied(cmd) or ""), cmd
+
+    def test_other_expansions_outside_the_fresh_body_keep_mains_answer(
+        self, captured_sel_events, monkeypatch
+    ) -> None:
+        """The fresh reading applies only when the line outside its fresh bodies is
+        plain. With any other expansion or substitution there, the answer is the
+        same with and without the fresh reading, so it is main's answer."""
+        from kiro_crew.security import push_floor_quoted_body
+        from kiro_crew.security.push_floor_quoted_body import _plain_line_split
+
+        others = (
+            "$x",
+            "${x}",
+            "$((1))",
+            "$'a'",
+            "`date`",
+            "<(date)",
+            ">(cat)",
+            "$(date)",
+            "'a'",
+            "\\a",
+            "{a,b}",
+            "~",
+            "*",
+            "a?",
+            "[a]",
+            "!!",
+            "# c",
+            "@a",
+            "%a%",
+            "^a",
+            "a,b",
+            "| cat",
+            "< f",
+            "> f",
+            "(true)",
+            "\u2019",
+            "\t",
+        )
+        lines = []
+        for other in others:
+            for target in ("feature/x", "main", "ma${x}in"):
+                lines += [
+                    f'echo "$(date)" {other}; {PUSH} origin {target}',
+                    f'echo {other} "$(date)" && {PUSH} origin {target}',
+                    f'git commit -m "x $(date)" && {PUSH} origin {target} {other}',
+                ]
+        # A body may hold only letters, digits, spaces and ``_ . , : / + % = -``, and
+        # no ``case``: one line per kind of character outside that list.
+        for inside in (*"'\"\\$`();&|<>{}[]*?!#~@^\t\u2019\n", " case "):
+            for target in ("feature/x", "main"):
+                lines.append(f'echo "$(echo a{inside}b)"; {PUSH} origin {target}')
+        # Double quotes that do not balance outside the bodies leave a command unread.
+        for target in ("feature/x", "main"):
+            lines += [
+                f'echo "$(date)"; {PUSH} origin {target}; echo "',
+                f'echo "$(date)" "; {PUSH} origin {target}',
+                f'git commit -m "x $(date)" " && {PUSH} origin {target}',
+            ]
+        for line in lines:
+            assert _plain_line_split(line) is None, line
+        with_fresh = [is_denied(line) for line in lines]
+        monkeypatch.setattr(push_floor_quoted_body, "_plain_line_split", lambda text: None)
+        assert [is_denied(line) for line in lines] == with_fresh
+        for plain in (
+            f'git commit -m "x $(date)" && {PUSH} origin feature/x',
+            f'echo "$(date)"; {PUSH} origin feature/x',
+        ):
+            assert _plain_line_split(plain) is not None, plain
+
+    def test_the_fresh_reading_keeps_the_first_readings_gated_tags(
+        self, captured_sel_events, monkeypatch
+    ) -> None:
+        """The fresh reading decides only the ungated tag: even when it finds no
+        push at all, a protected push the first reading found stays refused."""
+        from kiro_crew.security import push_floor_quoted_body
+
+        monkeypatch.setattr(push_floor_quoted_body, "_plain_line_split", lambda text: [])
+        denial = is_denied(f'echo "$(date)"; {PUSH} origin main') or ""
+        assert "git-publish-push-protected-branch-name" in denial, denial
+
     def test_an_unquoted_expansion_before_the_subcommand_is_unverifiable(
         self, captured_sel_events, monkeypatch
     ) -> None:

@@ -564,6 +564,27 @@ class TestMirrorBackfillFidelity:
         assert transport.send_message.await_count == 0, "nothing may be announced"
 
     @pytest.mark.asyncio
+    async def test_a_claim_whose_sync_fails_leaves_no_live_binding(self, tmp_path, monkeypatch):
+        """The claim is written without a disk sync; the flush after it can still fail."""
+        state = _prep(tmp_path, monkeypatch)
+        transport = _fake_transport("telegram", session_resume=True)
+        state.register_channel_transport(transport)
+        monkeypatch.setattr(
+            state.sessions, "aflush", AsyncMock(side_effect=OSError("disk full")), raising=False
+        )
+
+        async with TestClient(TestServer(_make_mirror_app(state))) as client:
+            resp = await client.post(
+                "/api/chat/slots/s1/mirror-link",
+                json={"channel_type": "telegram", "target_id": "user:123"},
+            )
+            assert resp.status == 502
+            assert (await resp.json())["code"] == "channel_link_failed"
+
+        assert state.sessions.get_mirror_link("dashboard:s1") is None
+        assert transport.send_message.await_count == 0, "nothing may be announced"
+
+    @pytest.mark.asyncio
     async def test_a_refused_claim_does_not_withdraw_the_opt_out(self, tmp_path, monkeypatch):
         """A conflict must leave no trace, including the standing mirror refusal.
 

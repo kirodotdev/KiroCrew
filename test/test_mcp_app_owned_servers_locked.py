@@ -446,14 +446,8 @@ async def test_app_owned_mcp_keys_are_read_from_manifests(
     )
     rival = SimpleNamespace(mcpServers={"@scope/pkg": {"command": "z"}})
     monkeypatch.setattr(
-        "kiro_crew.apps.manager.list_apps",
-        lambda: [
-            {"name": _APP},
-            {"name": "rival"},
-            {"name": "murky"},
-            {"name": "broken"},
-            {"noname": True},
-        ],
+        "kiro_crew.apps.manager.installed_app_names",
+        lambda: [_APP, "rival", "murky", "broken"],
         raising=False,
     )
     states = {_APP: True, "rival": False, "murky": None, "broken": True}
@@ -505,7 +499,7 @@ def test_an_app_server_comes_back_after_a_purge_and_a_rebuild(
         },
         backend=SimpleNamespace(entryPoint=""),
     )
-    monkeypatch.setattr("kiro_crew.apps.manager.list_apps", lambda: [{"name": _APP}], raising=False)
+    monkeypatch.setattr("kiro_crew.apps.manager.installed_app_names", lambda: [_APP], raising=False)
     monkeypatch.setattr("kiro_crew.apps.manager.is_app_enabled", lambda n: True, raising=False)
     monkeypatch.setattr("kiro_crew.apps.manager.app_enabled_state", lambda n: True, raising=False)
     monkeypatch.setattr(

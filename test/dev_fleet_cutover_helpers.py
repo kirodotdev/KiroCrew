@@ -47,8 +47,10 @@ def _reset_make_live_committed_latch():
     In-process pytest would leak that latched state into later tests, so reset
     it around every test to mirror a fresh gateway process."""
     cutover_mod._MAKE_LIVE_COMMITTED = False
+    cutover_mod._RESTORE_RESTART_PENDING = False
     yield
     cutover_mod._MAKE_LIVE_COMMITTED = False
+    cutover_mod._RESTORE_RESTART_PENDING = False
 
 
 def _target_check(*known: Path):

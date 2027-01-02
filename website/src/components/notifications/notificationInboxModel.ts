@@ -17,13 +17,15 @@
  *    setting was off, is never listed (`noteShown`).
  */
 import type { ChatSlot, Notification } from '../../types'
-import { decidedInItsChat, offeredReplyOptions, slotKey, type AttentionItem } from '../../pages/chat/command-center/model'
+import { addOnce, decidedInItsChat, offeredReplyOptions, sameAsk, slotKey, type AttentionItem } from '../../pages/chat/command-center/model'
 import { rowPhase } from '../../store/notificationsSlice'
 import { isLiveApprovalRow, isWaitingNote } from './notificationInboxCount'
 import { parseTs } from './notifMeta'
+import { crewWaiters, waitNames } from './inboxBriefModel'
 import { memberSlugOfSlot } from '../../hooks/unreadOnAttention'
 import { mateRootOf } from '../../lib/crewMode'
 import { noteMember, type NoteMember } from './CrewmateNoteFace'
+import type { RemoteInboxItem } from './remoteInboxModel'
 
 type Marks = Parameters<typeof rowPhase>[0]
 
@@ -37,12 +39,16 @@ export type InboxItem =
       noteTs: readonly string[] }
   | { id: string; kind: 'approval_row'; at: number | null; slot?: string; bot?: NoteMember; note: Notification }
   | { id: string; kind: 'note'; at: number | null; slot?: string; bot?: NoteMember; note: Notification }
+  /** One of another crew's own waits, answered over there (`remoteInboxModel.ts`). */
+  | RemoteInboxItem
 
 export interface InboxSources {
   attention: readonly AttentionItem[]
   notes: readonly Notification[]
   marks: Marks
   slots: readonly ChatSlot[]
+  /** The waits taken off the list without an answer (`waitNames`). */
+  dismissed?: readonly string[]
 }
 
 /** The Bot whose thread *slot* is, or whose thread dispatched it (`mate_root`),
@@ -68,8 +74,13 @@ function epochMs(value: unknown): number | null {
 /** When an attention item started waiting, as far as its source says. A
  *  question and a coordinator approval carry their own time; an item built from
  *  the slot list carries the slot's (its `[OPTIONS:]` reply, else its last
- *  activity, which is when the turn stopped to wait). */
-function attentionAt(item: AttentionItem, slot: ChatSlot | undefined): number | null {
+ *  activity, which is when the turn stopped to wait). A worker group carries its
+ *  oldest counted worker's activity, else its settled turn stamp (`last_turn_ts`). */
+function attentionAt(item: AttentionItem, slot: ChatSlot | undefined, slots: readonly ChatSlot[]): number | null {
+  if (item.crewCount !== undefined) {
+    const times = crewWaiters(item.slot, slots).map(w => epochMs(w.last_activity_ts || w.last_turn_ts)).filter((at): at is number => at !== null)
+    return times.length ? Math.min(...times) : null
+  }
   const own = (item.approval as { ts?: unknown } | undefined)?.ts ?? (item.question as { ts?: unknown } | undefined)?.ts
   if (own !== undefined) return epochMs(own)
   if (item.question?.followUp && slot?.options_ts) return epochMs(slot.options_ts)
@@ -120,7 +131,7 @@ export function mirrorsChatWait(n: Notification, slot: string): boolean {
  */
 /** Whether Do Not Disturb or a mute silenced *item*'s note: the sheet lists it under
  *  Show muted, and nothing counts it. */
-export const isMutedItem = (item: InboxItem): boolean => item.kind === 'note' && !!item.note.silenced
+export const isMutedItem = (item: InboxItem): boolean => item.kind === 'remote' ? item.remote.silenced : item.kind === 'note' && !!item.note.silenced
 
 /** How many items count as waiting: every item but a muted one (`isMutedItem`). The
  *  bell's badge and the sheet's own count read this one rule. */
@@ -130,29 +141,34 @@ export function waitingItemCount(items: readonly InboxItem[]): number {
 
 /** The attention items as the bell lists them: an approval only its chat decides
  *  (`decidedInItsChat`) becomes that chat's one Open chat item, the item the Command
- *  Center gives a deny-rule override. The Command Center itself keeps its buttons. */
-function bellAttention(attention: readonly AttentionItem[]): AttentionItem[] {
-  const seen = new Set<string>()
-  return attention
-    .map(item => item.kind === 'approval' && item.approval && decidedInItsChat(item.approval, item.slot)
-      // A Crew Mode worker's keeps its conductor (`crewCard`), whose chat holds the card.
-      ? { id: `session-approval:${item.slot}`, slot: item.slot, kind: item.kind, approvalMode: item.approvalMode, ...(item.crewCard ? { crewCard: item.crewCard } : {}) }
-      : item)
-    .filter(item => !seen.has(item.id) && !!seen.add(item.id))
+ *  Center gives a deny-rule override. The Command Center itself keeps its buttons. A
+ *  conductor's item counts its `crewWaiters`, and goes when it has none. */
+function bellAttention(attention: readonly AttentionItem[], slots: readonly ChatSlot[]): AttentionItem[] {
+  const out: AttentionItem[] = []
+  for (const item of attention) if (item.crewCount !== undefined) {
+    const crewCount = crewWaiters(item.slot, slots).length
+    if (crewCount) out.push({ ...item, crewCount })
+  } else addOnce(out, item.kind === 'approval' && item.approval && decidedInItsChat(item.approval, item.slot)
+    // A Crew Mode worker's keeps its conductor (`crewCard`), whose chat holds the card.
+    ? { id: `session-approval:${item.slot}`, slot: item.slot, kind: item.kind, approvalMode: item.approvalMode, safety_flagged: item.approval.safety_flagged, ...(item.crewCard ? { crewCard: item.crewCard } : {}) }
+    : item)
+  return out
 }
 
-export function buildInboxItems({ attention, notes, marks, slots }: InboxSources): InboxItem[] {
+export function buildInboxItems({ attention, notes, marks, slots, dismissed = [] }: InboxSources): InboxItem[] {
+  const gone = new Set(dismissed)
   const slotByKey = new Map(slots.map(s => [s.key, s]))
   const out: InboxItem[] = []
-  const attentionItems = bellAttention(attention).map(item => ({
+  const attentionItems = bellAttention(attention, slots).map(item => ({
     id: item.id, kind: 'attention' as const, slot: item.slot, attention: item, bot: botOfSlot(item.slot, slotByKey),
-    at: attentionAt(item, slotByKey.get(item.slot)), noteTs: [] as string[],
+    at: attentionAt(item, slotByKey.get(item.slot), slots), noteTs: [] as string[],
   }))
   out.push(...attentionItems)
   // A wait only the chat can answer (a change card, a guide offer, a browser ask,
   // an MCP elicitation: `needs_full_chat`) has no attention row of its own, so it is
   // listed here with Open chat, as the gateway's route lists it (`chat:<slot>`).
-  const covered = new Set(attentionItems.map(a => a.slot))
+  // A question of the work ledger is another wait: answering it leaves the chat's own.
+  const covered = new Set(attentionItems.filter(a => a.attention.crewCount === undefined && !a.attention.question?.ledger_ask).map(a => a.slot))
   for (const s of slots) {
     if (!s.needs_full_chat || covered.has(s.key)) continue
     const attention: AttentionItem = { id: `full-chat:${s.key}`, slot: s.key, kind: 'open_session' }
@@ -173,7 +189,9 @@ export function buildInboxItems({ attention, notes, marks, slots }: InboxSources
       // item leaves. Any other note is another wait and stays an item of its own.
       const chatRow = n.slot ? slotByKey.get(slotKey(n.slot)) : undefined
       if (chatRow && sameWait(n, chatRow)) {
-        const live = attentionItems.find(a => a.attention.question?.followUp && a.slot === chatRow.key)
+        const live = attentionItems.find(a => a.slot === chatRow.key && a.attention.question && (a.attention.question.followUp
+          // The reply passes on a question of the work ledger, which is the item then.
+          || (a.attention.question.ledger_ask && sameAsk(a.attention.question, offeredReplyOptions({ ...chatRow, queue_depth: 0 })))))
         if (live) { live.noteTs.push(n.ts); continue }
         // With a message queued the chat offers no choice, for that message may be the
         // answer, so its note is no wait of its own either, as the route reads it.
@@ -187,7 +205,9 @@ export function buildInboxItems({ attention, notes, marks, slots }: InboxSources
       out.push({ id: `note:${n.ts}`, kind: 'note', at: epochMs(n.ts), slot: n.slot || undefined, bot: noteMember(n) ?? (isAppNote(n) ? undefined : botOfSlot(n.slot, slotByKey)), note: n })
     }
   }
+  // Left out last, so a note folded into a dismissed wait goes with it.
   return out
+    .filter(item => !gone.size || !waitNames(item, slotByKey).every(name => gone.has(name)))
     .map((item, index) => ({ item, index }))
     .sort((a, b) => a.item.at === null || b.item.at === null
       ? (a.item.at === null ? 1 : 0) - (b.item.at === null ? 1 : 0) || a.index - b.index
@@ -197,5 +217,5 @@ export function buildInboxItems({ attention, notes, marks, slots }: InboxSources
 
 /** The inbox row a note opened from the banner or the approval toast stands for. */
 export function inboxItemForNote(items: readonly InboxItem[], ts: string): InboxItem | undefined {
-  return items.find(item => item.kind === 'attention' ? item.noteTs.includes(ts) : item.note.ts === ts)
+  return items.find(item => item.kind === 'remote' ? false : item.kind === 'attention' ? item.noteTs.includes(ts) : item.note.ts === ts)
 }

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { userPinchScale } from '../utils/viewportScale'
 
 /**
  * The VISUAL viewport -- the part of the window the user can actually see.
@@ -31,8 +32,8 @@ export interface VisualViewport {
  * margin keeps a scale that rounds a hair over 1 from counting as zoomed.
  */
 export function pinchZoomed(): boolean {
-  const scale = typeof window !== 'undefined' ? window.visualViewport?.scale : undefined
-  return typeof scale === 'number' && scale > 1.01
+  // Relative to Zoom Level's page scale on a touch browser, which is not a pinch.
+  return userPinchScale() > 1.01
 }
 
 const read = (): VisualViewport => {
@@ -43,10 +44,17 @@ const read = (): VisualViewport => {
   return { height: vv.height, offsetTop: vv.offsetTop }
 }
 
-export function useVisualViewport(): VisualViewport {
+export function useVisualViewport(watch = true): VisualViewport {
   const [box, setBox] = useState<VisualViewport>(read)
+  // Off, nothing is drawn again for a keyboard. Turned on, it starts from what is seen now.
+  const [watched, setWatched] = useState(watch)
+  if (watched !== watch) {
+    setWatched(watch)
+    if (watch) setBox(read())
+  }
 
   useEffect(() => {
+    if (!watch) return
     const vv = window.visualViewport
     // `scroll` matters as much as `resize`: iOS keeps the height and moves the
     // origin when it scrolls the focused input into view.
@@ -72,7 +80,7 @@ export function useVisualViewport(): VisualViewport {
       }
       window.removeEventListener('resize', onChange)
     }
-  }, [])
+  }, [watch])
 
   return box
 }

@@ -415,6 +415,12 @@ def init(self: VectorMemoryStore) -> None:
             self._episodic_scoring_refused = None
             self._semantic_scoring = None
             self._semantic_scoring_refused = None
+            # The lesson candidate index is current by the same token. Imported
+            # here: it loads the lesson runtime, which importing this module alone
+            # leaves out.
+            from kiro_crew.vector_memory_runtime import lesson_candidates
+
+            lesson_candidates.drop(self)
             # The row counts' token is per-connection too (see close()).
             self._connection_generation += 1
             self._count_cache = {}
@@ -428,7 +434,10 @@ def init(self: VectorMemoryStore) -> None:
         with self._db_lock:
             row = self.db.execute("PRAGMA journal_mode").fetchone()
             main = self.db.execute("PRAGMA database_list").fetchone()
-        in_wal = row is not None and str(row[0]).lower() == "wal"
+            in_wal = row is not None and str(row[0]).lower() == "wal"
+            if not in_wal:
+                # That one connection serves every read, so it keeps what it read.
+                sqlite_wal.widen_page_cache_on_network(self.db)
         # SQLite names the -wal and -shm after the path it opened, which database_list gives.
         opened = str(main[2]) if in_wal and main is not None and main[2] else ""
         self._wal_files = (opened, sqlite_wal.wal_files_on_disk(opened)) if opened else None
@@ -766,6 +775,10 @@ def close(self: VectorMemoryStore) -> None:
             # must not survive a connection swap.
             self._semantic_scoring = None
             self._semantic_scoring_refused = None
+            # And for the lesson candidate index, which a later init() would find.
+            from kiro_crew.vector_memory_runtime import lesson_candidates
+
+            lesson_candidates.drop(self)
             # Same reason for the row counts: a reopened (or restored) file starts
             # its change counters again, so an old token could match it.
             self._connection_generation += 1

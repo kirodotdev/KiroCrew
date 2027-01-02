@@ -12,6 +12,7 @@ import json
 import logging
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 from mcp_discovery_helpers import (  # noqa: F401 -- the autouse fixture registers by import
@@ -30,6 +31,7 @@ from kiro_crew.mcp_discovery import (
     list_servers,
     probe_metadata,
 )
+from kiro_crew.mcp_discovery_probe_state import _probe_keys
 
 
 class TestProbeCache:
@@ -276,6 +278,56 @@ class TestProbeCache:
         status, tools, _error, _at, _mode = _get_cached("remote", _probe_identity(moved))
         assert status == "unknown"
         assert tools == []
+
+    @pytest.mark.parametrize("kind", ["remote", "local"])
+    def test_a_status_belongs_to_the_key_it_was_read_with(self, kind) -> None:
+        """The tools outlive a new key; "connected" and "refused the key" do not."""
+
+        def server(key: str, **answer: Any) -> McpServerInfo:
+            if kind == "remote":
+                sent: dict[str, Any] = {"url": "https://a.example/mcp", "headers": {"X-Key": key}}
+            else:
+                sent = {"command": "bin", "env": {"OAUTH_CLIENT_SECRET": key}}
+            return McpServerInfo(name="srv", **sent, **answer)
+
+        _cache_probe(server("good", status="ok", tools=["a"]))
+        same, other = server("good"), server("wrong")
+
+        assert cached_probe_is_current(same, status=True)
+        assert not cached_probe_is_current(other, status=True)
+        assert cached_probe_is_current(other)
+        for row, want in ((same, "ok"), (other, "outdated")):
+            status, tools, *_ = _get_cached("srv", _probe_identity(row), _probe_keys(row))
+            assert (status, tools) == (want, ["a"])
+
+    def test_a_check_that_began_before_an_edit_does_not_replace_the_one_after(self) -> None:
+        """A round reads every setup first and ends with its slowest server, so what the
+        old key got can arrive after the answer to the new one."""
+
+        def server(key: str) -> McpServerInfo:
+            return McpServerInfo(
+                name="srv", url="https://a.example/mcp", headers={"Authorization": key}
+            )
+
+        in_round, after_edit = server("wrong"), server("good")
+        after_edit.status, after_edit.tools = "ok", ["a"]
+        _cache_probe(after_edit)
+        in_round.status, in_round.error = "error", "HTTP 401"
+        _cache_probe(in_round)
+        assert _get_cached("srv")[0] == "ok"
+
+        # The same setup answers for itself whenever it was read.
+        late, between, newer = server("good"), server("wrong"), server("good")
+        newer.status = "ok"
+        _cache_probe(newer)
+        late.status, late.error = "error", "HTTP 503"
+        _cache_probe(late)
+        assert _get_cached("srv")[2] == "HTTP 503"
+
+        # Its older read does not reopen the door to a key read before the newest one.
+        between.status, between.error = "error", "HTTP 401"
+        _cache_probe(between)
+        assert _get_cached("srv")[2] == "HTTP 503"
 
     def test_identity_excludes_scrubbed_secret_env_values(self) -> None:
         """Rotating a SCRUBBED secret must not invalidate an identical target.
@@ -673,13 +725,13 @@ class TestProbeIdentityWiring:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("list_status", "list_headers"),
-        [(401, {}), (403, {"WWW-Authenticate": 'Bearer realm="mcp"'})],
-        ids=["401", "403-challenge"],
+        [(401, {}), (403, {"WWW-Authenticate": 'Bearer realm="mcp"'}), (429, {}), (500, {})],
+        ids=["401", "403-challenge", "429", "500"],
     )
-    async def test_a_refused_crew_grant_reaches_a_row_whose_anonymous_tools_list_answers_401(
+    async def test_a_refused_crew_grant_reaches_a_row_whose_anonymous_tools_list_fails(
         self, tmp_path, monkeypatch, list_status, list_headers
     ) -> None:
-        """Anonymous initialize passes and anonymous tools/list asks for authorization.
+        """Anonymous initialize passes and anonymous tools/list is refused, for any reason.
 
         The row is an error, and it still carries the Crew custody and the
         proxy's refusal, so the table offers Sign in again next to the error.
@@ -716,6 +768,60 @@ class TestProbeIdentityWiring:
         assert probed["error"] == f"tools/list: HTTP {list_status}"
         assert probed["authCrewHeld"] is True and probed["authGrantRefused"] is True
         runtime.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "answer", [429, 401, TimeoutError()], ids=["429", "bare-401", "timeout"]
+    )
+    async def test_a_refused_crew_grant_reaches_a_row_whose_anonymous_initialize_fails(
+        self, tmp_path, monkeypatch, answer
+    ) -> None:
+        """The refusal is the proxy's record, so no anonymous answer hides it."""
+        from unittest.mock import AsyncMock, MagicMock, patch
+
+        import kiro_crew.config.loader as loader
+        from kiro_crew import mcp_discovery_remote
+        from kiro_crew.connections import crew_oauth
+        from kiro_crew.connections.owner_servers import CONFIG_ROOT_KEY, CONFIG_SERVERS_KEY
+        from kiro_crew.dashboard import connect_card_raise
+        from kiro_crew.mcp_discovery import _probe_remote
+
+        url = "https://mcp.acme.example/mcp"
+        self._configure(tmp_path, monkeypatch, {"url": url}, "srv")
+        config = {CONFIG_ROOT_KEY: {CONFIG_SERVERS_KEY: {"srv": {"url": url}}}}
+        monkeypatch.setattr(loader, "read_config_for_update", lambda: config)
+        key = crew_oauth.custom_key("srv", url)
+        monkeypatch.setattr(crew_oauth, "holds_grant", lambda slug: slug == key)
+        monkeypatch.setattr(crew_oauth, "enabled", lambda: True)
+        monkeypatch.setattr(crew_oauth, "_chat_backend", lambda: "kas")
+        # The server publishes nothing a sign-in could start from.
+        no_metadata = AsyncMock(return_value=False)
+        monkeypatch.setattr(mcp_discovery_remote, "advertises_protected_resource", no_metadata)
+        monkeypatch.setattr(connect_card_raise, "grant_revision", {key: "rev-1"}.get)
+        monkeypatch.setattr(connect_card_raise, "_dead", {})
+        assert connect_card_raise.note_dead_grant(key, "rev-1") is True
+
+        session = MagicMock()
+        session.__aenter__ = AsyncMock(return_value=session)
+        session.__aexit__ = AsyncMock(return_value=False)
+        if isinstance(answer, int):
+            resp = MagicMock(status=answer, headers={})
+            resp.__aenter__ = AsyncMock(return_value=resp)
+            resp.__aexit__ = AsyncMock(return_value=False)
+            session.post = MagicMock(return_value=resp)
+        else:
+            session.post = MagicMock(side_effect=answer)
+        with patch("kiro_crew.mcp_discovery.aiohttp.ClientSession", return_value=session):
+            probed = (await _probe_remote(list_servers()[0])).to_dict()
+        assert probed["status"] == ("needs_auth" if answer == 401 else "error")
+        assert probed["authCrewHeld"] is True and probed["authGrantRefused"] is True
+        row = list_servers()[0].to_dict()
+        assert row["authCrewHeld"] is True and row["authGrantRefused"] is True
+        # After a restart a quarantined row has no probe to tell, and is not probed.
+        monkeypatch.setattr(connect_card_raise, "_dead", {})
+        monkeypatch.setattr("kiro_crew.mcp_discovery.probe_metadata", lambda name: None)
+        row = list_servers()[0].to_dict()
+        assert row["authCrewHeld"] is True and row["authGrantRefused"] is True
 
     @pytest.mark.asyncio
     async def test_a_custody_read_that_raises_keeps_a_healthy_probe_ok(

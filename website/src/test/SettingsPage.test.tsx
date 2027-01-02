@@ -18,7 +18,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 // Kiro account is the first tab, so an address with no tab of its own lands there.
 vi.mock('../pages/developer/KiroAccountPanel', () => ({ KiroAccountPanel: () => <div data-testid="kiro-account-panel" /> }))
 vi.mock('../pages/settings/GeneralSettings', () => ({ GeneralSettings: () => <div data-testid="general-settings" /> }))
-vi.mock('../pages/settings/ImportPanel', () => ({ ImportPanel: () => null }))
+vi.mock('../pages/settings/ImportPanel', () => ({ ImportPanel: () => <div data-testid="import-panel" /> }))
 vi.mock('../pages/settings/MemoryPanel', () => ({ MemoryPanel: () => <div data-testid="memory-panel" /> }))
 vi.mock('../pages/settings/ChatPanel', () => ({ ChatPanel: () => <div data-testid="chat-panel" /> }))
 vi.mock('../pages/settings/DisplayPanel', () => ({ DisplayPanel: () => <div data-testid="display-panel" /> }))
@@ -82,13 +82,12 @@ if (!window.matchMedia) {
 }
 
 import SettingsPage from '../pages/SettingsPage'
-import { PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_WEBHOOKS, setPreviewFlag } from '../utils/previewFlags'
+import { PREVIEW_SESSION_ENVIRONMENTS, setPreviewFlag } from '../utils/previewFlags'
 import { SETTINGS_REGISTRY } from '../components/commandPalette/settingsRegistry.gen'
 
-// The Webhooks tab is preview-gated and the gate reads real localStorage, so a
+// The Session Environments tab is preview-gated and the gate reads real localStorage, so a
 // flag left set by one test would decide another test's roster.
 beforeEach(() => {
-  localStorage.removeItem(PREVIEW_WEBHOOKS)
   localStorage.removeItem(PREVIEW_SESSION_ENVIRONMENTS)
 })
 
@@ -209,20 +208,10 @@ describe('SettingsPage tabs', () => {
     expect((await screen.findByTestId('browser-panel', {}, { timeout: 5000 })).parentElement!.className).toContain('pb-8')
   })
 
-  it('hides the Webhooks tab while its preview flag is off', () => {
-    // Inbound webhooks is preview-gated AND `hiddenFromNav`, so this tab is its
-    // only advertised home. The rail and palette apply the gate via
-    // `getAdvertisedSurfaces()`, which never sees a hiddenFromNav surface — so
-    // without the gate here an unreleased page would be listed for everyone.
-    localStorage.removeItem(PREVIEW_WEBHOOKS)
-    renderAt('/settings')
-    expect(screen.queryByText('Webhooks')).not.toBeInTheDocument()
-  })
-
-  it('lists the Webhooks tab once its preview flag is on', () => {
-    localStorage.setItem(PREVIEW_WEBHOOKS, '1')
-    renderAt('/settings')
-    expect(screen.getByText('Webhooks')).toBeInTheDocument()
+  it('lists the Webhooks tab and renders its panel, with no switch to turn on first', () => {
+    renderAt('/settings/webhooks')
+    expect(screen.getAllByText('Webhooks').length).toBeGreaterThan(0)
+    expect(screen.getByTestId('webhooks-panel')).toBeInTheDocument()
   })
 
   it('lists the Computer Use tab', () => {
@@ -276,6 +265,13 @@ describe('SettingsPage tabs', () => {
   it('sends an old bare ?view=memory link to Settings > Memory', () => {
     renderAt('/settings?view=memory&store=team&focus=lessons')
     expect(screen.getByTestId('loc').textContent).toBe('/settings/memory?store=team&focus=lessons')
+  })
+
+  it('draws the guide link of General at the foot of the page', () => {
+    renderAt('/settings/general')
+    const link = screen.getByRole('link', { name: 'Learn more' })
+    expect(link).toHaveAttribute('href', expect.stringMatching(/\/docs\/dashboard\.md#general$/))
+    expect(screen.getByTestId('import-panel').compareDocumentPosition(link)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
   })
 
   it('drops the memory store and focus when the rail picks another tab', () => {

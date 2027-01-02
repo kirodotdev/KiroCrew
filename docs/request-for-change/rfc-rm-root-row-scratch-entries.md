@@ -1,5 +1,6 @@
 ---
 title: "The rm root row stops refusing a plain rm of named /tmp entries"
+summary: "Records the repository owner's decision of 2026-11-12 that `local-destructive-rm-rf-root` stops refusing a plain `rm` of named entries directly under `/tmp`. Built in [#36536](https://github.com/kirodotdev/KiroCrew/pull/36536) (`security/rm_floor.py`, `security/deny_gate.py`). Re-audited 2026-11-20 against `0c5d8bd5f3`. Section 6 records the maintainer decision on [#19473](https://github.com/kirodotdev/KiroCrew/issues/19473) that extends it to `/var/tmp` and `~/.cache` for both rm rows."
 status: implemented
 author: kirocrew agent session, directed by the repository owner
 created: 2026-11-13

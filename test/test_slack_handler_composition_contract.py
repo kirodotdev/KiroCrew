@@ -270,8 +270,12 @@ _SPLIT_HELPERS: dict[str, str] = {
 #: stores with the sender's id on the row), and ``bool`` from ``_safe_update`` (a
 #: stopped wake turn's posted reply stays at the last edit that reached Slack), and the
 #: keyword-only ``offer_trust`` on ``post_linked_approval`` and ``_build_approval_blocks``
-#: (a card whose Approve covers the session has no Trust button).
-_BASE_SHAPE_DIGEST = "b3a196054ae54ab5788e95634bd63e29025740d7c7d89a4b4ecd96d029b5d90f"
+#: (a card whose Approve covers the session has no Trust button), and the keyword-only
+#: ``withdrawn`` on ``post_linked_approval`` (a card that waits out a 429 is not posted
+#: once its thread is not to be asked any more), and ``stopped`` on ``_request_approval``
+#: (the native turn's same wait ends at a Stop), and the keyword-only ``reject_kwargs`` on
+#: ``_reject_orphaned_tool`` (the host's reason for a call it answers itself).
+_BASE_SHAPE_DIGEST = "30d67549dc9212780c8e2be42b1d9c29786b3c21bdf6467130e36cd4194cf835"
 
 #: Definitions that stay in the facade file, each because a repository guard, a
 #: contract or the import-time body reads it there. The reason per entry is in
@@ -605,11 +609,11 @@ def test_a_patch_of_the_facade_reaches_an_owner_function() -> None:
         mp.setattr(handler, "_owner_id", "UPATCHED")
         assert handler.is_allowed_user("UPATCHED") is True
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(handler, "redact_credentials", lambda text: ("<scrubbed>", []))
+        mp.setattr(handler, "redact_credentials", lambda text: ("[scrubbed]", []))
         blocks = handler._build_approval_blocks(
             SimpleNamespace(request_id=1, title="t", tool_input="", tool_purpose="")
         )
-        assert "<scrubbed>" in json.dumps(blocks)
+        assert "[scrubbed]" in json.dumps(blocks)
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(handler, "is_yolo_mode", lambda: True)
         assert handler.is_yolo_mode() is True

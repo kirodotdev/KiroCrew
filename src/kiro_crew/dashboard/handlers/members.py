@@ -110,6 +110,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _absence_is_confirmed,
         _as_epoch,
         _build_roster,
+        _last_build,
+        _live_fields,
         _live_slot_has_person_rows,
         _live_slot_has_rows,
         _logged_slugs,
@@ -139,12 +141,17 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         api_member_soul_put,
     )
     from kiro_crew.dashboard.handlers.members_thread import (  # noqa: F401
+        _FIRST_OPEN_LOCKS,
         _bind_member_workspace,
         _bind_thread,
+        _first_open_lock,
         _guard_and_pin_private_store,
         _member_thread_slot,
         _member_workspace_project,
+        _open_thread,
         _seed_member_approval,
+        _thread_busy,
+        _thread_open,
         api_member_thread,
         open_member_thread,
         retire_stale_member_slot,
@@ -177,7 +184,11 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.config.sections import (  # noqa: F401
         MEMBER_APPROVAL_MODE_UNSET_EFFECTIVE,
     )
-    from kiro_crew.dashboard import members_roster_agent, members_roster_goals  # noqa: F401
+    from kiro_crew.dashboard import (  # noqa: F401
+        members_roster_agent,
+        members_roster_goals,
+        members_roster_last,
+    )
     from kiro_crew.dashboard.chat_persistence import (  # noqa: F401
         pin_private_agent_store,
         rehydrate_slot_from_history_async,
@@ -187,6 +198,9 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.dashboard.conditional_get import (  # noqa: F401
         conditional_json_response,
+    )
+    from kiro_crew.dashboard.crew_api_owner_remote import (  # noqa: F401
+        admitted,
     )
     from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
         require_owner_dashboard_request,

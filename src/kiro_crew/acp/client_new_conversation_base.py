@@ -59,6 +59,9 @@ async def new_conversation(self: AcpClient) -> None:
             f"the {backend!r} backend has no fresh-conversation reset on its live "
             "process; it is reset by kill and respawn"
         )
+    from kiro_crew.ssh_auth_sock_consent import refuse_outdated_coder_env
+
+    await refuse_outdated_coder_env(self)
     old_sid = self._session_id
     if not self.is_ready or not old_sid or not self._turn_done.is_set():
         raise AcpError("no idle session to replace")

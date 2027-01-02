@@ -6,14 +6,22 @@ coalesced slot list as one of two frames:
 - ``{"type": "slots", "data": [...], <envelope>, "slotsSeq": N}``: the full list,
   exactly the frame a legacy socket of the same audience gets plus its sequence
   number. Sent when the socket holds no base (just connected, or asked to
-  resync), when the list gained or reordered a row, when an envelope field
-  appeared or went away, and when the delta would be over half the full frame.
+  resync), when the list reordered a row or gained one anywhere but at its end,
+  and when the delta, less the rows gained, would be over half the full frame.
 - ``{"type": "slots_diff", "data": {"base", "rows", "removed", "envelope",
   "seq"}}``: what changed since list ``base``. A ``rows`` entry is
   ``{"key", "row": {...}}``, the whole changed row. ``removed`` names rows that
   left, ``envelope`` the envelope fields whose value moved. A list where nothing
   changed is still sent, as an empty delta, because the client runs its per-list
   reconciles on every list it receives.
+
+A tab that also declares ``slot_diff.2`` (``SLOT_DIFF_ADDED_WS_FLAG``) takes two more
+fields in a ``slots_diff``: ``added``, the rows the list gained at its end, in order
+and shaped like ``rows``, and ``envelopeGone``, the envelope fields that went away. Each
+is in the frame only when it names something. They are what a startup restore sends:
+batches of chats at the end of the list, then the fields that said the list was partial
+going away. A socket with ``slot_diff.1`` alone is sent the full list for those, and for
+an envelope field that appears.
 
 The client rebuilds the list from the last one it received: unchanged rows as they
 were, a changed row as given. That is the list the full frame would have carried,
@@ -48,7 +56,11 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
-from kiro_crew.dashboard.websocket_hub import SLOT_DIFF_SEQ_KEY, SLOT_DIFF_WS_FLAG
+from kiro_crew.dashboard.websocket_hub import (
+    SLOT_DIFF_ADDED_WS_FLAG,
+    SLOT_DIFF_SEQ_KEY,
+    SLOT_DIFF_WS_FLAG,
+)
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state_parts.dashboard_state import DashboardState
@@ -58,14 +70,18 @@ logger = logging.getLogger("kiro_crew.dashboard.state")
 OWNER_VIEW = "owner"
 USER_VIEW = "user"
 
-#: A delta larger than this share of the full frame is sent as the full frame.
+#: A delta larger than this share of the full frame is sent as the full frame. Rows the
+#: list gained are left out of the count: the full frame sends each of them too, and the
+#: rows the socket holds on top.
 _MAX_DIFF_SHARE = 0.5
 
 #: Why a diff socket got a full list instead of a delta, counted per socket send
 #: since the process started: ``no_base`` (the socket held no list this view's
 #: base describes: just connected, resynced, or its base was replaced),
 #: ``rows_added_or_moved``, ``envelope_keys`` (an envelope field appeared or went
-#: away) and ``over_share`` (the delta was over :data:`_MAX_DIFF_SHARE`).
+#: away) and ``over_share`` (the delta was over :data:`_MAX_DIFF_SHARE`). A
+#: ``slot_diff.2`` socket is never counted under ``envelope_keys``, and under
+#: ``rows_added_or_moved`` only for a row that moved or was added before the end.
 FULL_FRAME_REASONS: Counter[str] = Counter()
 
 #: Resyncs from one socket within :data:`_RESYNC_WINDOW_S` before one warning.
@@ -145,48 +161,77 @@ def envelope_texts_of(envelope: dict[str, Any]) -> dict[str, str]:
     return {field: json.dumps(value) for field, value in envelope.items()}
 
 
+@dataclass
+class Delta:
+    """What changed from a base list, as JSON text per row and envelope field."""
+
+    rows: list[tuple[str, str]]
+    removed: list[str]
+    envelope: list[tuple[str, str]]
+    #: Rows the list gained at its end, in order.
+    added: list[tuple[str, str]]
+    envelope_gone: list[str]
+    #: Whether an envelope field the base does not have is in ``envelope``.
+    envelope_grew: bool
+
+    def reason_against_first_form(self) -> str | None:
+        """Why a socket without ``slot_diff.2`` cannot take this, or ``None`` if it can."""
+        if self.envelope_gone or self.envelope_grew:
+            return "envelope_keys"
+        return "rows_added_or_moved" if self.added else None
+
+
 def _delta(
     base: DiffBase, keys: list[str], texts: list[str], envelope: dict[str, str]
-) -> tuple[list[tuple[str, str]], list[str], list[tuple[str, str]]] | str:
-    """``(changed rows, removed keys, moved envelope fields)`` from *base*.
-
-    Returns the :data:`FULL_FRAME_REASONS` reason instead when only a full frame
-    can say it.
-    """
-    if list(envelope) != list(base.envelope):
-        return "envelope_keys"
+) -> Delta | None:
+    """The change from *base*, or ``None`` when only a full frame can say it: a row
+    moved, or came in anywhere but at the end of the list."""
     if len(set(keys)) != len(keys):
-        return "rows_added_or_moved"
+        return None
+    held_count = len(keys)
+    while held_count and keys[held_count - 1] not in base.rows:
+        held_count -= 1
     removed: list[str] = []
     remaining = iter(base.keys)
-    for key in keys:
+    for key in keys[:held_count]:
         for held in remaining:
             if held == key:
                 break
             removed.append(held)
         else:
-            # A row the base does not hold here: added, or moved.
-            return "rows_added_or_moved"
+            return None
     removed.extend(remaining)
-    rows = [(key, text) for key, text in zip(keys, texts) if base.rows[key] != text]
-    moved = [(field, text) for field, text in envelope.items() if base.envelope[field] != text]
-    return rows, removed, moved
-
-
-def _diff_frame_text(
-    base_seq: int,
-    seq: int,
-    rows: list[tuple[str, str]],
-    removed: list[str],
-    moved: list[tuple[str, str]],
-) -> str:
-    """The ``slots_diff`` frame ``json.dumps`` would write, spliced from row texts."""
-    row_parts = ", ".join(f'{{"key": {json.dumps(key)}, "row": {text}}}' for key, text in rows)
-    env_parts = ", ".join(f"{json.dumps(field)}: {text}" for field, text in moved)
-    return (
-        f'{{"type": "slots_diff", "data": {{"base": {base_seq}, "rows": [{row_parts}], '
-        f'"removed": {json.dumps(removed)}, "envelope": {{{env_parts}}}, "seq": {seq}}}}}'
+    pairs = list(zip(keys, texts))
+    return Delta(
+        rows=[(key, text) for key, text in pairs[:held_count] if base.rows[key] != text],
+        removed=removed,
+        envelope=[
+            (field, text) for field, text in envelope.items() if base.envelope.get(field) != text
+        ],
+        added=pairs[held_count:],
+        envelope_gone=[field for field in base.envelope if field not in envelope],
+        envelope_grew=any(field not in base.envelope for field in envelope),
     )
+
+
+def _row_list_text(rows: list[tuple[str, str]]) -> str:
+    return "[" + ", ".join(f'{{"key": {json.dumps(k)}, "row": {text}}}' for k, text in rows) + "]"
+
+
+def _diff_frame_text(base_seq: int, seq: int, delta: Delta) -> tuple[str, int]:
+    """The ``slots_diff`` frame ``json.dumps`` would write, spliced from row texts, and its
+    length without the rows the list gained."""
+    env_parts = ", ".join(f"{json.dumps(field)}: {text}" for field, text in delta.envelope)
+    added = f', "added": {_row_list_text(delta.added)}' if delta.added else ""
+    more = added
+    if delta.envelope_gone:
+        more += f', "envelopeGone": {json.dumps(delta.envelope_gone)}'
+    frame = (
+        f'{{"type": "slots_diff", "data": {{"base": {base_seq}, '
+        f'"rows": {_row_list_text(delta.rows)}, "removed": {json.dumps(delta.removed)}, '
+        f'"envelope": {{{env_parts}}}{more}, "seq": {seq}}}}}'
+    )
+    return frame, len(frame) - len(added)
 
 
 def _allowed(state: "DashboardState", ws: web.WebSocketResponse, view: str, rows: object) -> bool:
@@ -231,27 +276,32 @@ def send_slot_diffs(
 
     base = bases.get(view)
     diff_msg: str | None = None
-    reason = "no_base"
+    #: Why a socket that holds the base is sent the full list, or ``None`` for the
+    #: delta: for a ``slot_diff.2`` socket, then for one without it.
+    reason: str | None = "no_base"
+    first_form_reason: str | None = "no_base"
     if base is not None:
         delta = _delta(base, keys, texts, envelope_texts)
-        if isinstance(delta, str):
-            reason = delta
+        if delta is None:
+            reason = first_form_reason = "rows_added_or_moved"
         else:
-            diff_msg = _diff_frame_text(base.seq, seq, *delta)
-            if len(diff_msg) > full_len * _MAX_DIFF_SHARE:
-                diff_msg = None
-                reason = "over_share"
+            diff_msg, resent_len = _diff_frame_text(base.seq, seq, delta)
+            reason = "over_share" if resent_len > full_len * _MAX_DIFF_SHARE else None
+            first_form_reason = delta.reason_against_first_form() or reason
 
     dead: list[web.WebSocketResponse] = []
     for ws in sockets:
         if not _allowed(state, ws, view, rows):
             continue
         held = ws.get(SLOT_DIFF_SEQ_KEY)
-        if diff_msg is not None and base is not None and held == (view, base.seq):
+        why = reason if ws.get(SLOT_DIFF_ADDED_WS_FLAG) is True else first_form_reason
+        if base is None or held != (view, base.seq):
+            why = "no_base"
+        if why is None and diff_msg is not None:
             msg = diff_msg
         else:
             msg = full_msg
-            FULL_FRAME_REASONS[reason if diff_msg is None else "no_base"] += 1
+            FULL_FRAME_REASONS[why or "no_base"] += 1
         ws[SLOT_DIFF_SEQ_KEY] = (view, seq)
         try:
             state._spawn_ws_send(ws, msg)

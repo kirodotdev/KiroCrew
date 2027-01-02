@@ -418,11 +418,17 @@ class TestScopeOwnedIsExcluded:
             {"vendor/srv": {"command": str(scope_bin)}},
             which_side_effect=lambda c, **kw: None if c == "gone-binary" else c,
         )
-        assert out["vendor-srv"]["command"] == str(scope_bin), (
+        # The agent's own declaration is its only copy, so it is kept, muted, under its
+        # name; the scope server mounts beside it under its collision key, as it does
+        # while both programs resolve.
+        assert out["vendor-srv"]["command"] == "gone-binary"
+        assert out["vendor-srv"]["x-kirocrew-missing"] is True
+        scope_owned = [e for e in out.values() if e.get("command") == str(scope_bin)]
+        assert len(scope_owned) == 1, (
             "the colliding scope entry did not supply the command, so alias matching "
             "would be over-broad -- revisit the ownership test"
         )
-        assert DERIVED_KEY not in out["vendor-srv"], (
+        assert DERIVED_KEY not in scope_owned[0], (
             "an alias-colliding scope entry that supplies the command must read as "
             "owning it, or the record would shadow a live declaration"
         )

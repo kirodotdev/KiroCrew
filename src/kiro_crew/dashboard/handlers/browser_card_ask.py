@@ -31,6 +31,11 @@ which every call reaches:
   free-text box (:data:`CHOICES_ONLY`), and
   answers ``needs_approval`` with its ``ask_id``; the ``browser`` tool parks on
   that ask and posts the call again with ``approval: <ask_id>`` once it is answered.
+  The same call posted again from the same session while its card is still open and
+  unanswered gets that card's ``ask_id`` back instead of a second card (a retry after
+  a lost reply), concurrent posts included, unless under a minute of that card's
+  window is left: the post then gets a fresh card, and the old one ends as expired
+  once the fresh one is up;
   An ``upload``, or a ``js`` in the current tab, on a person's slot also offers the
   Trust menu's site grant for the page's host (:func:`trust_label`) where the Trust menu would (:func:`_trust_host`):
   it runs the call like Allow and, once the step got past the tab's re-check, stores
@@ -38,7 +43,9 @@ which every call reaches:
   the Trust menu lives) can still trust a site;
 * a call that carries ``approval`` runs only when that ask belongs to the same
   session, was opened for this exact call (op and arguments, by digest), and was
-  answered Allow; the ask is then spent, so one answer runs one call;
+  answered Allow; the ask is then spent, so one answer runs one call. A step in the
+  current tab then runs only while that tab is still on the site it was on when the
+  card opened (:func:`allowed_page_host`), else ``trust_scope_changed``;
 * where nobody can answer (no dashboard slot, no open window, a Crew Mode worker),
   the call is refused; an open Task Runner result chat (``task-review-<token>`` on
   its ``taskrunner:<task>:chat:<token>`` key) and an open workflow result tab
@@ -64,11 +71,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 import uuid
-from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.browser_harness import ops as harness_ops
+from kiro_crew.browser_harness.daemon_line import expression_fits
+from kiro_crew.browser_harness.op_classes import CARD_OPS
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.answering_mode import Answer
@@ -76,27 +85,31 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 #: The ops that ask on every call, and what each can do, for the card.
-OPS: dict[str, str] = {
-    "js": "runs a script that can read and change anything the page shows",
-    "cdp": "can read every site's cookies and control every tab",
-    "http_get": "fetches a URL directly, outside the browser",
-    "upload": "sends files from this computer to the page",
-}
+OPS: dict[str, str] = CARD_OPS
 #: The two choices on the card; only :data:`ALLOW` runs the call.
 ALLOW = "Allow"
 DENY = "Deny"
 #: The ask record's field naming the call it was opened for.
 _CALL_FIELD = "browser_call"
+#: The ask record's field holding the card as opened, so only that card is reused.
+_CARD_FIELD = "browser_card"
 #: The ask record's field holding the files an upload card listed.
 _UPLOAD_FIELD = "browser_upload_groups"
 #: The ask record's field holding the site an ``upload`` card offers to trust.
 _TRUST_FIELD = "browser_trust_host"
+#: The ask record's field holding the site the tab was on when the card was opened.
+_PAGE_FIELD = "browser_page_host"
+#: Set on a card that a fresh one of the same call takes the place of.
+_REPLACED_FIELD = "browser_card_replaced"
+#: The ``cdp`` methods that answer for the browser and read no tab.
+_WHOLE_BROWSER_METHODS = ("Target.getTargets", "Browser.getVersion")
 #: The ops whose card may offer the "act" site grant: the two that grant lifts
 #: (:func:`site_grant_host`). ``cdp`` and ``http_get`` are never lifted by one.
 _GRANT_OPS = ("upload", "js")
-#: The longest call the card shows. The card shows the whole call, so a longer one
-#: is refused rather than cut: the person must see everything an Allow runs.
-SHOWN_MAX = 500
+#: The longest call the card shows, which scrolls it: as long as a ``js`` script may be
+#: (``raw_ops.EXPRESSION_MAX``) and its first words. The card shows the whole call, so a
+#: longer one is refused rather than cut: the person must see everything an Allow runs.
+SHOWN_MAX = harness_ops.TEXT_CAP + 200
 
 NOBODY_TEXT = (
     "js, cdp, http_get and upload ask the user on a card (not when they trust all tools "
@@ -251,6 +264,10 @@ def trust_notice(host: str, op: str = "upload") -> str:
     )
 
 
+#: An option's field that the desktop agent's panel shows in place of its description, nothing when
+#: empty: that window is small, and every choice has to be in sight there.
+SHORT = "short"
+
 #: The question field that hides the card's free-text box: only a choice answers
 #: it. Set by the gateway on a browser step's card alone; the agent's own
 #: ``ask_question`` payload is rebuilt by ``validate_ask_user_question``, which
@@ -272,10 +289,17 @@ def card_questions(
     trust a site for uploads and scripts. The card has no free-text box
     (:data:`CHOICES_ONLY`): words are none of its choices and run nothing.
     """
-    options: list[dict[str, Any]] = [{"label": ALLOW, "description": card_notice(op, hidden)}]
+    does = f"This step {OPS[op]}{', also from a folder the sandbox hides' if hidden else ''}."
+    options: list[dict[str, Any]] = [
+        {"label": ALLOW, "description": card_notice(op, hidden), SHORT: does}
+    ]
     if trust_host:
         options.append(
-            {"label": trust_label(trust_host), "description": trust_notice(trust_host, op)}
+            {
+                "label": trust_label(trust_host),
+                "description": trust_notice(trust_host, op),
+                SHORT: "",  # its label says it all
+            }
         )
     options.append({"label": DENY})
     return [
@@ -321,6 +345,7 @@ def _trust_host(
     session_key: str,
     op: str,
     args: dict[str, Any],
+    page_url: str,
     request: Any = None,
     hidden: bool = False,
 ) -> str:
@@ -328,14 +353,13 @@ def _trust_host(
 
     Only an ``upload`` or a current-tab ``js`` an "act" site grant would lift
     (:func:`site_grant_host`; a ``js`` that names a ``target_id`` is not one), on a
-    person's own dashboard slot, with the page the live hub last saw the chat on, and
+    person's own dashboard slot, with the page the chat's tab is on (*page_url*), and
     only where the Trust menu would offer the same grant: never in a Dashboard card's
     turn (:func:`_card_turn`), never when an operator ``confirm_tools`` pattern names
     the tool (:func:`_operator_confirms_browser`), and never on a card for a file the
     sandbox hides (*hidden*), which no site grant covers.
     """
     from kiro_crew import browser_host_trust as trust
-    from kiro_crew.browser_harness.live_hub import get_live_hub
     from kiro_crew.browser_harness.op_classes import CLASS_ACT, host_trust_class
 
     if hidden or op not in _GRANT_OPS or host_trust_class(op, args) != CLASS_ACT:
@@ -349,8 +373,48 @@ def _trust_host(
         in_card_turn = True
     if in_card_turn or _operator_confirms_browser(state):
         return ""
+    return trust.page_host(page_url)
+
+
+def _acts_on_current_tab(op: str, args: dict[str, Any]) -> bool:
+    """Whether a carded call acts on the page in the current tab, by what its op reads.
+
+    An ``upload`` always does, and ``http_get`` opens no page. A ``js`` with a
+    ``target_id`` runs on the tab it names. A ``cdp`` command goes to the current tab's
+    session: only a ``Target`` or ``Browser`` method reads a ``params.targetId``, and
+    :data:`_WHOLE_BROWSER_METHODS` read no tab.
+    """
+    if op == "js":
+        return args.get("target_id") is None
+    if op == "cdp":
+        method, params = str(args.get("method")), args.get("params")
+        named = isinstance(params, dict) and params.get("targetId") is not None
+        elsewhere = named and method.startswith(("Target.", "Browser."))
+        return not elsewhere and method not in _WHOLE_BROWSER_METHODS
+    return op == "upload"
+
+
+async def _page_url(session_key: str, supervisor: Any) -> str:
+    """The address the chat's own tab is on now, asked of the browser (*supervisor*'s).
+
+    The live hub holds the address the last op saw, and a page can go on by itself after
+    it (a sign-in that redirects). The hub's address when the browser cannot say.
+    """
+    from kiro_crew import browser_host_trust as trust
+    from kiro_crew.browser_harness.live_hub import get_live_hub
+
     sess = get_live_hub().get(trust.browser_session_key(session_key))
-    return trust.page_host(getattr(sess, "url", "") if sess is not None else "")
+    seen = str(getattr(sess, "url", "") or "")
+    target = getattr(sess, "target_id", "")
+    send = getattr(getattr(supervisor, "relay", None), "send", None)
+    if not target or send is None:
+        return seen
+    try:
+        url = (await send("Target.getTargetInfo", {"targetId": target}))["targetInfo"]["url"]
+    except Exception:  # noqa: BLE001 - a closed tab or a stopped browser has no address
+        logger.debug("browser card: the tab's address was not read", exc_info=True)
+        return seen
+    return url if isinstance(url, str) else seen
 
 
 def _answer(ask: dict[str, Any]) -> str:
@@ -432,6 +496,28 @@ def approved_trust_host(
     return host if _answer(ask) == trust_label(host) else ""
 
 
+def allowed_page_host(
+    state: Any, session_key: str, op: str, args: dict[str, Any], approval: str
+) -> str:
+    """The host the tab was on when the card for *approval* opened, if it was answered Allow.
+
+    The person said yes to this step on that site, so the op route re-reads the bound tab
+    against it before the step runs, as it does for a site-grant answer. Read before
+    :func:`take_approval` spends the answer, which checks the call; ``""`` checks nothing.
+    """
+    asks = getattr(state, "_agent_asks", None)
+    ask = asks.get(approval) if isinstance(asks, dict) else None
+    if (
+        not isinstance(ask, dict)
+        or ask.get("session_key") != session_key
+        or ask.get(_CALL_FIELD) != _digest(op, args)
+        or _answer(ask) != ALLOW
+    ):
+        return ""
+    host = ask.get(_PAGE_FIELD)
+    return host if isinstance(host, str) else ""
+
+
 def take_approval(
     state: Any, session_key: str, op: str, args: dict[str, Any], approval: str
 ) -> dict[str, Any] | None:
@@ -449,7 +535,9 @@ def take_approval(
     ):
         return harness_ops.refusal("approval_mismatch", "that card was not for this step")
     ask[_CALL_FIELD] = None
+    ask.pop(_CARD_FIELD, None)
     ask.pop(_UPLOAD_FIELD, None)
+    ask.pop(_PAGE_FIELD, None)
     host = ask.pop(_TRUST_FIELD, "")
     picked = _answer(ask)
     # A site-grant answer runs the step like Allow; the route stores the grant only
@@ -470,18 +558,21 @@ async def open_card(
     session_key: str,
     op: str,
     args: dict[str, Any],
-    read_allowed: Callable[[str], bool] = lambda _path: True,
+    ctx: Any = None,
     hidden: bool = False,
     request: Any = None,
+    supervisor: Any = None,
 ) -> dict[str, Any]:
     """Put this call's card on the caller's slot: ``needs_approval`` or a refusal.
 
     *hidden* marks an upload the op turned to the card (``needs_card``) because a
     file is in a folder the sandbox hides, so its notice says why it still asks.
 
-    An upload's entries are expanded first, as the op would (*read_allowed* is the
-    caller's governance read check), and the card lists what goes; an Allow sends
-    that list (:func:`approved_upload`).
+    An upload's files are listed first, as the op would send them (*ctx* is the op's
+    context), and the card names what goes; an Allow sends
+    that list (:func:`approved_upload`). The site the card names and keeps is the one the
+    tab is on now, read through *supervisor* (:func:`_page_url`), or the site of the frame
+    the files go to (``OpContext.upload_frame``).
     """
     # Off the loop: an upload's entries are probed on disk (a folder, a pattern).
     shown = await asyncio.to_thread(_shown, op, args)
@@ -494,15 +585,32 @@ async def open_card(
             f"the card shows the whole {op} call so the user sees all of it, and this one "
             f"is over {SHOWN_MAX} characters; make it shorter or split it into steps",
         )
+    script = args.get("expression") if op == "js" else None
+    # With room for the host check a site-bound Allow puts before the script.
+    if isinstance(script, str) and not run and len(script) > harness_ops.TEXT_CAP:
+        return harness_ops.refusal(
+            "too_long_for_card",
+            f"a script is at most {harness_ops.TEXT_CAP} characters; make it shorter or split "
+            "it into steps",
+        )
+    sent = shown if op == "cdp" else script
+    if isinstance(sent, str) and not run and not expression_fits(" " * 1024 + sent):
+        return harness_ops.refusal(
+            "too_long_for_card",
+            "the browser takes about 62 KB at most in one call, where a character that is not "
+            "plain ASCII counts six bytes or more; make it shorter or split it into steps",
+        )
     groups: tuple[list[Any], int] | None = None
+    frame = getattr(ctx, "upload_frame", None)
     if op == "upload":
         from kiro_crew.browser_harness import upload
 
-        preview = await asyncio.to_thread(upload.card_preview, args, read_allowed)
+        preview = await asyncio.to_thread(upload.card_preview, args, ctx)
         if isinstance(preview, dict):
             return preview
         groups = preview
         shown += "\n" + await asyncio.to_thread(upload.card_summary, preview[0])
+    from kiro_crew.browser_host_trust import page_host as host_of
     from kiro_crew.dashboard.chat_utils import dashboard_slot_key
     from kiro_crew.dashboard.handlers.ask_question import _crew_worker_refusal
 
@@ -526,21 +634,171 @@ async def open_card(
     if arrived_asking_nobody(request):
         # A Bot's job wake when this request arrived (``open_agent_ask`` reads it now).
         return harness_ops.refusal("needs_person", NOBODY_TEXT)
-    ask_id = uuid.uuid4().hex
-    trust_host = _trust_host(state, session_key, op, args, request, hidden)
+    digest = _digest(op, args)
+    page_url = frame or ""
+    if frame:
+        shown += f"\nTo {host_of(frame)}, in a frame of the page"
+    elif _acts_on_current_tab(op, args):
+        page_url = await _page_url(session_key, supervisor)
+    trust_host = _trust_host(state, session_key, op, args, page_url, request, hidden)
+    page_host = host_of(page_url)
+    questions = card_questions(op, args, shown, hidden, trust_host)
+    opening = _opening(state)
+    key = (slot_key, session_key, digest)
+    # A post of this same call is opening its card right now: its record names the
+    # call only once ``open_agent_ask`` returns, so wait for it and reuse that card.
+    while (pending := opening.get(key)) is not None:
+        await asyncio.shield(pending)
+    reused = _unanswered_card(state, slot_key, session_key, digest, questions, page_host, groups)
+    if reused and not _expiring(state, reused):
+        return _join(state, reused)
+    opened: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    opening[key] = opened
     try:
-        clients = await state.open_agent_ask(
-            ask_id, slot_key, session_key, card_questions(op, args, shown, hidden, trust_host)
+        answer = await _open_new_card(
+            state, slot_key, session_key, op, digest, questions, groups, trust_host, page_host
         )
+        if reused:
+            # The reused card had too little of its window left for the user to
+            # answer it. Once a fresh card is up, end that one as its deadline
+            # would; if none could be put up, keep it rather than leave no card.
+            # An answer the user gave on it while the fresh one was being put up
+            # is theirs for this call, so the fresh card goes instead, unless they
+            # already answered the fresh one too. A card its last waiter withdrew
+            # meanwhile is gone: the fresh card, or its refusal, stands.
+            old = state._agent_asks.get(reused)
+            if not isinstance(old, dict):
+                pass
+            elif answer.get("code") != "needs_approval":
+                answer = _join(state, reused)
+            elif _answer(old) and state.resolve_question(
+                answer["ask_id"], None, reason="withdrawn"
+            ):
+                answer = _join(state, reused)
+            else:
+                old[_REPLACED_FIELD] = True
+                state.resolve_question(reused, None, reason="expired")
+        return answer
+    finally:
+        opening.pop(key, None)
+        opened.set_result(None)
+
+
+#: The dashboard state's attribute holding the cards being opened right now, by
+#: slot, session and call digest. Kept on the state, beside its asks, so it lives
+#: and dies with them.
+_OPENING_ATTR = "_browser_cards_opening"
+
+
+def _opening(state: Any) -> dict[tuple[str, str, bytes], asyncio.Future[None]]:
+    opening = getattr(state, _OPENING_ATTR, None)
+    if not isinstance(opening, dict):
+        opening = {}
+        setattr(state, _OPENING_ATTR, opening)
+    return opening
+
+
+def _unanswered_card(
+    state: Any,
+    slot_key: str,
+    session_key: str,
+    digest: bytes,
+    questions: list[dict[str, Any]],
+    page_host: str,
+    groups: tuple[list[Any], int] | None,
+) -> str:
+    """The id of this caller's open, unanswered card for this very call, or ``""``.
+
+    A post repeated after its reply was lost would otherwise put a second card
+    beside the first, whose Allow then runs nothing. Only the same card is reused:
+    same slot, session and call, opened on the same site and showing the same thing
+    (an upload's files, each at the same size, the site it offers to trust). An answered card is spent (:func:`take_approval`)
+    and never reused, so one Allow still runs one call.
+    """
+    asks = getattr(state, "_agent_asks", None)
+    if not isinstance(asks, dict):
+        return ""
+    for ask_id, ask in asks.items():
+        future = ask.get("future") if isinstance(ask, dict) else None
+        if (
+            future is not None
+            and not future.done()
+            and ask.get("session_key") == session_key
+            and ask.get("slot") == slot_key
+            and ask.get(_CALL_FIELD) == digest
+            and ask.get(_CARD_FIELD) == questions
+            and ask.get(_PAGE_FIELD) == page_host
+            and ask.get(_UPLOAD_FIELD) == groups
+        ):
+            return str(ask_id)
+    return ""
+
+
+#: The least time a reused card must have left before its deadline. A post that
+#: joins a card with less would show the user a card that expires before they
+#: can read and answer it.
+_REUSE_MIN_LEFT_SECS = 60.0
+
+
+def _join(state: Any, ask_id: str) -> dict[str, Any]:
+    """Hand this post the card *ask_id* another post of the same call waits on.
+
+    Counted, so a cancelled call withdraws the card only once no other one waits
+    on it (``QuestionCoordinator.withdraw_agent_ask``). A repeat whose first post
+    lost its reply counts a waiter that never polls: when the repeat is cancelled
+    the card stays until the staleness watch ends it for want of a poll.
+    """
+    ask = state._agent_asks[ask_id]
+    ask["waiters"] = ask.get("waiters", 1) + 1
+    return {"ok": False, "code": "needs_approval", "ask_id": ask_id}
+
+
+def _expiring(state: Any, ask_id: str) -> bool:
+    deadline = state._agent_asks[ask_id].get("deadline")
+    return isinstance(deadline, (int, float)) and deadline - time.monotonic() < _REUSE_MIN_LEFT_SECS
+
+
+async def _open_new_card(
+    state: Any,
+    slot_key: str,
+    session_key: str,
+    op: str,
+    digest: bytes,
+    questions: list[dict[str, Any]],
+    groups: tuple[list[Any], int] | None,
+    trust_host: str,
+    page_host: str,
+) -> dict[str, Any]:
+    ask_id = uuid.uuid4().hex
+    try:
+        clients = await state.open_agent_ask(ask_id, slot_key, session_key, questions)
     except Exception:  # noqa: BLE001 - no card is no approval
         logger.warning("browser %s: could not open its card", op, exc_info=True)
         clients = 0
     ask = state._agent_asks.get(ask_id) if clients else None
     if not isinstance(ask, dict):
         return harness_ops.refusal("needs_person", NOBODY_TEXT)
-    ask[_CALL_FIELD] = _digest(op, args)
+    ask[_CALL_FIELD] = digest
+    ask[_CARD_FIELD] = questions
     ask[_UPLOAD_FIELD] = groups
     ask[_TRUST_FIELD] = trust_host
+    ask[_PAGE_FIELD] = page_host
+    from kiro_crew.browser_harness import windows
+    from kiro_crew.browser_harness.live_hub import get_live_hub
+
+    get_live_hub().ask_dropped(slot_key)  # this one is what is asked now
+    sess = get_live_hub().get(slot_key)
+    if sess is not None:
+        sess.cards.add(ask["future"])
+
+    def _settled(done: asyncio.Future[Any]) -> None:
+        if sess is not None:
+            sess.cards.discard(done)
+            windows.touch(slot_key)  # the step comes for its answer now
+        if ask.get("reason") == "expired" and not ask.get(_REPLACED_FIELD):
+            get_live_hub().ask_ran_out(slot_key, ask_id, op)
+
+    ask["future"].add_done_callback(_settled)
     return {"ok": False, "code": "needs_approval", "ask_id": ask_id}
 
 
@@ -680,12 +938,36 @@ def _unattended_answer(state: Any, session_key: str) -> Answer:
     return answering_mode.of_run(state, run, root, auto=auto)
 
 
+async def refresh_job_mode(state: Any, session_key: str, op: str, approval: str) -> None:
+    """Read the scheduled job behind *session_key*, or behind its sub-agent run or workflow
+    step, from the store (``answering_mode.refresh_job``). Awaited once per call, before
+    :func:`site_grant_host` and :func:`gate`, so both read the same mode. An *op* that
+    asks no card, and one a card's answer (*approval*) came for, read no mode."""
+    if op not in OPS or approval:
+        return
+    from kiro_crew.dashboard import answering_mode
+    from kiro_crew.dashboard.deny_override import live_run_on
+
+    behind: str | None = session_key
+    if session_key.startswith("subagent:"):
+        run = live_run_on(state, session_key)
+        behind = None if run is None else answering_mode.followed_session(run, state)
+    await answering_mode.refresh_job(behind or "", state)
+
+
 def site_grant_host(
-    state: Any, session_key: str, op: str, args: dict[str, Any], request: Any = None
+    state: Any,
+    session_key: str,
+    op: str,
+    args: dict[str, Any],
+    request: Any = None,
+    frame: Any = None,
 ) -> str:
     """The host whose live "act" site grant covers this ``upload`` or ``js``, or ``""``.
 
-    The host is the page the live hub last saw the chat on. The op route passes it
+    The host is the page the live hub last saw the chat on, or for an upload into a
+    cross-origin frame the one of *frame* (``OpContext.upload_frame``): a grant on the page
+    around it does not send files to another site. The op route passes it
     down, and re-reads the bound tab's real address before the op runs
     (``browser_host_trust.recheck``), so a page that moved in between gets nothing. A
     ``js`` that names a ``target_id`` is not covered: that tab or frame may be on
@@ -707,8 +989,9 @@ def site_grant_host(
     slot = _person_slot(state, session_key)
     if slot is None:
         return ""
-    sess = get_live_hub().get(trust.browser_session_key(session_key))
-    host = trust.page_host(getattr(sess, "url", "") if sess is not None else "")
+    if frame is None:
+        frame = getattr(get_live_hub().get(trust.browser_session_key(session_key)), "url", "")
+    host = trust.page_host(frame)
     if not host or not trust.site_grant_covers(trust.trust_key(host, CLASS_ACT), slot):
         return ""
     return "" if _card_turn(session_key, slot, request) else host
@@ -720,8 +1003,9 @@ async def gate(
     op: str,
     args: dict[str, Any],
     approval: str,
-    read_allowed: Callable[[str], bool] = lambda _path: True,
+    ctx: Any = None,
     request: Any = None,
+    supervisor: Any = None,
 ) -> dict[str, Any] | None:
     """``None`` when *op* may run now; else the route's answer (a card to wait on, or a refusal).
 
@@ -734,7 +1018,7 @@ async def gate(
         return take_approval(state, session_key, op, args, approval)
     if trusts_all_tools(state, session_key, op, request):
         return None
-    return await open_card(state, session_key, op, args, read_allowed, request=request)
+    return await open_card(state, session_key, op, args, ctx, False, request, supervisor)
 
 
 __all__ = [
@@ -743,6 +1027,7 @@ __all__ = [
     "CRON_TEXT",
     "DENY",
     "OPS",
+    "allowed_page_host",
     "approved_trust_host",
     "approved_upload",
     "card_notice",
@@ -750,6 +1035,7 @@ __all__ = [
     "card_questions",
     "gate",
     "open_card",
+    "refresh_job_mode",
     "site_grant_host",
     "take_approval",
     "trust_label",

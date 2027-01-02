@@ -446,7 +446,7 @@ def test_the_in_gateway_path_clears_inside_the_lock_via_the_live_map(tmp_path):
         "would decline; the in-gateway path must use the live map"
     )
 
-    lock_open = handler.index("async with app_lifecycle_lock(name):")
+    lock_open = handler.index("app_lifecycle_lock(name):")
     # The lock body is indented past its ``async with``; the first line back at that
     # statement's own indent ends the block.
     lock_end = handler.index("\n    if not result.ok:", lock_open)

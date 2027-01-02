@@ -56,6 +56,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.cron_board import (  # noqa: F401
         _FOLDER_ID_SHAPE,
         _LIST_TEXT_PREVIEW,
+        _LIST_WAIT_SECS,
         _cron_folders_lock,
         _get_cron_folders_lock,
         _job_snapshot,
@@ -98,6 +99,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _resolve_one_shot_at,
         _resolve_target_session,
         _schema_field,
+        _slack_channel_of,
         _target_session_refusal,
         _unknown_chat_folder_response,
         _warn_only_bool_flag,
@@ -121,23 +123,46 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         maybe_pin,
     )
     from kiro_crew.dashboard.handlers.cron_lesson_supersede import (  # noqa: F401
+        _APOSTROPHE_CHARS,
+        _ASCII_PROSE_PUNCT,
+        _CJK_SEPARATOR_PUNCT,
+        _CLOSE_BOUNDARY_CHARS,
         _CONTRADICTION_MODEL,
         _CONTRADICTION_NOTICE_CAP,
         _CONTRADICTION_NOTICES,
         _CONTRADICTION_NOTICES_DROPPED,
         _CONTRADICTION_PROMPT,
         _CONTRADICTION_TIMEOUT,
+        _LIST_MARKER_RE,
+        _OPEN_BOUNDARY_CHARS,
+        _PAIRED_DELIMITERS,
+        _PLACEHOLDER_SITUATIONS,
+        _PROSE_CLOSE_DELIMS,
+        _PROSE_EMPHASIS_PATTERNS,
+        _TERMINAL_SENTENCE_PUNCT,
         LESSON_SWEPT_KIND,
+        _action_comparison_key,
         _candidate_sweepable_source,
         _classify_contradiction,
         _contradiction_verdict,
+        _extract_code_spans,
+        _has_word_boundary,
+        _is_word_char,
         _lesson_sweep_notice_shown,
+        _normalize_verdict_text,
+        _quote_in_rule,
         _record_contradiction_notice,
         _resolve_and_supersede,
         _resolve_contradictions,
         _show_removal_in_saving_chat,
+        _situation_key,
+        _strip_invisible_nfc,
+        _strip_outer_punctuation,
+        _strip_prose_emphasis,
         _take_contradiction_notices,
         _unique_key_object,
+        _unwrap_paired_backticks,
+        _verdict_words,
     )
     from kiro_crew.dashboard.handlers.cron_lessons import (  # noqa: F401
         _LESSON_EMBED_DEADLINE_SECS,
@@ -162,11 +187,17 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.dashboard.handlers.cron_runs import (  # noqa: F401
         _HISTORY_PAGE_MAX,
+        _audit_sandboxed_ack_denial,
+        _audit_store_unconfirmed,
         _cron_write,
+        _foreign_job_refusal,
         _history_page,
         _member_own_job_guard,
         _note_not_saved,
         _run_target_missing,
+        _sandboxed_caller,
+        _sandboxed_own_jobs,
+        _store_unconfirmed,
         api_cron_ack,
         api_cron_cancel,
         api_cron_history,
@@ -193,6 +224,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _CRON_BUSY_BODY,
         _CRON_BUSY_STATUS,
         _OWN_SESSION_OPERATIONS,
+        ROUTINE_OWNER_ONLY,
         _app_caller,
         _audit_app_cron,
         _audit_unavailable_response,
@@ -200,6 +232,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _invalid_path_id_response,
         _redacted_grant_map,
         _refuse_foreign_app_job,
+        _refuse_teammate_routine,
         _sel,
     )
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
@@ -273,6 +306,12 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.dashboard.cron_timeout_field import (  # noqa: F401
         timeout_secs_from_body,
     )
+    from kiro_crew.dashboard.external_turns import (  # noqa: F401
+        EXTERNAL_TURN_CODE,
+        external_turn_active,
+        external_turn_refusal,
+    )
+    from kiro_crew.dashboard.handlers import undo_identity_guard as undo_guard  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
         RouteGuard,
         _audit_member_scope_decision,
@@ -392,4 +431,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         normalize_lesson_category,
         validate_string_field,
         validate_tool_args,
+    )
+    from kiro_crew.vector_memory_constants import (  # noqa: F401
+        _DEFAULT_IGNORABLE_RE as _INVISIBLE_RE,
     )

@@ -23,6 +23,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
+from kiro_crew.discord import change_card_turns
 from kiro_crew.discord.transport_dispatch_origin import _CHANNEL, _inbound_origin
 from kiro_crew.messaging.link import DM_SCOPE_UNIFIED, channel_namespace_of
 from kiro_crew.messaging.queue_drain import drain_when_free
@@ -161,7 +162,8 @@ async def _handle_busy(
                 and channel_namespace_of(session_key) != DM_SCOPE_UNIFIED
                 and self.sessions.has_queued(session_key)
             )
-            and await steer(text)
+            # Ends the owner record first: a steered turn raises no change card.
+            and await change_card_turns.steer(session_key, steer, text)
         )
         if steered:
             r = self._active_renderers.get(session_key)

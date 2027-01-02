@@ -22,6 +22,8 @@ own ACP relay. A host outside that family declares its own.
 from __future__ import annotations
 
 import os
+from collections.abc import Iterable
+from typing import Any
 
 from kiro_crew import agent as agent_mod
 from kiro_crew import kiro_cli
@@ -50,6 +52,7 @@ __all__ = [
     "KIRO_FAMILY_ALIASES",
     "MANDATORY_MCPS_ENV",
     "MembershipHarness",
+    "array_server_names",
     "apply_client_application_env",
     "defer_mandatory_mcps_env",
     "operator_mandatory_mcps",
@@ -152,6 +155,15 @@ KIRO_FAMILY_ALIASES = NotificationAliases(
         METHOD_MCP_SERVER_INIT_FAILURE,
     ),
 )
+
+
+def array_server_names(mcp_servers: Iterable[Any]) -> tuple[str, ...]:
+    """The server names of a session's MCP array, in its order."""
+    return tuple(
+        element["name"]
+        for element in mcp_servers
+        if isinstance(element, dict) and isinstance(element.get("name"), str)
+    )
 
 
 class MembershipHarness(HarnessAdapter):

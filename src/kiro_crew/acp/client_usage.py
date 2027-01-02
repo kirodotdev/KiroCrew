@@ -35,6 +35,7 @@ from kiro_crew.acp._dispatch import (
     parse_prompt_token_usage,
     parse_refusal,
     parse_usage_cost,
+    parse_usage_model,
     parse_usage_update,
     redact_text,
     sum_credit_values,
@@ -98,6 +99,8 @@ def _track_usage_update(self: AcpClient, msg: JsonRpcMessage) -> None:
         cost = parse_usage_cost(update)
         if cost is not None:
             self.last_prompt_stats.apply_cost_cumulative(cost)
+        if (model := parse_usage_model(update)) is not None:
+            self.last_prompt_stats.answered_by = model
     elif kind == UPDATE_CONFIG_OPTION:
         self._handle_config_option_update(msg)
     elif kind and kind not in KNOWN_SESSION_UPDATES:
@@ -317,6 +320,10 @@ def _codex_compaction_event(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent | 
     if status_type == "failed":
         compaction_summary.forget(self, msg)
         title = compaction_failure_detail(update)
+        if self.memory_mode == "persistent":
+            logger.warning(
+                "Compaction failed: %s", compaction_failure_detail(update, with_raw=True)
+            )
     elif status_type == "completed" and native:
         # The card folds a native compaction's summary as it folds kiro-cli's.
         title = compaction_summary.completed_summary(self, msg)

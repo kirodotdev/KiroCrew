@@ -86,7 +86,10 @@ def read_granted_bots(app_name: str, installed_at: str) -> list[str]:
         raise ValueError(f"bot grants record for {app_name!r} is not an object")
     if data.get("app") != app_name or data.get("installedAt") != installed_at:
         return []
-    return _read_bot_grants(data.get("bots"))
+    bots = data.get("bots")
+    if not isinstance(bots, list):
+        raise ValueError(f"bot grants record for {app_name!r} has no list of Bots")
+    return _read_bot_grants(bots)
 
 
 def write_granted_bots(app_name: str, installed_at: str, slugs: Iterable[str]) -> list[str]:

@@ -60,14 +60,16 @@ from kiro_crew.dashboard.handlers.knowledge_sync import (
     _url_refusal_response,
 )
 from kiro_crew.dashboard.origin import is_direct_local_request
+from kiro_crew.knowledge.folder_watcher import max_files_prop  # noqa: F401 -- the facade serves it
 from kiro_crew.knowledge.folder_watcher import (
     estimate_scan_cost,
     folder_chunk_budget,
-    max_files_prop,
+    scan_max_files,
     walk_filters,
 )
 from kiro_crew.knowledge.ingestion import _redact
 from kiro_crew.knowledge.kiroignore import MAX_RULES
+from kiro_crew.knowledge.partial_index import partial_documents, partial_sources
 from kiro_crew.knowledge.readers import FileReader
 from kiro_crew.knowledge.spend import (  # noqa: F401 -- the knowledge facade serves source_spend
     source_progress,
@@ -76,6 +78,10 @@ from kiro_crew.knowledge.spend import (  # noqa: F401 -- the knowledge facade se
 from kiro_crew.knowledge.store import AUTO_REGISTRATION_RETIRED_PROP
 from kiro_crew.knowledge.url_fetch import url_fetch_refusal
 from kiro_crew.security import as_written_refusal, is_sensitive_path
+from kiro_crew.shared_crew.teammate_access import (
+    REQ_UNSCANNED_SOURCE_ONLY,
+    source_awaits_first_scan,
+)
 
 if TYPE_CHECKING:
     # Type-only: importing the module at runtime would load boto3 at gateway
@@ -464,6 +470,7 @@ async def list_sources(request: web.Request) -> web.Response:
     whole = not request.query.get("uri") and not hidden
     for sid, estimate in (await _spend_estimates(owed, uris, prune=whole)).items():
         spend[sid]["estimated_llm_calls_remaining"] = estimate
+    cut = await asyncio.to_thread(partial_sources, store)
     # Reads the consent store from disk, so off the loop like the spend scan.
     await asyncio.to_thread(_mark_bedrock_searchable, sources)
     bots = await asyncio.to_thread(audience_bot_names)
@@ -472,6 +479,8 @@ async def list_sources(request: web.Request) -> web.Response:
         source["audience_bot"] = bots.get(source.get("audience") or "")
         source["scanning"] = source["id"] in scanning
         source["spend"] = spend.get(source["id"], {})
+        # Null unless it holds a document the chunker cut (partial_sources).
+        source["partial"] = cut.get(source["id"])
         # Whether POST /sources/{id}/sync can do anything for this row. The
         # Sources list offers Sync from this flag, so the button and the 409
         # source_not_syncable refusal in _sync_source_body share one rule.
@@ -809,8 +818,10 @@ async def _insert_bedrock_source(  # type: ignore[no-untyped-def]
         return web.json_response(
             {
                 "error": (
-                    "could not check the existing Bedrock Knowledge Base "
-                    "source, so nothing was added; try again"
+                    (
+                        "The existing Bedrock Knowledge Base source could not be checked. Try "
+                        "again."
+                    )
                 ),
                 "code": "bedrock_kb_conflict_check_failed",
             },
@@ -823,8 +834,10 @@ async def _insert_bedrock_source(  # type: ignore[no-untyped-def]
         return web.json_response(
             {
                 "error": (
-                    "the source could not be registered with the account "
-                    "confirmation, so nothing was added; try again"
+                    (
+                        "The source could not be registered with the account confirmation. Try "
+                        "again."
+                    )
                 ),
                 "code": "bedrock_kb_attestation_failed",
             },
@@ -1138,8 +1151,9 @@ async def add_source(request: web.Request) -> web.Response:
                 **walk_filters(properties, source_type),
             )
             file_count = len(discovered)
+            # The cap the scan applies, so max_files 0 previews every file capped.
             cost = await asyncio.to_thread(
-                estimate_scan_cost, discovered, max_files=max_files_prop(properties)
+                estimate_scan_cost, discovered, max_files=scan_max_files(properties)
             )
 
         # Store with pending_confirmation status
@@ -1276,11 +1290,30 @@ async def delete_source(request: web.Request) -> web.Response:
         # BEGIN IMMEDIATE takes the write lock eagerly and the connection's
         # busy_timeout is 10s, so a concurrent ingestion writer could park this
         # call for that long -- never on the event loop.
-        await _audited_write(
-            partial(store.delete_source_cascade, source_id),
-            event="source.delete",
-            fields={"source_id": source_id},
-        )
+        if request.get(REQ_UNSCANNED_SOURCE_ONLY):
+            # A teammate takes back a source nobody confirmed. Asked again under the
+            # write lock, and the library's other unreferenced entities are kept.
+            def _take_back() -> bool:
+                # One worker take for both: a cancelled request drops no audit line.
+                deleted = store.delete_source_cascade(
+                    source_id,
+                    only_if=lambda _row: source_awaits_first_scan(store, source_id),
+                    prune="own",
+                )
+                if deleted:
+                    _sel_log("source.delete", source_id=source_id)
+                return deleted
+
+            if not await asyncio.to_thread(_take_back):
+                return web.json_response(
+                    {"error": "this source is in use now", "code": "source_changed"}, status=409
+                )
+        else:
+            await _audited_write(
+                partial(store.delete_source_cascade, source_id),
+                event="source.delete",
+                fields={"source_id": source_id},
+            )
     except Exception:
         logger.exception("delete_source failed: source_id=%s", source_id)
         return web.json_response({"error": "internal server error"}, status=500)
@@ -1544,7 +1577,7 @@ def _folder_file_rows(store, source_id: str) -> list:
     thread gets its own connection.
     """
     return store.db.execute(
-        "SELECT file_path, status, error_message, mtime, content_hash, item_ids, last_seen "
+        "SELECT file_path, status, error_message, mtime, content_hash, text_hash, item_ids, last_seen "
         "FROM folder_file_state WHERE source_id = ? ORDER BY last_seen DESC",
         (source_id,),
     ).fetchall()
@@ -1561,6 +1594,7 @@ async def list_source_files(request: web.Request) -> web.Response:
     store = _store(request)
     source_id = request.match_info["id"]
     rows = await asyncio.to_thread(_folder_file_rows, store, source_id)
+    cut = await asyncio.to_thread(partial_documents, store, source_id)
     files = [
         {
             "file_path": r["file_path"],
@@ -1568,6 +1602,8 @@ async def list_source_files(request: web.Request) -> web.Response:
             "error_message": _redact(r["error_message"]) if r["error_message"] else None,
             "mtime": r["mtime"],
             "item_count": len(json.loads(r["item_ids"] or "[]")),
+            # Only on a file the chunker cut: indexed_lines and document_lines.
+            **cut.get(r["text_hash"] or r["content_hash"], {}),
         }
         for r in rows
     ]

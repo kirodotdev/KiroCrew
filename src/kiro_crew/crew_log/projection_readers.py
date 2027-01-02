@@ -5,7 +5,7 @@ them, and the public reads the routes serve.
 from __future__ import annotations
 
 import threading
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import Any
 
 from kiro_crew import session_ledger
@@ -225,7 +225,12 @@ def fold_slot(name: str, unit_ids: Sequence[str], *, slot: str = "") -> Projecti
 
 
 def read_slot_projection(
-    slot: str, name: str, *, also_slots: Sequence[str] = (), cold: bool = True
+    slot: str,
+    name: str,
+    *,
+    also_slots: Sequence[str] = (),
+    cold: bool = True,
+    on_state: Callable[[dict[str, Any]], object] | None = None,
 ) -> Projection:
     """One slot-keyed projection for *slot*, folded over every unit it ran under.
 
@@ -243,10 +248,16 @@ def read_slot_projection(
     usable savepoint it raises
     :class:`~kiro_crew.crew_log.projection_slot_memo.SlotFoldNotReady` instead of folding
     every unit (see :mod:`kiro_crew.crew_log.slot_prime`).
+
+    *on_state* is handed the state the value is rendered from, for a caller that needs a
+    stored field the render leaves out without a second fold. It must not change it. The
+    ``workers`` fold has no single state and never calls it.
     """
     if name == WORKERS_FOLD_NAME:
         return _read_workers(slot, cold=cold)
     checkpoint, revision = read_slot_state(slot, name, also_slots=also_slots, cold=cold)
+    if on_state is not None:
+        on_state(checkpoint.state)
     return projection_of(checkpoint, revision=revision)
 
 

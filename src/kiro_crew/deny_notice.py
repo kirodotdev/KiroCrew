@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from typing import Any
 
 from kiro_crew.agent_sdk.steer_origin import STEER_ORIGIN_AUTOMATION
@@ -56,14 +57,106 @@ DENY_CAUSE_HOOK_BLOCK = "hook_block"
 #: Kept here for the same reason as ``DENY_CAUSE_HOOK_BLOCK``.
 DENY_CAUSE_DESKTOP_RUN_ENDED = "desktop_run_ended"
 
-#: A card in a turn a background job's end started in a Bot's chat, declined unasked:
-#: nobody typed that turn, so nobody may approve it
-#: (``dashboard.background_tasks.wake_asks_nobody``). Kept here as the two above are.
+#: A card in a turn a background job's end started in a Bot's chat or a native Slack
+#: thread, declined unasked: nobody typed that turn, so nobody may approve it
+#: (``dashboard.background_tasks.wake_asks_nobody``, ``slack.wake_turns``). Kept here as the two above are.
 DENY_CAUSE_BOT_WAKE_NO_ASKER = "bot_wake_no_asker"
 
 #: A call whose approval card is still open: the turn went on without the answer
 #: (``dashboard.deferred_approvals``). Kept here as the three above are.
 DENY_CAUSE_APPROVAL_DEFERRED = "approval_deferred"
+
+#: A call a person approved late whose agent never heard that a file was made meanwhile
+#: where the call makes one: it is told so instead of a run, once.
+DENY_CAUSE_NEW_FILE_THERE = "new_file_there"
+
+#: A call answered while the turn or run it belongs to was ending, or after it had
+#: ended: a run at a limit, a stopped, held or cancelled turn.
+#: No notice is steered for it (no turn goes on to read one); the reason on the
+#: reject stays in the session for the next turn.
+DENY_CAUSE_TURN_ENDED = "turn_ended"
+
+#: An approved call the backend's own request gave no one-call allow for.
+DENY_CAUSE_NO_ALLOW_OFFERED = "no_allow_offered"
+
+#: A request Kiro Crew had no open place to show: no session or turn was reading it.
+#: The turn that asked may still run. No notice is steered, for want of a reader.
+DENY_CAUSE_UNROUTABLE = "unroutable"
+
+#: A call a person approved that failed inside Kiro Crew before the yes was sent.
+DENY_CAUSE_ANSWER_FAILED = "answer_failed"
+
+#: A check of Crew's own that could not run, so nothing judged the call.
+DENY_CAUSE_CHECK_FAILED = "check_failed"
+
+#: A call whose tool, built in or served, no frame of the backend's proved.
+DENY_CAUSE_UNPROVEN_TOOL = "unproven_tool"
+
+
+class HostSaid(str):
+    """An outcome word or a reason that is the host's, never a person's; *cause* says which."""
+
+    cause: str
+
+    def __new__(cls, text: str, cause: str) -> HostSaid:
+        said = super().__new__(cls, text)
+        said.cause = cause
+        return said
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # The audit writer deep-copies a row's metadata; without this the copy raises.
+        return HostSaid, (str(self), self.cause)
+
+
+#: How a reason opens when one of Kiro Crew's own checks gave no verdict. The gates answer
+#: such a call with a plain deny, and its words pass a redactor that drops a ``HostSaid``'s
+#: cause, so the words are what tells it from a rule's. Matched at the start only: a rule's
+#: refusal can quote the agent's own text further in, and a hook's own words follow its
+#: name. A caller that puts a label in front asks :func:`told_cause` before it does.
+#: ``test_every_check_that_gives_no_verdict_is_known_by_its_words`` pins each source.
+_NO_VERDICT = re.compile(
+    r"Blocked: the tool security gate could not be consulted"
+    r"|Blocked: the security gate was busy "
+    r"|Blocked by (?:governance|spawn) policy: it could not be evaluated"
+    r"|the agent spec's hooks could not be read"
+    r"|no agent is known for this call, so its PreToolUse hooks cannot be read"
+    r"|saved PreToolUse hooks could not be read"
+    r"|PreToolUse hook could not run"
+    r"|hook store not initialized"
+    r"|(?:the project's|Kiro Crew's) [^:\n]+ could not be read"
+)
+
+
+def told_cause(reason: str, cause: str = DENY_CAUSE_POLICY) -> str:
+    """*cause*, but for the policy one the cause *reason* carries, or the failed check its
+    words name: a call no check judged is never told as a rule's."""
+    if cause != DENY_CAUSE_POLICY:
+        return cause
+    if isinstance(reason, HostSaid):
+        return reason.cause
+    return DENY_CAUSE_CHECK_FAILED if _NO_VERDICT.match(reason or "") else cause
+
+
+#: The reason of a decline an approver made alone, with no card shown.
+HOST_DECLINED_REASON = (
+    "nobody was asked: this run has no one to approve a call Kiro Crew cannot check by itself"
+)
+
+_HOST_DECLINE_WHY = {
+    DENY_CAUSE_SURFACE_POLICY: HOST_DECLINED_REASON,
+    DENY_CAUSE_ANSWER_FAILED: "carrying out the approval failed",
+    DENY_CAUSE_APPROVAL_UNDELIVERABLE: "asking for approval failed",
+    DENY_CAUSE_AUDIT_UNAVAILABLE: "the audit record of the approval could not be written",
+    DENY_CAUSE_TURN_ENDED: "the wait for an answer was cancelled",
+}
+
+
+def host_decline_why(cause: str) -> str:
+    """The reason line of a no an approver gave for the host, by its ``DENY_CAUSE_*``.
+
+    "" for a cause whose own clause says it all."""
+    return _HOST_DECLINE_WHY.get(cause, "")
+
 
 #: Why a tool call was denied, for the in-band notice's cause-specific wording.
 #: The DENY_CAUSE_* names themselves live in ``kiro_crew.constants`` (imported
@@ -117,8 +210,7 @@ _DENY_CAUSE_TEXT: dict[str, tuple[str, str]] = {
     ),
     DENY_CAUSE_BOT_WAKE_NO_ASKER: (
         "was auto-declined because it needed an approval in a turn a background job "
-        "started in a Bot's chat, where nobody asked for the turn, so no approval was "
-        "asked for",
+        "started, which no person's message opened, so no approval was asked for",
         "nobody judged the action and nobody refused it. Do not reissue it in this "
         "turn: every call here that needs an approval is declined. Report what you "
         "know of the job, name the step that needs an approval, and stop; a new "
@@ -170,10 +262,53 @@ _DENY_CAUSE_TEXT: dict[str, tuple[str, str]] = {
     ),
     DENY_CAUSE_APPROVAL_DEFERRED: (
         "has not run yet: it needs a person's approval, and its approval card is still open",
-        "nobody refused the call. Go on with the work that does not depend on it. Do not "
-        "make the same call again and do not look for another way to do the same thing "
-        "while the card is open: you are told when the person answers. When nothing else "
-        "is left to do, name the step that waits for approval and end your turn.",
+        "nobody refused the call, and no part of it ran. Go on with the work that does not "
+        "depend on it. If the call held several steps, do not let them all wait: do the "
+        "others now, in calls of their own. That is allowed, as each new call is checked "
+        "again. Only the step that needs the approval waits; if you cannot tell which one it "
+        "is, it is the one that deletes something or cannot be undone. While the card is "
+        "open, do not make the same call again, do not put the step that waits in any other "
+        "call, and do not look for another way to do it: you are told when the person "
+        "answers. When nothing else is left to do, name the step that waits for approval and "
+        "end your turn.",
+    ),
+    DENY_CAUSE_NEW_FILE_THERE: (
+        "has not run yet: the person approved it, but you have to know something first",
+        "do what is said above after the name of the call. Here asking the person is right: "
+        "tell them and end your turn. Their yes is kept, so the same call runs without a new "
+        "card when they still want it.",
+    ),
+    DENY_CAUSE_TURN_ENDED: (
+        "was declined because the turn or run it belongs to had ended or was being ended",
+        "nothing judged the action itself. Issue the call again if the work still needs it.",
+    ),
+    DENY_CAUSE_UNROUTABLE: (
+        "was declined because Kiro Crew had no open place to ask anyone about it",
+        "nothing judged the action itself. Go on with what you can do without it; if you "
+        "cannot, say that the request could reach nobody and stop with the reason.",
+    ),
+    DENY_CAUSE_ANSWER_FAILED: (
+        "was refused because Kiro Crew failed while it carried out the person's approval",
+        "treat this as a host fault, not a verdict on the action: the person said yes. "
+        "Retrying the identical call is reasonable once; if it is refused again, say what "
+        "happened.",
+    ),
+    DENY_CAUSE_UNPROVEN_TOOL: (
+        "was refused because Kiro Crew could not verify which tool the request is for, so it "
+        "could not check the rules that tool is under",
+        "nothing judged the action itself. Reach the same result with a different tool, or if "
+        "none fits, say so and stop with the reason.",
+    ),
+    DENY_CAUSE_CHECK_FAILED: (
+        "could not be authorized because one of Kiro Crew's own checks of it failed to run",
+        "treat this as a host fault, not a verdict on the action: nothing judged the call "
+        "itself. Retrying the identical call is reasonable once; if it is refused again, say "
+        "what happened.",
+    ),
+    DENY_CAUSE_NO_ALLOW_OFFERED: (
+        "was refused because the backend's request offered no way to allow this one call",
+        "nothing judged against the action itself, and it did not run. Reach the same result "
+        "with a different tool, or if none fits, say so and stop with the reason.",
     ),
     DENY_CAUSE_APPROVAL_NO_BUDGET: (
         "was auto-declined because the turn had no budget left to host its approval prompt",
@@ -359,6 +494,8 @@ def build_refusal_steer_notice(
     """
     if not (title or "").strip() and not (reason or "").strip():
         return ""
+    if not hook_name:
+        cause = told_cause(reason, cause)
     clause, guidance = _DENY_CAUSE_TEXT.get(cause, _DENY_CAUSE_TEXT[DENY_CAUSE_POLICY])
     hook_block = bool(hook_name) and cause == DENY_CAUSE_POLICY
     if hook_block:
@@ -425,6 +562,8 @@ def host_reject_reason(reason: str, *, cause: str = DENY_CAUSE_POLICY, hook_name
     """
     from kiro_crew.rejection_reason import REJECTION_REASON_MAX_CHARS
 
+    if not hook_name:
+        cause = told_cause(reason, cause)
     clause, _ = _DENY_CAUSE_TEXT.get(cause, _DENY_CAUSE_TEXT[DENY_CAUSE_POLICY])
     # A hook's block names the hook, as the steered notice does (HOOK_BLOCK_CLAUSE).
     if hook_name and cause == DENY_CAUSE_POLICY:
@@ -462,6 +601,34 @@ def host_reject_kwargs(
     if getattr(event, "takes_rejection_reason", False) is not True:
         return {}
     return {"reason": host_reject_reason(reason, cause=cause, hook_name=hook_name)}
+
+
+def person_reject_kwargs(event: Any, reason: str) -> dict[str, str]:
+    """``reject_tool`` keyword arguments for a PERSON's own rejection: ``{}`` or a reason.
+
+    *reason* is what the person typed with their Reject, already cleaned and
+    refused over the cap (:func:`~kiro_crew.rejection_reason.rejection_reason_text`)
+    where it arrived, and passed on as they wrote it: KAS puts it after its own
+    "The user rejected this tool call:", which is true here. It goes only to a
+    request that takes one, as :func:`host_reject_kwargs` checks; ``""`` keeps
+    the bare reject.
+    """
+    if not reason or getattr(event, "takes_rejection_reason", False) is not True:
+        return {}
+    return {"reason": reason}
+
+
+def decider_reject_kwargs(event: Any, decider: Any) -> dict[str, str]:
+    """:func:`person_reject_kwargs` for a reason a channel *decider* was handed with a Deny.
+
+    A decider answers with a bool, so a reason typed with the press that denied
+    cannot ride the answer: a decider that can take one offers
+    ``take_person_reason(request_id)``, which hands it over once. Any other
+    decider, or none, gives the bare reject.
+    """
+    take = getattr(decider, "take_person_reason", None)
+    reason = take(getattr(event, "request_id", "")) if callable(take) else ""
+    return person_reject_kwargs(event, reason if isinstance(reason, str) else "")
 
 
 async def steer_refusal_notice(
@@ -577,6 +744,7 @@ def build_refused_turn_resume_prompt(title: str, reason: str, *, cause: str) -> 
     and *reason* are redacted here, as :func:`steer_refusal_notice` does.
     Returns ``""`` when there is nothing to say.
     """
+    cause = told_cause(reason, cause)  # the redactor below drops a HostSaid's
     title_safe, _ = redact_exfiltration_urls(title or "")
     title_safe, _ = redact_credentials(title_safe)
     reason_safe, _ = redact_exfiltration_urls(reason or "")

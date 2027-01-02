@@ -182,8 +182,8 @@ def test_reindex_during_a_search_does_not_poison_a_twin(tmp_path, monkeypatch):
     real = projection._index_shortlist
     rewritten: list[str] = []
 
-    def rewrite_after_shortlist(window, needles):
-        out = real(window, needles)
+    def rewrite_after_shortlist(window, needles, *folded):
+        out = real(window, needles, *folded)
         if not rewritten:
             path = log._path("a")
             path.write_text(path.read_text(encoding="utf-8").replace("alpha", "beta"))

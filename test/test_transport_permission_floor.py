@@ -19,6 +19,7 @@ import logging
 import threading
 import time
 from collections import Counter
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -626,6 +627,59 @@ async def test_transport_keeps_the_floor_reason_for_one_take(monkeypatch, tmp_pa
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("broken, cause", [(True, "check_failed"), (False, "policy")])
+@pytest.mark.parametrize(
+    "make_transport",
+    [lambda tmp_path: _client(tmp_path), lambda tmp_path: _handle()],
+    ids=["client", "handle"],
+)
+async def test_a_floor_that_cannot_run_is_not_called_a_policy(
+    monkeypatch, tmp_path, make_transport, broken, cause
+):
+    """It refuses all the same; the notice and the kept reason say why."""
+    from kiro_crew import llm_helpers
+    from kiro_crew.hooks import HookManager
+
+    if broken:
+        monkeypatch.setattr(
+            HookManager, "on_tool_call", MagicMock(side_effect=RuntimeError("down"))
+        )
+    steer = AsyncMock(return_value=True)
+    monkeypatch.setattr(llm_helpers, "_steer_host_deny", steer)
+    transport = make_transport(tmp_path)
+    _record(transport, _shell_event(27, DENIED_COMMAND))
+
+    assert await transport.approve_tool(27) is False
+
+    assert steer.await_args.kwargs["cause"] == cause
+    assert getattr(transport.take_floor_refusal(27), "cause", "policy") == cause
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recorded, cause", [(True, "no_allow_offered"), (False, "check_failed")])
+@pytest.mark.parametrize(
+    "make_transport",
+    [lambda tmp_path: _client(tmp_path), lambda tmp_path: _handle()],
+    ids=["client", "handle"],
+)
+async def test_an_approval_refused_with_no_verdict_keeps_its_own_cause(
+    monkeypatch, tmp_path, make_transport, recorded, cause
+):
+    """No rule refused these, so the caller's row must not say that one did."""
+    from kiro_crew.acp import client_permissions, session_handle_permissions
+
+    for module in (client_permissions, session_handle_permissions):
+        monkeypatch.setattr(module, "offered_allow_id", lambda *_a, **_kw: None)
+    transport = make_transport(tmp_path)
+    if recorded:
+        _record(transport, _shell_event(28, "ls"))
+
+    assert await transport.approve_tool(28) is False
+
+    assert transport.take_floor_refusal(28).cause == cause
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "make_transport",
     [lambda tmp_path: _client(tmp_path), lambda tmp_path: _handle()],
@@ -958,7 +1012,7 @@ async def test_resolve_permission_reports_the_floor_rule(monkeypatch):
 _IDENTITY_GATED_APPROVAL_CALLERS = Counter(
     {
         ("acp/client_permissions.py", "_handle_permission"): 1,
-        ("channel.py", "_stream_task"): 4,
+        ("channel.py", "_approve"): 1,
         ("cli_chat.py", "_answer_permission"): 1,
         # An installed App's listed tool: matched only on the host-read identity
         # (``agent_turn_limits.call_names`` needs ``mcp_identity_trusted``).
@@ -970,7 +1024,12 @@ _IDENTITY_GATED_APPROVAL_CALLERS = Counter(
         # shell call (``deny_override.slot_may_override``).
         ("dashboard/chat_turn/grant_override.py", "_answer_override_by_grant"): 1,
         ("dashboard/chat_turn/permission_prompt.py", "_on_permission_prompt"): 1,
+        # Six Allows of the gate, each through its own ``_approve``.
         ("dashboard/chat_turn/tool_approval.py", "_decide_permission_request"): 6,
+        ("dashboard/chat_turn/tool_approval.py", "_approve"): 1,
+        # The one sender for the two above: it keeps what the Allow was for, and
+        # decides nothing.
+        ("dashboard/computer_card.py", "approve"): 1,
         ("dashboard/handlers/hooks.py", "_run_hook_inner"): 1,
         ("eval/runner.py", "_run_turn"): 2,
         # ``_resolve_permission``'s one sender, for both of its approval branches.
@@ -991,13 +1050,25 @@ _TRANSPORT_ADAPTER_APPROVAL_CALLERS = Counter(
 )
 
 
+# What a file that allows a call holds in its text, so only those are parsed.
+_ALLOW_SPELLINGS = ("approve_tool", "computer_card.approve")
+
+
+def _sends_an_allow(relative: Path, func: ast.expr) -> bool:
+    """A call of *func* allows a tool call: the provider's own ``approve_tool``, or a
+    chat turn's ``computer_card.approve``, also through the gate's own ``_approve``."""
+    if isinstance(func, ast.Name):
+        return func.id == "_approve" and relative.parent.name == "chat_turn"
+    return isinstance(func, ast.Attribute) and (
+        func.attr == "approve_tool" or ast.unparse(func) == "computer_card.approve"
+    )
+
+
 def test_every_production_approval_consumer_is_reviewed_for_identity_gate():
     source_root = src_root()
     callers = Counter()
-    # A counted call spells ``approve_tool`` as its attribute, so only files whose
-    # text holds it are parsed.
     for path, _text, tree in parsed_candidates(
-        require_any=("approve_tool",), skip_syntax_errors=False
+        require_any=_ALLOW_SPELLINGS, skip_syntax_errors=False
     ):
         relative = path.relative_to(source_root)
         if "tests" in relative.parts:
@@ -1006,16 +1077,14 @@ def test_every_production_approval_consumer_is_reviewed_for_identity_gate():
             child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)
         }
         for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            if not isinstance(node.func, ast.Attribute) or node.func.attr != "approve_tool":
+            if not isinstance(node, ast.Call) or not _sends_an_allow(relative, node.func):
                 continue
             owner = parents.get(node)
             while owner is not None and not isinstance(
                 owner, (ast.AsyncFunctionDef, ast.FunctionDef)
             ):
                 owner = parents.get(owner)
-            assert owner is not None, f"approve_tool outside a function at {relative}:{node.lineno}"
+            assert owner is not None, f"an Allow outside a function at {relative}:{node.lineno}"
             callers[(relative.as_posix(), owner.name)] += 1
 
     expected = _IDENTITY_GATED_APPROVAL_CALLERS + _TRANSPORT_ADAPTER_APPROVAL_CALLERS
@@ -1026,9 +1095,10 @@ def test_production_approval_results_are_not_discarded():
     source_root = src_root()
     discarded = []
     for path, _text, tree in parsed_candidates(
-        require_any=("approve_tool",), skip_syntax_errors=False
+        require_any=_ALLOW_SPELLINGS, skip_syntax_errors=False
     ):
-        if "tests" in path.relative_to(source_root).parts:
+        relative = path.relative_to(source_root)
+        if "tests" in relative.parts:
             continue
         parents = {
             child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)
@@ -1036,12 +1106,11 @@ def test_production_approval_results_are_not_discarded():
         for node in ast.walk(tree):
             if not isinstance(node, ast.Await) or not isinstance(node.value, ast.Call):
                 continue
-            call = node.value
-            if not isinstance(call.func, ast.Attribute) or call.func.attr != "approve_tool":
+            if not _sends_an_allow(relative, node.value.func):
                 continue
             if isinstance(parents.get(node), ast.Expr):
-                discarded.append(f"{path.relative_to(source_root)}:{node.lineno}")
-    assert discarded == [], f"approve_tool result discarded at {discarded}"
+                discarded.append(f"{relative}:{node.lineno}")
+    assert discarded == [], f"the result of an Allow is discarded at {discarded}"
 
 
 # ── a timed grant's deadline, checked again at the send ──
@@ -1749,10 +1818,7 @@ async def test_channel_human_approval_audits_the_transport_result(monkeypatch, a
     assert order[0][1]["metadata"] == {"human_decision": "trust"}
     assert order[2][1]["outcome"] == expected
     assert order[2][1]["tool_name"] == "Running: ls -la"
-    if approval_sent:
-        assert "metadata" not in order[2][1]
-    else:
-        assert order[2][1]["metadata"] == {"human_decision": "trust"}
+    assert order[2][1]["metadata"] == {"human_decision": "trust"}
     assert channel.trusted is True
 
 

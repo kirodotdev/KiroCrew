@@ -866,16 +866,11 @@ async def strict_jobs(crons: Any) -> list[Any]:
 
     Strict: a busy or unreadable store raises before the caller counts a job or touches
     a file, rather than deciding from a cache another process changed. A store file that
-    is gone while this service still holds jobs raises too: its next write would put
-    those jobs back beside whatever the caller decided from an empty list.
+    is gone while this service still holds jobs raises too, decided by the strict read
+    under the store lock: its next write would put those jobs back beside whatever the
+    caller decided from an empty list.
     """
-    jobs = await crons.list_jobs_async(include_disabled=True, strict=True)
-    held = getattr(crons, "list_jobs", None)
-    if not jobs and held is not None and held(include_disabled=True):
-        from kiro_crew.cron_service.store import CronStoreUnreadable
-
-        raise CronStoreUnreadable("the cron store file is gone while jobs are still held")
-    return list(jobs)
+    return list(await crons.list_jobs_async(include_disabled=True, strict=True))
 
 
 async def refresh_jobs(crons: Any, slug: str, *, strict: bool = True) -> list[Any]:

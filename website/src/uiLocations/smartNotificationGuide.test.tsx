@@ -19,7 +19,7 @@ vi.mock('../pages/chat/command-center/useCommandCenter', () => ({
   useCommandCenter: () => ({
     attention: [], connected: true, stale: false, loading: false,
     onQuestionDraftChange: () => {}, onQuestionSend: () => {}, questionDraft: () => undefined,
-    restoredQuestionNotices: [], dismissRestoredQuestionNotice: () => {},
+    crewGaps: [], restoredQuestionNotices: [], dismissRestoredQuestionNotice: () => {},
   }),
   noDrafts: () => ({}),
 }))

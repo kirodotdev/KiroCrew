@@ -14,6 +14,7 @@ import AgentImportFlow, { skipReasonText } from './AgentImportFlow'
 import { i18next } from '../i18n/all'
 import { LocalOverlayRoot } from './overlayRoot'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
+import { PREVIEW_FIRST_RUN_CARDS } from '../utils/previewFlags'
 
 // Spread the real module rather than replacing it: the component branches on
 // `error instanceof ApiError`, which needs the real class identity.
@@ -742,7 +743,7 @@ describe('AgentImportFlow', () => {
   })
 
   it.each([
-    ['config_unreadable', unreadable, "config.json can't be read, so setup couldn't be marked done.", 'Open the note in Notifications', CONFIG_UNREADABLE_URL],
+    ['config_unreadable', unreadable, "config.json can't be read. Setup was not marked done.", 'Open the note in Notifications', CONFIG_UNREADABLE_URL],
     ['file_pending_review', pendingReview, null, 'Review the change', FILE_PENDING_REVIEW_URL],
   ] as const)('a %s refusal of Skip import says why and links the place to fix it, in a new tab', async (_code, refusal, sentence, linkName, href) => {
     mockSuccessfulRequests()
@@ -771,7 +772,7 @@ describe('AgentImportFlow', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
 
     const alert = await screen.findByRole('alert')
-    expect(alert).toHaveTextContent("config.json can't be read, so setup couldn't be marked done.")
+    expect(alert).toHaveTextContent("config.json can't be read. Setup was not marked done.")
     expect(alert).toHaveTextContent('Your imported items are kept.')
     // Not the settings line: the import was written, so "nothing was saved" is false.
     expect(alert).not.toHaveTextContent('nothing was saved')
@@ -961,6 +962,77 @@ describe('AgentImportFlow', () => {
     expect(screen.getByText('10')).toBeInTheDocument()
   })
 
+  const ready = 'Your selected setup is ready in Kiro Crew.'
+  const claude = 'claude_code'
+  // An answer: imported, deduplicated, in conflict, skills, the sources of instructions.
+  type Answer = [number, number, number, number, string[]]
+  const failed = null
+  it.each<{ name: string; answers: (Answer | null)[]; presses?: string[]; off?: boolean; mcpAlone?: boolean; specNotRewritten?: boolean; lines: string[]; counts: string[] }>([
+    { name: 'skills and instructions', answers: [[1205, 2, 0, 1200, [claude]]],
+      lines: ['1,200 skills came over.', 'Instructions from Claude Code came over.', 'No new instructions came from Codex.'],
+      counts: ['Came over 1205', 'Already known to Kiro Crew 2', 'Not brought over 0'] },
+    { name: 'nothing new', answers: [[0, 9, 0, 0, []]],
+      lines: ['No new skills or instructions came over.'],
+      counts: ['Came over 0', 'Already known to Kiro Crew 9', 'Not brought over 0'] },
+    { name: 'Keep both adds to the run before', answers: [[5, 1, 2, 2, ['codex']], [1, 7, 0, 1, [claude]]], presses: ['Keep both'],
+      lines: ['3 skills came over.', 'Instructions from Claude Code and Codex came over.'],
+      counts: ['Came over 6', 'Already known to Kiro Crew 2', 'Not brought over 0'] },
+    { name: 'a provider that imports the same again', answers: [[4, 0, 1, 1, ['codex']], [4, 1, 0, 1, ['codex']]], presses: ['Keep both'],
+      lines: ['2 skills came over.', 'Instructions from Codex came over.', 'No new instructions came from Claude Code.'],
+      counts: ['Came over 5', 'Already known to Kiro Crew 0', 'Not brought over 0'] },
+    { name: 'after a run that failed', answers: [failed, [0, 9, 0, 0, []]], presses: ['Import selected'],
+      lines: [ready], counts: ['Came over 0', 'Already known to Kiro Crew 9', 'Not brought over 0'] },
+    { name: 'after a Keep both that failed', answers: [[5, 1, 2, 2, ['codex']], failed], presses: ['Keep both'],
+      lines: [ready], counts: ['Came over 5', 'Already known to Kiro Crew 1', 'Not brought over 2'] },
+    { name: 'the agent spec was not rewritten', answers: [[9, 2, 0, 4, [claude, 'codex']]], specNotRewritten: true,
+      lines: ['4 skills came over.', 'Instructions from Claude Code and Codex came over.'],
+      counts: ['Came over 9', 'Already known to Kiro Crew 2', 'Not brought over 0'] },
+    { name: 'Import another starts anew', answers: [failed, [0, 9, 0, 0, []], [1, 9, 0, 1, []]], presses: ['Import selected', 'Import another'],
+      lines: ['1 skill came over.', 'No new instructions came from Claude Code and Codex.'],
+      counts: ['Came over 1', 'Already known to Kiro Crew 9', 'Not brought over 0'] },
+    { name: 'the preview off', answers: [[5, 1, 2, 2, ['codex']], [2, 6, 0, 1, [claude]]], presses: ['Keep both'], off: true,
+      lines: [ready], counts: ['Imported 2', 'Deduplicated 6', 'Skipped 0'] },
+    { name: 'MCP servers alone', answers: [[3, 0, 0, 0, []]], mcpAlone: true,
+      lines: [ready], counts: ['Came over 3', 'Already known to Kiro Crew 0', 'Not brought over 0'] },
+  ])('says what came over: $name', async ({ answers, presses = [], off, mcpAlone, specNotRewritten, lines, counts }) => {
+    if (!off) localStorage.setItem(PREVIEW_FIRST_RUN_CARDS, '1')
+    onTestFinished(() => localStorage.removeItem(PREVIEW_FIRST_RUN_CARDS))
+    const categories = (mcpAlone ? ['mcp_servers'] : ['skills', 'instructions']).map(id => ({ id, label: id, count: 2 }))
+    mockSuccessfulRequests({
+      sources: [{ id: claude, name: 'Claude Code', detected: true, categories }, { id: 'codex', name: 'Codex', detected: true, categories }],
+      merge_only: true,
+    })
+    for (const answer of answers) {
+      if (!answer) {
+        vi.mocked(api.onboardingImportApply).mockRejectedValueOnce(new Error('Import service unavailable'))
+        continue
+      }
+      const [imported, deduplicated, conflicts, skills, instructions] = answer
+      vi.mocked(api.onboardingImportApply).mockResolvedValueOnce({
+        ...APPLY_RESPONSE,
+        summary: { imported, deduplicated, skipped: conflicts, conflicts, resolvable_conflicts: conflicts },
+        came_over: { skills, instructions },
+        agent_spec_rewritten: !specNotRewritten,
+      })
+    }
+    renderWithProviders(<AgentImportFlow initialOpen onComplete={vi.fn()} />)
+    await startImport()
+    for (const press of presses) {
+      if (press === 'Import selected') await screen.findByTestId('agent-import-apply-error')
+      await userEvent.click(await screen.findByRole('button', { name: press }))
+      if (press === 'Import another') await startImport()
+    }
+
+    await waitFor(() => {
+      // The header does not scroll, so with the preview on it holds the title alone.
+      const linesIn = (place: HTMLElement | null) => [...place!.querySelectorAll('p')].map(line => line.textContent)
+      expect(linesIn(screen.getByRole('heading', { name: 'Import complete' }).parentElement)).toEqual(off ? lines : [])
+      if (!off) expect(linesIn(screen.getByTestId('agent-import-result-lines'))).toEqual(lines)
+      expect(screen.getAllByRole('term').map(term => `${term.textContent} ${term.nextElementSibling?.textContent}`)).toEqual(counts)
+    })
+    expect(api.onboardingImportApply).toHaveBeenCalledTimes(answers.length)
+  })
+
   it('names each skip reason in words, and keeps a prose reason as sent', async () => {
     mockSuccessfulRequests({
       ...SCAN_RESPONSE,
@@ -980,7 +1052,7 @@ describe('AgentImportFlow', () => {
 
     expect(screen.getByText('Over a size or count limit')).toHaveAttribute('data-reason', 'row_count_limit')
     expect(screen.getByText('Not supported yet')).toHaveAttribute('data-reason', 'unsupported_schedule_schema')
-    expect(screen.getByText('Holds credentials, so it stays with its source')).toHaveAttribute('data-reason', 'credential_bearing_server')
+    expect(screen.getByText('Holds credentials and stays with its source')).toHaveAttribute('data-reason', 'credential_bearing_server')
     expect(screen.getByText('Skipped')).toHaveAttribute('data-reason', 'a_code_no_one_knows_yet')
     expect(screen.getByText('Secrets are never imported')).toBeInTheDocument()
     expect(screen.queryByText('row_count_limit')).toBeNull()
@@ -1006,7 +1078,7 @@ describe('AgentImportFlow', () => {
     expect(failures).toHaveLength(1)
     expect(failures[0]).toHaveAttribute('role', 'alert')
     expect(failures[0]).toHaveTextContent('Could not be read as valid settings')
-    expect(screen.getByText('Holds credentials, so it stays with its source').closest('[role="alert"]')).toBeNull()
+    expect(screen.getByText('Holds credentials and stays with its source').closest('[role="alert"]')).toBeNull()
   })
 
   it('reads a skip code by its kind, not by a suffix another kind shares', () => {

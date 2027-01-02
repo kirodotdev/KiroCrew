@@ -79,7 +79,7 @@ def vendor(tmp_path, monkeypatch):
     monkeypatch.setattr(crew_oauth_dcr, "_audit", lambda *a, **k: None)
     monkeypatch.setattr(crew_oauth, "_audit", lambda *a, **k: None)
     # A local gateway: no public URL configured.
-    monkeypatch.setattr(crew_oauth_dcr, "_public_origin", lambda: "")
+    monkeypatch.setattr(crew_oauth_dcr, "_public_base", lambda: "")
     v.card(
         STRIPE_MCP,
         STRIPE_ISS,
@@ -125,6 +125,69 @@ def test_a_path_issuer_is_discovered_and_offline_access_is_asked_when_listed(ven
     plan = asyncio.run(crew_oauth_dcr.prepare("atlassian"))
     assert plan.client.issuer == ATL_ISS
     assert "offline_access" in plan.scope.split()
+
+
+def test_the_entrys_own_scopes_win_and_keep_the_offline_access_discovery_added(vendor):
+    vendor.card(
+        STRIPE_MCP,
+        STRIPE_ISS,
+        "https://access.stripe.com/mcp/oauth2",
+        "https://access.stripe.com/.well-known/oauth-authorization-server/mcp",
+        scopes_supported=["read", "offline_access"],
+    )
+    plan = asyncio.run(crew_oauth_dcr.prepare("stripe", scopes=["write"]))
+    assert plan.scope == "write offline_access"
+    (call,) = _registered(vendor)
+    assert call[3]["scope"] == "write offline_access"
+
+
+def test_a_changed_scope_list_registers_again_and_keeps_the_working_client(vendor):
+    first = asyncio.run(crew_oauth_dcr.prepare("stripe")).client
+    vendor.posts["https://access.stripe.com/mcp/oauth2/register"] = [
+        (201, {"client_id": "cid-2"}, "")
+    ]
+    plan = asyncio.run(crew_oauth_dcr.prepare("stripe", scopes=["write", "read"]))
+    # The server may hold cid-1 to the scopes it registered, so a new client asks.
+    assert plan.client.client_id == "cid-2" and plan.staged
+    assert crew_oauth_dcr.ClientStore().read("stripe")[0] == first
+    crew_oauth_dcr.keep_client("stripe", plan.client, crew_oauth.Tokens("at", "rt", None, ""))
+    # Covered from here on, a shorter list included; a longer one is not.
+    assert asyncio.run(crew_oauth_dcr.prepare("stripe", scopes=["read"])).client == plan.client
+    assert len(_registered(vendor)) == 2
+    asyncio.run(crew_oauth_dcr.prepare("stripe", scopes=["read", "admin"]))
+    assert len(_registered(vendor)) == 3
+    # A refused registration is said, never hidden behind a client that cannot ask.
+    vendor.posts["https://access.stripe.com/mcp/oauth2/register"] = [(403, {}, "")]
+    with pytest.raises(CrewOAuthError):
+        asyncio.run(crew_oauth_dcr.prepare("stripe", scopes=["read", "admin"]))
+    assert crew_oauth_dcr.ClientStore().read("stripe")[0] == plan.client
+
+
+def test_an_own_list_never_trusts_a_client_with_no_record_of_its_scopes(vendor):
+    """The provider may list more today than when the client was registered."""
+    vendor.card(
+        ATL_MCP,
+        ATL_ISS,
+        "https://auth.atlassian.com",
+        "https://auth.atlassian.com/.well-known/oauth-authorization-server/VCeDsk8ZHncYF1g234fKtc4lNipbBhu3",
+    )
+    first = asyncio.run(crew_oauth_dcr.prepare("atlassian")).client
+    own = ["read:jira:agent-interface"]
+    plan = asyncio.run(crew_oauth_dcr.prepare("atlassian", scopes=own))
+    # The card's list asks for a refresh token, so the entry's request keeps that.
+    assert plan.staged and plan.client.scope == plan.scope == f"{own[0]} offline_access"
+    # No new registration to be had: the stored client may still cover the list.
+    for url in vendor.posts:
+        if url.endswith("/register"):
+            vendor.posts[url] = [(403, {}, "")]
+    plan = asyncio.run(crew_oauth_dcr.prepare("atlassian", scopes=own))
+    assert plan.client == first and not plan.staged
+
+
+def test_a_client_without_own_scopes_is_stored_as_an_older_build_reads_it(vendor):
+    client = asyncio.run(crew_oauth_dcr.prepare("stripe")).client
+    assert "scope" not in client.to_json()
+    assert crew_oauth_dcr.Client.from_json(client.to_json()) == client
 
 
 def test_a_confidential_only_card_sends_basic_and_keeps_the_secret_out_of_the_form(vendor):
@@ -636,7 +699,8 @@ def test_post_reads_a_bounded_answer_and_never_follows_a_redirect(monkeypatch):
         await server.start_server()
 
         async def _session(url):
-            return aiohttp.ClientSession(), str(server.make_url(urllib.parse.urlsplit(url).path))
+            target = str(server.make_url(urllib.parse.urlsplit(url).path))
+            return aiohttp.ClientSession(), target, {}
 
         monkeypatch.setattr(crew_oauth_dcr, "_session", _session)
         try:
@@ -685,7 +749,7 @@ def test_post_reads_an_answer_that_arrives_in_pieces(monkeypatch):
             return False
 
     async def _session(url):
-        return _Session(), url
+        return _Session(), url, {}
 
     monkeypatch.setattr(crew_oauth_dcr, "_session", _session)
     status, doc, _ = asyncio.run(crew_oauth_dcr._post("https://v.example/token", form={}))
@@ -776,7 +840,16 @@ def _config(monkeypatch, url, tunnel=""):
 @pytest.mark.parametrize(
     ("url", "tunnel", "expected"),
     [
-        (f"{POD}/some/page", "", POD_REDIRECT),
+        (POD, "", POD_REDIRECT),
+        (f"{POD}/", "", POD_REDIRECT),
+        # A sub-path is the prefix a proxy publishes the dashboard under and
+        # strips before forwarding, so the vendor's redirect keeps it.
+        (f"{POD}/proxy/kirocrew", "", f"{POD}/proxy/kirocrew/api/connections/oauth/callback"),
+        (f"{POD}/proxy/kirocrew/", "", f"{POD}/proxy/kirocrew/api/connections/oauth/callback"),
+        # Any path is that prefix: dashboard.url names where the dashboard is served.
+        (f"{POD}/some/page", "", f"{POD}/some/page/api/connections/oauth/callback"),
+        # A path dashboard_path_prefix refuses keeps the root route.
+        (f"{POD}/a/../b", "", POD_REDIRECT),
         # A local gateway keeps the loopback: no URL (a live tunnel is not
         # configuration), plain http, or a loopback host.
         ("", "https://t.example.net/", "http://127.0.0.1:48100/callback"),
@@ -793,7 +866,7 @@ def test_the_redirect_host_comes_from_config_never_a_request(monkeypatch, url, t
 def test_a_gateway_gaining_a_public_url_registers_again_and_drops_the_old_pair(vendor, monkeypatch):
     asyncio.run(crew_oauth_dcr.prepare("stripe"))
     TokenStore().replace("stripe", Tokens("a", "r", None, ""))
-    monkeypatch.setattr(crew_oauth_dcr, "_public_origin", lambda: POD)
+    monkeypatch.setattr(crew_oauth_dcr, "_public_base", lambda: POD)
     plan = asyncio.run(crew_oauth_dcr.prepare("stripe"))
     registered = _registered(vendor)
     assert len(registered) == 2 and registered[1][3]["redirect_uris"] == [POD_REDIRECT]
@@ -876,7 +949,7 @@ def test_the_gateway_route_answers_its_state_with_a_fixed_page(audits):
 def test_a_pod_sign_in_state_is_gone_after_the_sign_in_window(vendor, monkeypatch):
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setattr(crew_oauth_dcr, "_public_origin", lambda: POD)
+    monkeypatch.setattr(crew_oauth_dcr, "_public_base", lambda: POD)
     # 0: the wait gives up at once, with no real clock in the test.
     monkeypatch.setattr(crew_oauth, "SIGN_IN_TTL_SECS", 0)
 
@@ -932,7 +1005,7 @@ def test_the_gateway_route_is_token_free_for_get_only():
 def test_a_dcr_sign_in_on_a_pod_completes_through_the_gateway_route(vendor, monkeypatch):
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setattr(crew_oauth_dcr, "_public_origin", lambda: POD)
+    monkeypatch.setattr(crew_oauth_dcr, "_public_base", lambda: POD)
     monkeypatch.setattr(crew_oauth_dcr, "drop_harness_grants", lambda *a: asyncio.sleep(0))
     vendor.posts["https://access.stripe.com/mcp/oauth2/token"] = [
         (200, {"access_token": "at", "refresh_token": "rt", "expires_in": 60}, "")

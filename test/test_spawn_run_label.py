@@ -113,6 +113,17 @@ class TestSpawnRun:
         assert [b["label"] for b in bodies] == ["own", "shared"]
         assert "  a0001: own" in result and "  a0002: shared" in result
 
+    def test_a_task_beside_tasks_is_refused_and_starts_nothing(self) -> None:
+        bodies, result = _run_tool({"task": "Read only, never edit.", "tasks": ["one", "two"]})
+        assert bodies == []
+        assert result.startswith("Error: give task or tasks, never both. Nothing was started.")
+
+    def test_an_empty_task_or_tasks_beside_the_other_counts_as_not_given(self) -> None:
+        batch, _ = _run_tool({"task": " ", "tasks": ["one", "two"]})
+        single, _ = _run_tool({"task": "one", "tasks": []})
+        assert [b["task"] for b in batch] == ["one", "two"]
+        assert [b["task"] for b in single] == ["one"]
+
 
 class TestApiSpawn:
     def test_the_label_reaches_the_manager(self) -> None:

@@ -22,6 +22,7 @@ from kiro_crew.dashboard.handlers.usage_store import (
     _parse_row_ts,
     _shards_in_window,
     is_session_slot,
+    usage_zone,
 )
 from kiro_crew.jsonl_util import bounded_records
 
@@ -152,14 +153,14 @@ _DAILY_SPEND_FIELDS: tuple[str, ...] = ("credits", "cost")
 
 
 def daily_spend(days: int = _SESSIONS_HISTORY_DAYS) -> dict[str, dict[str, float]]:
-    """Credits and dollar cost spent per LOCAL calendar day over the last *days*.
+    """Credits and dollar cost spent per usage day (:func:`usage_zone`) over the last *days*.
 
     ``{"YYYY-MM-DD": {"credits": ..., "cost": ...}}``. A day is present when it
     has at least one counted row, and each field is present when at least one of
     that day's rows carries a finite number for it. Rows are admitted by the same
     tests :func:`slot_spend` applies (a ``tokens`` row, inside the per-row epoch
-    cutoff) and keyed by :func:`_parse_row_day`, the local day the shard partition
-    itself uses. There is deliberately NO slot filter: every turn the backend
+    cutoff) and keyed by :func:`_parse_row_day`, the day in :func:`usage_zone` the
+    shard partition itself uses. There is deliberately NO slot filter: every turn the backend
     billed counts, background slots included, so a day's figure is the day's
     whole spend rather than only its conversations.
 
@@ -167,6 +168,7 @@ def daily_spend(days: int = _SESSIONS_HISTORY_DAYS) -> dict[str, dict[str, float
     dropped from that field, so the payload can never carry ``Infinity``.
     """
     cutoff = time.time() - (days * 86400)
+    zone = usage_zone()
     out: dict[str, dict[str, float]] = {}
     for path in _shards_in_window(days):
         try:
@@ -185,7 +187,7 @@ def daily_spend(days: int = _SESSIONS_HISTORY_DAYS) -> dict[str, dict[str, float
                     values = {f: _finite_number(obj.get(f)) for f in _DAILY_SPEND_FIELDS}
                     if all(v is None for v in values.values()):
                         continue
-                    day = _parse_row_day(ts_raw)
+                    day = _parse_row_day(ts_raw, zone)
                     if day is None:
                         continue
                     sums = out.setdefault(day, {})
@@ -203,7 +205,7 @@ def daily_spend(days: int = _SESSIONS_HISTORY_DAYS) -> dict[str, dict[str, float
 
 
 def daily_credits(days: int = _SESSIONS_HISTORY_DAYS) -> dict[str, float]:
-    """Credits spent per LOCAL calendar day over the last *days*.
+    """Credits spent per usage day (:func:`usage_zone`) over the last *days*.
 
     ``{"YYYY-MM-DD": credits}`` for every day that has at least one row with a
     finite numeric ``credits``: the ``credits`` half of :func:`daily_spend`.

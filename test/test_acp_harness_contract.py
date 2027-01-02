@@ -488,13 +488,16 @@ def test_kas_capabilities_open_only_settings_external_urls_and_user_input():
     request: it makes each session's ``_kiro/mcp/status`` list only that session's
     servers, where KAS otherwise merges every session's on the process and a
     sub-agent's readiness wait reads a sibling's "connecting" as its own. The
-    settings channel carries only ``codeIntelligence`` here; the runtime adds the
+    settings channel carries only ``codeIntelligence`` and ``knowledge`` here; the runtime adds the
     rest at spawn.
     """
     kas = harness_for(ACP_BACKEND_KAS).client_capabilities
     assert kas["_meta"] == {
         "kiro": {
-            "settings": {"codeIntelligence": {"enabled": True}},
+            "settings": {
+                "codeIntelligence": {"enabled": True},
+                "knowledge": {"enabled": True},
+            },
             "openExternalUrl": True,
             "userInput": True,
             "approveForMeOption": True,
@@ -938,7 +941,7 @@ def test_kas_host_answered_methods_track_the_membership_set(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_kas_answers_the_token_callback_from_the_vault(monkeypatch):
-    async def _answer(*, bundle=False):
+    async def _answer(*, bundle=False, rejected_digest=None):
         return {"expiresAt": "pinned"}
 
     monkeypatch.setattr(kas_mod, "answer_get_access_token", _answer)
@@ -960,7 +963,7 @@ def test_the_reader_loop_answers_through_the_harness_that_claimed_the_method():
     assert "self._answer_host_request(msg.id, msg.method" in reader
 
     answerer = _inspect.getsource(AcpRuntime._answer_host_request)
-    assert "self._harness.answer_request(method)" in answerer
+    assert "self._harness.answer_request(method, " in answerer
 
 
 @pytest.mark.asyncio
@@ -1308,9 +1311,10 @@ def test_the_kiro_family_passes_the_requested_mcp_array_through(backend):
 
     This is what keeps their session/new byte-identical to a request built before
     the seam existed. Identity, not equality: an equal copy would also pass a
-    byte compare today and would hide a host that started rebuilding the list.
+    byte compare today and would hide a host that started rebuilding the list. KAS
+    adds one environment value to Crew's own servers (``test_mcp_reply_limit.py``).
     """
-    requested = [{"name": "kirocrew-core", "command": "x"}]
+    requested = [{"name": "files", "command": "x"}]
     out = harness_for(backend).session_mcp_servers(requested, agent_capabilities={})
     assert out is requested
 

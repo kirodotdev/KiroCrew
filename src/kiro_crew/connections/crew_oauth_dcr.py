@@ -8,8 +8,8 @@ operator's client and fixed endpoints. A DCR card has neither, so at sign-in:
   protected-resource documents, then the authorization-server metadata. The
   issuer must equal the one COMMITTED in the registry (``issuer_changed``
   otherwise), the AS must offer S256 and a ``registration_endpoint``, and no
-  endpoint is ever guessed. Every fetch is SSRF-vetted, pinned, HTTPS:443, no
-  redirects, size-bounded (:mod:`kiro_crew.mcp_oauth_discovery`).
+  endpoint is ever guessed. Every fetch is SSRF-vetted, HTTPS:443, pinned or sent
+  through the computer's HTTP proxy, no redirects, size-bounded (:mod:`kiro_crew.mcp_oauth_discovery`).
 * :func:`prepare` registers Crew's own client once per card and keeps it in the
   vault (``CONNECTIONS_<SLUG>_OAUTH_CLIENT``). It registers again when the stored
   client's redirect or issuer differs, its secret has expired, its entry does not
@@ -50,7 +50,7 @@ from kiro_crew.connections.crew_oauth import (
     Tokens,
     TokenStore,
     _refresh_locks,
-    safe_error_code,
+    token_error,
 )
 from kiro_crew.connections.registry import CALLBACK_PATH, DCR_CALLBACK_PORT, get_provider
 from kiro_crew.loop_lock import LoopBoundLock
@@ -67,31 +67,37 @@ _MAX_ANSWER_BYTES = 64 * 1024
 _AUTH_METHODS = ("none", "client_secret_basic", "client_secret_post")
 
 
-def _public_origin() -> str:
-    """The gateway's configured public HTTPS origin, or ``""``. Blocking.
+def _public_base() -> str:
+    """The gateway's configured public HTTPS origin and sub-path, or ``""``. Blocking.
 
     ``dashboard.url`` only. Never the request's ``Host``: a redirect a caller
-    could steer would hand the code to its host.
+    could steer would hand the code to its host. The sub-path is the prefix a
+    proxy publishes the dashboard under and strips before forwarding
+    (``dashboard_path_prefix``), so the vendor's redirect reaches the gateway.
     """
     from kiro_crew.config import KiroCrewConfig
-    from kiro_crew.dashboard.urls import dashboard_origin, is_loopback
+    from kiro_crew.dashboard.urls import dashboard_origin, dashboard_path_prefix, is_loopback
 
     try:
         configured = KiroCrewConfig.load().dashboard.url
     except Exception:  # noqa: BLE001 -- an unreadable config keeps the loopback
         return ""
-    origin = dashboard_origin(configured) if isinstance(configured, str) else ""
+    if not isinstance(configured, str):
+        return ""
+    origin = dashboard_origin(configured)
     host = urllib.parse.urlsplit(origin).hostname or ""
-    return origin if origin.startswith("https://") and host and not is_loopback(host) else ""
+    if not (origin.startswith("https://") and host and not is_loopback(host)):
+        return ""
+    return origin + dashboard_path_prefix(configured)
 
 
 def redirect_uri() -> str:
     """The redirect DCR registers: the gateway's public route, else the loopback. Blocking."""
     from kiro_crew.dashboard.token_auth_paths import CREW_OAUTH_CALLBACK_PATH
 
-    origin = _public_origin()
-    if origin:
-        return origin + CREW_OAUTH_CALLBACK_PATH
+    base = _public_base()
+    if base:
+        return base + CREW_OAUTH_CALLBACK_PATH
     return f"http://127.0.0.1:{DCR_CALLBACK_PORT}{CALLBACK_PATH}"
 
 
@@ -136,9 +142,15 @@ class Client:
     token: str
     revoke: str | None
     iss_param: bool
+    #: The scopes it was registered with, kept only when the user's entry named them.
+    scope: str | None = None
 
     def to_json(self) -> str:
-        return json.dumps(asdict(self), separators=(",", ":"))
+        doc = asdict(self)
+        if self.scope is None:
+            # An older build refuses a key it does not know.
+            del doc["scope"]
+        return json.dumps(doc, separators=(",", ":"))
 
     @classmethod
     def from_json(cls, raw: str) -> Client | None:
@@ -206,19 +218,19 @@ class Plan:
     staged: bool = False
 
 
-# --- HTTP: every call vetted and pinned --------------------------------------
+# --- HTTP: every call vetted, then pinned or sent through the HTTP proxy ------
 
 
-async def _session(url: str) -> tuple[Any, str]:
-    """A session that can reach only *url*'s vetted addresses, and the URL to use."""
+async def _session(url: str) -> tuple[Any, str, dict[str, Any]]:
+    """A session for *url* alone, the URL to use, and the options each request needs."""
     import aiohttp
 
-    from kiro_crew.link_unfurl import pinned_connector
-    from kiro_crew.mcp_oauth_discovery import _vet_discovery_url
+    from kiro_crew.mcp_oauth_discovery import _route_discovery_url
 
-    vetted = await asyncio.to_thread(_vet_discovery_url, url)
+    route = await asyncio.to_thread(_route_discovery_url, url)
     timeout = aiohttp.ClientTimeout(total=_HTTP_TIMEOUT_SECS)
-    return aiohttp.ClientSession(connector=pinned_connector(vetted), timeout=timeout), vetted.url
+    session = aiohttp.ClientSession(connector=route.connector(), timeout=timeout)
+    return session, url.strip(), route.request_options
 
 
 async def _post(
@@ -235,7 +247,7 @@ async def _post(
     from kiro_crew.link_unfurl import UnfurlRejected
 
     try:
-        session, target = await _session(url)
+        session, target, options = await _session(url)
         async with session:
             async with session.post(
                 target,
@@ -244,6 +256,7 @@ async def _post(
                 auth=auth,
                 headers={"Accept": "application/json", **(headers or {})},
                 allow_redirects=False,
+                **options,
             ) as resp:
                 challenge = resp.headers.get("WWW-Authenticate", "")
                 status = resp.status
@@ -480,25 +493,53 @@ async def _register(
     }
 
 
-async def prepare(slug: str, store: ClientStore | None = None) -> Plan:
-    """Discover, then reuse or register Crew's client for *slug*. Raises a coded error."""
+def _own_scope(own: list[str], scope: str) -> str:
+    """*own*, the entry's scopes, in place of the discovered *scope*.
+
+    They win over a challenge's: the user's app grants those. ``offline_access``
+    stays when discovery added it, since without it no refresh token comes back.
+    """
+    extra = ["offline_access"] if "offline_access" in scope.split() else []
+    return " ".join(dict.fromkeys([*own, *extra]))
+
+
+async def prepare(
+    slug: str, store: ClientStore | None = None, scopes: list[str] | None = None
+) -> Plan:
+    """Discover, then reuse or register Crew's client for *slug*. Raises a coded error.
+
+    *scopes* are the ones the user's entry names (``crew_oauth_entry.entry_scopes``).
+    """
     provider = get_provider(slug)
     if provider is None:
         raise CrewOAuthError("client_not_configured")
+    from kiro_crew.mcp_remote_route import failed_lookups_once
+
     store = store or ClientStore()
-    try:
-        doc, issuer, scope = await asyncio.wait_for(
-            _discover(dict(provider)), _DISCOVERY_TIMEOUT_SECS
+    with failed_lookups_once():
+        try:
+            doc, issuer, scope = await asyncio.wait_for(
+                _discover(dict(provider)), _DISCOVERY_TIMEOUT_SECS
+            )
+            endpoints = _endpoints(doc, issuer, str(provider["mcp_url"]))
+        except asyncio.TimeoutError:
+            raise CrewOAuthError("discovery_failed") from None
+        except ValueError:
+            raise CrewOAuthError("discovery_failed") from None
+        if scopes:
+            scope = _own_scope(scopes, scope)
+        redirect = await asyncio.to_thread(redirect_uri)
+        return await _reuse_or_register(
+            slug,
+            dict(provider),
+            doc,
+            issuer,
+            scope,
+            endpoints,
+            redirect,
+            store,
+            own=bool(scopes),
         )
-        endpoints = _endpoints(doc, issuer, str(provider["mcp_url"]))
-    except asyncio.TimeoutError:
-        raise CrewOAuthError("discovery_failed") from None
-    except ValueError:
-        raise CrewOAuthError("discovery_failed") from None
-    redirect = await asyncio.to_thread(redirect_uri)
-    return await _reuse_or_register(
-        slug, dict(provider), doc, issuer, scope, endpoints, redirect, store
-    )
 
 
 async def _reuse_or_register(
@@ -511,6 +552,7 @@ async def _reuse_or_register(
     redirect: str,
     store: ClientStore,
     stage: bool = False,
+    own: bool = False,
 ) -> Plan:
     """Reuse *slug*'s stored registration, or register a new one.
 
@@ -519,7 +561,10 @@ async def _reuse_or_register(
     refused or abandoned sign-in leaves the working client and pair in place.
     A client registered because the stored one went unanswered is staged the
     same way for a card, so the pair that client issued keeps working until
-    the new sign-in succeeds.
+    the new sign-in succeeds. So is one registered because the stored one does not
+    cover *scope*: a server can hold a client to the scopes it registered. *own* says
+    the user's entry named them, so the registration records them. What one without a
+    record was made with is not known, so the first own list registers again.
     """
     async with _refresh_locks.setdefault(slug, asyncio.Lock()):
         held, revision = await asyncio.to_thread(store.read, slug)
@@ -546,17 +591,26 @@ async def _reuse_or_register(
                 raise CrewOAuthError("client_raced")
             return Plan(client, scope, registered=True)
 
-        if usable is not None and not unanswered:
+        made_with = usable.scope if usable is not None else None
+        if made_with is None:
+            uncovered = usable is not None and own
+        else:
+            uncovered = usable is not None and not set(scope.split()) <= set(made_with.split())
+        if usable is not None and not unanswered and not uncovered:
             return await _reuse(usable)
         try:
-            client = Client(**await _register(provider, doc, scope, redirect), **endpoints)
+            client = Client(
+                **await _register(provider, doc, scope, redirect),
+                **endpoints,
+                scope=scope if own else None,
+            )
         except CrewOAuthError:
-            if usable is None:
+            if usable is None or (uncovered and made_with is not None):
                 raise
             # The server took no new registration: the stored client may still sign in.
             logger.info("Crew OAuth for %s: registration refused, reusing the stored client", slug)
             return await _reuse(usable)
-        if stage or unanswered:
+        if stage or unanswered or uncovered:
             _audit("connections_crew_oauth_register", "staged", slug)
             return Plan(client, scope, registered=True, staged=True)
         if await asyncio.to_thread(store.commit, slug, client, revision) is None:
@@ -638,28 +692,37 @@ async def prepare_custom(
             [s for s in scopes if isinstance(s, str)] if isinstance(scopes, list) else []
         ),
     }
+    from kiro_crew.mcp_remote_route import failed_lookups_once
+
     store = store or ClientStore()
-    try:
-        doc, issuer, scope = await asyncio.wait_for(
-            _discover(provider, need_dcr=not client_id), _DISCOVERY_TIMEOUT_SECS
-        )
-        endpoints = _endpoints(doc, issuer, mcp_url)
-    except (asyncio.TimeoutError, ValueError):
-        raise CrewOAuthError("discovery_failed") from None
-    if provider["recommended_scopes"]:
-        # The owner's own scopes win over a challenge's: their app grants those.
-        asked = provider["recommended_scopes"]
-        extra = ["offline_access"] if "offline_access" in scope.split() else []
-        scope = " ".join(dict.fromkeys([*asked, *extra]))
-    given = oauth.get("redirectUri")
-    if given is not None and _loopback_redirect(given) is None:
-        # A redirect Crew cannot receive would strand the code at the vendor.
-        raise CrewOAuthError("redirect_unsupported")
-    redirect = given if isinstance(given, str) else await asyncio.to_thread(redirect_uri)
-    if not client_id:
-        return await _reuse_or_register(
-            key, provider, doc, issuer, scope, endpoints, redirect, store, stage=True
-        )
+    with failed_lookups_once():
+        try:
+            doc, issuer, scope = await asyncio.wait_for(
+                _discover(provider, need_dcr=not client_id), _DISCOVERY_TIMEOUT_SECS
+            )
+            endpoints = _endpoints(doc, issuer, mcp_url)
+        except (asyncio.TimeoutError, ValueError):
+            raise CrewOAuthError("discovery_failed") from None
+        if provider["recommended_scopes"]:
+            scope = _own_scope(provider["recommended_scopes"], scope)
+        given = oauth.get("redirectUri")
+        if given is not None and _loopback_redirect(given) is None:
+            # A redirect Crew cannot receive would strand the code at the vendor.
+            raise CrewOAuthError("redirect_unsupported")
+        redirect = given if isinstance(given, str) else await asyncio.to_thread(redirect_uri)
+        if not client_id:
+            return await _reuse_or_register(
+                key,
+                provider,
+                doc,
+                issuer,
+                scope,
+                endpoints,
+                redirect,
+                store,
+                stage=True,
+                own=bool(provider["recommended_scopes"]),
+            )
     secret = oauth.get("clientSecret")
     secret = secret if isinstance(secret, str) and secret else None
     client = Client(
@@ -770,7 +833,7 @@ async def _token(client: Client, form: dict[str, str]) -> dict[str, Any]:
     status, doc, _ = await _post(client.token, form=form, auth=auth)
     error = doc.get("error")
     if status >= 400 or error:
-        raise CrewOAuthError(safe_error_code(error, f"token_http_{status}"))
+        raise token_error(status, error)
     return doc
 
 
@@ -791,9 +854,10 @@ async def refresh(
     slug: str, refresh_token: str, store: ClientStore | None = None
 ) -> dict[str, Any]:
     """One refresh with the stored client; ``needs_auth`` when none is stored."""
-    client, _ = await asyncio.to_thread((store or ClientStore()).read, slug)
+    client, revision = await asyncio.to_thread((store or ClientStore()).read, slug)
     if client is None:
-        raise CrewOAuthError("needs_auth")
+        # A revision without a client is an entry that does not open.
+        raise CrewOAuthError("needs_auth" if revision is None else "grant_unreadable")
     return await _token(client, {"grant_type": "refresh_token", "refresh_token": refresh_token})
 
 

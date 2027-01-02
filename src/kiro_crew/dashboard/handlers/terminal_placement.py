@@ -37,10 +37,12 @@ async def _remote_terminal_argv(
         NotRemote,
         remote_terminal_argv,
     )
+    from kiro_crew.dashboard import tab_waits
     from kiro_crew.dashboard.chat_utils import effective_session_key
     from kiro_crew.session_environment import SessionEnvironmentUnavailable
 
     state = request.app.get("state")
+    await tab_waits.hold_for_chat(request, slot_name)
     slots = getattr(state, "_slots", None) or {}
     slot = slots.get(slot_name) if isinstance(slots, dict) else None
     if slot is None:
@@ -90,6 +92,7 @@ async def _local_terminal_refusal(
     shell already runs here, and a chat that does not exist cannot be bound
     elsewhere, so refusing would only strand its running processes.
     """
+    from kiro_crew.dashboard import tab_waits
     from kiro_crew.dashboard.chat_utils import effective_session_key
     from kiro_crew.session_environment import (
         SessionEnvironmentUnavailable,
@@ -101,6 +104,7 @@ async def _local_terminal_refusal(
     if not session_environments_enabled():
         return "", ""
     state = request.app.get("state")
+    await tab_waits.hold_for_chat(request, slot_name)
     slots = getattr(state, "_slots", None) or {}
     slot = slots.get(slot_name) if isinstance(slots, dict) else None
     if slot is None:

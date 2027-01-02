@@ -245,6 +245,15 @@ describe('YoloDurationCard Turn on / Turn off', () => {
     expect(store.getState().dashboard.status?.yolo_scope).toBe('off')
   })
 
+  it('a grant with no timed expiry makes no claim about what ends it', async () => {
+    // `yolo_until_shutdown` covers grants that do and do not survive a restart,
+    // so the line claims neither.
+    renderCard(httpStatus({ yolo: true, yolo_scope: 'gateway', yolo_until_shutdown: true }))
+
+    expect(await screen.findByText('Auto-approve is on, with no timed expiry.')).toBeTruthy()
+    expect(screen.queryByText(/until Kiro Crew restarts/)).toBeNull()
+  })
+
   it('a failed Turn off says auto-approve could not be turned off and keeps the button', async () => {
     mocked(api.chatYoloScope).mockRejectedValue(new Error('down'))
     renderCard(gatewayOnStatus())

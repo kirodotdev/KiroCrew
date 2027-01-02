@@ -229,6 +229,9 @@ async def _doc_response(request: web.Request, upstream: object, doc_cap: str) ->
     ):
         # The same credential pass every relayed text body gets
         # (instance_pane_body_redaction): a model-written document can hold one.
+        if status == 206:
+            # A slice can split a credential so the pass sees neither half.
+            return web.Response(status=502)
         try:
             raw = await read_bounded(getattr(upstream, "content", None))
         except BodyTooLarge:
@@ -237,8 +240,6 @@ async def _doc_response(request: web.Request, upstream: object, doc_cap: str) ->
         try:
             body = await asyncio.to_thread(redact_body, raw, up_headers.get("Content-Type"))
         except BodyUnredactable:
-            return web.Response(status=502)
-        if body != raw and status == 206:
             return web.Response(status=502)
         scanned = web.Response(status=status, body=body)
         _apply_doc_headers(scanned, up_headers)

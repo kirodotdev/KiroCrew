@@ -275,6 +275,7 @@ def build_status(
         *,
         problem: str = "",
         detail: str = "",
+        no_window: bool = False,
     ) -> dict[str, Any]:
         doc["state"] = state
         doc["user_action"] = user_action
@@ -287,6 +288,10 @@ def build_status(
                 "message": message,
                 "recoverable": code not in _UNRECOVERABLE,
             }
+            if no_window:
+                # Sent only when true: the page asks for a window then, also while a
+                # grant reads missing.
+                doc["problem"]["no_window"] = True
             # A session limit that IS the failure (Session 0, no X server) is shown
             # once, as the problem.
             doc["limitations"] = [item for item in doc["limitations"] if item != message]
@@ -371,6 +376,8 @@ def build_status(
         if check is None:
             return finish(NOT_CONFIGURED, "Run the desktop check.", current="verify")
         if not check.passed:
+            from kiro_crew.computer_use import desktop_check
+
             no_apps = private is not None and private_setup.check_problem(check.detail)
             # A check that had not ended says nothing about the grants yet.
             return finish(
@@ -385,6 +392,9 @@ def build_status(
                     PROBLEM_VERIFY_WAITING if check.waiting else no_apps or PROBLEM_VERIFY_FAILED
                 ),
                 detail=check.detail,
+                # A window list that was cut short adds a note to the detail, so it does
+                # not match: a window may be open past the cut.
+                no_window=check.detail == desktop_check.ERR_NO_TARGET,
             )
     if not keystone_enabled:
         return finish(DISABLED, TEXT_TURN_ON, current="ready")

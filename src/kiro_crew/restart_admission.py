@@ -13,7 +13,8 @@ waiting).
    turn tasks: a forced restart cuts those, so it never waits on them);
 3. unless forced, read the quiescence census and REFUSE if work is in flight
    (a claimed cron run the census does not count, one waiting out its jitter
-   included, counts as background work: :func:`with_cron_claims`),
+   included, and a chat's background job count as background work:
+   :func:`with_cron_claims`),
    reopening admission so the gateway keeps serving;
 4. fence the pause so the final drain cannot be raced.
 
@@ -153,7 +154,7 @@ def wire(state: Any, orchestrator: Any) -> None:
         orchestrator, quiet_window_secs=quiet_window_secs
     )
     state._cron_claims = lambda: cron_claims(orchestrator)
-    state._restart_cron_claims = lambda: gate_cron_claims(orchestrator)
+    state._restart_cron_claims = lambda: gate_uncounted_work(orchestrator)
     state._hold_cron_claims = lambda held: hold_cron_claims(orchestrator, held)
 
 
@@ -211,14 +212,48 @@ def gate_cron_claims(orchestrator: Any) -> tuple[quiescence.Holder, ...]:
         return (quiescence.Holder(work_holders.UNREADABLE, "cron"),)
 
 
+def background_jobs(orchestrator: Any) -> tuple[quiescence.Holder, ...]:
+    """The background jobs chats left running, one holder each, for a restart gate.
+
+    A job ends with its engine, which a restart stops, and nothing starts it again. The
+    census leaves it out: it counts turns, and the chat's turn ended. A job of a cron run
+    or a sub-agent is left out here, as the run that waits for it is already counted.
+    """
+    from kiro_crew.agent_sdk.background_settle import run_key
+    from kiro_crew.agent_sdk.background_tasks import STORE, awake_now
+
+    now = awake_now()
+    slots = work_holders.slot_names(getattr(orchestrator, "dashboard_state", None))
+    return tuple(
+        work_holders.Holder(
+            work_holders.BACKGROUND_JOB,
+            work_holders.session_name(key, slots),
+            max(0.0, now - task.started_awake),
+        )
+        for session_id in sorted(STORE.live_session_ids())
+        # A run's first job is in the record before the run's key is bound to its session.
+        if not (key := run_key(session_id) or STORE.session_key_of(session_id)).startswith(
+            ("cron:", "subagent:")
+        )
+        for task in STORE.tasks(session_id)
+        if task.live
+    )
+
+
+def gate_uncounted_work(orchestrator: Any) -> tuple[quiescence.Holder, ...]:
+    """What a restart cuts and the census leaves out: claimed cron runs and background jobs."""
+    return (*gate_cron_claims(orchestrator), *background_jobs(orchestrator))
+
+
 def with_cron_claims(
     census: quiescence.Quiescence, claims: tuple[quiescence.Holder, ...]
 ) -> quiescence.Quiescence:
-    """*census* with *claims* (:func:`gate_cron_claims`) counted and named as background work.
+    """*census* with *claims* (:func:`gate_uncounted_work`) counted and named as background work.
 
     The census leaves out a claimed cron run that is not a running script, and
-    a restart's cron stop cancels it with nothing to rerun it, so every gate
-    that decides whether a restart may run now reads it as work.
+    a restart's cron stop cancels it with nothing to rerun it; a chat's background
+    job ends with its engine in the same way. So every gate that decides whether a
+    restart may run now reads both as work.
     """
     if not claims:
         return census
@@ -230,7 +265,7 @@ def with_cron_claims(
 
 
 def _judge(orchestrator: Any) -> quiescence.Quiescence:
-    """The census a non-forced restart is judged on, the claimed cron runs included."""
+    """The census a non-forced restart is judged on, with the work it leaves out."""
     return with_cron_claims(
-        quiescence.assess(orchestrator, quiet_window_secs=0.0), gate_cron_claims(orchestrator)
+        quiescence.assess(orchestrator, quiet_window_secs=0.0), gate_uncounted_work(orchestrator)
     )

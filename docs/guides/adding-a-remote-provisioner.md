@@ -136,7 +136,7 @@ They are named for the built-in lane but are not owned by it. For `aws_ec2` they
 
 The Fargate RFC is **partially implemented**. Its front matter says `status: partial` with `implementation-prs: [9223]`, and the lane is partly shipped: `DefaultRemoteProvisionerProvider.provisioners()` appends the `aws_fargate` descriptor once `cloud.json` carries a complete `fargate` block, and `engine_for` hands out `src/kiro_crew/cloud/fargate_engine.py::FargateLaunchEngine` for it. The engine starts a task whose model credential is injected at run time, so its sign-in handle completes immediately. Its `register` reads the started task with `DescribeTasks` until the crew container reports a `runtimeId`, then registers `ecs:<cluster>_<task-id>_<runtime-id>` with `connection_method="fargate"` and the task definition's published port; the launch job also stores the task ARN, and `GET /api/cloud/launch/{id}/task` reads that task's current ECS state, which a registry record naming one task cannot report. A registration that cannot complete leaves the launch reported as launched with the reason on its connect step, because the task is running and billing either way. No `registerRemoteProvisionerRenderer` claims the Fargate `kind`, so the lane is reachable through the API and absent from the Set-up selector.
 
-Two adjacent pieces of work are easy to mistake for a provisioner lane, so state it plainly: the **crew bundle builder** under `src/kiro_crew/crew_packaging/` (`kirocrew crew-bundle`, merged as #9213) and the **crew container runtime** added by PR #9223 (merged) are the bundle and image side. Neither implements `LaunchEngine` and neither writes to the instances registry — a search of the builder and of the `aws_control` app for `LaunchEngine`, `register_instance` or `InstancesRegistry` returns nothing on `main`, and the same search across #9223's diff returns nothing either. They produce something a lane could one day run; they are not a lane.
+Two adjacent pieces of work are easy to mistake for a provisioner lane, so state it plainly: the **crew bundle builder** under `src/kiro_crew/crew_packaging/` (`kirocrew crew-bundle`, merged as #9213) and the **crew container runtime** added by PR #9223 (merged) are the bundle and image side. Neither implements `LaunchEngine` and neither writes to the instances registry — a search of the builder for `LaunchEngine`, `register_instance` or `InstancesRegistry` returns nothing on `main`, and the same search across #9223's diff returns nothing either. They produce something a lane could one day run; they are not a lane.
 
 ### Lifecycle routes are not part of the seam
 
@@ -348,10 +348,12 @@ a Session Manager port forward for `forward`, about 80 lines.
 
 ### A lane with `run` only
 
-It runs pods of a commit the host can fetch itself, restarts and stops them. It cannot
-receive a bundle or answer a pod's `status`, `logs` or `pod_api` (`pod_send_unsupported`),
-or open a pod in a browser (`pod_open_unsupported`): a forward carries the bundle, the
-pod's token and every answer that holds the pod's own text, and core has no other way to
+It runs pods of a commit the host can fetch itself from the public repository, restarts
+and stops them. It cannot receive a bundle, take an upstream other than the public
+repository (its URL may grant access by itself, so it too crosses a forward), or answer a
+pod's `status`, `logs` or `pod_api` (`pod_send_unsupported`), or open a pod in a browser
+(`pod_open_unsupported`): a forward carries the bundle, the pod's token and every answer
+that holds the pod's own text, and core has no other way to
 send any of them without a script's output carrying it. An app reads which from the lane's `providers()`
 row (`pods`: `false`, or `{"send", "open"}`).
 

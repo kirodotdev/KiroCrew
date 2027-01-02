@@ -16,6 +16,7 @@ every existing patch site.
 
 from __future__ import annotations
 
+import functools
 import json
 import time
 import unicodedata
@@ -25,7 +26,9 @@ from typing import Any
 from urllib.parse import urlencode
 
 from kiro_crew import mcp_core
+from kiro_crew.artifact_body_read import BodyRead
 from kiro_crew.artifacts import _infer_kind
+from kiro_crew.mcp_shared import DeferredTool
 from kiro_crew.mcp_tools.catalog.artifacts import (  # noqa: F401
     schemas,
 )
@@ -123,6 +126,8 @@ def artifact_save(name: str, args: dict[str, Any]) -> str:
     for k in ("slug", "kind", "source", "description", "tags", "folder", "webapp_metadata"):
         if k in args and args[k] is not None:
             save_body[k] = args[k]
+    if folder_err := mcp_core._artifact_folder_path_error(args.get("folder")):
+        return f"Error: {folder_err}"
     # Attribute the save to the calling chat session. Without this the store
     # persists ``session_key=""`` for every agent-authored artifact, so the
     # in-session Artifacts tab — which scopes by session — could never show
@@ -273,14 +278,26 @@ def artifact_save(name: str, args: dict[str, Any]) -> str:
     )
 
 
-def artifact_get(name: str, args: dict[str, Any]) -> str:
+#: How long a read of one artifact's body may take. The gateway masks a body of many
+#: megabytes once, one body at a time, which can take a minute or more behind another
+#: body; the 10 s default made every read of such a body fail while its masking ran on.
+ARTIFACT_BODY_READ_TIMEOUT_SECS = 300.0
+
+
+def artifact_get(name: str, args: dict[str, Any]) -> DeferredTool:
     args = validate_tool_args(args, ARTIFACT_GET_SCHEMA)
     slug = args["slug"]
-    version = args.get("version")
+    version = int(args["version"]) if args.get("version") else None
+    # The agent's own masking pass runs in the read too: on a large body it takes
+    # seconds, and the worker is not held for it.
+    return BodyRead(functools.partial(_artifact_get_text, slug, version), str)
+
+
+def _artifact_get_text(slug: str, version: int | None) -> str:
     path = f"/api/artifacts/{slug}"
     if version:
-        path = f"/api/artifacts/{slug}/versions/{int(version)}"
-    d = mcp_core._get(path)
+        path = f"/api/artifacts/{slug}/versions/{version}"
+    d = mcp_core._get(path, timeout=ARTIFACT_BODY_READ_TIMEOUT_SECS)
     if d.get("error"):
         return f"Error: {d['error']}"
 
@@ -437,14 +454,30 @@ def artifact_update(name: str, args: dict[str, Any]) -> str:
     return "\n".join(out)
 
 
-def artifact_revert(name: str, args: dict[str, Any]) -> str:
+def artifact_revert(name: str, args: dict[str, Any]) -> DeferredTool:
     args = validate_tool_args(args, ARTIFACT_REVERT_SCHEMA)
     slug = args["slug"]
     target_version = int(args["target_version"])
     # Step 1: read the target version's content. Using the API endpoint
     # so the actor / session_id inference from the PATCH stays consistent
-    # — we don't bypass the auth-aware handler.
-    target = mcp_core._get(f"/api/artifacts/{slug}/versions/{target_version}")
+    # — we don't bypass the auth-aware handler. The write runs in the step that
+    # sees the read done, so a call cancelled during the read writes nothing; a
+    # cancel that lands once the write began is too late, and the call is answered.
+    return BodyRead(
+        functools.partial(_read_version, slug, target_version),
+        functools.partial(_revert_to, slug, target_version),
+        commits=True,
+    )
+
+
+def _read_version(slug: str, target_version: int) -> dict[str, Any]:
+    return mcp_core._get(
+        f"/api/artifacts/{slug}/versions/{target_version}",
+        timeout=ARTIFACT_BODY_READ_TIMEOUT_SECS,
+    )
+
+
+def _revert_to(slug: str, target_version: int, target: dict[str, Any]) -> str:
     if target.get("error"):
         return f"Error: cannot fetch version {target_version}: {target['error']}"
     if target.get("content_redacted"):
@@ -545,7 +578,9 @@ def artifact_get_comments(name: str, args: dict[str, Any]) -> str:
     # every existing agent workflow. Opting in is one flag.
     # include_app_comments: this tool marks a comment an app wrote (from_app) as
     # the app's data below; without the flag the gateway leaves those out.
-    qs = "?include_app_comments=1" + ("&exclude_resolved=true" if args.get("exclude_resolved") else "")
+    qs = "?include_app_comments=1" + (
+        "&exclude_resolved=true" if args.get("exclude_resolved") else ""
+    )
     d = mcp_core._get(f"/api/artifacts/{slug}/comments{qs}")
     if d.get("error"):
         return f"Error: {d['error']}"
@@ -708,6 +743,8 @@ def artifact_folder_create(name: str, args: dict[str, Any]) -> str:
     args = validate_tool_args(args, ARTIFACT_FOLDER_CREATE_SCHEMA)
     create_body = {"name": args["name"]}
     if args.get("parent"):
+        if parent_err := mcp_core._artifact_folder_path_error(args["parent"]):
+            return f"Error: {parent_err}"
         create_body["parent"] = args["parent"]
     d = mcp_core._post("/api/artifact-folders", create_body)
     if d.get("error"):
@@ -783,6 +820,8 @@ def artifact_folder_delete(name: str, args: dict[str, Any]) -> str:
 def artifact_move(name: str, args: dict[str, Any]) -> str:
     args = validate_tool_args(args, ARTIFACT_MOVE_SCHEMA)
     slug = args["slug"]
+    if folder_err := mcp_core._artifact_folder_path_error(args.get("folder")):
+        return f"Error: {folder_err}"
     d = mcp_core._patch(f"/api/artifacts/{slug}/folder", {"folder": args.get("folder") or ""})
     if d.get("error"):
         return f"Error: {d['error']}"
@@ -854,6 +893,7 @@ def deploy_artifact(name: str, args: dict[str, Any]) -> str:
     # canonical credential redaction -- error/scan/message fields can
     # carry file content.
     from kiro_crew.deploy.handlers import _redact_text as _deploy_redact
+
     if d.get("error"):
         # `error` is now the plain human sentence and `details` carries the stack
         # and parameter names. Relay BOTH: the LLM is the caller that needs to
@@ -873,31 +913,33 @@ def deploy_artifact(name: str, args: dict[str, Any]) -> str:
         findings = _deploy_redact(str(d.get("findings") or d.get("message") or ""))
         if d.get("credential"):
             # Credential-class findings are a HARD block — never pending.
-            return (f"Deploy BLOCKED by scan ({d.get('count', '?')} finding(s)):\n"
-                    f"{findings}")
+            return f"Deploy BLOCKED by scan ({d.get('count', '?')} finding(s)):\n" f"{findings}"
         # Non-credential findings are documented as human-overridable.
         # Persist a pending entry flagged override_scan_required so the
         # dashboard can present the explicit "deploy anyway" action for
         # these previews.
         from kiro_crew.deploy.pending import add_pending
+
         created = time.time()
-        add_pending({
-            "created_at_epoch": created,
-            "site_id": args["site_id"],
-            "artifact_slug": args.get("artifact_slug", ""),
-            "local_dir": local_dir,
-            "profile": d.get("profile", args.get("profile", "")),
-            "region": d.get("region", ""),
-            "ttl_hours": args.get("ttl_hours", 72),
-            "scan_summary": findings,
-            "content_digest": d.get("content_digest", ""),
-            "override_scan_required": True,
-        })
+        add_pending(
+            {
+                "created_at_epoch": created,
+                "site_id": args["site_id"],
+                "artifact_slug": args.get("artifact_slug", ""),
+                "local_dir": local_dir,
+                "profile": d.get("profile", args.get("profile", "")),
+                "region": d.get("region", ""),
+                "ttl_hours": args.get("ttl_hours", 72),
+                "scan_summary": findings,
+                "content_digest": d.get("content_digest", ""),
+                "override_scan_required": True,
+            }
+        )
         return (
             f"Deploy blocked by scan ({d.get('count', '?')} non-credential "
             f"finding(s)):\n{findings}\n\n"
             f"These findings are overridable by a HUMAN: the deploy now "
-            f"appears under \"Pending confirmations\" on the dashboard's "
+            f'appears under "Pending confirmations" on the dashboard\'s '
             f"Artifact Deploy page (/deploy; its button on the Artifacts page "
             f"needs the Artifact Deploy Feature Preview), where the user can "
             f"review the findings and "
@@ -910,6 +952,7 @@ def deploy_artifact(name: str, args: dict[str, Any]) -> str:
     # Preview response (requires_confirm is always true for the tool path)
     # Persist as a pending confirmation so the dashboard UI can execute it.
     from kiro_crew.deploy.pending import add_pending
+
     created = time.time()
     pending_params = {
         "created_at_epoch": created,
@@ -937,14 +980,14 @@ def deploy_artifact(name: str, args: dict[str, Any]) -> str:
         f"\nWARNING: Anyone with the published link can view this content. "
         f"It is served on the public internet with no authentication. Relay "
         f"this warning to the user before they confirm.\n"
-        f"\nThis deploy now appears under \"Pending confirmations\" on the "
+        f'\nThis deploy now appears under "Pending confirmations" on the '
         f"dashboard's Artifact Deploy page (/deploy; its button on the "
         f"Artifacts page needs the Artifact Deploy Feature Preview). Open it "
         f"there to confirm or dismiss."
     )
 
 
-HANDLERS: dict[str, Callable[[str, dict[str, Any]], str]] = {
+HANDLERS: dict[str, Callable[[str, dict[str, Any]], "str | DeferredTool"]] = {
     "artifact_save": artifact_save,
     "artifact_get": artifact_get,
     "artifact_update": artifact_update,

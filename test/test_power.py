@@ -7,6 +7,7 @@ import os
 import select
 import subprocess
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -167,6 +168,35 @@ def test_linux_spawns_systemd_inhibit(monkeypatch, force_posix):  # type: ignore
     # The PID-watch runs an absolute `sleep`, never PATH-resolved by sh.
     assert any("/usr/bin/sleep " in a for a in argv)
     assert inh.active is True
+
+
+def test_linux_finds_the_tools_in_the_nixos_system_folder(monkeypatch, force_posix):  # type: ignore[no-untyped-def]
+    """NixOS has neither tool in /usr/bin or /bin."""
+    nixos = "/run/current-system/sw/bin/"
+    monkeypatch.setattr(platform_compat, "IS_MACOS", False)
+    monkeypatch.setattr(platform_compat, "IS_LINUX", True)
+    monkeypatch.setattr(
+        power,
+        "_resolve_trusted",
+        lambda paths: next((p for p in paths if p.startswith(nixos)), None),
+    )
+    started: list[list[str]] = []
+
+    def _popen(argv, **kw):  # type: ignore[no-untyped-def]
+        started.append(argv)
+        return _FakeProc()
+
+    # Only power's own name is replaced: other threads of the worker spawn through the real module.
+    monkeypatch.setattr(
+        power, "subprocess", SimpleNamespace(**{**vars(subprocess), "Popen": _popen})
+    )
+
+    inh = SleepInhibitor()
+    inh.set_active(True)
+    assert inh.active is True
+    assert started[0][0] == f"{nixos}systemd-inhibit"
+    assert any(f"{nixos}sleep " in arg for arg in started[0])
+    inh.set_active(False)
 
 
 def test_missing_backend_binary_is_noop(monkeypatch, force_posix):  # type: ignore[no-untyped-def]

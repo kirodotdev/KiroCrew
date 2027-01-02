@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 import pytest
+from fake_pod_lane import pass_the_kernel_probe
 
 from kiro_crew.apps import hosts_attach as ha
 from kiro_crew.cloud import host_pod_job as job_mod
@@ -59,6 +60,7 @@ def _launcher(
     )
     path.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
     path.chmod(0o755)
+    pass_the_kernel_probe(tmp_path / "site")
     return tmp_path / "site"
 
 
@@ -96,6 +98,9 @@ def _on_host(
         import host_pod_job as j
         j.ROOT = {str(host / "home" / "kirocrew-host-pods")!r}
         j.SYSTEMD_MARK = {str(host / "not-booted-with-systemd")!r}
+        # The runner a Linux host needs, on a Mac runner too (which reads ``launchd``):
+        # the fixture's patch of ``pod_runner`` does not reach this child process.
+        j.pod_runner = lambda: "systemd" if j.backend() == "systemd" else "detached"
         """)
         + (f"j.bootstrap_python = lambda: {python}\n" if python else "")
         + textwrap.dedent(body)
@@ -181,7 +186,8 @@ def test_an_installed_kirocrew_that_cannot_start_falls_through_to_the_bootstrap(
     print(json.dumps({"kirocrew": seen["kirocrew"], "driver": seen["driver"],
                       "reason": seen["driver_reason"]}))
     """
-    seen = _on_host(host, "", body, extra_env={"SHELL": "/bin/sh"})
+    pass_the_kernel_probe(host / "probe-site")
+    seen = _on_host(host, str(host / "probe-site"), body, extra_env={"SHELL": "/bin/sh"})
     assert seen["kirocrew"] == "" and seen["driver"] == "bootstrap"
     assert "cannot run" in seen["reason"]
 
@@ -282,6 +288,23 @@ def test_a_macos_pod_boots_the_driver_its_up_verified(host) -> None:
     )
     seen = _on_host(host, "", body, extra_env={"KCHP_CONFINE": "1"})
     assert seen["out"] == '{"status": "up"}' and seen["ups"] == ["/k/kirocrew"]
+
+
+def test_a_bootstrap_of_a_commit_without_the_checkout_guard_starts_no_pod(host) -> None:
+    """A sent commit whose own ``kirocrew`` predates ``--expect-checkout`` would boot a pod
+    that no guarded read, restart or ``down`` could act on: it is refused before the boot."""
+    tree = _tree(host, sign_in=True)
+    body = (
+        _UP_RECORDING
+        + 'j.choose_driver = lambda: {"driver": "bootstrap", "reason": "r", "bin": ""}\n'
+        + 'j.bootstrap = lambda tree, deadline: "/boot/kirocrew"\n'
+        + 'j.able = lambda b, r: "no --expect-checkout on pod token"\n'
+        + f"_up({str(tree)!r})\n"
+    )
+    seen = _on_host(host, "", body)
+    assert seen["code"] == "driver_unsupported", seen
+    assert "--expect-checkout" in seen["detail"]
+    assert seen["ups"] == [] and seen["state"].get("pod_up_ran") is not True
 
 
 def test_the_bootstrap_refuses_a_commit_without_the_runner_this_host_needs(host) -> None:

@@ -4,7 +4,6 @@ import { motion, useReducedMotion } from 'framer-motion'
 import { ShieldOff } from 'lucide-react'
 import { useInRouterContext, useNavigate } from 'react-router-dom'
 
-import type { ChatMessage } from '../../types'
 import { fetchDashboardConfig } from '../../api/dashboardConfigQuery'
 import { i18nT } from '../../i18n/t'
 import { browsePolicyOff } from '../../lib/browsePolicy'
@@ -16,9 +15,8 @@ import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import type { BrowserLiveCanvasHandle } from './BrowserLiveCardCanvas'
 import { clearTopOverlay, holdPinnedPromptAside } from './browserLiveClearance'
 import { BrowserLiveAllowView, BrowserLiveDoneRow, BrowserLiveLiveView, BrowserLiveStagedRow, hostOf } from './BrowserLiveCardViews'
+import { QuickAskLapsedRow } from './quickAsk/QuickAskLapsedRow'
 import { VaultUnsavedNotice } from './quickAsk/QuickAskVault'
-import { mcpIdentityFromTitle } from '../../utils/toolCallTitle'
-import { isToolCallRow, stripToolCallLead } from '../../lib/toolRowContract'
 import { lazyRetry } from '../../components/lazyRetry'
 import { LiveCardRow, liveCardClass, liveCardTransition } from './liveCardShell'
 
@@ -65,46 +63,6 @@ const GROW_SETTLE_MS = 400
  * typed during takeover passes through this component at all.
  */
 
-/** The `browser` tool row: the trusted name when the gateway stamped one, else the pill text.
- *
- * The tool is a managed-MCP tool, so a real row reads `Tool: @kirocrew-core/browser`
- * (the `@server/tool` form every MCP call arrives in) and a stamped name may carry
- * the server too. Both spellings are the one tool; a bare `browser` is kept for the
- * built-in shape and the fixtures. Any other MCP spelling a backend uses (an ACP
- * backend writes `mcp__server__tool`) is read by the shared `mcpIdentityFromTitle`.
- * opencode has no `_meta` identity and fuses the title as `kirocrew-core_browser`,
- * so Crew's own server is accepted fused as well (issue #36264). claude-agent-acp
- * titles an MCP call `<server>: <tool>` and the row carries no stamped name, so
- * `kirocrew-core: browser` is accepted too. The server half is spelled out, not a
- * wildcard: another server's `open_browser` must never anchor this card. */
-const BROWSER_ROW_RE = /^(?:@(?:[\w.-]+\/)?)?browser(?:\s|$)/
-const FUSED_BROWSER_ROW_RE = /^kirocrew-core(?:_+|:\s+)browser(?:\s|$)/
-const NAMESPACED_BROWSER_RE = /(?:^|\/|::|___)browser$/
-function namesBrowser(name: string): boolean {
-  const mcp = mcpIdentityFromTitle(name)
-  return mcp ? mcp.tool === 'browser' : NAMESPACED_BROWSER_RE.test(name)
-}
-export function isBrowserToolMessage(msg: ChatMessage): boolean {
-  if (msg.role !== 'tool') return false
-  const trusted = msg.meta?.tool_name
-  if (typeof trusted === 'string' && trusted) return namesBrowser(trusted)
-  if (!isToolCallRow(msg.content)) return false
-  const label = stripToolCallLead(msg.content)
-  if (BROWSER_ROW_RE.test(label) || FUSED_BROWSER_ROW_RE.test(label)) return true
-  const pill = label.match(/^(\S+)(?:\s|$)/)
-  return !!pill && mcpIdentityFromTitle(pill[1])?.tool === 'browser'
-}
-
-/** What a turn's card anchors on: the first browser row's call id, else its timestamp. */
-export function browserLiveAnchor(msg: ChatMessage): { key: string; ts: number | null } {
-  const id = msg.meta?.tool_call_id
-  const key = typeof id === 'string' && id ? `call:${id}` : `ts:${msg.ts ?? ''}`
-  const n = msg.ts ? Number(msg.ts) : NaN
-  // Server timestamps are seconds (a float string); an ISO string parses too.
-  const ts = Number.isFinite(n) ? n * 1000 : msg.ts ? Date.parse(msg.ts) : NaN
-  return { key, ts: Number.isFinite(ts) ? ts : null }
-}
-
 export interface BrowserLiveCardProps {
   sessionKey: string
   anchorKey: string
@@ -117,11 +75,6 @@ export interface BrowserLiveCardProps {
    *  with no takeover, live, replay or expand control. The gateway refuses those
    *  routes on its own; this only stops offering them. */
   policyOff?: boolean
-  /** A read-only transcript (ChatPane `readOnly`): the card shows the picture
-   *  and reads only. No Take over, quick ask, hand-back note, Expand, Replay,
-   *  Open live, Open in, Use Kiro browser, Hand back or Close live (each reaches
-   *  the live browser), and the picture takes no input. */
-  viewOnly?: boolean
 }
 
 type View = 'allow' | 'live' | 'done'
@@ -135,7 +88,7 @@ function viewFor(turn: BrowserLiveTurn): View {
   }
 }
 
-function BrowserLiveCard({ sessionKey, anchorKey, anchorTs, running, goTo, policyOff = false, viewOnly = false }: BrowserLiveCardProps) {
+function BrowserLiveCard({ sessionKey, anchorKey, anchorTs, running, goTo, policyOff = false }: BrowserLiveCardProps) {
   useLanguageGeneration()
   const turn = useBrowserLiveTurn(sessionKey, anchorKey, running, anchorTs)
   const reduce = useReducedMotion()
@@ -179,17 +132,15 @@ function BrowserLiveCard({ sessionKey, anchorKey, anchorTs, running, goTo, polic
   // and keep the grown card's header (who is in control, Hand back) visible: the
   // pinned-prompt banner steps aside until the hand-back, and the card scrolls
   // out from under the title row, once now and once the grow has settled.
-  // A view-only card (a read-only transcript) takes no input, so a takeover made
-  // elsewhere moves nothing: no focus, no banner, no scroll.
   useEffect(() => {
-    if (!inControl || viewOnly) return
+    if (!inControl) return
     canvasRef.current?.focus()
     const releaseAside = holdPinnedPromptAside()
     const clear = () => { if (rootRef.current) clearTopOverlay(rootRef.current) }
     const raf = requestAnimationFrame(clear)
     const settle = setTimeout(clear, GROW_SETTLE_MS)
     return () => { cancelAnimationFrame(raf); clearTimeout(settle); releaseAside() }
-  }, [inControl, viewOnly])
+  }, [inControl])
 
   const claim = useCallback(() => { void browserLiveStore.claim(sessionKey) }, [sessionKey])
   const release = useCallback((said?: BrowserHandbackSaid) => { void browserLiveStore.release(sessionKey, said) }, [sessionKey])
@@ -255,7 +206,7 @@ function BrowserLiveCard({ sessionKey, anchorKey, anchorTs, running, goTo, polic
         {!staged && view === 'allow' && (
           <BrowserLiveAllowView
             turn={turn}
-            onUseKiroBrowser={viewOnly ? undefined : () => goTo('/settings/browser')}
+            onUseKiroBrowser={() => goTo('/settings/browser')}
           />
         )}
         {!staged && view === 'live' && (
@@ -265,10 +216,9 @@ function BrowserLiveCard({ sessionKey, anchorKey, anchorTs, running, goTo, polic
             canvasRef={canvasRef}
             onClaim={claim}
             onRelease={release}
-            onOpenInBrowser={viewOnly ? undefined : openInBrowser}
+            onOpenInBrowser={openInBrowser}
             onExpand={expand}
             onCloseLive={closeLive}
-            viewOnly={viewOnly}
           />
         )}
         {!staged && view === 'done' && (
@@ -276,12 +226,13 @@ function BrowserLiveCard({ sessionKey, anchorKey, anchorTs, running, goTo, polic
             turn={turn}
             onScreen={onScreen}
             canvasRef={canvasRef}
-            onReplay={viewOnly ? undefined : replay}
-            onOpenInBrowser={viewOnly ? undefined : openInBrowser}
-            canOpenLive={!viewOnly && turn.state === 'done' && turn.tab === 'open' && isCurrent}
+            onReplay={replay}
+            onOpenInBrowser={openInBrowser}
+            canOpenLive={turn.state === 'done' && turn.tab === 'open' && isCurrent && !turn.readOnly}
             onOpenLive={openLive}
           />
         )}
+        {!staged && isCurrent && turn.askLapsed && <QuickAskLapsedRow key={turn.askLapsed.id} lapsed={turn.askLapsed} sessionKey={sessionKey} />}
         {!staged && isCurrent && <VaultUnsavedNotice sessionKey={sessionKey} />}
       </motion.div>
       {/* The sheet surface of the stage, for this card's turn. */}
@@ -325,4 +276,5 @@ function BrowserLiveCardRoot(props: RootProps) {
 }
 
 export { hostOf }
+export { browserLiveAnchor, isBrowserToolMessage } from './browserLiveRow'
 export default memo(BrowserLiveCardRoot)

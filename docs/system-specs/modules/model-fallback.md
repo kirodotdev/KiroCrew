@@ -50,7 +50,7 @@ is the shared derivation used by the fallback callers:
 `TestFallbackModelLoad` in `test/test_config_loader_agent_section.py` and
 `TestCoerceFallbackModel` in `test/test_role_models.py` pin the default,
 normalization, concrete-value ordering, and empty-value opt-out. The dashboard
-PATCH schema in `dashboard/handlers/core_config_schema.py` applies the model-id grammar and
+PATCH schema in `dashboard/core_config_schema.py` applies the model-id grammar and
 `_validate_role_model`; that validator allows the automatic and empty values,
 rejects a known unusable concrete value, and permits a concrete value when no
 advertised-model set is available, except that on an `acp`-namespace backend it
@@ -76,7 +76,9 @@ per-user rate limit `AcpError.user_rate_limit`, which every model shares), they 
 the chain one candidate and continue the turn on the same live session there,
 giving the candidate its own continue; they never replay the original prompt
 after activity. A plain 5xx or a dropped connection after activity keeps the one
-continue and then fails. On the dashboard each continue is its own turn, so a
+continue and then fails. Kiro's per-user limit does not swap either, but the
+dashboard continues such a turn each time while the request limit gate is on
+([acp-client.md](acp-client.md#kiro-request-limit-gate)). On the dashboard each continue is its own turn, so a
 continue that fails before its first token takes the zero-activity ladder above;
 the swap after activity covers a continue that streamed and then failed. The
 sub-agent counts activity across the whole run, so its continue takes the
@@ -154,8 +156,11 @@ and each error surface must receive the same safe text.
   does not hand the continuation back to the primary the session just left. A
   spent chain attaches the exhaustion story and raises the last continue's
   error, tagged `TOOL_ACTIVITY_ATTR` so no caller replays the task; a plain 5xx,
-  a dropped connection, Kiro's per-user rate limit and an empty chain raise after
-  the one continue, as before. The call sites in `cron_turn.py` already prefix
+  a dropped connection and an empty chain raise after the one continue. Kiro's
+  per-user rate limit never moves the session. While the request limit gate is on, a
+  refusal after output continues the run again, and up to `TRANSIENT_RETRIES` refusals
+  in a row may end a continue before its first output; with the gate off it raises
+  after the one continue. The call sites in `cron_turn.py` already prefix
   the result through `annotate_model_fallback` and bill the usage row to the
   model the marker names; `carried_credits` sums every interrupted prompt.
 - `dashboard/chat_runner.py` swaps through `_fallback_swap_for_turn`

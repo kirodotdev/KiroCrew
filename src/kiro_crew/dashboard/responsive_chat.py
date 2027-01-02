@@ -21,6 +21,7 @@ from aiohttp import web
 from kiro_crew import members
 from kiro_crew.dashboard.chat_delivery import (
     CHAT_BANNER_META_KEY,
+    STEER_STATE_WRITTEN,
     attachment_meta,
     knowledge_meta,
     normalize_send_id,
@@ -31,7 +32,7 @@ from kiro_crew.dashboard.chat_paste_meta import paste_meta
 from kiro_crew.dashboard.chat_utils import effective_session_key
 from kiro_crew.dashboard.chat_utils_injected_rows import TEXT_INJECTED_META_KEY
 from kiro_crew.dashboard.deferred_approvals import turn_waits_on_approval
-from kiro_crew.dashboard.handlers.source_providers import (
+from kiro_crew.dashboard.owner_identity import (
     is_host_owner_dashboard_request,
     is_owner_dashboard_request,
 )
@@ -53,7 +54,8 @@ CANCEL_CALL_SECONDS = 1.5
 # A steer the running turn has not consumed by then earns the exact-owner cancel.
 # Most tool calls finish well inside it, so their result is not thrown away. A
 # client whose steer reaches the model at its next step (``steer_reaches_next_step``)
-# is never cancelled for it.
+# is never cancelled for it, and one that is moving the running command to the
+# background (``steer_moving_command``) gets the same time again.
 STEER_GRACE_SECONDS = 3.0
 # The grace timer's clock; tests replace it with a gate they release.
 _grace_sleep = asyncio.sleep
@@ -289,12 +291,14 @@ def _put_back_row(slot: Any, consumed: list[dict]) -> dict | None:
 
 def withdraw_put_backs(state: Any, slot: Any, cut_rows: set[int]) -> None:
     """Cancel each put-back whose row an edit cut, as its card's Cancel would."""
+    from kiro_crew.dashboard import decision_cards_busy
     from kiro_crew.dashboard import session_control as sc
 
     for item in [q for q in slot._queue if id(q.get("_responsive_row")) in cut_rows]:
         if item.get(PUT_BACK_KEY) and slot.queue_remove_by_id(item["id"]) is not None:
             kw = {"entry_meta": item.get("meta"), "target_slot": slot, "text": item["content"]}
             sc.notify_send_origin_discarded(state, cause=sc.SEND_DISCARD_QUEUE_CANCEL, **kw)
+            decision_cards_busy.reopen_discarded(state, [item.get("meta")])
             state.broadcast_ws("queue_cancel", {"slot": slot.key, "queue_id": item["id"]})
 
 
@@ -422,7 +426,8 @@ def dequeue_waiting_run(slot: Any) -> tuple[str, list[dict]] | None:
     they reach the model together and earn one reply instead of one each. The run
     stops at anything that has to run alone: an entry that is not the person's own
     waiting send, one carrying attachments, a steer that may already have reached
-    the model, text with a different injected-context mark, or a send whose row was
+    the model, text with a different injected-context mark, a send of another starter
+    in an app's own chat (``crew_api_app_chats.same_starter``), or a send whose row was
     never written where it was sent (merging that one would leave it without a
     bubble).
     """
@@ -430,6 +435,7 @@ def dequeue_waiting_run(slot: Any) -> tuple[str, list[dict]] | None:
         STEER_POSSIBLY_DELIVERED_META,
         carries_attachments,
     )
+    from kiro_crew.dashboard.crew_api_app_chats import same_starter
 
     run: list[dict] = []
     for item in slot._queue:
@@ -439,6 +445,7 @@ def dequeue_waiting_run(slot: Any) -> tuple[str, list[dict]] | None:
             or (item.get("meta") or {}).get(STEER_POSSIBLY_DELIVERED_META)
             or _present_row(slot, item) is None
             or (run and item.get(PUT_BACK_KEY) != run[0].get(PUT_BACK_KEY))
+            or (run and not same_starter(item, run[0]))
         ):
             break
         if run and ((item.get("meta") or {}).get(TEXT_INJECTED_META_KEY) is True) != (
@@ -511,8 +518,13 @@ def native_turn_active(slot: Any) -> bool:
 
 
 def _recovery_rows(slot: Any) -> list[dict[str, str]]:
-    """Bounded reference copy of the interrupted opener and observed output."""
-    rows = slot.messages
+    """Bounded reference copy of the interrupted opener and observed output.
+
+    A steer the turn has not taken yet is left out: it is the message this pause
+    answers, which the prompt gives as the current request. In the reference, which
+    calls itself "not a new request", it read as work already done and went unanswered.
+    """
+    rows = [row for row in slot.messages if not _untaken_steer(row)]
     start = next(
         (
             i
@@ -546,6 +558,12 @@ def _recovery_rows(slot: Any) -> list[dict[str, str]]:
         newest_first.append(entry)
         remaining -= sum(len(value) for value in entry.values())
     return [opener_entry, *reversed(newest_first)]
+
+
+def _untaken_steer(row: dict) -> bool:
+    """A steer row the running turn has not read: its bytes were written, nothing more."""
+    meta = row.get("meta") or {}
+    return meta.get("steer") is True and meta.get("steerState") == STEER_STATE_WRITTEN
 
 
 def _reference_entry(row: dict, remaining: int) -> dict[str, str]:
@@ -646,6 +664,9 @@ def note_person_steer(request: web.Request, slot: Any, *, person: bool = True) -
         from kiro_crew.autonudge import release_approval_hold_for
 
         release_approval_hold_for(slot.key, why="a person steered into the turn", arm=False)
+        from kiro_crew.dashboard.mcp_watch_turns import approval_answered
+
+        approval_answered(slot.key)
 
 
 def _owner_sent(request: web.Request) -> bool:
@@ -656,6 +677,13 @@ def _owner_sent(request: web.Request) -> bool:
     never an owner turn.
     """
     return is_host_owner_dashboard_request(request)
+
+
+def _teammate_sent(request: web.Request) -> tuple[str, ...]:
+    """Who sent it, when it is a Shared Crew teammate's: the owner's turn rights in a session."""
+    from kiro_crew.shared_crew.turn_sender import sender_of
+
+    return sender_of(request)
 
 
 def observe_user_message(request: web.Request, message: str) -> None:
@@ -692,6 +720,7 @@ async def accept(
     *answers*: the wait the send answers, if it named one (``_wait_over_refusal``).
     """
     from kiro_crew.dashboard.chat_handlers import late_wait_over_refusal
+    from kiro_crew.shared_crew.send_race import ON_ACCEPTED_REQUEST_KEY
 
     state = request.app["state"]
     turn = turn_state(slot)
@@ -703,6 +732,8 @@ async def accept(
             request, state, slot, turn, message, meta, text_injected=text_injected
         )
         if steered is not None:
+            if steered.get("steered"):
+                request.pop(ON_ACCEPTED_REQUEST_KEY, None)  # it is for a turn of its own only
             return web.json_response(steered)
     # Shared Crew: a queued responsive send is admitted and charged to its
     # sender like any other queued send (``chat_send``'s queue path), and the
@@ -717,6 +748,8 @@ async def accept(
     if queued_admission.rejected:
         return queued_admission.refusal_response()
     if queued_admission.replayed:
+        # Accepted once already: what that did is not done again.
+        request.pop(ON_ACCEPTED_REQUEST_KEY, None)
         return _sc_entry.chat_replay_response(queued_admission, slot_key=slot.key)
     if (closed := await _sc_entry.refuse_if_slot_closed(state, slot, queued_admission)) is not None:
         return closed
@@ -728,6 +761,7 @@ async def accept(
         message,
         directive_user_origin=True,
         directive_owner_origin=_owner_sent(request),
+        directive_teammate_origin=_teammate_sent(request),
         send_id=normalize_send_id((meta or {}).get("sendId")),
         attachments=attachment_meta(meta),
         quote=quote_meta(meta).get("quote"),
@@ -934,6 +968,7 @@ async def _steer_first(
         send_id=(meta or {}).get("sendId"),
         user_origin=True,
         owner_origin=_owner_sent(request),
+        teammate_origin=_teammate_sent(request),
         admission=containment_meta(state, slot),
         attachments=meta,
         delivery_id=delivery_id,
@@ -985,9 +1020,15 @@ def _arm_grace(
 async def _grace(
     state: Any, slot: Any, turn: ResponsiveTurn, owner: Any, key: str, stop_generation: int
 ) -> None:
-    await _grace_sleep(STEER_GRACE_SECONDS)
-    if turn.owner is not owner or turn.grace is not asyncio.current_task():
-        return
+    while True:
+        await _grace_sleep(STEER_GRACE_SECONDS)
+        if turn.owner is not owner or turn.grace is not asyncio.current_task():
+            return
+        if getattr(slot._acp_client, "steer_moving_command", False) is not True:
+            break
+        # The model reads the steer once the command is out of its way, and a cancel
+        # would kill the command. It ends: each command is moved once, and a command
+        # whose move failed does not count.
     waiting = [m for m in turn.grace_steers if steer_unconsumed(slot, m)]
     turn.grace = None
     turn.grace_steers.clear()

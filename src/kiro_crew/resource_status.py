@@ -54,7 +54,9 @@ posture stays a single memory scalar, so :func:`admission_check` and
 On macOS the probe also reads the kernel's memory-pressure level
 (:func:`read_memory_pressure_level`). The level does not change the posture,
 which stays figure-based, and gates nothing here: it is reported on the same
-surfaces. The subagent gate's pressure hold reads it fresh through the same
+surfaces and, with the room swap has left, decides the dashboard's memory pill
+(``resource_status_memory_pill``) and the advice given with it (``resource_status_advice``).
+The subagent gate's pressure hold reads it fresh through the same
 reader (``docs/system-specs/modules/subagent.md``).
 """
 
@@ -75,11 +77,18 @@ from pathlib import Path
 from kiro_crew import platform_compat
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.cpu_affinity import affinity_cpu_count
+from kiro_crew.resource_status_advice import (
+    CRITICAL_ADVICE,
+    PRESSURE_QUEUE_NOTE,
+    TIGHT_ADVICE,
+    advised_level,
+    kernel_pressure_line,
+    kernel_pressure_sentence,
+)
 from kiro_crew.resource_status_agent_ceiling import AgentCeiling, gb_text
 from kiro_crew.resource_status_agent_ceiling import read_agent_ceiling as _read_agent_ceiling
 from kiro_crew.resource_status_gateway_cap import GatewayCap
 from kiro_crew.resource_status_gateway_cap import read_gateway_cap as _read_gateway_cap
-from kiro_crew.subagent_wait_reasons import MEMORY_PRESSURE_PHRASE
 
 logger = logging.getLogger(__name__)
 
@@ -183,14 +192,6 @@ def _read_posture_available_gb(pressure_gb: float, critical_gb: float) -> float:
     if _classify(measured_gb, pressure_gb, critical_gb) in (POSTURE_TIGHT, POSTURE_CRITICAL):
         return measured_gb
     return -1.0
-
-
-#: What a kernel memory-pressure reading means for the user, said the same way
-#: on every surface that reports it. "May": the hold's other conditions are in
-#: subagent.md (*macOS: the kernel memory-pressure hold*).
-PRESSURE_QUEUE_NOTE = (
-    "new subagents may queue until it eases or this gateway's dedicated subagents finish"
-)
 
 
 #: Whether this process has already said the macOS pressure level is unreadable.
@@ -487,6 +488,9 @@ class ResourceStatus:
     # None off macOS or when unreadable. Reported beside the posture, never
     # folded into it.
     memory_pressure_level: int | None = None
+    # Bytes macOS swap can still grow by (``macos_swap_headroom_bytes``), read only
+    # at a CRITICAL level; None otherwise and when it cannot be read.
+    swap_headroom_bytes: int | None = None
     # Set when ``available_gb`` is the agent slice's headroom rather than the
     # host's (see AgentCeiling). Read only under pressure, so None on an ample
     # reading whatever binds.
@@ -550,20 +554,13 @@ class ResourceStatus:
         """True while the macOS kernel reports memory pressure of WARN or worse."""
         return pressure_level_held(self.memory_pressure_level)
 
-    def _pressure_clause(self) -> str:
-        """Sentence for an advisory line while the kernel reports pressure."""
-        if not self.memory_pressure_held:
-            return ""
-        name = platform_compat.memory_pressure_name(self.memory_pressure_level)
-        return f" {MEMORY_PRESSURE_PHRASE} ({name}): {PRESSURE_QUEUE_NOTE}."
-
     @property
     def under_pressure(self) -> bool:
-        """True only for tight/critical: the posture half of the context line's gate.
+        """True only for tight/critical: the figure-based half of the context line's gate.
 
-        The line is also raised by a slice near its task ceiling and by a macOS
-        kernel pressure level of WARN or worse (:meth:`context_line`); neither
-        moves this figure-based answer.
+        On macOS the kernel's pressure level decides the line's memory half instead,
+        and a slice near its task ceiling raises the line too (:meth:`context_line`);
+        neither moves this answer.
         """
         return self.posture in (POSTURE_TIGHT, POSTURE_CRITICAL)
 
@@ -629,59 +626,31 @@ class ResourceStatus:
         pull tool. Kept short on purpose — it costs tokens every pressured turn.
 
         The task ceiling can raise the line by itself, because a host one fork
-        from its ``pids.max`` is not observable in the memory figure at all, and
-        so can a macOS kernel pressure level of WARN or worse, whatever the figure
-        reads (an unreadable figure included). Neither touches ``posture``, so
-        nothing that gates on the posture tier changes behaviour with them.
+        from its ``pids.max`` is not observable in the memory figure at all. On
+        macOS the kernel's pressure level decides the memory half, whatever the
+        figure reads (:func:`~kiro_crew.resource_status_advice.kernel_pressure_line`);
+        the figure decides only when that level cannot be read. Neither touches
+        ``posture``, so nothing that gates on the posture tier changes with them.
         """
         if self.pressure_gb <= 0:
             return ""  # off switch: disables the line regardless of critical tier
         if remote:
             return self._remote_line(workspace_memory)
-        if not self.under_pressure:
-            if self.memory_pressure_held:
-                line = self._kernel_pressure_line()
-            else:
-                line = self._tasks_only_line()
+        if self.memory_pressure_level is not None or not self.under_pressure:
+            line = kernel_pressure_line(self)
+            line = line + self._tasks_clause() if line else self._tasks_only_line()
             gateway = self._gateway_clause()
             if gateway and not line:
                 return "[RESOURCES]" + gateway
             return line + gateway
         reading = f"{self.memory_reading()}{self._load_suffix()}"
-        suffix = self._pressure_clause() + self._tasks_clause() + self._gateway_clause()
+        suffix = self._tasks_clause() + self._gateway_clause()
         if self.posture == POSTURE_CRITICAL:
             return (
                 f"[RESOURCES] {self.memory_subject} is CRITICALLY low ({reading}). "
-                "Do NOT start heavy work now (full test suites, large builds, big "
-                "parallel sub-agent waves) — it may fail or destabilize other "
-                "sessions on this host. Run only the lightest necessary steps, or "
-                "wait for memory to free. Call the resource_status tool to re-check."
-            ) + suffix
-        return (
-            f"[RESOURCES] {self.memory_subject} is tight ({reading}). Before heavy "
-            "work, prefer the lighter path: run targeted tests instead of the full "
-            "suite, avoid large parallel sub-agent waves, and serialize or defer "
-            "memory-heavy builds/test runs. Call the resource_status tool to "
-            "re-check before a heavy step."
-        ) + suffix
-
-    def _kernel_pressure_line(self) -> str:
-        """The advisory while the figure looks fine but the macOS kernel does not.
-
-        The posture stays figure-based, so without this line a Mac at WARN with
-        gigabytes reclaimable would inject nothing while new subagent starts
-        may queue.
-        """
-        free = (
-            f"~{self.available_gb:.1f} GB free"
-            if self.available_gb >= 0
-            else "an unreadable figure"
-        )
-        return (
-            f"[RESOURCES] Host memory reads {free}{self._load_suffix()}, but"
-            f"{self._pressure_clause()} Prefer the lighter path for heavy work, and call "
-            "the resource_status tool to re-check."
-        ) + self._tasks_clause()
+                f"{CRITICAL_ADVICE}{suffix}"
+            )
+        return f"[RESOURCES] {self.memory_subject} is tight ({reading}). {TIGHT_ADVICE}{suffix}"
 
     def _remote_line(self, workspace_memory: "tuple[int, int] | None") -> str:
         """The line for a session whose workspace is a remote machine.
@@ -703,27 +672,24 @@ class ResourceStatus:
             total_text = f"{ws_total_gb:.0f}" if ws_total_gb >= 10 else f"{ws_total_gb:.1f}"
             ws_text = f"~{ws_gb:.1f} of {total_text} GB free"
         # The macOS kernel pressure level describes the gateway, like the figure.
-        gateway_pressed = self.under_pressure or self.memory_pressure_held
-        if not gateway_pressed and not ws_tight:
+        advised = advised_level(self)
+        kernel = kernel_pressure_sentence(self)
+        if advised is None and not kernel and not ws_tight:
             gateway = self._gateway_clause()
             if self.slice_tasks_tight:
                 tasks_line = self._tasks_only_line().removeprefix("[RESOURCES] ")
                 return "[RESOURCES] (gateway machine) " + tasks_line + gateway
             return "[RESOURCES]" + gateway if gateway else ""
         parts = []
-        if self.under_pressure:
-            level = "CRITICALLY low" if self.posture == POSTURE_CRITICAL else "tight"
+        if advised is not None:
+            level = "CRITICALLY low" if advised == POSTURE_CRITICAL else "tight"
+            reading = "" if kernel else f" ({self.memory_reading()}{self._load_suffix()})"
             parts.append(
                 f"The gateway machine (where this session's engine and subagents run) "
-                f"is {level} on memory ({self.memory_reading()}"
-                f"{self._load_suffix()}), so keep sub-agent waves small." + self._pressure_clause()
+                f"is {level} on memory{reading}, so keep sub-agent waves small."
             )
-        elif gateway_pressed:
-            parts.append(
-                "The gateway machine (where this session's engine and subagents run) "
-                "is under kernel memory pressure, so keep sub-agent waves small."
-                + self._pressure_clause()
-            )
+        if kernel:
+            parts.append(f"On the gateway machine, {kernel}")
         if ws_tight:
             parts.append(
                 f"Your remote workspace machine is tight on memory ({ws_text}): before "
@@ -803,6 +769,9 @@ class ResourceStatus:
                 f"  Available memory: {self.available_gb:.1f} GB "
                 f"(tight \u2264 {self.pressure_gb:g} GB, critical \u2264 {self.critical_gb:g} GB)"
             )
+        wsl_note = wsl_memory_note()
+        if wsl_note:
+            lines.append(f"  {wsl_note}")
         ceiling = self.agent_ceiling
         if ceiling is not None:
             lines.append(
@@ -815,7 +784,9 @@ class ResourceStatus:
             lines.append(self.gateway_cap.summary_line(self._unscaled_pressure_gb))
         load = f"{self.load_per_cpu}/core" if self.load_per_cpu is not None else "unknown"
         lines.append(f"  CPU cores: {self.cpu_count}   1-min load: {load}")
-        lines.append(f"  Posture: {self.posture.upper()}")
+        # Where the macOS level is read it decides the advice, not this figure.
+        basis = " (by available memory only)" if self.memory_pressure_level is not None else ""
+        lines.append(f"  Posture: {self.posture.upper()}{basis}")
         if self.memory_pressure_level is not None:
             # macOS only: omitted elsewhere, like the slice task line below.
             name = platform_compat.memory_pressure_name(self.memory_pressure_level)
@@ -829,7 +800,31 @@ class ResourceStatus:
             band = " — TIGHT" if self.slice_tasks_tight else ""
             lines.append(f"  Agent slice tasks: {tasks}{band}")
         lines.extend(adaptive_summary_lines())
+        # The gateway loaded the gate's module to install it (``service_boot``). A tool
+        # server never loads it, so it has no gate, and the resource_status tool reads
+        # the gateway's from ``GET /api/spawn/adaptive``.
+        request_limit = sys.modules.get("kiro_crew.agent_sdk.request_limit")
+        if request_limit is not None:
+            lines.extend(request_limit_summary_lines(request_limit.snapshot()))
         return lines
+
+
+def wsl_memory_note() -> str:
+    """The sentence saying whose memory the figures are on a WSL gateway, else ``""``.
+
+    Every reading here comes from the Linux side, so Windows can be short of memory while
+    they look ample. Nothing gates on this note. It is worded as a condition because
+    ``is_wsl`` is true on WSL 1 too, which has no virtual machine.
+    """
+    from kiro_crew.sandbox_probe import is_wsl
+
+    if not is_wsl():
+        return ""
+    return (
+        "On WSL 2, memory figures are read inside the Linux virtual machine and do not show "
+        "what Windows has free; in the Windows .wslconfig file, memory= caps that virtual "
+        "machine and autoMemoryReclaim=gradual returns its unused cache."
+    )
 
 
 # ── Temp-directory headroom ───────────────────────────────────────────────────
@@ -1125,6 +1120,53 @@ def adaptive_summary_lines(state: dict | None = None) -> list[str]:
     if counts:
         lines.append("  Decisions: " + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())))
     return lines
+
+
+def _throttle_lines(state: dict) -> list[str]:
+    """How many throttles the gate has seen, which it counts with its switch off too."""
+    total = state.get("throttles_total", 0)
+    if not total:
+        return []
+    age = state.get("last_throttle_age_secs")
+    last = "" if age is None else f"; the last {age} s ago"
+    return [f"  Throttles: {total} since start{last}"]
+
+
+def request_limit_summary_lines(state: dict | None) -> list[str]:
+    """The Kiro request limit gate's ``resource_status`` lines for one snapshot.
+
+    *state* is ``acp.request_limit_gate.snapshot()`` in the gateway, or the
+    ``request_limit`` field of ``GET /api/spawn/adaptive`` in a tool server, which has
+    no gate of its own. None gives no lines.
+    """
+    if not state:
+        return []
+    head = "Kiro request limit (one gate for every Kiro prompt in the gateway):"
+    if not state.get("enabled", True):
+        off = "  Off (agent.request_limit_gate=false): every prompt is sent at once"
+        return [head, off, *_throttle_lines(state)]
+    waiting = state.get("waiting") or {}
+    queued = sum(int(v) for v in waiting.values() if isinstance(v, int))
+    in_flight = state.get("in_flight", 0)
+    if state.get("state") == "cooling":
+        now = (
+            f"  Cooling for {state.get('cool_remaining_secs', 0):.0f} s after a throttle; "
+            f"then a soft cap of {state.get('limit')} prompts in flight"
+        )
+    elif state.get("state") == "capped":
+        now = (
+            f"  Soft cap of {state.get('limit')} prompts in flight, learned from throttles. "
+            "Typed turns and long-held prompts can go over it"
+        )
+    else:
+        now = "  Open: no throttle seen recently, nothing is held"
+    lines = [head, now, f"  In flight: {in_flight}   waiting: {queued}"]
+    if queued:
+        lines[-1] += (
+            f" (typed {waiting.get('interactive', 0)}, other {waiting.get('normal', 0)}, "
+            f"sub-agents {waiting.get('background', 0)})"
+        )
+    return lines + _throttle_lines(state)
 
 
 def _health_reading(value: object, digits: int | None = None) -> str:
@@ -1489,6 +1531,14 @@ def probe(cfg: object | None = None) -> ResourceStatus:
         else decision_posture
     )
     slice_tasks, slice_tasks_limit, slice_tasks_own = _read_agent_slice_tasks()
+    pressure_level = read_memory_pressure_level()
+    # Kept in the snapshot, so its ``statvfs`` runs with the probe's other reads and
+    # one snapshot gives the pill, the line and the notes one level.
+    swap_headroom = (
+        platform_compat.macos_swap_headroom_bytes()
+        if pressure_level == platform_compat.MEMORY_PRESSURE_CRITICAL
+        else None
+    )
     # Only a pressured reading is worded, so only a pressured probe pays for the
     # attribution reads.
     agent_ceiling = _read_agent_ceiling() if posture in (POSTURE_TIGHT, POSTURE_CRITICAL) else None
@@ -1502,7 +1552,8 @@ def probe(cfg: object | None = None) -> ResourceStatus:
         slice_tasks=slice_tasks,
         slice_tasks_limit=slice_tasks_limit,
         slice_tasks_own=slice_tasks_own,
-        memory_pressure_level=read_memory_pressure_level(),
+        memory_pressure_level=pressure_level,
+        swap_headroom_bytes=swap_headroom,
         agent_ceiling=agent_ceiling,
         memory_limit_out_of_view=memory_limit_out_of_view,
         gateway_cap=_read_gateway_cap(configured_pressure_gb),

@@ -51,7 +51,9 @@ THREAD = "[SLACK THREAD CONTEXT]\nchannel_id: {}\nthread_ts: {}\nYou are respond
 REFRESH = "This is the interface carrying the current user message"
 DASHBOARD_HEAD = "[RUNTIME] KiroCrew dashboard\n"  # brand-ok: prompt bytes
 
-pytestmark = pytest.mark.usefixtures("ample_host_resources")
+# Two turns' prompts are compared after their known blocks are cut, so both read one
+# host reading and one ``[CURRENT DATE]`` minute.
+pytestmark = pytest.mark.usefixtures("ample_host_resources", "frozen_prompt_clock")
 
 
 def _lines(prompt: str) -> tuple[bool, bool]:

@@ -70,8 +70,11 @@ Settings → About's Restart gateway restarts that same gateway through the app:
 it stops the child with liveness recovery disarmed, respawns it and reconnects
 the main window (`runtime/gateway/user-restart.js`). It does not use the
 gateway's own `POST /api/restart`, whose in-place `os.execv` the supervisor
-cannot follow: liveness reads a slow rebind as a wedge and kills it, and on
-Windows the exec starts a new pid the app no longer tracks or stops on quit.
+cannot follow: liveness reads a slow rebind as a wedge and kills it. On Windows,
+where an exec starts a new process the app would not own, that restart ends the
+gateway with exit code 80 and the app starts it again with the page left alone
+(`RESTART_EXIT_CODE` in `gateway-supervisor.js`), unless an edition named a launcher for
+restarts, which then starts the current version.
 The page asks first with `GET /api/restart`, which restarts nothing, so running
 work gets the same "Work is still running" dialog as every other restart.
 The row appears only in the main window, connected to a gateway this app spawned.
@@ -93,9 +96,9 @@ and each facade composes cohesive owners under `runtime/<area>/`:
 
 | Facade (what `main.js` and `ipc-registrar.js` require) | Runtime owners it composes | What stays in the facade |
 |---|---|---|
-| `gateway-supervisor.js` (`createGatewaySupervisor`) | `runtime/gateway/launch-preflight.js` (backend binary, bundle completeness, project dir, sandbox-profile advice, launchd `PATH`, relaunch target) · `port-holders.js` (lsof/ps/netstat probes, the macOS launchd job check that tells a service from an orphan, trusted Windows gateway commands, incumbent snapshot and exit wait, force-stop) · `family-takeover.js` (quitting the other release family's app, or stopping its gateway that outlived it) · `token-sources.js` (the local-secret mint and the SSH token fetch) · `remote-crew-prompt.js` (the Add / Edit Remote Crew form) · `home-lock.js` (whether a pid holds this data folder's `gateway.lock`, the CLI's pid-pinned stop, the CLI's stop of a gateway nothing restarts (a macOS orphan, or this home's older lock holder, pinned to its pid on Linux), the `gateway-pid` lock probe) · `holder-decision.js` (what a launch does about a gateway already on its port: adopt, wait out a drain, warn about an older bundled one, stop and restart an orphaned older one or a stuck one, refuse one it cannot attribute) · `successor-handoff.js` (restarting through a successor copy that must serve before this one exits, whether the failure dialog may offer Start Local Gateway, the `/api/health`, any-responder and `/api/ready` probes) · `failure-dialog.js` (the gateway-failure window and its installing auto-retry, the restart-required dialog, the reveal before the token prompt and both dialogs) · `shutdown.js` (the graceful and pre-update stops, the bounded and the wedge tree kills) · `reconnect.js` (the liveness recoveries that wait instead of killing: an external gateway, an adopted one) · `remote-switch.js` (first-run setup's switch to a crew on another machine: stop the gateway this app spawned, save the crew, turn the local gateway off, reconnect) · `respawn-owner.js` (the one respawn in flight that liveness recovery, the failure dialog's retries and a failed update install's recovery all join, and its hand-over to an update install) · `user-restart.js` (Settings → About's Restart gateway: stop the gateway this app spawned with liveness disarmed, respawn it, reconnect the main window to the page it was on) · `fallback-restart.js` (that restart, run on its own when the main window shows the gateway's fallback page, the gateway is this app's child and its idle check answers idle) | All gateway state (child, ownership, start failure, liveness monitor, update handoff) and the getters and setters owners reach it through, the spawn site and its environment, the port occupancy and identity probes every decision reads, the launch and connect flows and their failure wording, the liveness monitor, and the choice of recovery with the kill-and-respawn of its own child |
+| `gateway-supervisor.js` (`createGatewaySupervisor`) | `runtime/gateway/launch-preflight.js` (backend binary, bundle completeness, project dir, sandbox-profile advice, launchd `PATH`, relaunch target) · `port-holders.js` (lsof/ps/netstat probes, the macOS launchd job check that tells a service from an orphan, trusted Windows gateway commands, incumbent snapshot and exit wait, force-stop) · `family-takeover.js` (quitting the other release family's app, or stopping its gateway that outlived it) · `token-sources.js` (the local-secret mint and the SSH token fetch) · `remote-crew-prompt.js` (the Add / Edit Remote Crew form) · `home-lock.js` (whether a pid holds this data folder's `gateway.lock`, the CLI's pid-pinned stop, the CLI's stop of a gateway nothing restarts (a macOS orphan, or this home's older lock holder, pinned to its pid on Linux), the `gateway-pid` lock probe) · `holder-decision.js` (what a launch does about a gateway already on its port: adopt, wait out a drain, warn about an older bundled one, stop and restart an orphaned older one or a stuck one, refuse one it cannot attribute) · `successor-handoff.js` (restarting through a successor copy that must serve before this one exits, keeping the open connection windows for that copy to reopen, whether the failure dialog may offer Start Local Gateway, the `/api/health`, any-responder and `/api/ready` probes) · `failure-dialog.js` (the gateway-failure window and its installing auto-retry, the restart-required dialog, the reveal before the token prompt and both dialogs) · `shutdown.js` (the graceful and pre-update stops, the bounded and the wedge tree kills) · `reconnect.js` (the liveness recoveries that wait instead of killing: an external gateway, an adopted one) · `remote-switch.js` (first-run setup's switch to a crew on another machine: stop the gateway this app spawned, save the crew, turn the local gateway off, reconnect) · `respawn-owner.js` (the one respawn in flight that liveness recovery, the failure dialog's retries and a failed update install's recovery all join, and its hand-over to an update install) · `user-restart.js` (Settings → About's Restart gateway: stop the gateway this app spawned with liveness disarmed, respawn it, reconnect the main window to the page it was on) · `fallback-restart.js` (that restart, run on its own when the main window shows the gateway's fallback page, the gateway is this app's child and its idle check answers idle) | All gateway state (child, ownership, start failure, liveness monitor, update handoff) and the getters and setters owners reach it through, the spawn site and its environment, the port occupancy and identity probes every decision reads, the launch and connect flows and their failure wording, the liveness monitor, and the choice of recovery with the kill-and-respawn of its own child |
 | `window-lifecycle.js` (`createWindowLifecycle`) | `runtime/window/chrome.js` (traffic lights, title-bar overlay, native theme, zoom, focus-mode chrome) · `prompts.js` (New Connection Window port prompt, Rename Window) · `session-security.js` (session permission policy, microphone and screen-recording recovery dialogs) · `linux-captions.js` (frameless Linux caption controls) · `browser-panels.js` (per-window native browser panels and their agent command channel) · `relaunch-windows.js` (the connection windows a relaunch reopens) | Window creation and state restore, the drag band, fullscreen handling, close-to-tray and every show path, the tray, the remote-host prompt, the menu, window-control admission, and the browser IPC routing |
-| `auto-update.js` (`initAutoUpdate` and 18 policy exports) | `runtime/update/state-reporter.js` (channel, lane pair, lifecycle pushes, replayable info) · `feed-lane.js` (electron-updater discovery, download, staged install, and the download-time freshness gate that re-checks the feed before a click's download) · `linux-manifest.js` (composed by the feed lane: a Linux download is staged only when its bytes match a manifest signed by the pinned release key) · `freshness-gate.js` (composed by the feed lane: the check lifecycle (claim, settle, abandon) and `verifyStageIsLatest`, the pre-install verdict that reads the feed so only the newest build is installed) · `managed-lane.js` (the marker-driven check, the arm click and the quit-time apply) · `managed-exec.js` (the hardened marker-command executor, shared by the lane and the start-time apply) · `update-arm.js` (the armed-update record in the app's store) · `armed-apply.js` + `startup-apply.js` (the apply of a leftover arm at the next app start, before the gateway spawns) · `install-splash.js` (the boot splash window shown while that apply's command runs; `main.js` composes it, as it does `runtime/update/gateway-probe.js`) · `gateway-arm.js` (best-effort client for the gateway's own armed record) · `policy-channel.js` (the release channel an LTS build must follow, or none) · `policy-source.js` (whether the security policy pins an update provider, read by `startup-apply.js`) | Channel and feed policy (`KNOWN_CHANNELS`, `channelHasLane`, `channelForVersion`, `buildFeedBase`, `manualDownloadUrl`), the update-policy flags, the `EXTERNALLY-MANAGED` marker reader and its caps, the narrowed marker-command `PATH`, the install-shape probes, and the gates that choose a lane |
+| `auto-update.js` (`initAutoUpdate` and 18 policy exports) | `runtime/update/state-reporter.js` (channel, lane pair, lifecycle pushes, replayable info) · `feed-lane.js` (electron-updater discovery, download, staged install, and the download-time freshness gate that re-checks the feed before a click's download) · `linux-manifest.js` (composed by the feed lane: a Linux download is staged only when its bytes match a manifest signed by the pinned release key) · `appimage-disk.js` (composed by the feed lane: an AppImage update is on the disk before the restart is offered) · `freshness-gate.js` (composed by the feed lane: the check lifecycle (claim, settle, abandon) and `verifyStageIsLatest`, the pre-install verdict that reads the feed so only the newest build is installed) · `win-prepare.js`, `mac-prepare.js` + `mac-switch.py` (handed to the feed lane: a downloaded update is unpacked beside the running app, and the quit only exchanges the two versions) · `staging-hold.js` (composed by the feed lane: holds quits while Squirrel stages an update, then waits for Squirrel's own quit) · `managed-lane.js` (the marker-driven check, the arm click and the quit-time apply) · `managed-exec.js` (the hardened marker-command executor, shared by the lane and the start-time apply) · `update-arm.js` (the armed-update record in the app's store) · `armed-apply.js` + `startup-apply.js` (the apply of a leftover arm at the next app start, before the gateway spawns) · `install-splash.js` (the boot splash window shown while that apply's command runs; `main.js` composes it, as it does `runtime/update/gateway-probe.js`) · `gateway-arm.js` (best-effort client for the gateway's own armed record) · `policy-channel.js` (the release channel an LTS build must follow, or none) · `policy-source.js` (whether the security policy pins an update provider, read by `startup-apply.js`) | Channel and feed policy (`KNOWN_CHANNELS`, `channelHasLane`, `channelForVersion`, `buildFeedBase`, `manualDownloadUrl`), the update-policy flags, the `EXTERNALLY-MANAGED` marker reader and its caps, the narrowed marker-command `PATH`, the install-shape probes, and the gates that choose a lane |
 | `crash-collector.js` (`armCrashCollector`, `collectCrashReports`, `crashNoticeSummary`) | `runtime/crash/ownership.js` · `artifact-parsers.js` · `candidates.js` · `persistence.js` · `scan.js` | The export surface and `crashNoticeSummary`, the one renderer-facing view |
 
 Three rules keep this layout safe to change:
@@ -144,7 +147,8 @@ in the facade" column, and a responsibility no owner names gets a new file under
 
 A window or global shortcut an app needs is declared in its manifest `desktop`
 block and served by `app-window-host.js` (rules in `app-window-host-rules.js`,
-the page bridge in `app-window-preload.js`, the one-avatar-across-displays drag
+the page bridge in `app-window-preload.js`, the dashboard pages a window may
+open in `app-window-route.js`, the one-avatar-across-displays drag
 hand-off in `app-window-span.js`, placement beside an anchor in
 `app-window-placement.js`); main.js composes it next to the companion surfaces,
 with `dashboard-session.js` raising the dashboard on a session for a page that
@@ -157,9 +161,9 @@ file, open an image) and `app-window-gateways.js` (which crew an app's windows s
 that is an app's own shell code (`{ app: true }`) hands its chords to the host serving that app.
 What the host keeps per app on this computer (the user's shortcut bindings) is `app-window-prefs.js`,
 in its own `app-window-prefs.json` store. It names no app and runs no app code, and a new app never
-gets a directory of its own here. `mochi/` and `crew-companion/` predate it and
-shrink as each moves onto it, and each stands down whenever its app's record is
-one the host serves (`hostOwnsAppWindows`); `test/app-window-host-independence.test.js`
+gets a directory of its own here. `mochi/` predates it, shrinks as it moves
+onto it, and stands down whenever its app's record is one the host serves
+(`hostOwnsAppWindows`); `test/app-window-host-independence.test.js`
 holds all three rules. Contract: `docs/system-specs/modules/app-kit-platform.md` §35.
 
 ### Desktop agent
@@ -194,8 +198,9 @@ runs the gateway, so a reserved chord can always be given back.
   it too). A shortcut press
   or the tray's Ask with nothing live also calls `focus()`, so typing reaches
   the panel; a panel-type window takes
-  key without activating the app (a click in the panel does activate it, as a
-  rule). It loads the dashboard's `/desktop-agent`
+  key without activating the app (a click in the panel does activate it, and
+  `front-return.js` gives the front back as the panel hides, and keeps the app's
+  other windows from taking the keys meanwhile). It loads the dashboard's `/desktop-agent`
   route on the dashboard's own session, signed in as the dashboard window is,
   and is created on first use and reused. It hides when the agent is turned off
   or the gateway stops being this app's, except during a run, whose Stop stays
@@ -212,17 +217,20 @@ runs the gateway, so a reserved chord can always be given back.
   tray's Ask starts nothing (a press during a run still stops it). The local-dashboard gate admits its sender through
   `ipcRegistrar.admitLocalSurface`, and its mic requests never raise the macOS
   prompt (`mayAskForMic`). The window is frameless and transparent, with no
-  vibrancy and the window's own shadow, redrawn after each fit: the page
-  draws the input pill, the run's mark or the opened island in the theme's
+  vibrancy and the window's own shadow, redrawn after each fit, for the page's
+  round shapes (`roundedCorners: false`). Clicks on its clear corners go to the
+  app under it while the page says that the pointer is over one
+  (`desktop-agent:pass-clicks`). The page
+  draws the icon, the input pill, the run's mark or the opened island in the theme's
   tokens, as one surface that changes shape between them, and the window takes
   its size. The page reports it over the `desktop-agent:panel-size` invoke
-  (`{width, height}`, CSS pixels), which answers `true` once the window has
+  (`{width, height, icon}`, CSS pixels, `icon` the size it draws the icon at), which answers `true` once the window has
   taken it, or the room the page has when its display holds less: the page asks for room before its surface grows and for less once
   it has shrunk. `clampPanelSize` ignores anything but two finite numbers and
-  clamps the width to 36 to 480 and the height to 36 to 360, rounded up; the
-  first size is the 36 by 36 orb (`PANEL_ORB_SIZE`). The page has the dashboard's
+  clamps the width to 36 to 584 and the height to 36 to 360, rounded up; the
+  first size is the orb, as large as the person made it. The page has the dashboard's
   zoom, so the window takes that size in points at the page's zoom. A fit keeps the window's
-  top-left corner, the orb's spot from `panel-placement.js`, so a face grows
+  top-left corner, the orb's spot from `panel-placement.js`, while the orb keeps its size, so a face grows
   right and down, and never animates the window. The preload says so with the
   literal `desktopAgentAPI.pinsPanelOrigin: true`, and the page pins its frame
   at the left edge only when it sees it, so a new page in an older shell, whose
@@ -243,14 +251,15 @@ runs the gateway, so a reserved chord can always be given back.
   is offered and on, and "Stop" while a run is live and this app runs its
   gateway, the agent or its preview turned off or its panel gone included, placed by the owner-agnostic
   `extraItems` of `close-hide-notice.js` `trayMenuTemplate`. Stop, like the
-  shortcut pressed during a run, is the shell's stop: the shell stops the run at
+  shortcut pressed during a run (the second press while only sub-agents work: the
+  first opens the field), is the shell's stop: the shell stops the run at
   the gateway itself, so a hung or reloading panel cannot swallow it, and tells
   an open panel (`desktop-agent:shell-stop`) so it ends its own listening and
   sends. The panel sends no stop of its own for it, so one press is one stop
   request.
-- `tray-face.js`: the menu bar item's face, macOS only. The panel reports one
-  of `rest`, `done` and `notdone` with its state (a live run shows its ring on
-  the panel, which stays on screen, so it has no face of its own),
+- `tray-face.js`: the menu bar item's face, macOS only. The panel reports one of `rest`, `done`, `notdone`, `needs` (a card waits) and `mic` (the panel listens)
+  with its state (a live run shows its ring on the panel, which stays on screen, so it
+  has no face of its own),
   and the owner puts the template image `agent-<face>Template.png` (with its
   `@2x`, beside `main.js`) and a tooltip that names the face on the item. Each
   face is the crew mark with one badge in place of its top-right head; `rest`
@@ -312,7 +321,10 @@ runs the gateway, so a reserved chord can always be given back.
 
 Settings are electron-store `desktopAgent.enabled` (default false) and
 `desktopAgent.hotkey` (default empty; setup suggests
-`CommandOrControl+Shift+Space`).
+`CommandOrControl+Shift+Space`), and `desktopAgent.iconSize`, how large the person made
+the panel's icon by its grip (36 to 224; anything else, or nothing, is 112). The panel's
+page reads it before it draws (`desktop-agent:icon-size`, synchronous) and keeps a new one
+(`desktop-agent:keep-icon-size`).
 
 ### Permission guide
 
@@ -342,6 +354,8 @@ process.
 
 - `guide-window.js`: a `type: "panel"` window, frameless and transparent, at the
   floating level, shown with `showInactive()` so System Settings keeps focus.
+  It takes clicks and the drag but never the keyboard (`focusable: false`), so
+  the password macOS asks for after the drop goes to its own window.
   Its title stays "Kiro Crew". It loads the dashboard's `/desktop-agent/guide`
   route signed in as the desktop agent's panel is, admitted through
   `ipcRegistrar.admitLocalSurface`; its links open nothing and its top frame
@@ -445,13 +459,21 @@ Notes:
 - The result is an assisted (non-one-click, per-user) NSIS installer,
   `KiroCrew Setup <version>.exe` (nightly builds:
   `KiroCrew Nightly Setup <version>.exe`), in `website/electron/dist/`.
-- The pinned electron-builder NSIS template is patched during `npm install` to
-  expose Kiro Crew's staged-payload publish hook. On a normal same-volume
-  per-user install it renames the large `resources` / `locales` trees into place
-  and copies only the small root remainder; per-machine installs keep the
-  upstream copy path so files inherit the Program Files ACL. Cross-volume or
-  occupied destinations also retain the upstream copy-and-retry fallback. The
-  Windows backend ships hash-based (unchecked)
+- The pinned electron-builder NSIS template is patched during `npm install`
+  (`scripts/patch-nsis-template.js`): an installer that defines
+  `customReplaceInstall` replaces an installed version its own way instead of
+  running the old uninstaller first. Ours is `build/installer-switch.nsh`: unpack
+  beside the old version, write every file to the disk, end the old version's programs,
+  rename the two. An app that a person
+  opened while an update unpacks is not ended: the next quit renames. `scripts/payload-files.js`
+  writes the number of packed files, which the installer compares with what it
+  unpacked, because its unpacker reports no error on a full disk. Below the number it
+  names the archives of the Python modules and of botocore's service descriptions, their
+  indexes and what reads them, none of which may be missing. A build that lacks one stops.
+- Most Python modules of the Windows backend lie in two archives, and so do botocore's
+  service descriptions: every single file costs an install and an update time
+  ([desktop-app](../../docs/build/desktop-app.md)).
+- The Windows backend ships hash-based (unchecked)
   bytecode for the measured gateway import closure and the MCP stub's, so first launch consumes
   build-time caches rather than generating thousands of files under Defender.
   Unchecked rather than checked so the loader does not also re-read and re-hash
@@ -465,8 +487,8 @@ Notes:
   extraction itself stays on the native progress page without timer-driven art.
 - A fresh install's native Finish page offers to launch the app; it names no
   Kiro CLI prerequisite, since the default agent runs the KAS engine the app
-  carries. Auto-updates skip the Finish page; the installer relaunches the app
-  after a restart, not after a plain quit.
+  carries. Updates end without it, and the installer opens the app: in front after a
+  restart, behind the other windows after a plain quit.
 
 See `../../docs/guides/windows-install.md` for the CI-built installer and the
 current Windows support status.
@@ -509,10 +531,9 @@ below).
    **Keep an SSH tunnel to this crew open** for the app's launch port (in the
    Add/Edit Remote Crew form the "no gateway is answering" dialog opens, or in
    Set Remote Host… on that window, below), and the app opens and maintains it;
-   saving either form applies the choice at once. Or run your own:
-   ```bash
-   ssh -L 5476:localhost:5476 YOUR_HOST.example.com
-   ```
+   saving either form applies the choice at once, except while a gateway this
+   app started holds that port: then quit the app and open it again. Or run your own:
+   `kirocrew doctor`, in an ssh session on the remote host, prints the command for it.
    Or use a macOS LaunchAgent (see `../../docs/guides/assets/`).
 
 2. `kirocrew` installed on the remote host. The default auto-discovers across common
@@ -705,8 +726,8 @@ left as the user set it.
   **Show tray icon** is off. The choice is the `minimizeToTray` key; only
   `true` turns it on (`minimize-to-tray.js`).
 - **Hide pets from screen capture** (on by default, macOS and Windows) keeps
-  the Crew Companion and Mochi pet overlays, and every app's `overlay` window
-  (`app-window-host.js`, which draws an adopted Crew Companion's avatar), out of
+  Mochi's pet overlay, and every app's `overlay` window
+  (`app-window-host.js`, which draws Crew Companion's avatar), out of
   screenshots, recordings and screen sharing. Some macOS display setups do not
   draw such a window at all; turning the switch off shows the pet there, on the
   overlays already open and on every later one. Windows that are never shown
@@ -762,7 +783,7 @@ left as the user set it.
   (`withoutAppImageMount` in `gateway-env.js`).
 - External links open in your default browser
 - **`kirocrew://` links.** The installer registers the scheme, and `deep-link.js`
-  accepts exactly seven shapes, refusing everything else with a logged reason:
+  accepts exactly eight shapes, refusing everything else with a logged reason:
   `kirocrew://` (bring the window forward), `kirocrew://chat?sid=<slot key>`
   (open that session; what `kirocrew open` builds),
   `kirocrew://chat?crew=<crew id>&sid=<slot key>` (open that session on a
@@ -776,7 +797,14 @@ left as the user set it.
   roster `name`, its config key, is `<name>` when one is given), and the Ask
   app's `kirocrew://ask` and `kirocrew://ask/quit` (see
   [Desktop agent](#desktop-agent)), which take no query or fragment, no path but
-  the quit's, and never reach the dashboard. The route is rebuilt from the validated pieces, never copied from the URL, and a
+  the quit's, and never reach the dashboard, and
+  `kirocrew://connect/<provider>?n=<nonce>` (open the dashboard's
+  `/connect/<provider>` page, which an edition draws for that provider through
+  `registerConnectRenderer`; the provider is kebab case of at most 64
+  characters and the query must be exactly `?n=` with 16 to 128 of
+  `A-Z a-z 0-9 _ -`, so an encoded, repeated or extra value refuses the link;
+  the nonce is a one-time id, not a credential, and the page acts only on the
+  user's click). The route is rebuilt from the validated pieces, never copied from the URL, and a
   link only navigates: the detail page takes its install, update and enable
   trigger from router state, never from a URL, and the add link's values reach
   the form through the store, never the dashboard's URL, so the click stays the
@@ -793,7 +821,8 @@ left as the user set it.
   `deep-link-handler.js` holds a link until the dashboard document reports
   `navigate-ready`, and `main.js` sends it through the same `navigate` IPC as
   the native menu's Settings and About. In the launch log a refused link
-  writes its reason and a held link writes a line each time it is held; a
+  writes its reason and a held link writes a line naming the route kind each
+  time it is held; a
   link the window takes, at once or after a hold, then writes
   `deep link: applied route kind=<kind>` (the route's first segment such as
   `chat` or `apps`, or `bare` for a link that only raised the window; never a

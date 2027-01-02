@@ -24,13 +24,16 @@ import {
 import NotificationPermissionHint from './NotificationPermissionHint'
 import { useShownNotes } from './useShownNotes'
 import { useSmartNotificationKept } from '../../utils/smartNotification'
-import NotificationCard, { CARD_RADIUS, type NotificationCardAction } from './NotificationCard'
+import NotificationCard, { CARD_RADIUS, showsWhole, type NotificationCardAction } from './NotificationCard'
 import { CrewmateNoteFace, CrewmateNoteLabel, CrewmateNoteName, CrewmateRosterError, noteMember } from './CrewmateNoteFace'
+import { NoteFeedbackReadError, NoteFeedbackRow } from './LazyNoteFeedback'
+import { noteLearnBot, noteLearnedRule } from '../../api/noteFeedback'
 import NotificationClearButton, { NOTIF_CONTROL_HEIGHT } from './NotificationClearButton'
 import { MutedToggle } from './MutedToggle'
 import { keepsOutOfDayClear, stackKeyOf, stackLabelOf } from './notificationStacks'
 import { CREW_API_CHANNEL, crewApiAppOf } from './crewApiNote'
-import { sessionAllowLabel } from '../chat-input/sessionAllow'
+import { repeatText } from './noteRepeat'
+import { approveLabel } from '../chat-input/sessionAllow'
 import { SessionRiskLine } from '../HighRiskLine'
 import { Trans } from 'react-i18next'
 import { i18nT } from '../../i18n/t'
@@ -81,7 +84,7 @@ function loadSeenChannels(): Set<string> {
  * detail panel; deleting the selected row clears it naturally because the host
  * derives `selected` from the items list by ts.
  */
-export default function NotificationFeed({ selectedTs, onSelect, variant = 'panel', header, footer, revealTs = null }: {
+export default function NotificationFeed({ selectedTs, onSelect, variant = 'panel', header, footer, revealTs = null, notes }: {
   selectedTs: string | null
   onSelect: (n: Notification) => void
   /** 'mac' renders rows as floating Notification Center-style cards. */
@@ -94,10 +97,13 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
    *  collapsed group_key stack hiding it, then scrolls it into view. Each
    *  distinct value is revealed once; selection/ack stay the host's job. */
   revealTs?: string | null
+  /** The notes to list, when the host draws the others itself; every shown note otherwise. */
+  notes?: readonly Notification[]
 }) {
   const dispatch = useAppDispatch()
   const reduceMotion = useReducedMotion()
-  const items = useShownNotes()
+  const shown = useShownNotes()
+  const items = notes ?? shown
   const [filter, setFilter] = useState('')
   // Silenced (muted-channel) rows are ghosts behind an explicit disclosure --
   // mute keeps history but should not clutter the default view. This is NOT a
@@ -152,8 +158,8 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
     // Muted-channel rows stay in history but hide behind the "Show muted"
     // disclosure (mute-doesn't-destroy semantics).
     if (!showMuted) list = list.filter(n => !n.silenced)
-    if (filter) {
-      const q = filter.toLowerCase()
+    if (filter.trim()) {
+      const q = filter.trim().toLowerCase()
       list = list.filter(n => {
         const { title, body } = noteText(n)
         return ((title || '') + (body || '')).toLowerCase().includes(q)
@@ -171,6 +177,12 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
   const showsCrewmate = useMemo(() => filtered.some(n => noteMember(n)), [filtered])
   const detailReportsRoster = useMemo(
     () => !!selectedTs && items.some(n => n.ts === selectedTs && noteMember(n)),
+    [items, selectedTs],
+  )
+  // The same once-per-surface rule for the reads behind the answer control.
+  const showsLearnable = useMemo(() => filtered.some(n => noteLearnBot(n)), [filtered])
+  const detailReportsLearnable = useMemo(
+    () => !!selectedTs && items.some(n => n.ts === selectedTs && (noteLearnBot(n) || noteLearnedRule(n))),
     [items, selectedTs],
   )
 
@@ -627,8 +639,9 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
       {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- a named group that delegates Up/Down from the rows' own buttons; the list itself is not a control */}
       <div ref={listRef} role="group" aria-label={i18nT('app.notifications')} tabIndex={-1} onKeyDown={stepSelectionWithArrowKeys} data-testid="notification-feed-list" className={`flex-1 overflow-y-auto focus:outline-none ${mac ? 'px-4 -mx-4 pb-2' : 'scroll-shadow'}`}>
         {showsCrewmate && !detailReportsRoster && <CrewmateRosterError className="mb-2 px-1" />}
+        {showsLearnable && !detailReportsLearnable && <NoteFeedbackReadError className="mb-2 px-1" />}
         {filtered.length === 0 ? (
-          <EmptyState testId="notification-feed-empty" icon={<Bell className="lucide-inline" />} title={i18nT('components.notifications.notificationFeed.no_notifications')} subtitle={filter ? i18nT('components.notifications.notificationFeed.try_a_different_search') : undefined} />
+          <EmptyState testId="notification-feed-empty" icon={<Bell className="lucide-inline" />} title={i18nT('components.notifications.notificationFeed.no_notifications')} subtitle={filter.trim() ? i18nT('components.notifications.notificationFeed.try_a_different_search') : undefined} />
         ) : (
           Array.from(stackedGroups.entries()).map(([group, rows]) => {
             // A day's clear skips every approval: reading one does not resolve
@@ -687,6 +700,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                 // not reach the renderer, its raw fallback, or the flattener.
                 const { title, body } = noteText(n)
                 const bodyText = typeof body === 'string' ? body : ''
+                const whole = showsWhole(n)
                 // Defense-in-depth for legacy/corrupted persisted rows: the
                 // actions field must be a real array (a truthy non-array like
                 // `{}` would throw on .filter), and only string fields render
@@ -695,7 +709,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                   .filter(a => typeof a?.id === 'string' && typeof a?.label === 'string' && typeof a?.url === 'string')
                   .map(a => ({ ...a, label: noteActionLabel(n, a), safeUrl: safeInternalUrl(a.url) }))
                   .filter(a => a.safeUrl)
-                const approveLabel = sessionAllowLabel(n.session_allow) || i18nT('components.notifications.notificationFeed.approve')
+                const allow = approveLabel(n.soft_confirm, n.session_allow, i18nT('components.notifications.notificationFeed.approve'))
                 const rejectLabel = i18nT('components.notifications.notificationFeed.reject')
                 // A settled row (retired, or decided with a failed DELETE) has
                 // no Approve/Reject to retry with, so a retryable failure from
@@ -724,7 +738,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                     <MessageErrorBoundary rawContent={bodyText}>
                       <MarkdownRenderer content={bodyText} readOnlyCode />
                     </MessageErrorBoundary>
-                    {isApproval && <SessionRiskLine sessionAllow={n.session_allow} className="mt-1 text-[12px]" />}
+                    {isApproval && <SessionRiskLine sessionAllow={n.session_allow} softConfirm={n.soft_confirm} className="mt-1 text-[12px]" />}
                   </div>
                 ) : undefined
                 // Outside the row's Clickable in both variants: that control is
@@ -788,6 +802,12 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                     />
                   </div>
                 ) : null
+                // A Bot's note that can teach: Alert me / Show quietly / Hide and
+                // the rule its answer made, under the row's controls and outside
+                // its open control, in both variants (never on the banner).
+                const feedbackRow = noteLearnBot(n)
+                  ? <NoteFeedbackRow n={n} className={`mt-1.5 ${mac ? 'pl-[36px]' : 'pl-6'}`} />
+                  : null
                 // A read, retired or passive row recedes through its title and
                 // controls only. Its notice keeps full contrast (that sentence
                 // is the row's one remaining message), and so does a retired
@@ -797,7 +817,10 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                 // A keyed note that took an earlier note's place says so, so a
                 // reader who saw the old row does not take it for a new note.
                 const edited = !!n.replaced && !silenced
-                const editedLabel = edited ? (
+                const repeats = repeatText(n)
+                const editedLabel = repeats ? (
+                  <span className="text-[10px] text-muted">{repeats}</span>
+                ) : edited ? (
                   <span className="text-[10px] text-muted italic">{i18nT('components.notifications.notificationFeed.edited')}</span>
                 ) : null
                 const openRowLabel = edited
@@ -810,7 +833,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                 // controls and the ghost/selected material.
                 const macActions: NotificationCardAction[] = [
                   ...(isApproval ? [
-                    { id: 'approve', label: approveLabel, tone: 'ok' as const, onClick: () => resolveApprovalNote(n, 'approve') },
+                    { id: 'approve', label: allow, tone: 'ok' as const, onClick: () => resolveApprovalNote(n, 'approve') },
                     { id: 'reject', label: rejectLabel, tone: 'danger' as const, onClick: () => resolveApprovalNote(n, 'reject') },
                   ] : []),
                   ...urlActions.map(a => ({ id: a.id, label: a.label, tone: 'text' as const, onClick: () => leave(() => openNoteLink(a.safeUrl!), a.safeUrl!) })),
@@ -906,7 +929,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                         dismissLabel={dismissLabel}
                         actions={macActions}
                         body={approvalBody}
-                        footer={rowNotice ?? undefined}
+                        footer={feedbackRow || rowNotice ? <>{feedbackRow}{rowNotice}</> : undefined}
                         timeNote={editedLabel ?? undefined}
                         trailing={silenced ? (
                           <span className="text-[10px] text-muted italic flex items-center gap-1"><BellOff className="lucide-inline" /> {i18nT('components.notifications.notificationFeed.muted_2')}</span>
@@ -928,9 +951,9 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                         <div className="flex-1 min-w-0">
                           {member && <CrewmateNoteName member={member} title={title} className="block text-[11px] text-muted truncate leading-tight" />}
                           {!member && crewApiAppOf(n) && <div className="block text-[11px] text-muted truncate leading-tight" title={crewApiAppOf(n)}>{i18nT('components.notifications.notificationCard.from_app', { name: crewApiAppOf(n) })}</div>}
-                          <div className={`text-[13px] font-semibold truncate leading-tight ${silenced ? 'text-muted font-normal' : 'text-text-strong'}`}>{title}</div>
+                          <div className={`text-[13px] font-semibold ${whole ? '[overflow-wrap:anywhere]' : 'truncate'} leading-tight ${silenced ? 'text-muted font-normal' : 'text-text-strong'}`}>{title}</div>
                           {approvalBody ?? (
-                            <div className="text-[12px] text-muted mt-0.5 truncate">{stripMd(bodyText).slice(0, 80)}</div>
+                            <div className={`text-[12px] text-muted mt-0.5 ${whole ? '[overflow-wrap:anywhere]' : 'truncate'}`}>{stripMd(bodyText).slice(0, whole ? undefined : 80)}</div>
                           )}
                         </div>
                         <div className="flex flex-col items-end gap-0.5 shrink-0">
@@ -945,7 +968,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                           {silenced ? (
                             <span className="text-[10px] text-muted italic flex items-center gap-1"><BellOff className="lucide-inline" /> {i18nT('components.notifications.notificationFeed.muted_2')}</span>
                           ) : !n.acked && !settled ? (
-                            <span className={`w-1.5 h-1.5 rounded-full animate-dot-breathe ${prio === 'critical' ? 'bg-danger' : 'bg-accent'}`} data-priority={prio} />
+                            <span className={`w-1.5 h-1.5 rounded-full ${prio === 'critical' ? 'bg-danger' : 'bg-accent'}`} data-priority={prio} />
                           ) : null}
                         </div>
                       </Clickable>
@@ -964,7 +987,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                                 type="button"
                                 className={`${actionBtn} text-ok`}
                                 onClick={e => { e.stopPropagation(); resolveApprovalNote(n, 'approve') }}
-                              >{approveLabel}</button>
+                              >{allow}</button>
                               <button
                                 type="button"
                                 className={`${actionBtn} text-danger`}
@@ -993,6 +1016,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                           )}
                         </div>
                       )}
+                      {feedbackRow}
                       {rowNotice}
                     </div>
                     )}

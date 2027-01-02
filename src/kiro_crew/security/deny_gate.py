@@ -51,7 +51,12 @@ from .deny_gate_narrowing import (
     _nc_redirect_narrows,
     _s3_download_narrows,
 )
-from .deny_gate_nesting import _DEPTH_NOTE, _DEPTH_REFUSAL, _nested_past_cap
+from .deny_gate_nesting import (
+    _DEPTH_NOTE,
+    _DEPTH_REFUSAL,
+    _nested_past_cap,
+    reading_filled_words,
+)
 from .redaction_switch import always_scan
 from .shell_commands import _double_quoted_substitution_spans, heredoc_text_spans, sharing_views
 from .shell_normalizer_escapes import escape_views
@@ -62,11 +67,11 @@ if TYPE_CHECKING:
 
 #: Set while :func:`would_deny` decides, so the audit emitters write nothing.
 _AUDIT_MUTED: "ContextVar[bool]" = ContextVar("deny_gate_audit_muted", default=False)
-#: Set while :func:`is_denied` judges a command's script-block reading: the command as
-#: submitted, which the audit rows and diagnostics record, and the waived keys already audited
-#: for the call.
-_READING: "ContextVar[tuple[str, dict[str, bool]] | None]" = ContextVar(
-    "deny_gate_script_block_reading", default=None
+#: Set while :func:`is_denied` judges another reading of a command: the command as submitted,
+#: which the audit rows and diagnostics record, the waived keys already audited for the call,
+#: and the reading's name.
+_READING: "ContextVar[tuple[str, dict[str, bool], str] | None]" = ContextVar(
+    "deny_gate_reading", default=None
 )
 
 
@@ -87,12 +92,13 @@ def _schedule_push_allow_audit(command: str) -> None:
     Avoids blocking the event loop on file I/O (same concern as
     ``_emit_deny_event`` — both should be offloaded per the
     no-blocking-call-on-event-loop guideline).  Falls back to an inline
-    synchronous write when no event loop is running (sync/test contexts). A
-    script-block reading writes none: the command as written is judged after it.
+    synchronous write when no event loop is running (sync/test contexts). Another
+    reading writes none: the command as written is judged after it.
     """
     reading = _READING.get()
     if _AUDIT_MUTED.get() or (reading is not None and reading[0] != command):
         return
+    _submodule("deny_audit_rows").note_row("push_allowed")
     try:
         loop = asyncio.get_running_loop()
         loop.run_in_executor(maintenance_executor(), _emit_push_allow_event, command)
@@ -499,6 +505,13 @@ def _inline_interpreter_bindings(text: str) -> str:
 SESSION_OVERRIDE_MECHANISM = "session_override"
 
 
+#: Set while an extra ``hash_readings`` text is judged: the :func:`_hard_keys` result.
+#: Every rule outside it that an owner could waive steps aside (``_DenyWaiver``).
+_LIFT_ALL_BUT: "ContextVar[tuple[set[str], tuple[str, ...]] | None]" = ContextVar(
+    "deny_gate_lift_all_but", default=None
+)
+
+
 class _DenyWaiver:
     """The refusal keys a person waived for one judgement of :func:`is_denied`.
 
@@ -524,6 +537,11 @@ class _DenyWaiver:
         self._used: dict[str, bool] = {} if reading is None else reading[1]
 
     def __call__(self, key: str) -> bool:
+        hard = _LIFT_ALL_BUT.get()
+        if hard is not None:  # a question about an extra reading: nothing is granted
+            from .deny_waiver import deny_key_is_self_guard, waivable_keys
+
+            return bool(waivable_keys((key,), *hard)) and not deny_key_is_self_guard(key)
         if key not in self._keys:
             return False
         verdict = self._used.get(key)
@@ -800,7 +818,9 @@ def _reading_script_blocks(judge):  # type: ignore[no-untyped-def]
             view = _submodule("deny_gate_windows").script_block_view(tool_name)
         if view == tool_name:
             return judge(tool_name, *args, **kwargs)
-        muted, reading = _AUDIT_MUTED.set(True), _READING.set((tool_name, {}))
+        # Within another reading the rows still name the command as submitted.
+        as_read = _READING.get() or (tool_name, {}, "script_block_view")
+        muted, reading = _AUDIT_MUTED.set(True), _READING.set((as_read[0], {}, as_read[2]))
         try:
             refused = judge(view, *args, **{**kwargs, "waived": frozenset()})
         finally:
@@ -808,7 +828,7 @@ def _reading_script_blocks(judge):  # type: ignore[no-untyped-def]
             _AUDIT_MUTED.reset(muted)
         if refused is None:
             return judge(tool_name, *args, **kwargs)
-        reading = _READING.set((tool_name, {}))
+        reading = _READING.set(as_read)
         try:
             return judge(view, *args, **kwargs) or judge(tool_name, *args, **kwargs)
         finally:
@@ -817,6 +837,77 @@ def _reading_script_blocks(judge):  # type: ignore[no-untyped-def]
     return run
 
 
+def _hard_keys() -> "tuple[set[str], tuple[str, ...]] | None":
+    """What :func:`~.deny_waiver.waivable_keys` filters a waiver by, or ``None`` when unreadable.
+
+    The ceiling's pins and the authority's own patterns, both held in memory, so
+    this is safe on the event loop. A rule pinned only by a profile is not in it.
+    """
+    from kiro_crew.platform.context import current_context
+
+    try:
+        pinned = _submodule("denied_rules").pinned_builtin_command_ids()
+        return pinned, current_context().security.effective_patterns()
+    except Exception:
+        return None
+
+
+def _refused_for_good(judge, text: str, args: tuple, kwargs: dict, hard) -> bool:  # type: ignore[type-arg,no-untyped-def]
+    """Whether *judge* refuses *text* by a rule no override lifts.
+
+    One judgement with every rule an owner could waive stepped aside, so what is
+    left is a rule no waiver reaches: a self-guard rule or one of *hard*
+    (:func:`_hard_keys`). If that cannot be read, nothing is waivable, as at the
+    hook gate, and only a rule the caller already waived is stepped past.
+    """
+    token = _LIFT_ALL_BUT.set(hard)
+    try:
+        return judge(text, *args, **kwargs) is not None
+    finally:
+        _LIFT_ALL_BUT.reset(token)
+
+
+def _reading_hashes_as_text(judge):  # type: ignore[no-untyped-def]
+    """Also refuse a command that a ``hash_readings`` text of it is refused for good.
+
+    The extra texts are judged first and silently, so only the added refusal or the
+    command as written records anything. Only a refusal no override lifts counts, and
+    only for a command the reading as written allows; a refused one keeps its own.
+    """
+
+    @functools.wraps(judge)
+    def run(tool_name: str, *args, **kwargs):  # type: ignore[no-untyped-def]
+        # Without a ``#`` there is no extra text, and the module stays unloaded.
+        if "#" not in tool_name:
+            return judge(tool_name, *args, **kwargs)
+        hashes = _submodule("hash_readings")
+        texts = hashes.extra_readings(tool_name)
+        if not texts:
+            return judge(tool_name, *args, **kwargs)
+        # The depth cap holds for every text, before a floor walks the command.
+        if any(map(_nested_past_cap, texts)):
+            _emit_deny_event(tool_name, _DEPTH_REFUSAL, tool_name.lower())
+            rules = _submodule("denied_rules")
+            return rules._deny_reason(_DEPTH_REFUSAL, None, note_override=_DEPTH_NOTE)
+        hard = _hard_keys()
+        muted = _AUDIT_MUTED.set(True)
+        try:
+            added = any(_refused_for_good(judge, text, args, kwargs, hard) for text in texts) and (
+                judge(tool_name, *args, **kwargs) is None
+            )
+        finally:
+            _AUDIT_MUTED.reset(muted)
+        if not added:
+            return judge(tool_name, *args, **kwargs)
+        key = "comment-or-text-reading"
+        _emit_deny_event(tool_name, key, tool_name, rule=key, component="deny-gate")
+        return hashes.REFUSAL
+
+    return run
+
+
+@_reading_hashes_as_text
+@reading_filled_words(_AUDIT_MUTED, _READING)
 @_reading_script_blocks
 @sharing_views
 @_refusing_uncheckable_characters
@@ -934,7 +1025,7 @@ def is_denied(
     _diag = _submodule("diagnostics")
 
     lower = tool_name.lower()
-    _submodule("shell_normalizer")._keep_submitted_command(tool_name)
+    _submodule("shell_normalizer")._keep_submitted_command(tool_name, guest=posix_shell_only)
     waive = _DenyWaiver(tool_name, frozenset(waived))
 
     def _reason(
@@ -1092,6 +1183,14 @@ def is_denied(
         for publish_source in publish_sources:
             floor_tags |= _argv._git_publish_floor_tags(
                 publish_source, posix_shell, posix_shell_only
+            )
+        if _rules._GIT_PUBLISH_UNGATED in floor_tags and '"' in lower and "$(" in lower:
+            # A double-quoted ``$( )`` body ends at its own ``)``; read such a line again
+            # (imported here, so the module stays off the servers' start-up path).
+            from .push_floor_quoted_body import _reread_floor_tags
+
+            floor_tags = _reread_floor_tags(
+                lower, floor_tags, posix_shell, posix_shell_only, _argv, _rules._GIT_PUBLISH_UNGATED
             )
         # The ungated tag denies regardless of opt-out: it marks a command whose
         # target could not be verified at all, which is what keeps the gated
@@ -1414,7 +1513,20 @@ def _deny_pattern_passes(
     # (``curl .* \| sh``) is in no segment's view, so the full input is also matched
     # with its program words unsuffixed, nested shell payloads included, after the raw
     # string.  The narrowings still read the command as written, as Pass 2 does.
-    for whole in (lower, *_submodule("deny_gate_windows")._unsuffixed_whole_views(lower)):
+    # On Windows, unless only a POSIX ``sh`` runs it, each of those is matched once more
+    # with its environment reads spelt as POSIX ones (``env_read_view``), after them:
+    # ``Get-ChildItem Env: | Select-String AWS_SECRET`` spans a separator too.
+    from kiro_crew import platform_compat
+
+    _windows = _submodule("deny_gate_windows")
+    windows = platform_compat.IS_WINDOWS and not posix_shell_only
+    wholes = [lower, *_windows._unsuffixed_whole_views(lower)]
+    if windows:
+        try:
+            wholes += [r for r in map(_windows.env_read_view, wholes) if r not in wholes]
+        except Exception:
+            logger.debug("windows env whole view failed; other views only", exc_info=True)
+    for whole in wholes:
         for pattern, is_regex in all_patterns:
             if _rules._deny_pattern_matches(pattern, whole, is_regex):
                 whole_string_exception_match = _rules._exception_applies(
@@ -1494,6 +1606,18 @@ def _deny_pattern_passes(
     if win_folded != folded:
         extra = [s.strip() for s in _split_segments(win_folded)]
         segments += [s for s in extra if s and s not in segments]
+    # Windows environment reads (``env_read_view``), read on the whole command BEFORE
+    # the split, which would cut a quoted ``'a; $env:X'`` away from its opening quote.
+    # Extra segments only, like the escapes above.
+    if windows:
+        try:
+            env_read = _windows.env_read_view(folded.lower())
+        except Exception:
+            logger.debug("windows env segment view failed; other views only", exc_info=True)
+            env_read = folded.lower()
+        if env_read != folded.lower():
+            extra = [s.strip() for s in _split_segments(env_read)]
+            segments += [s for s in extra if s and s not in segments]
     for seg_raw in segments:
         work.append((seg_raw.lower(), _deny_segment_views(seg_raw)))
     for seg_lower, segment_views in work:
@@ -1535,6 +1659,7 @@ def is_denied_synthesized_target(
     reason_notes: dict[str, str] | None = None,
     segments: bool = False,
     waived: "frozenset[str]" = frozenset(),
+    posix_shell_only: bool = False,
 ) -> str | None:
     """Evaluate a SYNTHESIZED target against the patterns that participate in one.
 
@@ -1594,6 +1719,7 @@ def is_denied_synthesized_target(
         reason_notes: Optional ``{pattern: operator note}`` map, presentation only.
         segments: Also run the per-segment pass (see above).  Default ``False``.
         waived: Refusal keys a person overrode, as on :func:`is_denied`.
+        posix_shell_only: :func:`is_denied`'s, for a ``segments=True`` title.
 
     Returns:
         Denial reason string (mentioning the matched pattern), or ``None`` if allowed.
@@ -1614,6 +1740,7 @@ def is_denied_synthesized_target(
             all_patterns,
             lambda matched: _denied_rules._deny_reason(matched, reason_notes),
             waive=waive,
+            posix_shell_only=posix_shell_only,
         )
     for pattern, is_regex in all_patterns:
         if not _denied_rules._deny_pattern_matches(pattern, lower, is_regex):
@@ -1647,14 +1774,14 @@ def _split_segments(command_lower: str) -> list[str]:
 def _audit_operation(tool_name: str, metadata: "dict[str, str]") -> str:
     """The ``operation`` an audit row records: the command as submitted.
 
-    While its script-block reading is judged (``_READING``), the row keeps the command as
+    While another reading of it is judged (``_READING``), the row keeps the command as
     submitted, a ``read_as`` marker and no text from the reading, whose added blanks can split
     a credential the redactor would find in the command as submitted.
     """
     reading = _READING.get()
     if reading is None or reading[0] == tool_name:
         return tool_name
-    metadata["read_as"] = "script_block_view"
+    metadata["read_as"] = reading[2]
     metadata.pop("raw_segment", None)
     if "segment" in metadata:
         metadata["segment"] = ""
@@ -1666,7 +1793,7 @@ def _diagnostic_subject(
 ) -> "tuple[str, tuple[int, int] | None]":
     """The text a refusal diagnostic describes and the *span* in it: the command as submitted.
 
-    While its script-block reading is judged (``_READING``) the offsets index that reading, so
+    While another reading of it is judged (``_READING``) the offsets index that reading, so
     the diagnostic covers the command as submitted as a whole, as a width-changing lowercase does.
     """
     reading = _READING.get()
@@ -1713,6 +1840,7 @@ def _emit_deny_event(
     """
     if _AUDIT_MUTED.get():
         return
+    _submodule("deny_audit_rows").note_row("deny_event")
     try:
         # ``redact_and_truncate``, never a bare slice: it redacts over the FULL text
         # BEFORE cutting, which is the rule that function exists to enforce -- a
@@ -1792,6 +1920,7 @@ def _emit_deny_exception_event(
             if getattr(log, "_no_write", False):  # a process that may not sign: same refusal
                 raise OSError("no SEL signing key in this process; the exception is refused")
             return True
+        _submodule("deny_audit_rows").note_row("deny_exception")
         log.log(
             SecurityEvent(
                 event_id=uuid.uuid4().hex[:16],

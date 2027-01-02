@@ -40,7 +40,6 @@ from kiro_crew.computer_use import index as cu_index
 from kiro_crew.computer_use import render
 from kiro_crew.computer_use import service as cu_service
 from kiro_crew.computer_use.backend import ComputerUseBackend
-from kiro_crew.computer_use.render import RenderedTree
 from kiro_crew.computer_use.types import (
     ERROR_PREFIX,
     TOOL_GET_STATE,
@@ -468,13 +467,13 @@ class TestTheTreeLines:
         assert tree.lines is None
 
     def test_a_response_cut_tree_has_none(self, monkeypatch: pytest.MonkeyPatch):
-        # The last row is longer than the cut's note, so the cut drops it alone and the
-        # note takes its line.
-        snap = self._snap(_doc(buttons=(*_TOOLS, "x" * 300)))
-        whole = render.render_tree(snap, text_limit=200)
-        monkeypatch.setattr(render, "TREE_RESPONSE_BUDGET", len(whole) - 1)
-        tree = render.render_tree(snap, text_limit=200)
-        assert tree.shown is not None and len(tree.shown) == len(snap.elements) - 1
+        # The last two rows are longer than the cut's two lines, so the cut drops both and
+        # the count line and the note take their place.
+        snap = self._snap(_doc(buttons=(*_TOOLS, "x" * 600, "y" * 600)))
+        whole = render.render_tree(snap, text_limit=900)
+        monkeypatch.setattr(render, "TREE_RESPONSE_BUDGET", len(whole) - 700)
+        tree = render.render_tree(snap, text_limit=900)
+        assert tree.shown is not None and len(tree.shown) == len(snap.elements) - 2
         assert len(str(tree).split("\n")) == len(str(whole).split("\n"))
         assert tree.lines is None
 
@@ -484,26 +483,17 @@ class TestTheTreeLines:
     def _keyed(self) -> FakeNode:
         return _doc(buttons=("Bold", *self._KEY, *_TOOLS[3:]))
 
-    def _body_lines(self, snap: Snapshot) -> "tuple[RenderedTree, int]":
-        """*snap*'s tree, and how many lines its text has before the screenshot note."""
+    def test_rows_that_hold_a_key_keep_a_line_each(self):
+        snap = self._snap(self._keyed())
         tree = render.render_tree(snap, text_limit=200)
-        note = render._render_image_note(snap)
-        body = str(tree).removesuffix(f"\n\n{note}") if note else str(tree)
-        return tree, len(body.split("\n"))
-
-    def test_rows_redaction_joined_have_none(self):
-        tree, count = self._body_lines(self._snap(self._keyed()))
-        assert count == self._body_lines(self._snap(_doc()))[1] - 1
-        assert tree.lines is None
+        assert tree.lines is not None and len(tree.lines.rows) == len(snap.elements)
 
     @pytest.mark.parametrize(
         "changes", [{"truncated": True}, {"depth_truncated": True}], ids=["budget", "depth"]
     )
-    def test_a_cut_walk_a_join_makes_look_whole_has_none(self, changes: dict):
-        # The cut's note adds the line the join took: only the walk's flags tell.
-        tree, count = self._body_lines(self._snap(self._keyed(), **changes))
-        assert count == self._body_lines(self._snap(_doc()))[1]
-        assert tree.lines is None
+    def test_a_cut_walk_has_none(self, changes: dict):
+        snap = self._snap(self._keyed(), **changes)
+        assert render.render_tree(snap, text_limit=200).lines is None
 
 
 class TestTheKey:

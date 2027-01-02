@@ -233,6 +233,18 @@ test("rewriteExec sets FUSERMOUNT_PROG through env and keeps the bundled argumen
   );
 });
 
+test("rewriteExec starts an AppImage with % in its path through env, never as the program", () => {
+  const bins = { env: "/usr/bin/env", sh: "/usr/bin/sh" };
+  assert.equal(
+    rewriteExec("AppRun --no-sandbox %U", "/opt/a%2Bb.AppImage", "", "", bins),
+    '/usr/bin/env "/opt/a%%2Bb.AppImage" %U'
+  );
+  assert.equal(
+    rewriteExec("AppRun %U", "/opt/a=50%/K.AppImage", "", "", bins),
+    String.raw`/usr/bin/env /usr/bin/sh -c "exec \\"\\$0\\" \\"\\$@\\"" "/opt/a=50%%/K.AppImage" %U`
+  );
+});
+
 test("integrateLinuxDesktop carries a usable FUSERMOUNT_PROG into the launcher", () => {
   const prog = "/usr/bin/fusermount3";
   const execFor = (value, appDir = APPDIR) => {

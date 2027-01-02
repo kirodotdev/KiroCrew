@@ -34,10 +34,13 @@ from kiro_crew.computer_use.linux_driver_texts import (
     _named,
 )
 from kiro_crew.computer_use.types import (
+    ERR_CLICKS_SENT,
+    ERR_PARTLY_SENT,
     READBACK_MATCHED,
     TOOL_PRESS_KEY,
     TOOL_TYPE_TEXT,
     AppRef,
+    ComputerUseError,
     DriverResult,
     EffectFact,
     ElementRec,
@@ -58,15 +61,18 @@ class _Moves:
     The driver records it here and reports it on the call's result, a refusal
     included; ``service`` words it. Focus is ``None`` (it may have moved) from
     just before it is asked for, and ``True`` once it is seen to hold. The pointer
-    counts as moved once XTest's first motion of a ``global`` gesture is out.
+    counts as moved once XTest's first motion of a ``global`` gesture is out. And how many
+    clicks went out, or the press of a drag: whatever fails after that, a lost connection
+    or the answer to an earlier request included, the refusal says so.
     """
 
-    __slots__ = ("held", "maybe", "pointer")
+    __slots__ = ("held", "maybe", "pointer", "sent")
 
     def __init__(self) -> None:
         self.held = False
         self.maybe = False
         self.pointer = False
+        self.sent = 0
 
     def asked(self) -> None:
         """Called just before focus is asked for: from then on it may have moved."""
@@ -76,15 +82,26 @@ class _Moves:
         """Called once the real pointer's first motion is out."""
         self.pointer = True
 
-    def report(self, result: DriverResult) -> DriverResult:
-        """*result* carrying what this call moved; an ok result needs no pointer flag."""
+    def went_out(self) -> None:
+        """Called once a click of this call, or the press of its drag, is out."""
+        self.sent += 1
+
+    def report(self, result: DriverResult, *, clicks: int = 0) -> DriverResult:
+        """*result* carrying what this call moved; an ok result needs no pointer flag.
+
+        *clicks* is how many clicks the call is for, 0 for a drag.
+        """
         took_focus: bool | None = False
         if self.held:
             took_focus = True
         elif self.maybe:
             took_focus = None
         moved_pointer = result.moved_pointer or (self.pointer and not result.ok)
-        return replace(result, took_focus=took_focus, moved_pointer=moved_pointer)
+        text = result.text
+        if self.sent and not result.ok:
+            said = ERR_CLICKS_SENT if clicks else ERR_PARTLY_SENT
+            text = said.format(why=text.rstrip("."), sent=self.sent, count=clicks, gesture="drag")
+        return replace(result, text=text, took_focus=took_focus, moved_pointer=moved_pointer)
 
 
 def _focus_for_keys(
@@ -163,7 +180,7 @@ def type_text(
             if self._raw_input_off():
                 return _fail(_ERR_NO_RAW_INPUT)
             return _fail(_ERR_NEEDS_INDEX.format(tool=TOOL_TYPE_TEXT))
-        if any(ord(ch) in x11_input.CONTROL_CHARS for ch in text):
+        if any(ord(ch) in x11_input.CONTROL_CHARS for ch in text.replace("\r", "")):
             return _fail(x11_input.ERR_CONTROL_CHAR)
         return self._type(app, rec, text, moves)
 
@@ -173,17 +190,20 @@ def type_text(
 def _type(
     self: LinuxBackend, app: AppRef, rec: ElementRec, text: str, moves: _Moves
 ) -> DriverResult:
-    from kiro_crew.computer_use import atspi_actions, x11_input
+    from kiro_crew.computer_use import atspi_actions, line_breaks, x11_input
     from kiro_crew.computer_use.atspi_tree import (
         IFACE_EDITABLE_TEXT,
         STATE_EDITABLE,
         STATE_READ_ONLY,
     )
 
-    label = _label(app)
+    given, text = text, line_breaks.typed(text)
+    label, left_out = _label(app), ""
     deadline = self._deadline()
     with self._client(deadline) as client:
         refs, ref, node = self._resolve(app, rec, client, for_write=True, deadline=deadline)
+        if line_breaks.ATSPI_SINGLE_LINE in node.states:
+            text, left_out = line_breaks.for_one_line(text, rec.index)
         if IFACE_EDITABLE_TEXT in node.interfaces:
             if STATE_READ_ONLY in node.states:
                 return _fail(_ERR_READ_ONLY.format(index=rec.index, app=label))
@@ -209,14 +229,21 @@ def _type(
                     # The character count read back through the field is the readback.
                     return DriverResult(
                         ok=True,
-                        text=_RESULT_TYPED.format(n=len(text), index=rec.index),
+                        text=_RESULT_TYPED.format(n=len(text), index=rec.index) + left_out,
                         effect=EffectFact(
                             READBACK_MATCHED, same_handle=True, surface=refs.surfaces[rec.index]
                         ),
                     )
-                raise atspi_actions.short_insert_refusal(result, index=rec.index, app_label=label)
+                short = atspi_actions.short_insert_refusal(result, index=rec.index, app_label=label)
+                counted = line_breaks.counted(given, text)
+                said = f" {counted}." if counted else ""
+                if result.expected != len(text):  # Qt counts UTF-16 units
+                    said += line_breaks.NOTE_UNITS
+                raise ComputerUseError(f"{short}{said}") if said else short
         if self._raw_input_off():
             return _fail(_ERR_NO_RAW_INPUT)
+        text, edges = line_breaks.without_edges(text, line_breaks.WHY_KEYS_ALONE)
+        left_out += edges
         if any(ch in _TAB_AND_BREAKS for ch in text):
             return _fail(_ERR_TAB_OR_BREAK.format(index=rec.index))
         with self._input_session(deadline) as sess:
@@ -238,7 +265,7 @@ def _type(
             count = x11_input.type_chars(
                 sess.conn, opcode, keys, text, clock=self._clock, sleep=self._sleep
             )
-    return DriverResult(ok=True, text=_RESULT_TYPED.format(n=count, index=rec.index))
+    return DriverResult(ok=True, text=_RESULT_TYPED.format(n=count, index=rec.index) + left_out)
 
 
 def press_key(

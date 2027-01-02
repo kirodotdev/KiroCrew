@@ -120,7 +120,7 @@ _BASE_NAMES = frozenset("""
         _EAGER_SPAWN_MAX_CONCURRENT _EMPTY_AUTO_CONTINUE_MSG
         _FirstVisibleClock _JEV_ROUTE_AUTO_MODELS
         _JEV_ROUTE_BASELINE_ATTR _KIRO_ONLY_BLOCKED_SLASH_COMMANDS _LOCAL_TURN_OPENER_ROLES
-        _LOCAL_TURN_PROMPT_META_KEYS _MANUAL_RESUME_MSG _MAX_MODEL_ID_LEN
+        _LOCAL_TURN_PROMPT_META_KEYS _AUTO_RESUME_MSG _MANUAL_RESUME_MSG _MAX_MODEL_ID_LEN
         _MAX_NATIVE_CARD_ERROR _MAX_RECONSTRUCT_BYTES _MAX_SLOT_MESSAGES _MAX_SNAPSHOT
         _MAX_SNAPSHOT_PATH_CHARS _MAX_TCID_LEN _MAX_TCID_SOURCES _MAX_TOOL_PURPOSE
         _MAX_TURN_SNAPSHOT_CHARS _MAX_TURN_SNAPSHOT_ENTRIES _MONITOR_DIRECTIVE_TOOLS
@@ -246,7 +246,7 @@ _BASE_NAMES = frozenset("""
         redact_for_display redact_log_via_context
         redact_via_context reflow_and_label_glued_option_marker refresh_materialized_agents
         refresh_tag_grants_cache refusal_card_text refusal_for_command_off_loop
-        refuse_stale_switch register_guarded_history_write register_images_off_loop
+        refuse_stale_switch register_images_off_loop
         register_widgets_off_loop remember_slack_options reproject_claimed_session
         resolve_agent_bindings resolve_board_tags resolve_credential_tool_hint
         resolve_effective_model resolve_linked_approval resolve_pin_spelling
@@ -270,7 +270,7 @@ _BASE_NAMES = frozenset("""
         tighten_live_slot_memory_mode tighten_replacement_to_restricted_original time timezone
         title_then_refresh tool_approval_timeout_secs tool_calls_are_read_only_preparation
         transient_retry_delay turn_outcome
-        turn_stats_meta unsafe_bash_reason unverified_directive_notice
+        turn_stats_meta unverified_directive_notice
         unverified_directive_outcome usage_has_billing user_text_span uuid
         validate_ask_user_question validate_file_path verify_mirror_admission
         warm_project_agent_names with_bounded_redaction_records
@@ -498,6 +498,8 @@ def test_run_chat_keeps_its_entry_signature() -> None:
         "_directive_channel_origin",
         "_directive_source_channels",
         "_directive_owner_origin",
+        "_directive_teammate_origin",
+        "_directive_rests_on",
         "_commands_off",
         "_expansions_off",
         "_recovery_echo_owed",
@@ -506,12 +508,15 @@ def test_run_chat_keeps_its_entry_signature() -> None:
         "_prompt_on_channel",
         "_mirror_reply_only",
         "_goal_checkin",
+        "_job_wake",
         "_slack_voice",
         "_turn_actor",
         "_sound_automation",
         "_live_sender_key",
+        "_channel_replies",
         "_approval_opener",
         "_outside_text",
+        "_listed_sender",
         "_agent_started",
         "regenerate_hint",
         "_on_consumed",
@@ -520,6 +525,7 @@ def test_run_chat_keeps_its_entry_signature() -> None:
         "_current_message",
         "_queued_entries",
         "_router_marker",
+        "_capped_request",
     ]
     assert all(p.kind is inspect.Parameter.KEYWORD_ONLY for p in list(sig.parameters.values())[4:])
     assert inspect.iscoroutinefunction(cr._run_chat)
@@ -1186,6 +1192,7 @@ def test_the_capture_scan_flags_what_an_owner_evaluates_when_it_loads() -> None:
     assert {"sel", "save_slot_off_loop"} & captured == set()
 
 
+@pytest.mark.xdist_group(name="tree_scan_test_chat_runner_composition_contract")
 def test_no_owner_captures_a_name_tests_rebind_on_the_runner() -> None:
     """The contract the composition stands for, derived from the tests: an owner
     that imported, defaulted or evaluated a rebound name when it loaded would keep
@@ -1266,11 +1273,12 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
     r"_reject_attributed\(": (
         "dashboard/chat_turn/approval_defer.py",
         "dashboard/chat_turn/deny_chokepoints.py",
+        "dashboard/chat_turn/host_refusals.py",
         "dashboard/chat_turn/permission_prompt.py",
         "dashboard/chat_turn/tool_approval.py",
     ),
-    r"\.approve_tool\(": (
-        "dashboard/chat_turn/grant_override.py",
+    r"\.approve_tool\(": ("dashboard/chat_turn/grant_override.py",),
+    r"computer_card\.approve\(": (
         "dashboard/chat_turn/permission_prompt.py",
         "dashboard/chat_turn/tool_approval.py",
     ),
@@ -1309,10 +1317,10 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
     # test_session_control_set_model.py orders the model pick before these two anchors,
     # the consume in the turn's live-session settle and the model read in _turn_admit;
     # each lives only in its homes, so the turn's own copy stays there.
-    r"await _consume_pending_reset\(state, slot\)": (
+    r"await _consume_pending_reset\(state, slot, holds_for_jobs=True\)": (
         "dashboard/chat_turn/eager_spawn.py",
-        "dashboard/chat_turn/live_session_settle.py",
     ),
+    r"await _consume_pending_reset\(state, slot\)": ("dashboard/chat_turn/live_session_settle.py",),
     r"_requested_model = slot\.model": (
         "dashboard/chat_turn/eager_spawn.py",
         "dashboard/chat_turn/turn_admission.py",
@@ -1335,6 +1343,7 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
         "dashboard/chat_turn/account_identity.py",
         "dashboard/chat_turn/approval_defer.py",
         "dashboard/chat_turn/background_compaction.py",
+        "dashboard/chat_turn/context_cap.py",
         "dashboard/chat_turn/eager_spawn.py",
         "dashboard/chat_turn/mcp_session.py",
         "dashboard/chat_turn/prompt_assembly.py",
@@ -1343,6 +1352,7 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
         "dashboard/chat_turn/segment_flush.py",
         "dashboard/chat_turn/session_events.py",
         "dashboard/chat_turn/session_reset.py",
+        "dashboard/chat_turn/turn_failures.py",
     ),
     r"ensure_future\(": (
         "dashboard/chat_turn/file_changes.py",
@@ -1357,6 +1367,7 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
     ),
     r"\.(?:turn_)?running\b": (
         "dashboard/chat_turn/agent_started.py",
+        "dashboard/chat_turn/context_cap.py",
         "dashboard/chat_turn/eager_spawn.py",
         "dashboard/chat_turn/queue_cycle.py",
         "dashboard/chat_turn/queue_drain.py",
@@ -1367,6 +1378,7 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
         "dashboard/chat_turn/slash_commands.py",
     ),
     r"capabilities_of\(": (
+        "dashboard/chat_turn/acp_recovery.py",
         "dashboard/chat_turn/builtin_tools_notice.py",
         "dashboard/chat_turn/mcp_oauth_notice.py",
         "dashboard/chat_turn/mcp_session.py",

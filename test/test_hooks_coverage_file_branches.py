@@ -439,7 +439,9 @@ class TestVerifiedReplaceFileNolink:
                 # the comparison, which real editor saves (milliseconds to
                 # minutes later) always trip.
                 st = os.stat(f)
-                os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+                # Two seconds: a volume with coarse stamps stores a smaller step
+                # as the stamp it had.
+                os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000_000))
             return real_fsync(fd)
 
         with monkeypatch.context() as mp:

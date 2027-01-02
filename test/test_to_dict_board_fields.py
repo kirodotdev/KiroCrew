@@ -4,8 +4,12 @@ import asyncio
 import json
 from types import SimpleNamespace
 
+import pytest
+
+from kiro_crew.dashboard.member_waiting import _option_items
 from kiro_crew.dashboard.state import _ChatSlot
 from kiro_crew.messaging.alternation_echo import OPENER
+from kiro_crew.preview_text import speech_preview
 from kiro_crew.tool_row_prefix import tool_row
 
 
@@ -23,6 +27,44 @@ def test_options_from_assistant():
     assert d["options"] == ["A", "B", "C"]
     assert d["options_ts"] == "t1"
     assert "[OPTIONS:" not in d["prompt_preview"]
+
+
+def test_the_preview_of_an_offer_leaves_the_steering_note_out():
+    """The inbox draws it once a posted note follows the reply."""
+    for note in (
+        "[STEERING steer-398b: I left [it](x).]\n",
+        "",
+        "[STEERING steer-398b: I left it.]",
+    ):
+        s = _slot({"role": "assistant", "content": f"Pick one.\n{note}\n[OPTIONS: A | B]"})
+        d = s.to_dict()
+        assert (d["options"], d["prompt_preview"]) == (["A", "B"], "Pick one.")
+
+
+def test_a_preview_keeps_a_marker_the_chat_keeps_as_text():
+    """The chat reads the choices first, so a marker a note follows on its line stays text."""
+    for text in (
+        "Not [OPTIONS: C | D] [STEERING steer-1: ok]\n[OPTIONS: A | B]",
+        "[OPTIONS: A | B]\nNot [OPTIONS: C | D] [STEERING steer-1: I",
+        "Not [OPTIONS: C | D] [STEERING steer-1: I offered\n[OPTIONS: A | B]",
+        "Not [OPTIONS: C | D] [STEERING steer-1: I offered [OPTIONS: A | B]",
+    ):
+        row = {"role": "assistant", "content": text}
+        d = _slot(row).to_dict()
+        (item,) = _option_items([row])
+        assert d["options"] == item["options"] == ["A", "B"]
+        line = speech_preview(text, role="assistant")
+        assert {d["prompt_preview"], d["last_message"], item["text"], line} == {
+            "Not [OPTIONS: C | D]"
+        }
+    quoting = "Done. [STEERING steer-1: I offered [OPTIONS: A | B]]"
+    assert speech_preview(quoting, role="assistant") == "Done."
+
+
+def test_a_bots_waiting_ask_leaves_out_a_note_the_turn_was_stopped_in():
+    text = "Pick one.\n[OPTIONS: A | B]\n[STEERING steer-398b: I left"
+    (item,) = _option_items([{"role": "assistant", "content": text}])
+    assert (item["options"], item["text"]) == (["A", "B"], "Pick one.")
 
 
 def test_options_ts_stays_on_reply_after_system_notice():
@@ -180,6 +222,34 @@ def test_pending_approval_info():
     assert d["pending_approval"] is True
     assert d["pending_approval_info"]["tool"] == "shell"
     assert d["pending_approval_info"]["request_id"] == "r1"
+    loop.close()
+
+
+def test_the_first_of_several_open_cards_stays_and_carries_the_others():
+    """A later request never takes the place of the one a person is reading."""
+    s = _slot()
+    loop = asyncio.new_event_loop()
+    futures = {}
+    for request_id, command in (("r1", "date"), ("r2", "aws s3 rb s3://logs"), ("r3", "ls")):
+        meta = {"tool_input": command, "request_id": request_id, "outlives_turn": "1"}
+        row = s.append("permission", command, json.dumps(meta))
+        futures[request_id] = loop.create_future()
+        s.register_approval(request_id, futures[request_id], row)
+    record = {"id": "spawn:a1", "tool": "spawn_run", "instance": "ab12"}
+    s._coordinator_approvals = lambda _key: [record]
+    info = s.to_dict()["pending_approval_info"]
+    assert info["request_id"] == "r1" and info["card"]["tool_input"] == "date"
+    assert [card["request_id"] for card in info["more"]] == ["r2", "r3", "spawn:a1"]
+    assert [card["origin"] for card in info["more"]] == ["native", "native", "coordinator"]
+    # Only the slot's own page draws from ``card``, and only the first request.
+    assert not any("card" in card or "more" in card for card in info["more"])
+    futures["r1"].set_result("approved")
+    s._coordinator_approvals = None
+    info = s.to_dict()["pending_approval_info"]
+    assert info["request_id"] == "r2"
+    assert [card["request_id"] for card in info["more"]] == ["r3"]
+    futures["r2"].set_result("rejected_once")
+    assert "more" not in s.to_dict()["pending_approval_info"]
     loop.close()
 
 
@@ -777,6 +847,58 @@ def test_a_quiet_end_followed_by_more_tool_work_does_not_close_the_turn():
         {"role": "tool", "content": "🔧 gh pr view", "ts": "t3", "meta": {"tool_call_id": "c"}},
     )
     assert s.to_dict()["interrupted"] is True
+
+
+def _settled_after_more_work() -> list[dict]:
+    """A quiet end, later tool work, then the turn's own end: ``turn_settle`` marks the
+    newest tool row."""
+    return [
+        {"role": "user", "content": "patrol", "ts": "t1"},
+        {
+            "role": "tool",
+            "content": "🔧 @kirocrew-core/nothing_to_do",
+            "ts": "t2",
+            "meta": {**_QUIET_META, "ends_turn": True},
+        },
+        {"role": "tool", "content": "🔧 gh run list", "ts": "t3", "meta": {"tool_call_id": "b"}},
+        {
+            "role": "tool",
+            "content": "🔧 gh pr view",
+            "ts": "t4",
+            "meta": {"tool_call_id": "c", "quiet_end_settled": True, "turn_end": True},
+        },
+    ]
+
+
+def test_a_quiet_end_that_settled_after_more_tool_work_is_not_interrupted():
+    assert _slot(*_settled_after_more_work()).to_dict()["interrupted"] is False
+
+
+@pytest.mark.parametrize(
+    "newer",
+    [
+        # A turn with no row of its own to open it, cut in its tool work.
+        [{"role": "tool", "content": "🔧 edit", "ts": "t5", "meta": {"tool_call_id": "c"}}],
+        [{"role": "error", "content": "The model failed to generate a response", "ts": "t5"}],
+        # The failed turn's file changes land on a row below its error.
+        [
+            {"role": "error", "content": "The model failed to generate a response", "ts": "t5"},
+            {"role": "assistant", "content": "", "ts": "t6", "meta": {"file_changes": []}},
+        ],
+        [{"role": "subagent", "content": "sub-agent finished", "ts": "t5"}],
+        [{"role": "nudge", "content": "patrol", "ts": "t5"}],
+    ],
+    ids=["tool", "error", "error-and-files", "subagent", "nudge"],
+)
+def test_a_settled_quiet_end_does_not_hide_a_newer_cut_turn(newer):
+    assert _slot(*_settled_after_more_work(), *newer).to_dict()["interrupted"] is True
+
+
+def test_closing_the_chat_after_a_quiet_end_stays_interrupted():
+    # A close marks the newest row ``turn_end`` too, so that mark alone settles nothing.
+    rows = _settled_after_more_work()
+    del rows[-1]["meta"]["quiet_end_settled"]
+    assert _slot(*rows).to_dict()["interrupted"] is True
 
 
 def test_quiet_end_needs_the_trusted_identity_not_the_title():

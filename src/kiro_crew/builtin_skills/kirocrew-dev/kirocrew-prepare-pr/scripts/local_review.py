@@ -767,6 +767,8 @@ class Lane(NamedTuple):
     served_checked: bool = False
     model_inherited: bool = False
     model_override: bool = False
+    # What the repository already decided near this change, for a lane CI gives it to.
+    memory: str = ""
 
 
 def _normalise_model(model: str) -> str:
@@ -1390,6 +1392,9 @@ def render_task_file(
     for label, text in lane.stages:
         _section(parts, label)
         parts.append(text)
+    if lane.memory:
+        _section(parts, "Project memory (from the base commit)")
+        parts.append(lane.memory)
     _section(parts, "PR intent")
     parts.append(intent_block)
     parts.append("")
@@ -1549,6 +1554,15 @@ def _assemble(
     tiers: dict[str, Optional[str]] = {}
     pinned: dict[str, bool] = {}
     host, actions, skipped, samples = _action.Host(globals()), {}, {}, {}
+    # CI takes the project memory, and the scripts that pick it, from the target branch's tip.
+    tip = run(["git", "rev-parse", "--verify", base_ref + "~0"], cwd=worktree)[1].strip()
+    tip = tip or base_sha
+    # One read for the whole run: the records and every lane's text come from the same words.
+    description = _action.stated(host, worktree, evidence)
+    memory = _action.project_memory(
+        host, worktree, tip, diff_path, stage_dir,
+        lambda path: _show_base(worktree, tip, path, base), description,
+    )
     touched = _action.changed_paths(host, worktree, base_sha, head_sha)
     unpaired = _action.changed_paths(host, worktree, base_sha, head_sha, renames=False)
     read_labels = _action.lazy_labels(host, worktree, pr_number)
@@ -1601,11 +1615,14 @@ def _assemble(
             (s.text for s in scalars if s.key == "run" and "PR INTENT" in s.text), None
         )
         if intent_run is not None:
-            intents[name] = _intent_block(worktree, intent_run)
+            intents[name] = _intent_block(description, intent_run)
         if _prompt_target(workflow_text) is not None:
             lane = build_spliced_lane(
                 name, contract, workflow_text, scalars, local_model, fallback_model,
                 values, stage_dir,
+            )
+            lane = _action.with_lenses(
+                host, lane, workflow_text, lambda path: _show_base(worktree, base_sha, path, base)
             )
         elif action and any(s.key == "prompt" for s in scalars):
             actions[name] = _action.build(
@@ -1629,10 +1646,13 @@ def _assemble(
         tiers[name] = reviewer.get("model_tier")
         pinned[name] = bool(reviewer.get("model"))
         samples[name] = _action.sample_count(reviewer.get("samples"))
-        lanes.append(lane._replace(profile_model=local_model))
+        told = os.path.basename(_action.MEMORY_SCRIPT) in _show_base(
+            worktree, tip, contract_relpath, base
+        )[1]
+        lanes.append(lane._replace(profile_model=local_model, memory=memory if told else ""))
     refused, blind_jobs = _action.stage_lanes(
         host, actions, lanes, evidence, touched, worktree, base_sha, head_sha, stage_dir, diff_path,
-        out_dir, claimed, intents,
+        out_dir, claimed, intents, description,
     )
     lanes = [lane for lane in lanes if lane.name not in refused]
 
@@ -1725,7 +1745,7 @@ def _assemble(
     }
 
 
-def _intent_block(worktree: str, run_text: str) -> str:
+def _intent_block(intent: str, run_text: str) -> str:
     framing = extract_echo_block(run_text, "PR INTENT", "PR_INTENT_BEGIN")
     unavailable = find_echo_payload(run_text, "unavailable") or (
         "(PR title/description unavailable -- judge scope from the diff.)"
@@ -1733,11 +1753,6 @@ def _intent_block(worktree: str, run_text: str) -> str:
     truncation = find_echo_payload(run_text, "TRUNCATED")
     cap_match = re.search(r"head -c (\d+)", run_text)
     cap = int(cap_match.group(1)) if cap_match else 8000
-    no_description = "(no description provided)"
-    match = re.search(r"\"(\(no description provided\))\"", run_text)
-    if match is not None:
-        no_description = match.group(1)
-    intent, _source = collect_intent(worktree, no_description)
     return frame_intent(intent, framing, unavailable, truncation, cap)
 
 

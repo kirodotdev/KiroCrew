@@ -359,6 +359,7 @@ describe('useQueuedMessageActions — cancel of a server-written entry', () => {
   it.each([
     ['resource_wake', WAKE_TEXT],
     ['mcp_app_message', '[MCP app message from "demo"]\nclicked\n[End of MCP app message]'],
+    ['webhook_message', '[Webhook message from "CI"]\nOutside text.\n\nBuild failed\n[End of webhook message]'],
   ])('a queued %s is cancelled on the server and leaves the composer draft exactly as it was', async (kind, text) => {
     const { box, restoreDraft } = composer()
     const rows = [serverWritten('q1', kind, text), queued('q2', 'then deploy')]
@@ -366,6 +367,28 @@ describe('useQueuedMessageActions — cancel of a server-written entry', () => {
     await act(async () => { get().onCancel('q1') })
     expect(restoreDraft).not.toHaveBeenCalled()
     expect(box.draft).toBe('half-typed reply')
+    expect(apiMocks.cancelQueuedMessage).toHaveBeenCalledWith('chat-1', 'q1')
+    expect(queueIdsIn(store)).toEqual(['q2'])
+  })
+
+  // The two hosts that draw the queue: ChatPane hands only a draft sink; the chat
+  // page's busy controls (busyTurnControls.ts) also hand staged files and a project.
+  it.each([
+    ['ChatPane', {}],
+    ['the chat page busy controls', { stagedFiles: () => ['a.txt'], project: () => '/p' }],
+  ])('%s: cancelling a queued decision card answer leaves the draft exactly as it was', async (_host, extra) => {
+    const { box, restoreDraft } = composer()
+    const answer = {
+      role: 'queued', content: '[Decision card: Which page?] Go with B', cls: 'msg msg-queued', ts: '',
+      meta: { queueId: 'q1', decisionCardId: 'c'.repeat(32) },
+    } as ChatMessage
+    // Even a stash record under its id restores nothing: the words are the card's.
+    queuedSendStash.set('q1', { raw: 'Go with B', sent: answer.content, files: [] } as never)
+    const { get, store } = renderActions({ rows: [answer, queued('q2', 'then deploy')], restoreDraft, ...extra })
+    await act(async () => { get().onCancel('q1') })
+    expect(restoreDraft).not.toHaveBeenCalled()
+    expect(box.draft).toBe('half-typed reply')
+    // The server's cancel is what opens the card again (test_decision_cards_busy.py).
     expect(apiMocks.cancelQueuedMessage).toHaveBeenCalledWith('chat-1', 'q1')
     expect(queueIdsIn(store)).toEqual(['q2'])
   })

@@ -48,6 +48,21 @@ def test_prints_once_on_a_default_install(home: Path) -> None:
     assert _run() == (False, "")
 
 
+@pytest.mark.parametrize("sends", [True, False])
+def test_names_only_do_not_track_while_the_environment_pins_recording_on(
+    home: Path, monkeypatch: pytest.MonkeyPatch, sends: bool
+) -> None:
+    """``telemetry disable`` writes the config, which that variable overrides."""
+    from kiro_crew.metrics import kiro_export
+
+    monkeypatch.setattr(kiro_export, "destinations", lambda: ("kiro",) if sends else ())
+    monkeypatch.setenv("KIROCREW_TELEMETRY", "1")
+    printed, text = _run()
+    assert printed is True
+    assert text.rstrip().endswith("set DO_NOT_TRACK=1.")
+    assert "telemetry disable" not in text
+
+
 def test_the_notice_is_not_a_recorded_choice(home: Path) -> None:
     """Printing must not acknowledge the notice: export stays off until enable."""
     _run()

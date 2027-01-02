@@ -405,7 +405,10 @@ def test_handshake_params_come_from_the_shared_constants() -> None:
         **ACP_CLIENT_CAPABILITIES,
         "_meta": {
             "kiro": {
-                "settings": {"codeIntelligence": {"enabled": True}},
+                "settings": {
+                    "codeIntelligence": {"enabled": True},
+                    "knowledge": {"enabled": True},
+                },
                 "openExternalUrl": True,
                 "userInput": True,
                 "approveForMeOption": True,

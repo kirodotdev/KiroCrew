@@ -55,6 +55,7 @@ from kiro_crew.config.sections import (
 )
 from kiro_crew.decisions import consent as _consent
 from kiro_crew.decisions import log as _log
+from kiro_crew.decisions import pause as _pause
 from kiro_crew.decisions import provider as _provider
 from kiro_crew.decisions.pool import off_loop
 from kiro_crew.decisions.scan_text import (  # noqa: F401 - clip is for the browser's decide.py
@@ -92,7 +93,7 @@ DECISION_POINT_NAMES = (
     "memory.recall",
     "nudge.wake",
     "browser.step",
-    "voice.addressed",
+    "computer.task",
 )
 
 #: The ONE point that has two providers, so its authority is not simply "the
@@ -151,11 +152,10 @@ POINTS_NEEDING_NUDGE_EVIDENCE = frozenset({"nudge.wake"})
 #: default-on terms and sent only to a provider that declares images.
 POINTS_NEEDING_BROWSER = frozenset({"browser.step"})
 
-#: Points whose request carries WHAT IS SAID NEAR THE DESKTOP AGENT -- an utterance
-#: the hands-free voice session heard, which may be people talking to each other --
-#: and which therefore need the keystone's strict ``desktop_text`` scope
-#: (``consent.consented_desktop_text``). Absent reads as no.
-POINTS_NEEDING_DESKTOP_TEXT = frozenset({"voice.addressed"})
+#: Points whose request carries THE TEXT OF AN APP WINDOW on the person's Mac, and which
+#: therefore need the keystone's strict ``desktop_app_text`` scope
+#: (``consent.consented_desktop_app_text``). Absent reads as no.
+POINTS_NEEDING_DESKTOP_APP_TEXT = frozenset({"computer.task"})
 
 #: Request scopes that authorize sending an IMAGE. ``decide(images=...)`` refuses
 #: unless the request names one of these, so no caller can send a picture under a
@@ -561,7 +561,7 @@ POINT_SCOPE_KEYS: dict[str, str] = {
     **{p: _consent.SCOPE_MEMORY_TEXT for p in POINTS_NEEDING_MEMORY_TEXT},
     **{p: _consent.SCOPE_NUDGE_EVIDENCE for p in POINTS_NEEDING_NUDGE_EVIDENCE},
     **{p: _consent.STATE_KEY_BROWSER for p in POINTS_NEEDING_BROWSER},
-    **{p: _consent.STATE_KEY_DESKTOP_TEXT for p in POINTS_NEEDING_DESKTOP_TEXT},
+    **{p: _consent.STATE_KEY_DESKTOP_APP_TEXT for p in POINTS_NEEDING_DESKTOP_APP_TEXT},
 }
 
 
@@ -588,8 +588,8 @@ _POINT_SCOPES: dict[str, tuple[str, str]] = {
         for p in POINTS_NEEDING_BROWSER
     },
     **{
-        p: ("consented_desktop_text", "what is said near the desktop agent")
-        for p in POINTS_NEEDING_DESKTOP_TEXT
+        p: ("consented_desktop_app_text", "the text of the app window a desktop run works in")
+        for p in POINTS_NEEDING_DESKTOP_APP_TEXT
     },
 }
 
@@ -1123,9 +1123,10 @@ def _text_scrub_reason(text: str) -> str | None:
         return ERROR_SCRUBBED_CREDENTIAL
     try:
         from kiro_crew.security.redaction import redact_credentials
+        from kiro_crew.security.redaction_structured.readings import escapes_as_written
         from kiro_crew.security.redaction_switch import always_scan
 
-        with always_scan():
+        with always_scan(), escapes_as_written():
             _cleaned, warnings = redact_credentials(text)
     except Exception:
         logger.warning("decisions: credential scan failed; refusing the state")
@@ -1232,12 +1233,24 @@ def capabilities(config: Any | None = None) -> _provider.Capabilities | None:
     return replace(caps, latency_ms=max(caps.latency_ms, round(preset.p50_secs * 1000)))
 
 
+def _model_key(config: Any | None) -> str:
+    """The configured endpoint and model, as :mod:`.pause` keeps what it knows of them."""
+    provider = getattr(_decisions_config(config), "provider", None)
+    endpoint = _consent.normalize_endpoint(getattr(provider, "endpoint", ""))
+    return f"{endpoint}\n{getattr(provider, 'model', '')}"
+
+
+def last_failure(config: Any | None = None) -> str:
+    """Why the configured model last failed (a word of :mod:`.pause`), or ``""``."""
+    return _pause.reason(_model_key(config if config is not None else _snapshot()))
+
+
 async def warm(point: str, *, session_key: str | None = None) -> bool:
     """Open the provider's connection before a burst of decisions. Never raises.
 
-    Only where :func:`decide` would send (the same consent, governance and bucket
-    checks), and only to a provider whose client offers ``warm()``; it carries no
-    state and no question. ``False`` when nothing was opened.
+    Only where :func:`decide` would send (the same consent, governance, bucket and
+    :mod:`.pause` checks), and only to a provider whose client offers ``warm()``; it
+    carries no state and no question. ``False`` when nothing was opened.
     """
     try:
         cfg = _snapshot()
@@ -1250,6 +1263,8 @@ async def warm(point: str, *, session_key: str | None = None) -> bool:
         model = lane_model(cfg, lane=LANE_ENDPOINT)
         # The fleet's lists bind the HEAD too: a warm-up is a request to the endpoint.
         if await off_loop(_targets_denied, cfg, session_key, point, model, LANE_ENDPOINT):
+            return False
+        if _pause.held(_model_key(cfg)):
             return False
         oracle = _oracle(LANE_ENDPOINT, provider, model)
         opener = getattr(oracle, "warm", None)
@@ -1368,6 +1383,11 @@ async def decide(
     budget. If neither arrives within the bounded grace it stays ``None`` and the
     gate logs one warning naming the point, the row and the time waited. Without a
     receipt the call returns when the write budget expires and pays no grace.
+    ``error`` starts ``None`` and is set to the row's ``error`` whenever this call
+    attempts a row, even one that fails to build or append. ``sent`` starts
+    ``False`` and turns ``True`` when the provider's ``ask`` is called, so a caller
+    can tell a request ``ask`` was called with from one it never was. It goes back
+    to ``False`` when every ``ask`` raised an exception whose ``sent`` is ``False``.
 
     *scopes* names keystone scopes THIS request needs beyond its point's own
     (:data:`REQUEST_SCOPES`). They are checked against the same keystone read that
@@ -1390,6 +1410,8 @@ async def decide(
     """
     if receipt is not None:
         receipt["row_written"] = False
+        receipt["error"] = None
+        receipt["sent"] = False
     needs = _request_needs(questions, images)
     if _provider.KIND_BOX in needs and not images:
         return None
@@ -1408,6 +1430,7 @@ async def decide(
         # and the provider the request is sent to. Reading the live snapshot
         # twice would let a config swap during the keystone await pass consent on
         # the old endpoint and then send to the new one.
+        generation = _pause.generation()
         cfg = config if config is not None else _snapshot()
         if cfg is None:
             # An unprimed watcher fails CLOSED here rather than letting a later
@@ -1458,7 +1481,10 @@ async def decide(
         error: str | None,
         meta: dict[str, Any] | None = None,
         provider_ms: int | None = None,
+        model_id: str | None = None,
     ) -> None:
+        if receipt is not None:
+            receipt["error"] = error
         # Counted for every row this call writes, before the row is built, so a
         # row that fails to build or append is still an attempted decision. Never
         # raises (``metrics/decision_calls.py``). The latency sample is the
@@ -1474,12 +1500,14 @@ async def decide(
         row_written: bool | None = False
         try:
             # Provider-stamped metadata (model, usage, request id) is merged
-            # UNDER the caller's extra, so a point's own field always wins a name
-            # collision and the metadata only ever adds fields. Both are bounded
-            # again by the log's own ``extra`` handling.
+            # UNDER the caller's extra, so a point's own field wins a name
+            # collision and the metadata only ever adds fields. The lane's
+            # ``model_id`` goes over both. All are bounded again by the log's own
+            # ``extra`` handling.
             row_extra = extra
-            if meta:
-                row_extra = {**meta, **(extra or {})}
+            if meta or model_id is not None:
+                base = {} if model_id is None else {"model": model_id}
+                row_extra = {**base, **(meta or {}), **(extra or {}), **base}
             row = _log.build_row(
                 point=point,
                 session_key=session_key,
@@ -1569,6 +1597,16 @@ async def decide(
     # an unconsented install, which never reaches this line.
     if await off_loop(_targets_denied, cfg, session_key, point, model, lane):
         return None
+    attempt: _pause.Attempt | None = None
+    # SageMaker is left out: its AWS credentials change where nothing here can see it.
+    if lane == LANE_ENDPOINT and getattr(answering_spec, "id", "") != _provider.PROVIDER_SAGEMAKER:
+        model_key = _model_key(cfg)
+        if _pause.held(model_key):
+            await _write(
+                latency_ms=0, answers=None, error=f"{ERROR_REFUSED_PREFIX}paused", model_id=model
+            )
+            return None
+        attempt = _pause.Attempt(model_key, generation)
 
     started = time.monotonic()
     # When the latest provider attempt started, for the latency sample.
@@ -1580,10 +1618,12 @@ async def decide(
     # full turn each time, so it gets ONE retry inside the same budget. A second
     # failure still lands on ERROR_PROVIDER, and the caller fires as before.
     attempts = 2 if lane == LANE_LLM else 1
+    dispatched = False
 
     async def _ask() -> Answers:
-        nonlocal oracle, attempt_started, answered_ms
+        nonlocal oracle, attempt_started, answered_ms, dispatched
         for attempt in range(1, attempts + 1):
+            asked = False
             try:
                 # Constructed inside the guard so a lane import or constructor failure
                 # is the same never-raise ERROR_PROVIDER as a call failure, not an
@@ -1612,6 +1652,9 @@ async def decide(
                 _note_call_started(provider_kind, now=time.monotonic())
                 # The latency sample starts after the burst count, at ``ask``.
                 attempt_started = time.monotonic()
+                if receipt is not None:
+                    receipt["sent"] = True
+                asked = True
                 result = await oracle.ask(state, questions, **ask_kwargs)
                 # Timed here, the moment this attempt's ``ask`` returned, so the
                 # latency sample is the provider round trip alone: no earlier failed
@@ -1621,6 +1664,8 @@ async def decide(
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                if asked and getattr(exc, "sent", None) is not False:
+                    dispatched = True
                 if attempt >= attempts:
                     raise
                 logger.info(
@@ -1635,11 +1680,17 @@ async def decide(
     except asyncio.TimeoutError:
         # Named apart from the generic branch: "timeout" is the one failure an
         # operator can act on mechanically (raise timeout_ms, or accept the rate).
-        await _write(latency_ms=_elapsed_ms(started), answers=None, error=ERROR_TIMEOUT)
+        await _write(
+            latency_ms=_elapsed_ms(started), answers=None, error=ERROR_TIMEOUT, model_id=model
+        )
         return None
     except asyncio.CancelledError:
         raise
     except Exception as exc:
+        if attempt is not None:
+            attempt.failed(exc)
+        if receipt is not None and not dispatched:
+            receipt["sent"] = False
         # The class, and no traceback: a provider message -- and the locals a
         # traceback renders -- can quote the request back. The class still
         # separates a transport failure from a protocol one. WARNING the first time
@@ -1657,7 +1708,10 @@ async def decide(
         what = "refused the decision" if refused else "call failed"
         logger.log(level, "decisions: %s provider %s (%s)", cause[0], what, cause[1])
         await _write(
-            latency_ms=_elapsed_ms(started), answers=None, error=refused or _provider_error(exc)
+            latency_ms=_elapsed_ms(started),
+            answers=None,
+            error=refused or _provider_error(exc),
+            model_id=model,
         )
         return None
 
@@ -1666,8 +1720,12 @@ async def decide(
         # An implementation returning an empty or out-of-domain mapping broke its
         # contract (raise, never return either), so it is recorded as an
         # error rather than as an answer.
-        await _write(latency_ms=latency_ms, answers=None, error=ERROR_INVALID_RESULT)
+        await _write(
+            latency_ms=latency_ms, answers=None, error=ERROR_INVALID_RESULT, model_id=model
+        )
         return None
+    if attempt is not None:
+        attempt.answered()
 
     # Written with the answers in hand, outside ``budget`` and under
     # ``_LOG_BUDGET_SECS``: the write cannot spend the provider deadline, cannot
@@ -1683,6 +1741,7 @@ async def decide(
         error=None,
         meta=meta,
         provider_ms=answered_ms,
+        model_id=model,
     )
     return answers
 

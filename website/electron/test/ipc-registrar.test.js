@@ -18,7 +18,6 @@ const overnight = require("../runtime/update/overnight");
 const {
   SOURCE,
   MAIN_SOURCE,
-  GATEWAY_SOURCE,
   SHELL_HANDLES,
   SHELL_LISTENERS,
   UPDATE_HANDLES,
@@ -85,17 +84,6 @@ test("registerShell answers the preload's shell channels and is idempotent", () 
   for (const channel of h.listeners.keys()) {
     assert.ok(sent.has(channel), `registerShell listens on ${channel} but no preload sends it`);
   }
-
-  // boot-complete is a further non-update host channel, but it is deliberately
-  // gateway-owned and scoped to a single connecting WebContents. Registering it
-  // globally here would weaken its sender check and leak listeners.
-  assert.match(GATEWAY_SOURCE, /fadeBootReveal\(ipcMain, webContents, timeoutMs\)/);
-  assert.match(
-    fs.readFileSync(path.join(__dirname, "..", "boot-reveal.js"), "utf8"),
-    /ipcMain\.on\("boot-complete", onComplete\)/,
-  );
-  assert.equal(h.handlers.has("boot-complete"), false);
-  assert.equal(h.listeners.has("boot-complete"), false);
 
   assert.equal(
     h.windowCalls.filter(([name]) => name === "security.configureSession").length,
@@ -478,6 +466,49 @@ test("crash-reports:get narrows the scan to the count and the newest crash's tim
   assert.equal(JSON.stringify(summary).includes("/logs"), false);
   assert.equal(h.crashScans.length, 1, "the summary must come from the injected scan");
 });
+
+test("a call from a page that is ahead of its gateway waits for it before the port proof", async () => {
+  let serves;
+  const h = harness({
+    crashScan: crashScanResult,
+    whenGatewayServes: () => new Promise((resolve) => { serves = resolve; }),
+  });
+  h.registrar.registerShell();
+  const probed = () => h.gatewayCalls.some(([name]) => name === "probePrimaryPortOwner");
+
+  await assert.rejects(h.handlers.get("crash-reports:get")(wslEvent("https://remote.example/")), /restricted/);
+  assert.equal(serves, undefined, "a foreign page is refused at once");
+
+  const summary = h.handlers.get("crash-reports:get")(wslEvent());
+  await new Promise(setImmediate);
+  assert.equal(probed(), false, "nobody holds the port yet");
+  serves(true);
+  assert.equal((await summary).newCount, 2);
+  assert.equal(probed(), true, "and the proof is still asked for");
+});
+
+for (const [name, served, url] of [
+  ["was given up meanwhile", false, undefined],
+  ["shows another site by then", true, "https://remote.example/"],
+  ["is gone by then", true, null],
+]) {
+  test(`a call from a page that is ahead of its gateway is refused when the page ${name}`, async () => {
+    let serves;
+    const h = harness({
+      crashScan: crashScanResult,
+      whenGatewayServes: () => new Promise((resolve) => { serves = resolve; }),
+    });
+    h.registrar.registerShell();
+    const event = wslEvent();
+    const summary = h.handlers.get("crash-reports:get")(event);
+    if (url === null) event.senderFrame = null;
+    else if (url) event.senderFrame = { url };
+    serves(served);
+    await assert.rejects(summary, /restricted/);
+    assert.equal(h.gatewayCalls.some(([call]) => call === "probePrimaryPortOwner"), false);
+    assert.equal(h.crashScans.length, 0);
+  });
+}
 
 test("crash-reports:get reports nothing when no collector was injected", async () => {
   const h = harness();

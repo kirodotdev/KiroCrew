@@ -25,6 +25,7 @@ from typing import Any, cast
 from kiro_crew.acp import kas_mcp_apps
 from kiro_crew.acp import session_handle_lifecycle as _handle_lifecycle
 from kiro_crew.acp import session_provider_agent_turns as _sp_agent_turns
+from kiro_crew.acp import session_provider_cancel as _sp_cancel
 from kiro_crew.acp import session_provider_claim as _sp_claim
 from kiro_crew.acp import session_provider_context as _sp_context
 from kiro_crew.acp import session_provider_keepalive as _sp_keepalive
@@ -87,7 +88,7 @@ from kiro_crew.mcp_gateway.claim import (  # noqa: F401 - session_provider_claim
     schedule_claim,
 )
 from kiro_crew.process_identity import record_live_children_after_turn
-from kiro_crew.providers.base import CancelOutcome, LLMEvent, LLMProvider
+from kiro_crew.providers.base import LLMEvent, LLMProvider
 from kiro_crew.recovery.ladder import InfraError
 from kiro_crew.runtime_ownership import (
     CHAT_RUNTIME_CAP,
@@ -548,6 +549,7 @@ class AcpSessionProvider(LLMProvider):
     _rewatch_agent_turns = _sp_agent_turns._rewatch_agent_turns
     agent_turn_pending = _sp_agent_turns.agent_turn_pending
     stream_unsolicited = _sp_agent_turns.stream_unsolicited
+    sandbox_level: Any = property(lambda self: self._runtime.sandbox_level)  # see AcpRuntime's
 
     @property
     def sandbox_mode(self) -> str | None:
@@ -1024,6 +1026,7 @@ class AcpSessionProvider(LLMProvider):
     discard_unanswered_prompt = _sp_observe.discard_unanswered_prompt
     kas_command_call = _sp_observe.kas_command_call
     kas_job_call = _sp_observe.kas_job_call
+    steer_moving_command = property(_sp_observe.steer_moving_command)
 
     async def steer(self, message: str, *, origin: str = STEER_ORIGIN_USER) -> bool:
         """Forward a mid-turn steer, and who wrote it, to the session handle (kiro _session/steer).
@@ -1219,26 +1222,8 @@ class AcpSessionProvider(LLMProvider):
     take_floor_refusal = _sp_permissions.take_floor_refusal
     reject_tool = _sp_permissions.reject_tool
 
-    async def cancel(self, *, wait_ack_timeout: float = 0.0) -> CancelOutcome:
-        """Cancel the current turn."""
-        if not self._handle.is_turn_active:
-            return await self.cancel_untracked_turn(wait_ack_timeout=wait_ack_timeout)
-        if not capabilities_for(self.backend).keeps_history_on_cancel:
-            self.essential_delivery.invalidate()
-        try:
-            await self._handle.cancel(grace_secs=wait_ack_timeout)
-            if wait_ack_timeout > 0:
-                done = await self._handle.wait_turn_done(timeout=wait_ack_timeout)
-                # A turn the handle ended itself because the agent never
-                # answered the cancel is no ack: the agent may still run it.
-                acked = done and not self._handle.cancel_went_unacked
-                return "acked" if acked else "timeout"
-            return "acked"
-        except AcpRuntimeDead:
-            return "error"
-        except Exception:
-            logger.warning("AcpSessionProvider.cancel failed", exc_info=True)
-            return "error"
+    # A Stop, at the request limit gate or on a sent turn: ``session_provider_cancel``.
+    cancel = _sp_cancel.cancel
 
     def context_usage_pct(self) -> float:
         """Return last known context usage percentage."""
@@ -1619,7 +1604,7 @@ class AcpSessionProvider(LLMProvider):
         """True if runtime is alive AND has had activity within threshold."""
         return self._handle.is_responsive(stale_threshold)
 
-    async def cancel_session(self, grace_secs: float = 0.0) -> None:
+    async def cancel_session(self, grace_secs: float = 0.0, *, recovery: bool = False) -> None:
         """Cancel the current session turn (alias for cancel()).
 
         Accepts grace_secs for signature parity with AcpClient.cancel_session —
@@ -1635,7 +1620,10 @@ class AcpSessionProvider(LLMProvider):
         poison even when the notification fails.
         """
         try:
-            await self._handle.cancel(grace_secs=grace_secs)
+            if recovery:
+                await self._handle.cancel(grace_secs=grace_secs, recovery=True)
+            else:
+                await self._handle.cancel(grace_secs=grace_secs)
         except Exception:
             logger.debug(
                 "AcpSessionProvider.cancel_session: cancel notification failed "

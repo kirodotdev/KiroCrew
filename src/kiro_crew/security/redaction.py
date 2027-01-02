@@ -52,6 +52,8 @@ from kiro_crew.terminal_safe import CONTROL_RUN_RE as _CONTROL_RUN_RE
 from kiro_crew.terminal_safe import MARKED_CODE_RE as _MARKED_CODE_RE
 from kiro_crew.terminal_safe import TERMINAL_CODE_RE as _TERMINAL_CODE_RE
 from kiro_crew.terminal_safe import holds_control as _holds_control
+from kiro_crew.terminal_safe import note_spans as _note_spans
+from kiro_crew.terminal_safe import strip_steering_acks as _strip_steering_acks
 
 # ``kiro_crew.security`` imports this name from here.
 from .redaction_patterns import _might_contain_credential  # noqa: F401
@@ -525,6 +527,29 @@ def redact_credentials_with_records(
     return _splice(text, spans), warnings, matches
 
 
+#: The longest whole text also read as its JSON strings decode on an event loop: many
+#: callers redact there while the gateway's loop waits, and that reading costs several
+#: times the one as written. Off a loop it has no bound.
+_DECODED_TEXT_MAX = 256 * 1024
+
+
+def reads_as_written_here(text: object) -> bool:
+    """Whether the credential plan reads *text* as written only on this thread, as main
+    reads it: a whole text longer than :data:`_DECODED_TEXT_MAX` on an event loop. A
+    stream's window (``_TOKEN_PARAM_EXEMPT_SUSPENDED``) is not: the windows of one value
+    must be read alike, however long each is. A cache of the plan's answers keys on this,
+    so an answer made on one side of a loop is not served on the other."""
+    if not isinstance(text, str) or len(text) <= _DECODED_TEXT_MAX:
+        return False
+    # Lazy: the detectors' seam imports this module's tags.
+    from kiro_crew.atomic_write import on_event_loop
+    from kiro_crew.security.redaction_structured import readings
+
+    return (
+        readings.JSON_READING.get() and not _TOKEN_PARAM_EXEMPT_SUSPENDED.get() and on_event_loop()
+    )
+
+
 def _credential_redaction_plan(
     text: str,
     *,
@@ -546,11 +571,19 @@ def _credential_redaction_plan(
     input and the string is rewritten exactly once at the end.
 
     The text is read as written and, where it holds them, without what a reader does not see: its
-    default-ignorable characters, and its terminal control codes as each of three readers takes
-    them (:mod:`kiro_crew.terminal_safe`). A value found in one of those readings is mapped back
-    onto the input, so its span covers the characters read past inside it and nothing outside it.
+    default-ignorable characters, its terminal control codes as each of three readers takes
+    them, and the agent's steering notes (both from :mod:`kiro_crew.terminal_safe`). A value
+    found in one of those readings is mapped back onto the input, so its span covers the
+    characters read past inside it and nothing outside it.
     A stream's window is read with its look-behind as one text, before its look-ahead; in the
     code readings, when the window or its look-behind holds a control character.
+    A whole text longer than :data:`_DECODED_TEXT_MAX` is not also read as its JSON strings
+    decode (:func:`~kiro_crew.security.redaction_structured.readings.escapes_as_written`) on
+    an event loop: in a thread where ``asyncio.get_running_loop()`` does not raise
+    (:func:`kiro_crew.atomic_write.on_event_loop`), so a plain function a coroutine calls is
+    on it, and so is a worker thread that runs a loop of its own; a thread pool's worker
+    (``asyncio.to_thread``, ``run_in_executor``) is not. Off a loop it is, and a stream's
+    window is, at any length.
 
     Unconditional on every surface EXCEPT inside an explicit
     ``redaction_switch.owner_view()`` scope, or an output seam opened while the
@@ -562,8 +595,13 @@ def _credential_redaction_plan(
         return [], [], {}
 
     # Lazy: the detectors' seam imports this module's tags.
-    from kiro_crew.security.redaction_structured import compat
+    from kiro_crew.security.redaction_structured import compat, readings
 
+    if reads_as_written_here(text):
+        with readings.escapes_as_written():
+            return _credential_redaction_plan(
+                text, defer_token_param=defer_token_param, token_param_prefixes=token_param_prefixes
+            )
     plan = compat.credential_plan(text, defer_token_param, token_param_prefixes)
     if not isinstance(text, str):
         return plan
@@ -585,6 +623,11 @@ def _credential_redaction_plan(
     # the join over the folded view when the fold reads runs shorter than 40 characters.
     if "eyJ" in context + text + ahead:
         readers.append(_fold_readers()[1])
+    # A reader of a reply sees it without the agent's steering notes, so what a note
+    # stands between is read as one text too.
+    whole = context + text + ahead
+    if "[" in whole and _note_spans(whole):
+        readers.append(_without_notes)
     if not ignorable and not kept and not readers:
         return plan
     unavailable = [(0, len(text), REDACTION_UNAVAILABLE_TAG)]
@@ -704,6 +747,18 @@ def _runs_to_text(runs: Iterable[tuple[int, int]]) -> Callable[[int], int]:
         return offset + (shift[i - 1] if i else 0)
 
     return to_text
+
+
+def _without_notes(text: str) -> tuple[str, Callable[[int], int], dict[int, int]]:
+    """The reading of *text* without its steering notes, as ``_ControlReading`` holds one.
+
+    A note right before a value goes with it, as a struck-out copy does: the text as
+    written takes the note's first word for the value (``?token=[STEERING ...]<value>``),
+    and a pass that replaced that word alone left no note for the next pass to read past.
+    """
+    notes = _note_spans(text)
+    before = {end: start for start, end in notes}
+    return _strip_steering_acks(text), _runs_to_text(notes), before
 
 
 class _ControlReading(NamedTuple):

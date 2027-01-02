@@ -35,7 +35,9 @@ def _authorize_app_slot(
 ) -> web.Response | None:
     """Deny app tokens access to unscoped or foreign chat slots.
 
-    Dashboard callers have no app claim and retain owner-wide access. App
+    A dashboard session has no app claim and is decided before the handler, by
+    the slot checkpoint (``slot_ownership.PERSON_CHECKPOINT_ROUTES``): only the
+    owner or an admitted teammate reaches this, with owner-wide access. App
     callers receive an indistinguishable 404 so they cannot enumerate slots
     owned by the dashboard or another app (App Kit §5.2 / CWE-204). The denial
     is ``slot_not_found()`` unless ``missing_code`` names the caller's own
@@ -313,7 +315,7 @@ async def api_chat_pins_delete(request: web.Request) -> web.Response:
 
 
 async def api_chat_pins_delete_by_query(request: web.Request) -> web.Response:
-    """DELETE /api/chat/pins?slot=<slot_key>&mid=<mid> — unpin by slot + mid.
+    """DELETE /api/chat/pins/by-query?slot=<slot_key>&mid=<mid> — unpin by slot + mid.
 
     Falls back to message_ts matching for legacy compatibility.
     """

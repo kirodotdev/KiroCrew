@@ -422,6 +422,23 @@ class TestApplySecurityHeaders:
         assert resp.headers["Strict-Transport-Security"] == "max-age=47304000; includeSubDomains"
         assert "frame-ancestors 'self'" in resp.headers["Content-Security-Policy"]
 
+    def test_a_connect_page_cannot_be_framed_by_another_site(self) -> None:
+        """A connect link's page asks the person to press Connect, so another site
+        framing it could steal that click. Its shell carries the default framing
+        rule: frame-ancestors 'self' and X-Frame-Options DENY."""
+        request = make_mocked_request("GET", "/connect/demo?n=aaaaaaaaaaaaaaaa")
+        resp = _make_response()
+        _apply_security_headers(resp, _make_app(), path="/connect/demo", request=request)
+        assert resp.headers["X-Frame-Options"] == "DENY"
+        policies = resp.headers.getall("Content-Security-Policy")
+        ancestors = [
+            d.strip()
+            for p in policies
+            for d in p.split(";")
+            if d.strip().startswith("frame-ancestors")
+        ]
+        assert ancestors == ["frame-ancestors 'self'"]
+
     def test_handler_policy_without_frame_ancestors_gets_one_added(self) -> None:
         """A handler that sets its own CSP with no ``frame-ancestors`` (the sandboxed
         PDF, a theme overlay) would otherwise leave X-Frame-Options: DENY as the only

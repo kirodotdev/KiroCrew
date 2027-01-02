@@ -429,7 +429,9 @@ class TestPlatformSelection:
           ``IS_MACOS`` and the Windows child reads ``IS_WINDOWS``, and either one
           writes a line and exits off its platform. The supervisor, ``overlay.py``,
           reads no flag: it asks :func:`platform_id_for_current_os`, so which child
-          it spawns comes from the selector's own answer.
+          it spawns comes from the selector's own answer;
+        * ``annotation_proc.py`` is the desktop agent's drawing child, a process of its own
+          like those two: it reads ``IS_MACOS``, and writes a line and exits elsewhere.
 
         An extra reader anywhere else fails here. Matched by AST attribute access,
         not substring: the driver docstrings NAME these flags to explain how the
@@ -473,6 +475,7 @@ class TestPlatformSelection:
             "permissions.py": {"IS_MACOS"},
             "overlay_proc.py": {"IS_MACOS"},
             "overlay_win_proc.py": {"IS_WINDOWS"},
+            "annotation_proc.py": {"IS_MACOS"},
             "windows_ffi_com.py": {"IS_WINDOWS"},
             "launch_windows.py": {"IS_WINDOWS"},
             "windows_desktop.py": {"IS_WINDOWS"},

@@ -253,6 +253,7 @@ _CRON_FIELD_JSON_TYPES = {
     "command": "a string command",
     "env": "an object of string keys to string values",
     "script": "a string script path",
+    "hook": 'the string "on_schedule"',
     "timezone": "a string IANA zone name",
     "skip_dates": "an array of YYYY-MM-DD strings",
     "timeout": "a whole number of seconds",
@@ -271,6 +272,32 @@ CRON_PERMISSION_REQUIRED_ERROR = (
     'crons is declared but permissions.cron is not: add "cron": true under '
     '"permissions" in app.json'
 )
+
+
+def _hook_cron_errors(manifest: AppManifest, cron: CronEntry) -> list[str]:
+    """Why hook cron *cron* cannot be scheduled, as ``check_hook_job`` will judge it."""
+    from kiro_crew.cron_service.fields import (
+        HOOK_JOB_UNKNOWN_HOOK,
+        check_hook_timeout_secs,
+        hook_job_field_refusal,
+    )
+    from kiro_crew.cron_service.model import APP_SCHEDULE_HOOK
+
+    if cron.hook != APP_SCHEDULE_HOOK:
+        return [f"cron entry {cron.name!r}: {HOOK_JOB_UNKNOWN_HOOK}"]
+    errors = [
+        f"cron entry {cron.name!r}: {hook_job_field_refusal(k)}" for k in cron.hook_refused_keys
+    ]
+    if not manifest.backend.hooks.on_schedule:
+        errors.append(
+            f"cron entry {cron.name!r}: hook {APP_SCHEDULE_HOOK!r} needs "
+            f"backend.hooks.{APP_SCHEDULE_HOOK} declared"
+        )
+    try:
+        check_hook_timeout_secs(cron.timeout_secs)
+    except ValueError as exc:
+        errors.append(f"cron entry {cron.name!r}: {exc}")
+    return errors
 
 
 def cron_permission_error(manifest: AppManifest) -> str:
@@ -299,6 +326,7 @@ def cron_permission_error(manifest: AppManifest) -> str:
 #:   ``update``, ``enable``, ``disable``, ``open``, ``dev``, ``migrate-cleanup``,
 #:   ``bot-grants``; ``apps/owner_ceilings_routes.py`` -- ``owner-ceilings``
 #: * ``apps/routes_kiro.py`` -- ``kiro``; ``apps/own_artifacts_routes.py`` -- ``artifacts``
+#: * ``apps/connection_call_routes.py`` -- ``connections``
 #: * ``dashboard/routes/system.py`` -- ``token``
 #: * ``apps/job_routes.py`` -- ``_jobs``
 #: * ``apps/sel_routes.py`` -- ``_sel``
@@ -316,6 +344,7 @@ CORE_APP_ROUTE_SEGMENTS = frozenset(
         "bot-grants",
         "browser-sites",
         "config",
+        "connections",
         "dev",
         "disable",
         "enable",
@@ -874,6 +903,8 @@ class AppManifest:
                 )
             if script_error := cron.script_spec_error():
                 errors.append(script_error)
+            if cron.hook:
+                errors.extend(_hook_cron_errors(self, cron))
             # Calendar fields are validated HERE as well as at the persistence
             # owner. register_app_crons_with_service catches a per-job
             # ValueError, logs it and moves on, so a bad zone shipped in a
@@ -909,7 +940,7 @@ class AppManifest:
                     )
             # Same create-time rule build_job enforces, so a bad pair is
             # reported at install/validate time instead of only as a logged
-            # per-job registration failure.
+            # per-job registration failure. A hook job's own range is checked above.
             try:
                 validate_create_timeouts(
                     cron.timeout, cron.timeout_secs, command=cron.command, script=cron.script
@@ -932,11 +963,16 @@ class AppManifest:
                     "(true/false) — got a non-boolean value"
                 )
             if not (
-                cron.agent or cron.agent_sequence or cron.message or cron.command or cron.script
+                cron.agent
+                or cron.agent_sequence
+                or cron.message
+                or cron.command
+                or cron.script
+                or cron.hook
             ):
                 errors.append(
                     f"cron entry {cron.name!r}: must specify at least one of "
-                    "'agent', 'agent_sequence', 'message', 'command', or 'script'"
+                    "'agent', 'agent_sequence', 'message', 'command', 'script', or 'hook'"
                 )
         cron_grant_error = cron_permission_error(self)
         if cron_grant_error:
@@ -965,6 +1001,10 @@ class AppManifest:
         from kiro_crew.apps.app_frame import process_backed
 
         errors.extend(self.agentTools.validate(self.name, process_backed(self)))
+        # The ``ownerActions`` block (kept in ``extra``): its kinds and the app's own.
+        from kiro_crew.apps.owner_actions_manifest import block_of as owner_actions_block
+
+        errors.extend(owner_actions_block(self).errors)
         errors.extend(self.contributes.memoryProviders.validate(process_backed(self)))
 
         # A contributed command's `agent` is contained to the agents THIS app ships.
@@ -1378,7 +1418,9 @@ class AppManifest:
 
         perms_raw = data.get("permissions", {})
         permissions = (
-            Permissions.from_dict(perms_raw) if isinstance(perms_raw, dict) else Permissions()
+            Permissions.from_dict(perms_raw, str(data.get("name", "")))
+            if isinstance(perms_raw, dict)
+            else Permissions()
         )
 
         setup_raw = data.get("setup", {})
@@ -1505,7 +1547,12 @@ class AppManifest:
     @classmethod
     def from_json_file(cls, path: Path) -> AppManifest:
         """Parse from an ``app.json`` file."""
-        data = loads_user_json(read_bytes_with_retry(path).decode("utf-8"))
+        return cls.from_json_bytes(read_bytes_with_retry(path))
+
+    @classmethod
+    def from_json_bytes(cls, content: bytes) -> AppManifest:
+        """Parse the content of an ``app.json`` file."""
+        data = loads_user_json(content.decode("utf-8"))
         if not isinstance(data, dict):
             raise ValueError(f"app.json must be a JSON object, got {type(data).__name__}")
         return cls.from_dict(data)

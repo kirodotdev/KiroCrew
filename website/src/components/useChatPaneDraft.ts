@@ -5,6 +5,7 @@ import type { RecoveredSends } from './useDeliveryWarningStrip'
 import { DRAFT_SAVE_DEBOUNCE_MS, mergeReplyIntoDraft } from '../utils/chatDrafts'
 import { type PasteBlock, mergeCarriedDraft } from '../utils/pasteTokens'
 import { useComposerPastes } from '../chat-core/composer/composerPastes'
+import type { MessageQuote } from '../chat-core/composer/messageQuote'
 import { parseDirTokens } from '../utils/fileTokens'
 import { useComposerArrivals } from '../utils/composerSendHolds'
 
@@ -69,6 +70,8 @@ export function useChatPaneDraft(slotKey: string, host?: PaneDraftHost) {
   const appliedRef = useRef(new Set<string>())
   // The saved text a park taken without a loan supersedes (`PaneDraft.over`), kept on this pane's own park.
   const overRef = useRef<string | undefined>(undefined)
+  // The quote staged beside the text: `useMessageQuote` writes it as it changes, and reads the parked one back.
+  const quoteRef = useRef<MessageQuote | null>(null)
   // A parked or lent draft joins whatever the composer holds: its blocks
   // re-numbered past the held ones, its files added once.
   const mergeIn = useCallback((d: PaneDraft) => {
@@ -106,10 +109,13 @@ export function useChatPaneDraft(slotKey: string, host?: PaneDraftHost) {
   // the host parks here itself.
   const parkLive = useCallback((slot: string, done = true) => {
     const kept = hostedRef.current === slot ? keepLent(done, true) : null
+    const quote = quoteRef.current ?? undefined
+    // The host has no place for a quote: it parks here beside the draft handed back, for the chat's next pane.
+    if (kept !== null && quote) writePaneDraft(slot, { ...readPaneDraft(slot), quote })
     if (kept !== null && !shownRef.current) return
     if (kept === null) {
       const held = [...appliedRef.current]
-      if (!writePaneDraft(slot, { text: inputRef.current, files: pendingFilesRef.current, pastes: readPastes(), applied: inputRef.current ? held : [], over: overRef.current })) return
+      if (!writePaneDraft(slot, { text: inputRef.current, files: pendingFilesRef.current, pastes: readPastes(), quote, applied: inputRef.current ? held : [], over: overRef.current })) return
       for (const id of held) forgetSendRecovery(slot, id)
     }
     if (!inputRef.current) appliedRef.current.clear()
@@ -145,6 +151,7 @@ export function useChatPaneDraft(slotKey: string, host?: PaneDraftHost) {
     // the one copy — the store entry is cleared so a later park cannot
     // overwrite an arrival that came in between.
     let parked = takePaneDraft(slotKey)
+    quoteRef.current = parked.quote ?? null
     let loan = lent
     // Only once the host lends (a refused loan leaves the pane its park): a park the host made of
     // a draft it still holds is an older copy, left for the loan, which brings its recovered sends'
@@ -283,7 +290,7 @@ export function useChatPaneDraft(slotKey: string, host?: PaneDraftHost) {
     const handed = handedBackRef.current.has(slot)
     const parked = readPaneDraft(slot)
     if (parked.text.trim() !== text) return handed && !!hostRef.current?.drop(slot, text)
-    writePaneDraft(slot, { text: '', files: parked.files, pastes: [], over: parked.over })
+    writePaneDraft(slot, { text: '', files: parked.files, pastes: [], quote: parked.quote, over: parked.over })
     // A park of a draft the host still holds (`ownsPark`): the host's copy leaves the command too.
     if (handed && hostRef.current?.ownsPark(slot, parked) === 'older') hostRef.current.drop(slot, text)
     return true
@@ -319,6 +326,6 @@ export function useChatPaneDraft(slotKey: string, host?: PaneDraftHost) {
 
   return {
     isApplied, takeRecovered, input, setInput, pendingFiles, setPendingFiles, pendingDirs, composerPastes, pasteBlocks, setPasteBlocks,
-    readPastes, carryIntoComposer, slotKeyRef, inputRef, pendingFilesRef, mountedRef, restoreIntoComposer, dropParked, handOver, readDraft,
+    readPastes, carryIntoComposer, slotKeyRef, inputRef, pendingFilesRef, quoteRef, mountedRef, restoreIntoComposer, dropParked, handOver, readDraft,
   }
 }

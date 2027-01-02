@@ -1188,7 +1188,16 @@ class TerminalCoordinator(ManagerComponent):
                     "recording and reporting it before the cancellation goes through",
                     agent_id,
                 )
-            if kill_failed is not None:
+            # The record leaves out a start the fence itself refused: that is not a
+            # kill that failed. The conversation stays held until its process is
+            # seen to exit (below), and the audit still names it.
+            from kiro_crew.subagent_manager.fenced_start import (
+                hold_until_exited,
+                split_fenced_start,
+            )
+
+            unended, refused = split_fenced_start(self._manager._sessions, session_key, kill_failed)
+            if unended is not None:
                 # Marked whichever record branch below runs, the delivered one
                 # included: a continuation reads it (``process_stop_unconfirmed``)
                 # and must not start the conversation beside a process this kill
@@ -1207,6 +1216,9 @@ class TerminalCoordinator(ManagerComponent):
                 # `_reap_started` instead, so it is not affected by this placement.
                 info.reaped = True
                 self._manager._cancel_task_intentionally(task, info, reason=reason or "reaped")
+
+            if refused is not None and unended is None:
+                hold_until_exited(info, refused, self._manager._report_tasks)
 
             # No live task to cancel above (already exited) — the reap still owns
             # teardown bookkeeping from here, so mark it now.
@@ -1275,23 +1287,23 @@ class TerminalCoordinator(ManagerComponent):
                 from kiro_crew.subagent_manager.limit_bail import keep_streamed_partial
 
                 keep_streamed_partial(info, self._manager)
-                if kill_failed is not None:
+                if unended is not None:
                     # The caller's error text names what the fallback could not
                     # do, next to the reap that asked for it; ``outcome`` still
                     # follows the stop (a user stop stays ``stopped``), so this
                     # adds the failure to the record rather than substituting it.
-                    info.error = with_kill_failure(info.error, kill_failed)
+                    info.error = with_kill_failure(info.error, unended)
                 if not info.user_stopped:
                     # A user-initiated stop is a neutral outcome, not a failure.
                     Stats().inc_subagent_failed()
-                if kill_failed is not None:
+                if unended is not None:
                     # The process may still run: flagged for the next start's
                     # reconciliation, which ends it without a second notice.
                     self._manager._write_tombstone(info, reason or "reaped", leaked_process=True)
                 else:
                     self._manager._write_tombstone(info, reason or "reaped")
                 self._manager._record_cost(info)
-            elif kill_failed is not None and not info._finalized:
+            elif unended is not None and not info._finalized:
                 # The run's own arm wrote the record first (its stream died under
                 # this teardown), ahead of the kill's decision, and LEFT THE
                 # REPORT TO THIS REAP (see ``_run``), so the tombstone it wrote
@@ -1300,11 +1312,11 @@ class TerminalCoordinator(ManagerComponent):
                 # run's own, and the report released below waits for it
                 # (``_await_record_writer``), so the record on disk carries the
                 # failure BEFORE delivery is tried.
-                info.error = with_kill_failure(info.error, kill_failed)
+                info.error = with_kill_failure(info.error, unended)
                 self._manager._write_tombstone(
                     info, info._reap_reason or "reaped", leaked_process=True
                 )
-            elif kill_failed is not None:
+            elif unended is not None:
                 # ``done`` AND the finalize token are both taken: the run finished
                 # on its own inside the reap window -- a result, or an exception
                 # that was not this teardown's -- and ``_run`` claimed and
@@ -1321,8 +1333,14 @@ class TerminalCoordinator(ManagerComponent):
                     "Reaper: %s completed and reported before its kill decided; "
                     "the kill failure is kept on the audit, not on the delivered record: %s",
                     agent_id,
-                    kill_failed,
+                    unended,
                 )
+                if info.user_stopped:
+                    # A stop's record says the same as its report; the flag alone is new,
+                    # and the next start ends the process by it.
+                    self._manager._write_tombstone(
+                        info, info._reap_reason or "user_stop", leaked_process=True
+                    )
             # Guard 2 of 3 — SLOT accounting, on its own one-shot token and therefore
             # independent of both `done` (above) and `reaped`. A reap/cancel frees a
             # slot but — unlike normal completion — does NOT otherwise pump the queue,

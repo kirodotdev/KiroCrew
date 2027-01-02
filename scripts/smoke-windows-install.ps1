@@ -489,6 +489,9 @@ $gatewayEnv = @{
 }
 if ($isLts) { $gatewayEnv["KIROCREW_DESKTOP_GATEWAY"] = "1" }
 
+# Not /api/health: a gateway answers that one before it has loaded most of itself, so
+# it says nothing about a file the package lacks. A signed-out LTS one must answer neither.
+$healthPath = if ($isLts) { "/api/health" } else { "/api/ready" }
 $gateway = $null
 $healthy = $false
 $healthSeconds = 0
@@ -512,7 +515,7 @@ try {
   do {
     try {
       $response = Invoke-WebRequest -UseBasicParsing `
-        -Uri "http://127.0.0.1:$gatewayPort/api/health" -TimeoutSec 2
+        -Uri "http://127.0.0.1:$gatewayPort$healthPath" -TimeoutSec 2
       $healthy = $response.StatusCode -eq 200
     } catch {
       $healthy = $false
@@ -560,9 +563,9 @@ if ($isLts) {
   Get-Content -LiteralPath $gatewayStdout -Tail 40 -ErrorAction SilentlyContinue
   Write-Host "Gateway stderr tail:"
   Get-Content -LiteralPath $gatewayStderr -Tail 40 -ErrorAction SilentlyContinue
-  throw "The installed gateway did not answer /api/health within $MaxHealthSeconds seconds."
+  throw "The installed gateway did not answer $healthPath within $MaxHealthSeconds seconds."
 } else {
-  Write-Host "> Installed gateway answered /api/health in $healthSeconds seconds"
+  Write-Host "> Installed gateway answered $healthPath in $healthSeconds seconds"
 }
 
 # The installed product must READ the bundled KAS engine the way the desktop
@@ -720,7 +723,7 @@ if ($env:GITHUB_STEP_SUMMARY) {
     "| Step | Result |",
     "| --- | --- |",
     "| Silent install | $installSeconds s (ceiling $MaxInstallSeconds s) |",
-    "| Installed gateway $(if ($isLts) { 'refusal (LTS, signed out)' } else { '/api/health' }) | $healthSeconds s (ceiling $MaxHealthSeconds s) |",
+    "| Installed gateway $(if ($isLts) { 'refusal (LTS, signed out)' } else { $healthPath }) | $healthSeconds s (ceiling $MaxHealthSeconds s) |",
     "| Bundled KAS engine | $(if ($kasStatusRow) { $kasStatusRow.Trim() } else { 'skipped (BUNDLE_KAS=0)' }) |",
     "| Start Menu shortcut target | matches this install |",
     "| Silent uninstall | registration and tree removed |"

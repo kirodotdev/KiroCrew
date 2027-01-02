@@ -23,8 +23,11 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from kiro_crew import kiro_cli
 from kiro_crew.agent_sdk.kas_floor_wait import note_warm_pool_start_failed, warm_pool_start_held
+from kiro_crew.agent_sdk.start_tries import one_try
 from kiro_crew.config.loader import resolve_agent_identity
 from kiro_crew.kiro_prerequisite import pre_spawn_identity, spawn_pid, stamp_spawn_identity
+from kiro_crew.mcp_hot_reload import live_sessions_apply_mcp_live, mark_reinjecting_providers
+from kiro_crew.ssh_auth_sock_consent import coder_agent_env_kept, coder_env_outdated
 
 if TYPE_CHECKING:
     from kiro_crew.providers.base import LLMProvider
@@ -289,9 +292,14 @@ class WarmSessionPool:
         fill loop compares this generation across the start and marks such a
         provider at its enqueue re-check, so its first turn re-sends the
         projection like every other re-injecting session. A provider that
-        does not re-inject ignores the mark, as it does everywhere else.
+        cannot apply the change live is discarded there and started again.
         """
         self._mcp_config_generation += 1
+
+    def prestart_stamp(self) -> tuple[float, int]:
+        """What a session started ahead of its use must still find: another value says that
+        the account changed or an MCP config was written since."""
+        return self._pool_identity_epoch, self._mcp_config_generation
 
     def mark_identity_epoch(self) -> None:
         """Disqualify every already-queued provider from future claims.
@@ -515,13 +523,14 @@ class WarmSessionPool:
                             and self._warm_pool.qsize() < self._pool_size
                         )
                         stale_identity = self._claimed_under_previous_identity(provider, spawn_time)
-                        if factory_ok and not stale_identity:
-                            if self._mcp_config_generation != mcp_generation:
-                                # An MCP write landed while this provider started,
-                                # after the gate's snapshots could include it.
-                                mark = getattr(provider, "mark_mcp_config_changed", None)
-                                if callable(mark):
-                                    mark()
+                        # An MCP write landed while this provider started, after the
+                        # gate's snapshots could include it: one that cannot apply
+                        # it live is not enqueued, any other is marked.
+                        mcp_changed = self._mcp_config_generation != mcp_generation
+                        stale_mcp = mcp_changed and not live_sessions_apply_mcp_live([provider])
+                        if factory_ok and not stale_identity and not stale_mcp:
+                            if mcp_changed:
+                                mark_reinjecting_providers([provider])
                             self._warm_pool.put_nowait((provider, spawn_time))
                             provider = None
                     if provider is None:
@@ -533,7 +542,8 @@ class WarmSessionPool:
                         )
                 finally:
                     if provider is not None:
-                        # Enqueue refused (factory swapped, pool full, or the
+                        # Enqueue refused (factory swapped, pool full, an MCP
+                        # change it cannot apply, or the
                         # provider authenticated before an identity epoch), or
                         # the stamp was cancelled: the child started but is
                         # unusable, so discard it here rather than leak it.
@@ -678,8 +688,17 @@ class WarmSessionPool:
 
     async def _drain_and_claim(self, agent: str | None) -> LLMProvider | None:
         """Claim the first live, non-expired provider available for ``agent``."""
+        coder_env_kept = False
+
+        async def claim_next() -> tuple[LLMProvider, float] | None:
+            # The grant is read before each provider leaves the queue: a claim that
+            # succeeds never suspends while only this frame holds the process.
+            nonlocal coder_env_kept
+            coder_env_kept = await asyncio.to_thread(coder_agent_env_kept)
+            return self._owner._claim_from_pool(agent)
+
         discarded = False
-        claimed = self._owner._claim_from_pool(agent)
+        claimed = await claim_next()
         while claimed is not None:
             provider, spawn_time = claimed
             if self._claimed_under_previous_identity(provider, spawn_time):
@@ -695,7 +714,7 @@ class WarmSessionPool:
                 )
                 discarded = True
                 await self._owner._discard_pool_provider(provider, "Warm pool identity discard")
-                claimed = self._owner._claim_from_pool(agent)
+                claimed = await claim_next()
                 continue
 
             if kiro_cli.spawned_before_tools_list_refusal(spawn_time):
@@ -707,7 +726,16 @@ class WarmSessionPool:
                 )
                 discarded = True
                 await self._owner._discard_pool_provider(provider, "Warm pool deferral discard")
-                claimed = self._owner._claim_from_pool(agent)
+                claimed = await claim_next()
+                continue
+
+            if coder_env_outdated(provider, coder_env_kept):
+                self._deps.logger.warning(
+                    "Warm pool: the owner changed the Coder variables grant, discarding"
+                )
+                discarded = True
+                await self._owner._discard_pool_provider(provider, "Warm pool grant discard")
+                claimed = await claim_next()
                 continue
 
             age = time.monotonic() - spawn_time
@@ -724,7 +752,7 @@ class WarmSessionPool:
                 )
                 discarded = True
                 await self._owner._discard_pool_provider(provider, "Warm pool discard")
-                claimed = self._owner._claim_from_pool(agent)
+                claimed = await claim_next()
                 continue
 
             # Pool processes are expected to be idle, so the process-level
@@ -736,7 +764,7 @@ class WarmSessionPool:
                 )
                 discarded = True
                 await self._owner._discard_pool_provider(provider, "Warm pool discard")
-                claimed = self._owner._claim_from_pool(agent)
+                claimed = await claim_next()
                 continue
             return provider
 
@@ -748,7 +776,9 @@ class WarmSessionPool:
         """Schedule a refill task owned by the facade."""
         if not self._pool_size:
             return
-        task = asyncio.create_task(self._owner._fill_warm_pool())
+        # A claim schedules it too. That claim starts its own chat again, never the pool.
+        with one_try(None):
+            task = asyncio.create_task(self._owner._fill_warm_pool())
         self._owner._background_tasks.add(task)
         task.add_done_callback(self._owner._background_tasks.discard)
 

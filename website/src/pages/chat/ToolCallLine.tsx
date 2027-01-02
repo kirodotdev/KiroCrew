@@ -1,7 +1,9 @@
 import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { shallowEqual } from 'react-redux'
 import { useAppSelector, useAppDispatch, type RootState } from '../../store'
-import { clearFocusToolCallId, crewItemsRows, isRefusedQuietEnd, mcpAppKey } from '../../store/chatSlice'
+import { clearFocusToolCallId, crewItemsRows, isRefusedQuietEnd, mcpAppKey, sseMcpAppRender } from '../../store/chatSlice'
+import { fetchRebuiltMcpApp, rebuildableAppSpool } from '../../lib/mcpAppRebuild'
+import { claimAppAutoOpen } from '../../hooks/usePanelTabs'
 import { useSimplifiedToolNames } from '../../hooks/useSimplifiedToolNames'
 import { useBackgroundTaskForToolCall } from './backgroundTasks/backgroundTasksData'
 import { MoveToBackgroundBtn, ToolJobLine, taskPillIcon } from './backgroundTasks/ToolJobState'
@@ -53,6 +55,7 @@ import { useReportRowActive } from './rowActivity'
 import { toolRailColor } from '../../utils/toolRailColor'
 import { useSecondClock } from '../../hooks/useSecondClock'
 import { toolReturned } from '../../utils/toolReturned'
+import { computerCallFailed } from '../../utils/computerCallFailed'
 import { stripToolCallLead } from '../../lib/toolRowContract'
 import { ComputerUseSetupLink, computerUseSetupNeeded } from './ComputerUseSetupLink'
 import { CronForkHint } from './CronForkHint'
@@ -521,6 +524,55 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
   const { effectiveId, isDone, isRejected, isAutoDenied, autoDenyReason, autoDenyNotice, waitedForApproval, cronForkOffer, purpose, input, output, inputCut, outputCut, auto, ts, startedAt, executionStartedAt, outputAt, untimedOutput, idReused, silent, hasEntry, isShell, toolKind, toolName, trustedToolName, mcpServer, mcpApp, isNewestRow, runMembers, approvedByUser, hasPendingPerm, stillAwaitsApproval, denyOverrideCommand, runOutputs, waitSlotKey, waitState, focused, projectDir } =
     useAppSelector(s => selectToolRowView(s, slot, message, toolCallId, label, crewItemsOverlay), sameToolRowView)
 
+  // Rebuild the app after a reload, a reopened chat or an unattended turn: the
+  // lead row names its spool record (`meta.mcp_app_ref`) and the payload is
+  // asked for once per mount. Once, not on every miss, because the store keeps a
+  // bounded number of payloads per slot and an evicted row asking again would
+  // evict another. shortcut: asks on mount, not when the row scrolls into view
+  // (RFC D4(a)); switch to an IntersectionObserver (D4(b)) when one opening of a
+  // chat, read from the browser's network log, sends more than 8 rebuild
+  // requests or receives more than 16 MiB of rebuilt payload in total.
+  const rebuildSpool = isFirstRowForCall && hadMcpApp ? rebuildableAppSpool(message) : ''
+  const rowMid = typeof message.meta?.mid === 'string' ? message.meta.mid : ''
+  const rowSubAgent = typeof message.meta?.sub_agent === 'string' ? message.meta.sub_agent : ''
+  const rebuildAsked = useRef(false)
+  const [rebuildAsking, setRebuildAsking] = useState(false)
+  const [rebuildFailed, setRebuildFailed] = useState(false)
+  const askRebuild = useCallback(() => {
+    if (!rebuildSpool || !rowMid || !toolCallId || !waitSlotKey) return
+    setRebuildFailed(false)
+    setRebuildAsking(true)
+    // No cancel on unmount: the ask is made once per mount (StrictMode's
+    // remount included), so a dropped answer would leave the row waiting for
+    // good. The store write is harmless after an unmount.
+    void fetchRebuiltMcpApp(waitSlotKey, toolCallId, rebuildSpool, rowMid, rowSubAgent).then((res) => {
+      if (res.kind === 'app') {
+        // A rebuilt app already ran: take its auto-open claim first, so the side
+        // panel build does not open (and focus) a tab for it the way it does for
+        // a live render. The row's own open control still reaches it.
+        claimAppAutoOpen(waitSlotKey, toolCallId)
+        dispatch(sseMcpAppRender(res.payload))
+      }
+      setRebuildFailed(res.kind === 'error')
+      setRebuildAsking(false)
+    })
+  }, [rebuildSpool, rowMid, rowSubAgent, toolCallId, waitSlotKey, dispatch])
+  useEffect(() => {
+    // A row that has held a payload (live or rebuilt) never asks: when the
+    // bounded cache later evicts it, the row shows the notice instead, so one
+    // eviction cannot start a chain of rebuilds that evict each other.
+    if (mcpApp) { rebuildAsked.current = true; return }
+    if (rebuildAsked.current || !rebuildSpool || !rowMid || !toolCallId || !waitSlotKey) return
+    rebuildAsked.current = true
+    askRebuild()
+  }, [mcpApp, rebuildSpool, rowMid, toolCallId, waitSlotKey, askRebuild])
+  // The notice waits only while the ask is in flight, so it does not flash
+  // before the frame arrives. Once the ask has finished it shows whenever there
+  // is no payload: the server said the app is gone, or the payload was later
+  // evicted from the bounded per-slot cache. A failed ask (transport, server or
+  // reply error) shows an error with a retry instead, never that notice.
+  const rebuildPending = rebuildAsking || rebuildFailed
+
   const isRun = runMembers.length > 1
 
   // The tool log is authoritative here: its output/rejection/turn-running
@@ -870,17 +922,20 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
         output: typeof ownMeta?.output === 'string' ? ownMeta.output : '',
       }
   const quietEndRefused = !!isDone && !isRejected && !isAutoDenied && isRefusedQuietEnd(quietEndRow)
+  // Nor did a Computer Use call that failed or answered with an error, also one a person allowed.
+  const notCarriedOut = quietEndRefused || (!!isDone && !isRejected && !isAutoDenied
+    && computerCallFailed({ mcpServer: quietEndRow.mcpServer, trustedToolName: quietEndRow.toolName, output: quietEndRow.output, failed: message.meta?.tool_failed === true }))
   // A call that moved to the background: the pill's icon is the task's own
   // state, not the call's (which reads done as soon as it moved).
   const { task: bgTask, list: bgList } = useBackgroundTaskForToolCall(waitSlotKey, effectiveId)
   const jobIcon = bgTask && !isRejected && !isAutoDenied ? taskPillIcon(bgTask) : null
   const Icon = jobIcon ? jobIcon.Icon : isDone
-    ? (isRejected ? CircleSlash : stillAwaitsApproval ? Lock : isAutoDenied || quietEndRefused ? CircleAlert : CircleDot)
+    ? (isRejected ? CircleSlash : stillAwaitsApproval ? Lock : isAutoDenied || notCarriedOut ? CircleAlert : CircleDot)
     : hasPendingPerm ? Lock
     : LoaderCircle
   const iconClass = jobIcon ? jobIcon.className : isDone
-    // Auto-denied or a refused quiet end: amber (warn). User-rejected: red (danger). Completed: green (ok).
-    ? (isRejected ? 'text-danger' : isAutoDenied || quietEndRefused ? 'text-warn' : 'text-ok')
+    // Auto-denied or not carried out: amber (warn). User-rejected: red (danger). Completed: green (ok).
+    ? (isRejected ? 'text-danger' : isAutoDenied || notCarriedOut ? 'text-warn' : 'text-ok')
     : hasPendingPerm ? 'text-warn'
     : 'text-accent animate-spin'
   // Match the panel's left rail to the pill's status — keeps the visual chain
@@ -891,7 +946,7 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
   // icon above, so it passes those flags gated on `isDone`.
   const barStyle = toolRailColor({
     isRejected: isDone && !!isRejected,
-    isAutoDenied: isDone && (!!isAutoDenied || quietEndRefused),
+    isAutoDenied: isDone && (!!isAutoDenied || notCarriedOut),
     isDone: !!isDone,
     hasPendingPerm: !!hasPendingPerm,
   })
@@ -1055,11 +1110,10 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
   const pillLabelIsVerbatimCommand =
     derived.kind === 'execute' && !derived.derived && pillLabelText === derived.title && Boolean(derived.rawTitle)
   const pillLabelFaceClass = pillLabelIsVerbatimCommand ? 'font-mono text-[0.92em]' : ''
-  // Both running and pending-approval pills shimmer — the highlight color
-  // tracks the status so pending shimmers warn-yellow (matching the approval
-  // bar) and running shimmers accent.
-  const isShimmering = !isDone
-  const shimmerHighlight = hasPendingPerm ? 'var(--warn)' : 'var(--accent)'
+  // A running pill shimmers. One that waits for an approval does not work, so it
+  // stands still in the approval card's warn tone.
+  const isShimmering = !isDone && !hasPendingPerm
+  const shimmerHighlight = 'var(--accent)'
   const shimmerBase = 'var(--muted)'
 
   // Click-to-toggle handler — kept stable so memo() short-circuits work.
@@ -1266,7 +1320,7 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
             transition={{ duration: 2.4, repeat: Infinity, ease: 'linear' }}
           >{drawnLabel}</motion.span>
         ) : (
-          <span data-testid="tool-pill-label" dir="auto" className={`${labelWrapClass} ${pillLabelFaceClass} min-w-0 leading-5 text-muted hover:text-text transition-colors`}>{drawnLabel}</span>
+          <span data-testid="tool-pill-label" dir="auto" className={`${labelWrapClass} ${pillLabelFaceClass} min-w-0 leading-5 ${hasPendingPerm ? 'text-warn-text' : 'text-muted'} hover:text-text transition-colors`}>{drawnLabel}</span>
         )}
       </button>
       {pillTipText && (
@@ -1476,7 +1530,17 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
       {isDone && !denied && computerUseSetupNeeded({ mcpServer, trustedToolName, output }) && <ComputerUseSetupLink />}
       {cronForkOffer && <CronForkHint />}
 
-      <McpAppSlot payload={mcpApp} notice={hadMcpApp && isFirstRowForCall} server={noticeServer} toolCallId={toolCallId} appInPanel={appInPanel} onOpenApp={onOpenApp} />
+      {rebuildFailed && !mcpApp && (
+        // askAgent on: a transcript row holds no draft of its own, the composer
+        // draft is persisted per slot, and an in-chat hand-off opens a fresh slot.
+        <ErrorNotice
+          message={i18nT('pages.chat.toolCallLine.app_rebuild_failed')}
+          askAgent
+          testId="mcp-app-rebuild-error"
+          actions={<button type="button" onClick={askRebuild}>{i18nT('components.chatPane.retry')}</button>}
+        />
+      )}
+      <McpAppSlot payload={mcpApp} notice={hadMcpApp && isFirstRowForCall && !rebuildPending} server={noticeServer} toolCallId={toolCallId} appInPanel={appInPanel} onOpenApp={onOpenApp} />
     </motion.div>
   )
 }

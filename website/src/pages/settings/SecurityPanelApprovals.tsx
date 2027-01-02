@@ -16,7 +16,6 @@ import { ApiError } from '../../api/apiError'
 import { i18nT } from '../../i18n/t'
 import { fmtTimeNumeric } from '../../i18n/format'
 import ErrorNotice from '../../components/ErrorNotice'
-import InfoTip from '../../components/InfoTip'
 
 /* ── Ad-hoc auto-approve duration ── */
 
@@ -140,8 +139,7 @@ export function YoloDurationCard() {
     } catch (e) {
       let code = ''
       try { code = JSON.parse((e instanceof ApiError ? e.body : '') || '{}')?.code ?? '' } catch { /* not JSON */ }
-      setToggleError(code === 'mode_disabled_by_policy' ? i18nT('components.approvalModePicker.mode_disabled_by_policy')
-        : code === 'chats_loading' ? i18nT('components.approvalModePicker.chats_loading') : failed)
+      setToggleError(code === 'mode_disabled_by_policy' ? i18nT('components.approvalModePicker.mode_disabled_by_policy') : failed)
     }
     setSwitching(false)
   }
@@ -158,7 +156,7 @@ export function YoloDurationCard() {
   let activeNote: string | null = null
   if (status?.yolo) {
     if (status.yolo_until_shutdown) {
-      activeNote = i18nT('pages.settings.securityPanel.yolo_active_until_restart')
+      activeNote = i18nT('pages.settings.securityPanel.yolo_active_no_expiry')
     } else if (status.yolo_expires_at) {
       activeNote = i18nT('pages.settings.securityPanel.yolo_active_expires_at', {
         time: fmtTimeNumeric(status.yolo_expires_at),
@@ -289,10 +287,7 @@ export function YoloDurationCard() {
           <ErrorNotice variant="inline" className="mt-2" message={toggleError} askAgent />
         )}
       </div>
-      <div className="flex items-center gap-1.5 mt-3 mb-1">
-        <div className="text-[12px] font-medium text-text">{i18nT('pages.settings.securityPanel.yolo_duration_title')}</div>
-        <InfoTip text={i18nT('pages.settings.securityPanel.yolo_duration_desc')} placement="top" />
-      </div>
+      <div className="text-[12px] font-medium text-text mt-3 mb-1">{i18nT('pages.settings.securityPanel.yolo_duration_title')}</div>
       {scope === 'chat' && (
         <div className="text-[11px] text-muted mb-1.5">{i18nT('pages.settings.securityPanel.yolo_timer_per_chat')}</div>
       )}

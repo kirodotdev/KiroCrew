@@ -13,12 +13,15 @@ import { safeHref } from '../utils/safeHref'
  * site policy) or through a hand-off that just failed (the desktop notice). `wrap` breaks a short address across lines; a long one (an OAuth URL
  * with its query) stays on one line and scrolls, and selecting it copies all of it.
  */
-export default function ShownLink({ url, wrap = false, plain = false, className = '', testId }: {
+export default function ShownLink({ url, wrap = false, plain = false, className = '', testId, offlineLocal = false }: {
   url: string
   wrap?: boolean
   plain?: boolean
   className?: string
   testId?: string
+  /** Opening the address needs no crew link, so a held offline pane leaves
+   *  the link live (`data-offline-local`). */
+  offlineLocal?: boolean
 }) {
   const href = plain ? null : safeHref(url)
   const shape = wrap ? 'break-all' : 'block max-w-full overflow-x-auto whitespace-nowrap'
@@ -40,6 +43,7 @@ export default function ShownLink({ url, wrap = false, plain = false, className 
       target="_blank"
       rel="noopener noreferrer"
       data-testid={testId}
+      {...(offlineLocal ? { 'data-offline-local': '' } : {})}
       className={`${shape} font-mono text-[12px] text-muted underline underline-offset-2 hover:text-text focus-ring ${className}`}
     >
       {url}

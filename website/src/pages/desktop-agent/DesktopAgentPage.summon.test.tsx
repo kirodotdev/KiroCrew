@@ -91,9 +91,8 @@ describe('desktop agent panel: the app a request names', () => {
     windowKeys.here = true
     window.dispatchEvent(new Event('focus'))
   })
-  /** What a request made as *how* says calls, from now on. */
-  async function asks(how: () => void) {
-    const from = calls.length
+  /** What a request made as *how* says calls, from now on or from *from*. */
+  async function asks(how: () => void, from = calls.length) {
     act(how)
     await waitFor(() => expect(fx.sendTurn).toHaveBeenCalled())
     return calls.slice(from)
@@ -118,14 +117,16 @@ describe('desktop agent panel: the app a request names', () => {
     ['a press', (orb: HTMLElement) => { fireEvent.click(orb, { detail: 1 }) }],
     ['a key', (orb: HTMLElement) => { orb.focus(); fireEvent.click(orb, { detail: 0 }) }],
   ])('back through %s on the orb the panel folded to: the app they went to', async (_how, opens) => {
+    fx.attends = false
     await summonedPanel()
     leaves()
     await viewIs('orb')
+    const from = calls.length
     comesBack()
     act(() => { opens(screen.getByTestId('desktop-agent-orb')) })
     await viewIs('pill')
     expect(document.activeElement).toBe(field())
-    expect(await asks(types)).toEqual(['summon', 'ask', 'sendTurn'])
+    expect(await asks(types, from)).toEqual(['summon', 'ask', 'sendTurn'])
   })
 
   it('a person who goes to another app while the shell answers the send: still the app it was sent over', async () => {
@@ -153,8 +154,9 @@ describe('desktop agent panel: the app a request names', () => {
     act(() => summon())
     await waitFor(() => expect(calls).toContain('summon'))
     // No blur tells the panel of another app: it never had the keys.
+    const from = calls.length
     comesBack()
-    expect(await asks(types)).toEqual(['summon', 'ask', 'sendTurn'])
+    expect(await asks(types, from)).toEqual(['summon', 'ask', 'sendTurn'])
   })
 
   it('Enter before the window took the panel\'s first size sends nothing: nobody saw the words in its field yet', async () => {
@@ -179,8 +181,9 @@ describe('desktop agent panel: the app a request names', () => {
     type('close this')
     leaves()
     await viewIs('pill')
+    const from = calls.length
     comesBack()
-    expect(await asks(types)).toEqual(['summon', 'ask', 'sendTurn'])
+    expect(await asks(types, from)).toEqual(['summon', 'ask', 'sendTurn'])
   })
 
   it('a summon after they left is the newest: no other is made', async () => {

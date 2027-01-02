@@ -12,6 +12,8 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+import source_corpus
+
 import kiro_crew
 from kiro_crew import pod_host_sign_in
 
@@ -35,11 +37,7 @@ def _primitives() -> set[str]:
 
 def _callers(names: set[str]) -> dict[str, set[str]]:
     found: dict[str, set[str]] = {}
-    for path in sorted(_ROOT.rglob("*.py")):
-        try:
-            tree = ast.parse(path.read_text(encoding="utf-8"))
-        except (SyntaxError, UnicodeDecodeError):
-            continue
+    for path, _text, tree in source_corpus.parsed_candidates(require_any=tuple(names)):
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue

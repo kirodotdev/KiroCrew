@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { ApiError } from '../../api/apiError'
 import { api } from '../../api/client'
 import ErrorNotice from '../../components/ErrorNotice'
 import { i18nT } from '../../i18n/t'
@@ -56,7 +57,8 @@ export function useDesktopGatewayRestart() {
     } catch (err) {
       // Declining the "work is running" question is a quiet cancel.
       if (err instanceof WorkConfirmDeclined) return
-      setError(i18nT('pages.settings.aboutPanel.desktop_restart_unavailable'))
+      // The gateway's own refusal names what to mend; nothing was stopped.
+      setError(err instanceof ApiError ? err.message : i18nT('pages.settings.aboutPanel.desktop_restart_unavailable'))
     } finally {
       setPending(false)
     }

@@ -14,6 +14,7 @@ import { isMetricNumber, metricNumber } from '../../utils/metrics'
 import { machineIdentity, type MachineIdentity } from '../../utils/machineIdentity'
 import { fmtNumber, fmtPercent, fmtUnit } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
+import type { MemoryPill } from './resourcePostureChip'
 
 /**
  * One `/api/system` metrics frame, as the topbar readout capsule consumes it.
@@ -35,8 +36,8 @@ export type SysMetricsFrame = {
   cpuPct?: number
   diskTotal?: number
   diskFree?: number
-  posture?: 'ample' | 'tight' | 'critical' | 'unknown'
-  availableGb?: number
+  /** The memory pill the gateway asks for; null or absent draws none. */
+  memoryPill?: MemoryPill | null
   subagentCap?: number
   /** The host's system battery, 0-100; absent with no battery or no readable power source. */
   batteryPct?: number
@@ -129,7 +130,7 @@ export function useMetricsReadout(isMobile: boolean, updatePillShown: boolean, a
   const metricsCardAnchor = metricsPopoverAnchor ?? metricsHoverAnchor
   const metricsCardOpen = metricsCardAnchor !== null
   const metricsCardId = 'topbar-metrics-card'
-  const { data: sysMetrics, isError, errorUpdatedAt, dataUpdatedAt: sysMetricsUpdatedAt } = useQuery({ queryKey: ['system-metrics'], queryFn: () => api.system().then((d): SysMetricsFrame => ({ memUsed: d.mem_used_gb, memTotal: d.mem_total_gb, cpuPct: d.cpu_pct, diskTotal: d.disk_total_gb, diskFree: d.disk_free_gb, posture: d.resource_posture as 'ample' | 'tight' | 'critical' | 'unknown' | undefined, availableGb: d.resource_available_gb as number | undefined, subagentCap: d.subagent_cap as number | undefined, batteryPct: d.battery_pct, onBattery: d.on_battery, identity: machineIdentity(d.hostname, d.os, d.cpu_count) })), refetchInterval: metricsOpen || metricsCardOpen ? 30_000 : 60_000, enabled: true })
+  const { data: sysMetrics, isError, errorUpdatedAt, dataUpdatedAt: sysMetricsUpdatedAt } = useQuery({ queryKey: ['system-metrics'], queryFn: () => api.system().then((d): SysMetricsFrame => ({ memUsed: d.mem_used_gb, memTotal: d.mem_total_gb, cpuPct: d.cpu_pct, diskTotal: d.disk_total_gb, diskFree: d.disk_free_gb, memoryPill: d.memory_pill as MemoryPill | null | undefined, subagentCap: d.subagent_cap as number | undefined, batteryPct: d.battery_pct, onBattery: d.on_battery, identity: machineIdentity(d.hostname, d.os, d.cpu_count) })), refetchInterval: metricsOpen || metricsCardOpen ? 30_000 : 60_000, enabled: true })
   // A failing query that never produced a frame refetches through `pending`,
   // which clears `isError` for the length of each retry: the readout and the
   // failure notice would blink on every poll, and the desktop bar re-collapse

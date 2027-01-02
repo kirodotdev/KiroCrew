@@ -16,6 +16,9 @@ export interface OfflineProps {
   'aria-disabled': boolean
   title?: string
   'aria-label'?: string
+  /** Present only while offline (not while the first socket is connecting):
+   *  the hook an embedded pane's offline reading greys the control by. */
+  'data-offline'?: ''
 }
 
 /**
@@ -53,6 +56,7 @@ export function offlineProps(online: boolean, verb: string, label?: string, conn
   if (connecting) return { 'aria-disabled': true, title: i18nT('app.gateway_connecting'), ...(label ? { 'aria-label': label } : {}) }
   return {
     'aria-disabled': true,
+    'data-offline': '',
     title: i18nT('utils.offline.gateway_offline_reconnect', { action: verb }),
     ...(label ? { 'aria-label': i18nT('utils.offline.disabled_gateway_offline', { label }) } : {}),
   }

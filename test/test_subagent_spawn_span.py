@@ -50,9 +50,9 @@ _CHILD = "subagent:run-1"
 # The bot's own thread, as the session-map alias spells it.
 _OWN_THREAD = "dashboard:member-aria"
 
-#: The forbidden child's contract, measured at 19,981 B with the browser set up,
+#: The forbidden child's contract, measured at 21,143 B with the browser set up,
 #: no computer use and the shipped prompt (Windows adds 39 B), plus a margin.
-_FORBIDDEN_CONTRACT_CEILING = 20_400
+_FORBIDDEN_CONTRACT_CEILING = 21_540
 
 #: Review list (testing-conventions, "No change-detector tests"): the packaged skills a
 #: child told not to create agents gets no index row for. The procedure of each one is to

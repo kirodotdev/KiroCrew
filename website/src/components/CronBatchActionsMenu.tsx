@@ -15,8 +15,10 @@ import { i18nT } from '../i18n/t'
 
 export type CronBatchAction = 'pause' | 'resume' | 'strict_on' | 'strict_off' | 'run'
 
-/** The checked jobs an action would change; the rest are skipped. */
-export function batchTargets(action: CronBatchAction, jobs: CronJob[], running: Set<string>): CronJob[] {
+/** The checked jobs an action would change; the rest are skipped. *routinesHeld*: only the
+ *  Crew's owner starts or resumes a routine that works in apps (`RoutineStart`). */
+export function batchTargets(action: CronBatchAction, all: CronJob[], running: Set<string>, routinesHeld: boolean): CronJob[] {
+  const jobs = routinesHeld && (action === 'run' || action === 'resume') ? all.filter(j => j.works_in_apps !== true) : all
   switch (action) {
     case 'pause': return jobs.filter(j => j.enabled)
     case 'resume': return jobs.filter(j => !j.enabled)
@@ -79,10 +81,11 @@ function TelegramSubmenu({ jobs, busy, onSend }: {
 
 /** `run` and delete open a confirm dialog, so they go through `layer.openLayer`. */
 export default function CronBatchActionsMenu({
-  jobs, running, busy, layer, onAction, folders, onMove, onNewFolder, onSendToTelegram, deleteCount, onDelete,
+  jobs, running, routinesHeld, busy, layer, onAction, folders, onMove, onNewFolder, onSendToTelegram, deleteCount, onDelete,
 }: {
   jobs: CronJob[]
   running: Set<string>
+  routinesHeld: boolean
   busy: boolean
   layer: ReturnType<typeof useMenuOpensDialog>
   onAction: (action: CronBatchAction) => void
@@ -99,7 +102,7 @@ export default function CronBatchActionsMenu({
   const sortedFolders = [...folders].sort((a, b) => a.order - b.order)
   const move = (folderId: string) => { setOpen(false); onMove(folderId) }
   const item = (action: CronBatchAction, icon: ReactNode, hint?: string) => {
-    const n = batchTargets(action, jobs, running).length
+    const n = batchTargets(action, jobs, running, routinesHeld).length
     return (
       <DropdownMenuItem disabled={busy || n === 0} onSelect={() => action === 'run' ? layer.openLayer(() => onAction(action)) : onAction(action)}>
         {icon}

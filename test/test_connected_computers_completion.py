@@ -242,6 +242,7 @@ def test_s3_r2_a_secret_tool_on_path_only_is_never_used(monkeypatch, tmp_path):
 
 def test_s3_r2_the_trusted_secret_tool_is_used(monkeypatch):
     monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1/bus")
+    monkeypatch.setattr(ps, "_session_bus_reachable", lambda: True)
     seen = []
 
     def resolve(name):

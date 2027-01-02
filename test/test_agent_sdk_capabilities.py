@@ -79,6 +79,7 @@ CAPABILITY_FIELDS = (
     "effort_via_config_option",
     "effort_via_slash_command",
     "compacts_inline",
+    "keeps_session_on_unhelpful_compaction",
     "crew_fires_spec_hooks",
     "crew_fires_spec_observer_hooks",
     "supports_native_todos",

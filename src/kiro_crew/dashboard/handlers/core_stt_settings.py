@@ -156,17 +156,32 @@ def _language_identifying_providers() -> tuple[str, ...]:
 _STT_LANGUAGE_CODES: tuple[str, ...] = COMMON_LANGUAGE_CODES
 
 
+def _offers_auto(stt_cfg: SttConfig) -> bool:
+    """Whether the picker shows ``auto``: the local provider detects the language, and
+    what an edition's provider makes of an unset one is that provider's to decide.
+    The other built-ins need a locale, so theirs shows the one ``auto`` resolves to."""
+    from kiro_crew import speech_providers
+
+    provider = stt_cfg.provider
+    return provider == PROVIDER_LOCAL or speech_providers.stt_provider(provider) is not None
+
+
+def _stt_language_code(stt_cfg: SttConfig) -> str:
+    """The language the picker shows for *stt_cfg*."""
+    return stt_cfg.language_code if _offers_auto(stt_cfg) else stt_cfg.effective_language_code
+
+
 def _stt_language_codes(stt_cfg: SttConfig) -> list[str]:
-    """The picker's codes for *stt_cfg*: ``auto`` first for the local provider, the
+    """The picker's codes for *stt_cfg*: ``auto`` first where it is offered, the
     common codes, then any stored code they do not already hold.
 
     A stored code outside the common list comes from config.json or an older
     build. Offering it keeps it on screen as a choice, so changing the language and
     changing back cannot lose it.
     """
-    codes = [STT_LANGUAGE_AUTO] if stt_cfg.provider == PROVIDER_LOCAL else []
+    codes = [STT_LANGUAGE_AUTO] if _offers_auto(stt_cfg) else []
     codes += list(_STT_LANGUAGE_CODES)
-    for stored in (stt_cfg.effective_language_code, *stt_cfg.transcribe_languages):
+    for stored in (_stt_language_code(stt_cfg), *stt_cfg.transcribe_languages):
         if stored not in codes:
             codes.append(stored)
     return codes
@@ -523,7 +538,7 @@ async def api_stt_config(request: web.Request) -> web.Response:
             # constants the PUT and the loader validate against.
             "transcribe_languages_min": TRANSCRIBE_LANGUAGES_MIN,
             "transcribe_languages_max": TRANSCRIBE_LANGUAGES_MAX,
-            "language_code": cfg.stt.effective_language_code,
+            "language_code": _stt_language_code(cfg.stt),
             "silence_ms": cfg.stt.silence_ms,
             "partial_interval_ms": cfg.stt.partial_interval_ms,
             "idle_evict_secs": cfg.stt.idle_evict_secs,

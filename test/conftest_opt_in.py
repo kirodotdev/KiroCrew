@@ -21,6 +21,16 @@ from kiro_crew import platform_compat
 
 
 @pytest.fixture
+def no_disk_sync(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make ``os.fsync`` return at once for a test that is not about durability.
+
+    A test that waits on a dashboard turn or a store write with a deadline waits on
+    every fsync in that path, so a stalled runner disk fails it while nothing is hung.
+    """
+    monkeypatch.setattr(os, "fsync", lambda _fd: None)
+
+
+@pytest.fixture
 def keep_interpreter_signals(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make the reset a process does before an ``exec`` a no-op for this test.
 
@@ -555,6 +565,20 @@ def rss_runtimes_read_under_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
+def sessions_hold_their_runtimes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make every session's recorded pid one its own runtime still has.
+
+    The memory recycles leave out a session whose pid is not provably the process its
+    client spawned. A test that gives sessions made-up pids and is about something else
+    requests this; the identity check's own tests (``test_session_rss_runtime_identity``)
+    do not.
+    """
+    from kiro_crew import session_cleanup_leftovers
+
+    monkeypatch.setattr(session_cleanup_leftovers, "holds_own_runtime", lambda pid, session: True)
+
+
+@pytest.fixture
 def in_process_path_resolution(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
     """Resolve sensitive-path candidates and anchors here, not in the ``mc-pathres`` children.
 
@@ -588,6 +612,24 @@ def in_process_path_resolution(request: pytest.FixtureRequest, monkeypatch: pyte
         return outcome["value"]
 
     monkeypatch.setattr(paths_resolver, "_resolve_on_calling_thread", _resolve_in_process)
+
+
+@pytest.fixture
+def umask_022(monkeypatch: pytest.MonkeyPatch):
+    """Run the test under umask ``022``, whatever umask started the suite.
+
+    A test needs it when it builds files by ``mkdir`` or ``write_text`` and then asserts
+    a mode such as ``0o644``, or hands them to a check that refuses a group-writable
+    folder. Ubuntu gives a normal user ``002``, so those files are ``0664`` and ``0775``
+    there. ``atomic_write`` keeps the first umask it read, so its record is dropped too. A
+    test may set another umask after this one; the host's comes back at the end.
+    """
+    from kiro_crew import atomic_write
+
+    monkeypatch.setattr(atomic_write, "_default_mode", None)
+    host = os.umask(0o022)
+    yield
+    os.umask(host)
 
 
 def _find_posix_test_shell() -> str | None:

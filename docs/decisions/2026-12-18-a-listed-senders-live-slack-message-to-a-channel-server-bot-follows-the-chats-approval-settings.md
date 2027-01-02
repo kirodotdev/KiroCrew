@@ -1,5 +1,6 @@
 # On a Bot connected to Slack through a channel server, a live message from a person whose id is written in `allow_senders` starts a turn that follows the chat's approval settings
 
+Summary: On a Bot connected to Slack through a channel server, a message the Bot's own server proved live, from a person whose id is written in the Bot's `allow_senders`, starts a turn whose tool calls follow the chat's approval settings as a message typed in the dashboard does (the chat's Trust, the Trust a Bot with no mode set opens in included; a live YOLO grant; the always-allow patterns the owner already saved); override cards, confirm-only MCP asks and Approve-for-me are not answered on it, a new "Always allow" is saved only by the owner's own click in the dashboard, and a sender heard only through `*`, an app's post, a message not proven live, an MCP event wake and every Slack turn under the `--approval yolo` launch grant stay untrusted (narrows, for this one case, the "a grant reaching a non-owner is a defect" line of the `yolo-and-trust-stay-unbound` invariant).
 Decided by: Joe Guo (maintainer, @iamwhatever)
 Date: 2026-12-18
 

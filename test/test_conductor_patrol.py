@@ -543,6 +543,9 @@ async def test_default_patrol_tag_round_trips_and_a_non_bool_decodes_false(tmp_p
     doc = json.loads(store.read_text(encoding="utf-8"))
     doc["loops"][0]["default_patrol"] = "true"
     store.write_text(json.dumps(doc), encoding="utf-8")
+    # No digest record: the store an older build left, which the next start adopts.
+    # With the record, the gateway's own copy of the row would replace the edit.
+    (tmp_path / ".vault" / "autonudge-row-digests.json").unlink()
     forged = AutoNudgeService(base_dir=tmp_path)
     try:
         forged._load()

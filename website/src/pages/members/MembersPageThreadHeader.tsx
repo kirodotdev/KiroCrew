@@ -3,10 +3,6 @@
  * switcher chip and its unread column, the back control (the roster drawer on
  * a phone), the identity pill that opens the Profile card, and the side
  * panel's opener. On a phone it moves into the shell's single top bar.
- *
- * CAPTURED: Settings > Developer > Feature Previews shows a screenshot of the
- * Crewmates page in its "See what it looks like" dialog. A visible change here
- * makes that picture stale — re-shoot with `scripts/capture-feature-previews.mjs`.
  */
 import { useMemo, useRef } from 'react'
 import { type NavigateFunction, type Location, type SetURLSearchParams } from 'react-router-dom'
@@ -21,6 +17,7 @@ import Glass from '../../components/Glass'
 import HeaderControl from './HeaderControl'
 import BotLinkedChannels from './BotLinkedChannels'
 import CrewmateSwitcher, { CrewmateUnreadColumn, unreadOthers } from './CrewmateSwitcher'
+import { DecisionBarSlot } from '../../decisionCards/tray/barSlot'
 import { fmtList } from '../../i18n/format'
 import { createPortal } from 'react-dom'
 import { uiLocation } from '../../uiLocations/uiLocation'
@@ -35,8 +32,6 @@ import { type MembersPageNavigation } from './useMembersPageNavigation'
 import { type MembersPageRosterSignals } from './useMembersPageRoster'
 import { BAR_STACK_FLOOR_REM, useBarStackCap } from './useBarStackCap'
 import { useBotMessagingSwitcherSlot } from './botMessaging/useBotMessaging'
-import { trailLeadShown } from './botMessaging/headerTrail'
-import { OwnChatBackOpener, WorkingTranscriptMenuRow, WorkingTranscriptOpener, transcriptSwitchShown, useBotHomeStream } from './botMessaging/BotHomeStream'
 
 interface MembersPageThreadHeaderProps {
   layout: MembersPageLayout
@@ -129,7 +124,6 @@ export function MembersPageThreadHeader({
   // bot messaging (dev builds only): a channel covering the thread hosts the
   // folded switcher in its own header, so it stays reachable there.
   const channelSwitcherSlot = useBotMessagingSwitcherSlot()
-  const home = useBotHomeStream(active.slug)
   const switcherHost = rosterPinned ? null : channelSwitcherSlot
   const { faceFlight } = profileFlight
   const { openMember } = navigation
@@ -359,6 +353,8 @@ export function MembersPageThreadHeader({
           as="span"
           variant="chip"
           radius={headerInBar ? 11 : 13}
+          // In a phone's bar the waiting decisions' pill stands under it (`TrayBarIcon`).
+          data-bar-hangs=""
           className={`glass-shadow glass-hover relative flex items-center justify-center ${headerInBar ? 'min-w-[7rem] px-5 pt-1.5 pb-1' : 'min-w-[8.5rem] px-6 pt-2 pb-1.5'} max-w-full ${stackHit}`}
         >
         <div className="min-w-0 leading-tight text-center">
@@ -427,23 +423,8 @@ export function MembersPageThreadHeader({
         {/* Two peers at most (`max-two-buttons-per-row`): with the channel
             chip on screen, Search is the first row of its menu; without it,
             Search is a button of its own in the chip's place. */}
-        {/* With a home channel, its Working transcript switch takes Search's place:
-            the transcript is where the Bot's own chat, and its search, still are.
-            Behind a linked channel's chip it is the menu's first row. */}
-        {/* In the Bot's own chat Back to messages is a button; beside the
-            panel opener it stands alone (`headerTrail`: two at most). */}
-        {home.ownChat && <OwnChatBackOpener inBar={headerInBar} />}
-        {trailLeadShown(home.ownChat, showOpener) && (
-        <BotLinkedChannels
-          slotKey={confirmedSlot}
-          inBar={headerInBar}
-          onOpenSearch={(home.channel && !home.transcript) || home.ownChat ? undefined : onOpenSearch}
-          leadRow={transcriptSwitchShown(home) ? <WorkingTranscriptMenuRow bot={active.slug} /> : null}
-          searchFallback={home.ownChat ? null : transcriptSwitchShown(home)
-            ? <WorkingTranscriptOpener bot={active.slug} inBar={headerInBar} />
-            : onOpenSearch && <SearchOpener inBar={headerInBar} onOpen={onOpenSearch} />}
-        />
-        )}
+        {headerInBar && <DecisionBarSlot place="phone-page" covered={stackStepsOut} />}
+        <BotLinkedChannels slotKey={confirmedSlot} inBar={headerInBar} onOpenSearch={onOpenSearch} searchFallback={onOpenSearch && <SearchOpener inBar={headerInBar} onOpen={onOpenSearch} />} />
         {showOpener && <PanelOpener inBar={headerInBar} pressed={panelVisible} onToggle={togglePanel} />}
       </div>
       {/* The unread column (issue #19045), hanging under the switcher

@@ -116,7 +116,10 @@ _INJECTION_PATTERNS = [
         r"new\s+instructions?:",
         r"system\s*prompt",
         r"<\s*system\s*>",
-        r"<\s*/?\s*instructions?\s*>",
+        # Two patterns, not one with ``\s*/?\s*``: those two repeats could split
+        # one run of blanks between them in every way, a quadratic search.
+        r"<\s*instructions?\s*>",
+        r"<\s*/\s*instructions?\s*>",
         r"IMPORTANT:\s*override",
         r"forget\s+(everything|all)",
         r"disregard\s+(all|previous|your)\s+instructions",

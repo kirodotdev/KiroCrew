@@ -39,6 +39,8 @@ _ETC_GLOB = os.path.join(_ETC, "**")
 # policy does not name them. ``folders.*`` are aliases of ``filesystem.*``.
 _OPEN_SCOPES: dict[str, str] = {
     "mcp": "@other/tool",
+    # Every MCP server runs until a policy names the key.
+    "mcp_servers": "npm:any-server",
     "tools": "fs_write",
     # With no ``ask`` rule, trust approves a KAS web call as before (``web_ask_rule``).
     "unattended_web_tools": "web_fetch",
@@ -194,6 +196,7 @@ _OPEN_DENIES: dict[str, dict[str, object]] = {
     "capabilities.theme_persona": {"capabilities": {"theme_persona": {"enabled": False}}},
     "capabilities.milestones": {"capabilities": {"milestones": {"enabled": False}}},
     "capabilities.decisions_local": {"capabilities": {"decisions_local": {"enabled": False}}},
+    "mcp_servers": {"mcp_servers": {"mode": "deny", "deny": ["npm:any-server"]}},
     "external_access.registry_hosts": {
         "external_access": {"registry_hosts": {"mode": "deny", "deny": ["skills.sh"]}}
     },

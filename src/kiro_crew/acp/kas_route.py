@@ -60,6 +60,10 @@ class KasRoute:
     #: key (``auth.bridge.api_key_waits_on_sign_out``). A sign-in message for that
     #: engine then names the sign-out that lets the key in.
     key_waits: bool = False
+    #: ``KIRO_API_KEY`` is set, but Kiro Crew could not read its settings, so the key
+    #: is not used (``auth.bridge.api_key_off_for_unread_config``). A sign-in message
+    #: for that engine then names the settings file.
+    config_unread: bool = False
 
     @property
     def automatic(self) -> bool:

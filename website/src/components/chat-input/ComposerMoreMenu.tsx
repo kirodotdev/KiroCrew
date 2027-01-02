@@ -43,6 +43,9 @@ export function ComposerMoreMenu({
           <button
             type="button"
             data-testid="composer-more-trigger"
+            // Opens offline too: its rows are local (collapse, the prompt
+            // stash), and Optimize is disabled without the gateway.
+            data-offline-local=""
             className="w-8 h-8 rounded-lg flex items-center justify-center cursor-pointer transition-all bg-transparent border-none shrink-0 text-muted hover:text-text hover:bg-bg-hover data-[state=open]:text-text data-[state=open]:bg-bg-hover"
             aria-label={i18nT('components.chatInput.more_actions')}
             title={i18nT('components.chatInput.more_actions')}
@@ -55,7 +58,7 @@ export function ComposerMoreMenu({
               menu's width and extra inset sit on this plain wrapper. With the
               content's own `p-1` and border, the menu is 260px wide with the
               same 8px inset as before. */}
-          <div className="w-[250px] p-1">
+          <div className="w-[min(250px,calc(100vw-26px))] p-1">
           {collapseMenuRow && (
             <DropdownMenuItem asChild>
               {collapseMenuRow}

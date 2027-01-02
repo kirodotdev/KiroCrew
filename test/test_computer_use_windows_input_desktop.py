@@ -26,7 +26,7 @@ from typing import Any, Callable
 import pytest
 
 from kiro_crew import platform_compat
-from kiro_crew.computer_use import snapshot_windows, windows_desktop, windows_driver
+from kiro_crew.computer_use import effect, snapshot_windows, windows_desktop, windows_driver
 from kiro_crew.computer_use import windows_ffi as ffi
 from kiro_crew.computer_use.types import (
     CLICK_METHOD_ACCESSIBILITY,
@@ -38,6 +38,7 @@ from kiro_crew.computer_use.types import (
     ElementRec,
 )
 from kiro_crew.computer_use.windows_driver import WindowsBackend
+from kiro_crew.testing.clock import ManualClock
 
 #: The handle ``OpenInputDesktop`` returns, and the one ``GetThreadDesktop`` returns.
 _INPUT = 0x10
@@ -265,6 +266,8 @@ class _Typing:
         monkeypatch.setattr(snapshot_windows, "addressed", addressed)
         monkeypatch.setattr(ffi, "set_element_focus", focus)
         monkeypatch.setattr(ffi, "element_has_focus", lambda element: self.held)
+        ManualClock().install(monkeypatch, effect)  # a focus that is not held is waited for
+        monkeypatch.setattr(snapshot_windows, "_secure_for_role", lambda element, role: False)
         monkeypatch.setattr(ffi, "_send", send)
         monkeypatch.setattr(ffi, "dpi_awareness_scope", contextlib.nullcontext)
 
@@ -499,9 +502,7 @@ def pointing(monkeypatch: pytest.MonkeyPatch) -> _Pointing:
 
 
 def _point_target() -> str:
-    answer = WindowsBackend().point_target(
-        _APP, (473.0, 356.0), origin=(0.0, 0.0, 800.0, 600.0), text_limit=40
-    )
+    answer = WindowsBackend().point_target(_APP, (473.0, 356.0), origin=(0.0, 0.0, 800.0, 600.0))
     assert isinstance(answer, str)
     return answer
 

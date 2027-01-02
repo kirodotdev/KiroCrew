@@ -20,6 +20,7 @@ import os
 import pathlib
 import stat
 import sys
+import time
 from ctypes import wintypes
 from pathlib import Path
 from typing import TypeVar
@@ -246,7 +247,12 @@ def is_link_or_junction(path: str | os.PathLike) -> bool:
     checks ``islink`` would treat a junction as a real directory and
     ``rmtree`` THROUGH it, destroying the target's contents. Pair with
     :func:`unlink_link_or_junction` to remove one safely.
+
+    On Windows one ``lstat`` answers both: ``islink`` and ``isjunction`` each open the
+    path, and the link screens ask this about every folder of every path they check.
     """
+    if os.name == "nt" and _ISJUNCTION is getattr(os.path, "isjunction", None):
+        return _one_lstat_link_or_junction(path)
     if os.path.islink(path):
         return True
     if _ISJUNCTION is not None:
@@ -255,6 +261,17 @@ def is_link_or_junction(path: str | os.PathLike) -> bool:
         except (OSError, ValueError):
             return False
     return _is_junction_fallback(path)
+
+
+def _one_lstat_link_or_junction(path: str | os.PathLike) -> bool:
+    """``islink(path) or isjunction(path)`` from one ``lstat``, as each of the two reads it."""
+    try:
+        info = os.lstat(path)
+    except (OSError, ValueError):
+        return False
+    return stat.S_ISLNK(info.st_mode) or (
+        getattr(info, "st_reparse_tag", 0) == _IO_REPARSE_TAG_MOUNT_POINT
+    )
 
 
 def first_linked_ancestor(path: str | os.PathLike) -> str | None:
@@ -717,6 +734,34 @@ class PinnedDirectory:
             _win_unlink_within(self._fd, os.path.join(self._path, name), directory=True)
             return
         os.rmdir(os.path.join(self._path, name))
+
+    def create_file(self, name: str, mode: int = 0o600) -> int:
+        """Create the new file *name* in this directory: a write descriptor.
+
+        Any entry already at the name, a link included, raises ``FileExistsError``. On
+        Windows the name is reached through this directory's NAME, which a junction set
+        in place can redirect while the directory is empty, so the file must really sit
+        in the directory pinned here. One that does not is removed and refused before
+        a byte is written. Release with ``os.close``.
+        """
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+        if IS_POSIX:
+            return os.open(name, flags, mode, dir_fd=self._fd)
+        path = os.path.join(self._path, name)
+        fd = os.open(path, flags, mode)
+        if os.name == "nt":
+            try:
+                _win_check_within(self._fd, fd, path)
+            except BaseException:
+                try:
+                    created = _windows_file_identity(fd)
+                finally:
+                    os.close(fd)
+                if created is not None:
+                    unlink_path_if_identity(path, created, directory=False)
+                raise
+        return fd
 
     def child(self, name: str) -> PinnedDirectory:
         """Pin the child directory *name*, reached through this pin.
@@ -1219,7 +1264,16 @@ def open_file_no_reparse(
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
         if nonblocking:
             flags |= getattr(os, "O_NONBLOCK", 0)
-        return os.open(os.fspath(path), flags)
+        deadline = time.monotonic() + 1
+        while True:
+            try:
+                return os.open(os.fspath(path), flags)
+            except BlockingIOError:
+                from kiro_crew.atomic_write import on_event_loop
+
+                if on_event_loop() or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.001)
 
     fd = _win_open_without_following(path, deny_write=deny_write)
     try:
@@ -1293,6 +1347,7 @@ def win_open_no_reparse(
     links_only: bool = False,
     append: bool = False,
     share_delete: bool = False,
+    deny_write: bool = False,
 ) -> int:  # pragma: no cover
     """Windows: open the object at *path* ITSELF, never through a reparse point.
 
@@ -1315,6 +1370,10 @@ def win_open_no_reparse(
     it on every handle a writer keeps open. It cannot be combined with
     ``directory``.
 
+    ``deny_write`` opens a file for reading and shares reads only: while the descriptor
+    lives an open for writing fails, one from WSL included, and this open fails while
+    anyone has the file open for writing. It cannot be combined with the other modes.
+
     The native handle is transferred to a CRT descriptor only on success; release
     it with ``os.close``.
     """
@@ -1322,6 +1381,8 @@ def win_open_no_reparse(
         raise ValueError("append cannot be combined with directory")
     if share_delete and directory:
         raise ValueError("share_delete cannot be combined with directory")
+    if deny_write and (directory or append or share_delete):
+        raise ValueError("deny_write cannot be combined with another mode")
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
     kernel.CreateFileW.argtypes = [
         wintypes.LPCWSTR,
@@ -1339,9 +1400,11 @@ def win_open_no_reparse(
         desired_access = _WIN_FILE_LIST_DIRECTORY
     elif append:
         desired_access = _WIN_FILE_APPEND_DATA | _WIN_FILE_READ_ATTRIBUTES | _WIN_SYNCHRONIZE
+    elif deny_write:
+        desired_access = _WIN_GENERIC_READ
     else:
         desired_access = _WIN_GENERIC_READ | _WIN_GENERIC_WRITE
-    if directory:
+    if directory or deny_write:
         share_mode = _WIN_FILE_SHARE_READ
     elif share_delete:
         share_mode = _WIN_FILE_SHARE_READ_WRITE | _WIN_FILE_SHARE_DELETE
@@ -1358,7 +1421,7 @@ def win_open_no_reparse(
     )
     if handle is None or handle == wintypes.HANDLE(-1).value:
         raise ctypes.WinError(ctypes.get_last_error())  # type: ignore[attr-defined]
-    if directory:
+    if directory or deny_write:
         fd_flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
     elif append:
         fd_flags = os.O_WRONLY | os.O_APPEND | getattr(os, "O_BINARY", 0)

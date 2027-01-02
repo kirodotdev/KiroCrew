@@ -26,9 +26,9 @@ from typing import Any
 
 import pytest
 
-from kiro_crew.computer_use import effect, lookup_drift
+from kiro_crew.computer_use import effect, lookup_drift, served_call
 from kiro_crew.computer_use import snapshot_windows as S
-from kiro_crew.computer_use import windows_driver
+from kiro_crew.computer_use import stuck_windows, windows_driver
 from kiro_crew.computer_use import windows_ffi as ffi
 from kiro_crew.computer_use.types import (
     READBACK_INCONCLUSIVE,
@@ -86,7 +86,15 @@ class _Node:
     fetch_hr: int = ffi.S_OK
     #: A position read after the first page lands answers E_FAIL.
     unreadable_after: bool = False
+    #: How many position reads after a page still answer the old position. A page sent before
+    #: that counts from the old one, as in a browser. The first *quick* pages are not late.
+    late: int = 0
+    quick: int = 0
+    unread: int = 0
+    coming: "tuple[float | None, float | None]" = (None, None)
     pages: int = 0
+    #: The first page makes it longer: what it was until then is this part of it.
+    was_part: float = 1.0
 
 
 def _scroller(role: str, name: str = "", *, v: float = _NO, h: float = _NO, **kw: Any) -> _Node:
@@ -114,6 +122,8 @@ class _FakeCom:
         #: ``(node name, horizontal amount, vertical amount)`` per ``Scroll``.
         self.scrolled: list[tuple[str, int, int]] = []
         self.pattern_ids: list[int] = []
+        # Frozen, so the walk's ten-second deadline cannot fire on a slow worker.
+        self.clock = ManualClock(monotonic_start=0.0)
 
     def mint(self, kind: str, node: "_Node | None" = None, items: "list[_Node] | None" = None):
         address = self._next
@@ -180,6 +190,10 @@ class _FakeCom:
                     return _E_FAIL
                 vertical = method == "get_CurrentVerticalScrollPercent"
                 args[0]._obj.value = node.v if vertical else node.h
+                if node.unread:
+                    node.unread -= 1
+                    if not node.unread:
+                        node.h, node.v = node.coming
                 return node.read_hr
             elif method == "Scroll":
                 assert node is not None
@@ -187,8 +201,12 @@ class _FakeCom:
                 self.scrolled.append((node.name, args[0], args[1]))
                 if node.pages == node.fail_page:
                     return _E_FAIL
-                node.v = _moved(node.v, args[1], node.step)
-                node.h = _moved(node.h, args[0], node.step)
+                h, v = _moved(node.h, args[0], node.step), _moved(node.v, args[1], node.step)
+                part = node.was_part if node.pages == 1 else 1.0
+                node.coming = (_part(h, part), _part(v, part))
+                node.unread = node.late if node.pages > node.quick else 0
+                if not node.unread:
+                    node.h, node.v = node.coming
             else:
                 raise AssertionError(f"unexpected COM call {interface}::{method}")
             return ffi.S_OK
@@ -210,6 +228,10 @@ def _moved(percent: "float | None", amount: int, step: float) -> "float | None":
     if amount == ffi.ScrollAmount_LargeIncrement:
         return min(100.0, percent + step)
     return max(0.0, percent - step)
+
+
+def _part(percent: "float | None", part: float) -> "float | None":
+    return percent if percent in (None, _NO) else percent * part
 
 
 @pytest.fixture
@@ -235,8 +257,8 @@ def com(monkeypatch) -> _FakeCom:
     monkeypatch.setattr(ffi, "window_bounds", lambda hwnd: (0.0, 0.0, 800.0, 600.0))
     monkeypatch.setattr(ffi, "window_text", lambda hwnd: "Files")
     monkeypatch.setattr(ffi, "create_cache_request", lambda **kwargs: fake.mint("cache"))
-    # Frozen, so the walk's ten-second deadline cannot fire on a slow worker.
-    ManualClock(monotonic_start=0.0).install(monkeypatch, ffi)
+    fake.clock.install(monkeypatch, ffi)
+    fake.clock.install(monkeypatch, effect)
     return fake
 
 
@@ -434,9 +456,121 @@ class TestWhatMoved:
             "scrolls vertically), which is at the bottom (vertical position 100%)"
         )
         assert result.effect == _STAYED
+        assert com.clock.sleeps == (), "it stays there, so there is nothing to wait for"
+
+    @pytest.mark.parametrize(
+        ("step", "late", "text", "fact"),
+        [
+            (25.0, 3, "scrolled element 0 down 1 page(s): vertical position 100% -> 100%", _MOVED),
+            (
+                0.0,
+                0,
+                "sent 1 page(s) down to element 0 (vertical position 100% before and after)",
+                _STAYED,
+            ),
+        ],
+        ids=["a page with a little left", "the file list of Explorer at its bottom"],
+    )
+    def test_just_short_of_the_end_is_not_the_end(
+        self, com, monkeypatch, step: float, late: int, text: str, fact: EffectFact
+    ) -> None:
+        """Both print as 100%, and only time tells whether something is left to scroll."""
+        _window(com, monkeypatch, _scroller("Document", "Page", v=99.98, step=step, late=late))
+        result = _scroll(com, "Page")
+        assert result.ok, result.text
+        assert (result.text, result.effect) == (text, fact)
+        assert sum(com.clock.sleeps) == pytest.approx(
+            effect.LATE_POLL_SECS * late or effect.LATE_SECS
+        )
+
+    def test_a_page_that_moves_after_it_said_yes_is_read_until_it_has(
+        self, com, monkeypatch
+    ) -> None:
+        """A browser scrolls in the page's own process, once ``Scroll`` has answered."""
+        _window(com, monkeypatch, _scroller("Document", "Page", v=0.0, late=3))
+        result = _scroll(com, "Page")
+        assert result.ok, result.text
+        assert result.text == "scrolled element 0 down 1 page(s): vertical position 0% -> 25%"
+        assert result.effect == _MOVED
+        assert com.clock.sleeps == (effect.LATE_POLL_SECS,) * 3
+
+    @pytest.mark.parametrize(
+        ("direction", "start", "end"),
+        [("down", 0.0, 80.0), ("up", 100.0, 20.0), ("right", 0.0, 80.0), ("left", 100.0, 20.0)],
+    )
+    def test_the_next_page_goes_out_when_the_one_before_has_arrived(
+        self, com, monkeypatch, direction: str, start: float, end: float
+    ) -> None:
+        """A browser counts a page from where it was, so of twenty sent at once one is left."""
+        upright = direction in ("up", "down")
+        page = _scroller("Document", "Page", step=4.0, late=3)
+        page.v, page.h = (start, 30.0) if upright else (30.0, start)
+        _window(com, monkeypatch, page)
+        result = _scroll(com, "Page", direction, 20)
+        assert result.ok, result.text
+        axis = "vertical" if upright else "horizontal"
+        assert result.text == (
+            f"scrolled element 0 {direction} 20 page(s): {axis} position {start:g}% -> {end:g}%"
+        )
+        assert result.effect == _MOVED
+        assert com.clock.sleeps == (effect.LATE_POLL_SECS,) * 3 * 20
+
+    def test_a_page_that_is_there_at_once_says_nothing_of_the_next(self, com, monkeypatch) -> None:
+        """The first page after a while can be that fast in a browser."""
+        page = _scroller("Document", "Page", v=0.0, step=4.0, late=3, quick=1)
+        _window(com, monkeypatch, page)
+        result = _scroll(com, "Page", "down", 5)
+        assert result.ok, result.text
+        assert result.text == "scrolled element 0 down 5 page(s): vertical position 0% -> 20%"
+
+    def test_a_page_that_gets_longer_meanwhile_is_scrolled_on(self, com, monkeypatch) -> None:
+        """One that loads more when its end comes near then reads a smaller position."""
+        page = _scroller("Document", "Page", v=60.0, step=10.0, late=3, was_part=0.5)
+        _window(com, monkeypatch, page)
+        result = _scroll(com, "Page", "down", 5)
+        assert result.ok, result.text
+        assert result.text == "scrolled element 0 down 5 page(s): vertical position 60% -> 75%"
+
+    def test_the_rest_is_not_sent_once_the_end_is_reached(self, com, monkeypatch) -> None:
+        _window(com, monkeypatch, _scroller("Document", "Page", v=80.0, late=3))
+        result = _scroll(com, "Page", "down", 20)
+        assert result.ok, result.text
+        assert result.text == (
+            "scrolled element 0 down 1 of 20 page(s): vertical position 80% -> 100%"
+        )
+        assert result.effect == _MOVED
+        assert len(com.scrolled) == 1
+        assert com.clock.sleeps == (effect.LATE_POLL_SECS,) * 3
+
+    def test_a_long_scroll_keeps_no_other_call_out_of_the_window(self, com, monkeypatch) -> None:
+        """The window answers all the while, so it is not one that is stuck."""
+        com.clock.install(monkeypatch, stuck_windows)
+        _window(com, monkeypatch, _scroller("Document", "Page", v=0.0, step=4.0, late=25))
+        position = ffi.scroll_percent
+
+        def read_meanwhile(*args: Any, **kwargs: Any) -> Any:
+            assert S.build_snapshot(_APP, SnapshotRequest()).elements
+            return position(*args, **kwargs)
+
+        monkeypatch.setattr(ffi, "scroll_percent", read_meanwhile)
+        result = _scroll(com, "Page", "down", 20)
+        assert result.ok, result.text
+        assert result.text == "scrolled element 0 down 20 page(s): vertical position 0% -> 80%"
+        assert sum(com.clock.sleeps) == pytest.approx(2 * stuck_windows.STUCK_AFTER_SECS)
+
+    @pytest.mark.parametrize("late", [3, 0], ids=["while it arrives", "after one that was fast"])
+    def test_no_page_goes_out_after_a_stop(self, com, monkeypatch, late: int) -> None:
+        _window(com, monkeypatch, _scroller("Document", "Page", v=0.0, late=late))
+        rec = _rec("Page")
+        call = served_call.ServedCall(refusal=lambda: "stopped" if com.scrolled else None)
+        with served_call.serving(call):
+            result = WindowsBackend().scroll(_APP, rec, "down", 3)
+        assert (result.ok, result.text) == (False, "stopped")
+        assert len(com.scrolled) == 1, "a page was sent after the stop"
+        assert com.leaked() == [] and com.faults == []
 
     def test_an_unchanged_percent_short_of_the_end_is_unchanged(self, com, monkeypatch) -> None:
-        """A provider that accepts the page and ignores it."""
+        """A provider that accepts the page and ignores it. It is waited for once."""
         _window(com, monkeypatch, _scroller("Edit", "Body", v=40.0, step=0.0))
         result = _scroll(com, "Body", "up", 2)
         assert result.ok, result.text
@@ -444,6 +578,7 @@ class TestWhatMoved:
             "sent 2 page(s) up to element 0 (vertical position 40% before and after)"
         )
         assert result.effect == _STAYED
+        assert sum(com.clock.sleeps) == pytest.approx(effect.LATE_SECS), "the wait has an end"
 
     def test_a_multi_page_scroll_stops_at_the_first_failure(self, com, monkeypatch) -> None:
         _window(com, monkeypatch, _scroller("Edit", "Body", v=0.0, fail_page=2))
@@ -455,6 +590,7 @@ class TestWhatMoved:
             "Page 2 failed (0x80004005), so the rest were not sent"
         )
         assert result.effect == _MOVED
+        assert com.clock.sleeps == (), "the page before it has arrived"
 
     def test_a_failed_first_page_refuses(self, com, monkeypatch) -> None:
         _window(com, monkeypatch, _scroller("Edit", "Body", v=0.0, fail_page=1))

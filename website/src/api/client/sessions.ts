@@ -213,6 +213,11 @@ export function createSessionsEndpoints({ get, post, del, j, jfetch: fetch, send
     sessionMeta: (key: string) => fetch('/api/sessions/' + encodeURIComponent(key) + '/meta')
       .then(r => (r.status === 404 ? null : j(r))) as Promise<{ key: string; title?: string } | null>,
     deleteSession: (key: string) => del('/api/sessions/' + encodeURIComponent(key)).then(j),
+    // The person's delete of a chat an app's page asked for: the gateway holds it to the
+    // app's `permissions.chatLaunch`. A chat that is already gone is no failure.
+    deleteAppChat: (key: string, app: string) =>
+      del('/api/sessions/' + encodeURIComponent(key) + '?app_launch=' + encodeURIComponent(app))
+        .then(r => (r.status === 404 ? null : j(r))),
     // Deleting every session cannot be undone; the caller's own dialog confirmed it.
     clearSessions: (userOnly = false) =>
       del('/api/sessions' + (userOnly ? '?user_only=1' : ''), undefined, undefined, CONFIRM_IRREVERSIBLE_HEADER).then(j),
@@ -229,8 +234,8 @@ export function createSessionsEndpoints({ get, post, del, j, jfetch: fetch, send
      * `/api/work-ledger/` because that list matches by PREFIX, so a sub-path would
      * silently inherit MCP-only auth and 403 every call from here.
      */
-    crewBoard: (conductor: string) =>
-      get(`/api/crew-board?conductor=${encodeURIComponent(conductor)}`).then(jCrewBoard) as Promise<WorkBoardResponse>,
+    crewBoard: (conductor: string, signal?: AbortSignal) =>
+      get(`/api/crew-board?conductor=${encodeURIComponent(conductor)}`, undefined, signal).then(jCrewBoard) as Promise<WorkBoardResponse>,
     /**
      * Act on one ORPHANED item. The worker session key is never sent and never
      * returned: the server resolves it from the store, which is what lets this call
@@ -244,8 +249,8 @@ export function createSessionsEndpoints({ get, post, del, j, jfetch: fetch, send
         .then(j) as Promise<CrewBoardActionResult>,
     /** The worker guidance files one conductor chat is offered, read-only
      *  (`worker_guidance.py`; 404 `guidance_off_in_lts` in the LTS edition). */
-    workerGuidance: (conductor: string) =>
-      get(`/api/crew-board/guidance?conductor=${encodeURIComponent(conductor)}`).then(j) as Promise<WorkerGuidanceState>,
+    workerGuidance: (conductor: string, signal?: AbortSignal) =>
+      get(`/api/crew-board/guidance?conductor=${encodeURIComponent(conductor)}`, undefined, signal).then(j) as Promise<WorkerGuidanceState>,
   }
 
   return { runtimes, history, historyDetail, crewBoard }

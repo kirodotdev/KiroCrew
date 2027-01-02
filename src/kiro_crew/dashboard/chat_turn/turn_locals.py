@@ -54,6 +54,8 @@ if TYPE_CHECKING:
     from kiro_crew.execution_context import ExecutionContext
     from kiro_crew.repeat_loop import RepeatLoopTracker
     from kiro_crew.security import StreamRedactor
+    from kiro_crew.shared_crew.turn_sender import Senders
+    from kiro_crew.shell_parse_hint import ShellParseHint
     from kiro_crew.start_priority import StartPriority
 
 
@@ -87,6 +89,9 @@ class _ChatTurn:
     # prompt): the only text of the turn that goes out as the person's
     # (``prompt_assembly._context_but_typed_words``). ``None`` otherwise.
     _mention_typed_words: "str | None"
+    #: What the person typed, in a turn whose prompt the check of Approve for me does not read
+    #: to its end (a chat's first one); ``None`` in any other (``typed_commands.check_allows``).
+    _typed_for_check: "str | None"
     # The one user segment a retry, Resume or Regenerate of an API request carries
     # (``queue_drain`` from the queue entry, ``chat_regenerate`` from the request's
     # row): its text is a plain string, and this is what ``_turn_dispatch_prep``
@@ -120,6 +125,8 @@ class _ChatTurn:
     _directive_channel_origin: "bool"
     _directive_source_channels: "tuple[str, ...]"
     _directive_owner_origin: "bool"
+    _directive_teammate_origin: "Senders"
+    _directive_rests_on: "Senders"
     _commands_off: "bool"
     _expansions_off: "bool"
     _recovery_echo_owed: "bool"
@@ -127,20 +134,29 @@ class _ChatTurn:
     _from_composer: "bool"
     # A refusal of this turn already carries a cron fork offer (``cron_fork_offer``).
     _cron_fork_offered: "bool"
+    # Text that is not the person's was steered in (``guide_turn_origin.note_other_voice``).
+    _other_voice_steered: "bool"
     _prompt_on_channel: "bool"
     _mirror_reply_only: "bool"
     _goal_checkin: "bool"
+    # A job's wake Kiro Crew starts itself (``_run_chat``'s ``_job_wake``).
+    _job_wake: "bool"
     _slack_voice: "tuple[str, str, bool] | None"
     _turn_actor: "str"
     _sound_automation: "bool | None"
     # A peer's live send's resolved caller slot key (``_run_chat``'s ``_live_sender_key``).
     _live_sender_key: "str"
+    # The ``(server, bot, conversation)`` the turn's channel message came from: a text
+    # reply into it goes without asking (``channel_host.reply_grant``). One or none.
+    _channel_replies: "set[tuple[str, str, str]]"
     # That key when it vouched as the turn opened, else empty: what a retry carries on,
     # so Trust picked on the creator meanwhile does not speak for this turn's text.
     _vouched_sender: "str"
     # The one its cards' late answers are for (``approval_opener.opener_of``), empty until asked.
     _approval_opener: "str"
     _outside_text: "bool"
+    # A listed channel sender's own turn, or a wake-up it set (``_run_chat``'s ``_listed_sender``).
+    _listed_sender: "bool"
     regenerate_hint: "str"
     _on_consumed: "Callable[[bool], None] | None"
     _on_irreversibly_consumed: "Callable[[], Awaitable[None] | None] | None"
@@ -178,6 +194,11 @@ class _ChatTurn:
     # it names. The guest's next turn runs on this session, or resumes it, and reads what is in
     # it, so the message goes in without what the owner keeps beside the chat. Set at admission.
     _guest_session: "bool"
+    # Others read this session: the guest above, or a group whose one session answers every
+    # member (``is_shared_session_key``). The message goes in on the minimal build, as the channel's
+    # own does, without folder, board, persona or hook output. A group's agent has its tools, so
+    # its session still takes what was put into this very chat. Set at admission.
+    _shared_session: "bool"
     # This attempt sent its hooks' agentSpawn output (a first prompt) or took the kept-copy
     # arm (``turn_dispatch_gates``). Set in __init__ so every exit can read it.
     _agent_spawn_context_sent: "bool"
@@ -196,6 +217,8 @@ class _ChatTurn:
     _call_yeses: "dict[str, list[tuple[str, LateAnswer]]]"
     #: Set as the turn ends: a card it left open tells no later turn by a steer.
     _over: bool
+    #: Nothing of the turn is saved to memory (``external_turns.turn_saves_nothing``).
+    _saves_nothing: bool
     _builtin_identity_trusted: "bool"
     _child_lf_warning: "str"
     _compact_after_turn_noticed: "bool"
@@ -227,6 +250,9 @@ class _ChatTurn:
     _declined_grant_notices: "dict[str, str]"
     _deferred_cut_text: "str"
     died_notice: "_TurnDiedNote | None"
+    _gave_up: "bool"
+    # A job's turn whose engine died: ``failed_job_turns`` starts the turn that goes on.
+    _job_turn_cut: "bool"
     _deferred_options_expiry: "bool"
     _deny_override: "DenyOverrideOffer | None"
     # The web term an organisation's ``ask`` rule names for this request, or ""
@@ -244,6 +270,9 @@ class _ChatTurn:
     _session_kinds: "tuple[str, ...]"
     # A held Bot limit covers this request (``mate_held_rules``); set with ``_web_ask``.
     _bot_limit_held: "bool"
+    # Which rule kept the chat's live Trust or YOLO off this request, for its card, or
+    # ""; set with ``_deny_override``.
+    _mode_set_aside: "str"
     _dir_consumed_out: "dict[str, str]"
     _dispatch_lock: "Lock"
     _dispatch_lock_held: "bool"
@@ -259,12 +288,27 @@ class _ChatTurn:
     _had_empty_response_verdict: "bool"
     _held_after_terminal: "list[Any]"
     _echo_held: "list[tuple[Any, bool]]"
+    # Proven compaction notices (``AcpEvent.notice_proven``) held until their
+    # compaction reports its end, the first and the latest, and whether the
+    # latest compaction has.
+    _notices_held: "list[Any]"
+    _compaction_end_seen: "bool"
+    # Whether non-notice model text streamed since the prompt or the last steer it
+    # took in (the adapter's next turn). A result-only replay is possible only while
+    # this is false.
+    _model_text_streamed: "bool"
+    # The first of them the output after it dropped, kept until a compaction's
+    # end: a turn that ends with none, or the next compaction's start, shows it
+    # (``_settle_held_notices``).
+    _notice_dropped: "LLMEvent | None"
     _held_runs: "list[tuple[dict[str, Any], str, int | None, int]]"
     # Harness notice rows ``(content, meta)`` held while a text segment is open,
     # appended by ``_finish_harness_notices``. Set in __init__ so every exit can read it.
     _held_harness_notices: "list[tuple[str, dict[str, Any] | None]]"
     # Rows refused at ``session_events.MAX_HELD_HARNESS_NOTICES``, said at release.
     _held_harness_notices_dropped: "int"
+    # Causes of the engine waits this turn already showed (``_on_engine_wait``).
+    _engine_waits_shown: "set[str]"
     _incoming_message: "str"
     _interrupted_turn_preamble: "str"
     _irreversible_consumption_reported: "bool"
@@ -337,6 +381,10 @@ class _ChatTurn:
     # open segment before the next text. The number is how many chunks of
     # ``_echo_held`` came before the steer; ``None`` when no cut is owed.
     _steer_break_owed: "int | None"
+    # The turn read a notice about side work (``AcpEvent.side_notice``), so the text of the
+    # open segment is a whole answer. The flush that saves it next (``_cut_segment``, or a
+    # compaction's) marks its row and clears this; new text clears it (``_on_text_chunk``).
+    _answer_before_notice: "bool"
     # This attempt ran its UserPromptSubmit fire (``turn_dispatch_gates``). Set in
     # __init__ so a turn that dies before the fire reads False.
     _prompt_hooks_fired: "bool"
@@ -359,12 +407,22 @@ class _ChatTurn:
     _recovering_infra: "bool"
     _recovering_promise: "bool"
     _queued_own_recovery: "bool"
+    _queued_recovery: "tuple[dict[str, Any], _TurnDiedNote | None] | None"
+    # The turn is a capped ``/v1/responses`` request's own (``turn_credit_cap.counts``).
+    _counts_to_cap: "bool"
+    # The row ``turn_marker.land_turn_end`` marked as this turn's end, until the
+    # turn queues its own continuation.
+    _landed_end_row: "dict[str, Any] | None"
     _recovering_provider_artifact: "bool"
     # Another sender's words were put in front of this turn's prompt (a history
     # replay, a stopped turn's request, an interrupted request, queued notes or merge
     # cards) or reached it while it ran, so the turn does not report as a sub-agent
-    # run's agent (``queue_drain.turn_reported_agent``).
+    # run's agent (``queue_report.turn_reported_agent``).
     _carries_others_words: "bool"
+    # The slot's ``_desktop_run`` that this turn's prompt carries.
+    _desktop_run_told: "tuple[dict[str, Any], ...]"
+    # The desktop panel's ask that this turn's words are of, and the run they started.
+    _desktop_began: "tuple[Any, Any] | None"
     _recovery_turn_id: "str"
     _refusal_notices: "list[str]"
     _refusal_notices_settled: "int"
@@ -379,6 +437,8 @@ class _ChatTurn:
     # its text and the slot's raw copy, until a model writes text after the hop.
     _refused_segment: "tuple[str, str | None, Any, dict[str, str]] | None"
     _repeat_loop: "RepeatLoopTracker"
+    # The once-per-turn hint for a shell command KAS could not parse (shell_parse_hint).
+    _shell_parse_hint: "ShellParseHint"
     _replay_accepted_this_turn: "bool"
     _replay_admitted_incarnation: "object"
     _replay_pending: "bool"
@@ -425,6 +485,12 @@ class _ChatTurn:
     _tcid_collapsed: "set[str]"
     _tcid_first_source: "dict[str, str]"
     _terminal_directive_applied: "bool"
+    _held_quiet_calls: "dict[str, list[LLMEvent]]"
+    _quiet_repeat: "bool"
+    # The text chunks since the turn read a background job's notice after its quiet end,
+    # None when it read none. A reply or a tool call takes the quiet end back
+    # (``leave_quiet_end``).
+    _held_after_job_notice: "list[Any] | None"
     _terminal_directive_kind: "str"
     _terminal_directive_refused: "bool"
     _terminal_directive_text: "str"
@@ -480,6 +546,9 @@ class _ChatTurn:
     _turn_tool_identities: "list[tuple[str, str, str, bool]]"
     _turn_usage_noted: "bool"
     _turn_usage_persisted: "bool"
+    _app_turn_counted: "bool"
+    _app_turn_pending: "str"
+    _app_turn_replayed: "bool"
     _user_authority_text: "str"
     # A consumed user steer was dropped from ``_user_authority_text`` by its size
     # bound, so a capacity request or count it carried is not there to read. The
@@ -513,11 +582,17 @@ class _ChatTurn:
     label: "str"
     memory_store: "str | None"
     needs_conversation_discard: "bool"
+    #: (slot, session) Stop counts read before an overflow compaction.
+    _overflow_stop_gens: "tuple[int, int]"
+    #: Native session whose images are taken out once its process is down.
+    strip_images_sid: "str"
     needs_session_reset: "bool"
     owner_agent: "str"
     owner_app: "str"
     private_member: "str"
     prompt_expanded: "bool"
+    #: A `$skill` in the message put a skill's text in this prompt.
+    skill_expanded: "bool"
     provider_name: "str"
     registered_slot: "_ChatSlot | None"
     resumed: "bool"
@@ -565,6 +640,8 @@ class _ChatTurn:
         _directive_channel_origin: "bool",
         _directive_owner_origin: "bool",
         _directive_source_channels: "tuple[str, ...]" = (),
+        _directive_teammate_origin: "Senders" = (),
+        _directive_rests_on: "Senders" = (),
         _commands_off: "bool",
         _expansions_off: "bool",
         _recovery_echo_owed: "bool",
@@ -573,12 +650,15 @@ class _ChatTurn:
         _prompt_on_channel: "bool" = False,
         _mirror_reply_only: "bool" = False,
         _goal_checkin: "bool" = False,
+        _job_wake: "bool" = False,
         _slack_voice: "tuple[str, str, bool] | None" = None,
         _turn_actor: "str",
         _sound_automation: "bool | None",
         _live_sender_key: "str" = "",
+        _channel_replies: "frozenset[tuple[str, str, str]]" = frozenset(),
         _approval_opener: "str" = "",
         _outside_text: "bool" = False,
+        _listed_sender: "bool" = False,
         regenerate_hint: "str",
         _on_consumed: "Callable[[bool], None] | None",
         _on_irreversibly_consumed: "Callable[[], Awaitable[None] | None] | None",
@@ -599,6 +679,7 @@ class _ChatTurn:
         self._synthetic_payload = _synthetic_payload
         self._text_injected = _text_injected
         self._mention_typed_words = _typed_beside_mention
+        self._typed_for_check = None
         self._carried_user_segment = _carried_user_segment
         self._replay = _replay
         self._synthetic_recovery_turn = _synthetic_recovery_turn
@@ -622,22 +703,28 @@ class _ChatTurn:
         self._directive_channel_origin = _directive_channel_origin
         self._directive_source_channels = tuple(_directive_source_channels)
         self._directive_owner_origin = _directive_owner_origin
+        self._directive_teammate_origin = _directive_teammate_origin
+        self._directive_rests_on = _directive_rests_on
         self._commands_off = _commands_off
         self._expansions_off = _expansions_off
         self._recovery_echo_owed = _recovery_echo_owed
         self._card_origin = _card_origin
         self._from_composer = _from_composer
         self._cron_fork_offered = False
+        self._other_voice_steered = False
         self._prompt_on_channel = _prompt_on_channel
         self._mirror_reply_only = _mirror_reply_only
         self._goal_checkin = _goal_checkin
+        self._job_wake = _job_wake
         self._slack_voice = _slack_voice
         self._turn_actor = _turn_actor
         self._sound_automation = _sound_automation
         self._live_sender_key = _live_sender_key
+        self._channel_replies = set(_channel_replies)
         self._approval_opener = _approval_opener
         self._vouched_sender = ""
         self._outside_text = _outside_text
+        self._listed_sender = _listed_sender
         self.regenerate_hint = regenerate_hint
         self._on_consumed = _on_consumed
         self._on_irreversibly_consumed = _on_irreversibly_consumed
@@ -645,10 +732,13 @@ class _ChatTurn:
         self._current_message = _current_message
         self._agent_started = _agent_started
         self._event_stream = None
+        self._held_quiet_calls = {}
+        self._quiet_repeat = False
         self._agent_cancel_owed = False
         self._prompt_hooks_fired = False
         self._agent_spawn_context_sent = False
         self._guest_session = False
+        self._shared_session = False
         self._applied_turn_effort = ""
         self._agent_cancel_event = None
         # No admission reservation until the context-builder branch opens one.
@@ -659,15 +749,25 @@ class _ChatTurn:
         self._drained_subagent_notices = []
         self._held_harness_notices = []
         self._held_harness_notices_dropped = 0
+        self._engine_waits_shown = set()
         self._first_event = _FirstVisibleClock(None)
         self._first_event_wait = None
         # Text chunks held while the open segment could still be the backend's
         # alternation placeholder, with each one's ``released`` flag: dropped or
         # replayed by ``stream_chunks._settle_echo_hold`` at the segment's end.
         self._echo_held = []
+        self._notices_held = []
+        self._compaction_end_seen = False
+        self._model_text_streamed = False
+        self._notice_dropped = None
         self._refused_segment = None
         self._queued_entries = _queued_entries
         self._carries_others_words = False
+        # Read when the turn settles, also after a failure before the entry bound them.
+        self._current_replay_message = _current_message
+        self._interrupted_turn_preamble = ""
+        self._desktop_run_told = ()
+        self._desktop_began = None
         self._router_marker = _router_marker
         self._message_is_typed = _message_is_typed
         self._approval_deferred = False
@@ -675,6 +775,7 @@ class _ChatTurn:
         self._card_waited = None
         self._call_yeses = {}
         self._over = False
+        self._saves_nothing = False
 
     @property
     def assistant_text(self) -> str:
@@ -703,6 +804,19 @@ class _ChatTurn:
         """Extend the open segment by *chunk* without copying what it already holds."""
         if chunk:
             self._assistant_parts.append(chunk)
+
+    def leave_quiet_end(self) -> None:
+        """Take back the turn's quiet end when a job notice read after it gets output.
+
+        With no output after the notice the quiet end stands: the model read the
+        notice and ended quietly again. A later quiet end counts anew.
+        """
+        if self._held_after_job_notice is None:
+            return
+        self._held_after_job_notice = None
+        self._terminal_directive_applied = False
+        self._terminal_directive_kind = ""
+        self._terminal_directive_text = ""
 
     @property
     def has_assistant_text(self) -> bool:

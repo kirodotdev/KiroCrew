@@ -24,6 +24,9 @@ def _darwin_without_trust(_floor_monkeypatch):
     mp.setattr(_ssl_compat, "_TRUSTSTORE_INJECTED", False)
     mp.setattr(_ssl_compat, "_TRUSTSTORE_FAILURE", None)
     mp.setattr(_ssl_compat, "_TRUSTSTORE_CONTEXT_BUILT", None)
+    # truststore's own injection, whatever this worker has loaded: the shortcut writes
+    # ``ssl.SSLContext`` and never calls the ``inject_into_ssl`` these tests make fail.
+    mp.setattr(_ssl_compat, "_requests_keeps_a_context", lambda: True)
     forget_env_at_teardown(mp, "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", _SSL_MARKER)
     mp.delenv("SSL_CERT_FILE", raising=False)
     mp.delenv("REQUESTS_CA_BUNDLE", raising=False)

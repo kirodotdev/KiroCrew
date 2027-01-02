@@ -1,7 +1,7 @@
 /** The gateway refuses a field with a `code`; the form says which field in the
  *  dashboard's language, with the gateway's text under it. */
 
-import { cleanup, screen } from '@testing-library/react'
+import { cleanup, fireEvent, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import i18next from 'i18next'
 
@@ -29,6 +29,8 @@ const save = async (job?: CronJob) => {
   renderWithProviders(
     <JobForm layout="vertical" agents={[]} defaultAgent="" onSaved={() => {}} onSubmitError={onSubmitError} job={job} prefill={{ name: 'a', message: 'm', schedMode: 'weekly', weekDays: [1] } as never} />,
   )
+  // An edit that moves nothing sends no request, so one field is changed first.
+  if (job) fireEvent.change(document.getElementById('jobform-time-limit')!, { target: { value: '45' } })
   await userEvent.click(screen.getByRole('button', { name: job ? 'Speichern' : 'Erstellen' }))
   return onSubmitError
 }

@@ -26,8 +26,10 @@ import os
 import threading
 from collections.abc import Callable
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import IO, TYPE_CHECKING, Literal, NamedTuple
 
+from kiro_crew import history_patience, history_state_line
 from kiro_crew.history_search_query import logger, tiered_first_hit
 from kiro_crew.mrkdwn_title import (
     is_slack_session_key,
@@ -118,7 +120,8 @@ class ListingRow(NamedTuple):
     """What :func:`listing_row` read from one transcript.
 
     ``status`` is ``"row"`` with a ``row``, or ``"gone"`` (absent), ``"unreadable"``
-    (stat failed) or ``"link"`` (a handoff alias, never listed) with ``row`` None.
+    (stat failed, or the file gives no answer) or ``"link"`` (a handoff alias, never
+    listed) with ``row`` None.
     ``volatile`` is True when a read failed with an I/O error, which the next listing
     retries, so a caller that keeps rows must not keep this one past the next
     listing. ``reusable`` is False when any read raised, a metadata line that does
@@ -127,6 +130,11 @@ class ListingRow(NamedTuple):
     what :meth:`ConversationLog.has_messages` answers for the file this row was read
     from, when the reads that titled the row settled it, else None: a row titled by
     its metadata, a head of 21 lines holding only metadata, or a failed read.
+    ``tab_id`` is the tab the metadata line names, ``""`` for none, and None when that
+    line is empty or was not read: the row's memory mode is then a default, not a fact.
+    ``unsearched`` is True while the row leaves the chat's state out, because its file was
+    not searched for it yet (``history_state_line.Unsearched``). Such a row is not reusable,
+    and whoever keeps it reads it again later and never saves it.
     """
 
     status: str
@@ -135,6 +143,8 @@ class ListingRow(NamedTuple):
     stat: os.stat_result | None
     has_messages: bool | None
     reusable: bool
+    tab_id: str | None = None
+    unsearched: bool = False
 
 
 def _project_crew_fields(meta: dict, line: dict) -> None:
@@ -207,6 +217,8 @@ def _apply_metadata(meta: dict, line: dict, key: str) -> None:
         meta["mode"] = line["mode"]
     if line.get("folder_id"):
         meta["folder_id"] = line["folder_id"]
+    if line.get("pinned"):
+        meta["pinned"] = True
     if line.get("closed"):
         closed_at = _epoch_seconds(line.get("closed_at"))
         if closed_at is not None:
@@ -220,12 +232,18 @@ def _apply_metadata(meta: dict, line: dict, key: str) -> None:
         meta["other_participants"] = others
 
 
-def _parse_metadata_line(meta: dict, first_line: str, key: str) -> dict | None:
-    """Apply metadata line *first_line* to *meta*; the ``_meta_cache`` value, else None; may raise."""
+def _parse_metadata_line(
+    meta: dict, first_line: str, key: str, handle: IO[str], path: str
+) -> dict | None:
+    """Apply metadata line *first_line* to *meta*; the ``_meta_cache`` value, else None; may raise.
+
+    *handle* is the open transcript *path*, for the state that a later line can hold.
+    """
     if not first_line:
         return None
     d = json.loads(first_line)
     if d.get("_type") == "metadata":
+        d = history_state_line.overlay_later(d, handle, Path(path))
         _apply_metadata(meta, d, key)
         return d
     if isinstance(d, dict):
@@ -357,7 +375,13 @@ def listing_row(
     cached_meta = log._meta_cache.get(key)
     # The metadata line the title came from, read for its ``title_origin``.
     title_line: dict = {}
-    if cached_meta and cached_meta[0] == identity and cached_meta[1] == log._cache_gen(key):
+    line_read = True
+    if (
+        cached_meta
+        and cached_meta[0] == identity
+        and cached_meta[1] == log._cache_gen(key)
+        and not history_state_line.may_find(cached_meta[2], path)
+    ):
         _apply_metadata(meta, cached_meta[2], key)
         title_line = cached_meta[2]
     else:
@@ -365,9 +389,11 @@ def listing_row(
         # cache answers, the head from the same open handle.
         fill: dict | None = None
         try:
-            with open(path, encoding="utf-8") as f:
+            with history_patience.asked(path) as ask, open(path, encoding="utf-8") as f:
                 try:
-                    fill = _parse_metadata_line(meta, f.readline().strip(), key)
+                    first = f.readline().strip()
+                    ask.heard_from(f)  # the search for a state line may be long
+                    fill = _parse_metadata_line(meta, first, key, f, path)
                     # The metadata line the title came from, read for its ``title_origin``.
                     title_line = fill or {}
                 except Exception as exc:
@@ -387,6 +413,10 @@ def listing_row(
         except FileNotFoundError:
             # Gone since its stat: skipped as the stat above skips a missing file.
             return ListingRow("gone", None, False, None, None, True)
+        except history_patience.NoAnswer:
+            # Not listed under a made-up title: a pass that met the silence itself
+            # (``read_each``) has no row for it either.
+            return ListingRow("unreadable", None, False, None, None, True)
         except Exception as exc:
             # Any failure keeps the scan's listing out of its memo. Only an I/O error
             # is retried by the next indexed listing: a line that does not parse reads
@@ -396,6 +426,7 @@ def listing_row(
             volatile = volatile or isinstance(exc, OSError)
             if isinstance(exc, OSError):
                 _warn_unreadable_session_file(path, exc, failed="read")
+        line_read = fill is not None
     meta.setdefault("memory_mode", "persistent")
     if (
         "title" in meta
@@ -449,4 +480,8 @@ def listing_row(
             meta["title"] = title
     if "title" not in meta:
         meta["title"] = key
-    return ListingRow("row", meta, volatile, stat, has_messages, reusable)
+    tab = title_line.get("tab_id")
+    tab_id = (tab if isinstance(tab, str) else "") if line_read else None
+    unsearched = isinstance(title_line, history_state_line.Unsearched)
+    reusable = reusable and not unsearched
+    return ListingRow("row", meta, volatile, stat, has_messages, reusable, tab_id, unsearched)

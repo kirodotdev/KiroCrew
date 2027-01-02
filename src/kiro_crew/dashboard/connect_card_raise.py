@@ -21,11 +21,17 @@ dead (:func:`grant_needs_auth`).
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import functools
 import logging
 import threading
-from typing import Any
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, TypeVar
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 #: Appended to the proxy's refusal text when a card is in the chat.
 CARD_SHOWN_LINE = "A Connect card is shown to the user."
@@ -35,13 +41,54 @@ _REASON_DEAD = "A {slug} tool call was refused. The saved sign-in no longer work
 _REASON_ABSENT = "A {slug} tool call was refused. No sign-in is saved for it."
 
 _dead_lock = threading.Lock()
-#: Registry slug -> vault revision of the grant the proxy found dead, kept in
-#: gateway memory only.
-#: shortcut: a gateway restart forgets it, so until the next refused call the card
-#: reads that grant as connected; persist it if reports show that case.
+#: Grant key -> vault revision of the grant the proxy found dead. Also saved in
+#: :func:`_marks_dir`, so a gateway restart keeps the mark; this copy still holds
+#: one the disk refused.
 _dead: dict[str, str] = {}
 #: ``(slot key, slug)`` -> the lock one raise for that chat and provider holds.
 _raise_locks: dict[tuple[str, str], asyncio.Lock] = {}
+
+
+def _marks_dir() -> Path:
+    """Where the marks outlive the gateway process, one empty file each.
+
+    The name holds the grant key and the refused vault revision, never a token. A
+    mark is only ever added or removed whole, so gateways that share the data home
+    never write over, or clean up, a newer mark of each other's.
+    """
+    from kiro_crew.config.loader import data_home
+
+    return data_home() / "connections" / "refused-grants"
+
+
+def _saved_marks(slug: str) -> set[str]:
+    """The revisions the disk marks refused for *slug*, by any gateway. Blocking."""
+    try:
+        return {path.name.removeprefix(f"{slug}.") for path in _marks_dir().glob(f"{slug}.*")}
+    except OSError:
+        return set()
+
+
+def _marks_of(slug: str) -> set[str]:
+    """Every revision marked refused for *slug*; one not stored now says nothing. Blocking."""
+    return _saved_marks(slug) | ({_dead[slug]} if slug in _dead else set())
+
+
+def any_marked() -> bool:
+    """Whether any grant is marked refused, so a listing can skip the per-row reads. Blocking."""
+    try:
+        return bool(_dead) or any(_marks_dir().iterdir())
+    except OSError:
+        return False
+
+
+def _save_mark(slug: str, revision: str) -> None:
+    """Save the mark. Blocking. Never raises: unsaved, it lasts as long as the process."""
+    try:
+        _marks_dir().mkdir(parents=True, exist_ok=True)
+        (_marks_dir() / f"{slug}.{revision}").touch(mode=0o600)
+    except OSError:
+        logger.warning("could not save the refused mark of the %s sign-in", slug, exc_info=True)
 
 
 def grant_revision(slug: str) -> str | None:
@@ -54,19 +101,82 @@ def grant_revision(slug: str) -> str | None:
         return None
 
 
-def note_dead_grant(slug: str, revision: str | None) -> bool:
+def note_dead_grant(
+    slug: str, revision: str | None, changed: Callable[[], object] | None = None
+) -> bool:
     """Remember that *slug*'s grant at *revision* was refused; whether it was marked. Blocking.
 
     *revision* is the grant the refused request carried. A refusal arriving after
     the owner stored another grant names a superseded one, and marks nothing.
+    *changed* is called when the row changes: on the first mark, not on a repeated
+    refusal, and when the failed renewal dropped the grant.
     """
     if revision is None:
         return False
     with _dead_lock:
-        if grant_revision(slug) != revision:
-            return False
-        _dead[slug] = revision
-    return True
+        stored = grant_revision(slug)
+        marked = stored == revision
+        first = marked and revision not in _marks_of(slug)
+        if marked:
+            _dead[slug] = revision
+            # Again on a repeated refusal: the disk may have taken no write then.
+            _save_mark(slug, revision)
+    if changed is not None and (first or stored is None):
+        changed()
+    return marked
+
+
+def _refresh_row() -> None:
+    """Have every open dashboard re-read the MCP rows, which carry the refused mark.
+
+    Never raises: the grant or the mark is already stored. On the event loop.
+    """
+    # The state bound at gateway start; the Slack handler's copy is unset without Slack.
+    from kiro_crew.crewmate_harness_notice import bound_state
+
+    state = bound_state()
+    if state is None:
+        return
+    try:
+        state.push_refresh("mcp_servers")
+    except Exception:  # noqa: BLE001 -- the row is read again on the next page load
+        logger.warning("could not refresh the MCP rows", exc_info=True)
+
+
+async def _change_mark(change: Callable[..., _T], *args: Any) -> _T:
+    """Run the blocking *change* in a thread with a callback that refreshes the row.
+
+    In a thread because another Connection's vault read can hold ``_dead_lock``.
+    A cancelled caller stops waiting; the change and its refresh still happen.
+    """
+    loop = asyncio.get_running_loop()
+    refresh = functools.partial(loop.call_soon_threadsafe, _refresh_row)
+    return await asyncio.shield(
+        loop.run_in_executor(None, functools.partial(change, *args, refresh))
+    )
+
+
+async def mark_dead_grant(slug: str, revision: str | None) -> bool:
+    """:func:`note_dead_grant`, with a row refresh when it changes the row."""
+    return await _change_mark(note_dead_grant, slug, revision)
+
+
+def _forget_dead_grant(slug: str, changed: Callable[[], object]) -> None:
+    """Drop *slug*'s mark if its grant was replaced or removed. Blocking."""
+    with _dead_lock:
+        marks = _marks_of(slug)
+        if not marks or grant_revision(slug) in marks:
+            return
+        _dead.pop(slug, None)
+        for revision in marks:
+            with contextlib.suppress(OSError):
+                (_marks_dir() / f"{slug}.{revision}").unlink()
+    changed()
+
+
+async def settle_dead_grant(slug: str) -> None:
+    """Forget *slug*'s mark and refresh the row once its grant was replaced or removed."""
+    await _change_mark(_forget_dead_grant, slug)
 
 
 def grant_needs_auth(slug: str) -> bool:
@@ -75,8 +185,8 @@ def grant_needs_auth(slug: str) -> bool:
     A fresh sign-in writes a new revision, so it never reads as dead.
     """
     with _dead_lock:
-        dead = _dead.get(slug)
-    return dead is not None and grant_revision(slug) == dead
+        marks = _marks_of(slug)
+    return bool(marks) and grant_revision(slug) in marks
 
 
 def _connectable(slug: str) -> bool:

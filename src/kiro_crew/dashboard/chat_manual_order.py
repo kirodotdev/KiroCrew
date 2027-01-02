@@ -23,6 +23,7 @@ from typing import Any, TypeGuard
 from aiohttp import web
 
 from kiro_crew.config.loader import config_dir
+from kiro_crew.dashboard import owed_tabs
 from kiro_crew.dashboard import pinned_session_order as pso
 from kiro_crew.dashboard.handlers._shared import read_bounded_json
 from kiro_crew.dashboard.state import DashboardState
@@ -257,7 +258,9 @@ async def api_chat_manual_order(request: web.Request) -> web.Response:
                 status=503,
             )
         order = state.manual_session_order
-        live = list(state._slots)
+        # A chat a start is still bringing back is on screen like any other, so it can be
+        # moved, and moved past, before it has a slot.
+        live = [*state._slots, *(k for k in (key, *seat) if owed_tabs.may_come(state, k))]
         next_keys: list[str] | None
         if op == "seed":
             if order.stored:
@@ -265,7 +268,9 @@ async def api_chat_manual_order(request: web.Request) -> web.Response:
             next_keys = pso.after_manual_seed(keys, live)
         elif op == "move":
             slot = state._slots.get(key)
-            if slot is None or (expected_created and slot.created_at != expected_created):
+            if key not in live or (
+                slot is not None and expected_created and slot.created_at != expected_created
+            ):
                 return web.json_response(
                     {"error": "the moved session is gone or was replaced", "code": "session_gone"},
                     status=409,

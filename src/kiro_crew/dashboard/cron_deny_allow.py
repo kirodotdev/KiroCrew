@@ -332,12 +332,10 @@ def session_launch_ok(runtime: Any, cwd: str | None, job: Any, fresh: bool) -> b
 def _launched_with_env(runtime: Any, job: Any) -> bool:
     """Whether *runtime* was started with every variable of *job*'s env, read
     off the environment the runtime itself holds for its process."""
-    from kiro_crew.cron_reserved_env import CRON_RESERVED_ENV_KEYS
+    from kiro_crew.slack.gateway import cron_job_env_without_reserved
 
-    # The env a cron session is launched with: the job's, minus the reserved keys
-    # (``cron_dispatch.cron_job_env_without_reserved`` strips the same set).
-    env = getattr(job, "env", None) or {}
-    want = {k: v for k, v in env.items() if k.upper() not in CRON_RESERVED_ENV_KEYS}
+    # The env a cron session is launched with: the job's, through the same strip.
+    want = cron_job_env_without_reserved(getattr(job, "env", None))
     if not want:
         return True
     from kiro_crew.agent_sdk.codex_transcripts import spawn_env_overrides

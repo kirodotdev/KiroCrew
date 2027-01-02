@@ -1,5 +1,6 @@
 # session_create refuses a model its harness does not serve
 
+Summary: `session_create` and `work_dispatch` refuse an explicit `model` the child's harness does not serve (`model_rejected`, no session opened), drop a profile-copied model that fails the same check, and store a Kiro CLI alias as the harness's own id; with no cached model list, on Claude Code, or for an id the model registry knows, the id is accepted as before.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-18
 

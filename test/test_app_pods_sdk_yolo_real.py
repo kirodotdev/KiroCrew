@@ -51,9 +51,12 @@ def pod(
     monkeypatch.setattr(
         "kiro_crew.sel.sel", lambda: SimpleNamespace(log_api_access=lambda **_: None)
     )
+    from kiro_crew.dashboard import owner_identity
     from kiro_crew.dashboard.handlers import source_providers
 
-    monkeypatch.setattr(source_providers, "is_host_owner_dashboard_request", lambda _r: True)
+    # The mode route asks the owner check's own module, the scope route its facade.
+    for asked in (owner_identity, source_providers):
+        monkeypatch.setattr(asked, "is_host_owner_dashboard_request", lambda _r: True)
     monkeypatch.setattr(so, "yolo_policy_permits", lambda: True)
     from chat_test_helpers import _make_state
 

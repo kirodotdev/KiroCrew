@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_switch_command import LiveDefaultAgent
+from kiro_crew.approval_mode_live import ApprovalModeSource, LiveApprovalMode
 from kiro_crew.config import live
 from kiro_crew.config.loader import config_local_path, config_path, read_merged_config_files
 from kiro_crew.config.sections import _normalize_threshold_pair
@@ -24,6 +25,7 @@ from kiro_crew.embeddings_shared import warm_embedder_for_person_soon
 from kiro_crew.history import _redact_at_write_boundary, mint_row_mid
 from kiro_crew.messaging.approval import (
     TextReplyApprovalDecider,
+    answers_prompt,
     deliver_verdict,
     parse_approval_reply,
     pending_for,
@@ -120,13 +122,15 @@ REACTION_CLEAR = ""
 class WhatsAppDispatcher:
     """Owns per-conversation state and drives turns for the WhatsApp channel."""
 
+    approval_mode = LiveApprovalMode()
+
     def __init__(
         self,
         cfg: Any,
         sessions: Any,
         ctx_builder: Any,
         *,
-        approval_mode: str,
+        approval_mode: ApprovalModeSource,
         agent: str = "",
     ) -> None:
         self.cfg = cfg
@@ -256,7 +260,8 @@ class WhatsAppDispatcher:
         session_key = self._session_key(
             inbound.conversation_id, is_operator=transport.is_operator(inbound)
         )
-        if pending_for(session_key, inbound.conversation_id) is None:
+        entry = pending_for(session_key, inbound.conversation_id)
+        if entry is None or not answers_prompt(entry, inbound.text):
             return ""
         return deliver_verdict(
             session_key, verdict, inbound.conversation_id, sessions=self.sessions
@@ -584,6 +589,7 @@ class WhatsAppDispatcher:
             decider=decider,
             auto_approve_session=(decider.trusted if decider is not None else None),
             deny_all_tools=deny_all_tools,
+            staged_paths=tuple(inbound.attachments),
             unprompted=unprompted,
             # Private context is withheld whenever the SESSION is shared, not
             # merely when the current sender is not the operator. Denying

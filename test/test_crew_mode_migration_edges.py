@@ -559,7 +559,7 @@ async def test_E12_an_adopted_conductor_is_not_learned_as_a_closed_root(monkeypa
     monkeypatch.setattr(crew_mode, "persisted_parents", lambda: {"adopted": "root"})
 
     class _Log:
-        def list_sessions(self) -> list[dict]:
+        def list_sessions_indexed(self) -> list[dict]:
             return [
                 {"key": "dashboard_root", "agent": "kirocrew-conductor"},
                 {"key": "dashboard_adopted", "agent": "kirocrew-conductor"},
