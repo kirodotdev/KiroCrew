@@ -992,10 +992,11 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   but not a look at a window or at the list of apps. What it finds safe runs without a card.
   What it is unsure of or finds unsafe, such as a message to somebody else, asks you first, and
   the card of a flagged step says why.
-  A click on a button such as **Send**, **Delete** or **Pay now**, and Return in a message field,
-  ask you in any case. Kiro Crew goes by the button's name, so an unusual name, or a button with
-  none, can run without asking. So can Return next to a **Send** that was still switched off when the
-  window was last read. Of several clicks or keys in a row, each is looked at again in the
+  A click on a button such as **Send**, **Delete** or **Pay now**, Return in a message field, and
+  dragging a mail or a file to the **Trash** or the **Recycle Bin** ask you in any case. Kiro Crew
+  goes by the name of the button or the place, so one with another name, such as **Deleted Items** for
+  the Trash, or with none can run without asking. So can Return next to a **Send** that was still
+  switched off when the window was last read. Of several clicks or keys in a row, each is looked at again in the
   window as it is by then: one whose button has become **Delete** meanwhile does not run, and the
   agent looks again. That also holds for what you say in hands-free voice, and for what
   somebody else says near the microphone. To be asked before the agent clicks, types or changes

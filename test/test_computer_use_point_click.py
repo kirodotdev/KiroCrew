@@ -19,7 +19,7 @@ against the shipped fake, given a role set and a scripted hit test:
 * the resolved request never moves the pointer, and the drift check runs on the
   matched element before anything is pressed;
 * a press that asked nobody, as what it was judged by commits nothing, goes by what is at the
-  point right before it: each click and the start of a drag, by each method;
+  point right before it: each click and both ends of a drag, by each method;
 * on a backend that posts points, a click where nothing is to press goes on to
   ``sky_click``, and one that misses for any other reason does not;
 * a target ``policy.check_app`` refuses (the blocked list, or an allowed-apps entry
@@ -1228,6 +1228,127 @@ def test_what_the_last_look_would_stop_shows_a_card_from_the_start(
     allowed = None if asks else commit_rule.judged(_SESSION, tool, call)
     out = cu_tools.dispatch_tool(tool, call, session_key=_SESSION, allowed=allowed)
     assert not out.startswith(ERROR_PREFIX), out
+
+
+_TRASH = _hit(_SYSTEM, role="AXRow", title="Trash")
+_TRASH_LINK = replace(_TRASH, role="AXLink", title="", texts=("Trash",))
+_UNNAMED = replace(_TRASH, title="")
+_COUNTED = replace(_TRASH, title="3 items", texts=("3 items", "Trash"))
+#: What the file and the place are in, and another thing that has come over both of them.
+_PAGE = FakeNode(role="ListItem", title="Mail", frame=(0.0, 90.0, 500.0, 200.0))
+_OVER = replace(_TRASH, title="Notes", frame=_PAGE.frame)
+_BOTH = (_ON_ROW_ONLY, _ON_SYSTEM)
+#: A file in a place that was empty when the window was read.
+_CAME = replace(_TRASH, title="Notes.txt", frame=(700.0, 480.0, 150.0, 40.0))
+
+
+def _stage_files(backend: _PointBackend, place: str, *inside: FakeNode) -> None:
+    """Read a window with a file, *inside* it what is given, beside a *place* ("name: label"),
+    whose name can have a description ("name, description")."""
+    name, _, label = place.partition(": ")
+    title, _, says = name.partition(", ")
+    text = FakeNode(role="AXStaticText", value=label, frame=_SYSTEM.frame)
+    row = replace(_SYSTEM, role="AXRow", title=title, value=says)
+    there = replace(row, children=(text,) if label else ())
+    file = replace(_ROW, role="AXRow", children=inside or _ROW.children)
+    page = replace(_PAGE, children=(file, there))
+    backend.stage_tree(FAKE_FILES_APP.key, replace(_TREE, children=(page,)))
+    _get_state()
+
+
+@pytest.mark.parametrize(
+    ("read", "start", "now", "asks"),
+    [
+        ("System", _ON_ROW_ONLY, {_ON_SYSTEM: _TRASH}, True),
+        ("System", _ON_ROW_ONLY, {_ON_SYSTEM: _TRASH_LINK}, True),
+        ("System", _ON_ROW_ONLY, {_ON_SYSTEM: replace(_TRASH, title="Archive")}, False),
+        ("System", _ON_ROW_ONLY, {_ON_SYSTEM: replace(_TRASH, role="AXButton")}, False),
+        ("Trash", _ON_ROW_ONLY, {_ON_SYSTEM: replace(_TRASH, role="AXButton", title="New")}, False),
+        ("Trash", _ON_ROW_ONLY, dict.fromkeys(_BOTH, _OVER), False),
+        ("Trash", _ON_ROW_ONLY, dict.fromkeys(_BOTH, _hit(_PAGE)), True),
+        ("Trash", _ON_ROW_ONLY, {_ON_ROW_ONLY: replace(_OVER, role="TabItem")}, True),
+        ("Trash", _ON_ROW_ONLY, {_ON_SYSTEM: replace(_OVER, frame=(0.0, 0.0, 9.0, 9.0))}, True),
+        ("System", _ON_NOTHING, {_ON_NOTHING: _CAME, _ON_SYSTEM: _TRASH}, True),
+        ("Trash", _ON_NOTHING, {_ON_NOTHING: _CAME}, True),
+        ("Trash", _ON_NOTHING, {_ON_NOTHING: replace(_CAME, role="AXButton")}, False),
+        ("Trash", _ON_NOTHING, {_ON_SYSTEM: _TRASH}, False),
+        ("Trash", _ON_ROW_ONLY, {_ON_SYSTEM: replace(_TRASH, title="Archive")}, False),
+        ("Trash", _ON_ROW_ONLY, {_ON_ROW_ONLY: _hit(_ROW, role="AXButton", title="New")}, False),
+        ("3 items: Trash", _ON_ROW_ONLY, {_ON_SYSTEM: replace(_TRASH, title="3 items")}, True),
+        ("3 items: Trash", _ON_ROW_ONLY, {_ON_SYSTEM: replace(_TRASH, title="Archive")}, False),
+        (": Archive", _ON_ROW_ONLY, {_ON_SYSTEM: replace(_UNNAMED, texts=("Trash",))}, True),
+        (": Trash", _ON_ROW_ONLY, {_ON_SYSTEM: replace(_UNNAMED, texts=("Archive",))}, False),
+        (": Trash", _ON_ROW_ONLY, {_ON_SYSTEM: _UNNAMED}, True),
+        ("3 items, Trash", _ON_ROW_ONLY, {_ON_SYSTEM: _COUNTED}, True),
+        (": Archive", _ON_ROW_ONLY, {_ON_SYSTEM: replace(_TRASH_LINK, role="AXGroup")}, True),
+        (": Archive", _ON_ROW_ONLY, {_ON_SYSTEM: replace(_TRASH_LINK, role="AXButton")}, False),
+    ],
+    ids=[
+        "the Trash",
+        "a link to it",
+        "another entry",
+        "a button",
+        "a button over the Trash",
+        "one thing over both ends",
+        "what both ends are in",
+        "a page with another name",
+        "an entry that is shown elsewhere",
+        "a file that came and the Trash",
+        "a file that came",
+        "a button that came",
+        "nothing at the start",
+        "another entry in the place of the Trash",
+        "a button in the place of the file",
+        "the Trash by a text in it",
+        "another entry in the place of that one",
+        "the same entry with the Trash in it now",
+        "the same entry with another text in it now",
+        "the same entry and no text told",
+        "the Trash by its description",
+        "a part of the entry that came with the Trash in it",
+        "a button that came with the Trash in it",
+    ],
+)
+def test_a_drag_goes_by_what_is_at_both_of_its_ends_now(
+    point_backend: _PointBackend,
+    monkeypatch: pytest.MonkeyPatch,
+    read: str,
+    start: "tuple[float, float]",
+    now: "dict[tuple[float, float], PointHit]",
+    asks: bool,
+) -> None:
+    """The list can have moved since it was read."""
+    point_backend.posts_points = True
+    _stage_files(point_backend, read)
+    drag = dict(zip(("from_x", "from_y", "to_x", "to_y"), (*start, *_ON_SYSTEM)))
+
+    def moves() -> None:
+        point_backend.hits.update(now)
+
+    out = _judged(monkeypatch, moves, TOOL_DRAG, **drag)
+    TestWhatIsThereByTheTimeOfThePress._goes(point_backend, out, TOOL_DRAG, not asks)
+    call = {"app": FAKE_FILES_APP.name, **drag}
+    assert commit_rule.commits(_SESSION, TOOL_DRAG, call) is asks
+
+
+@pytest.mark.parametrize("read", [True, False], ids=["it was", "it was not"])
+@pytest.mark.parametrize(
+    "now",
+    ["It did not answer.", {}, {"writes": True}, {"writes": False}],
+    ids=["no answer", "not told", "it is", "it is not"],
+)
+def test_whether_a_name_is_being_written_is_looked_at_again_before_it_is_dragged(
+    point_backend: _PointBackend, read: bool, now: "dict[str, bool] | str"
+) -> None:
+    """A person can have begun or ended it since. Where nothing tells, the reading does."""
+    name = FakeNode(role="AXTextField", value="Notes.txt", focused=read, frame=_ROW.frame)
+    _stage_files(point_backend, "Trash", name)
+    told = {} if isinstance(now, str) else now
+    hit = now if isinstance(now, str) else _hit(_ROW, role="AXRow", **now)
+    point_backend.hits[_ON_ROW_ONLY] = hit
+    ends = zip(("from_x", "from_y", "to_x", "to_y"), (*_ON_ROW_ONLY, *_ON_SYSTEM))
+    call = {"app": FAKE_FILES_APP.name, **dict(ends)}
+    assert commit_rule.commits(_SESSION, TOOL_DRAG, call) is not told.get("writes", read)
 
 
 #: A button named by its description alone, as an icon is, and a part of a page named by a text in it.

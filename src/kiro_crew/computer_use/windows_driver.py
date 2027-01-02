@@ -1175,11 +1175,20 @@ class WindowsBackend(ComputerUseBackend):
             if req.method != CLICK_METHOD_GLOBAL:
                 return DriverResult(ok=False, text=_REFUSE_DRAG_METHOD.format(method=req.method))
             points = cursor_motion.drag_points(req.start, req.end, steps=req.steps, path=req.path)
+
+            def elsewhere() -> "str | None":
+                outside = (at for at in points if not apps_windows.hwnd_owns_point(app, *at))
+                return next((_point_refusal(app, *at) for at in outside), None)
+
             with windows_ffi.dpi_awareness_scope():
-                for point in points:
-                    if not apps_windows.hwnd_owns_point(app, point[0], point[1]):
-                        return DriverResult(ok=False, text=_point_refusal(app, *point))
-                windows_ffi.post_mouse_drag(req.start, req.end, button=req.button, points=points)
+                if refused := elsewhere():
+                    return DriverResult(ok=False, text=refused)
+                # Again right before the press of a call that asked nobody: its look at what is at
+                # both ends waits for the app.
+                with served_call.asking_last(elsewhere):
+                    windows_ffi.post_mouse_drag(
+                        req.start, req.end, button=req.button, points=points
+                    )
             shape = (
                 "" if len(points) <= 2 else DRAG_SHAPE_NOTE.format(count=len(points), path=req.path)
             )
