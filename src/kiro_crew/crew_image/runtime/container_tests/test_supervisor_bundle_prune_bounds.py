@@ -98,6 +98,55 @@ def test_a_marker_with_a_wrong_tag_is_not_read(tmp_path: Path, caplog) -> None:
     assert "does not verify" in caplog.text
 
 
+def test_a_marker_with_a_non_ascii_tag_is_not_read(tmp_path: Path, caplog) -> None:
+    """A non-ASCII tag gets the designed verdict, not a TypeError out of the boot.
+
+    `hmac.compare_digest` on str raises for any non-ASCII character, and the
+    marker is worker-writable input on a persistent volume, so one accented
+    letter in `mac` would fail every later boot instead of pruning nothing.
+    """
+    build_bundle(tmp_path, crew_name="frontdesk", skills={"greet": "# G\n", "obsolete": "# O\n"})
+    settings = make_settings(tmp_path, crew_name="frontdesk")
+    _install(settings, tmp_path)
+    build_bundle(tmp_path, crew_name="frontdesk", skills={"greet": "# G\n"})
+    marker = settings.data_home / bundle_mod.INSTALLED_MARKER
+    payload = json.loads(marker.read_text(encoding="utf-8"))
+    payload["skill_files"] = ["obsolete/SKILL.md"]
+    payload["mac"] = "ab\u00e9"
+    marker.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+    with caplog.at_level("ERROR"):
+        _install(settings, tmp_path)
+
+    assert (settings.data_home / "skills" / "obsolete" / "SKILL.md").is_file()
+    assert "does not verify" in caplog.text
+
+
+def test_a_marker_with_a_lone_surrogate_field_is_not_read(tmp_path: Path, caplog) -> None:
+    """A lone surrogate in a marker field gets the designed verdict too.
+
+    A JSON escape in any field survives `json.loads` as a lone surrogate, and
+    encoding the canonical payload in `_marker_mac` raises UnicodeEncodeError
+    on it -- the same boot failure as a non-ASCII tag, one step earlier.
+    """
+    build_bundle(tmp_path, crew_name="frontdesk", skills={"greet": "# G\n", "obsolete": "# O\n"})
+    settings = make_settings(tmp_path, crew_name="frontdesk")
+    _install(settings, tmp_path)
+    build_bundle(tmp_path, crew_name="frontdesk", skills={"greet": "# G\n"})
+    marker = settings.data_home / bundle_mod.INSTALLED_MARKER
+    payload = json.loads(marker.read_text(encoding="utf-8"))
+    payload["skill_files"] = ["obsolete/SKILL.md"]
+    payload["crew_name"] = "\ud800"
+    payload["mac"] = "00" * 32
+    marker.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+    with caplog.at_level("ERROR"):
+        _install(settings, tmp_path)
+
+    assert (settings.data_home / "skills" / "obsolete" / "SKILL.md").is_file()
+    assert "does not verify" in caplog.text
+
+
 def test_without_a_control_secret_nothing_is_pruned(tmp_path: Path, caplog) -> None:
     """No key means no authentication, which means no pruning.
 
