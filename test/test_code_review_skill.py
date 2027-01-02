@@ -15,7 +15,7 @@ import pytest
 import kiro_crew
 from kiro_crew.metrics.feature_usage import BUILTIN_SKILL_IDS
 from kiro_crew.skills import _SHORT_DESC_CHARS, SkillsLoader
-from kiro_crew.skills_body_reads import KAS_SKILL_READ_CAPACITY
+from kiro_crew.skills_body_reads import SKILL_READ_CAPACITY, kas_read_capacity
 from kiro_crew.trigger_match import MIN_TRIGGER_OVERLAP, trigger_score, words_of
 
 SKILL = Path(kiro_crew.__file__).resolve().parent / "builtin_skills" / "code-review" / "SKILL.md"
@@ -59,7 +59,8 @@ def test_index_line_carries_the_routing_sentence() -> None:
 
 
 def test_the_body_fits_one_read() -> None:
-    assert len(_text()) < KAS_SKILL_READ_CAPACITY
+    size = len(_text().encode("utf-8"))
+    assert size < kas_read_capacity("code-review", SKILL_READ_CAPACITY)
 
 
 def test_the_skill_load_is_counted_under_its_own_name() -> None:

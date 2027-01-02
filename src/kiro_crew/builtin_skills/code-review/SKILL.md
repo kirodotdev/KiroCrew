@@ -1,6 +1,6 @@
 ---
 name: code-review
-description: Use when the person asks to review a diff, their changes or a pull request. Sub-agents check four lenses in parallel (correctness, security, tests, project rules), a fresh one must reproduce each finding, and you return one ranked list. Read-only. Costs credits, so it waits for a typed yes.
+description: Use when the person asks to review a diff, changes or PR. Sub-agents check correctness, security, tests and project rules; a fresh one reproduces each finding. Read-only; asks before spending credits.
 triggers: code review diff, code review changes, review code changes, code review pr, code review pull
 inject_on_trigger: false
 ---
