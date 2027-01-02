@@ -10,7 +10,9 @@ bare ``WinError 126``. No real library is loaded.
 
 from __future__ import annotations
 
+import errno
 import importlib
+import importlib.util
 import logging
 import os
 import sys
@@ -23,6 +25,7 @@ import pytest
 
 import kiro_crew.embeddings as embeddings_mod
 from kiro_crew.embeddings import _platform_libs_dirname
+from kiro_crew.testing.links import make_dir_link
 
 # The shared autouse fixture, bound here by name so pytest registers it for this module.
 _reset_embedding_singletons = embeddings_helpers._reset_embedding_singletons
@@ -165,6 +168,24 @@ def _install_recording_llama_cpp(monkeypatch, vendor: Path) -> None:
     monkeypatch.delitem(sys.modules, "llama_cpp")
     monkeypatch.setattr(sys, "path", list(sys.path))
     importlib.invalidate_caches()
+
+
+def _as_gate_platform(monkeypatch, gate: ModuleType, plat: str) -> None:
+    """The gate module alone reads ``sys.platform`` as *plat*, checking ``libllama.so``."""
+    monkeypatch.setattr(gate, "sys", SimpleNamespace(platform=plat))
+    monkeypatch.setattr(gate, "_LOADER_LIB_NAMES", {plat: ("libllama.so",)})
+
+
+def _no_link_reparse_point(monkeypatch, gate: ModuleType, place: Path) -> None:
+    """``os.readlink`` as Windows answers for a tag neither SYMLINK nor MOUNT_POINT."""
+    real = os.readlink
+
+    def readlink(path, *args, **kwargs):
+        if Path(path) == place:
+            raise ValueError("not a symbolic link")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(gate.os, "readlink", readlink)
 
 
 def _bundled_libs_dir_of_another_install(root: Path, *, present: bool) -> Path:
@@ -352,12 +373,375 @@ class TestBundledLinuxX86CpuGate:
 
         stand_in = sys.modules["llama_cpp"]
         assert result is stand_in.Llama
-        # No seam for an operator runtime: the loader reads their directory from
-        # the environment, exactly as upstream does, and it stays theirs.
-        assert stand_in.SEAM_AT_IMPORT is None
+        # The seam carries their directory as resolved and checked, so the loader
+        # opens that real path; the environment keeps the value they set.
+        assert stand_in.SEAM_AT_IMPORT == str(override.resolve())
         assert stand_in.ENV_AT_IMPORT == str(override)
         assert active_lib_path == str(override)
         assert "inherited from another Kiro Crew process" not in caplog.text
+
+    def test_operator_override_inside_the_agent_writable_tree_is_refused(
+        self, tmp_path: Path, monkeypatch, caplog
+    ) -> None:
+        """A directory the agent writes is refused before the import, as a provider CLI's is."""
+        _stub_bundled_linux_libs(tmp_path)
+        checkout = tmp_path / "checkout"
+        override = checkout / "llama-gpu-build"
+        override.mkdir(parents=True)
+        monkeypatch.setenv("KIROCREW_PROJECT_DIR", str(checkout))
+        monkeypatch.setenv(embeddings_mod._LIB_PATH_ENV, str(override))
+        _install_recording_llama_cpp(monkeypatch, tmp_path)
+
+        def unexpected_cpu_probe():
+            raise AssertionError("a refused override must not reach the bundled CPU gate")
+
+        with caplog.at_level("WARNING", logger=embeddings_mod.__name__):
+            result, active_lib_path = _load_bundled_linux_llama(
+                monkeypatch, tmp_path, unexpected_cpu_probe
+            )
+
+        assert result is None
+        assert "llama_cpp" not in sys.modules
+        assert "directory is inside the agent-writable tree" in caplog.text
+        assert embeddings_mod._LIB_PATH_ENV in caplog.text
+        assert active_lib_path == str(override)
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="file symlinks need privileges on Windows")
+    def test_operator_library_symlinked_into_the_agent_writable_tree_is_refused(
+        self, tmp_path: Path, monkeypatch, caplog
+    ) -> None:
+        """An outside directory whose library file links into the tree is refused too."""
+        _stub_bundled_linux_libs(tmp_path)
+        checkout = tmp_path / "checkout"
+        (checkout / "build").mkdir(parents=True)
+        (checkout / "build" / "libllama.so").write_bytes(b"\x7fELF")
+        override = tmp_path / "outside"
+        override.mkdir()
+        (override / "libllama.so").symlink_to(checkout / "build" / "libllama.so")
+        monkeypatch.setenv("KIROCREW_PROJECT_DIR", str(checkout))
+        monkeypatch.setenv(embeddings_mod._LIB_PATH_ENV, str(override))
+        _install_recording_llama_cpp(monkeypatch, tmp_path)
+
+        def unexpected_cpu_probe():
+            raise AssertionError("a refused override must not reach the bundled CPU gate")
+
+        with caplog.at_level("WARNING", logger=embeddings_mod.__name__):
+            result, _active = _load_bundled_linux_llama(monkeypatch, tmp_path, unexpected_cpu_probe)
+
+        assert result is None
+        assert "llama_cpp" not in sys.modules
+        target = (checkout / "build" / "libllama.so").resolve()
+        assert f"library file {target} is inside the agent-writable tree" in caplog.text
+        assert "directory is inside" not in caplog.text
+
+    @pytest.mark.parametrize(
+        "layout",
+        [
+            "dir_link",
+            pytest.param(
+                "file_hop",
+                marks=pytest.mark.skipif(
+                    sys.platform == "win32", reason="file symlinks need privileges on Windows"
+                ),
+            ),
+            pytest.param(
+                "real_dir",
+                marks=pytest.mark.skipif(
+                    sys.platform == "win32", reason="file symlinks need privileges on Windows"
+                ),
+            ),
+        ],
+    )
+    def test_a_path_through_the_tree_to_an_outside_library_is_refused(
+        self, tmp_path: Path, monkeypatch, caplog, layout: str
+    ) -> None:
+        """A place the agent can repoint or rename sits between the check and the load."""
+        _stub_bundled_linux_libs(tmp_path)
+        checkout = tmp_path / "checkout"
+        checkout.mkdir()
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "libllama.so").write_bytes(b"\x7fELF")
+        if layout == "dir_link":
+            make_dir_link(checkout / "outlink", outside)
+            value = checkout / "outlink"
+        else:
+            value = tmp_path / "operator"
+            value.mkdir()
+            if layout == "file_hop":
+                (checkout / "hop").symlink_to(outside)
+            else:
+                (checkout / "hop").mkdir()
+                (checkout / "hop" / "libllama.so").symlink_to(outside / "libllama.so")
+            (value / "libllama.so").symlink_to(checkout / "hop" / "libllama.so")
+        monkeypatch.setenv("KIROCREW_PROJECT_DIR", str(checkout))
+        monkeypatch.setenv(embeddings_mod._LIB_PATH_ENV, str(value))
+        _install_recording_llama_cpp(monkeypatch, tmp_path)
+
+        def unexpected_cpu_probe():
+            raise AssertionError("a refused override must not reach the bundled CPU gate")
+
+        with caplog.at_level("WARNING", logger=embeddings_mod.__name__):
+            result, _active = _load_bundled_linux_llama(monkeypatch, tmp_path, unexpected_cpu_probe)
+
+        assert result is None
+        assert "llama_cpp" not in sys.modules
+        assert "passes through" in caplog.text
+        assert str(outside.resolve()) in caplog.text
+
+    @pytest.mark.parametrize(
+        "layout",
+        [
+            "dotdot_via_root",
+            pytest.param(
+                "link_target_via_root_dd",
+                marks=pytest.mark.skipif(
+                    sys.platform == "win32", reason="symlinks need privileges on Windows"
+                ),
+            ),
+            "relative_dotdot_via_root",
+        ],
+    )
+    def test_a_dotdot_through_the_root_itself_is_refused(
+        self, tmp_path: Path, monkeypatch, caplog, layout: str
+    ) -> None:
+        """``checkout/..`` steps into the root and out with nothing read inside it.
+
+        The agent can still swap the root for a link between the check and the
+        load, so the root itself counts as a place resolution passes through.
+        """
+        _stub_bundled_linux_libs(tmp_path)
+        checkout = tmp_path / "checkout"
+        checkout.mkdir()
+        outside = tmp_path / "outside"
+        (outside / "gpu").mkdir(parents=True)
+        (outside / "gpu" / "libllama.so").write_bytes(b"\x7fELF")
+        if layout == "dotdot_via_root":
+            value = f"{checkout}{os.sep}..{os.sep}outside{os.sep}gpu"
+        elif layout == "link_target_via_root_dd":
+            (outside / "via_root_dd").symlink_to(f"{checkout}/../outside/gpu")
+            value = str(outside / "via_root_dd")
+        else:
+            monkeypatch.chdir(checkout)
+            value = f"..{os.sep}outside{os.sep}gpu"
+        monkeypatch.setenv("KIROCREW_PROJECT_DIR", str(checkout))
+        monkeypatch.setenv(embeddings_mod._LIB_PATH_ENV, value)
+        _install_recording_llama_cpp(monkeypatch, tmp_path)
+
+        def unexpected_cpu_probe():
+            raise AssertionError("a refused override must not reach the bundled CPU gate")
+
+        with caplog.at_level("WARNING", logger=embeddings_mod.__name__):
+            result, _active = _load_bundled_linux_llama(monkeypatch, tmp_path, unexpected_cpu_probe)
+
+        assert result is None
+        assert "llama_cpp" not in sys.modules
+        assert f"passes through {checkout.resolve()}," in caplog.text
+        assert f"resolved path {(outside / 'gpu').resolve()};" in caplog.text
+
+    @pytest.mark.parametrize("plat", ["win32", "linux"])
+    def test_a_windows_reparse_point_that_is_no_link_is_walked_through(
+        self, tmp_path: Path, monkeypatch, plat: str
+    ) -> None:
+        """Windows ``os.readlink`` raises ``ValueError`` for a reparse point that is
+        neither a symlink nor a junction (OneDrive, dedup). There it is not a link,
+        as ``ntpath`` reads it; anywhere else that error still refuses."""
+        from kiro_crew import embeddings_lib_path_gate as gate
+        from kiro_crew import github_runner
+
+        checkout = tmp_path / "checkout"
+        checkout.mkdir()
+        gpu = tmp_path / "outside" / "cloud" / "gpu"
+        gpu.mkdir(parents=True)
+        _as_gate_platform(monkeypatch, gate, plat)
+        _no_link_reparse_point(monkeypatch, gate, gpu.parent)
+        monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: (checkout,))
+
+        if plat == "win32":
+            assert gate._resolution_places(gpu)[-2:] == [gpu.parent, gpu]
+            assert gate.checked_override_dir(str(gpu)) == gpu.resolve()
+        else:
+            with pytest.raises(ValueError):
+                gate._resolution_places(gpu)
+            assert gate.checked_override_dir(str(gpu)) is None
+
+    @pytest.mark.parametrize("plat", ["win32", "linux"])
+    def test_a_nul_in_a_place_is_not_read_as_no_link(
+        self, tmp_path: Path, monkeypatch, plat: str
+    ) -> None:
+        """A NUL makes ``os.readlink`` raise ``ValueError`` on every platform."""
+        from kiro_crew import embeddings_lib_path_gate as gate
+
+        _as_gate_platform(monkeypatch, gate, plat)
+        with pytest.raises(ValueError):
+            gate._resolution_places(Path(f"{tmp_path}{os.sep}g\0pu"))
+
+    def test_a_root_spelled_another_way_is_matched_by_identity(
+        self, tmp_path: Path, monkeypatch, caplog
+    ) -> None:
+        """A root no place is spelled under (a case variant, a second mount) still holds it."""
+        from kiro_crew import embeddings_lib_path_gate as gate
+        from kiro_crew import github_runner
+
+        checkout = tmp_path / "checkout"
+        (checkout / "gpu").mkdir(parents=True)
+        alias = tmp_path / "alias"
+        make_dir_link(alias, checkout)
+        monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: (alias,))
+
+        with caplog.at_level("WARNING", logger=embeddings_mod.__name__):
+            assert gate.checked_override_dir(str(checkout / "gpu")) is None
+        assert f"is inside the agent-writable tree {alias}" in caplog.text
+
+    def test_a_link_it_cannot_read_refuses(self, tmp_path: Path, monkeypatch, caplog) -> None:
+        """A ``readlink`` error other than not-a-link (``EACCES``) is no answer: refuse."""
+        from kiro_crew import embeddings_lib_path_gate as gate
+        from kiro_crew import github_runner
+
+        checkout = tmp_path / "checkout"
+        checkout.mkdir()
+        gpu = tmp_path / "outside" / "gpu"
+        gpu.mkdir(parents=True)
+        real = os.readlink
+
+        def readlink(path, *args, **kwargs):
+            if Path(path) == gpu.parent:
+                raise PermissionError(errno.EACCES, "Permission denied", str(path))
+            return real(path, *args, **kwargs)
+
+        monkeypatch.setattr(gate.os, "readlink", readlink)
+        monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: (checkout,))
+
+        with caplog.at_level("WARNING", logger=embeddings_mod.__name__):
+            assert gate.checked_override_dir(str(gpu)) is None
+        assert "cannot check it against the agent-writable tree" in caplog.text
+
+    def test_a_check_that_cannot_load_refuses(self, tmp_path: Path, monkeypatch, caplog) -> None:
+        """The check lives in a module imported only for an override; if it cannot load, refuse."""
+        _stub_bundled_linux_libs(tmp_path)
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        monkeypatch.setenv(embeddings_mod._LIB_PATH_ENV, str(outside))
+        monkeypatch.setitem(sys.modules, "kiro_crew.embeddings_lib_path_gate", None)
+        _install_recording_llama_cpp(monkeypatch, tmp_path)
+
+        with caplog.at_level("WARNING", logger=embeddings_mod.__name__):
+            result, _active = _load_bundled_linux_llama(monkeypatch, tmp_path, lambda: None)
+
+        assert result is None
+        assert "llama_cpp" not in sys.modules
+        assert "cannot check it against the agent-writable tree" in caplog.text
+
+    def test_the_refusal_is_logged_where_doctor_reads_it(self, tmp_path: Path, monkeypatch) -> None:
+        """``kirocrew doctor`` buffers the ``kiro_crew.embeddings`` logger, not the root one."""
+        _stub_bundled_linux_libs(tmp_path)
+        checkout = tmp_path / "checkout"
+        (checkout / "gpu").mkdir(parents=True)
+        monkeypatch.setenv("KIROCREW_PROJECT_DIR", str(checkout))
+        monkeypatch.setenv(embeddings_mod._LIB_PATH_ENV, str(checkout / "gpu"))
+        heard: list[logging.LogRecord] = []
+        handler = logging.Handler(logging.WARNING)
+        handler.emit = heard.append  # type: ignore[method-assign]
+        loader_log = logging.getLogger("kiro_crew.embeddings")
+        loader_log.addHandler(handler)
+        try:
+            result, _active = _load_bundled_linux_llama(monkeypatch, tmp_path, lambda: None)
+        finally:
+            loader_log.removeHandler(handler)
+
+        assert result is None
+        assert any(
+            r.getMessage().startswith(f"Refusing {embeddings_mod._LIB_PATH_ENV}=") for r in heard
+        )
+
+    def test_the_roots_come_from_agent_writable_roots(
+        self, tmp_path: Path, monkeypatch, caplog
+    ) -> None:
+        """The check reads ``github_runner.agent_writable_roots`` itself, no copy of it."""
+        from kiro_crew import github_runner
+
+        _stub_bundled_linux_libs(tmp_path)
+        elsewhere = (tmp_path / "elsewhere").resolve()
+        (elsewhere / "gpu").mkdir(parents=True)
+        monkeypatch.delenv("KIROCREW_PROJECT_DIR", raising=False)
+        monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: (elsewhere,))
+        monkeypatch.setenv(embeddings_mod._LIB_PATH_ENV, str(elsewhere / "gpu"))
+
+        with caplog.at_level("WARNING", logger=embeddings_mod.__name__):
+            result, _active = _load_bundled_linux_llama(monkeypatch, tmp_path, lambda: None)
+
+        assert result is None
+        assert f"directory is inside the agent-writable tree {elsewhere}" in caplog.text
+
+    def test_a_file_value_inside_the_tree_is_named_a_file(
+        self, tmp_path: Path, monkeypatch, caplog
+    ) -> None:
+        _stub_bundled_linux_libs(tmp_path)
+        checkout = tmp_path / "checkout"
+        (checkout / "build").mkdir(parents=True)
+        value = checkout / "build" / "libllama.so"
+        value.write_bytes(b"\x7fELF")
+        monkeypatch.setenv("KIROCREW_PROJECT_DIR", str(checkout))
+        monkeypatch.setenv(embeddings_mod._LIB_PATH_ENV, str(value))
+
+        with caplog.at_level("WARNING", logger=embeddings_mod.__name__):
+            result, _active = _load_bundled_linux_llama(monkeypatch, tmp_path, lambda: None)
+
+        assert result is None
+        assert ": file is inside the agent-writable tree" in caplog.text
+        assert "directory is inside" not in caplog.text
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="file symlinks need privileges on Windows")
+    @pytest.mark.parametrize("stray", ["libllama.dylib", "llama.dll"])
+    def test_a_name_this_platform_never_opens_does_not_refuse(
+        self, tmp_path: Path, monkeypatch, caplog, stray: str
+    ) -> None:
+        """A stray other-platform name linked into the tree leaves a Linux load as main has it."""
+        _stub_bundled_linux_libs(tmp_path)
+        checkout = tmp_path / "checkout"
+        (checkout / "build").mkdir(parents=True)
+        (checkout / "build" / "libllama.so").write_bytes(b"\x7fELF")
+        override = tmp_path / "outside"
+        override.mkdir()
+        (override / "libllama.so").write_bytes(b"\x7fELF")
+        (override / stray).symlink_to(checkout / "build" / "libllama.so")
+        monkeypatch.setattr("kiro_crew.embeddings.sys.platform", "linux")
+        monkeypatch.setenv("KIROCREW_PROJECT_DIR", str(checkout))
+        monkeypatch.setenv(embeddings_mod._LIB_PATH_ENV, str(override))
+        _install_recording_llama_cpp(monkeypatch, tmp_path)
+
+        with caplog.at_level("WARNING", logger=embeddings_mod.__name__):
+            result, _active = _load_bundled_linux_llama(monkeypatch, tmp_path, lambda: None)
+
+        assert "Refusing" not in caplog.text
+        stand_in = sys.modules["llama_cpp"]
+        assert result is stand_in.Llama
+        assert stand_in.SEAM_AT_IMPORT == str(override.resolve())
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="file symlinks need privileges on Windows")
+    def test_a_name_this_platform_opens_is_still_refused(
+        self, tmp_path: Path, monkeypatch, caplog
+    ) -> None:
+        """On macOS the loader opens ``libllama.dylib``, so one linked into the tree refuses."""
+        _stub_bundled_linux_libs(tmp_path)
+        checkout = tmp_path / "checkout"
+        (checkout / "build").mkdir(parents=True)
+        (checkout / "build" / "libllama.dylib").write_bytes(b"\xcf\xfa\xed\xfe")
+        override = tmp_path / "outside"
+        override.mkdir()
+        (override / "libllama.dylib").symlink_to(checkout / "build" / "libllama.dylib")
+        monkeypatch.setattr("kiro_crew.embeddings.sys.platform", "darwin")
+        monkeypatch.setenv("KIROCREW_PROJECT_DIR", str(checkout))
+        monkeypatch.setenv(embeddings_mod._LIB_PATH_ENV, str(override))
+        _install_recording_llama_cpp(monkeypatch, tmp_path)
+
+        with caplog.at_level("WARNING", logger=embeddings_mod.__name__):
+            result, _active = _load_bundled_linux_llama(monkeypatch, tmp_path, lambda: None)
+
+        assert result is None
+        assert "llama_cpp" not in sys.modules
+        target = (checkout / "build" / "libllama.dylib").resolve()
+        assert f"library file {target} is inside the agent-writable tree" in caplog.text
 
     def test_missing_cpu_features_refuse_before_native_import(
         self, tmp_path: Path, monkeypatch, caplog
@@ -567,7 +951,8 @@ class TestBundledLinuxAarch64DotprodVariant:
         def unexpected_probe():
             raise AssertionError("an operator runtime must not use the bundled dotprod choice")
 
-        assert _published_libs_dir(monkeypatch, tmp_path, "linux_aarch64", unexpected_probe) is None
+        published = _published_libs_dir(monkeypatch, tmp_path, "linux_aarch64", unexpected_probe)
+        assert published == "operator-libs"
 
     def test_windows_arm64_has_no_bundled_runtime(self, monkeypatch) -> None:
         """Windows ARM64 ships no libs, so it never reaches either arm64 build."""
@@ -766,3 +1151,74 @@ class TestBundledWindowsX86CpuGate:
             raise AssertionError("operator runtime must not use the bundled CPU gate")
 
         assert _load_bundled_windows_llama(monkeypatch, tmp_path, unexpected_cpu_probe) is expected
+
+
+_CTYPES_EXTENSIONS = (
+    Path(embeddings_mod.__file__).parent / "_vendor" / "llama_cpp" / "_ctypes_extensions.py"
+)
+
+
+def _names_the_vendored_loader_tries(plat: str) -> list[str]:
+    """Drive the real ``load_shared_library`` as on *plat*, with nothing loaded.
+
+    A private copy of the module gets its own ``sys``, ``os`` and ``ctypes``
+    stand-ins, so neither the real platform, ``PATH`` nor the DLL search path
+    changes, and every candidate the base path yields reports missing.
+    """
+    spec = importlib.util.spec_from_file_location("_kc_ctypes_extensions_probe", _CTYPES_EXTENSIONS)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    tried: list[str] = []
+    loads: list[tuple] = []
+    os_calls: list[str] = []
+
+    class _Os:
+        environ = {"PATH": ""}
+        path = os.path
+        pathsep = os.pathsep
+
+        def __getattr__(self, name: str):
+            # The win32 DLL search-path calls: recorded, never made.
+            return lambda *args: os_calls.append(name)
+
+    class _Candidate:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def exists(self) -> bool:
+            tried.append(self.name)
+            return False
+
+    class _Base:
+        def __truediv__(self, name: str) -> _Candidate:
+            return _Candidate(name)
+
+        def __str__(self) -> str:
+            return "kc-probe-base"
+
+    module.sys = SimpleNamespace(platform=plat, version_info=sys.version_info)
+    module.os = _Os()
+    module.ctypes = SimpleNamespace(CDLL=lambda *a, **k: loads.append(a), RTLD_GLOBAL=0)
+    with pytest.raises(FileNotFoundError):
+        module.load_shared_library("llama", _Base())
+    assert loads == []
+    assert bool(os_calls) == (plat == "win32")
+    return tried
+
+
+class TestLoaderLibNames:
+    """The walker checks the names the vendored loader opens on this platform, no others."""
+
+    @pytest.mark.parametrize("plat", ["linux", "darwin", "win32"])
+    def test_each_row_is_what_the_vendored_loader_tries(self, plat: str) -> None:
+        from kiro_crew import embeddings_lib_path_gate
+
+        rows = embeddings_lib_path_gate._LOADER_LIB_NAMES
+
+        assert list(rows[plat]) == _names_the_vendored_loader_tries(plat)
+
+    def test_rows_are_the_platforms_with_a_bundled_runtime(self) -> None:
+        from kiro_crew import embeddings_lib_path_gate
+
+        assert set(embeddings_lib_path_gate._LOADER_LIB_NAMES) == {"linux", "darwin", "win32"}

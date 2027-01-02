@@ -301,7 +301,8 @@ def _publish_lib_path_for_import(libs_dir: Path | None) -> None:
     Registers a module under :data:`_LIB_PATH_SEAM` in ``sys.modules`` carrying
     ``LIBS_DIR``; ``_vendor/llama_cpp/llama_cpp.py`` reads it when it is first
     imported, before it consults ``LLAMA_CPP_LIB_PATH``. ``None`` removes the
-    seam, so an operator override in the environment is what the loader sees.
+    seam; the loader then reads ``LLAMA_CPP_LIB_PATH``. :func:`_load_llama_class`
+    passes the bundled directory or the operator override as checked, never None.
 
     Deliberately not the environment variable, not even for the duration of
     the import: the import runs on the embedder's loader thread while the
@@ -504,6 +505,24 @@ def _load_llama_class():
     # such a value and publishes this install's directory through the process-local
     # seam, but never removes or otherwise writes the environment.
     override = operator_lib_path_override()
+    override_dir: Path | None = None
+    if override is not None:
+        # Off the start-up path: only an operator override imports the check.
+        # A check that cannot load refuses the value, as one that cannot run does.
+        try:
+            from kiro_crew.embeddings_lib_path_gate import checked_override_dir
+        except Exception:
+            logger.warning(
+                "Refusing %s=%s: cannot check it against the agent-writable tree; "
+                "memory falls back to keyword search",
+                _LIB_PATH_ENV,
+                override,
+                exc_info=True,
+            )
+            return None
+        override_dir = checked_override_dir(override)
+        if override_dir is None:
+            return None
     if override is None:
         inherited = os.environ.get(_LIB_PATH_ENV)
         if inherited is not None:
@@ -645,10 +664,10 @@ def _load_llama_class():
                 return None
         if libs_dirname == "linux_aarch64":
             libs_dir = _linux_aarch64_libs_dir(libs_dir)
-    # The bundled directory reaches the vendored loader through the process-local
-    # seam; an operator-provided override (e.g. a GPU build) is left in the
-    # environment as they set it, and the seam is absent so the loader reads it.
-    _publish_lib_path_for_import(None if override is not None else libs_dir)
+    # The directory reaches the vendored loader through the process-local seam:
+    # the bundled one, or the operator's override (e.g. a GPU build) as resolved
+    # and checked above. The override stays in the environment as they set it.
+    _publish_lib_path_for_import(override_dir if override_dir is not None else libs_dir)
     _install_diskcache_stub()
     vendor_str = str(_VENDOR_DIR)
     if vendor_str not in sys.path:
