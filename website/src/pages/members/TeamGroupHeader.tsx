@@ -5,8 +5,6 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { RosterPart } from './RosterPart'
 import type { RosterGroup } from './teamGroups'
 
-const SHOWN_ON_HOVER_CLS = 'hidden group-hover/row:inline-flex group-has-[:focus-visible]/row:inline-flex [@media(hover:none)]:hidden'
-
 /**
  * One team's header in the full roster: its name and the fold arrow. The whole
  * row folds the group. Hovered or reached by keyboard it also shows the count
@@ -50,13 +48,13 @@ export default function TeamGroupHeader({
         >
           {name}
         </button>
-        <span className={cn(SHOWN_ON_HOVER_CLS, 'shrink-0 text-[11px] tabular-nums')}>{count}</span>
+        <span className="hidden group-hover/row:inline-flex group-has-[:focus-visible]/row:inline-flex [@media(hover:none)]:hidden shrink-0 text-[11px] tabular-nums">{count}</span>
         {group.team && !selected && (
           <button
             type="button"
             onClick={onOpen}
             aria-label={openLabel}
-            className={cn(SHOWN_ON_HOVER_CLS, 'relative z-10 ml-auto shrink-0 rounded px-1 py-0.5 text-[11px] text-accent bg-transparent border-none cursor-pointer hover:underline focus-ring')}
+            className="hidden group-hover/row:inline-flex group-has-[:focus-visible]/row:inline-flex [@media(hover:none)]:hidden relative z-10 ml-auto shrink-0 rounded px-1 py-0.5 text-[11px] text-accent bg-transparent border-none cursor-pointer hover:underline focus-ring"
             data-testid="team-group-open"
           >
             {t('pages.membersPage.team_open')}
