@@ -564,10 +564,12 @@ def classify(router: Any, method: str, concrete_path: str) -> PaneRouteClass:
 
 
 #: Reads of the pane's own surface (each is in ``_ALLOW``) that hand back what no text
-#: pass can bound: the content of a file at a path the caller names, a stored channel
-#: credential's preview, an MCP server's stored env, header or argument values, and the
-#: config's env maps. A relayed pane is its owner's own view and keeps them. A caller
-#: that sends on an instance's owner session without being its owner
+#: pass can bound: file content at a path the caller names (including a saved skill
+#: version), a stored channel credential's preview, an MCP server's stored env, header or
+#: argument values, and the config's env maps. A skill's versions list sits with the
+#: version read, whose ``{name}`` match also takes list paths, so both refuse with one
+#: wording. A relayed pane is its owner's own view and
+#: keeps them. A caller that sends on an instance's owner session without being its owner
 #: (``ctx.pods.api``) may not read them: :func:`is_owner_only_read`.
 OWNER_ONLY_READS: frozenset[tuple[str, str]] = frozenset(
     {
@@ -585,6 +587,8 @@ OWNER_ONLY_READS: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/file-watch"),
         ("GET", "/api/outbox/{filename}"),
         ("GET", "/api/skills/{name}/-/file"),
+        ("GET", "/api/skills/{name}/-/versions"),
+        ("GET", "/api/skills/{name}/-/versions/{version}"),
         ("GET", "/api/slack/config"),
         ("GET", "/api/discord/config"),
         ("GET", "/api/telegram/config"),
@@ -617,6 +621,7 @@ _SPANNING_TOKEN_ROUTES = frozenset(
         "/api/skills/{name}",
         "/api/skills/{name}/-/file",
         "/api/skills/{name}/-/tree",
+        "/api/skills/{name}/-/versions",
         "/api/steering/{key}",
     }
 )

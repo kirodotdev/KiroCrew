@@ -919,6 +919,12 @@ _UNPREDICTABLE_APPROVE_REFUSALS: dict[str, str] = {
         "candidate was merged against. A live-vs-candidate version comparison "
         "made at click time, not a candidate scripts finding."
     ),
+    "version_overflow": (
+        "update path only: the snapshot this approval saves would take "
+        "MAX_SKILL_VERSION_NUMBER or a higher number, so the new live version would pass the bound "
+        "every reader of a saved name shares. A number read from the live target "
+        "and its saved snapshots at click time, not a candidate scripts finding."
+    ),
     "content_changed": (
         "the candidate on disk differs from the digest the reviewer's read "
         "returned. A write after that read is a click-time fact; no earlier poll "

@@ -1256,6 +1256,11 @@ class TestRedactionSinkRegistry:
             # redact_exfiltration_urls_then_credentials (security/exfil.py) is
             # redact_credentials(redact_exfiltration_urls(text)), byte for byte.
             "redact_exfiltration_urls_then_credentials(",
+            # SkillsLoader._redact_text (skills_review.py, bound on the loader) runs
+            # redact_exfiltration_urls THEN redact_credentials on untrusted skill text;
+            # skills_review_versions.py calls it as self._redact_text. Named with its
+            # self. because the artifact handlers have a _redact_text of their own.
+            "self._redact_text(",
             # The Board's _redact_deep (dashboard/handlers/work_ledger_board.py) runs
             # redact_via_context on every string. Named by its import, because other
             # modules have a _redact_deep of their own that takes any redactor.

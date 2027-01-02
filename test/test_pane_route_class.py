@@ -1141,6 +1141,16 @@ def test_every_pane_read_of_a_file_diff_is_owner_only() -> None:
     assert diff_reads <= OWNER_ONLY_READS, sorted(diff_reads - OWNER_ONLY_READS)
 
 
+def test_a_skills_saved_versions_and_their_list_are_owner_only() -> None:
+    for name in ("auto%2Fdeploy-check", "deploy-check", "auto/deploy-check"):
+        assert is_owner_only_read("GET", f"/api/skills/{name}/-/versions/2")
+        assert is_owner_only_read("GET", f"/api/skills/{name}/-/versions")
+        # One class, so one wording: the list's refusal says what the version read's does.
+        assert app_refused_read("GET", f"/api/skills/{name}/-/versions") == app_refused_read(
+            "GET", f"/api/skills/{name}/-/versions/2"
+        )
+
+
 @pytest.mark.parametrize(
     "path", ["/api/status", "/api/sessions", "/api/kas-bundle", "/api/config/kirocrew-x"]
 )
