@@ -1,5 +1,6 @@
 ---
 title: Computer Use desktop agent
+summary: "Accepted 2026-12-15 by maintainer bolichen97 in [the sign-off on #53400](https://github.com/kirodotdev/KiroCrew/pull/53400#issuecomment-7732583864). Built: Phase 1 in [#53569](https://github.com/kirodotdev/KiroCrew/pull/53569), and a first cut of Phase 2, fast runs with no planner, which its section 8 (\"As built\") describes. Not built: the planner, the mode chip, named keys and scrolling, and Phases 3 and 4. The current-state claims were verified at `334954e14c`: Computer Use is reached only from a chat turn through the 11 tools and `_dispatch` in `computer_use/tools.py`; the shell registers one recordable global hotkey (`website/electron/global-hotkey.js`) and other chords through `website/electron/shell-shortcut-reservations.js`; a fast, code-owned decision loop exists only for the browser (`browser_harness/reflex.py`); and nothing reads the person's input idle time (no `CGEventSourceSecondsSinceLastEventType` binding in `computer_use/macos_ffi_bind.py`)."
 status: partial
 author: bolichen97
 created: 2026-12-15

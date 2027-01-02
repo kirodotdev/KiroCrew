@@ -67,7 +67,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
     from kiro_crew.dashboard.chat_turn.turn_marker import _gateway_shutdown_requested
     from kiro_crew.dashboard.chat_turn.turn_reply_seams import (
-        _notify_turn_limit,
+        _notify_turn_tail,
         _turn_full_reply_text,
         _turn_reply_segments,
     )
@@ -735,6 +735,22 @@ def _notify_autonudge_turn_end(
         logger.debug("autonudge.notify_turn_complete failed", exc_info=True)
 
 
+def _notify_watch_turn_end(slot: _ChatSlot, *, landed: bool, facts: dict[str, Any]) -> None:
+    """Tell a gated pull request watch on MCP events what its wake turn did, the facts the
+    loop's judge label reads above (``mcp_watch_turns.turn_facts``). Looked up, not
+    imported: without the watch module loaded no watch runs here. A failure is logged and
+    never fails the turn or its hand-off."""
+    import sys  # Imported here: this body runs on the chat runner module's globals.
+
+    watch_turns = sys.modules.get("kiro_crew.dashboard.mcp_watch_turns")
+    if watch_turns is None:
+        return
+    try:
+        watch_turns.turn_facts(slot, landed=bool(landed), **facts)
+    except Exception:
+        logger.debug("mcp_watch_turns.turn_facts failed", exc_info=True)
+
+
 def _memory_preparation_settled(state: DashboardState) -> bool:
     """Whether the turn's memory barrier would let a turn through now.
 
@@ -811,6 +827,7 @@ class _TurnExit:
         "runner",
         "session_key",
         "stop_reason",
+        "turn",
         "turn_id",
         "turn_no",
     )
@@ -821,7 +838,7 @@ class _TurnExit:
         self.actor = ""
         self.turn_id = ""
         # The turn rang its own dead-turn note, or a person stopped it: its time
-        # limit rings none (``_notify_turn_limit``).
+        # limit rings none (``_notify_turn_tail``).
         self.bell_settled = False
         # What the engine billed the turn it ended itself (``turn_end_event.note_engine_end``);
         # None for nothing.
@@ -855,6 +872,8 @@ class _TurnExit:
         self.session_key = ""
         # The terminal event's stop reason; None while the turn reached none.
         self.stop_reason: str | None = None
+        # The turn, once it reached its ``finally``, for the tail's note (``_notify_turn_tail``).
+        self.turn: _ChatTurn | None = None
         # The turn's crew-log turn number, set as its crew-log turn opens: the
         # ``turn`` of the Crew API's ``chat.turn.completed``. None while none opened.
         self.turn_no: int | None = None
@@ -985,7 +1004,9 @@ async def _end_turn_tail(
             # full cold start the eager path exists to hide. Keyed on what
             # actually tore down, not on what was queued -- a discard left armed
             # behind attached sub-agents changed nothing to respawn for.
-            if await _consume_pending_reset(state, slot, allow_discard=True, own_turn=True):
+            if await _consume_pending_reset(
+                state, slot, allow_discard=True, own_turn=True, holds_for_jobs=True
+            ):
                 schedule_eager_spawn(state, slot, start_priority=outcome.start_priority)
         except Exception:
             logger.debug("_consume_pending_reset failed", exc_info=True)
@@ -1058,6 +1079,9 @@ async def _end_turn_tail(
     # a loop's cycles, and the fire path cleared no due time for it.
     if turn_exit.actor != AGENT_STARTED_ACTOR:
         _notify_autonudge_turn_end(slot, **(outcome.nudge_facts if outcome is not None else {}))
+    # Every exit, so an ended turn's entry never outlives it; one with no outcome landed nothing.
+    facts = outcome.nudge_facts if outcome is not None else {}
+    _notify_watch_turn_end(slot, landed=outcome is not None and turn_exit.landed, facts=facts)
     # The live browser card's turn ends with the agent's: the screencast stops,
     # the input lock opens and the card folds to its done line. The turn was
     # opened by the first ``browser`` op (``handlers/browser_ops``), so a turn
@@ -1151,9 +1175,12 @@ async def _end_turn_tail(
         predecessor_actor=turn_exit.actor,
         predecessor_turn_id=turn_exit.turn_id,
     )
+    # Taken off the record, which the turn holds too: the cycle would keep an ended turn
+    # and its client alive until a collection.
+    turn, turn_exit.turn = turn_exit.turn, None
     # After the hand-off: a chat whose next turn started has not stopped.
     if getattr(slot, "_turn_generation", None) == generation:
-        _notify_turn_limit(state, slot, turn_exit)
+        _notify_turn_tail(state, slot, turn_exit, turn)
 
 
 def _hand_off_unstarted_turn(

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
+from kiro_crew.deny_notice import host_reject_kwargs
 from kiro_crew.llm_helpers import _steer_host_deny
 from kiro_crew.providers.base import (
     EVENT_COMPLETE,
@@ -182,10 +183,17 @@ class LLMJudge:
                     # kiro-cli's "User denied tool execution"), then answer
                     # the wire. The SURFACE refuses every call, so the notice
                     # says what the judge permits, not a sanctioned alternative.
-                    await _steer_host_deny(
-                        self._provider, event, _JUDGE_DENY_REASON, cause=DENY_CAUSE_SURFACE_POLICY
+                    reject_kwargs = host_reject_kwargs(
+                        event, _JUDGE_DENY_REASON, cause=DENY_CAUSE_SURFACE_POLICY
                     )
-                    await self._provider.reject_tool(event.request_id)
+                    await _steer_host_deny(
+                        self._provider,
+                        event,
+                        _JUDGE_DENY_REASON,
+                        cause=DENY_CAUSE_SURFACE_POLICY,
+                        reason_sent=bool(reject_kwargs),
+                    )
+                    await self._provider.reject_tool(event.request_id, **reject_kwargs)
             elif event.kind == EVENT_COMPLETE:
                 break
         # kiro-cli's [STEERING steer-…] ack is protocol, not the verdict.

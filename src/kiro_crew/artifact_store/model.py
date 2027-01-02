@@ -225,6 +225,9 @@ class ArtifactComment:
     provider: str | None = None  # "<provider>" | None (for local)
     scope: CommentScope = "private"
     author: str = ""  # author user alias
+    #: The Shared Crew principal id of the person who wrote it, from the server's own
+    #: sign-in; empty when *author* does not come from one. Two people can share a label.
+    author_id: str = ""
     is_agent: bool = False  # authored by an AI agent
     body: str = ""
     anchor_quote: str | None = None  # anchored text (portable key)

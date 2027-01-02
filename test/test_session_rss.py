@@ -16,6 +16,8 @@ import pytest
 
 from kiro_crew import session, session_pid
 
+pytestmark = pytest.mark.usefixtures("sessions_hold_their_runtimes")
+
 
 def _make_manager(rss_max_mb: int):
     """Build a SessionManager with a MagicMock cfg and an explicit int RSS
@@ -441,7 +443,7 @@ class TestRssThresholdCheck:
         manager.get_pid = MagicMock(return_value=4242)
         reset_calls: list[str] = []
 
-        async def _reset(key, *, expect_session=None, skip_if_busy=False, skip_if_injecting=False):
+        async def _reset(key, *, expect_session=None, **_guards):
             reset_calls.append(key)
             if key == "dashboard:a":
                 raise RuntimeError("boom")
@@ -509,7 +511,7 @@ class TestRssThresholdCheck:
         manager.get_pid = MagicMock(return_value=4242)
         reset_calls: list[str] = []
 
-        async def _reset(key, *, expect_session=None, skip_if_busy=False, skip_if_injecting=False):
+        async def _reset(key, *, expect_session=None, **_guards):
             reset_calls.append(key)
             return key == "dashboard:b"  # 'a' declines, 'b' recycles
 
@@ -554,7 +556,7 @@ class TestRssThresholdCheck:
         manager.set_recycle_callback(cb)
         reset_calls: list[str] = []
 
-        async def _reset(key, *, expect_session=None, skip_if_busy=False, skip_if_injecting=False):
+        async def _reset(key, *, expect_session=None, **_guards):
             reset_calls.append(key)
             return key == "dashboard:b"  # 'a' is a no-op, 'b' recycled
 

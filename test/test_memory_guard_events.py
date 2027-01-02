@@ -103,6 +103,18 @@ def test_the_notifier_trigger_reaches_the_guard_request(monkeypatch: pytest.Monk
     assert seen == [(state.sessions, "status", 12.0, "psi")]
 
 
+def test_the_guard_reads_the_notifiers_fall_watch() -> None:
+    state = _state({})
+    state.sessions._memory_guard = session_memory_guard.MemoryGuardState()
+
+    def fall_continues() -> bool:
+        return False
+
+    state.resource_pressure_notifier.fall_continues = fall_continues
+    wire_memory_guard(state)
+    assert state.sessions._memory_guard.fall_continues is fall_continues
+
+
 def test_a_stop_posts_one_notice_and_files_the_report(filed: list[tuple[str, str]]) -> None:
     slot = Slot("chat-2-worker")
     state = _state({"chat-2-worker": slot})
@@ -288,3 +300,32 @@ def test_the_binding_reader_names_the_bound_item(monkeypatch: pytest.MonkeyPatch
     state = _state({})
     wire_memory_guard(state)
     assert state.sessions.memory_guard_binding("dashboard:chat-2-worker") == "it_3"
+
+
+def test_a_guard_stop_note_goes_to_that_sessions_own_engine() -> None:
+    from kiro_crew.agent_sdk import background_tasks as bt
+
+    steers: list[dict[str, Any]] = []
+
+    async def kas_job_call(method: str, params: dict[str, Any], _timeout: float) -> Any:
+        steers.append({"method": method, **params})
+        return {"queued": True}
+
+    def engine(acp_id: str) -> SimpleNamespace:
+        return SimpleNamespace(kas_job_call=kas_job_call, client=SimpleNamespace(session_id=acp_id))
+
+    # chat-r was reset during the pass: its engine now runs another ACP session.
+    engines = {"chat-a": engine("acp-a"), "chat-r": engine("acp-r2")}
+    state = _state({})
+    state.sessions.get_provider = engines.get
+    wire_memory_guard(state)
+
+    async def scenario() -> None:
+        state.sessions.memory_guard_tell_model("chat-a", "acp-a", "Crew stopped `cc1plus`.")
+        state.sessions.memory_guard_tell_model("chat-gone", "acp-g", "Crew stopped `ld`.")
+        state.sessions.memory_guard_tell_model("chat-r", "acp-r1", "Crew stopped `make`.")
+        await _drain()
+
+    asyncio.run(scenario())
+    assert [s["method"] for s in steers] == [bt.METHOD_STEER]
+    assert steers[0]["message"].startswith("[notification/warning] Crew stopped `cc1plus`.")

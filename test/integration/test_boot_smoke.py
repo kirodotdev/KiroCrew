@@ -115,6 +115,27 @@ def test_the_reset_forgets_the_bots_of_the_last_home() -> None:
     assert (bots_missing._known, bots_missing._seen) == (None, None)
 
 
+def test_the_reset_forgets_the_config_copies_of_the_last_home(monkeypatch) -> None:
+    """A load that finds its ``config.json`` version already held records that copy's
+    write time; whether a boot gets that far is timing."""
+    from kiro_crew.config import config_history
+
+    monkeypatch.setattr(config_history, "_newest_at", 1.0)
+    harness._reset_home_bound_globals()
+    assert config_history._newest_at == 0.0
+
+
+def test_the_reset_forgets_the_deny_rules_of_the_last_home(tmp_path: Path) -> None:
+    """Only a host whose sandbox creates ``denied_commands.json`` leaves an entry after
+    a boot, so the witness alone cannot see this one everywhere."""
+    from kiro_crew import hooks
+    from kiro_crew.hook_runtime.denied_commands import record_denied_state_save
+
+    record_denied_state_save(tmp_path / "denied_commands.json", "{}\n")
+    harness._reset_home_bound_globals()
+    assert (hooks._DENIED_STATE_LAST_GOOD, hooks._DENIED_STATE_GEN) == ({}, {})
+
+
 def test_the_reset_forgets_the_memory_graphs(tmp_path: Path) -> None:
     """``memory_graph_service._GRAPHS`` holds one ``StoreGraph`` per store path of
     the home, with whether its layout build was asked yet. A boot fills it on its first

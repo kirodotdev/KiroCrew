@@ -1,5 +1,6 @@
 # Trust or YOLO confirms an AWS account and role for its own session, with no card
 
+Summary: A session whose Trust or YOLO answers its calls shows no card for the first use of an AWS account and role; that confirm covers the session alone and each hand-out it serves is logged with the mode, while a person's yes still covers every chat until Kiro Crew restarts; supersedes two AWS entries in part.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-21
 Supersedes: 2026-11-27-kiro-crew-hands-a-chat-aws-credentials-only-after-a-person-confirms-the-account-and-role.md (in part: Trust and YOLO now confirm)

@@ -1,5 +1,6 @@
 # The Kiro account tab says when a sign-in there moves new chats to the built-in engine
 
+Summary: Superseded by the 2026-12-11 Kiro account tab entry. While Kiro Agent runs on the Kiro CLI sign-in and a Kiro Crew sign-in would move new chats to the built-in engine, the "Using your Kiro CLI sign-in" line in Settings > Kiro account says so; the chat's sign-in card still does not name the engine.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-25
 

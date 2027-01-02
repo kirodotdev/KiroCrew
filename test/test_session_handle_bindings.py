@@ -343,7 +343,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
         "session_handle_tool_silence",
     ),
     "_roster_route_proven": ("function", False, "a6632a57e602", "session_handle_tool_silence"),
-    "_run_turn": ("function", "agen", "50b770de6826", "session_handle_turn"),
+    "_run_turn": ("function", "agen", "24ec8bd86f52", "session_handle_turn"),
     "_runtime_idle_secs": ("function", False, "59162e39f6f1", "session_handle_watchdog"),
     "_runtime_reattempts_mcp": ("function", False, "a6632a57e602", "session_handle_mcp"),
     "_send_awaited": ("function", True, "99990f4299d3", "session_handle_lifecycle"),

@@ -13,14 +13,16 @@ import ErrorNotice from './ErrorNotice'
 import InstanceTabBar from './InstanceTabBar'
 import { Btn } from './ui'
 import { ConfigSetCommandRow } from './settingRef/CopyCommandButton'
+import type { PodCommandPaths } from '../api/client/instances'
 import type { SignInFront } from '../api/signInFront'
 
 /** Full-pane card: this pane needs a loopback dashboard address. Behind a front
  *  that signs in every request (`front` is `signin`) the relay cannot load a pane,
- *  so the card names the localhost route instead of the steps that turn it on. */
+ *  so the card names the localhost route instead of the steps that turn it on. `pod`
+ *  names the pod this dashboard is, so the command sets the relay there. */
 export function NonLoopbackCard(
-  { name, front, dragStrip, stripInsetStyle }:
-  { name: string; front?: SignInFront | null; dragStrip: ReactNode; stripInsetStyle?: CSSProperties },
+  { name, front, pod, podPaths, dragStrip, stripInsetStyle }:
+  { name: string; front?: SignInFront | null; pod?: string; podPaths?: PodCommandPaths | null; dragStrip: ReactNode; stripInsetStyle?: CSSProperties },
 ) {
   const signIn = front === 'signin'
   return (
@@ -53,7 +55,7 @@ export function NonLoopbackCard(
               <li>
                 <div>{i18nT('components.instancesViewport.pane_relay_enable_step_run')}</div>
                 <div className="mt-1.5 text-text">
-                  <ConfigSetCommandRow configKey="instances.pane_relay" schemaType="boolean" />
+                  <ConfigSetCommandRow configKey="instances.pane_relay" schemaType="boolean" pod={pod} podPaths={podPaths} />
                 </div>
               </li>
               <li>{i18nT('components.instancesViewport.pane_relay_enable_step_reload')}</li>

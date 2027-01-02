@@ -17,10 +17,14 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app, _make_state
+from kas_workflow_helpers import ChatProvider, FakeRuntime, make_router
 
+from kiro_crew.acp.session_handle import AcpRequestTimeout, AcpRuntimeDead, AcpRuntimeError
 from kiro_crew.cron_service.store import CronStoreBusy
 from kiro_crew.dashboard import chat_handlers, slot_retention
 from kiro_crew.dashboard.handlers import sessions
+from kiro_crew.kas_workflows import router as kas_router
+from kiro_crew.kas_workflows import wire as kas_wire
 
 
 @pytest.fixture
@@ -180,6 +184,96 @@ async def test_unknown_loop_bindings_keep_the_slot_and_its_history_row(state, mo
         status, body = await _discard(client, name)
     assert status == 409 and body["code"] == "automation_unknown"
     assert state._slots.get(name) is slot
+    assert _history_row_exists(state, name)
+
+
+async def _failed_launch(slot_key: str, monkeypatch, **answers) -> None:
+    """A launch under *slot_key*'s session that the launch route answers 409.
+
+    It writes no Started row, so the chat holds no row, turn or queued prompt.
+    """
+    runtime = FakeRuntime()
+    runtime.answers.update(answers)
+    router = make_router()
+    monkeypatch.setattr(kas_router, "_ROUTER", router)
+    router.note_chat_session(
+        slot_key, ChatProvider(runtime), identity=lambda: ("", "", f"dashboard:{slot_key}")
+    )
+    launch = router.launch_request("/work", "bundled://count-notes", {})
+    with pytest.raises(kas_router.KasWorkflowError):
+        await router.start_in_session(runtime, "acp-parent", launch)
+
+
+async def _launch_that_got_no_answer_to_its_start(slot_key: str, monkeypatch) -> None:
+    """Kiro Agent created a run under *slot_key*'s session and never answered its start."""
+    created = {
+        "workflowId": "wf-1",
+        "initialState": {"status": "running", "workflowName": "count-notes"},
+    }
+    no_answer = TimeoutError("no answer in 30 s")
+    answers = {kas_wire.METHOD_NEW: created, kas_wire.METHOD_INVOKE: no_answer}
+    await _failed_launch(slot_key, monkeypatch, **answers)
+
+
+@pytest.mark.asyncio
+async def test_a_slot_whose_failed_launch_left_a_run_is_refused(state, monkeypatch):
+    async with _client(state) as client:
+        name = await _create(client)
+        await _launch_that_got_no_answer_to_its_start(name, monkeypatch)
+        status, body = await _discard(client, name)
+    assert status == 409 and body["code"] == "workflow_run_held"
+    assert name in state._slots
+    assert _history_row_exists(state, name)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lost", [AcpRequestTimeout("no answer in 30 s"), AcpRuntimeDead("gone")])
+async def test_a_slot_whose_launch_got_no_answer_to_its_creation_is_refused(
+    state, monkeypatch, lost
+):
+    """Kiro Agent may hold a run under this chat that the gateway has no row for."""
+    async with _client(state) as client:
+        name = await _create(client)
+        await _failed_launch(name, monkeypatch, **{kas_wire.METHOD_NEW: lost})
+        status, body = await _discard(client, name)
+    assert status == 409 and body["code"] == "workflow_run_held"
+    assert name in state._slots
+    assert _history_row_exists(state, name)
+
+
+@pytest.mark.asyncio
+async def test_a_slot_whose_launch_was_refused_is_discarded(state, monkeypatch):
+    """A refusal Kiro Agent spelled out made no run, so nothing keeps the empty chat."""
+    refused = AcpRuntimeError("unknown recipe")
+    refused.rpc_error = {"code": -32602, "message": "unknown recipe"}
+    async with _client(state) as client:
+        name = await _create(client)
+        await _failed_launch(name, monkeypatch, **{kas_wire.METHOD_NEW: refused})
+        status, body = await _discard(client, name)
+    assert status == 200 and body == {"ok": True}
+    assert name not in state._slots
+
+
+@pytest.mark.asyncio
+async def test_another_chats_run_does_not_keep_an_empty_slot(state, monkeypatch):
+    async with _client(state) as client:
+        name = await _create(client)
+        await _launch_that_got_no_answer_to_its_start("chat-other", monkeypatch)
+        status, body = await _discard(client, name)
+    assert status == 200 and body == {"ok": True}
+    assert name not in state._slots
+
+
+@pytest.mark.asyncio
+async def test_unreadable_workflow_runs_keep_the_slot_and_its_history_row(state, monkeypatch):
+    router = make_router()
+    monkeypatch.setattr(router, "rows", MagicMock(side_effect=RuntimeError("unreadable")))
+    monkeypatch.setattr(kas_router, "_ROUTER", router)
+    async with _client(state) as client:
+        name = await _create(client)
+        status, body = await _discard(client, name)
+    assert status == 409 and body["code"] == "workflow_run_held"
+    assert name in state._slots
     assert _history_row_exists(state, name)
 
 

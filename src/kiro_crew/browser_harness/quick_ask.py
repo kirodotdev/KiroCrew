@@ -1012,7 +1012,7 @@ async def bind_ask(
         raise AskError("not_web_page")
     # The same committed-URL gate the ops apply: no value is written into a
     # document the agent may not open, top frame or child.
-    if not url_allowed(top_origin):
+    if not await asyncio.to_thread(url_allowed, top_origin):
         raise AskError("frame_unverified")
     top_ctx = await top.world(top_id)
     s = scale if scale > 0 else 1.0
@@ -1036,7 +1036,7 @@ async def bind_ask(
             raise AskError("frame_unverified")
         if not origin:
             raise AskError("not_web_page")
-        if not url_allowed(origin):
+        if not await asyncio.to_thread(url_allowed, origin):
             raise AskError("frame_unverified")
         ctx = await fprobe.world(frame_id)
     bindings: list[Binding] = []
@@ -1122,7 +1122,7 @@ async def _bind_sign_in(
     if login is not None:
         origin = login.origin
         mode = "required" if login.user else "none"
-    if not url_allowed(origin):
+    if not await asyncio.to_thread(url_allowed, origin):
         raise AskError("frame_unverified")
     found = await top.evaluate(top_ctx, _REGION_JS)
     if not isinstance(found, dict):

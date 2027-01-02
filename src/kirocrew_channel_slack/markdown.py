@@ -30,6 +30,23 @@ _MD_LINK = re.compile(
     r"\((?:<((?:https?|mailto):[^<>\s]+)>|((?:https?|mailto):(?:[^()\s]|\([^()\s]*\))+))\)"
 )
 
+#: A whole channel-wide or user-group ping: ``<!channel>``, ``<!here>``, ``<!everyone>``
+#: and ``<!subteam^ID>``, each with or without a ``|label``. The pattern of
+#: ``kiro_crew.slack.no_stream_reply``, spelled here because this package imports
+#: nothing from ``kiro_crew`` when it loads; a test holds the two together.
+_BROADCAST_TOKEN = re.compile(
+    r"<!(?=(?:channel|here|everyone|subteam\^[A-Z0-9]+)(?:\|[^<>]*)?>)", re.IGNORECASE
+)
+
+
+def defang_broadcast(text: str) -> str:
+    """*text* with every such ping broken by a zero-width space.
+
+    Slack shows ``<\u200b!here>`` as written and notifies no one. Runs before a text is
+    cut into parts, so the added character counts toward the block cap.
+    """
+    return _BROADCAST_TOKEN.sub("<\u200b!", text)
+
 
 def check_format(fmt: str) -> str:
     if fmt not in FORMATS:
@@ -286,7 +303,8 @@ def split(text: str, limit: int = MARKDOWN_MAX) -> list[tuple[str, bool]]:
 
 
 def bodies(text: str, fmt: str) -> list[dict[str, Any]]:
-    """The ``chat.postMessage`` bodies, in order, that post *text* in *fmt*."""
+    """The ``chat.postMessage`` bodies, in order, that post *text* in *fmt*, pings defanged."""
+    text = defang_broadcast(text)
     if check_format(fmt) == FORMAT_MRKDWN:
         return [{"text": text}]
     return [
@@ -303,12 +321,13 @@ def bodies(text: str, fmt: str) -> list[dict[str, Any]]:
 
 
 def update_body(text: str, fmt: str) -> dict[str, Any]:
-    """The ``chat.update`` body that rewrites a message as *text* in *fmt*.
+    """The ``chat.update`` body that rewrites a message as *text* in *fmt*, pings defanged.
 
     An edit is one message, so a text over the block cap is sent as mrkdwn text.
     A text-only edit sends ``blocks: []``, so the message's old blocks go; Slack drops
     them for a ``text`` with no ``blocks`` too, but the empty list says so.
     """
+    text = defang_broadcast(text)
     if check_format(fmt) == FORMAT_MRKDWN:
         return {"text": text, "blocks": []}
     if len(text) > MARKDOWN_MAX:

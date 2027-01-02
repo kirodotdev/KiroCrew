@@ -16,16 +16,16 @@ private desktop's Xvfb, which is one. Each tick:
    its server after the one tick that found it on that display. That display is asked
    again :data:`LIVE_REFUSED_DISPLAY_SECS` later, so an X11 session that later opens on
    the same ``DISPLAY`` streams with no restart;
-2. asks whether the screen is locked (:func:`linux_screen_lock.screen_locked`: the
+2. asks whether the screen is locked (:func:`linux_screen_lock.lock_reason`: the
    screen savers on every session bus, xscreensaver's property on the display and the
    login manager, bounded by :data:`linux_screen_lock.LIVE_LOCK_PROBE_SECS` inside the
    tick's deadline) and refuses with ``screen_locked`` before any read of the window.
    It fails closed: any one of them that says locked is enough, and no session bus, one
-   that errs or does not answer in time, and an answer of another shape read as locked
-   too. A desktop with no screen saver to ask, such as the private desktop, reads as
-   unlocked. On the private desktop only its own bus is asked, never the real desktop's
+   that errs or does not answer in time, and an answer of another shape refuse too, as
+   ``lock_unreadable``. A desktop with no screen saver to ask, such as the private
+   desktop, reads as unlocked. On the private desktop only its own bus is asked, never the real desktop's
    per-user bus nor the login manager. One answer serves one tick at the highest rate
-   (:class:`linux_screen_lock.LiveLockReads`), so the bus is asked at most once a tick;
+   (:class:`linux_screen_lock.LiveLockReads`), the one step 6 read included;
 3. walks the window with AT-SPI at the session's own budget, through the one walk the
    model's snapshot also takes (``LinuxBackend._walk_window``), so the floor below
    judges what the window holds now, not what it held at the model's last read. The
@@ -44,7 +44,10 @@ private desktop's Xvfb, which is one. Each tick:
 5. walks the window again when the capture attached a JPEG, and the frame leaves on
    that walk (:func:`floors.capture_between_walks`): a password box that appeared before
    the capture, a walk the budget cut short, or another window holds the frame rather
-   than sending what the capture saw. That walk is kept for the next frame.
+   than sending what the capture saw. That walk is kept for the next frame;
+6. asks about the lock again, never from the kept answer, when there is a JPEG to send,
+   and drops it unless the screen is known to be open: it may have locked during the
+   tick.
 
 A locker that maps a window over the screen is also caught by the capture's obscured
 check, made before and after ``GetImage``, which refuses the window beneath it
@@ -83,11 +86,7 @@ from kiro_crew.computer_use import (
     snapshot_linux,
     x11_capture,
 )
-from kiro_crew.computer_use.live_source import (
-    LIVE_SLOW_CALL_SECS,
-    REASON_SCREEN_LOCKED,
-    REASON_UNSUPPORTED,
-)
+from kiro_crew.computer_use.live_source import LIVE_SLOW_CALL_SECS, REASON_UNSUPPORTED
 from kiro_crew.computer_use.types import AppRef, DriverResult, Snapshot, SnapshotRequest
 
 if TYPE_CHECKING:
@@ -154,8 +153,13 @@ def live_frame(
         if sess.route != linux_session.ROUTE_X:
             backend._live_refused_display = (sess.display, backend._clock())
             return DriverResult(ok=False, app=app, text=REASON_UNSUPPORTED)
-        if locks.locked(lambda: _screen_locked(backend, sess, env, deadline)):
-            return DriverResult(ok=False, app=app, text=REASON_SCREEN_LOCKED)
+
+        def probe() -> str:
+            return _lock_reason(backend, sess, env, deadline)
+
+        locked = locks.reason(probe)
+        if locked:
+            return DriverResult(ok=False, app=app, text=locked)
         snap = floors.capture_between_walks(
             app,
             req,
@@ -163,14 +167,17 @@ def live_frame(
             lambda: _walk(backend, sess, app, req, deadline),
             lambda walked: _capture(backend, sess, app, walked, req),
         )
+        locked = locks.reason(probe, fresh=True) if snap.image_jpeg else ""
+        if locked:
+            return DriverResult(ok=False, app=app, text=locked)
     return DriverResult(ok=True, app=app, snapshot=snap)
 
 
-def _screen_locked(
+def _lock_reason(
     backend: LinuxBackend, sess: X11Session, env: Mapping[str, str], deadline: float
-) -> bool:
+) -> str:
     """One probe of the screen lock of the desktop *env* names, which *sess* shows."""
-    return linux_screen_lock.screen_locked(
+    return linux_screen_lock.lock_reason(
         env,
         uid=platform_compat.effective_uid(),
         deadline=min(deadline, backend._clock() + linux_screen_lock.LIVE_LOCK_PROBE_SECS),

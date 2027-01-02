@@ -2694,7 +2694,7 @@ the account the newest caller read.
   normal Stop, user-follow-up, pending-steer, approval/refusal,
   and one-shot gates remain unchanged; trusted or global auto-approve sessions
   retain the existing notice-only downgrade.
-- **Compaction threshold precedence** (`SessionManager.effective_autocompact_pct`): the session's own override (the context popover slider, `set_autocompact_pct`), else the default the session's crew member declares (`agents.<name>.autocompact_pct`; 0 or a negative value inherits, a positive value is held to the global's 5–90 range at load), else the global `session.autocompact_pct`. The crew is the identity the allocation resolved (`_Session.capability_member`), read against the manager's live `_cfg`, so a config edit reaches running sessions on their next reading and a session with no crew follows the global. The value cannot live in the kiro agent JSON, which kiro-cli rejects on any unknown field. `GET/POST /api/chat/slots/{slot}/autocompact` report it as `agent_pct` with the crew's redacted name as `agent` (both null when none is declared; a slot with no live session answers for the crew its next session starts under, resolved as that session's first turn resolves it (its execution record, else the namespace the slot was stamped in), so a template pick names no crew even when a crew shares its name) so the popover shows which default a cleared slider returns to. GET also reports `harness_managed`: the backend id when the session compacts on its own (a member of `ACP_BACKENDS_HARNESS_MANAGED_COMPACTION`, KAS), else null, read off the live provider's `harness_managed_compaction_backend` or, with no live session, from `select_provider_backend` for the session's next start. GET also reports `manual_compact_unsupported`: the backend id when the session takes no manual `/compact`, else null. The read does not decide this itself: it calls `_manual_compact_unsupported_backend`, the function the turn's manual-`/compact` gate calls, which reads every input itself, so the two cannot disagree. A positively live provider answers for itself (`manual_compact_unsupported_backend`), a Claude Code provider reads null (it compacts natively), and a dead or missing session leaves it to the backend a slash command on the session resolves (`_slash_command_backend`), named when that backend is outside `ACP_BACKENDS_COMPACT`. The popover's **Compact now** control is offered on the chat page only: not in a chat embedded in another page, not in a pane (Split View, a Bot's thread), not in a worker's chat whose conductor is closed, which sends nothing, and not while a question card waits for an answer, since a press would be taken as that answer (it releases a blocking card, and its user row retires a stateless one). It is left out for a named backend. It is held, with the reason on the line under it, while the composer takes no send (disconnected or locked, in the composer's own words), while a response runs or a stop lands, while a send of the chat still awaits the server's confirmation (`selectPendingTurn`: the mark the chat page's send leaves with `startLocalTurn`, which the turn's first frame, its end or a refusal lifts; no timer does), and while the slot's row counts no messages. Otherwise a press sends the chat's own `/compact` as a send that carries nothing of the composer's, so the turn's manual-`/compact` gate (`providers.md`) stays the authority and a control shown in error is answered by that gate's reply. The send names the open chat as its target, so it never starts a new chat, and it reports its own refusal: a refused press leaves no `/compact` row in the transcript, and the reason shows in the refused-press notice above the composer only while that chat is open, titled "Couldn't compact"; a refusal that arrives after the person left that chat is not shown. The control has a read of its own, apart from the threshold slider's cached one: it asks the same route once each time the popover opens (no retry) and keeps no answer (`gcTime: 0`), because the answer turns on the chat's agent, harness and live session, which the composer cannot see. While that read is out a placeholder holds the control's place (none where the slider's last read named a backend with no `/compact`); a backend it names draws nothing; any other answer, or a failed read, draws the control. Nothing an earlier open read is drawn or acted on, and the slider's read and writes are untouched. Only while the session follows the global (no override and no agent default, `harnessManagedNoteBackend`), the popover shows a note that the backend compacts on its own and that setting a threshold there compacts sooner, in place of the "Following global" line, and the threshold reads "Set by <backend>" rather than the global's number, because the turn-end gate declines Crew's `/compact` for such a backend at the global threshold and honours an explicit one (the global is not shown as if it applied). The `kirocrew chat` REPL compacts at the same number for the crew its run resolves to.
+- **Compaction threshold precedence** (`SessionManager.effective_autocompact_pct`): the session's own override (the context popover slider, `set_autocompact_pct`), else the default the session's crew member declares (`agents.<name>.autocompact_pct`; 0 or a negative value inherits, a positive value is held to the global's 5–90 range at load), else the global `session.autocompact_pct`. The crew is the identity the allocation resolved (`_Session.capability_member`), read against the manager's live `_cfg`, so a config edit reaches running sessions on their next reading and a session with no crew follows the global. The value cannot live in the kiro agent JSON, which kiro-cli rejects on any unknown field. `GET/POST /api/chat/slots/{slot}/autocompact` report it as `agent_pct` with the crew's redacted name as `agent` (both null when none is declared; a slot with no live session answers for the crew its next session starts under, resolved as that session's first turn resolves it (its execution record, else the namespace the slot was stamped in), so a template pick names no crew even when a crew shares its name) so the popover shows which default a cleared slider returns to. GET also reports `harness_managed`: the backend id when the session compacts on its own (a member of `ACP_BACKENDS_HARNESS_MANAGED_COMPACTION`, KAS), else null, read off the live provider's `harness_managed_compaction_backend` or, with no live session, from `select_provider_backend` for the session's next start. GET also reports `manual_compact_unsupported`: the backend id when the session takes no manual `/compact`, else null. The read does not decide this itself: it calls `_manual_compact_unsupported_backend`, the function the turn's manual-`/compact` gate calls, which reads every input itself, so the two cannot disagree. A positively live provider answers for itself (`manual_compact_unsupported_backend`), a Claude Code provider reads null (it compacts natively), and a dead or missing session leaves it to the backend a slash command on the session resolves (`_slash_command_backend`), named when that backend is outside `ACP_BACKENDS_COMPACT`. The popover's **Compact now** control is offered on the chat page only: not in a chat embedded in another page, not in a pane (Split View, a Bot's thread), not in a worker's chat whose conductor is closed, which sends nothing, and not while a question card waits for an answer, since a press would be taken as that answer (it releases a blocking card, and its user row retires a stateless one). It is left out for a named backend. It is held, with the reason on the line under it, while the composer takes no send (disconnected or locked, in the composer's own words), while a response runs or a stop lands, while a send of the chat still awaits the server's confirmation (`selectPendingTurn`: the mark the chat page's send leaves with `startLocalTurn`, which the turn's first frame, its end or a refusal lifts; no timer does), and while the slot's row counts no messages. Otherwise a press sends the chat's own `/compact` as a send that carries nothing of the composer's, so the turn's manual-`/compact` gate (`providers.md`) stays the authority and a control shown in error is answered by that gate's reply. The send names the open chat as its target, so it never starts a new chat, and it reports its own refusal: a refused press leaves no `/compact` row in the transcript, and the reason shows in the refused-press notice above the composer only while that chat is open, titled "Couldn't compact"; a refusal that arrives after the person left that chat is not shown. A Stop that lands while the press still waits for the chat's send revision is not a refusal: the `/compact` row goes and no notice shows. The control has a read of its own, apart from the threshold slider's cached one: it asks the same route once each time the popover opens (no retry) and keeps no answer (`gcTime: 0`), because the answer turns on the chat's agent, harness and live session, which the composer cannot see. While that read is out a placeholder holds the control's place (none where the slider's last read named a backend with no `/compact`); a backend it names draws nothing; any other answer, or a failed read, draws the control. Nothing an earlier open read is drawn or acted on, and the slider's read and writes are untouched. Only while the session follows the global (no override and no agent default, `harnessManagedNoteBackend`), the popover shows a note that the backend compacts on its own and that setting a threshold there compacts sooner, in place of the "Following global" line, and the threshold reads "Set by <backend>" rather than the global's number, because the turn-end gate declines Crew's `/compact` for such a backend at the global threshold and honours an explicit one (the global is not shown as if it applied). The `kirocrew chat` REPL compacts at the same number for the crew its run resolves to.
 - **Idle compaction before cache expiry** (`session.idle_compaction`, off by default; `session_idle_compaction.py::IdleCompaction`, held by the coordinator as `CompactionCoordinator.idle`, which owns the timer, the generation check, the live-signal probes and `compact_if_idle`): a dashboard chat that goes quiet is compacted once, a little before its backend's prompt cache expires, so the next turn does not re-send the whole history at the uncached rate. Each idle compaction is an extra model call and loses detail, which the setting's help says.
   - **Lifetime per backend** (`agent_sdk.backends_turns.PROMPT_CACHE_LIFETIMES`): kiro 300 s, codex 1800 s, claude 300 s or 3600 s only when the backend's launch environment names `CLAUDE_CODE_PROMPT_CACHE_TTL` `5m` or `1h` (300 s whenever `FORCE_PROMPT_CACHING_5M=1`), every other backend skipped. The claude launch records the lifetime its final environment named, Crew's own `session.claude_prompt_cache_ttl` default included, as `prompt_cache_lifetime_secs` on its adapter (`ClaudeLaunch` on the per-chat client's `_process_adapter`, `ClaudeHarness` on the shared runtime), and `provider_prompt_cache_lifetime` reads that record (the decision and its cost: [rfc-idle-compaction-before-cache-expiry](../../request-for-change/rfc-idle-compaction-before-cache-expiry.md) section 5.2.1); without one it rebuilds the environment from the gateway environment, then the client's `agent.env` snapshot, then the session's own variables. The timer fires at the lifetime minus 45 s for a lifetime of 600 s or less (255 s on kiro), else at 90% of it (27 minutes on codex, 54 on a one-hour claude cache), counted from the start of the turn's last model request, not from the turn end.
   - **Anchor** (`session_idle_compaction.provider_request_floor`, reading `EssentialDelivery.request_floor`): the provider's prompt delivery records the start of each stream before its send and keeps it only once the stream yields model output (a stream with none, such as `/context`, leaves the previous value, and a stream the caller marks `requests_model=False`, kiro's native `_kiro.dev/commands/execute` path, never moves it), and moves it to the moment a tool call ended once model output follows that end, so it is never later than the last request's start. `arm_after_turn` arms for `floor + fire time - now`; when that is not positive, or the provider has no floor, it arms nothing and logs it.
@@ -2850,6 +2850,16 @@ the account the newest caller read.
     "Auto-compacted at N%.", and there is no reset. It does not reach a
     rotation: with `session.compaction_method` `soft` a Strands chat is rotated
     at the threshold like every other chat.
+    A harness that refuses `/compact` because it has nothing to summarize has not
+    failed (`session_compaction_kept_session.nothing_to_compact`; Pi answers with
+    the error `Nothing to compact (session too small)` or `Already compacted`).
+    The session stays, no failure is announced or counted, and the outcome is
+    `"nothing_to_compact"`. The cooldown is armed, so the next turn end does not
+    ask again. A critical reading resets nothing either, since a reset would
+    lose the conversation. A chat whose recent tool output fills a small window
+    so stays full until the person starts a new one. A channel message queued behind
+    the `/compact` is woken (`_wake_drains`). A Stop during the `/compact`
+    settles as `"cancelled"`.
     A harness-managed backend
     outside `ACP_BACKENDS_COMPACT` stays declined, with or without an explicit
     threshold.
@@ -3717,7 +3727,22 @@ the account the newest caller read.
   sessions whose `/proc` process-tree RSS (MiB) grows past the ceiling (a
   runtime found already over it is held, see "footprint" below). Skips
   persistent (`_PERSISTENT_KEYS`) and `channel:`-prefixed keys, and any session
-  whose turn is in flight.
+  whose turn is in flight. A session, idle or in a turn, is recycled or
+  reported only while its recorded pid is provably still its own runtime
+  (`session_cleanup_leftovers.holds_own_runtime`: the live start identity equals
+  the client's `_start_time`, and both are known). A client keeps the pid of a
+  runtime that exited, and the host can give that number to another process. The
+  check runs before and after the reading and before a cached one is used
+  (`own_tree_mb`), again after the awaits that follow, and in `reset`'s lock hold
+  (`refuse_if`); the leftovers read is dropped unless its root is that same process.
+  A live process whose identity cannot be read on an otherwise readable host is not
+  measured that tick and nothing known about it changes: its footprint, its turn's
+  notice and its growth mark stay.
+  A gone pid, and any pid on a host that can read no process, still go to the reader,
+  since neither reading can be a stranger's. A gone pid reads 0, or on Linux the
+  memory of jobs left in its session. The reader warns once on a Mac without libproc,
+  or on a platform other than Linux, macOS and Windows. Neither case recycles or ends
+  anything.
   A reading over the ceiling taken less than `RSS_SETTLE_SECS` (60 s) after a
   turn released a session on that runtime (the newest `last_used` among its idle
   sessions, `session_rss_rebound.last_release_by_pid`, so a shared runtime's
@@ -3923,9 +3948,13 @@ the account the newest caller read.
   `_idle_exempt_keys()` (`session.idle_exempt_keys` and the idle hold: running
   background jobs, workflows waiting for a person), not a running dashboard
   turn's key (`PressureRecycleState.turn_keys`, wired by `memory_guard_events`),
-  not busy, not injecting, idle at least `session.pressure_recycle_min_idle_secs`
+  on its own runtime (`session_cleanup_leftovers.holds_own_runtime`), not busy,
+  not injecting, idle at least `session.pressure_recycle_min_idle_secs`
   (1800 s) by `session_idle_clock.last_activity`, and its harness launched no
   background work inside `harness_background_hold_secs`.
+  A session whose number provably names another process is no tenant and is left
+  out, so it cannot hold back the chat that now has the number; an unknown
+  identity keeps its veto.
   `attempt_order` counts a runtime only when every tenant is a candidate,
   puts single-tenant runtimes first (idle longest, whole-second ties to the
   larger tree, measured only for ties), then shared runtimes by their most
@@ -5062,11 +5091,18 @@ prompt carries no logged exchange of the key either (`build_message` with
 - `start_pool()`: prunes stale entries (files deleted by kiro-cli GC).
 
 **A file the load cannot use is never written over unread.** One leading UTF-8
-byte-order mark reads normally. A file that is not a JSON object starts the map
-empty, and the first write moves it to `session_map.json.corrupt-<utc>` before
-landing; a failed move fails that write and the state stays owed. A file whose
-read raises `OSError` is left alone, and every write raises until an async
-flush re-reads it or a restart does (`session_map_store._load`, `_write_payload`).
+byte-order mark reads normally. A file that is not a JSON object, or holds rows of
+which none is usable, starts the map empty, and the first write moves it to
+`session_map.json.corrupt-<utc>` before landing; a failed move fails that write and the state stays owed. Only a read that
+raises `FileNotFoundError` proves the file absent and starts an empty map that may
+write; `Path.exists` proves nothing, since it can answer False for a folder that
+cannot be entered. A file whose read raises any other `OSError` is left alone, and
+every write raises until an async flush re-reads it or a restart does
+(`session_map_store._load`, `_write_payload`).
+A map left empty by either failure, unread or kept aside, knows none of its rows, so a
+reader that acts on a MISSING row asks `bindings_unknown()` first: storage cleanup
+starts no batch (`_MapBackedRefresh`) and a late Slack Trust click is refused
+(`_grant_late_trust`).
 The deferred flush and `aflush` all wait for one re-read, run in a worker thread
 and never under `_MAP_LOCK`; inline writes keep raising until it has run. It
 adopts the file beside the keys written since only when the file holds none of
@@ -5153,7 +5189,7 @@ binds its other members by name from three owner modules:
 
 | Owner | Owns |
 |---|---|
-| `session_map_store.py` | `_MAP_LOCK` and `_guarded`, the load and the refuse-writes state it can leave (`writes_refused`), the deferred flush's scheduling and snapshot claims, and the atomic write (`batched_save`, `_save`, `flush`, `aflush`, `aclose`, `_write_payload`); the debounced task itself, `_flush_async`, stays in the facade, where tests patch its debounce |
+| `session_map_store.py` | `_MAP_LOCK` and `_guarded`, the load and the states it can leave (`writes_refused`, `bindings_unknown`), the deferred flush's scheduling and snapshot claims, and the atomic write (`batched_save`, `_save`, `flush`, `aflush`, `aclose`, `_write_payload`); the debounced task itself, `_flush_async`, stays in the facade, where tests patch its debounce |
 | `session_map_links.py` | the Slack thread link and its reverse index, the channel-neutral mirror binding, the session's own link, the compare-and-clear unlinks, the mutes, the binding nonces and `ConversationOwnershipConflict` |
 | `session_map_selection.py` | whom a conversation belongs to and what it runs as: the `owning_app` field (`OWNING_APP_FIELD`, read by `app_owner`, written once by `stamp_app_owner` or, saved before it answers, `claim_app_owner`), the allocation's refusal (`require_app_conversation`, `AppConversationRefused`) and the per-thread agent and project overrides |
 | `session_map_sids.py` | each entry's earlier native session ids (`previous_sids`, written by `set` through `note_replaced_sid`) and `sids_by_key`, which reads them |
@@ -6064,7 +6100,11 @@ flush on a crash leaves a well-formed older map, never a truncated file.
 **Auto-prune:** `SessionMap.get()` auto-removes entries whose `.json` file
 no longer exists, or whose `.jsonl` holds no turn (the entry drops from memory
 immediately; the file write rides the deferred flush). `SessionMap.prune()`
-bulk-removes all stale entries at startup. The resumability rule itself —
+bulk-removes all stale entries at startup. Only a file known to be absent is stale
+(`history_files.path_present`): when the check itself fails, for example in a
+folder that cannot be entered, both keep the entry with its `sid`, and `get()`
+returns that `sid`, because `None` would start a session whose id replaces it. The
+resumability rule itself —
 kiro-cli's `.json` present and `.jsonl` at least `_RESUMABLE_JSONL_MIN_BYTES`,
 any other backend left to `session/load` — has ONE definition:
 `_RESUMABLE_JSONL_MIN_BYTES` read through `_jsonl_holds_a_turn`, which `get()`

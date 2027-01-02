@@ -1,5 +1,6 @@
 # The first click on a card counts once it was in sight for a second and the pointer came onto it
 
+Summary: The first click on an approval or question card of the Ask Kiro Crew panel counts when the card was in sight, unchanged, for more than one second and the pointer came onto it after it was drawn; not when the pointer was already there or the card was replaced, changed or moved.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-31
 

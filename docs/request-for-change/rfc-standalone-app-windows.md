@@ -1,5 +1,6 @@
 ---
 title: "Standalone app windows: launch an app from its own OS icon, without the dashboard"
+summary: "Nothing built; it changes no code. Verified at `622496b5f7`: the app pop-out ([#22926](https://github.com/kirodotdev/KiroCrew/pull/22926)) renders only the app under `/popout/app/<route>`, but every page links the one dashboard manifest (`website/index.html`, `website/public/manifest.json`); the desktop window host ([#32654](https://github.com/kirodotdev/KiroCrew/pull/32654), `website/electron/app-window-host.js`) opens only the overlay, panel and background windows an app declares; and `resolveDeepLink` has no form that opens an app (`apps/detail/<name>` opens its store page). Proposes a generated manifest per app with an Install as app control, a status area in the pop-out window, and a host-owned desktop window for any app's page with OS shortcuts and a `kirocrew://apps/open/<name>` link that opens an app's page only for an app the user made a shortcut for (the concern raised on [#50122](https://github.com/kirodotdev/KiroCrew/issues/50122))."
 status: draft
 author: aravindpvreddy24
 created: 2026-11-02

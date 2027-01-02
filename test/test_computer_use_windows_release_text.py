@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import ctypes
 from collections.abc import Callable, Sequence
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -69,6 +70,8 @@ def reachable(_floor_monkeypatch: pytest.MonkeyPatch) -> "list[bool | None]":
 @pytest.fixture
 def screen(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ffi, "_virtual_screen", lambda: (0, 0, 1920, 1200))
+    a_minute = SimpleNamespace(GetDoubleClickTime=lambda: 60_000)  # no slow test run is too late
+    monkeypatch.setattr(ffi, "_libraries", lambda: {"user32": a_minute})
 
 
 def _flags(batches: "list[list[Any]]") -> "list[list[int]]":
@@ -205,6 +208,39 @@ class TestAPartlySentGesture:
         assert (aim.u.mi.dx, aim.u.mi.dy) == ffi._normalized(15.0, 20.0)
         assert up.u.mi.dwFlags == ffi.MOUSEEVENTF_LEFTUP
 
+    @pytest.mark.parametrize(
+        ("fails", "why"),
+        [
+            ("_send", "drag failed unexpectedly (OSError)"),
+            ("_virtual_screen", "the virtual screen reported a zero extent"),
+        ],
+    )
+    def test_a_drag_whose_travel_raises_says_that_a_part_went_out(
+        self, monkeypatch: pytest.MonkeyPatch, screen: None, fails: str, why: str
+    ) -> None:
+        """Its button goes up at the last point that went out, which drops what it held."""
+        sent: list = []
+        send = _accepting([None] * 9, sent)
+
+        def sends(records: "Sequence[Any]") -> "tuple[int, int]":
+            if fails == "_send" and len(sent) == 2 and len(records) == 1:
+                raise OSError("/its/own/path")
+            return send(records)
+
+        monkeypatch.setattr(ffi, "_send", sends)
+        if fails == "_virtual_screen":
+            size = lambda: (0, 0, 1920, 1200) if len(sent) < 2 else (0, 0, 0, 0)  # noqa: E731
+            monkeypatch.setattr(ffi, "_virtual_screen", size)
+        path = [(1.0, 2.0), (15.0, 20.0), (25.0, 30.0), (30.0, 40.0)]
+        with pytest.raises(PartialPointerGesture) as raised:
+            ffi.post_mouse_drag((1.0, 2.0), (30.0, 40.0), button="left", points=path)
+        assert str(raised.value) == f"{why}. A part of the drag was already sent."
+        assert raised.value.pointer_moved is True
+        assert len(sent) == 3
+        aim, up = sent[-1]
+        assert (aim.u.mi.dx, aim.u.mi.dy) == (sent[1][0].u.mi.dx, sent[1][0].u.mi.dy)
+        assert up.u.mi.dwFlags == ffi.MOUSEEVENTF_LEFTUP
+
     def test_a_drag_whose_press_did_not_go_out_sends_no_release(
         self, monkeypatch: pytest.MonkeyPatch, screen: None
     ) -> None:
@@ -221,18 +257,20 @@ class TestAPartlySentGesture:
         assert len(sent) == 1
 
     @pytest.mark.parametrize(
-        ("accepted", "ups"),
-        [(1, 0), (2, 1), (3, 0), (4, 1)],
-        ids=["move", "first-press", "first-click", "second-press"],
+        ("batches", "ups"),
+        [([1], 0), ([2], 1), ([None, 0], 0), ([None, 1], 0), ([None, 2], 1)],
+        ids=["move", "first-press", "first-click", "second-move", "second-press"],
     )
     def test_a_double_click_releases_only_after_a_press_whose_up_did_not_go_out(
-        self, monkeypatch: pytest.MonkeyPatch, screen: None, accepted: int, ups: int
+        self, monkeypatch: pytest.MonkeyPatch, screen: None, batches: list, ups: int
     ) -> None:
         sent: list = []
-        monkeypatch.setattr(ffi, "_send", _accepting([accepted, None], sent))
+        monkeypatch.setattr(ffi, "_send", _accepting([*batches, None], sent))
         with pytest.raises(PartialPointerGesture) as raised:
             ffi.post_mouse_click(10.0, 20.0, button="left", count=2)
-        assert len(sent) == 1 + ups
+        assert len(sent) == len(batches) + ups
+        assert _flags(sent[len(batches) :]) == [[ffi.MOUSEEVENTF_LEFTUP]] * ups
+        accepted = sum(3 if one is None else one for one in batches)
         if accepted == 1:
             assert str(raised.value).endswith(
                 "the pointer moved to the point, but the left mouse button was not pressed, "
@@ -240,7 +278,7 @@ class TestAPartlySentGesture:
             )
         else:
             assert str(raised.value) == (
-                f"the click was only partly delivered (Windows accepted {accepted} of 5 input "
+                f"the click was only partly delivered (Windows accepted {accepted} of 6 input "
                 f"records, error {_DENIED}): the left mouse button was pressed and released "
                 "at the point, so the click may have landed"
             )

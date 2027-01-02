@@ -254,6 +254,25 @@ def point_verdict(
         return PointVerdict(False, _LABEL_UNREADABLE, first)
 
 
+def no_other_app_at(pid: int, point: "tuple[float, float]") -> PointVerdict:
+    """May a later press of a ``global`` click, whose first one went to *pid*, follow at *point*?
+
+    Only a window that is known to be another application's and to hold the point refuses: what
+    opened in *pid* itself, as the menu of the button that was pressed, takes the press as it
+    does a person's. Reads the window server alone. Never raises.
+    """
+    try:
+        x, y = point
+        display = macos_ffi.display_bounds_at(x, y)
+        top = _deciding_window(_Gesture(pid, on_screen_windows()), x, y, display)
+    except Exception:
+        logger.debug("no answer about the window at %s", point, exc_info=True)
+        return PointVerdict(True)
+    if display is None or top is None or top.bounds is None or top.pid == pid:
+        return PointVerdict(True)
+    return PointVerdict(False, f"the topmost window there is {_describe(top)}", point)
+
+
 def window_above_target(
     pid: int, window_id: int, points: "Iterable[tuple[float, float]]"
 ) -> PointVerdict:
@@ -295,6 +314,30 @@ def window_above_target(
     except Exception:
         logger.debug("own-window check failed; refusing", exc_info=True)
         return PointVerdict(False, _LABEL_UNREADABLE, first)
+
+
+def windows_over(
+    pid: int, window_id: int, point: "tuple[float, float]"
+) -> "tuple[macos_ffi.WindowInfo, ...] | None":
+    """The windows of other apps drawn over *window_id* at *point*, front to back.
+
+    ``None`` when the list cannot be read. A window on another Space has none over it. One whose
+    bounds are not known counts. Never raises.
+    """
+    over: "list[macos_ffi.WindowInfo]" = []
+    try:
+        windows = on_screen_windows()
+        if not windows:
+            return None
+        for info in windows:
+            if info.window_id == window_id:
+                return tuple(over)
+            if info.pid != pid and (info.bounds is None or _contains(info.bounds, *point)):
+                over.append(info)
+        return ()
+    except Exception:
+        logger.debug("the windows over a point could not be read", exc_info=True)
+        return None
 
 
 def sharing_indicator_ids(
@@ -636,6 +679,7 @@ __all__ = [
     "SHARING_INDICATOR_SERVICE",
     "SHARING_INDICATOR_WIDTH",
     "PointVerdict",
+    "no_other_app_at",
     "point_verdict",
     "sharing_indicator_ids",
     "window_above_target",

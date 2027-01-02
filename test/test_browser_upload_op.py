@@ -100,8 +100,8 @@ def test_the_target_is_judged_before_any_file_is_read(
     assert audits == []
 
 
-@pytest.mark.parametrize("ref", [None, "x1", "f1e2"])
-def test_a_bad_or_cross_origin_frame_ref_is_refused(fake: FakeBrowser, ref: Any) -> None:
+@pytest.mark.parametrize("ref", [None, "x1", "f0"])
+def test_a_bad_ref_is_refused(fake: FakeBrowser, ref: Any) -> None:
     out = run(run_upload(_ctx(fake), {"ref": ref, "path": "/tmp/x"}))
     assert out["code"] == "bad_ref"
     assert "fileInput" not in fake.page_methods()

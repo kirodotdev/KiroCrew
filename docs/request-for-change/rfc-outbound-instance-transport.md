@@ -1,5 +1,6 @@
 ---
 title: Outbound instance transport — reach a remote crew without SSH or SSM
+summary: "Nothing. Verified at `33d7fc111`: `CONNECTION_METHODS` in `src/kiro_crew/instances/registry.py` is exactly `(\"ssh\", \"ssm\", \"fargate\")`, `src/kiro_crew/instances/transports/` does not exist, and all three methods reach a peer through a spawned local port-forward plus an out-of-band exec mint (`_resolve_transport` and `_mint_for` in `src/kiro_crew/instances/ssh_tunnel_manager.py`). The document lands first and the code follows in its own PRs, because §3.1 proposes a refactor of a seam three methods already branch on"
 status: draft
 kind: framework
 author: Koen Vincent (koenvincent)

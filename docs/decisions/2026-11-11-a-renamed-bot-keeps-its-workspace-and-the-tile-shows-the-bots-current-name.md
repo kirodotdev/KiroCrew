@@ -1,5 +1,6 @@
 # A renamed bot keeps its workspace, and the Workspace tile shows the bot's current name
 
+Summary: Renaming a bot renames nothing else (workspace, folder, chat thread, memory store); its Profile's Workspace tile shows the bot's current name only for a workspace stored as exactly `member-<the bot's id>`, with the stored name as the tooltip, and any other workspace by its stored name. Superseded, wording only, by 2026-12-03-a-renamed-bot-keeps-its-keys-and-its-tile-and-thread-title-show-its-current-name.md.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-11
 

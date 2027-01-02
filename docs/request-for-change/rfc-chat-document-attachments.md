@@ -1,5 +1,6 @@
 ---
 title: Dashboard chat document attachments — a text sidecar the agent can read
+summary: "Nothing. Acceptance requested from a maintainer; the status flips to `accepted` when one records it in that document's §11. This document lands first because it changes what every dashboard prompt carrying a `.pdf`/`.docx`/`.pptx` attachment says to the agent, and the First Principles lane reads that decision from the base branch. Verified at `8c6e7eba90` and re-read at `2e8831ea52` on 2026-10-12: `api_upload_file` in `src/kiro_crew/dashboard/file_api/uploads.py` writes the upload and returns its path with no text extraction; `build_prompt_blocks` in `src/kiro_crew/acp/prompt_blocks.py` rewrites image paths into `[image: <name>]` and passes a document path through bare; `ingest_attachments` in `src/kiro_crew/messaging/attachments.py` already extracts, redacts and inlines document text for the eight messaging channels, so the dashboard is the parity gap. Tracks [#14570](https://github.com/kirodotdev/KiroCrew/issues/14570)."
 status: draft
 author: kamleshnanda
 created: 2026-10-09

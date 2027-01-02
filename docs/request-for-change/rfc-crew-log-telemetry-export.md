@@ -1,5 +1,6 @@
 ---
 title: Crew log based telemetry export -- one counting fold per module, behind the existing consent gate
+summary: "No maintainer answer to section 11 is recorded, but S1 ([#21342](https://github.com/kirodotdev/KiroCrew/pull/21342): `metrics/crew_log_export.py`, installed from `dashboard/server_runtime/maintenance.py`) and S2 ([#21308](https://github.com/kirodotdev/KiroCrew/pull/21308): `crew_log/projection_otel_session_tree.py`) are on main; S3 to S6 are not. Needs a maintainer ruling. Re-audited 2026-11-20 against `0c5d8bd5f3`."
 status: draft
 author: chenmingwei23
 created: 2026-10-16

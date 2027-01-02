@@ -47,6 +47,8 @@ beforeEach(() => {
   resetSidePanelCase()
   // A case may hold the channel read pending; every other case wants it answered.
   vi.mocked(api.channelTargets).mockImplementation(() => Promise.resolve([]))
+  // A case may refuse the thread open; `renderPage` sets each case's own answer.
+  vi.mocked(api.memberThread).mockReset()
 })
 
 // Real timers back after every case: the status-strip and bounded-create cases
@@ -1018,6 +1020,19 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     // No confirmed thread, so the pickers wait instead of saving a record the
     // thread would not follow.
     expect(screen.getByTestId('profile-settings-slot')).toHaveAttribute('data-waiting', '1')
+  })
+
+  it('a refused reopen withholds the Bot chat job bar, even with a cached key', async () => {
+    await renderPage([row({ bound: true, slot_key: 'member-oncall' })])
+    fireEvent.click(await rosterRow('oncall'))
+    const pane = await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
+    await waitFor(() => expect(pane).toHaveAttribute('data-background-tasks', 'true'), PANE_READY)
+    vi.mocked(api.memberThread).mockRejectedValue(new Error('member_slot_conflict'))
+    fireEvent.click(await rosterRow('oncall'))
+    await screen.findByTestId('member-thread-error', undefined, PANE_READY)
+    // The cached thread stays on screen; only its job bar (Stop all) is withheld.
+    expect(screen.getByTestId('chat-pane-stub')).toHaveTextContent('member-oncall')
+    expect(screen.getByTestId('chat-pane-stub')).toHaveAttribute('data-background-tasks', 'false')
   })
 
   it('a first open still in flight makes the profile settings wait', async () => {

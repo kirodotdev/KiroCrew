@@ -1,5 +1,6 @@
 ---
 title: The person may delete an empty folder inside a Bot's home folder, and the empty-folder cleanup offers it
+summary: "Accepted 2026-11-17 by maintainer bolichen97 on #38152; built in [#38808](https://github.com/kirodotdev/KiroCrew/pull/38808): `delete_empty_bot_subfolder` in `dashboard/mate_subfolder_delete.py`, called from `api_chat_folder_delete` in `dashboard/chat_folders_routes.py`. Re-audited 2026-11-20 against `0c5d8bd5f3`."
 status: implemented
 author: buluoray (drafted with an agent session)
 created: 2026-11-16

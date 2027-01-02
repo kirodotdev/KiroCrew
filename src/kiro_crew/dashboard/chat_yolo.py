@@ -268,16 +268,25 @@ def audit_off_refusal(
     _audit_refusal(caller, operation, resource, source, "denied", YOLO_OFF_CODE)
 
 
-def chat_app_refusal(caller: str, source: str) -> str:
+def off_reply() -> str:
+    """:data:`YOLO_OFF_REPLY` while only Settings can turn YOLO on here, else "".
+
+    What a renewal with nothing to renew answers, as ``on`` would be refused too.
+    """
+    return YOLO_OFF_REPLY if settings_served() and pick_refused_off() else ""
+
+
+def chat_app_refusal(caller: str, source: str, resource: str = "yolo_on") -> str:
     """The reply to a chat app's ``/yolo on`` that YOLO off in Settings refuses, else "".
 
-    What Telegram, Teams and Webex pass to ``messaging.commands.run_yolo_command``. The
+    What Telegram, Teams and Webex pass to ``messaging.commands.run_yolo_command``, which
+    also asks it about a renewal (*resource* ``yolo_renew``) that found no grant. The
     refusal is on record. Does file I/O: call it off the event loop.
     """
-    if not (settings_served() and pick_refused_off()):
-        return ""
-    audit_off_refusal(caller, f"{source}.yolo_mode", "yolo_on", source=source)
-    return YOLO_OFF_REPLY
+    reply = off_reply()
+    if reply:
+        audit_off_refusal(caller, f"{source}.yolo_mode", resource, source=source)
+    return reply
 
 
 def audit_policy_refusal(

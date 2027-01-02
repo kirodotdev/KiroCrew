@@ -87,3 +87,40 @@ class TestInPlaceSave:
         assert keystone.read_bytes() == b"{}\n"
         assert consent.permits(CUSTOM) is False
         assert consent.read_state_strict() == {}
+
+
+@pytest.mark.parametrize("handles_agree", [True, False])
+def test_a_name_lookup_that_reports_another_file_id_is_judged_by_the_handles(
+    tmp_path, monkeypatch, handles_agree
+):
+    # An FSLogix profile disk: ``lstat`` of the name reports another ``st_ino`` than
+    # ``fstat`` of a handle to the same file.
+    import os
+    from types import SimpleNamespace
+
+    from kiro_crew import platform_compat
+
+    path = tmp_path / "record.json"
+    path.write_text("{}\n", encoding="utf-8")
+    real_lstat = os.lstat
+
+    def other_file_id(target, *args, **kwargs):
+        got = real_lstat(target, *args, **kwargs)
+        if target not in (path, str(path)):
+            return got
+        # Only ``st_ino`` differs; every other field, Windows-only ones included,
+        # is the real lookup's.
+        fields = {k: getattr(got, k) for k in dir(got) if k.startswith("st_")}
+        return SimpleNamespace(**{**fields, "st_ino": got.st_ino ^ (1 << 40)})
+
+    monkeypatch.setattr(os, "lstat", other_file_id)
+    monkeypatch.setattr(
+        platform_compat, "opened_path_identity_matches", lambda _fd, _path: handles_agree
+    )
+    if handles_agree:
+        atomic_write.rewrite_in_place(path, '{"a": 1}\n')
+        assert json.loads(path.read_text(encoding="utf-8")) == {"a": 1}
+    else:
+        with pytest.raises(OSError, match="changed while opening"):
+            atomic_write.rewrite_in_place(path, '{"a": 1}\n')
+        assert path.read_text(encoding="utf-8") == "{}\n"

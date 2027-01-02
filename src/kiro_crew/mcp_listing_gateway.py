@@ -106,6 +106,7 @@ def _policy_of(answer: Mapping[str, Any] | None) -> ToolPolicy | None:
         included=include,
         result_tool=parse_result_tool(answer.get("result_tool")),
         desktop_tools=answer.get("desktop_tools") is True,
+        command_picture=answer.get("command_picture") is True,
     )
 
 

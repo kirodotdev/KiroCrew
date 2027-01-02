@@ -86,7 +86,7 @@ from typing import TYPE_CHECKING, Callable, Iterator, Sequence, TypeVar
 
 from kiro_crew import platform_compat  # noqa: F401
 from kiro_crew import _facade_mirror
-from kiro_crew.computer_use import hid_witness
+from kiro_crew.computer_use import backend, hid_witness
 from kiro_crew.computer_use import keymap as _keymap
 from kiro_crew.computer_use.macos_ffi_bind import (
     CLICK_PAIR_DELAY_SECS,
@@ -110,6 +110,7 @@ from kiro_crew.computer_use.types import (  # noqa: F401
     AX_PARENT,
     AX_POSITION,
     AX_SIZE,
+    ERR_PARTLY_SENT,
     MOUSE_BUTTON_LEFT,
     MOUSE_BUTTON_MIDDLE,
     MOUSE_BUTTON_RIGHT,
@@ -265,13 +266,31 @@ def _post_built(
     ``global`` drag's warp runs before its post. *pause* is seconds, or a function of
     the step. A release that cannot be posted while its press is out raises
     :class:`_ReleaseNotPosted`, whose reason names the held *control*.
+
+    Right before each press a call that has the question is asked whether it may still go to its
+    point (``served_call.ServedCall.press``): a no stops the gesture there, with no press out.
+
+    What stops a gesture with nothing sent is raised as it is. Once an event went out it is
+    a :class:`PartialPointerGesture`, which says so, whatever stopped the gesture.
     """
+    from kiro_crew.computer_use import served_call
+
     *body, (last_step, last_event) = built
+    asked = served_call.current().press
     held = False
     finished = False
     try:
         for step, event in body:
-            deliver(step, event)
+            try:
+                if asked and presses(step) and (why := asked()):
+                    raise ComputerUseError(why)
+                deliver(step, event)
+            except Exception as exc:
+                if event is body[0][1]:
+                    raise
+                why = backend.failure_words(gesture, exc).rstrip(".")
+                text = ERR_PARTLY_SENT.format(why=why, gesture=gesture)
+                raise PartialPointerGesture(text, pointer_moved=False) from exc
             pressed = presses(step)
             if pressed is not None:
                 held = pressed
@@ -302,12 +321,11 @@ def _post_moving(
 ) -> None:
     """:func:`_post_built` for a gesture that moves the operator's real pointer.
 
-    The one refusal :func:`_post_built` raises, a release not posted, comes after the
-    warp and after its press went out to the system-wide tap, so the pointer has
-    moved. It is raised as a :class:`PartialPointerGesture` with ``pointer_moved``
-    set, so the service's refusal says so, as a Windows one does. Nothing puts the
-    pointer back. Its reason asks for the button to be pressed and released, because
-    the press reached the user's own mouse, not one app.
+    What :func:`_post_built` raises once an event went out comes after the warp, so the
+    pointer has moved. It is raised as a :class:`PartialPointerGesture` with
+    ``pointer_moved`` set, so the service's refusal says so, as a Windows one does.
+    Nothing puts the pointer back. For a release not posted the reason asks for the button
+    to be pressed and released, because the press reached the user's own mouse, not one app.
     """
     try:
         _post_built(built, deliver, presses=presses, pause=pause, control=control, gesture=gesture)
@@ -316,6 +334,9 @@ def _post_moving(
             control=exc.control, gesture=exc.gesture, detail=exc.detail
         )
         raise PartialPointerGesture(reason, pointer_moved=True) from exc
+    except PartialPointerGesture as exc:
+        exc.pointer_moved = True
+        raise
 
 
 def _pause_after(pause: "float | Callable[[_S], float]", step: _S) -> None:
@@ -837,16 +858,20 @@ def post_mouse_global(
         warped = int(libs.cg.CGWarpMouseCursorPosition(CGPoint(float(x), float(y))))
         if warped != 0:
             logger.debug("CGWarpMouseCursorPosition returned %s for (%s, %s)", warped, x, y)
-        _post_moving(
-            built,
-            lambda step, event: hid.post(
-                step[0], lambda: libs.cg.CGEventPost(c_uint32(K_CG_HID_EVENT_TAP), event)
-            ),
-            presses=lambda step: _mouse_presses(step[0]),
-            pause=CLICK_PAIR_DELAY_SECS,
-            control=f"{button} mouse button",
-            gesture="click",
-        )
+        try:
+            _post_moving(
+                built,
+                lambda step, event: hid.post(
+                    step[0], lambda: libs.cg.CGEventPost(c_uint32(K_CG_HID_EVENT_TAP), event)
+                ),
+                presses=lambda step: _mouse_presses(step[0]),
+                pause=CLICK_PAIR_DELAY_SECS,
+                control=f"{button} mouse button",
+                gesture="click",
+            )
+        except Exception as exc:  # before the first press too: the warp is done by then
+            why = backend.failure_words("click", exc)
+            raise PartialPointerGesture(why, pointer_moved=True) from exc
 
 
 def mouse_button_down() -> bool:
@@ -1056,6 +1081,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         MAX_ACTION_NAME_LEN,
         MAX_ARRAY_PART,
         MAX_ARRAY_SCAN,
+        MAX_NUMBERED,
         AXHit,
         AxReadScope,
         AxRun,
@@ -1067,6 +1093,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _hit_window_id,
         _may_send,
         _NotGranted,
+        _numbering,
+        _numbers,
         _sanitize_action,
         _timed_call,
         _unbox_ax_value,
@@ -1112,6 +1140,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         ax_visible_run,
         ax_window_id,
         ax_windows_by_id,
+        element_number,
         release_all,
         retain,
         same_element,

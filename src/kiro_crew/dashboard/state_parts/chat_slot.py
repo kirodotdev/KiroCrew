@@ -78,6 +78,7 @@ class _ChatSlot:
         "backend",
         "trigger_skills",
         "context_withheld",
+        "workflow_launch",
         "app_agent_owner",
         "reply_language",
         "session_title_notice",
@@ -116,6 +117,7 @@ class _ChatSlot:
         "_turns_started",
         "_unstarted_generation",
         "_stopped_generation",
+        "_pause_cut_owed",
         "_stopped_turn_ended",
         "_stopped_on",
         "_stop_check",
@@ -358,6 +360,7 @@ class _ChatSlot:
         "_deferred_notes",
         "_dropped_note_ids",
         "_app",
+        "_grant_stop",
         "_human_seen",
         "_origin",
         "_pending_variants",
@@ -446,6 +449,7 @@ class _ChatSlot:
         "_steer_teammate_origin",
         "_turn_channel_narrowed",
         "_turn_out_of_memory",
+        "_app_rows_end",
         "_turn_foreign_steered",
         "_turn_steered",
         "_turn_takes_completion_steer",
@@ -456,6 +460,7 @@ class _ChatSlot:
         "_others_wrote",
         "_yolo_creator",
         "_wake_foreign_wrote",
+        "_cron_opener",
         "_wake_mark_restored",
         "_wake_card_wrote",
         "_turn_job_wake",
@@ -479,6 +484,7 @@ class _ChatSlot:
         "_kas_typed_mark",
         "_turn_wrote_text",
         "_turn_row",
+        "_asked_words",
         "_steer_admissions",
         "_steer_decision_strips",
         "_steer_possibly_delivered",
@@ -516,6 +522,8 @@ class _ChatSlot:
         "_row_redacted_memo",
         "_row_links_memo",
         "_slot_links_memo",
+        # The pictures its Bot drew for commands (``dashboard/command_pictures.py``).
+        "_command_pictures",
         # A per-slot record kept outside the slot (the code-channel sender record)
         # holds it weakly, so a closed slot is freed with everything it carries.
         "__weakref__",
@@ -536,6 +544,7 @@ class _ChatSlot:
     _row_redacted_memo: tuple[Any, ...] | None
     _row_links_memo: tuple[list[dict], list[dict]] | None
     _slot_links_memo: tuple[Any, ...] | None
+    _command_pictures: dict[str, Any]
 
     # Initialised by state_parts/slot_sidebar.py.
     _artifact: str
@@ -566,6 +575,7 @@ class _ChatSlot:
     backend: str
     trigger_skills: tuple[str, ...] | None
     context_withheld: frozenset[str]
+    workflow_launch: str
     app_agent_owner: str
     reply_language: str
     session_title_notice: dict[str, str] | None
@@ -672,6 +682,8 @@ class _ChatSlot:
     _pending_thread_parent: tuple[str, str, str] | None
     _pending_memory_mode: str | None
     _app: str
+    #: In an app's own chat, why its grant ran no turn at the latest turn's admission.
+    _grant_stop: str
     _human_seen: bool
     _origin: str
     forked_from: str | None
@@ -735,6 +747,7 @@ class _ChatSlot:
     _turns_started: int
     _unstarted_generation: int
     _stopped_generation: int
+    _pause_cut_owed: bool
     _stopped_turn_ended: bool
     _stopped_on: Callable[[], object | None] | None
     _stop_check: Callable[[], bool] | None
@@ -940,6 +953,7 @@ class _ChatSlot:
     _steer_teammate_origin: dict[str, tuple[str, ...]]
     _turn_channel_narrowed: bool
     _turn_out_of_memory: bool
+    _app_rows_end: bool
     _turn_foreign_steered: bool
     _turn_steered: bool
     _turn_takes_completion_steer: bool
@@ -951,6 +965,7 @@ class _ChatSlot:
     #: The chat whose agent created this one (``yolo_lineage``). Memory only.
     _yolo_creator: "weakref.ref[Any] | None"
     _wake_foreign_wrote: bool
+    _cron_opener: str
     _wake_mark_restored: bool
     _wake_card_wrote: bool
     _turn_job_wake: bool
@@ -995,6 +1010,9 @@ class _ChatSlot:
     #: The row the running turn answers (its frozen ``_current_replay_message``);
     #: ``shared_crew.decisions.running_turn_initiator`` reads it.
     _turn_row: dict[str, Any] | None
+    #: What the person typed for the last prompt sent, kept in this process for a retry of
+    #: it (``turn_own_words.with_asked_words``), or ``""``.
+    _asked_words: str
     _steer_admissions: dict[str, dict]
     _steer_decision_strips: dict[str, dict]
     _steer_possibly_delivered: set[str]

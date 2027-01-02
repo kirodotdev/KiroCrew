@@ -93,6 +93,7 @@ def _schedule_push_allow_audit(command: str) -> None:
     reading = _READING.get()
     if _AUDIT_MUTED.get() or (reading is not None and reading[0] != command):
         return
+    _submodule("deny_audit_rows").note_row("push_allowed")
     try:
         loop = asyncio.get_running_loop()
         loop.run_in_executor(maintenance_executor(), _emit_push_allow_event, command)
@@ -1831,6 +1832,7 @@ def _emit_deny_event(
     """
     if _AUDIT_MUTED.get():
         return
+    _submodule("deny_audit_rows").note_row("deny_event")
     try:
         # ``redact_and_truncate``, never a bare slice: it redacts over the FULL text
         # BEFORE cutting, which is the rule that function exists to enforce -- a
@@ -1910,6 +1912,7 @@ def _emit_deny_exception_event(
             if getattr(log, "_no_write", False):  # a process that may not sign: same refusal
                 raise OSError("no SEL signing key in this process; the exception is refused")
             return True
+        _submodule("deny_audit_rows").note_row("deny_exception")
         log.log(
             SecurityEvent(
                 event_id=uuid.uuid4().hex[:16],

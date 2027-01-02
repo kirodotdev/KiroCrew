@@ -463,6 +463,17 @@ class KiroCrewAgentConfig:
         default="",
         metadata=_meta("Member ID", "Immutable identity assigned when member memory is created."),
     )
+    bot_id: str = field(
+        default="",
+        metadata=_meta(
+            "Bot ID",
+            "This Bot's own id (bot_ and a UUID v4), which owns its event subscriptions. "
+            "Written when the Bot "
+            "is created (or at the first event subscription of a Bot made before it), kept "
+            "through a rename and never reused: a Bot that adopts this one's kept memory "
+            "gets its own. Not a Slack or WeCom bot id.",
+        ),
+    )
     kiro_agent: str = field(
         default="",
         metadata=_meta("Kiro Agent", "Kiro agent name (modeId for session/set_mode)."),

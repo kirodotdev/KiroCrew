@@ -1232,7 +1232,9 @@ session idle sweep ends it, whichever a later rule leaves reachable. The next cr
 too when the signed-in account or an MCP server has changed since it started
 (`SessionManager.prestart_stamp`). When it is closed or the gateway stops, the transcript of one
 that nobody used is deleted (`ready_worker.forget`), so it is no session to revive. The notice
-that a changed MCP server needs a new chat goes into no ready worker. A broadcast to all of a conductor's sessions leaves an
+that a changed MCP server needs a new chat goes into no ready worker. A taken one is in the lists
+at once and can get it before the create's answer: it is then closed too, and the create opens its
+own, unless somebody has used it. A broadcast to all of a conductor's sessions leaves an
 untaken ready worker out, a model picked for all chats passes it over, and its
 title names nothing. A host short
 of memory refuses the early start itself, and the dispatch then starts the

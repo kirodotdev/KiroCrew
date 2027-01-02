@@ -195,6 +195,7 @@ PANE_ALLOW_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/cloud/launch/{id}/task"),
         ("GET", "/api/cloud/preflight"),
         ("GET", "/api/cloud/provisioners"),
+        ("GET", "/api/command-cards/{slot}/face"),
         ("GET", "/api/computer-use/config"),
         ("GET", "/api/computer-use/setup"),
         ("GET", "/api/config/default-agent"),

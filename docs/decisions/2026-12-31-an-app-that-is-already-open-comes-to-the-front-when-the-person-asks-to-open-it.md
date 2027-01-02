@@ -1,5 +1,6 @@
 # An app that is already open comes to the front when the person asks to open it
 
+Summary: When the person asks to open an app and it is open already, it is brought to the front; for this one case it replaces the rule that the foreground is never taken.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-31
 

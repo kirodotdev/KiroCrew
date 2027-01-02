@@ -71,3 +71,15 @@ def browser_origin(cfg: PodConfig, name: str, port: int) -> str:
             f"link could reach another program; free the port and restart the pod"
         )
     return pod_link_origin(port)
+
+
+def print_forward_hint(port: int) -> None:
+    """On an SSH shell, the ``ssh`` line that forwards the ``open :`` link safely."""
+    from kiro_crew.dashboard import urls
+
+    if not urls.is_ssh_session():
+        return
+    host = urls.ssh_server_address() or "<the host you ssh to>"
+    print(f"  forward  : ssh -N {urls.ssh_forward_args(port)} {host}")
+    for note in urls.SSH_FORWARD_NOTES:
+        print(f"             {note}")

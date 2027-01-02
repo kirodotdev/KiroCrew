@@ -132,10 +132,13 @@ async def _on_elicitation_request(turn: _ChatTurn, event) -> None:
     # own text.
     identity = turn._seen_tool_identity.get(event.tool_call_id or "")
     # Imported here: this body runs on the chat runner module's globals.
+    from kiro_crew.cron_service import run_mode
     from kiro_crew.dashboard import background_tasks as _bg_tasks
     from kiro_crew.dashboard.chat_utils import HOST_DECLINE_CAUSE_META_KEY
     from kiro_crew.deny_notice import DENY_CAUSE_BOT_WAKE_NO_ASKER
 
+    # The job's Trust may have ended since it approved the call.
+    await run_mode.refresh(turn.session_key)
     answered_by = elicitation_answered_by(
         turn.state, turn.slot, turn, event.elicitation, event.tool_call_id or ""
     )

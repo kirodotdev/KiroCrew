@@ -1,5 +1,6 @@
 # The All chats pill reaches every chat the owner drives, own picks included, and the lit pill turns All chats off
 
+Summary: Pressing a mode's All chats pill puts every open chat the owner drives on it, own picks included, and sets it as the new-chat default; pressing the lit pill stores `off`: new chats open on Normal, open chats keep their mode, no pill is lit (supersedes the 2026-12-15 four-modes entry).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-20
 Supersedes: 2026-12-15-the-chat-picker-has-four-modes-each-with-an-all-chats-pill.md

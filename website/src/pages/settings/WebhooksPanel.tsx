@@ -219,7 +219,7 @@ export function WebhooksPanel() {
       body: tokenHasExpired(connection) ? undefined : (
         <>
           <p>{i18nT('pages.settings.webhooksPanel.delete_effect')}</p>
-          <p>{i18nT('pages.settings.webhooksPanel.waiting_dropped')}</p>
+          <p>{i18nT('pages.settings.webhooksPanel.delete_effect_unread')}</p>
         </>
       ),
       confirmLabel: i18nT('pages.settings.webhooksPanel.delete'),

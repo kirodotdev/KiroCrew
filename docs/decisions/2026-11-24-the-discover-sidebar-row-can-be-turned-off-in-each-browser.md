@@ -1,5 +1,6 @@
 # The Discover sidebar row can be turned off in each browser, and Library opens Discover
 
+Summary: Library's header has a "Discover apps" button, and Settings > Display > View has "Show Discover in the sidebar", on by default and kept per browser; off takes only the Discover row off the rails, the updates count shows on Library, and Discover stays in Search Everywhere and at `/apps`.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-24
 

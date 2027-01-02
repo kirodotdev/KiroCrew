@@ -1,5 +1,6 @@
 # Escape in the message box does not stop the running turn
 
+Summary: No key in the message box stops the running turn: the Stop button is the one way, the shortcuts reference lists no stop key, the Stop tooltip is the plain "Stop generation", and the second-Escape setting is gone (supersedes 2026-11-12-the-stop-key-is-named-in-the-shortcuts-reference-and-the-stop-tooltip.md).
 Decided by: Ray Xu (maintainer, @buluoray)
 Date: 2026-11-24
 Supersedes: 2026-11-12-the-stop-key-is-named-in-the-shortcuts-reference-and-the-stop-tooltip.md

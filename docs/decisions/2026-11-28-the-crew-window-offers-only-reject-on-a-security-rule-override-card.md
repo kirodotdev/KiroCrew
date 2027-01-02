@@ -1,5 +1,6 @@
 # The crew window offers only Reject on a remote crew's security-rule override card
 
+Summary: On a remote crew's security-rule override card the crew window offers no Approve, keeps Reject, and says the command can be allowed on that crew's own dashboard.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-28
 

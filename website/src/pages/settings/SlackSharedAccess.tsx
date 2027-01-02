@@ -525,13 +525,16 @@ export function SlackSharedAccess() {
         <ErrorNotice variant="inline" messagePlacement="below" title={notApplied.stateNow} message={notApplied.detail} />
       )}
       <SharedAccessWarning id="slack-shared-access-warning" unchecked={unchecked} short={!data.enabled} />
-      {/* A remote session changes nothing here, so the owner-only line has nothing to say. */}
-      {!ro && <div className="text-[12px] text-muted mb-2">{i18nT('pages.settings.slackSharedAccess.owner_only')}</div>}
+      {/* A remote session changes nothing here, so the owner-only line has nothing to say.
+          While sharing is off nobody listed can change anything, so one short line says it. */}
+      {!ro && <div className="text-[12px] text-muted mb-2">{i18nT(data.enabled
+        ? 'pages.settings.slackSharedAccess.owner_only'
+        : 'pages.settings.slackSharedAccess.owner_only_off')}</div>}
       {/* The label changes with the switch; a `key:` highlight link finds this list by its config key. */}
       <div data-setting-label={peopleLabel} data-setting-key="slack.shared_access.user_ids" className="flex flex-col gap-1.5 py-1.5">
         <span className="text-[13px] font-semibold text-text">{peopleLabel}</span>
-        {/* What a role decides today, beside the role controls. An older gateway sends no role. */}
-        {users.some(u => u.role) && <div className="text-[12px] text-text">{i18nT('pages.settings.slackSharedAccess.roles_note')}</div>}
+        {/* What a role decides, beside the role controls while a role has an effect. An older gateway sends no role. */}
+        {data.enabled && users.some(u => u.role) && <div className="text-[12px] text-text">{i18nT('pages.settings.slackSharedAccess.roles_note')}</div>}
         {users.length === 0
           ? <div className="text-[12px] text-muted">{i18nT('pages.settings.slackSharedAccess.people_empty')}</div>
           : (

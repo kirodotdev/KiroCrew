@@ -11,7 +11,7 @@ tool's text sends the conductor back to `wait`.
 
 One pause has one wake-up, however often it is interrupted: a later `wait` that would end at
 about the same time and is interrupted too takes the kept pause into its own, when both have the
-same rights and all their reasons fit (:func:`_joins`). Any other pause, and a `schedule` the
+same creators and rights and all their reasons fit (:func:`_joins`). Any other pause, and a `schedule` the
 conductor sets itself, stays a wake-up of its own: its text says to look back first, so the
 second one ends with a line. A person's Stop calls the kept pauses off (:func:`hold`).
 """
@@ -22,6 +22,8 @@ import asyncio
 import logging
 import time
 from typing import TYPE_CHECKING, Any
+
+from kiro_crew.dashboard.cron_creator_agents import creating_agents
 
 if TYPE_CHECKING:
     from aiohttp import web
@@ -207,10 +209,12 @@ async def _own_call(
     from kiro_crew.member_memory_auth import session_key_is_attested
 
     turn, call, seconds = slot.task, None, body.get("seconds")
+    request_id = body.get("tool_call_id")
+    request_id = request_id if isinstance(request_id, str) else ""
     for _ in range(_CALL_LOOKS):
         if slot.task is not turn:
             return None
-        call = take_only_open_call(provider, "wait", seconds=seconds)
+        call = take_only_open_call(provider, "wait", request_id=request_id, seconds=seconds)
         if call is not None:
             break
         await asyncio.sleep(_CALL_LOOK_SECS)
@@ -260,11 +264,13 @@ async def _keep(
     if pid is not None and str(pid) not in ("0", "1"):
         return False  # It also ends with that process, which no wake-up watches.
     reasons = {" ".join(str(call.get("reason") or "a set time").split())[:_REASON_MAX]: None}
+    agents = creating_agents(state, session_key)
     joined = []
     for job in wakes.kept_pauses(chat):
         both = {**reasons, **dict.fromkeys(_reasons(job))}
         if (
             _joins(job, now, due)
+            and set(job.creator_agents) == set(agents)
             and len(both) <= _REASONS_MAX
             and await wakes.rights_of(chat, job) == follows
         ):
@@ -277,6 +283,7 @@ async def _keep(
         follows=follows,
         lends=lambda: slot.task is turn and wake_rights.setter_follows(slot) == follows,
         pause_began=began,
+        agents_of=lambda _: agents,
     )
     if wakes.stops.state(chat.inbox, began, made["id"]) == "off":
         # A person's Stop took while it was stored. Pause all is none: Resume all brings it.

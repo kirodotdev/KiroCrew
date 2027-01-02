@@ -1581,6 +1581,39 @@ async def test_the_switch_waits_while_a_kas_workflow_holds_the_session(
     assert chat_runner._BG_COMPACT_SUMMARIES[KEY].ready
 
 
+@pytest.mark.parametrize("held", ["wake_unread", "wake_awaited"])
+@pytest.mark.asyncio
+async def test_the_switch_waits_for_the_turn_a_jobs_end_starts(
+    tmp_path, preview, bg_calls, monkeypatch, held
+):
+    """The turn that reports a job's result lives in the session the switch would end."""
+    from kiro_crew.agent_sdk import background_tasks as bt
+    from kiro_crew.dashboard.background_tasks import is_bot_slot
+
+    monkeypatch.setattr(bt, "STORE", bt.BackgroundTaskStore())
+    monkeypatch.setattr(bt, "provider_session", lambda _p: ("acp-1", bt.BACKEND_KAS))
+    sessions = _Sessions(80.0)
+    state, slot = _chat(tmp_path, sessions)
+    assert not is_bot_slot(slot)
+    assert await _start(state, slot, sessions) == "started"
+    pending = {"unread": held == "wake_unread"}
+    sessions.provider.agent_turn_pending = lambda: pending["unread"]
+    if held == "wake_awaited":
+        bt.STORE.upsert("acp-1", bt.BACKEND_KAS, "job-1", status=bt.STATUS_RUNNING)
+        bt.STORE.upsert("acp-1", bt.BACKEND_KAS, "job-1", status=bt.STATUS_COMPLETED)
+
+    assert await _switch(state, slot) == "busy"
+    assert sessions.provider is not None
+    assert chat_runner._BG_COMPACT_SUMMARIES[KEY].ready
+    assert KEY not in chat_runner._BG_COMPACT_SEEDS
+
+    # The turn was read: the next turn start switches with the same summary.
+    pending["unread"] = False
+    if held == "wake_awaited":
+        bt.STORE._records["acp-1"].ended_awaiting_wake = 0.0
+    assert await _switch(state, slot) == "switched"
+
+
 @pytest.mark.asyncio
 async def test_the_switch_waits_while_a_kas_workflow_launch_is_in_flight(
     tmp_path, preview, bg_calls

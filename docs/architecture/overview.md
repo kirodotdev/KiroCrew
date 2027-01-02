@@ -387,7 +387,7 @@ graph LR
     end
 
     subgraph "Consolidation (async)"
-        CONSOL[LLM Consolidator<br/><i>prefs/projects @ 30 msgs<br/>daily history @ 3h idle</i>]
+        CONSOL[LLM Consolidator<br/><i>prefs/projects @ 30 msgs<br/>daily history @ 3h idle or 3h unread</i>]
     end
 
     subgraph "Structured Memory"

@@ -49,7 +49,7 @@ from kiro_crew.constants import (
     DENY_CAUSE_HOOK_ERROR,
     DENY_CAUSE_POLICY,
 )
-from kiro_crew.deny_notice import steer_notice_into_refused_turn
+from kiro_crew.deny_notice import host_reject_kwargs, steer_notice_into_refused_turn
 from kiro_crew.hooks import (
     TOOL_DENY,
     HookManager,
@@ -692,21 +692,29 @@ async def _read_line(prompt: str) -> str:
     at shutdown -- a worker still parked in ``read`` would wedge the interpreter.
 
     Cancelling this await does not retract the thread, so it poisons stdin (see
-    :class:`StdinPoisonedError`) and re-raises. Returns ``""`` on EOF or any read
-    failure, which every caller must treat as a deny.
+    :class:`StdinPoisonedError`) and re-raises. Returns ``""`` on EOF, which every
+    caller must treat as a deny, and raises ``OSError`` when the read itself failed.
     """
     _require_usable_stdin()
     loop = asyncio.get_running_loop()
     future: asyncio.Future[str] = loop.create_future()
 
     def _worker() -> None:
+        line = ""
+        failed: OSError | None = None
         try:
             line = _read_line_blocking(prompt)
-        except BaseException:  # EOF, a stdin with no descriptor to dup, a decode failure
-            line = ""
+        except EOFError:
+            pass
+        except BaseException as exc:  # a stdin with no descriptor to dup, a closed terminal
+            failed = OSError(f"terminal read failed: {type(exc).__name__}")
 
         def _deliver() -> None:
-            if not future.done():
+            if future.done():
+                return
+            if failed is not None:
+                future.set_exception(failed)
+            else:
                 future.set_result(line)
 
         try:
@@ -946,7 +954,10 @@ async def _prompt_answer(event: LLMEvent) -> _PromptAnswer:
         return _PromptAnswer(allowed=False)
     if choice != _OTHER_KEY:
         return _PromptAnswer(allowed=False)
-    reply = await _read_line("   Your reply (the tool will not run; blank to just deny): ")
+    try:
+        reply = await _read_line("   Your reply (the tool will not run; blank to just deny): ")
+    except OSError:
+        reply = ""  # they already said no: only their words are lost
     return _PromptAnswer(allowed=False, reply=reply.strip())
 
 
@@ -1083,9 +1094,10 @@ async def _refuse_host_deny(
     The person's own refusal must NOT come through here: there kiro-cli's
     wording is the truth.
     """
+    reject_kwargs = host_reject_kwargs(event, reason, cause=cause)
     await _audit_refusal(gate, event, error=error, metadata=metadata)
-    await _steer_host_deny(provider, event, reason, cause=cause)
-    await provider.reject_tool(event.request_id)
+    await _steer_host_deny(provider, event, reason, cause=cause, reason_sent=bool(reject_kwargs))
+    await provider.reject_tool(event.request_id, **reject_kwargs)
 
 
 async def _reject_internal_failure(

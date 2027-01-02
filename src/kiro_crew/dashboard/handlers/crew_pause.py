@@ -34,7 +34,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew import crew_pause
-from kiro_crew.dashboard import crew_pause_jobs
+from kiro_crew.dashboard import crew_pause_jobs, pause_cut_note
 from kiro_crew.dashboard.handlers.crew_workers import (
     ROOT_KIND_CREW,
     ROOT_KIND_MATE,
@@ -594,6 +594,10 @@ async def _resume(request: web.Request) -> web.Response:
     started = {
         key: slot._turns_started for key in held_keys if (slot := state.get_slot(key)) is not None
     }
+    # A person's queued words will run in place of a stopped turn's Continue: mark them
+    # while the hold still stands, so their turn is told what the pause cut.
+    for key in owed:
+        pause_cut_note.mark(state.get_slot(key))
     dropping = asyncio.ensure_future(asyncio.to_thread(crew_pause.resume, root))
     try:
         record = await asyncio.shield(dropping)

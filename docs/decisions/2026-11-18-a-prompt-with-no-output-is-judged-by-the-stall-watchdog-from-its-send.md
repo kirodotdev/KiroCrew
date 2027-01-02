@@ -1,5 +1,6 @@
 # A prompt that gets no output is judged by the stall watchdog from the moment it is sent
 
+Summary: The session handle's model-wait watchdog judges a prompt from its send; before a first frame a `DEAD` reading gets the stale window; a probed turn that streamed nothing is re-sent verbatim on the dashboard chat and in sub-agent runs; once anything streamed recovery is unchanged.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-18
 

@@ -1,5 +1,6 @@
 # The dashboard address opens a remote crew's session in the crew window and never connects
 
+Summary: The dashboard address `/chat?crew=<crew id>&crewSid=<session key>` opens that session in the crew window; a malformed link, an unknown id, a crew that is off or has no dashboard, or a failed crew list shows the desktop link's error and opens nothing; it has no connect rule (never switches to the crew's pane or connects; a crew not connected opens the window not connected).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-23
 

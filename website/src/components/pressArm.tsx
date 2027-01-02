@@ -49,8 +49,9 @@
  *   pointer came onto it since. The same looks that start the arm's time over start this one, and
  *   so does a change of any word on the card and a move of anything on it that takes a press, a
  *   choice too. The page is not told of a pointer that was there
- *   as the card came, so the app says where it is. A pointer that goes to a card the panel still
- *   grows to came onto it, if it set out from where the card never was.
+ *   as the card came, so the app says where it is. Every change of the card takes with it all that
+ *   was known of the pointer: it has to be seen off the card as that stands now, so one that went to
+ *   a card before it stood in its place only brings the keys. The panel's own size is no such change.
  *
  * - `turn`: a card of several pages passes its page. A page that turned starts
  *   the time over, and `carried()` says of the card's other presses (a choice
@@ -137,8 +138,7 @@ const boxOf = (el: Element) => {
   const r = el.getBoundingClientRect()
   return [r.left, r.top, r.right, r.bottom] as const
 }
-const isOn = (el: Element, { x, y }: { x: number; y: number }) => {
-  const [left, top, right, bottom] = boxOf(el)
+const isOn = ([left, top, right, bottom]: readonly number[], { x, y }: { x: number; y: number }) => {
   return x >= left && x < right && y >= top && y < bottom
 }
 
@@ -194,10 +194,16 @@ function placesOf(card: HTMLElement): string {
   ].join('\n')
 }
 
-/** The boxes of *card* and of all on it that takes a press, a choice that scrolls included. */
-const spotOf = (card: HTMLElement) => [boxOf(card), ...[...card.querySelectorAll<HTMLElement>('button, input, textarea, summary, a')].map(laidOut)].flat()
-/** Whether all of it moved alike, to half a pixel. */
-const slid = (was: number[], now: number[]) => was.length === now.length && now.every((v, i) => Math.abs(v - was[i] - now[i % 2] + was[i % 2]) < 0.5)
+/** What the person sees of *card*, whatever the rest of the panel does: whether it is held out of
+ *  view, its words, its place on the screen, and the part in view of all on it that takes a press,
+ *  a choice that scrolls included. */
+function looksOf(card: HTMLElement): string {
+  const face = faceOf(card)
+  return [
+    card.closest(`[${AWAY_ATTR}]`) !== null, card.textContent, window.screenX, window.screenY, boxOf(card),
+    ...[...card.querySelectorAll<HTMLElement>('button, input, textarea, summary, a')].map(el => inView(el, face).part),
+  ].join('\n')
+}
 
 export function usePressArm(turn = 0, pointerAt?: PointerAt): PressArm {
   const node = useRef<HTMLElement | null>(null)
@@ -221,30 +227,25 @@ export function usePressArm(turn = 0, pointerAt?: PointerAt): PressArm {
   const wentDown = useRef<number | null>(null)
   /** The click that comes now is the release of a Space the time started over under. */
   const lateSpace = useRef(false)
-  /** The window's place and the card's words, its spot (none once it went), whether it is held out
-   *  of view, and when any of this, a place or the surface's move changed last. */
-  const words = useRef('')
-  const spot = useRef<number[]>([])
-  const gone = useRef(false)
+  /** What the card looks like, and when that, a place or the surface's move changed last. */
+  const looks = useRef('')
   const since = useRef(0)
-  /** The card stood still for `ARM_MS` since it came into view. */
-  const stood = useRef(false)
-  /** The card as it shows now: where the pointer was last seen off the card since it does, so that it
-   *  came onto it if it is there, and whether the app is asked now. */
-  const sight = useRef<{ from: { x: number; y: number } | null; asked: boolean }>({ from: null, asked: false })
+  /** The card since its looks changed: its box, whether the pointer was seen off it, so that
+   *  it came onto it if it is there, and whether the app is asked now. Each change makes a new one, so
+   *  an answer to a question from before it is lost. */
+  const sight = useRef<{ box: readonly number[]; off: boolean; asked: boolean }>({ box: [], off: false, asked: false })
   const where = useRef(pointerAt)
   where.current = pointerAt
 
-  /** An event can name a place the pointer has left, so only the app's word counts. One such place
-   *  is enough for a card that stands still. The card is its whole box, a clear corner too: at
-   *  worst the person clicks twice. */
+  /** An event can name a place the pointer has left, so only the app's word counts. The card is its
+   *  whole box, a clear corner too: at worst the person clicks twice. */
   const askPointer = useCallback(() => {
     const now = sight.current
-    if (!where.current || gone.current || now.asked || (now.from && stood.current)) return
+    if (!where.current || now.asked || now.off) return
     now.asked = true
     void where.current().catch(() => null).then(at => {
       now.asked = false
-      if (at && node.current && !isOn(node.current, at)) now.from = at
+      if (at && !isOn(now.box, at)) now.off = true
     })
   }, [])
 
@@ -256,27 +257,17 @@ export function usePressArm(turn = 0, pointerAt?: PointerAt): PressArm {
     for (const control of at.querySelectorAll(COMMITS_SELECTOR)) {
       for (let box: Element | null = control; box && box !== at; box = box.parentElement) watch.current?.(box)
     }
-    const nowGone = Boolean(at.closest(`[${AWAY_ATTR}]`))
-    const nowAway = nowGone || Boolean(at.closest(`[${MOVING_ATTR}="true"]`))
+    const nowAway = Boolean(at.closest(`[${AWAY_ATTR}], [${MOVING_ATTR}="true"]`))
     const now = placesOf(at)
-    const says = `${window.screenX},${window.screenY} ${at.textContent}`
-    const nowSpot = spotOf(at)
+    const nowLooks = looksOf(at)
     const same = now === places.current && nowAway === away.current
-    const turned = says !== words.current || nowGone !== gone.current
-    const stirred = turned || nowSpot.join() !== spot.current.join()
-    if (!same || stirred) since.current = performance.now()
-    if (stirred) {
-      // The panel that grows to a card slides it, with all on it: a pointer last seen off both places
-      // went to it by itself.
-      const { from } = sight.current
-      const goes = from && !turned && !stood.current && slid(spot.current, nowSpot) && !isOn(at, from)
-      words.current = says
-      spot.current = nowSpot
-      gone.current = nowGone
-      sight.current = { from: goes ? from : null, asked: false }
+    const still = places.current !== null && nowLooks === looks.current
+    if (!same || !still) since.current = performance.now()
+    if (!still) {
+      looks.current = nowLooks
+      sight.current = { box: boxOf(at), off: false, asked: false }
       askPointer()
     }
-    if (nowGone) stood.current = false
     if (same) return
     places.current = now
     away.current = nowAway
@@ -296,7 +287,6 @@ export function usePressArm(turn = 0, pointerAt?: PointerAt): PressArm {
         return
       }
       readyNow.current = true
-      stood.current = true
       setArmed(true)
     }, ARM_MS)
   }, [askPointer])
@@ -393,16 +383,13 @@ export function usePressArm(turn = 0, pointerAt?: PointerAt): PressArm {
   const counts = useCallback((when: number) => {
     check(true)
     const ago = Math.max(0, Date.now() - when)
-    return readyNow.current && sight.current.from !== null && performance.now() - ago - since.current > IN_SIGHT_MS
+    return readyNow.current && sight.current.off && performance.now() - ago - since.current > IN_SIGHT_MS
   }, [check])
   const ref = useCallback((at: HTMLElement | null) => {
     node.current = at
     // A card that comes back counts as one that appears.
     if (at) firstClicks.set(at, counts)
-    else {
-      places.current = null
-      spot.current = []
-    }
+    else places.current = null
     setEl(at)
   }, [counts])
   const ready = useCallback((control?: HTMLElement) => {

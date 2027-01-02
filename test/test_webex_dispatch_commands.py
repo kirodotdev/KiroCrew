@@ -61,7 +61,7 @@ class TestYolo:
         with mock.patch.object(yolo_commands, "safety_override", return_value=so):
             with mock.patch.object(yolo_commands, "sel") as sel_mock:
                 await d.handle_message(_inbound("/yolo on"))
-        so.activate.assert_called_once_with("webex")
+        so.activate.assert_called_once_with("webex", off_fence=so.off_epoch)
         assert "YOLO ON" in d.client.sent[-1][1]
         op = sel_mock.return_value.log_api_access.call_args.kwargs
         assert op["operation"] == "webex.yolo_mode"

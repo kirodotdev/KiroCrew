@@ -250,6 +250,8 @@ class SessionRegistryState:
     #: ``spawn_in_flight``; a token leaves at registration (published, or a
     #: won race) or with its reservation.
     spawning_reservations: set[object] = field(default_factory=set)
+    #: Per reservation past that door, the provider being started (``fenced_start``).
+    starting_providers: dict[object, Any] = field(default_factory=dict)
     #: Per key, the event a speculative (eager) allocation sets when it returns,
     #: registered or not, its start priority, whether it is a resume prefetch
     #: (``speculative_resume``), its reservation token and the task running it. A

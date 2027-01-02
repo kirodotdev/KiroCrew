@@ -384,6 +384,21 @@ async def test_the_card_of_a_browser_step_is_for_a_click(crew: _Desk) -> None:  
 
 
 @pytest.mark.asyncio
+async def test_a_card_for_a_click_is_told_with_the_name_of_its_button(
+    crew: _Desk,  # noqa: F811
+) -> None:
+    """The voice said "click Replace in File": that is the title of the card."""
+    task_id, slot = await crew.created()
+    _ask_for(slot, "Replace in File", is_shell="", own_call="")
+    (news,) = await crew.desk.look()
+    told = json.loads(news.text)
+    assert news.card is None and told["outside_text"] == "Replace in File"
+    assert "click Allow on its card" in told["state"]
+    status = await crew.call("get_task_status", "what about it", task_id=task_id)
+    assert status["state"] == told["state"]
+
+
+@pytest.mark.asyncio
 async def test_a_flagged_card_that_took_the_place_of_the_one_read_out_takes_no_yes(
     crew: _Desk,  # noqa: F811
 ) -> None:

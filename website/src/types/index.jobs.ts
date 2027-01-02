@@ -83,6 +83,9 @@ export interface CronJob {
   /** A Crew API schedule: its run reads none of the chat, model, approval,
    * minimal-context or channel settings. Absent on an older gateway. */
   crew_api_schedule?: boolean
+  /** On Normal the job still runs unasked: a Bot made it and that Bot's Profile is on
+   * Trust. Absent on an older gateway. */
+  bot_trust?: boolean
   /** A routine that works in the person's apps: it is on Normal or on Trust, never on
    * Reads. Absent on an older gateway. */
   works_in_apps?: boolean

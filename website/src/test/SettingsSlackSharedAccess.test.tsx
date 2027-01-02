@@ -626,10 +626,19 @@ describe('Share Slack access', () => {
     const { unmount } = renderWithProviders(<SlackSharedAccess />)
     expect(await screen.findByText("Only you can change this list or switch, turn on YOLO or change the approval mode. Each person can answer only the tool prompts their own messages asked for, “Trust session” included; you can answer any. In Slack Code, each person works only in the code channels they open, and only you can change a code channel's settings.")).toBeInTheDocument()
     unmount()
-    vi.spyOn(api, 'getSlackSharedAccess').mockResolvedValue(data({ enabled: true, read_only: true }))
-    renderWithProviders(<SlackSharedAccess />)
-    await screen.findByText(/^To change this, open Settings/)
-    expect(screen.queryByText(/^Only you can change this list/)).toBeNull()
+    // Off, one short line says who may change what; the rest waits until people have access.
+    vi.spyOn(api, 'getSlackSharedAccess').mockResolvedValue(data({ enabled: false }))
+    const off = renderWithProviders(<SlackSharedAccess />)
+    expect(await screen.findByText('Only you can change this list or switch, turn on YOLO or change the approval mode.')).toBeInTheDocument()
+    expect(screen.queryByText(/Each person can answer only the tool prompts/)).toBeNull()
+    off.unmount()
+    for (const enabled of [true, false]) {
+      vi.spyOn(api, 'getSlackSharedAccess').mockResolvedValue(data({ enabled, read_only: true }))
+      const remote = renderWithProviders(<SlackSharedAccess />)
+      await screen.findByText(/^To change this, open Settings/)
+      expect(screen.queryByText(/^Only you can change this/)).toBeNull()
+      remote.unmount()
+    }
   })
 
   it('tells a remote viewer nothing about removing someone it cannot remove', async () => {

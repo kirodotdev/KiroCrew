@@ -72,20 +72,32 @@ export function restoredShellCallIds(
   return out
 }
 
-/** Move each of *ids* in *slot* through the tool row's route; the notice that
- *  says what happened. A failure is an error notice, with the hand-off to the
- *  agent, and is told even when another call moved: it can still hold the turn. */
-export async function moveCalls(slot: string, ids: readonly string[]): Promise<string | AgentSwitchNotice> {
+/** Move each of *ids* in *slot* through the tool row's route: how many moved, and how
+ *  many did not and can still hold the turn. A call the engine refused to move
+ *  (`not_movable`) still does; one that `ended` first does not. */
+async function moveCalls(slot: string, ids: readonly string[]): Promise<{ moved: number; failed: number }> {
   const results = await Promise.allSettled(ids.map(id => api.backgroundTaskMove(slot, id)))
-  const moved = results.some(r => r.status === 'fulfilled' && r.value?.outcome === 'moved')
-  // A call the engine refused to move (`not_movable`) still holds the turn; one that
-  // `ended` first does not.
-  const failed = results.some(r => r.status === 'rejected' || r.value?.outcome === 'move_failed' || r.value?.outcome === 'not_movable')
-  const notice = moved && failed
-    ? i18nT('pages.chat.backgroundTasks.move_all_partial')
-    : moved ? i18nT('pages.chat.backgroundTasks.move_all_moved')
-      : failed ? i18nT('pages.chat.backgroundTasks.move_all_failed') : i18nT('pages.chat.backgroundTasks.move_all_none')
-  return failed ? { message: notice, error: true } : notice
+  const outcomes = results.map(r => (r.status === 'rejected' ? 'move_failed' : r.value?.outcome))
+  return {
+    moved: outcomes.filter(o => o === 'moved').length,
+    failed: outcomes.filter(o => o === 'move_failed' || o === 'not_movable').length,
+  }
+}
+
+/** The notice for a move, one whole message per outcome. A failure is an error
+ *  notice, with the hand-off to the agent, and is told even when another call
+ *  moved. *waiting*: the batch's calls whose approval card is open now; *skipped*:
+ *  the batch's calls that were never sent, which a partial move's total counts too. */
+function moveNotice({ moved, failed }: { moved: number; failed: number }, waiting: number, skipped: number): string | AgentSwitchNotice {
+  if (failed === 0) {
+    if (moved === 0) return i18nT(waiting ? 'pages.chat.backgroundTasks.move_all_waiting' : 'pages.chat.backgroundTasks.move_all_none')
+    return waiting ? i18nT('pages.chat.backgroundTasks.move_all_moved_waiting', { count: waiting }) : i18nT('pages.chat.backgroundTasks.move_all_moved')
+  }
+  const counts = { moved, total: moved + failed + skipped }
+  const message = moved > 0
+    ? waiting ? i18nT('pages.chat.backgroundTasks.move_all_partial_waiting', { ...counts, count: waiting }) : i18nT('pages.chat.backgroundTasks.move_all_partial', counts)
+    : waiting ? i18nT('pages.chat.backgroundTasks.move_all_failed_waiting', { count: waiting }) : i18nT('pages.chat.backgroundTasks.move_all_failed')
+  return { message, error: true }
 }
 
 const NO_LOG: ToolActivity[] = []
@@ -144,16 +156,15 @@ export function useMoveToBackgroundShortcut(slot: string | null): void {
       // A newer notice published while the moves run keeps its place; one that
       // was only cleared meanwhile (its timer, Dismiss) does not hide the result.
       const before = store.getState().chat.agentSwitchNotice
-      void moveCalls(slot, ids).then(notice => {
+      void moveCalls(slot, ids).then(result => {
         const now = store.getState().chat.agentSwitchNotice
         if (now !== null && now !== before) return
-        // Re-read when told, so a card answered meanwhile is not named, and
-        // told with every outcome, a failure included (still as an error).
+        // Re-read when told, for every call of the batch: a card answered meanwhile is
+        // not named, and one that arrived while its call was being moved is.
         const s2 = store.getState()
         const pending = selectToolRowIndex(selectSlotMessages(s2, slot), toolLogOf(s2, slot)).pendingPermIds
-        if (!skipped.some(id => pending.has(id))) { publish(notice); return }
-        const waiting = i18nT('pages.chat.backgroundTasks.move_all_waiting')
-        publish(typeof notice === 'string' ? `${notice} ${waiting}` : { ...notice, message: `${notice.message} ${waiting}` })
+        const open = (calls: readonly string[]) => calls.filter(id => pending.has(id)).length
+        publish(moveNotice(result, open(skipped) + open(ids), skipped.length))
       })
     }
     return answerMoveToBackground(answer)

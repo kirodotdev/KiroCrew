@@ -29,6 +29,7 @@ const OFF = {
   supported: false,
   enabled: false,
   configuredEndpoint: '',
+  consentedEndpoint: '',
   loopback: null,
   serving: null,
   endpointMoved: false,
@@ -67,6 +68,7 @@ describe('readConsent', () => {
         supported: true,
         enabled: true,
         configuredEndpoint: ENDPOINT,
+        consentedEndpoint: '',
         loopback: null,
         serving: null,
         endpointMoved: false,
@@ -205,13 +207,14 @@ describe('readDecisions', () => {
   })
 
   it('combines the keystone and the config bucket', () => {
-    const on = { enabled: true, configured_endpoint: ENDPOINT, permits: true }
+    const on = { enabled: true, endpoint: ENDPOINT, configured_endpoint: ENDPOINT, permits: true }
     const off = { enabled: false, configured_endpoint: ENDPOINT, permits: false }
     expect(readDecisions(on, { decisions: { bucket: 25 } }))
       .toEqual({
         supported: true,
         enabled: true,
         configuredEndpoint: ENDPOINT,
+        consentedEndpoint: ENDPOINT,
         loopback: null,
         serving: null,
         endpointMoved: false,

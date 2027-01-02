@@ -358,13 +358,8 @@ def params_schema() -> dict[str, Any]:
 
 def clean_params(p: dict[str, Any]) -> dict[str, Any]:
     """Normalize the card's parameters. Raises ``CardCatalogError``."""
-    from kiro_crew.change_card_catalog_kinds import (
-        _check_mcp_spec_shapes,
-        _clean_bool,
-        _fail,
-        _only,
-        valid_mcp_name,
-    )
+    from kiro_crew.change_card_catalog_kinds import _clean_bool, _fail, _only
+    from kiro_crew.change_card_catalog_params import _check_mcp_spec_shapes, valid_mcp_name
 
     _only(
         p,

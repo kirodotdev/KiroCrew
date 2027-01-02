@@ -21,7 +21,7 @@ const fx = vi.hoisted(() => ({
   cancelVoice: vi.fn(),
   cutUtterance: vi.fn(),
   disarmForSend: vi.fn(),
-  host: null as null | { inputRef: { current: string }; setInput: (v: string) => void; onAutoSubmit: () => void },
+  host: null as null | { inputRef: { current: string }; setInput: (v: string) => void; onAutoSubmit: (nextBegan?: boolean, beganAt?: number) => void },
   /** Ends or starts the fake's capture from outside, as the transport would. */
   setRecording: null as null | ((v: boolean) => void),
   stopSpeaking: vi.fn(),
@@ -76,7 +76,7 @@ vi.mock('../utils/filePopout', async importOriginal => ({
 vi.mock('../chat-core/composer/useComposerVoice', async () => {
   const React = await import('react')
   const { i18nT: t } = await import('../i18n/t')
-  type Host = { inputRef: { current: string }; setInput: (v: string) => void; onAutoSubmit: () => void }
+  type Host = { inputRef: { current: string }; setInput: (v: string) => void; onAutoSubmit: (nextBegan?: boolean, beganAt?: number) => void }
   return {
     useComposerVoice: (host: Host) => {
       const [recording, setRecording] = React.useState(false)

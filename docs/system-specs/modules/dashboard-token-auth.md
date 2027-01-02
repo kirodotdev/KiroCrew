@@ -660,6 +660,7 @@ Request flow:
 7. Log to SEL
 8. Publish the Shared Crew actor (`shared_crew.identity.publish_actor`) under `request[ACTOR_REQUEST_KEY]`, after every decision above and before the handler, on each path that admits a request: the relay branch (right after `admit_relay_caller`), the internal-secret grant, both mixed-internal cookie branches and the main path. It is attribution only. It runs only for an admitted request, never raises (a failure publishes the Unknown principal), and its daemon lookup for a directly connected tailnet peer (`tailnet.resolve_direct_peer`) is not consulted by the pin or the allowlist, so it can neither admit nor refuse anything. Bypassed routes publish no actor and read as Unknown. Derivation rules are in [shared-crew.md](shared-crew.md) section 2.
 9. Return 403 with JSON for `/api/*`, HTML for pages — **except** non-API `GET`/`HEAD` navigations, which are served the public SPA shell (see below)
+   An `/api/` request with no session also gets a `hint` (`crew_api_errors.SESSION_HINT`): the path that answers without one and, for the operations the Crew API has where the gateway serves it, the owner's credential (the command names the gateway's port and is offered only for a gateway that listens on loopback, the one address it dials) and an installed app's own grant.
    The JSON `code` is `forbidden` for a refused token, with one exception: a `?token=` query link (not the cookie, not a Crew API bearer) that is not an app token, refused because its signature does not verify (`token_auth_tokens.INVALID_SIGNATURE_REASON`), answers `code: "invalid_signature"` (a Crew API path refuses a query token before this step). The status, `X-Auth-Required`, the `error` reason and the SEL row are unchanged, and a session cookie beside the link that authenticates still wins. The sign-in banner reads that code to tell a link another install signed, or one cut short, from one this gateway can re-mint (`test_token_auth_query_refusal_log.py`). For that code it also names the serving gateway by the first 8 characters of its gateway id when `/api/health` gives the browser one, so the reader can compare it with the id `kirocrew token` printed beside the URL ([cli](cli.md), Token Command Output Streams).
 
 #### A change card's channel press
@@ -1211,14 +1212,90 @@ an invalid credential still gets `401 invalid_token` with the Bearer challenge.
 `crew_api.bots.list`; its handler asks for the machine owner only when the request
 carries no verified app credential. The two routes under `/v1/crew/bots/{bot_id}`
 do the same, under `crew_api.bots.goals.read` and `crew_api.bots.reports.resolve`.
-`GET /v1/crew/chats/{chat_id}/items` (`crew_api_chat_items`) is in `OWNER_ONLY_PUBLIC_ROUTES`
-under `crew_api.chats.items.list` and in no key of `APP_SERVED_ROUTES`, and passes no
-`app_route`: every app credential, whatever it holds (`chats:list` included), gets
-`403 owner_only` before the handler. Its scope-table row names no scope.
-`GET /v1/crew/chats/{chat_id}/stream` (`crew_api_chat_stream_route`) is in
-`OWNER_ONLY_PUBLIC_ROUTES` under `crew_api.chats.stream.read` and passes no `app_route`:
-no app credential reaches it, and its handler asks for the machine owner, so a Shared
-Crew teammate gets `403 owner_only`.
+`POST /v1/crew/chats` and a chat's `/items`, `/stream`, `/messages`, `/cancel`, `/close`,
+`/queue`, `DELETE .../queue/{message_id}` and `POST .../queue/{message_id}/run` are in
+`APP_SERVED_ROUTES` and pass `app_route`; their scope-table rows name `chats:write`
+(`GET /v1/crew/chats` names it beside `chats:list`). An app credential that holds it
+reaches only the chats its own grant made (`crew_api_app_chats`): a slot whose owner is
+the grant's claim and whose key starts with `grant_chat_`, which no App Kit key and no
+`POST /v1/responses` key can. Every other chat id is `404 not_found` for it. Its handlers
+skip the machine-owner check for that credential only. No consent screen asks for
+`chats:write`, `local_authorization.SCOPES` and the installed scopes do not hold it, and
+`/oauth/authorize` refuses it, so no grant can hold it yet. Without it every app
+credential gets `403 owner_only` on these routes, the answer the spec gives
+(`crew_api_scopes.refusal_for`).
+For such an app: a create takes `{"bot", "title"}` and nothing else, the Bot one the grant
+may run now (else `404 model_not_found`), files the chat in one folder the grant owns, and
+is `422` while Shared Crew is on. The chat's turns, the ones the owner types there
+included, do not read the Bot's guide files and do not work in the Bot's folder: the chat
+names no project, so each engine session starts in its own empty folder. Their memory and
+lessons are the Bot's own store's, at the grant's memory setting. A message is text only and waits its turn
+(`when_busy: "queue"`, the default for it); `files` or `steer` is `400`. The message and
+its queue entry carry the grant (`crewApiGrant`), which `crew_api_chat_send.sent_meta`
+sets from the found chat and drops from every other send. An edit by the owner or a
+teammate that changes the text of the app's queued message drops the grant and the message
+id the app was given (`SlotQueueRepository.queue_edit_by_id`): the message is the editor's,
+its turn is not the app's, and the app's queue ops on it answer `404 message_not_waiting`.
+A turn has one starter: the
+queue drain never merges an entry of the app's with one of the owner's
+(`crew_api_app_chats.same_starter`), and a turn of the app's entries alone runs under
+`dashboard.max_background_turns` (`capped_turn`). Who started a turn is read from one
+place: the running turn's record (`crew_api_chat_stream._Turn.starter`, read through
+`crew_api_app_chats.running_starter`), and on disk the turn's opening row. Items give only
+the turns whose opener is a user row marked with the grant, each up to its first steer or
+user row that is not the app's (`app_rows`); a turn a nudge, a subagent or an inject
+opened is never the app's. A newest-first page is first read from the newest rows, as
+the owner's is (`crew_api_chat_items._window_items`). An oldest-first page, and every
+page those rows cannot settle, is the whole read. It itemizes only the app's turns, and
+for a newest-first page first the newest of them (`crew_api_chat_items._app_items`). The app reads its chat whatever the grant's memory
+setting: its items read passes `withhold=False` to the derivation seam, which then refuses
+an unreadable line only. Such a chat is in `open_slots.json` in every memory mode
+(`dashboard_persistence.persistent_tabs`), so a restart brings it back to the sidebar in
+its mode. The memory setting still decides what the Bot's memory, history search and
+consolidation take from it. The stream and the cancel reach only a turn the app
+started (else `404 turn_not_running` and `410 response_ended`, nothing stopped). From the
+owner's steer the turn is the owner's: `chat_delivery.steer_into_running_turn`, the one
+place every steer row is written, marks it before it sends the steer
+(`crew_api_chat_stream.steer_sending`). While the steer is sent no call of the turn is
+approved for the app. A steer that was taken, or may have been (a write that stalled,
+raised after the text left, or was cancelled), clears the starter and records `joined_at`;
+in an app's turn it first ends the reply's open segment. Every row the turn writes from then
+on carries `afterSteer`, where the app's items end. A call of the app's part whose output
+lands from then on carries `outputAfterSteer` (`chat_turn.tool_results`): the app's items
+keep the call and leave out that output, so an answer the owner gives to a question of the
+turn after the steer is not the app's. When an app's turn passes its stream
+record's bound before any steer, the app's stream ends `incomplete` and its items end at the
+same point, with the part that passed the bound and no mark of their own. The reply up to
+there is cut into a row of its own, and every row after it carries `afterSteer`, so the app
+gets nothing more of that turn whether a steer comes or not. A steer that joined first keeps
+its own cut. One refused, kept to queue, put in the queue by the
+turn's own end, drained as a turn of its own, or discarded gives the turn back to the app,
+though a call already left to the owner meanwhile stays the owner's. Which it was is decided
+only once the queue has been checked. `test_crew_api_app_chat_steer_states.py` holds one test
+per outcome.
+`test_every_steer_written_to_a_turn_passes_the_one_mark` lists every steer writer, in
+either spelling, with why it may skip the mark: the app's stream gives the parts from before it, then
+`response.incomplete`, and a stream opened later is `404 turn_not_running`. The queue
+lists, takes back and runs only the app's own entries, and a run is `409 chat_busy` while
+a turn the app did not start runs. A close is `409 chat_busy` while any turn runs or a
+message of the owner's waits; once the owner closed the chat a send is `409 chat_closed`.
+`PATCH` and `/reopen` stay the owner's. Every turn in such a chat runs as the grant's,
+under `dashboard.max_background_turns` even after the owner typed in it; the grant's
+listed-call approvals answer only a turn the app started and the owner has not steered
+into (`crew_api_unattended.approve_listed_call`, `running_starter`); one still waiting on the
+transport when the owner steers is withdrawn and left to the owner. A revoke and an
+uninstall end the grant's work the same way (`crew_api_response_cancel.end_grant_turns`):
+the app's queued messages are taken back and the owner's held
+(`crew_api_app_chats.settle_revoked`), then the running turn stops whoever started it. A
+revoke settles its chats as soon as it is asked too, so no queued message of the app's
+starts in between; a pause stops the turns alone. The owner's next message there is refused with
+the row `crew_api_app_chats.refusal` gives from the grant record read at that turn's
+admission: `REVOKED_TURN_REFUSAL` once the grant ended, `PAUSED_TURN_REFUSAL` while it is
+paused, `OFF_TURN_REFUSAL` while the installed App is off. The owner's copy of such a chat
+carries no grant and leaves the app's folder for where a new chat of theirs goes
+(`copy_folder`).
+`GET /v1/crew/chats/{chat_id}/stream` (`crew_api_chat_stream_route`) asks for the machine
+owner for any other caller, so a Shared Crew teammate gets `403 owner_only`.
 Past the owner gate, `GET /v1/crew/chats` and a chat's `/items` ask
 `crew_api_teammate.chat_reader_refusal`, which admits a Shared Crew teammate
 (`teammate_access.teammate_passes_owner_gate`) and otherwise asks for the machine owner
@@ -1226,9 +1303,8 @@ Past the owner gate, `GET /v1/crew/chats` and a chat's `/items` ask
 (`crew_api_teammate.ROUTES`); a chat's `/stream` and `POST /v1/crew/chats` answer
 them `403 owner_only` ([shared-crew.md](shared-crew.md), "What a teammate may do").
 `POST /v1/crew/chats` (`crew_api_chat_create`) shares its path's row in
-`OWNER_ONLY_PUBLIC_ROUTES` with the `GET`, but only `("GET", "/v1/crew/chats")` is in
-`APP_SERVED_ROUTES`: it passes no `app_route`, so no app credential reaches it,
-`chats:list` included, and its handler asks for the machine owner. While
+`OWNER_ONLY_PUBLIC_ROUTES` with the `GET`. For any caller but an app with `chats:write`
+its handler asks for the machine owner. While
 Shared Crew is on it makes nothing (`422 capability_unavailable`). It then asks
 `crew_api_chat_rows.listed` whether the chat list would give the owner a chat this request
 makes, and answers `403 owner_only` when it would not: the sender is a person the gateway
@@ -1239,8 +1315,8 @@ remote one there. The owner's remote credential is not on its list for this rout
 `PATCH /v1/crew/chats/{chat_id}` (`crew_api_chat_edit`) is in `OWNER_ONLY_PUBLIC_ROUTES`
 under `crew_api.chats.update`, with the same two checks and no scope in its row.
 `POST /v1/crew/chats/{chat_id}/close` and `/reopen` (`crew_api_chat_close`) are in
-`OWNER_ONLY_PUBLIC_ROUTES` too, under `crew_api.chats.close` and `crew_api.chats.reopen`, and pass no `app_route`, and
-their handlers ask for the machine owner.
+`OWNER_ONLY_PUBLIC_ROUTES` too, under `crew_api.chats.close` and `crew_api.chats.reopen`;
+only the close passes `app_route`, and for any other caller both ask for the machine owner.
 
 `POST /v1/crew/chats/{chat_id}/messages` (`crew_api_chat_send`) has the same two checks
 under `crew_api.chats.messages.create`. It then calls the dashboard's own `POST /api/chat`
@@ -1600,7 +1676,8 @@ paused and revoked as an entry grant is. What differs:
    they can read the owner's local secret anyway. The host owner's
    session from another machine is refused too. `kirocrew grants create-remote` is the
    terminal's way ([cli](cli.md)).
-2. **Terms.** Scopes from `crew_api_owner_remote.SCOPES`; any other is 400. 30 days when
+2. **Terms.** Scopes from `crew_api_owner_remote.SCOPES`; any other is 400, and so is one of
+   `NEEDS_MANAGE` (`bots:restart`) without `bots:manage`. 30 days when
    left out, at most 90. `bots` and `chat_titles` are 400, an empty one too. The Owner
    `PATCH` of such a grant refuses `bots`, `entitlements` and `workspace_roots` with 422
    `capability_unavailable`, an empty list too: it keeps no such list, so nothing would be
@@ -1620,7 +1697,9 @@ paused and revoked as an entry grant is. What differs:
    `request["user"]` and `request["app"]`, and the credential under `REMOTE_KEY`, never
    under `CREDENTIAL_KEY`. So every owner check refuses it unless the check asks
    `crew_api_owner_remote.admitted`: `require_owner_dashboard_request`,
-   `_host_owner_refusal`, `_deny_app_caller` and the two Bot reads do.
+   `_host_owner_refusal`, `_deny_app_caller` and the two Bot reads do. The health and restart
+   routes then ask `crew_api_owner_bot_config.remote_refusal`: a Bot the credential did not make
+   is `403 insufficient_scope`, and a restart asks again right before its Stop.
 5. **Turns.** A turn runs in an owner session and follows
    [the Trust and YOLO table](../../decisions/2026-12-21-trust-asks-once-a-session-and-yolo-asks-only-for-the-held-class-in-every-session.md)
    as every session of the owner's does. It opens in the Bot's approval mode, `trust` when the
@@ -2796,7 +2875,7 @@ checks every call that names no session and did not arrive on an agent-socket
 capability, right after the internal grant and before any other check, with
 `token_auth_sessionless._caller_placement` (the owner-token mint's kind of
 evidence: the connection's peer pid over the unix socket or loopback TCP, matched
-against the app backends this gateway spawned, then the Linux namespaces or the
+against the app backends this gateway spawned or adopted, then the Linux namespaces or the
 macOS sandbox state). An app backend reaches only its own app's paths
 (`token_auth_app_scope._app_owns_path`: `/api/apps/<app>/`), in every mode. Any other
 path, for a read as for a write, answers 403 `app_token_required`
@@ -2868,8 +2947,36 @@ its parent or the root exits, until the tree retires and ends its members. The r
 the root's `Popen`, so the root's pid cannot be reused while the record exists. A worker
 that broke away from the Job, or whose backend was given no Job (cleanup capacity refused,
 or the assignment failed), is matched by descent alone.
-A backend this gateway adopted rather than spawned has no record here, so its calls are not
-attributed to its app.
+A backend this gateway adopted rather than spawned is matched by the owners recorded at
+adoption (`apps.backend.adopted_backend_apps`): a process is the app's when it, or a
+process in its chain of parents below the gateway, is such an owner still running with the
+recorded start identity, or, on POSIX, when the process or one of those parents is in an
+OS session that owner leads. A stop or health rebind keeps displaced owners on record
+until their exit or PID reuse is confirmed. An unreadable identity does not match or
+remove the record. A connection attributed to more than one app is refused, including
+when the apps adopted the same process or matched through different parents or session
+leaders. If the parent chain changes or a lookup fails after an owner matches, both
+named and session-less calls are refused because another owner cannot be ruled out.
+With no match, the lookup still raises the read error. A worker detached from an adopted
+backend with no such parent or session is not matched.
+
+A call that names a session is looked up too, because a backend can declare any session
+(`token_auth_sessionless._named_session_app`). The lookup runs only while
+`apps.backend.backends_may_be_running` answers `True`; with no app backend it costs
+nothing. Only a positive match changes the answer: such a call gets the rule above (its own
+app's paths only, as that app, whatever session it declares, and the declared session
+supplies no app claim). Every other call, one whose process cannot be read included, keeps
+its answer and writes no row from this check. So a named call is still the person's when the
+backend cannot be matched: the two cases above, a lookup that fails, and a backend that
+closes its connection or exits before the gateway reads its owners. Over loopback TCP the
+lookup runs on `internal_caller_executor`; on Linux it first lists the processes under the
+backends (`apps.backend.backend_process_candidates`) and reads only their descriptors. That
+listing opens files of the backends' own processes only
+(`platform_compat_ancestry.child_map_below`); when these cannot be read steadily it is one
+pass over every `/proc/<pid>/stat`. Calls that wait together share one such list
+(`dashboard/app_backend_pass.py`), read by a pass that began after they came in, as a list
+of a call's own would be. The list only bounds whose descriptors are read: each call's
+owners are read for that call alone, and an empty list means no backend.
 A connection the gateway itself holds is its own call. A caller no process
 can be named for (no readable owner, owners in two apps, any owner that exited before it
 was matched, or no match while a backend's Job or the caller's chain of parents could not
@@ -2905,7 +3012,8 @@ the mode below. Windows has no OS sandbox: an identified process there is an app
 backend or on the host. The blocking peer read runs on
 `internal_caller_pool.internal_caller_executor` (`mc-callercheck`), as does the same check in
 `sandboxed_internal_caller`, never on the owner-token mint's
-`local_auth_executor`: over loopback TCP the read walks every process's
+`local_auth_executor` (a unix socket's session-less or named-session lookup is cheap and
+runs on `peer_identity_executor`, so it never waits behind a TCP scan): over loopback TCP the read walks every process's
 descriptors, and one call per internal request must not queue the mint.
 The Unix-socket peer checks in `token_auth_callers` (the tenancy walk and the
 per-session token check) run on the same module's `peer_identity_executor`

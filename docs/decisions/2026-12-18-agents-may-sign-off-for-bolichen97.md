@@ -1,5 +1,6 @@
 # AI agents may sign off overrides and Sensitive Change records for @bolichen97
 
+Summary: @bolichen97 grants agent sign-off for that account (`Agent sign-off grant: @bolichen97`).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-18
 

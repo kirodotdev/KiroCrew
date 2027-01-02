@@ -861,6 +861,12 @@ def _shape_fork_child(
     # Inherit the sidebar folder so the fork appears next to its parent in the UI,
     # unless it is a mate's home (or inside one) the forker may not file into.
     new_slot.folder_id = inherited_folder(folders, slot.folder_id, folder_principal)
+    # The owner's copy of an app's own chat leaves the app's folder.
+    from kiro_crew.dashboard import crew_api_app_chats
+
+    new_slot.folder_id = crew_api_app_chats.copy_folder(
+        folders, slot, new_slot, lambda: KiroCrewConfig.load().dashboard.default_session_folder
+    )
     # Inherit tags (copied, so later edits to either slot's list stay independent).
     new_slot.tags = list(slot.tags)
     # "tags changed => revision changed": the slot was constructed with an empty

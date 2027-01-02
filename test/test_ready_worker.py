@@ -27,6 +27,7 @@ from session_control_helpers import (  # noqa: F401 -- the autouse fixtures regi
     _key,
     _slot,
 )
+from test_mcp_restart_to_load_notice import _Provider
 
 from kiro_crew import conductor_patrol, crew_pause
 from kiro_crew.config.loader import config_dir
@@ -566,6 +567,37 @@ async def test_a_ready_worker_started_before_an_mcp_change_is_not_handed_over(
     made = await _create(state, conductor, PLAIN)
 
     assert made["_status"] == 200 and made["target"] != ready.key and changes == ["weather"]
+    assert _listed(state) == {conductor.key, made["target"]} and ready.key not in state._slots
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("when", ["during the rename", "during the edge write"])
+async def test_a_worker_told_of_an_mcp_change_after_its_claim_is_closed(
+    tmp_path, started, after_create, monkeypatch, when
+):
+    """Claimed, it is in the lists: left open, it is a second worker with the same title."""
+    state = _make_state(tmp_path)
+    conductor = _slot(state, "chat-1")
+    ready = await _goal(state, conductor)
+    worker = state.get_slot(ready.key)
+    provider, of_worker = _Provider(), effective_session_key(worker)
+    state.sessions.get_provider = lambda key: provider if key == of_worker else None
+    told: list[int] = []
+
+    async def _changed_meanwhile(*_a: Any) -> bool:
+        if not told:
+            told.append(chat_runner.notice_mcp_restart_to_load(state, ["weather"]))
+        return True
+
+    if when == "during the rename":
+        _inside_rename(monkeypatch, _changed_meanwhile)
+    else:
+        monkeypatch.setattr(sc, "_record_spawn", _changed_meanwhile)
+
+    made = await _create(state, conductor, PLAIN)
+
+    assert told == [1] and [row["role"] for row in worker.messages] == ["notice"]
+    assert made["_status"] == 200 and made["target"] != ready.key
     assert _listed(state) == {conductor.key, made["target"]} and ready.key not in state._slots
 
 

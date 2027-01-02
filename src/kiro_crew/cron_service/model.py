@@ -269,6 +269,10 @@ class CronJob:
     # of a fired one-shot writes ``user_paused`` but never this, which is how the
     # health readers tell the two apart (:func:`parked_by_its_run`).
     user_pause_requested: bool = False
+    # When a person last turned the job from off to on (``time.time``; 0 when never, or
+    # on a record an older build wrote). Written in the same save as ``enabled``; a
+    # chat schedule owes no minute it was off for (``scheduling.missed_minutes``).
+    enabled_at: float = 0.0
     auto_paused: bool = (
         False  # True when paused by execution after repeated failures; cleared on re-enable/success
     )
@@ -485,6 +489,10 @@ class CronJob:
     # the Bot's live Profile, so the job never runs above either. "" = no grant.
     owner_member_id: str = ""
     owner_approval_mode: str = ""
+    # The agents that made this job. A ``task`` profile of one that turns
+    # ``capabilities.cron`` off refuses every fire. Empty: no agent made it, or an
+    # earlier build did.
+    creator_agents: list[str] = field(default_factory=list)
     # The person asked for it in the desktop agent's panel, so it works in their apps as a run of
     # that agent (``dashboard.desktop_routine``). A change of its words or time that the owner did not
     # make on the Schedule page clears it and pauses the job.

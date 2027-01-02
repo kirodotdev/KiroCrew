@@ -607,6 +607,8 @@ def _ctx(
     url_allowed: Any = _any_url,
     on_capture: Any = None,
 ) -> ops.OpContext:
+    """A page whose frames cannot be hidden, so ``frame_cover`` leaves none of them blank."""
+
     async def helper(name: str, **kw: Any) -> Any:
         if name == "closed_secret_count":
             return 0
@@ -638,7 +640,9 @@ async def test_a_page_whose_frames_are_all_covered_gets_its_screenshot(tmp_path:
     assert out.get("ok") is True, out
 
 
-async def test_a_nested_frame_on_a_refused_site_refuses_the_screenshot(tmp_path: Path) -> None:
+async def test_a_nested_frame_on_a_refused_site_that_cannot_be_left_blank_refuses(
+    tmp_path: Path,
+) -> None:
     ops_, _reg = _word_page()
     out = await ops.run_op("screenshot", {}, _ctx(tmp_path, ops_, url_allowed=_not_ext))
     assert out.get("code") == "unreadable_frame_on_page", out
@@ -673,7 +677,9 @@ async def test_an_asked_value_in_a_nested_frame_still_refuses(tmp_path: Path) ->
     assert out.get("code") == "asked_value_on_page", out
 
 
-async def test_the_refusal_says_which_frame_was_not_checked(tmp_path: Path) -> None:
+async def test_the_refusal_says_which_frame_was_not_checked_and_cannot_be_left_blank(
+    tmp_path: Path,
+) -> None:
     ops_, _reg = _word_page(editor={"walker": {"unreadableFrames": 2, "framesSeen": 1}})
     out = await ops.run_op("screenshot", {}, _ctx(tmp_path, ops_))
     assert out.get("code") == "unreadable_frame_on_page", out
@@ -700,13 +706,15 @@ async def test_a_filled_field_in_a_same_site_frame_still_refuses(
     assert not list(tmp_path.glob("shot-*.png"))
 
 
-async def test_with_no_live_view_the_refusal_says_so(tmp_path: Path) -> None:
+async def test_with_no_live_view_and_a_frame_that_cannot_be_left_blank_the_refusal_says_so(
+    tmp_path: Path,
+) -> None:
     out = await ops.run_op("screenshot", {}, _ctx(tmp_path, None))
     assert out.get("code") == "unreadable_frame_on_page", out
     assert "no live view" in out["error"]
 
 
-async def test_an_object_with_no_session_still_refuses(tmp_path: Path) -> None:
+async def test_an_object_with_no_session_that_cannot_be_left_blank_refuses(tmp_path: Path) -> None:
     # Two unreadable frames on the tab (the editor and an object); one session.
     ops_, _reg = _word_page()
     out = await ops.run_op("screenshot", {}, _ctx(tmp_path, ops_, unreadable=2, owners=2))

@@ -1186,6 +1186,11 @@ async def _press_all_chats(
                 for slot, seen in plan
                 if not replaced and seen == arrived.get(_session_of(slot), 0)
             ]
+        if expected is not None and await asyncio.to_thread(_all_chats_now) != expected:
+            # Changed while the press waited: refused with nothing saved, so a crash here
+            # brings no entry back. The write asks again, under the config lock.
+            answer = await _changed_response()
+            return answer
         saved = plan_pick(state, plan, also=press.still)
         keeps = await _save_plan(state, mode, plan, saved)
         if keeps is None:
@@ -1352,8 +1357,13 @@ async def cancel_old_yolo_move(state: Any) -> None:
 _YOLO_SCOPE_LOCK_ATTR = "_yolo_scope_lock"
 
 
-async def set_yolo_scope(state: DashboardState, scope: str, *, source: str = "dashboard") -> str:
+async def set_yolo_scope(
+    state: DashboardState, scope: str, *, source: str = "dashboard", off_fence: int | None = None
+) -> str:
     """Move YOLO to *scope*. Returns ``""`` or an error code. MAY BLOCK briefly.
+
+    *off_fence* is ``SafetyOverride.off_epoch`` as read when the request arrived: a
+    move to the whole gateway is refused after an off-switch that ran since.
 
     Moves run one at a time, in the order they arrive, so an older move never
     finishes over a newer one (an older Whole gateway arming after a newer Off).
@@ -1363,10 +1373,12 @@ async def set_yolo_scope(state: DashboardState, scope: str, *, source: str = "da
         lock = asyncio.Lock()
         setattr(state, _YOLO_SCOPE_LOCK_ATTR, lock)
     async with lock:
-        return await _set_yolo_scope(state, scope, source=source)
+        return await _set_yolo_scope(state, scope, source=source, off_fence=off_fence)
 
 
-async def _set_yolo_scope(state: DashboardState, scope: str, *, source: str) -> str:
+async def _set_yolo_scope(
+    state: DashboardState, scope: str, *, source: str, off_fence: int | None
+) -> str:
     from kiro_crew.dashboard.chat_handlers import apply_approval_mode, finish_approval_change
     from kiro_crew.safety_override import safety_override, yolo_policy_permits
 
@@ -1386,8 +1398,12 @@ async def _set_yolo_scope(state: DashboardState, scope: str, *, source: str) -> 
             cron_creator="",
             audit_caller=lambda _label: f"{source}:yolo_scope",
             owner_set=True,
+            off_fence=off_fence,
         )
         if answer.status != 200:
+            # 409 is the arm an off-switch overtook (``off_fence``).
+            if answer.status == 409:
+                return chat_yolo.YOLO_OFF_CODE
             return "mode_disabled_by_policy" if answer.status == 403 else "activation_refused"
         await asyncio.to_thread(chat_yolo.set_available, False, reason="scope_gateway", saved=saved)
         # Approve for me ended in every chat: on disk before the answer, with what the others
@@ -1425,6 +1441,10 @@ async def api_yolo_scope(request: web.Request) -> web.Response:
     if denied is not None:
         return denied
     state: DashboardState = request.app["state"]
+    from kiro_crew.safety_override import safety_override
+
+    # Before any wait: an off-switch that lands first wins over this move.
+    off_fence = safety_override().off_epoch
     body, err = await read_bounded_json(request)
     if err is not None:
         return err
@@ -1434,11 +1454,11 @@ async def api_yolo_scope(request: web.Request) -> web.Response:
         return web.json_response(
             {"ok": False, "error": "unknown scope", "code": "unknown_yolo_scope"}, status=400
         )
-    code = await set_yolo_scope(state, scope)
+    code = await set_yolo_scope(state, scope, off_fence=off_fence)
     if code:
         return web.json_response(
             {"ok": False, "error": code, "code": code},
-            status=403 if code == "mode_disabled_by_policy" else 503,
+            status={"mode_disabled_by_policy": 403, chat_yolo.YOLO_OFF_CODE: 409}.get(code, 503),
         )
     return web.json_response({"ok": True, "scope": chat_yolo.scope()})
 

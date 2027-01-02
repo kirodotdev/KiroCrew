@@ -61,15 +61,42 @@ def _redact_anchor_context(value: Any) -> str | None:
     return _redact_text(value) if value else value
 
 
+def _person_author(request: web.Request) -> tuple[str, str]:
+    """``(author, author_id)`` of the person behind *request*, from the server's sign-in.
+
+    The label a shared chat's messages carry and the person's principal id
+    (``shared_crew.identity.actor_of``). In a Crew only its owner uses, the operating
+    system's login as before, with no id. A person a shared Crew could not identify has
+    no name, never the owner's.
+    """
+    from kiro_crew.shared_crew.attribution import person_label
+    from kiro_crew.shared_crew.contracts import Principal
+    from kiro_crew.shared_crew.identity import actor_of
+    from kiro_crew.shared_crew.memory_changes import crew_is_shared, display_name
+    from kiro_crew.shared_crew.owner import is_owner_principal
+
+    state = request.app.get("state")
+    who = actor_of(request).principal
+    owner_id = getattr(state, "owner_id", "")
+    owner = is_owner_principal(who, owner_id if isinstance(owner_id, str) else "")
+    if (who.is_unknown or owner) and not crew_is_shared(state, Principal.unknown()):
+        try:
+            return getpass.getuser(), ""
+        except Exception:
+            return "", ""
+    # An unknown person has no label, and the id that says so: a provider sync keeps both.
+    return person_label(who) or display_name(who), who.id
+
+
 def _comment_identity(
     request: web.Request, body: dict[str, Any], route: str
-) -> tuple[str, bool, str]:
-    """Return ``(author, is_agent, created_by_grant)`` for a new comment or reply.
+) -> tuple[str, str, bool, str]:
+    """Return ``(author, author_id, is_agent, created_by_grant)`` for a comment or reply.
 
-    All three are read from the request, never from the body. Same rule as delete,
+    All are read from the request, never from the body. Same rule as delete,
     resolve and mark-review (``_is_agent_call``): an agent call is the internal-secret
     or agent-socket transport the auth middleware verified, and a dashboard call is
-    neither. An agent is shown as ``agent``; a person by the dashboard owner's login.
+    neither. An agent is shown as ``agent``; a person as :func:`_person_author` names them.
 
     ``_non_owner_refusal`` also admits an installed app's own app token. Its comment
     is the app's, not the person's: the fixed author ``app`` and the grant
@@ -90,16 +117,14 @@ def _comment_identity(
     claim = request.get("app")
     app = claim if isinstance(claim, str) and request.get("internal_auth") is not True else ""
     is_agent = not app and _is_agent_call(request)
+    author_id = ""
     if app:
         # The Crew API comment route's ``APP_AUTHOR``.
         author = "app"
     elif is_agent:
         author = "agent"
     else:
-        try:
-            author = getpass.getuser()
-        except Exception:
-            author = ""
+        author, author_id = _person_author(request)
     if "is_agent" in body and bool(body.get("is_agent")) != is_agent:
         logger.debug(
             "%s: ignoring body is_agent=%s; the request says is_agent=%s",
@@ -110,7 +135,7 @@ def _comment_identity(
     claimed = body.get("author")
     if claimed not in (None, "") and str(claimed) != author:
         logger.debug("%s: ignoring body author; it differs from the request's author", route)
-    return author, is_agent, f"app:{app}" if app else ""
+    return author, author_id, is_agent, f"app:{app}" if app else ""
 
 
 def _comments_full(request: web.Request, tool: str, slug: str) -> web.Response:
@@ -358,7 +383,10 @@ async def api_artifact_post_comment(request: web.Request) -> web.Response:
     now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
     comment_id = str(uuid.uuid4())
 
-    author, is_agent, grant = _comment_identity(request, body, "artifact_post_comment")
+    # Off the loop: who a person is can wait on the access list's lock or a directory.
+    author, author_id, is_agent, grant = await asyncio.to_thread(
+        _comment_identity, request, body, "artifact_post_comment"
+    )
 
     comment = ArtifactComment(
         id=comment_id,
@@ -366,6 +394,7 @@ async def api_artifact_post_comment(request: web.Request) -> web.Response:
         provider=None,
         scope=cast("CommentScope", scope),
         author=author,
+        author_id=author_id,
         is_agent=is_agent,
         body=text,
         anchor_quote=anchor_quote,
@@ -503,7 +532,10 @@ async def api_artifact_reply_comment(request: web.Request) -> web.Response:
 
     now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
     reply_id = str(uuid.uuid4())
-    author, is_agent, grant = _comment_identity(request, body, "artifact_reply_comment")
+    # Off the loop: who a person is can wait on the access list's lock or a directory.
+    author, author_id, is_agent, grant = await asyncio.to_thread(
+        _comment_identity, request, body, "artifact_reply_comment"
+    )
 
     reply = ArtifactComment(
         id=reply_id,
@@ -511,6 +543,7 @@ async def api_artifact_reply_comment(request: web.Request) -> web.Response:
         provider=parent.provider,
         scope="shared" if parent.origin != "local" else "private",
         author=author,
+        author_id=author_id,
         is_agent=is_agent,
         body=text,
         thread_id=parent.thread_id or parent_id,

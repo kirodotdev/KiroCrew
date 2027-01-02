@@ -278,12 +278,17 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
         # completed content check proves what the call changed.
         for _held in _not_written:
             _held["unverified_write"] = True
-    _loop_notice = _repeat_loop.note_result(
-        event.tool_call_id,
-        status=event.tool_status,
-        output=event.tool_output,
-        output_digest=event.tool_output_digest,
-        terminal=_tool_terminal,
+    # A result dropped as oversize is no outcome to compare.
+    _loop_notice = (
+        ""
+        if event.tool_output_dropped
+        else _repeat_loop.note_result(
+            event.tool_call_id,
+            status=event.tool_status,
+            output=event.tool_output,
+            output_digest=event.tool_output_digest,
+            terminal=_tool_terminal,
+        )
     )
     if _loop_notice:
         await _steer_repeat_loop_notice(client, _redact_tool_field(_loop_notice), slot)
@@ -335,7 +340,8 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
             status=_tool_status,
             call_id=event.tool_call_id or "",
             is_error=event.refusal is not None or _tool_status == "failed",
-            result=event.tool_output or "",
+            # A dropped result's notice is no fact about the result.
+            result="" if event.tool_output_dropped else event.tool_output or "",
             result_digest=event.tool_output_digest,
             result_bytes=event.tool_output_bytes,
         )
@@ -888,6 +894,12 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
                 # Recorded directive tool but no valid marker in the
                 # result — strip any stray sentinel from the transcript.
                 _out = session_directive.strip_marker(_out)
+    # A native child's call can reuse its parent's id, so it takes no row's output.
+    if event.tool_output_dropped and _tcid_identifies and not event.sub_session_id:
+        # A result dropped as oversize keeps what the call already printed.
+        from kiro_crew.hook_output import join_dropped_output
+
+        _out = join_dropped_output(_streamed_output(turn, _tcid), _out)
     state.broadcast_ws(
         "tool_result",
         {
@@ -1080,6 +1092,14 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
                 # a first terminal frame with no output still reads as one.
                 if _of_this_call and (_out or "output" not in _meta):
                     _meta["output"] = _out
+                    if getattr(slot, "_app_rows_end", False):
+                        # An output that lands once the app's part of the turn ended (an
+                        # answer the owner gave after a steer) is no app's either.
+                        from kiro_crew.dashboard.crew_api_app_chats import (
+                            OUTPUT_AFTER_STEER_META_KEY,
+                        )
+
+                        _meta[OUTPUT_AFTER_STEER_META_KEY] = True
         # Tell open clients about the app flag as well as storing it.
         # `chat.mcpApps` is a BOUNDED cache, so a session that opens
         # many apps evicts the oldest payload while its row is still
@@ -1150,14 +1170,16 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
         # The call as the turn's Stop hook lists it (``turn_transcript``),
         # redacted and bounded as it is kept; a native sub-agent's call (a flat
         # frame on a backend whose children are not consumed) is not the turn's.
+        _notice = (event.tool_output or "") if event.tool_output_dropped else ""
         if event.tool_call_id not in turn._native_child_tc:
-            _record_stop_hook_call(turn, _tool_name, _post_input, _redacted_out)
+            _record_stop_hook_call(turn, _tool_name, _post_input, _redacted_out, notice=_notice)
         try:
             from kiro_crew.hook_output import bounded_hook_output, spec_hook_output
 
             # The spec's hooks get the longer copy of a result the ACP hold cut,
             # unless a session directive replaced this frame's text.
             _spec_out, _spec_cut = _redacted_out, bool(event.hook_tool_output)
+            _spec_cut = _spec_cut or event.tool_output_dropped
             if (
                 event.hook_tool_output
                 and not _dir_tool
@@ -1173,7 +1195,7 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
                 HOOK_EVENT_POST_TOOL_USE,
                 tool_name=_tool_name,
                 tool_input=_post_input,
-                tool_response=bounded_hook_output(_redacted_out),
+                tool_response=bounded_hook_output(_redacted_out, notice=_notice),
                 extra_hooks_tool_response=spec_hook_output(_spec_out, _spec_cut),
                 tool_id=(_post_identity.tool_id or None) if _post_identity else None,
                 tool_identity=_post_identity.tool_identity if _post_identity else "",
@@ -1209,6 +1231,27 @@ async def _dispatch_subagent_activity(turn: _ChatTurn, event: LLMEvent) -> None:
     # A Stop can interrupt the app's record load, view fetch or claim, so
     # the finished call's audit and hooks must run first.
     await _render_subagent_app(turn, event)
+
+
+def _streamed_output(turn: _ChatTurn, tool_call_id: str) -> str:
+    """The output this call's earlier frames left on its row, or ``""``.
+
+    Only the newest row this turn and this session appended for the id is read: a row
+    an earlier turn holds under a reissued id is another call's, and a row another
+    session holds is passed over.
+    """
+    others = _rows_of_other_sessions(turn, tool_call_id)
+    for row in reversed(turn.slot.messages):
+        meta = row.get("meta") if row.get("role") == "tool" else None
+        if not isinstance(meta, dict) or meta.get("tool_call_id") != tool_call_id:
+            continue
+        if str(row.get("ts") or "") in turn._rows_before_turn:
+            return ""
+        if row_mid(row) in others:
+            continue
+        output = meta.get("output")
+        return output if isinstance(output, str) else ""
+    return ""
 
 
 async def _on_child_tool_finished(turn: _ChatTurn, event) -> None:
@@ -1266,7 +1309,7 @@ async def _on_child_tool_finished(turn: _ChatTurn, event) -> None:
             tool_name=_raw,
             # What the call's permission request gave its PreToolUse, if it raised one.
             tool_input=turn._pending_tool_inputs.pop(event.tool_call_id, None),
-            tool_response=bounded_hook_output(_output),
+            tool_response=bounded_hook_output(_output, event.tool_output_dropped),
             extra_hooks_tool_response=spec_hook_output(_spec_output, event.hook_tool_output_cut),
             tool_id=(_named.tool_id or None) if _named else None,
             tool_identity=_named.tool_identity if _named else "",

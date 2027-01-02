@@ -1,5 +1,6 @@
 ---
 title: "Sessions badge folder opt-out: a per-folder flag that keeps a folder's sessions out of the Sessions rail badge"
+summary: "Nothing built; it changes no code. Answers [#38262](https://github.com/kirodotdev/KiroCrew/issues/38262), parked 2026-11-17 for a design. Verified at `06eb5cc15c`: the Sessions rail badge is `countUnreadByMode` in `store/dashboardSlice.ts`, which already skips Crew Mode members, live mate threads and `slack_list_hidden` rows, and folders carry no badge setting. Proposes a person-only `skip_sessions_badge` folder boolean, off by default, that the gateway stamps onto each row in the folder's subtree. The badge, tab title and hub count skip a stamped row unless it waits on an approval or a question. Acceptance requested from a maintainer."
 status: draft
 author: neilieva
 created: 2026-11-23

@@ -1,5 +1,6 @@
 # A Bot's folder opens a menu that holds only the way to its Bot, and every folder count sits last in its row
 
+Summary: A right-click or ⋯ on a Bot's home folder, or on a folder inside it the person may not delete, opens Kiro Crew's own menu with one item, **Open <Bot>**, which opens the Bot on the Bots page (disabled while no roster row names it), with no write; an empty folder inside the home keeps its Delete-folder-only menu; every folder row draws its count last, after its buttons, in the list and board views.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-21
 

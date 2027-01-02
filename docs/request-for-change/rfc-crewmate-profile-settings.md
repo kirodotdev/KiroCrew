@@ -1,5 +1,6 @@
 ---
 title: Crewmate settings — Trust by default, set on the profile, not in the chat
+summary: "Shipped in [#17836](https://github.com/kirodotdev/KiroCrew/pull/17836) (`ce89f96ac2`): `approval_mode` on the crew record, its seed in `dashboard/crewmate_approval.py`, and `CrewProfileSettings.tsx` / `CrewComposer.tsx`. Re-audited 2026-11-14 against `1d08e941b3`."
 status: implemented
 author: iamwhatever
 created: 2026-10-07

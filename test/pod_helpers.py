@@ -4,7 +4,7 @@ Importing the three autouse fixtures gives a module this host-independent setup:
 ``_isolate_pod_host_state`` points ``HOME`` and ``USERPROFILE`` at a scratch directory and
 clears the rootdir conftest's ``KIROCREW_POD_ROOT`` and ``KIROCREW_POD_ENV_DIR`` pins,
 ``_fake_node_toolchain`` resolves node tools under ``NODE_BIN``, and ``_systemd_backend``
-selects the systemd backend on every host. ``_isolate_pod_host_state`` also pins the
+selects the systemd backend on every host, whose manager sets no engine pin. ``_isolate_pod_host_state`` also pins the
 host size the pod caps read. ``cfg_fixture`` is the ``cfg`` fixture
 (``PodConfig.load()``), ``_cp`` builds a ``CompletedProcess``, ``_ready_worktree`` builds a
 flat checkout, and ``requires_posix_pod_lifecycle`` skips a test off POSIX.
@@ -20,6 +20,7 @@ import pytest
 
 from kiro_crew import platform_compat
 from kiro_crew.pod import limits as pod_limits
+from kiro_crew.pod import manager_env
 from kiro_crew.pod import provision as prov
 from kiro_crew.pod import runtime as rt
 from kiro_crew.pod.config import PodConfig
@@ -96,6 +97,10 @@ def _systemd_backend(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     """
     _floor_monkeypatch.setattr(rt, "IS_MACOS", False)
     _floor_monkeypatch.setattr(rt, "IS_WINDOWS", False)
+    # The host's own manager environment stays out; test_pod_manager_env.py tests the reader.
+    _floor_monkeypatch.setattr(
+        manager_env, "service_env", lambda c, n, k, plane, *, installed=False: dict(plane)
+    )
 
 
 @pytest.fixture(name="cfg")

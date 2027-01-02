@@ -22,9 +22,10 @@ directions on purpose:
   no other browser to fall back to, and there must not be one, or the control
   would not control anything. The gateway asks the same row again, fail-closed,
   and answers ``policy_denied``; that code ends a parked hand-back or ask wait too.
-* **The navigate gate**: only a public http(s) URL, or a local ``host:port``
+* **The navigate gate**: only a public http(s) URL, a local ``host:port``
   (a loopback spelling or a dev name such as ``myapp.test``) the OPERATOR listed in
-  ``dashboard.browser_local_origins``, is ever opened.
+  ``dashboard.browser_local_origins``, or a loopback or private IPv4 ``host:port`` the
+  owner named in that chat (the gateway decides that one) is ever opened.
   Everything else (loopback, private, link-local, the cloud metadata address, a
   parser-differential spelling) is refused, because those are where the user's
   own control planes live, this dashboard included. The same gate covers the

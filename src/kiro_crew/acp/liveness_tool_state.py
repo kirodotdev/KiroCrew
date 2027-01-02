@@ -84,6 +84,10 @@ class ToolCallState:
     # or overlap with another shell call can never later become safe merely
     # because an oracle generation was retired or a sibling exited.
     shell_cleanup_disqualified: bool = False
+    # Sticky: the oracle saw another session on this call's runtime at least once,
+    # so the call's shell root must name this session to be signalled
+    # (``liveness_cleanup._ShellCleanupMixin._root_names_this_session``).
+    shell_cleanup_shared: bool = False
     # ``boottime_now()`` at EVENT_TOOL_CALL — the SAME clock /proc dates process
     # start times against, so a child's start can be compared to its dispatch
     # without mixing clocks (see :func:`boottime_now`). Separate from
@@ -146,6 +150,38 @@ class ToolCallState:
     # KAS said the call runs (``kas_steer_move.note_call_status``). Its card opens
     # before the approval, so an open call without this may still wait for one.
     running: bool = False
+    # A claude call's first frame may be a sub-agent's (``names_no_owner_yet``): it
+    # vouches for no request until this session's own update (``agent_sdk.open_calls``).
+    owner_confirmed: bool = True
+    # A frame not from this session named it (``InFlightToolTracker.bar``): it
+    # vouches for no request, whatever frame comes next.
+    barred: bool = False
+    # The latest arguments this session's own frames gave the call, the only set it
+    # vouches for (``vouch``).
+    vouched_args: dict | None = None
+    # A claude call streams its input with no frame marked last, so only a request
+    # naming the call's own id may take it (``agent_sdk.open_calls``).
+    needs_own_id: bool = False
+
+    def vouch(self, args: dict) -> None:
+        """This session's own frame gave the call *args*.
+
+        claude streams a call's input a field at a time and marks no frame as the last,
+        so a set that keeps every field held, each with its value, is the same input
+        grown: it replaces the held set, and a request must match the latest. A set
+        inside the held one is an older frame and changes nothing. Any other set bars
+        the call, as which one its harness runs is then not known.
+        """
+
+        def keeps(big: dict, small: dict) -> bool:
+            return all(name in big and big[name] == value for name, value in small.items())
+
+        held = self.vouched_args
+        if held is None or keeps(args, held):
+            self.vouched_args = args
+            self.owner_confirmed = True
+        elif not keeps(held, args):
+            self.barred = True
 
     @staticmethod
     def identity_of(
@@ -501,6 +537,25 @@ class InFlightToolTracker:
         """
         return self._evicted_count
 
+    @staticmethod
+    def _carry_vouch(old: object, new: object) -> None:
+        """A call dispatched again keeps what its earlier frames settled: a bar, the need
+        for its own id, and the arguments it vouches for, which the new frame's may grow
+        (``ToolCallState.vouch``).
+        """
+        if getattr(old, "barred", False):
+            setattr(new, "barred", True)
+        if getattr(old, "needs_own_id", False):
+            setattr(new, "needs_own_id", True)
+        held = getattr(old, "vouched_args", None)
+        if held is None or not isinstance(new, ToolCallState):
+            return
+        given = new.vouched_args
+        new.vouched_args = held
+        new.owner_confirmed = True
+        if given is not None:
+            new.vouch(given)
+
     def states(self) -> list[tuple[str, ToolCallState]]:
         """Every call still open as ``(toolCallId, state)``, in dispatch order.
 
@@ -561,6 +616,9 @@ class InFlightToolTracker:
             ):
                 self._calls.pop(next(iter(self._calls)), None)
                 self._evicted_count += 1
+            prior = self._calls.get(call_id)
+            if prior is not None:
+                self._carry_vouch(prior[0], state)
             self._calls[call_id] = (state, aux)
         else:
             self._idless = (state, aux)
@@ -625,6 +683,19 @@ class InFlightToolTracker:
             return False
         self._spent.add(call_id)
         return True
+
+    def bar(self, call_id: str) -> bool:
+        """Let the open call *call_id* vouch for no request, spending none of the
+        bound ``spend`` keeps. Returns whether a call of that id was open."""
+        entry = self._calls.get(call_id) if call_id else None
+        if entry is None:
+            return False
+        entry[0].barred = True
+        return True
+
+    def spend_all(self) -> None:
+        """Let no call vouch for any request until the next prompt (the turn ended)."""
+        self._spent = None
 
     def is_spent(self, call_id: str) -> bool:
         return self._spent is None or call_id in self._spent

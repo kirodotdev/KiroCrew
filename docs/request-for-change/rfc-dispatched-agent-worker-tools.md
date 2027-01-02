@@ -1,5 +1,6 @@
 ---
 title: Worker tools for a dispatched agent — mount work_brief and work_report on a conductor's chat whatever agent it runs
+summary: "Nothing on main; it changes no code. Answers [#54823](https://github.com/kirodotdev/KiroCrew/issues/54823). Accepted 2026-12-25 by maintainer bolichen97 ([sign-off on #58001](https://github.com/kirodotdev/KiroCrew/pull/58001#issuecomment-8057592063)) with the default answer to each of its five open questions. Verified at `c92187c3d8`: `DEFAULT_CREW_SERVERS` in `acp/default_crew_servers.py` leaves `kirocrew-work` off every custom agent, so an agent a conductor dispatches through `work_dispatch` can call `work_brief` and `work_report` only when its own spec mounts that server. Proposes a session-level mount for conductor-created chats, narrowed to those two tools through `ToolPolicy.included`, behind `work_ledger.mount_worker_tools` (off)."
 status: accepted
 author: abhiravg (drafted with an agent session)
 created: 2026-12-23

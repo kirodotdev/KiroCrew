@@ -45,7 +45,7 @@ export function ReplyThreadsRow() {
     <div>
       <SettingsToggle
         label={i18nT('pages.settings.crewmatesSection.reply_threads')}
-        hint={i18nT('pages.settings.crewmatesSection.reply_threads_desc')}
+        description={i18nT('pages.settings.crewmatesSection.reply_threads_desc')}
         checked={threads}
         onChange={(v) => threadsMut.mutate(v)}
         disabled={!cfgQ.isSuccess || threadsMut.isPending}

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 
 import pytest
 from instances_helpers import _body, _ConnectedMgr, _enable, _fake_reconfigure, _FakeReq, _State
@@ -98,6 +99,35 @@ class TestHandlers:
         reg.add(name="crew-0", ssh_host="crew-0")
         body = _body(asyncio.run(handlers.api_instances_list(_FakeReq(state))))
         assert body["pane_relay"] is True
+
+    def test_the_list_names_the_pod_this_gateway_is(self, tmp_path, monkeypatch):
+        """The SPA puts the name in the command that turns the relay on in the pod."""
+        from kiro_crew.dashboard import handlers_instances as handlers
+
+        _enable(tmp_path, monkeypatch)
+        home = tmp_path / "demo"
+        monkeypatch.setattr(handlers, "data_home", lambda: home)
+        state = _State(self._reg(tmp_path))
+        monkeypatch.delenv("KIROCREW_POD", raising=False)
+        assert _body(asyncio.run(handlers.api_instances_list(_FakeReq(state))))["pod"] == ""
+        monkeypatch.setenv("KIROCREW_POD", "1")
+        assert _body(asyncio.run(handlers.api_instances_list(_FakeReq(state))))["pod"] == "demo"
+
+    @pytest.mark.skipif(os.name != "posix", reason="attached hosts use POSIX pod launchers")
+    def test_pod_command_paths_come_from_the_gateway_environment(self, tmp_path, monkeypatch):
+        from kiro_crew.dashboard import handlers_instances as handlers
+
+        _enable(tmp_path, monkeypatch)
+        req = _FakeReq(_State(self._reg(tmp_path)))
+        monkeypatch.setenv("KIROCREW_POD", "1")
+        monkeypatch.setenv("KIROCREW_POD_ROOT", "/host/pod homes")
+        monkeypatch.setenv("KIROCREW_POD_ENV_DIR", "/host/crew/pods")
+        monkeypatch.setenv("KIROCREW_PROJECT_DIR", "/host/wt/demo")
+        assert _body(asyncio.run(handlers.api_instances_list(req)))["pod_paths"] == {
+            "root": "/host/pod homes",
+            "registry": "/host/crew/pods",
+            "launcher": "/host/wt/demo/.venv/bin/kirocrew",
+        }
 
     def test_automatic_cap_does_not_follow_the_registry(self, tmp_path, monkeypatch):
         """Auto serves 5 for one crew and for eleven alike.

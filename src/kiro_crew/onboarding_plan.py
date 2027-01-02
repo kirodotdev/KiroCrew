@@ -599,6 +599,11 @@ def _memory_chunks(text: str, scan: _Scan) -> list[str]:
     return chunks
 
 
+#: Stands for a file's own byte-order mark while its text is cut. Decoded UTF-8 never
+#: holds a lone surrogate, so a U+FEFF elsewhere in the text is not taken for the mark.
+_FILE_MARK = "\ud800"
+
+
 def _add_memory_files(scan: _Scan, paths: list[tuple[Path, Path]]) -> None:
     seen: set[str] = set()
     for path, anchor in paths:
@@ -623,17 +628,20 @@ def _add_memory_files(scan: _Scan, paths: list[tuple[Path, Path]]) -> None:
             relative = str(path.relative_to(anchor))
         except ValueError:
             relative = path.name
+        if content.startswith("\ufeff"):
+            cleaned = _FILE_MARK + strip_utf8_bom(cleaned)
         for index, chunk in enumerate(_memory_chunks(cleaned, scan)):
-            digest = hashlib.sha256(chunk.encode()).hexdigest()
-            scan.add(
-                "memories",
-                f"{relative}\0{index}\0{digest}",
-                {
-                    "kind": "episodic",
-                    "text": chunk,
-                    "importance": 0.5,
-                },
-            )
+            # The key and ``marked_text`` are what an import that kept the file's
+            # byte-order mark wrote, so its memory is still known.
+            marked = chunk.replace(_FILE_MARK, "\ufeff")
+            text = chunk.removeprefix(_FILE_MARK).strip()
+            if len(text) < 10:
+                continue  # the mark alone carried it over the limit of _memory_chunks
+            digest = hashlib.sha256(marked.encode()).hexdigest()
+            payload = {"kind": "episodic", "text": text, "importance": 0.5}
+            if marked != text:
+                payload["marked_text"] = marked
+            scan.add("memories", f"{relative}\0{index}\0{digest}", payload)
 
 
 def _strip_markdown_prefix(line: str) -> str:

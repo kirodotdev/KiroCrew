@@ -1,5 +1,6 @@
 # YOLO lives in Settings > Security and applies to the whole gateway or per chat
 
+Summary: YOLO leaves the picker for the bottom of Settings > Security (off by default, type-YOLO confirm) with a Per chat (preselected) or Whole gateway scope; Whole gateway locks the picker, Per chat adds a red YOLO item per local chat with its own timer that reaches the chat's sub-agents and background turns but never a cron; Slack `/yolo` follows the scope (supersedes the 2026-12-10 YOLO card, 2026-12-13 waiting-card and 2026-11-15 timeout-note entries).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-15
 Supersedes: 2026-12-10-the-security-yolo-card-turns-auto-approve-on-and-off.md

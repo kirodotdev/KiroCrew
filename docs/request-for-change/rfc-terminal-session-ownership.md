@@ -1,5 +1,6 @@
 ---
 title: Terminal session ownership - one browser owner per PTY
+summary: "No maintainer acceptance recorded, so the status stays `draft`. Phase 1 is on main as [#8863](https://github.com/kirodotdev/KiroCrew/pull/8863); verified at `9348a25a34`: terminal routes require the dashboard owner (`require_owner_dashboard_request`) and displaced handlers are fenced. Live terminal IDs still cross windows through `localStorage`; rotating per-tab credentials and explicit popout transfer remain Phase 2"
 status: draft
 author: Pearce Kieser, with Codex
 created: 2026-09-01
