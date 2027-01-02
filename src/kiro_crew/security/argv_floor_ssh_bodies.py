@@ -50,7 +50,7 @@ from .shell_normalizer import (
     _opens_comment,
     _self_tokens,
 )
-from .shell_normalizer_walk import _BACKTICK_BODY_ESCAPE_RE
+from .shell_normalizer_walk import _BACKTICK_BODY_ESCAPE_RE, _joined_only
 from .shell_normalizer_windows_paths import (  # noqa: F401 -- re-exported
     _COMMAND_SEPARATORS,
     _PATH_SEPARATOR_BACKSLASH_RE,
@@ -136,9 +136,17 @@ def _substitution_reaches_self(text_lower: str, raw_text: "str | None" = None) -
     """
     if not _line_may_name_ssh_verb(text_lower):
         return False
-    seen: "set[tuple[str, str | None, bool]]" = set()
+    # Each text and how it is read, with whether that read may join: a text first met joined
+    # is read again where it is a script of its own.
+    seen: "dict[tuple[str, str | None, bool], bool]" = {}
     # (text, as written, judge it, allow join): the caller judged the line itself.
     work: "list[tuple[str, str | None, bool, bool]]" = [(text_lower, raw_text, False, True)]
+
+    def queue(item: "tuple[str, str | None, bool]", may_join: bool = True) -> None:
+        if seen.get(item, -1) < may_join:
+            seen[item] = may_join
+            work.append((*item, may_join))
+
     while work:
         text, cased, judge, allow_join = work.pop()
         live = "$(" in text or "`" in text
@@ -176,9 +184,7 @@ def _substitution_reaches_self(text_lower: str, raw_text: "str | None" = None) -
             if _function_call_binds_self(source, bound_out=bound) and _may_name_ssh_verb(source):
                 return True
         for found in bound:
-            if (found, None, False) not in seen:
-                seen.add((found, None, False))
-                work.append((found, None, False, True))
+            queue((found, None, False))
         if live:
             # A payload with no substitution opener holds no body; the line's own
             # frame walk already judges the payload itself.
@@ -187,9 +193,9 @@ def _substitution_reaches_self(text_lower: str, raw_text: "str | None" = None) -
             nested = _nested_shell_payloads(
                 _self_tokens(text), allow_join=allow_join, joined_out=joined_here
             )
-            fresh = [p for p in nested if (p, None, False) not in seen]
-            seen.update((p, None, False) for p in fresh)
-            work += [(p, None, False, p not in joined_here) for p in fresh]
+            joined_here = _joined_only(nested, joined_here)
+            for p in nested:
+                queue((p, None, False), p not in joined_here)
             # One quoting level down, a payload read from double quotes runs with its
             # escaped openers live (``eval "echo \$(...)"``), and no frame walk judges it:
             # read the text again with each escaped ``$(`` or backtick opener inside double
@@ -206,14 +212,15 @@ def _substitution_reaches_self(text_lower: str, raw_text: "str | None" = None) -
                     for step in _iter_shell_chars(scan)
                 )
                 joined_down: set[str] = set()
-                for p in _nested_shell_payloads(
+                read_down = _nested_shell_payloads(
                     _self_tokens(down), allow_join=allow_join, joined_out=joined_down
-                ):
+                )
+                joined_down = _joined_only(read_down, joined_down)
+                for p in read_down:
                     # As in a body, the text a ``cat`` prints from a quoted heredoc is data.
                     cut = _without_quoted_heredoc_text(p)
-                    if p not in nested and (cut, None, True) not in seen:
-                        seen.add((cut, None, True))
-                        work.append((cut, None, True, p not in joined_down))
+                    if p not in nested:
+                        queue((cut, None, True), p not in joined_down)
         message = bool(subs) and _is_message_line(text, [(s, e) for s, e, _b in subs])
         for (start, _end, body), (_s, _e, cased_body) in zip(subs, written):
             body = _without_quoted_heredoc_text(body, message)
@@ -225,9 +232,7 @@ def _substitution_reaches_self(text_lower: str, raw_text: "str | None" = None) -
                 unescaped = [_BACKTICK_BODY_ESCAPE_RE.sub(r"\1", t) for t in (body, kept or "")]
                 bodies.append((unescaped[0], None if kept is None else unescaped[1]))
             for item in bodies:
-                if (*item, True) not in seen:
-                    seen.add((*item, True))
-                    work.append((*item, True, True))
+                queue((*item, True))
     return False
 
 

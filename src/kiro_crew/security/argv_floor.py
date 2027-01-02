@@ -701,7 +701,10 @@ if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
         _xargs_here_string_rebuild,
     )
     from kiro_crew.security.shell_normalizer_escapes import reads_escapes  # noqa: F401
-    from kiro_crew.security.shell_normalizer_walk import _BACKTICK_BODY_ESCAPE_RE  # noqa: F401
+    from kiro_crew.security.shell_normalizer_walk import (  # noqa: F401
+        _BACKTICK_BODY_ESCAPE_RE,
+        _joined_only,
+    )
     from kiro_crew.security.shell_normalizer_windows_paths import (  # noqa: F401
         _COMMAND_SEPARATORS,
         _PATH_SEPARATOR_BACKSLASH_RE,

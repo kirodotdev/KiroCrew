@@ -74,6 +74,12 @@ _READING: "ContextVar[tuple[str, dict[str, bool], str] | None]" = ContextVar(
     "deny_gate_reading", default=None
 )
 
+#: Set while :func:`is_denied` judges readings: the allowed pushes they hold, for the one row
+#: the call writes once they all allow it.
+_ALLOWED_PUSHES: "ContextVar[list[str] | None]" = ContextVar(
+    "deny_gate_allowed_pushes", default=None
+)
+
 
 def _audit_clip(text: str) -> str:
     """*text* for an SEL row: scanned in full, then clipped to 200 characters.
@@ -92,9 +98,13 @@ def _schedule_push_allow_audit(command: str) -> None:
     Avoids blocking the event loop on file I/O (same concern as
     ``_emit_deny_event`` — both should be offloaded per the
     no-blocking-call-on-event-loop guideline).  Falls back to an inline
-    synchronous write when no event loop is running (sync/test contexts). Another
-    reading writes none: the command as written is judged after it.
+    synchronous write when no event loop is running (sync/test contexts). A
+    reading writes none: its call writes one for them all (``_ALLOWED_PUSHES``).
     """
+    pushes = _ALLOWED_PUSHES.get()
+    if pushes is not None:
+        pushes.append(command)
+        return
     reading = _READING.get()
     if _AUDIT_MUTED.get() or (reading is not None and reading[0] != command):
         return
@@ -279,7 +289,7 @@ def _deny_segment_views(segment: str, emit_self: bool = True) -> tuple[str, ...]
     except Exception:
         logger.debug("deny-view quote decode failed; raw view only", exc_info=True)
         start = segment.lower()
-    seen_sources: set[str] = {start}
+    seen_sources: dict[str, bool] = {start: True}  # text -> whether its frame may join
     # (source, parent_len, is_root, allow_join): a payload lives inside one token of
     # its parent, so it is strictly shorter than the parent's source text — which is
     # what bounds this walk without a numeric cap.  ``is_root`` marks the source the
@@ -372,6 +382,7 @@ def _deny_segment_views(segment: str, emit_self: bool = True) -> tuple[str, ...]
             if payloads:
                 for _pos, _tok in enumerate(tokens):
                     token_positions.setdefault(_tok, []).append(_pos)
+            joined_here = _shell_normalizer._joined_only(payloads, joined_here)
             for payload in payloads:
                 if len(payload) >= parent_len:
                     continue
@@ -430,8 +441,8 @@ def _deny_segment_views(segment: str, emit_self: bool = True) -> tuple[str, ...]
                 child_may_join = payload not in joined_here
                 for piece in _split_segments(_shell_normalizer._fold_line_continuations(payload)):
                     piece = piece.strip()
-                    if piece and piece not in seen_sources:
-                        seen_sources.add(piece)
+                    if piece and seen_sources.get(piece, -1) < child_may_join:
+                        seen_sources[piece] = child_may_join
                         pending.append((piece, len(source), False, child_may_join))
         except Exception:
             # This runs INSIDE the permission gate, where an exception is a crash
@@ -797,42 +808,22 @@ def _refusing_uncheckable_characters(judge):  # type: ignore[no-untyped-def]
 
 
 def _reading_script_blocks(judge):  # type: ignore[no-untyped-def]
-    """On Windows, refuse a command whose script-block reading is refused.
+    """On Windows, refuse a command one of whose PowerShell readings is refused
+    (``deny_gate_windows.judged``).
 
-    PowerShell runs ``&{x}`` as it runs ``& { x }``, so the command with those braces spaced
-    (``deny_gate_windows.script_block_view``) is judged first, silently and with no waiver.
-    When that refuses it is judged again as the call and, only if that allows, as written; the
-    rows, warnings and diagnostics of both readings name the command as submitted, and
-    only the command as written writes a ``push_allowed`` row (``_READING``). Otherwise the
-    command is judged as written, as everywhere else and under ``posix_shell_only`` (only a
-    placed remote workspace's ``sh`` runs it; ``posix_shell`` alone also marks an unplaced call,
-    which this gateway may run itself). Outermost, so each reading has its own call scope.
+    The command is judged as written everywhere else and under ``posix_shell_only`` (only a placed
+    remote workspace's ``sh`` runs it; ``posix_shell`` alone also marks an unplaced call, which this
+    gateway may run itself). Outermost, so each reading has its own call scope.
     """
 
     @functools.wraps(judge)
     def run(tool_name: str, *args, **kwargs):  # type: ignore[no-untyped-def]
         from kiro_crew import platform_compat
 
-        view = tool_name
-        if platform_compat.IS_WINDOWS and not kwargs.get("posix_shell_only"):
-            view = _submodule("deny_gate_windows").script_block_view(tool_name)
-        if view == tool_name:
+        if not platform_compat.IS_WINDOWS or kwargs.get("posix_shell_only"):
             return judge(tool_name, *args, **kwargs)
-        # Within another reading the rows still name the command as submitted.
-        as_read = _READING.get() or (tool_name, {}, "script_block_view")
-        muted, reading = _AUDIT_MUTED.set(True), _READING.set((as_read[0], {}, as_read[2]))
-        try:
-            refused = judge(view, *args, **{**kwargs, "waived": frozenset()})
-        finally:
-            _READING.reset(reading)
-            _AUDIT_MUTED.reset(muted)
-        if refused is None:
-            return judge(tool_name, *args, **kwargs)
-        reading = _READING.set(as_read)
-        try:
-            return judge(view, *args, **kwargs) or judge(tool_name, *args, **kwargs)
-        finally:
-            _READING.reset(reading)
+        state = (_AUDIT_MUTED, _READING, _ALLOWED_PUSHES, _schedule_push_allow_audit)
+        return _submodule("deny_gate_windows").judged(judge, tool_name, args, kwargs, *state)
 
     return run
 
