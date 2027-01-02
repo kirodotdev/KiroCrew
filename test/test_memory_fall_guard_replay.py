@@ -67,17 +67,27 @@ class _Replay:
         _runtime(self.host, 200)
         _shell_tree(self.host, 200, ROOT, 600.0)
         self.manager = FakeManager({"chat-b": 200})
-        self.manager._memory_guard.fall_continues = lambda: ResourcePressureNotifier.fall_continues(
-            SimpleNamespace(_fall_watch=self.watch)  # type: ignore[arg-type]
-        )
+        self.confirms = 0
+        self.passes = 0
+        self.manager._memory_guard.fall_continues = self.confirm
         monkeypatch.setattr(session_memory_guard, "host_view", self.view)
         # The pass's 1 s re-measure is host time here: the second scan adds it.
         monkeypatch.setattr(session_memory_guard, "GROWTH_REMEASURE_SECS", 0.0)
+        # And so is the 1 s between the confirm's retries: each retry adds it.
+        monkeypatch.setattr(session_memory_guard, "FALL_CONFIRM_SECS", 0.0)
         monkeypatch.setattr(
             session_memory_guard_hold, "os", SimpleNamespace(getpid=lambda: GATEWAY)
         )
         monkeypatch.setattr(session_memory_guard, "can_stop_trees", lambda: True)
         monkeypatch.setattr(session_memory_guard, "stop", self.stop)
+
+    def confirm(self, last: bool) -> bool:
+        if self.confirms:
+            self.advance(1.0)
+        self.confirms += 1
+        return ResourcePressureNotifier.fall_continues(
+            SimpleNamespace(_fall_watch=self.watch), last  # type: ignore[arg-type]
+        )
 
     def free(self) -> float:
         t = self.now if self.frozen_at is None else self.frozen_at
@@ -129,6 +139,8 @@ class _Replay:
             self.advance(1.0)
             if self.signals and not self.stops:
                 self.signals.clear()
+                self.confirms = 0
+                self.passes += 1
                 asyncio.run(
                     session_memory_guard.pressure_reclaim(self.manager, status, 3.0, "fall")
                 )
@@ -167,3 +179,66 @@ def test_a_tree_that_keeps_growing_is_stopped_before_critical(
     replay.run(45)
     assert len(replay.stops) == 1
     assert replay.lowest > CRITICAL_GB
+
+
+@pytest.mark.parametrize("scan_secs", [FAST_SCAN, SLOW_SCAN])
+def test_compiler_batches_turning_over_with_55_gb_free_are_not_stopped(
+    scan_secs: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Read from 1 s: 60, 60, 72, 64, 56, 55, then flat. The watch signals at 56 GB,
+    # and the pass's fresh read finds the newest second 49 s from critical.
+    batches = _shape(60.0, [(2.0, 0.0), (1.0, -12.0), (2.0, 8.0), (1.0, 1.0)])
+    replay = _Replay(batches, scan_secs, monkeypatch)
+    replay.run(30)
+    assert replay.scans >= 2  # the pass ran
+    assert replay.stops == []
+
+
+@pytest.mark.parametrize("scan_secs", [FAST_SCAN, SLOW_SCAN])
+def test_a_runaway_after_a_batch_exit_is_stopped_before_critical(
+    scan_secs: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Read from 1 s: 90, 90, 103, then 8 GB/s. The same shape as the batches above
+    # until the next second.
+    runaway = _shape(90.0, [(2.0, 0.0), (1.0, -13.0), (20.0, 8.0)])
+    replay = _Replay(runaway, scan_secs, monkeypatch)
+    replay.run(30)
+    assert len(replay.stops) == 1
+    assert replay.lowest > CRITICAL_GB
+
+
+@pytest.mark.parametrize("jitter_gb", [0.0, 0.05])
+@pytest.mark.parametrize("pause_secs", [1.0, 2.0, 3.0])
+@pytest.mark.parametrize("scan_secs", [FAST_SCAN, SLOW_SCAN])
+def test_a_runaway_that_pauses_at_the_confirm_is_stopped_in_the_same_pass(
+    scan_secs: float, pause_secs: float, jitter_gb: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 5 GB/s from 110 GB; the watch signals at 65 GB and the tree pauses right
+    # then, for up to 3 s. The pass's retries read on, once a second, and stop it
+    # as soon as it falls again, instead of waiting a whole new signal and pass.
+    # Free memory jitters by up to 50 MB a reading, as MemAvailable does in a pause;
+    # with a fast scan and a 3 s pause a confirm reads above the base and must retry.
+    fall = _shape(110.0, [(3.0, 0.0), (9.0, 5.0), (pause_secs, 0.0), (30.0, 5.0)])
+
+    def shape(t: float) -> float:
+        return fall(t) + (jitter_gb if int(t * 4) % 3 == 1 else -jitter_gb)
+
+    replay = _Replay(shape, scan_secs, monkeypatch)
+    replay.run(45)
+    assert replay.passes == 1
+    assert len(replay.stops) == 1
+    # A second signal and pass would cost about 5 s more at 5 GB/s: 25 GB.
+    assert replay.lowest >= 40.0
+
+
+def test_a_second_turnover_while_the_pass_confirms_is_not_stopped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Read from 1 s: 60, 60, 72, 64, 56, 55, then at once 67, 59, 51, 50. The second
+    # batch's falling seconds read 8 GB/s alone, but measured from the lowest
+    # reading since the signal (55 GB) free memory lost 5 GB in 4 s.
+    turn = [(1.0, -12.0), (2.0, 8.0), (1.0, 1.0)]
+    replay = _Replay(_shape(60.0, [(2.0, 0.0)] + turn + turn), SLOW_SCAN, monkeypatch)
+    replay.run(30)
+    assert replay.passes >= 1
+    assert replay.stops == []
