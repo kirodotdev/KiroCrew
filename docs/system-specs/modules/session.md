@@ -8242,10 +8242,20 @@ provably unreachable regardless of who launched it.
   paths safely and fails closed, so the path is effectively Linux-only).
   `kiro_crew.cli` / `kiro_crew.__main__` stay unconditionally excluded. The
   kill is TERM-first (`_kill_orphan_gatewayd`) so the daemon drains its own
-  pooled backends, escalating to `killpg` SIGKILL only after the daemon's full
-  `TOTAL_SHUTDOWN_BUDGET_SECS` (shared with the supervisor's SIGTERM→SIGKILL
-  grace, so a correctly-draining daemon is never killed mid-drain), with a
-  cmdline re-verify guarding PID recycling. Same-uid + reparented-to-init
+  pooled backends. Only after the daemon's full `TOTAL_SHUTDOWN_BUDGET_SECS`
+  (shared with the supervisor's SIGTERM→SIGKILL grace, so a correctly-draining
+  daemon is never killed mid-drain) does it escalate to a SIGKILL of each member
+  a read of its group finds. Every signal goes through `signal_pid_pinned`: the
+  TERM to the start token the sweep captured first, and each member's SIGKILL
+  to the token read with its group, so a recycled PID receives nothing and the
+  group number is never signalled. A daemon that does not lead its own group,
+  shares the sweeper's group, or has a pgid of 1 or below gets one SIGKILL
+  alone, with no group read, pinned to the same start token as the TERM. A
+  group escalation runs only when the daemon, read again after the group read,
+  still holds its start token and leads that group, alive or a zombie, so the
+  group number cannot have been reused during the read. The audit records
+  `sigterm+sigkill` only when at least one of those SIGKILLs was delivered.
+  A cmdline re-verify runs before the escalation too. Same-uid + reparented-to-init
   candidacy, the age floor, and the kill budget all still apply.
 
 ### session_pid sidecar contract (`session_pid_sig.py`)

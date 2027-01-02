@@ -20,6 +20,7 @@ import asyncio
 import os
 import signal
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import patch
 
@@ -360,6 +361,11 @@ class TestFindOrphanGatewaydCandidates:
 
 
 class TestKillOrphanGatewayd:
+    @pytest.fixture(autouse=True)
+    def _stable_start_token(self) -> Iterator[None]:
+        with patch("kiro_crew.session_pid._pid_start_token", return_value="tok"):
+            yield
+
     def test_term_grace_covers_the_daemon_shutdown_budget(self) -> None:
         """The escalation grace must never truncate gatewayd's own graceful
         shutdown: an inverted pair (grace < drain budget) would SIGKILL a
@@ -386,27 +392,49 @@ class TestKillOrphanGatewayd:
             if sig == signal.SIGKILL:
                 raise AssertionError("must not escalate when TERM worked")
 
+        def fake_pinned(pid: int, token: str, sig: int) -> bool:
+            assert token == "tok"
+            fake_kill(pid, sig)
+            return True
+
         with (
             patch("kiro_crew.session_pid.os.kill", side_effect=fake_kill),
+            patch(
+                "kiro_crew.session_pid.platform_compat.signal_pid_pinned",
+                side_effect=fake_pinned,
+            ),
             patch("kiro_crew.session_pid.os.killpg") as killpg,
         ):
-            assert sp._kill_orphan_gatewayd(900, cmdline) == 1
+            assert sp._kill_orphan_gatewayd(900, cmdline, "tok") == 1
         assert (900, signal.SIGTERM) in sent
         killpg.assert_not_called()
 
     @_POSIX_ONLY
-    def test_wedged_daemon_is_escalated_to_killpg(
+    def test_wedged_daemon_is_escalated_to_a_group_sigkill(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         gone = tmp_path / "vanished.sock"
         cmdline = _gatewayd_cmdline(gone)
         monkeypatch.setattr(sp, "_GATEWAYD_TERM_GRACE_SECONDS", 0.2)
+        pinned: list[tuple[int, str, int]] = []
 
         def fake_kill(pid: int, sig: int) -> None:
             return None  # alive forever, TERM ignored
 
+        def fake_pinned(pid: int, token: str, sig: int) -> bool:
+            pinned.append((pid, token, sig))
+            return True
+
         with (
             patch("kiro_crew.session_pid.os.kill", side_effect=fake_kill),
+            patch(
+                "kiro_crew.session_pid.platform_compat.signal_pid_pinned",
+                side_effect=fake_pinned,
+            ),
+            patch(
+                "kiro_crew.session_pid._gatewayd_group_targets",
+                return_value=[(901, "tok"), (907, "child")],
+            ),
             patch("kiro_crew.session_pid.os.killpg") as killpg,
             patch("kiro_crew.session_pid.os.getpgid", return_value=901),
             patch("kiro_crew.session_pid.os.getpgrp", return_value=1234),
@@ -414,8 +442,13 @@ class TestKillOrphanGatewayd:
             patch("kiro_crew.session_pid.sys") as mock_sys,
         ):
             mock_sys.platform = "linux"
-            assert sp._kill_orphan_gatewayd(901, cmdline) == 1
-        killpg.assert_called_once_with(901, signal.SIGKILL)
+            assert sp._kill_orphan_gatewayd(901, cmdline, "tok") == 1
+        killpg.assert_not_called()
+        assert pinned == [
+            (901, "tok", signal.SIGTERM),
+            (901, "tok", signal.SIGKILL),
+            (907, "child", signal.SIGKILL),
+        ]
 
     @_POSIX_ONLY
     def test_recycled_pid_is_never_sigkilled(
@@ -442,12 +475,16 @@ class TestKillOrphanGatewayd:
 
         with (
             patch("kiro_crew.session_pid.os.kill", side_effect=fake_kill),
+            patch(
+                "kiro_crew.session_pid.platform_compat.signal_pid_pinned",
+                side_effect=lambda pid, _token, sig: fake_kill(pid, sig) or True,
+            ),
             patch("kiro_crew.session_pid.os.killpg") as killpg,
             patch.object(Path, "read_bytes", return_value=b"some\x00other\x00proc"),
             patch("kiro_crew.session_pid.sys") as mock_sys,
         ):
             mock_sys.platform = "linux"
-            assert sp._kill_orphan_gatewayd(902, cmdline) == 1
+            assert sp._kill_orphan_gatewayd(902, cmdline, "tok") == 1
         killpg.assert_not_called()
         kills = [e for e in audit.recent() if e["operation"] == "orphan_mcp_sweep"]
         assert [e["resources"] for e in kills] == ["pid=902 pgid=902 method=sigterm"]
@@ -461,10 +498,10 @@ class TestKillOrphanGatewayd:
         sent: list[tuple[int, int]] = []
 
         # The reaper signals and probes through the platform_compat shim, so
-        # the TERM/SIGKILL recording moves onto kill_pid and the liveness
-        # answer onto pid_exists: TERM delivered, daemon gone on the first
-        # poll, never SIGKILLed.
-        def fake_kill_pid(pid: int, sig: int) -> bool:
+        # the TERM/SIGKILL recording is on signal_pid_pinned and the liveness
+        # answer on pid_exists: TERM delivered, daemon gone on the first poll,
+        # never SIGKILLed.
+        def fake_signal_pid_pinned(pid: int, _token: str, sig: int) -> bool:
             sent.append((pid, sig))
             return True
 
@@ -480,7 +517,7 @@ class TestKillOrphanGatewayd:
             pc.IS_WINDOWS = False
             pc.SIGTERM = signal.SIGTERM
             pc.SIGKILL = signal.SIGKILL
-            pc.kill_pid.side_effect = fake_kill_pid
+            pc.signal_pid_pinned.side_effect = fake_signal_pid_pinned
             pc.pid_exists.return_value = False
             mock_sys.platform = "linux"
             killed = sp.kill_orphan_mcps([903])
