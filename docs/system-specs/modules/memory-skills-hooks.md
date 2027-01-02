@@ -5411,8 +5411,13 @@ only with an answer, and the keep hook appends to the route's pending list rathe
 than recording). An answer to the second ask carries `asked_twice: true`; a
 second timeout answers `RECALL_BUSY`, which says many searches are running and
 that this does not mean there is no memory. The tool call then takes about twice
-the route's deadline, which every harness's per-call MCP limit covers (kiro-cli and
-KAS 120 s). The route's deadline, seats, children and lock are unchanged. The
+the route's deadline, about 20 s. Each harness's per-call MCP limit covers that:
+kiro-cli 120 s and KAS at least 120 s (`KIRO_CLI_MCP_TIMEOUT_MS`, the `timeout` Crew
+writes on each server); Codex 300 s (Crew sets no `tool_timeout_sec`, so codex-rs's
+`DEFAULT_TOOL_TIMEOUT` in the Codex that codex-acp 2 bundles); Claude Code gets no
+limit from Crew, and its own outlasts the `wait` tool's longest call. Crew's own
+per-call silence bound for a stdio server is `mcp_stdio_silence_secs` (30 min). The
+route's deadline, seats, children and lock are unchanged. The
 concurrency bench counts each recall whose first ask timed out
 (`first_try_timeouts`), and its red line reads that count, not the final answers.
 The deadline's work also sets `stop_scans`: the V2 fact and episode scans call
