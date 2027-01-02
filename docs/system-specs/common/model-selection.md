@@ -1451,8 +1451,13 @@ The failure this page guards against, an id that the account cannot run, is kept
 condition, not by hope: the id is used only when the account's own list holds it, in that
 list's spelling (`dashboard/desktop_chat_defaults.py`). On KAS that is the `model` select
 recorded for the signed-in account, elsewhere the newest live session's list for that
-account. A list saved earlier does not count: it does not say whose account it was. With no list, or without the id in it, the chat stores no model and starts as any
-other chat does. What is left is a list that is out of date: an account that lost the model
+account. A list saved earlier does not count: it does not say whose account it was. Nor does a
+select that names `auto` alone: the engine sends that while its list is still on the way.
+With no list, or without the id in it, the chat stores no model and starts as any
+other chat does. Its session can be the first to bring the list, as after each start of the
+gateway. So its first turn that finds a list asks again before the question goes out, unless the
+person picked a model or an effort there by then.
+What is left is a list that is out of date: an account that lost the model
 after its list was read, or another account signed in on a harness other than Kiro's while a
 session of the earlier one is still open. The session's start then judges the pin as it judges
 a person's. The low effort goes with this

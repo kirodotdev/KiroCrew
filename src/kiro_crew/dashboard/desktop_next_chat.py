@@ -160,7 +160,7 @@ def _started(
 ) -> None:
     """The start of *kept*'s session ended, with a session or without."""
     if agent.next_chat is not kept:
-        return  # an ask took it: its turn has the session, or starts one
+        return  # an ask took it: its turn has the session, or starts one, and sets its model
     kept.settling = _runs(agent, kept)
     settled = _use_listed_model(agent, request, kept) if kept.settling else _let_go(agent, kept)
     agent.in_background(settled)

@@ -434,8 +434,9 @@ def _session_selected_auto(slot: Any) -> str:
 def _turn_effort(turn: Any) -> str:
     """The reasoning effort this turn asked its session for, for the usage row.
 
-    Read the successfully applied turn-kind level first, otherwise the allocation
-    the turn built at admission (``_allocation_kwargs``). Never read the slot when
+    Read the level put on its session after admission first (a turn kind's, or a new
+    panel chat's), otherwise the allocation the turn built at admission
+    (``_allocation_kwargs``). Never read the slot when
     the turn ends: a level picked while the reply streams is written to the slot
     at once and the session takes it at the next turn, so the slot then names the
     NEXT turn's. ``""`` when the turn named none: no level picked, or a turn that

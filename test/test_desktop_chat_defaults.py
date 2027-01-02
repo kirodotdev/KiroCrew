@@ -13,14 +13,26 @@ import json
 import threading
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+import pytest_asyncio
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
 from dashboard_owner_helpers import as_owner
+from turn_harness import ScriptedProvider, TurnScript, run_turn
 
+import kiro_crew.dashboard.chat_runner  # noqa: F401 - binds the chat-turn names
 from kiro_crew import approval_mode_policy, change_card_catalog_plans, model_registry
+from kiro_crew.acp.client import AcpModelUnavailable
+from kiro_crew.acp.types import (
+    EVENT_COMPLETE,
+    EVENT_TEXT_CHUNK,
+    STOP_REASON_END_TURN,
+    AcpEvent,
+    TurnUsage,
+)
 from kiro_crew.agent_sdk import kas_approve_for_me, kas_model_catalog
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_CLAUDE,
@@ -41,9 +53,13 @@ from kiro_crew.dashboard import (
     late_press,
     mode_scope,
 )
+from kiro_crew.dashboard.chat_turn.model_fallback import _settle_session_model
 from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 from kiro_crew.dashboard.effective_mode import effective_chat_mode
 from kiro_crew.dashboard.handlers import computer_use_desktop_agent as desk
+from kiro_crew.dashboard.handlers import usage
+from kiro_crew.llm_helpers import slot_switch_session_lock
+from kiro_crew.providers.acp import AcpProvider
 from kiro_crew.shared_crew.teammate_rules import owner_rule_for_config_key
 from kiro_crew.testing.wait import async_wait_until
 
@@ -97,7 +113,7 @@ def lists(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[str]]:
     monkeypatch.setattr(
         kas_model_catalog,
         "recorded_catalog_snapshot",
-        lambda who: [{"model_id": m} for m in held[who]] if who in held else None,
+        lambda who: [{"model_id": m, "model_name": m} for m in held.get(who, ())] or None,
     )
     monkeypatch.setattr(model_registry, "advertised_models", lambda ns: list(held.get(ns, ())))
     return held
@@ -261,6 +277,215 @@ async def test_another_engine_takes_its_own_spelling_and_asks(
     assert _mode(state, slot) == "normal"
 
 
+def _started(backend: str, *listed: str) -> Any:
+    """What a turn has once its chat's session is up. That start brought the account's list."""
+    provider = MagicMock(spec=AcpProvider, served_model="claude-opus-5.6")
+    provider.capabilities = capabilities_for(backend)
+    provider.available_models.return_value = [{"modelId": model} for model in listed]
+    takes = AsyncMock(side_effect=lambda model: setattr(provider, "served_model", model))
+    provider.client = SimpleNamespace(backend=backend, set_model=takes)
+    return provider
+
+
+async def _first_turn(slot: Any, provider: Any, *, is_new: bool = True) -> Any:
+    """What a turn settles once its session is up, before the question goes out. Without
+    *is_new* it is a later turn of the same session."""
+    turn = SimpleNamespace(_applied_turn_effort="")
+    await _settle_session_model(
+        slot,
+        provider,
+        "acp",
+        "Turn off the kitchen light.",
+        is_new=is_new,
+        resumed=False,
+        _is_refusal_retry_turn=False,
+        _synthetic_recovery_turn=False,
+        turn=turn,
+    )
+    return turn
+
+
+async def _first_chat(cfg: Any, lists: Any, state: Any, effort: str) -> Any:
+    """The chat of the panel's first ask after a start: no list was there as it was opened, and
+    its own session brought one since. *effort* is the person's, if any."""
+    cfg.agent.role_efforts = {"ask_panel": effort} if effort else {}
+    lists["me"] = []
+    (slot,) = await _ask(state, {})
+    assert (slot.model, slot.reasoning_effort) == ("", effort)
+    lists["me"] = ["auto", SONNET]
+    return slot
+
+
+@pytest_asyncio.fixture(params=["", "high"])
+async def unsettled(cfg, lists, state, request) -> Any:
+    return await _first_chat(cfg, lists, state, request.param)
+
+
+@pytest.mark.parametrize(
+    ("backend", "listed", "sent"),
+    [
+        (ACP_BACKEND_KAS, (), SONNET),
+        (ACP_BACKEND_KIRO, (SONNET,), SONNET),
+        (
+            ACP_BACKEND_CLAUDE,
+            ("claude-sonnet-5-6[1m]",),
+            "global.anthropic.claude-sonnet-5-6[1m]",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    ("theirs", "takes_one", "level"), [("", True, "low"), ("high", True, "high"), ("", False, "")]
+)
+@pytest.mark.asyncio
+async def test_the_first_question_after_a_start_runs_on_the_panels_model(
+    cfg, lists, state, monkeypatch, backend, listed, sent, theirs, takes_one, level
+) -> None:
+    """KAS records its list for the account, the others have it on the session alone."""
+    monkeypatch.setattr("kiro_crew.effort.model_supports_effort", lambda _model: takes_one)
+    cfg.agent.acp_backend = backend
+    slot, provider = await _first_chat(cfg, lists, state, theirs), _started(backend, *listed)
+    turn = await _first_turn(slot, provider)
+    assert (slot.model, slot.reasoning_effort) == ("".join(listed) or SONNET, level)
+    assert turn._applied_turn_effort == level
+    provider.client.set_model.assert_awaited_once_with(sent)
+    push, other = provider.change_effort, provider.reapply_live_effort  # the default level
+    if not level:
+        push, other = other, push
+    push.assert_awaited_once_with(level)
+    other.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_whole_first_turn_asks_on_the_model_and_its_usage_names_the_effort(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr(usage, "_TOKEN_USAGE_DIR", tmp_path)
+    monkeypatch.setattr(desktop_chat_defaults, "_recorded", lambda _backend: [SONNET])
+
+    class Provider(ScriptedProvider):
+        @property
+        def client(self) -> Any:
+            return SimpleNamespace(backend=ACP_BACKEND_KAS, set_model=self.set_model)
+
+        async def set_model(self, model: str) -> None:
+            self.record("model", model)
+
+        async def change_effort(self, level: str) -> bool:
+            self.record("level", level)
+            return True
+
+    done = {"stop_reason": STOP_REASON_END_TURN, "usage": TurnUsage(credits=1.0)}
+    record = await run_turn(
+        TurnScript(
+            events=[
+                AcpEvent(kind=EVENT_TEXT_CHUNK, text="It is off."),
+                AcpEvent(kind=EVENT_COMPLETE, **done),
+            ],
+            provider=Provider,
+            setup=lambda ctx: setattr(ctx.slot, "_panel_model_due", True),
+        )
+    )
+    first = [(call.name, *call.args) for call in record.provider_calls[:3]]
+    assert first[:2] == [("model", SONNET), ("level", "low")] and first[2][0] == "stream"
+    (shard,) = tmp_path.glob("*.jsonl")
+    (row,) = shard.read_text(encoding="utf-8").splitlines()
+    assert json.loads(row)["reasoning_effort"] == "low"
+
+
+@pytest.mark.parametrize(
+    "why", ["auto chosen", "theirs", "not listed", "auto picked", "effort picked"]
+)
+@pytest.mark.asyncio
+async def test_a_first_turn_with_nothing_to_settle_leaves_the_chat_alone_for_good(
+    cfg, lists, state, why
+) -> None:
+    chosen = {"auto chosen": "auto", "theirs": "claude-opus-5.6"}.get(why)
+    cfg.agent.role_models = {"ask_panel": chosen} if chosen else {}
+    lists["me"] = []
+    (slot,) = await _ask(state, {})
+    slot._model_pick_gen += why == "auto picked"
+    slot._effort_pick_gen += why == "effort picked"
+    before = (slot.model, slot.reasoning_effort)
+    provider = _started(ACP_BACKEND_KAS)
+    first = ["auto", "claude-opus-5.6"] if why == "not listed" else ["auto", SONNET]
+    for listed in (first, ["auto", SONNET]):
+        lists["me"] = listed
+        await _first_turn(slot, provider)
+    assert (slot.model, slot.reasoning_effort) == before
+    provider.client.set_model.assert_not_awaited()
+
+
+@pytest.mark.parametrize("held", ["of the session", "of the chat"])
+@pytest.mark.asyncio
+async def test_a_pick_that_goes_on_is_waited_for_and_stays(unsettled, held) -> None:
+    slot, provider = unsettled, _started(ACP_BACKEND_KAS)
+    effort, lock = slot.reasoning_effort, slot._model_pick_lock
+    if held == "of the session":
+        lock = slot_switch_session_lock(effective_session_key(slot))
+    async with lock:
+        turn = asyncio.create_task(_first_turn(slot, provider))
+        await async_wait_until(lambda: lock._waiters or turn.done(), describe=lambda: "no wait")
+        slot.model = "claude-opus-5.6"
+        slot._model_pick_gen += 1
+    await turn
+    assert (slot.model, slot.reasoning_effort) == ("claude-opus-5.6", effort)
+    provider.client.set_model.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("fails", "model"),
+    [("refused", ""), ("the model", ""), ("the level", SONNET), ("no level there", SONNET)],
+)
+@pytest.mark.asyncio
+async def test_a_step_that_fails_leaves_what_the_session_took(unsettled, fails, model) -> None:
+    """The turn goes on, and its usage names no level that the session did not take."""
+    slot, provider, effort = unsettled, _started(ACP_BACKEND_KAS), unsettled.reasoning_effort
+    provider.model_pin_refused = SONNET if fails == "refused" else ""
+    if fails == "the model":
+        gone = AcpModelUnavailable(SONNET, ["auto"], backend=ACP_BACKEND_KAS)
+        provider.client.set_model.side_effect = gone
+    elif fails == "the level":
+        provider.change_effort.side_effect = OSError("the engine is gone")
+    provider.change_effort.return_value = fails != "no level there"
+    for _turn in range(2):
+        turn = await _first_turn(slot, provider)
+        assert (slot.model, slot.reasoning_effort, turn._applied_turn_effort) == (model, effort, "")
+    provider.client.set_model.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("step", "runs_on"),
+    [
+        ("no list", "claude-opus-5.6"),
+        ("auto alone", "claude-opus-5.6"),  # the engine's own list is still on the way
+        ("the model", ""),
+        ("the level", SONNET),
+    ],
+)
+@pytest.mark.asyncio
+async def test_what_a_late_list_or_a_stop_left_open_is_done_by_the_next_turn(
+    lists, unsettled, step, runs_on
+) -> None:
+    """And the chat names the model its running session is on, after each of the two."""
+    slot, provider = unsettled, _started(ACP_BACKEND_KAS)
+    before, listed = (slot.model, slot.reasoning_effort), lists["me"]
+    if step in ("no list", "auto alone"):
+        lists["me"] = ["auto"] if step == "auto alone" else []
+        await _first_turn(slot, provider)
+        provider.client.set_model.assert_not_awaited()
+    else:
+        call = provider.client.set_model if step == "the model" else provider.change_effort
+        takes, call.side_effect = call.side_effect, asyncio.CancelledError
+        with pytest.raises(asyncio.CancelledError):
+            await _first_turn(slot, provider)
+        call.side_effect = takes
+    assert (slot.model, slot.reasoning_effort, slot.served_model) == (*before, runs_on)
+    lists["me"] = listed
+    await _first_turn(slot, provider, is_new=False)
+    assert (slot.model, slot.reasoning_effort) == (SONNET, before[1] or "low")
+    assert slot.served_model == SONNET
+
+
 @pytest.mark.parametrize(
     ("stored", "mode"),
     [
@@ -382,10 +607,12 @@ async def test_reads_chosen_for_the_panel_runs_on_any_engine_but_under_no_profil
     assert _mode(state, slot) == mode
 
 
-def test_a_routines_chat_takes_none_of_it(cfg, lists, state) -> None:
+@pytest.mark.asyncio
+async def test_a_routines_chat_takes_none_of_it(cfg, lists, state) -> None:
     slot = desktop_routine._new_chat(
         SimpleNamespace(state=state), SimpleNamespace(id="j1", name="Morning")
     )
+    await _first_turn(slot, _started(ACP_BACKEND_KAS))
     assert (slot.model, slot.reasoning_effort) == ("", "")
     assert _mode(state, slot) == "normal"
     assert slot._panel_mode is None
@@ -588,6 +815,17 @@ async def test_the_persons_own_values_for_the_panel_win(
     cfg.agent.role_efforts = coerce_role_efforts(efforts)
     (slot,) = await _ask(state, {})
     assert (slot.model, slot.reasoning_effort) == want
+
+
+@pytest.mark.asyncio
+async def test_a_list_with_auto_alone_takes_no_model_of_theirs_away(cfg, lists, state) -> None:
+    """The engine names no other until its list is there. Then the session's start judges it."""
+    cfg.agent.role_models = {"ask_panel": "claude-opus-5.6"}
+    lists["me"] = ["auto"]
+    (slot,) = await _ask(state, {})
+    assert slot.model == "claude-opus-5.6"
+    start = desktop_chat_defaults.Start(model=slot.model)
+    assert await desktop_chat_defaults.model_now(state, None, start) is None
 
 
 @pytest.mark.asyncio

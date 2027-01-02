@@ -3,8 +3,9 @@
 The person's ``agent.role_models.ask_panel`` and ``agent.role_efforts.ask_panel`` come first,
 then the shipped preference where the account is offered it, then today's default.
 
-Read once, when the panel's ask opens the chat. They are plain values of that chat: what the
-person picks there replaces them, and no other chat reads them. A routine opens its own chat
+Read once, when the panel's ask opens the chat; the shipped preference once more by its first
+turn, where no list named it yet (:func:`settle_model`). They are plain values of that chat: what
+the person picks there replaces them, and no other chat reads them. A routine opens its own chat
 (``desktop_routine``) and takes none of this.
 
 All that takes time comes before the chat exists (:func:`opening`): the reads, and the save of
@@ -45,6 +46,9 @@ class Start:
     key: str = ""
     #: What all of it rests on (:func:`basis`), as it was before anything was read.
     basis: Any = None
+    #: No list named the shipped preference yet, and the person set no model: the chat's first
+    #: turn asks again (:func:`settle_model`).
+    model_due: bool = False
 
 
 def basis() -> tuple[int, Any]:
@@ -96,7 +100,8 @@ async def opening(state: Any, request: Any) -> AsyncIterator[Start]:
                     start = replace(start, mode="", key="")
             # Last, so that it is the list of the account signed in as the chat is made.
             model, effort = await _model_and_effort(state, request, asked)
-            yield replace(start, model=model, effort=effort, basis=rests_on)
+            due = not (model or asked.model)
+            yield replace(start, model=model, effort=effort, basis=rests_on, model_due=due)
         finally:
             if start.key:
                 state.end_slot_construction(start.key)
@@ -146,6 +151,56 @@ async def model_now(state: Any, request: Any, start: Start) -> tuple[str, str] |
     return (model, effort) if known and (model, effort) != (start.model, start.effort) else None
 
 
+async def settle_model(slot: Any, client: Any, turn: Any) -> None:
+    """Put the chat *slot*, whose :class:`Start` left its model due, on the shipped preference
+    where the account is offered it. Its *turn* calls this before the question goes out: the
+    start of *client*, its session, brought the account's list. Milliseconds on a running session.
+    What the person picked in the chat meanwhile stays, and so does the default where the session
+    does not take the model. It is asked once. Only where no list was there yet, or a cancellation
+    (all that this raises) came first, the next turn asks again.
+    """
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+    from kiro_crew.llm_helpers import slot_switch_session_lock
+
+    due = False
+    try:
+        # The locks of a person's pick, in its order.
+        async with slot_switch_session_lock(effective_session_key(slot)), slot._model_pick_lock:
+            if not (slot.model or slot._model_pick_gen or slot._effort_pick_gen):
+                due = not await _take_preference(slot, client, turn)
+    except Exception:
+        logger.warning("the panel chat stays on the default model", exc_info=True)
+    slot._panel_model_due = due
+
+
+async def _take_preference(slot: Any, client: Any, turn: Any) -> bool:
+    """False where no list is there yet."""
+    from kiro_crew.dashboard.chat_handlers import _sync_served_model, _wire_model_id
+    from kiro_crew.llm_helpers import provider_model_pin_refused
+
+    backend = client.client.backend
+    offered = await asyncio.to_thread(_recorded, backend)
+    if offered is None:
+        offered = _listed([client], backend)
+    model, level = _preferred(offered, backend)
+    if not model:
+        return bool(offered)
+    await client.client.set_model(_wire_model_id(client, model))
+    if provider_model_pin_refused(client):
+        return True
+    _sync_served_model(slot, client)
+    level = slot.reasoning_effort or level
+    try:
+        if not level:  # the new model takes the default level, as after a person's pick
+            await client.reapply_live_effort("")
+        elif await client.change_effort(level):
+            turn._applied_turn_effort = slot.reasoning_effort = level
+    except Exception:
+        logger.warning("the panel chat runs at its model's own effort", exc_info=True)
+    slot.model = model  # last, so that the next turn asks again after a Stop before this
+    return True
+
+
 async def _model_and_effort(state: Any, request: Any, asked: Asked) -> tuple[str, str]:
     """The model and effort of a new chat. Never raises."""
     from kiro_crew.agent_sdk.drivers.acp import resolve_usable_model
@@ -160,8 +215,7 @@ async def _model_and_effort(state: Any, request: Any, asked: Asked) -> tuple[str
             # As any pin of the person's: with no list yet, the session's start judges it.
             theirs = resolve_usable_model(asked.model, offered, backend=asked.backend)
             return theirs, asked.effort if theirs else ""  # the level is for that model
-        model = _spelling(offered)
-        level = EFFORT if _takes_effort(model, asked.backend) else ""
+        model, level = _preferred(offered, asked.backend)
         return model, asked.effort or level
     except Exception:
         logger.warning("the panel chat starts on the default model", exc_info=True)
@@ -206,13 +260,19 @@ def _read_blocking() -> tuple[Asked, str]:
 
 def _recorded(backend: str) -> list[str] | None:
     """BLOCKING. The ids of the signed-in account's KAS ``model`` select, empty before a KAS
-    session of that account reported one. KAS names its models there and nowhere else, and
+    session of that account reported one that names a model: with its list still on the way,
+    the engine names ``auto`` alone. KAS names its models there and nowhere else, and
     no other list says what this account has. ``None`` for another harness."""
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
-    from kiro_crew.agent_sdk.kas_model_catalog import recorded_catalog_snapshot, vault_identity
+    from kiro_crew.agent_sdk.kas_model_catalog import (
+        recorded_catalog_snapshot,
+        rows_name_a_model,
+        vault_identity,
+    )
 
     if backend == ACP_BACKEND_KAS:
-        return [row["model_id"] for row in recorded_catalog_snapshot(vault_identity()) or []]
+        rows = recorded_catalog_snapshot(vault_identity()) or []
+        return [row["model_id"] for row in rows] if rows_name_a_model(rows) else []
     return None
 
 
@@ -240,6 +300,12 @@ def _listed(providers: list[Any], backend: str) -> list[str]:
         if rows:
             return [row["model_name"] for row in rows]
     return []
+
+
+def _preferred(offered: list[str], backend: str) -> tuple[str, str]:
+    """The shipped preference with its effort, where *offered* holds it, else ``""`` for both."""
+    model = _spelling(offered)
+    return model, EFFORT if _takes_effort(model, backend) else ""
 
 
 def _spelling(offered: list[str]) -> str:

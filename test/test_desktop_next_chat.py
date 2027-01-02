@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import pytest_asyncio
@@ -20,6 +20,8 @@ from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
 from dashboard_owner_helpers import as_owner
 
+import kiro_crew.dashboard.chat_runner  # noqa: F401 - binds the chat-turn names
+from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard import (
     dashboard_persistence,
@@ -31,8 +33,11 @@ from kiro_crew.dashboard import (
 )
 from kiro_crew.dashboard.chat import api_chat_slots_model
 from kiro_crew.dashboard.chat_persistence import save_all_slots_to_history
+from kiro_crew.dashboard.chat_turn.model_fallback import _settle_session_model
 from kiro_crew.dashboard.handlers import computer_use_desktop_agent as desk
 from kiro_crew.dashboard.session_control_parts.target_authorization import _resolve_slot
+from kiro_crew.model_registry import ASK_PANEL_MODEL
+from kiro_crew.providers.acp import AcpProvider
 from kiro_crew.shared_crew.host_hooks import ensure_slot_recorded
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.testing.wait import async_wait_until, await_until
@@ -419,6 +424,40 @@ async def test_a_question_while_the_model_is_settled_does_not_run_on_the_default
     assert (await answer.json())["slot"] != slot.key
     await panel.settled()
     assert slot.key not in panel.state._slots
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ended", [False, True], ids=["before-its-start-ended", "after-it"])
+async def test_the_turn_sets_a_model_that_the_start_could_not(panel, basis, monkeypatch, ended):
+    """A question before the start ended has the chat by then, so nothing settled its model."""
+    basis["config"].agent.role_efforts = {"ask_panel": "high"}
+    listed: list[str] = []
+    monkeypatch.setattr(desktop_chat_defaults, "_recorded", lambda _backend: listed)
+    monkeypatch.setattr(SWITCH, switch := AsyncMock(return_value=True))
+    panel.state.sessions.try_acquire = AsyncMock(return_value=True)
+    await panel.summon(new=True)
+    listed.append(ASK_PANEL_MODEL)
+    if ended:
+        await panel.ended(with_session=True)
+    slot = await panel.ask()
+    if not ended:
+        await panel.ended(with_session=True)
+    assert slot is panel.starts[0][0] and switch.await_count == ended
+    session = MagicMock(spec=AcpProvider, capabilities=capabilities_for(""))
+    session.client = SimpleNamespace(backend="", set_model=AsyncMock())
+    session.change_effort.return_value = False  # it takes no level, so the turn has none to note
+    await _settle_session_model(
+        slot,
+        session,
+        "acp",
+        "Turn off the kitchen light.",
+        is_new=True,
+        resumed=False,
+        _is_refusal_retry_turn=False,
+        _synthetic_recovery_turn=False,
+    )
+    assert (slot.model, slot.reasoning_effort) == (ASK_PANEL_MODEL, "high")
+    assert switch.await_count == ended and session.client.set_model.await_count == (not ended)
 
 
 @pytest.mark.asyncio

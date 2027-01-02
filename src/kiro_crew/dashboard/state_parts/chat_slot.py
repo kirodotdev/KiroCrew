@@ -87,6 +87,7 @@ class _ChatSlot:
         "served_model",
         "_engine_promoted_model",
         "_session_requested_model",
+        "_panel_model_due",
         "_crew_log_previous_sid",
         "_crew_log_previous_undecided",
         "_crew_log_previous_from_mapping",
@@ -595,6 +596,7 @@ class _ChatSlot:
     _model_withheld: bool
     _model_withheld_for: str
     _session_requested_model: str | None
+    _panel_model_due: bool
     _crew_log_previous_sid: str
     _crew_log_previous_undecided: bool | None
     _crew_log_previous_from_mapping: bool

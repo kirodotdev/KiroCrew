@@ -19,7 +19,7 @@ Writes: ``_app``, ``_approve_for_me_missed_restarts``,
 ``_hidden_scratch_notice_shown``, ``_human_seen``, ``_last_stop_reason``, ``_lineage_minted``,
 ``_mcp_banner_shown``, ``_mcp_report``, ``_mcp_report_panel``,
 ``_mcp_report_session_id``, ``_mcp_sign_in_notice_shown``, ``_memory_assignment_from_history``,
-``_model_pick_lock``, ``_model_withheld``, ``_nest_minted``, ``_nest_parent``,
+``_model_pick_lock``, ``_model_withheld``, ``_nest_minted``, ``_nest_parent``, ``_panel_model_due``,
 ``_model_withheld_for``, ``_origin``, ``_pending_discard_conversation_key``,
 ``_pending_discard_from_wake``, ``_pending_discard_drops_plan``,
 ``_pending_memory_mode``, ``_pending_model_pick``,
@@ -174,6 +174,9 @@ def init_session_fields(self: _ChatSlot) -> None:
     # Session/opened reads this instead of re-resolving at first turn, since
     # an eager allocation can outlive a config change.
     self._session_requested_model = None
+    # An Ask Kiro Crew chat made while no list named the panel's model. True until a turn has
+    # asked again with a list there (``desktop_chat_defaults.settle_model``).
+    self._panel_model_due = False
     # The crew log store this slot was writing BEFORE any allocation this
     # process performed, latched at the first observation and not overwritten
     # by a later one. Two sites allocate for a slot -- the eager prefetch and
