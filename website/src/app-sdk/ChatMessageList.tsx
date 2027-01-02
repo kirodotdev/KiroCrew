@@ -52,6 +52,7 @@ import { useChatSetting } from '../hooks/useChatSetting'
 import { isSectionMarkerRow } from '../pages/chat/SectionMarkerRow'
 import { isToolRefusedRow } from '../lib/toolRowContract'
 import { spawnHoldReason } from '../utils/spawnApprovalText'
+import { isJoinedAway, joinSteerSplitConstructs } from '../utils/steerSplitJoin'
 
 // ── Types ──
 
@@ -303,7 +304,8 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
   transcript,
 }: ChatMessageListProps, ref) {
   useLanguageGeneration()
-  const messages = useMemo(() => withLiveThinking(rows, liveThinking), [rows, liveThinking])
+  // A widget or fence a steer cut in two is drawn whole above the steer.
+  const messages = useMemo(() => joinSteerSplitConstructs(withLiveThinking(rows, liveThinking)), [rows, liveThinking])
   // Row indexing is inferred from the props that consume it, not a separate
   // flag: a host that reads indices supplies onDisplayItems (and hides through
   // hiddenRow); one that supplies neither gets the unwrapped DOM. A virtualized
@@ -327,6 +329,7 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
       // sees it, the reader does not.
       if (messages[i].role === 'subagent' && !isSubagentCompletionMessage(messages[i])) continue
       if (isHiddenSupersededSteer(messages, i)) continue
+      if (isJoinedAway(messages[i])) continue
       if (GROUPED_ROLES.includes(messages[i].role)) {
         if (!group.length) groupStart = i
         group.push(messages[i])

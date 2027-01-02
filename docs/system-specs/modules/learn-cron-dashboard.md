@@ -5595,6 +5595,23 @@ echo time a new post-steer streaming message may be live below the bubble and
 must keep streaming. Pinned by `test_chat_steer.py` (cut ordering, cut-failure
 resilience) and the `finalize-on-steer` describe in `chatSlice.test.ts`.
 
+**Frontend — a construct a steer split is drawn whole.** The steer cut lands
+wherever the steer does, so a steer sent while a `<mcwidget>`, a code fence or
+an options marker streams saves the reply as a row ending inside the construct,
+the steer, and a row that finishes it (#41438). The rows stay as saved.
+`utils/steerSplitJoin.ts` (`joinSteerSplitConstructs`, run by `groupDisplayItems`
+and the app-sdk `ChatMessageList`) moves the continuation's text up to where the
+construct closes by `parseBlocks`' own grammar (an options marker joins only when
+the next row's first line completes a marker `findLastOptionMarker` accepts), so
+the construct renders whole above the steer and only the text after it stays
+below. Each continuation must follow its own steer (a person's steer row or a
+`nudge`) and be a settled reply row: a streaming row, a system notice, or a row
+carrying `link_blocks` or `redactions` is left where it is, since those records
+belong to that row alone. A middle continuation left empty is not drawn
+(`isJoinedAway`); the closing row stays drawn, empty if need be, for the turn's
+controls. It keeps one row per input row, so row indices still name saved rows,
+and checks for a steer before it parses anything.
+
 **Send identity — `sendId` through the steer path.** The optimistic
 steer bubble is minted with a client `sendId` (the same per-send convention the
 plain send path uses) and the steer POST carries it as `meta.sendId`. Both

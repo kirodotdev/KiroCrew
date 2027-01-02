@@ -618,6 +618,22 @@ function cutAt(text: string, idx: number): string {
  * unterminated marker is real content — prose that happens to discuss the
  * syntax, or a truncated turn — and must render as written.
  */
+/** Whether the last line of *text* ends inside an options marker still being
+ *  written: its last head has no closer after it, or the label list goes on
+ *  after its last closer. A finished marker, or a head named in prose with a
+ *  closer and words after it, is not open. Unlike `stripPartialOptionMarker`
+ *  this holds for a finished message too: a closer followed by nothing closes. */
+export function optionMarkerOpenAtEnd(text: string): boolean {
+  const tail = text.slice(text.lastIndexOf('\n') + 1)
+  let head = -1
+  for (const m of tail.matchAll(HEAD_RE)) head = m.index
+  if (head < 0) return false
+  const body = tail.slice(head)
+  let closer = -1
+  for (const m of body.matchAll(CLOSER_RE)) closer = m.index
+  return closer < 0 || CONTINUES_LABELS_RE.test(body.slice(closer + 1))
+}
+
 export function stripPartialOptionMarker(text: string): string {
   const from = Math.max(0, text.length - TAIL_SCAN)
   const window = text.slice(from)

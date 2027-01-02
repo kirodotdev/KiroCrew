@@ -6,6 +6,7 @@ import { isStopEvent, stopCardStoppedTurn } from '../../lib/stopEvent'
 import { isSystemNoticeRow } from '../../lib/systemNotice'
 import { injectOpensTurn } from './RecoveryCard'
 import { liveWakeStart, wakeTurnStartingAt, type LiveWake, type WakeOrigin } from './backgroundTasks/wakeRows'
+import { isJoinedAway, joinSteerSplitConstructs } from '../../utils/steerSplitJoin'
 
 /** The role a call's MCP App is drawn under in a crewmate's chat
  *  (`crewmateLiveCards`). `ChatMessageList` keeps such a row out of every turn
@@ -540,13 +541,16 @@ function agentTurnStarts(messages: ChatMessage[], liveWake: LiveWake | null): { 
   return out
 }
 
-export function groupDisplayItems(messages: ChatMessage[], opts: GroupOptions = {}): GroupedTurns {
+export function groupDisplayItems(rows: ChatMessage[], opts: GroupOptions = {}): GroupedTurns {
+  // A widget or fence a steer cut in two is drawn whole above the steer.
+  const messages = joinSteerSplitConstructs(rows)
   // Phase 1: build raw items (singles + groups)
   const raw: TurnItem[] = []
   let group: ChatMessage[] = [], groupStart = 0
   for (let i = 0; i < messages.length; i++) {
     // Permission messages handled by pinned ApprovalBar — skip entirely
     if (messages[i].role === 'permission') continue
+    if (isJoinedAway(messages[i])) continue
     // A sub-agent completion the card cannot parse stays internal: the LLM sees
     // it, the user does not. One it CAN parse renders as a compact outcome row,
     // which is the only scrollback record that a wave's results arrived.
