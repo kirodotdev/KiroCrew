@@ -90,3 +90,9 @@ dispatch changes. A bare `agent: "kirocrew-worker"` can select an older crew
 member of that name, and `session_create` then refuses it with
 `memory_delegation_denied`: that refusal is not a setting to change, since a
 Bot's memory binding is immutable and Settings offers no control for it.
+
+## Independent break attempt
+
+For a fix that must hold under inputs the worker did not think of, the seed MAY
+ask a fresh subagent that sees the change, but not the worker's reasoning, for
+one independent attempt to break it.

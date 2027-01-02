@@ -59,7 +59,8 @@ make it its own item now, as your prompt's worker-reuse rule says.
 **Record the goal first, every time it changes.** When the user gives a new goal
 or changes the scope, call `work_ledger_record` `action=goal` FIRST, before you
 dispatch or reply: `new_goal=true` for a new goal, a plain rewrite for a scope
-change. Write one plain sentence for the outcome, then one "Done when ..."
+change. Only a goal the user replaced starts a new item count
+(`goal_items_used`); rewording the goal keeps it. Write one plain sentence for the outcome, then one "Done when ..."
 sentence, then the Plan and Changed lines. Then re-plan from it in the same
 turn.
 

@@ -34,9 +34,7 @@ list: `references/tools-and-evaluator.md`.
 
 A session or ledger tool that answers `does not exist` or `not available` is
 deferred, not missing: load it as the `[TOOL NAMES]` block says, then repeat
-the call. The session tools are on server `kirocrew-dashboard`;
-`work_ledger_read`, `work_ledger_record`, `work_ledger_rebuild` and
-`accept_eval` on `kirocrew-work`; `monitor_start` on `kirocrew-core`.
+the call. Its server: `references/tools-and-evaluator.md`.
 
 ## What is a work item
 
@@ -205,8 +203,7 @@ correct.** A `pr_checks` acceptance verifies only that the delivered PR's checks
 are green; it does not replace that outcome. Give the one repro, then ask the
 worker to list nearby inputs that reach the same code and show, before `done`,
 which it tested. For a fix that must hold under inputs the worker did not think
-of, the seed MAY ask a fresh subagent that sees the change, but not the worker's
-reasoning, for one independent attempt to break it.
+of, read `references/dispatch.md` (independent break attempt) before you seed.
 
 **Bind BEFORE you seed**, as your prompt's rule says.
 
@@ -364,10 +361,8 @@ and the no-progress check from
   work: keep patrolling, dispatch it when an item lands, never ask to raise the
   cap.
 - **Item total.** The goal's total, every round's items and re-plans
-  included, has no cap. It is `goal_items_used` on `work_ledger_read`'s
-  `conductor` block, so a round report can state it. Only a goal the user
-  replaced starts a new count: record it with `action=goal` `new_goal=true`.
-  Rewording the goal keeps the count.
+  included, has no cap, and a round report can state it. Before you record a
+  changed goal, read `references/round-close.md` for what starts a new count.
 - **No progress.** When **two rounds in a row** land with no item accepted,
   tell the user what failed and why, as a statement, not a question. Then
   narrow the next round to the failing items and re-plan them once. If a third
@@ -377,12 +372,9 @@ and the no-progress check from
 
 The third empty round is your decision, not a stop: the loop stays armed.
 
-**Then drop your chat** once the next round is dispatched: record `goal` and
-`next` with `session_ledger_record` (checked against a fresh `work_ledger_read`),
-then `reset_conversation` as the turn's last call. Never reset while a question
-to the user is unanswered, the round is still running, anything is queued, or
-the session ledger write failed. Read `<this skill's dir>/references/round-close.md`
-before the reset.
+**Then drop your chat** once the next round is dispatched. Read
+`<this skill's dir>/references/round-close.md` before the reset: what to record
+first, and when never to reset.
 
 ### Goal changes mid-flight
 
@@ -411,11 +403,9 @@ These cases look like stops but are handled while the loop keeps going:
 - **The same item has failed acceptance three times.** Close that item
   `rejected` and report it. The `fails` counter you record with
   `action=verdict` is what survives compaction and feeds this. A `done` whose
-  report (`reported.summary` beside its verdict) says it finished the current
-  step, on an item whose own acceptance is
-  a later step (a debate round file before the final file), is not a failed
-  attempt: do not count it in `fails` or reject it; send that worker the next
-  step.
+  report (`reported.summary` beside its verdict) says it only finished a current
+  step is not a failed attempt: read `references/rare-cases.md` before you count
+  it.
 - **A decision seems to need a person.** Run the needs-human checklist below.
 - **The no-progress check fires, or a `create` is refused
   `goal_concurrency_cap_reached`.** Both are handled in Close the round.
@@ -424,9 +414,8 @@ These cases look like stops but are handled while the loop keeps going:
 
 Run it before you ask, and run it again on every cycle while the ask is open —
 the item may no longer need it. The risk check comes FIRST: a default never
-settles a risky choice. A `human_approval` item skips steps 1 and 2: its
-acceptance IS a person's answer, so it is always asked (step 3 still parks it
-alone). A `pending_overdue` item is never asked: `references/rare-cases.md` gives its default.
+settles a risky choice. For a `human_approval` or `pending_overdue` item, read
+`references/rare-cases.md` first: it changes these steps.
 
 1. **Is it one of the ask cases (a)-(e)?** Then do not pick a default for it, even if one exists. If
    the item can simply be parked instead — skipped, with nothing done and
@@ -439,13 +428,8 @@ alone). A `pending_overdue` item is never asked: `references/rare-cases.md` give
 4. **The loop is never stopped for a question.** It stays armed, and the first
    cycle after the user answers picks the answer up and resumes the item.
 
-On one of the two signals, end the patrol as your prompt's patrol rules say:
-ONE final report in the turn that closes the last item, and the gateway ends
-the loop once that turn is over (a user's stop with items open still needs
-`autonudge_stop` in a later step). Before that final
-report, `session_close` each one whose item is
-terminal, and leave open any child still holding a pending human question or
-driving an unmerged PR (Patrol step 4).
+On one of the two signals, read `references/closing-and-drift.md` (Ending the
+patrol) before your final report.
 
 ## What the ledger holds, and what your own does
 
