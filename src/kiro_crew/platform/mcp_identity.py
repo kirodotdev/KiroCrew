@@ -21,7 +21,8 @@ An entry with both a ``url`` and a ``command`` and no remote ``type`` is read as
 some clients and as local by others, so it has two identities and governance judges both.
 
 :func:`match_mcp_server` is the ``mcp_server`` match strategy
-(``matching._MATCHERS``). Pure string work: no file, no network, no platform import.
+(``matching._MATCHERS``). Pure string work: no file, no network. Argument matching
+reads which host it runs on (``_WINDOWS_HOST``).
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ import ntpath
 import posixpath
 import re
 import shlex
+import sys
 from typing import Any, List, Mapping, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
 
@@ -247,6 +249,10 @@ def _split_package(text: str) -> Tuple[str, str, str]:
     return kind, _package_name(kind, name.strip()), version.strip()
 
 
+#: Whether the servers this host starts run on Windows, where ``\\`` separates a path.
+_WINDOWS_HOST = sys.platform == "win32"
+
+
 def _match_command_line(item: str, pattern: str) -> bool:
     try:
         words = shlex.split(item)
@@ -257,26 +263,58 @@ def _match_command_line(item: str, pattern: str) -> bool:
         return False
     program = words[0] if "/" in wanted[0] else ntpath.basename(words[0])
     spellings, rule = [program, _without_launcher(program)], wanted[0]
+    args = words[1:]
+    paths: Sequence[str] = args
     if spellings[0] != spellings[1] or re.match("[A-Za-z]:/", words[0]):
         # A Windows program: its file names have no case, and a rule may leave the suffix out.
         spellings, rule = [s.casefold() for s in spellings], rule.casefold()
+        if _WINDOWS_HOST:
+            # On Windows its path operands are also read with ``\`` as ``/``, as the rule
+            # already is, so ``C:\data`` in the entry and ``C:\data`` or ``C:/data`` in
+            # the rule are one spelling (:func:`_windows_path_spelling`). The argument
+            # as written still counts, so no rule matches less.
+            paths = [_windows_path_spelling(a) for a in args]
     if not any(fnmatch.fnmatchcase(s, rule) for s in spellings):
         return False
-    return len(wanted) == 1 or _match_args(words[1:], wanted[1:])
+    return len(wanted) == 1 or _match_args(args, wanted[1:], paths)
 
 
-def _match_args(args: Sequence[str], wanted: Sequence[str]) -> bool:
+def _windows_path_spelling(arg: str) -> str:
+    """*arg* with ``\\`` read as ``/`` when it is a Windows path operand, else as is.
+
+    A path operand is a drive path (``C:\\data``) or one relative to the folder
+    (``.\\x``, ``..\\x``), alone or as an option's value (``--root=C:\\data``). Any
+    other argument (a separator, a pattern, a URL, a path handed on to another
+    system) keeps its ``\\``: an exact rule then names only the value written.
+    """
+    head, eq, value = arg.partition("=") if arg.startswith("-") else ("", "", arg)
+    drive = value[:1].isascii() and value[:1].isalpha() and value[1:2] == ":"
+    if (drive and value[2:3] in ("\\", "/")) or value.startswith((".\\", "..\\")):
+        return head + eq + value.replace("\\", "/")
+    return arg
+
+
+def _match_args(
+    args: Sequence[str], wanted: Sequence[str], paths: Optional[Sequence[str]] = None
+) -> bool:
     """Whether each argument matches its own pattern; a bare ``*`` takes any number of them.
 
-    Argument by argument, so words split another way are another command.
+    Argument by argument, so words split another way are another command. *paths*,
+    the same arguments in their Windows path spelling, also match, one at a time.
     """
+    paths = args if paths is None else paths
     reach = {0}
     for pattern in wanted:
         if pattern == "*":
             reach = set(range(min(reach), len(args) + 1))
         else:
             reach = {
-                i + 1 for i in reach if i < len(args) and fnmatch.fnmatchcase(args[i], pattern)
+                i + 1
+                for i in reach
+                if i < len(args)
+                and (
+                    fnmatch.fnmatchcase(args[i], pattern) or fnmatch.fnmatchcase(paths[i], pattern)
+                )
             }
         if not reach:
             return False
