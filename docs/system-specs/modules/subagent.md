@@ -7780,8 +7780,14 @@ A gateway that is itself pid 1 cannot tell a server it started from an orphan it
 adopted, so both count there. For a stepped clock the second rule allows a day (`_CLOCK_SLACK_SECONDS`) and the
 third an hour (`_BOOT_SLACK_SECONDS`), from the earliest boot time read
 since the gateway's first sweep: a paused virtual machine reads a later one. A date that cannot be read rules nothing out. A process whose main thread ended before
-its others is read the same way. One that `/proc` does not list at all (`hidepid=`)
-is not seen. A tree with no owner record keeps its own rule. A Codex kill (`only=`)
+its others is read the same way. A `/proc` mounted with `hidepid=2` or
+`hidepid=ptraceable` does not list such a process at all. Where the mount does that to
+this user's own processes (`agent_scratch_hidden.leaves_ours_out`, the kernel's rule:
+not for a holder of `CAP_SYS_PTRACE`, as root normally is, nor, with `hidepid=2`, for a
+member of the mount's `gid=` group; inside a user namespace neither is proof), or
+where `/proc` cannot be listed, one may exist unseen, so each dead tree
+waits the three weeks, and the log line names no pid. `subset=pid`
+leaves no process out. A tree with no owner record keeps its own rule. A Codex kill (`only=`)
 has just confirmed that its process tree ended and skips this rule. Pinned by
 `test/test_agent_scratch_unreadable_users.py`.
 

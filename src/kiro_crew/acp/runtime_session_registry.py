@@ -554,9 +554,9 @@ async def _tree_confirmed_dead_now(runtime: AcpRuntime) -> bool:
     pids = tuple(getattr(runtime, "_unreaped_pids", ()) or ())
     if not pids:
         return False
-    from kiro_crew.session_pid_tracking import _pid_gone_or_unmanaged
+    from kiro_crew.session_pid_tracking import _pid_has_exited
 
-    if await asyncio.to_thread(lambda: all(_pid_gone_or_unmanaged(p) for p in pids)):
+    if await asyncio.to_thread(lambda: all(_pid_has_exited(p) for p in pids)):
         runtime._process_tree_confirmed_dead = True
         runtime._unreaped_pids = ()
         return True

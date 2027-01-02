@@ -205,6 +205,8 @@ export function useKeyboardChatViewport(slot: RefObject<HTMLElement | null>, pan
     // The tap whose keyboard has yet to be told of by a frame, and how long the last one took.
     let tapped: { at: number; lead: number } | undefined
     let remembered = 0
+    // The most of the page the keyboard has taken since it last came up.
+    let taken = 0
     // How far the pane goes on under the end of what is seen, with a keyboard up.
     let sunk = 0
     // How far the app frame goes on under it after a turn, when it is not held.
@@ -348,8 +350,10 @@ export function useKeyboardChatViewport(slot: RefObject<HTMLElement | null>, pan
 
     /** Keep the size of the keyboard on screen for the next tap. */
     const remember = () => {
-      const height = restingViewportHeight - vv.height
-      if (!isFocused() || height <= KEYBOARD_MIN_PX || height === remembered) return
+      const height = restingViewportHeight - vv.height, before = taken
+      taken = isFocused() && height > KEYBOARD_MIN_PX ? Math.max(taken, height) : 0
+      // One that got lower can be on its way out, in steps.
+      if (!taken || height < before || height === remembered) return
       remembered = height
       const last = readSeen(vv.width)?.lead
       writeSeen(vv.width, { height, lead: lead === undefined ? last ?? 0 : nextLead(lead, last) })
@@ -510,7 +514,8 @@ export function useKeyboardChatViewport(slot: RefObject<HTMLElement | null>, pan
         content = list.scrollHeight > list.clientHeight + 1 ? messagesHeight() + above : next
         setHeight(height ? parseFloat(height) : undefined)
       }
-      if (distance <= DEFAULT_BOTTOM_THRESHOLD) return h => Math.max(0, content - distance - Math.max(h, least))
+      // A list with an end of its own depth says so.
+      if (distance <= (Number(list.dataset.keyboardMessages) || DEFAULT_BOTTOM_THRESHOLD)) return h => Math.max(0, content - distance - Math.max(h, least))
       return h => Math.min(before, Math.max(0, content - h))
     }
     /** Draw this frame of the way down, and the ones after it until it is there. Between two frames (*waits*) it is put where it was: a step is for a frame. */
@@ -652,6 +657,7 @@ export function useKeyboardChatViewport(slot: RefObject<HTMLElement | null>, pan
         viewportWidth = vv.width
         expected = undefined
         lead = undefined
+        taken = 0
       }
       restingViewportHeight = Math.max(restingViewportHeight, vv.height)
       const top = inner.getBoundingClientRect().top
@@ -720,7 +726,7 @@ export function useKeyboardChatViewport(slot: RefObject<HTMLElement | null>, pan
     }
     /** Look again now and then, but only while the pane is moving or held above a keyboard. */
     const watch = () => {
-      const held = !!motion || heldAt !== undefined || (isFocused() && (laysOut || target < outer.getBoundingClientRect().height - 0.5))
+      const held = !!motion || heldAt !== undefined || (isFocused() && (laysOut || target < fullHeight() - 0.5))
       if (held && !recheck) {
         recheck = window.setInterval(() => {
           const slides = motion?.animations[0]

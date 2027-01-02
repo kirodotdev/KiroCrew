@@ -8,7 +8,7 @@ import { sseStatus, setEnabledAppIds } from '../store/dashboardSlice'
 import { armSlotListFallback, showShortList } from '../store/shortList'
 import { isRelayCrewPane, isRelayCrewPaneHeader, isRelayCrewWindow, offlineCover, offlineReason } from '../utils/offlineReason'
 import { useHostOfflineCover } from './useHostOfflineCover'
-import { noteFirstChatSettled } from '../lib/firstScreen'
+import { noteFirstScreenPath } from '../lib/firstScreen'
 import { readsOffline } from '../lib/offlineReading'
 import { selectAllSurfacesAttention, surfaceLabel, surfaceMachineValue, useSurfaceCountInputs } from '../surfaces/registry'
 import { switchSlot, selectActiveSlotProject, stageToMainComposer, setPendingInput } from '../store/chatSlice'
@@ -1204,9 +1204,7 @@ export function useAppShell() {
   const closeMobileNav = isMobile ? closeMobileNavDrawer : undefined
   const { activePath, libraryNavActive, discoverNavActive, isChat, needsFixedHeight, navRowActive } =
     useRouteActiveModel(location.pathname, location.search, advertisedNavItems)
-  // A load that has left the chat page, by a link the app opened or a press, has no chat to
-  // wait for: what the page on screen reads goes out.
-  useEffect(() => { if (!isChat) noteFirstChatSettled() }, [isChat])
+  useEffect(() => { noteFirstScreenPath(location.pathname) }, [location.pathname])
   // Browser tab title and history label: see `ShellTabTitle`. The active
   // session's title is read there, not here: this hook renders the whole
   // shell, and a session switch would re-render all of it only to retitle the tab.

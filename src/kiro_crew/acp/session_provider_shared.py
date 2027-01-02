@@ -202,9 +202,9 @@ class TreeSurvivors:
             return True  # the cleanup sweep drained the tree the kill left pending
         if not self.pids:
             return False
-        from kiro_crew.session_pid_tracking import _pid_gone_or_unmanaged
+        from kiro_crew.session_pid_tracking import _pid_has_exited
 
-        return await asyncio.to_thread(lambda: all(_pid_gone_or_unmanaged(p) for p in self.pids))
+        return await asyncio.to_thread(lambda: all(_pid_has_exited(p) for p in self.pids))
 
 
 def windows_receipt_retired(receipt: Any) -> bool:

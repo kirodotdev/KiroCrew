@@ -670,10 +670,11 @@ class SessionCleanup:
                 limit = _spare.rss_limit_for(self, pid, rss)
                 # ``None`` leaves the session running: it is under the ceiling, its
                 # runtime's own footprint is over it, or recycling it cannot help.
-                notify, log = self._owner.on_rss_hold, self._deps.logger
-                tick = self.MAX_TICK_INTERVAL_SECS
+                tell, log = self._owner.on_rss_hold, self._deps.logger
+                state, tick = self.state, self.MAX_TICK_INTERVAL_SECS
+                start = _leftovers.spawned_start_id(session)
                 rebounds = judge_rss_reading(
-                    self.state, key, pid, rss, limit, now=now, tick=tick, logger=log, notify=notify
+                    state, key, pid, rss, limit, start, now=now, tick=tick, logger=log, notify=tell
                 )
                 if rebounds is not None:
                     victims.append((key, pid, rss, limit, session, rebounds))

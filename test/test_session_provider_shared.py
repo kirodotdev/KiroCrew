@@ -263,3 +263,20 @@ def test_an_unconfirmed_close_frees_no_room_on_the_shared_process(
     # The session itself goes back to the process that may still hold it.
     back = asyncio.run(table.acquire(a_key(), "dashboard:chat-1-1", spawner(fresh), cap=10))
     assert back.runtime is rt
+
+
+@pytest.mark.parametrize(
+    ("now", "ended"),
+    [("its start", False), (None, False), ("another start", True)],
+    ids=["same-process", "unreadable", "number-reused"],
+)
+def test_a_retry_waits_for_the_recorded_process_not_for_its_number(monkeypatch, now, ended: bool):
+    import kiro_crew.session_pid_tracking as spt
+    from kiro_crew.acp.session_provider_shared import TreeSurvivors
+
+    monkeypatch.setattr(spt.platform_compat, "get_process_start_id", lambda pid: now)
+    monkeypatch.setattr(spt, "_pid_gone_or_unmanaged", lambda pid: False)
+    monkeypatch.setattr(spt.platform_compat, "pid_is_zombie", lambda pid: False)
+    handle = TreeSurvivors((spt.RecordedPid(SURVIVOR_PID, "its start"),))
+    assert handle.pids == (SURVIVOR_PID,)
+    assert asyncio.run(handle.evict_session("sess-1")) is ended

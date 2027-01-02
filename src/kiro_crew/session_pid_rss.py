@@ -1,7 +1,8 @@
 """Resident memory of a session's process tree, which the session RSS ceiling compares.
 
 Linux sums ``/proc/<pid>/statm`` pages over one child map; macOS sums libproc footprints;
-Windows asks the platform layer; any other host measures nothing and says so once.
+Windows asks the platform layer; any other host, and a Linux one whose ``/proc`` cannot
+be read, measures nothing and says so once.
 
 Split out of ``kiro_crew.session_pid``, which stays the import path and the patch target:
 every name here is reached as ``kiro_crew.session_pid.<name>``, and a patch through that
@@ -13,6 +14,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
+import time
 from pathlib import Path
 from typing import NamedTuple
 
@@ -20,6 +22,8 @@ from kiro_crew import platform_compat
 from kiro_crew.session_pid_tracking import (
     _FILETIME_TICKS_PER_SECOND,
     _FILETIME_UNIX_EPOCH_OFFSET_SECONDS,
+    RecordedPid,
+    _pid_has_exited,
 )
 
 #: The family logs as ``kiro_crew.session_pid``, the name callers, log filters and
@@ -145,10 +149,13 @@ def _rss_mb_from_tree(
 
     Off Linux (no *proc_root*) the map is not used: macOS sums each process's
     footprint over libproc's live child lists instead (``_off_linux_tree_mb``),
-    honouring *exclude_pids* the same way.
+    honouring *exclude_pids* the same way. On Linux, a ``/proc`` in which this process
+    cannot read even its own memory measures nothing, which is warned about once.
     """
     if proc_root is None and sys.platform != "linux":
         return _off_linux_tree_mb(pid, exclude_pids)
+    if proc_root is None and not _read_rss_pages(os.getpid()):
+        _warn_rss_ceiling_inert_once("/proc cannot be read")
     total_pages = 0
     seen: set[int] = set()
     frontier = [pid]
@@ -259,6 +266,8 @@ def windows_child_trees(root: int) -> list[tuple[float, int]]:
     ]
 
 
+#: How long :func:`running_leftovers` lets a signalled process finish exiting.
+_LEFTOVER_EXIT_WAIT_SECS = 1.0
 #: Longest process name a leftover report carries.
 _LEFTOVER_NAME_MAX = 32
 
@@ -277,6 +286,10 @@ class SessionLeftovers(NamedTuple):
 
     root_start: str
     items: list[Leftover]
+
+    def pids(self) -> tuple[RecordedPid, ...]:
+        """Each leftover's pid, with the start identity that names its process."""
+        return tuple(RecordedPid(item.pid, item.start_id) for item in self.items)
 
 
 def _session_member_pids(sid: int) -> set[int] | None:
@@ -445,3 +458,18 @@ def end_session_leftovers(sid: int, leftovers: SessionLeftovers, *, only_if_root
     if not targets:
         return 0
     return platform_compat.terminate_pids_pinned(targets, protected_pids=(sid,))
+
+
+def running_leftovers(leftovers: SessionLeftovers, *, signalled: bool) -> tuple[RecordedPid, ...]:
+    """The pids of the *leftovers* that still run, read after an attempt to end them.
+
+    *signalled* says the attempt ended some: a process that accepted its SIGKILL takes a
+    moment to exit, so the answer waits up to ``_LEFTOVER_EXIT_WAIT_SECS`` for it.
+    Signals nothing. Blocking: executor thread, never the loop.
+    """
+    deadline = time.monotonic() + (_LEFTOVER_EXIT_WAIT_SECS if signalled else 0.0)
+    while True:
+        running = tuple(pid for pid in leftovers.pids() if not _pid_has_exited(pid))
+        if not running or time.monotonic() >= deadline:
+            return running
+        time.sleep(0.05)

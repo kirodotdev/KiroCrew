@@ -661,7 +661,17 @@ saying so, and Settings shows Install on the main card. A hand pick of
 On Linux a live port is attached only when the program holding it runs outside
 the agent's sandbox (`user_browser_proof.py` places it by user namespace); one
 the sandbox started, or one whose place cannot be read, is treated as remote
-debugging off, under `auto` and on a hand pick alike.
+debugging off, under `auto` and on a hand pick alike, but for the message of a hand
+pick, which then gives the reason. On macOS the code signature of the running holder
+decides (`running_signature.py`: the browser's identifier and its maker's team), since a
+Chrome that stays open over its own update runs on from a copy of itself
+(`.app.bundle`): neither its path nor its name tells. On Windows the holder must run one
+of the files where discovery looks for that browser (`discover.windows_programs`; a
+folder of `PATH` counts only where the browser was found there). On both, another
+program, or one that cannot be read, is not attached. On every system the relay asks the
+same of its own connection once the browser accepted it, and sends no command on one that fails
+(`user_browser_proof.peer_check`), since the port can change hands in between;
+each of the two decisions is one SEL row, allowed or denied.
 
 A Kiro's Chromium that exits before its debugging port opens, or before the
 daemon answers, fails the start at once
