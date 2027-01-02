@@ -505,18 +505,37 @@ def _path_allowed(item: str, patterns: Sequence[str]) -> bool:
 
 
 def _match_host(item: str, pattern: str) -> bool:
-    """Case-insensitive fnmatch for network egress hosts / globs (DNS is CI)."""
-    return fnmatch.fnmatch(item.strip().casefold(), pattern.strip().casefold())
+    """Case-insensitive fnmatch for network egress hosts / globs (DNS is CI).
+
+    Two IP literals in standard notation also match when they name one address,
+    so an entry ``2001:db8:0:0:0:0:0:1`` meets the reading ``2001:db8::1``.
+    """
+    item, pattern = item.strip().casefold(), pattern.strip().casefold()
+    if fnmatch.fnmatch(item, pattern):
+        return True
+    if ":" not in item or ":" not in pattern:
+        return False
+    import ipaddress
+
+    try:
+        return ipaddress.ip_address(item) == ipaddress.ip_address(pattern)
+    except ValueError:
+        return False
 
 
 def _match_denied_host(item: str, pattern: str) -> bool:
-    """A deny's host match: the host as written and without its trailing root dots.
+    """A deny's host match: host and entry as written and without their trailing root dots.
 
     ``example.test.`` is the fully qualified spelling of ``example.test`` and a fetch
     to either reaches the same server, so a deny of one refuses both readings.
     """
     bare = item.strip().rstrip(".")
-    return _match_host(item, pattern) or (bare != item.strip() and _match_host(bare, pattern))
+    bare_pattern = pattern.strip().rstrip(".") or pattern
+    return (
+        _match_host(item, pattern)
+        or (bare != item.strip() and _match_host(bare, pattern))
+        or (bare_pattern != pattern.strip() and _match_host(bare, bare_pattern))
+    )
 
 
 def _match_mcp(item: str, pattern: str) -> bool:
@@ -907,7 +926,7 @@ def register_matcher(name: str, fn: Callable[[str, str], bool]) -> None:
     _MATCHERS[name] = fn
 
 
-def url_policy_hosts(url: object) -> Tuple[str, ...]:
+def url_policy_hosts(url: object, *, keep_root_dot: bool = False) -> Tuple[str, ...]:
     """Every host a client could connect to for *url*, for a ``host``-matcher list item.
 
     A policy that names hosts is only as strong as the host it is asked about, and
@@ -920,7 +939,9 @@ def url_policy_hosts(url: object) -> Tuple[str, ...]:
     returned here is permitted.
 
     Each reading is lower-cased and loses any IPv6 zone and terminal DNS root
-    dot, so entries are written without the dot. An IP literal is asked in canonical form only
+    dot, so entries are written without the dot. With *keep_root_dot* a host
+    reading that ends in a root dot keeps one, for a caller whose deny judges
+    both spellings and whose allow reads the host as written. An IP literal is asked in canonical form only
     (dotted IPv4, compressed IPv6), so an IP entry names a host in that form. A
     non-ASCII reading is not asked, because no client sends it as written; the
     clients that encode it supply the ``xn--`` form they do send. Every other
@@ -982,11 +1003,12 @@ def url_policy_hosts(url: object) -> Tuple[str, ...]:
         if ":" in spelled and "%" in spelled:
             spelled = spelled.split("%", 1)[0]
         bare = spelled.rstrip(".")
+        dot = "." if keep_root_dot and spelled.endswith(".") else ""
         ip = _canonical_ip(bare)
         if ip:
             # An IP literal is asked in canonical form only, whatever spelling the
             # resolver accepts (``167772165``, ``0x0a000005``, ``::ffff:10.0.0.5``).
-            _keep(ip)
+            _keep(ip + dot)
             continue
         if not bare.isascii():
             # Not ASCII: no client sends it as written. The clients that
@@ -995,7 +1017,7 @@ def url_policy_hosts(url: object) -> Tuple[str, ...]:
         # Any other ASCII reading is asked as read, even an odd one
         # (``clip+one.blocked.example``): a resolver may still answer for it, so
         # a deny glob must see it, and an allow list refuses it.
-        _keep(bare)
+        _keep(bare + dot)
     if not hosts:
         # No reading is a host a client would send: ``""``, which an allow list
         # refuses.
@@ -1009,6 +1031,12 @@ def _canonical_ip(host: str) -> str:
 
     from kiro_crew.security import canonicalize_ip
 
+    # An IPv4 spelling a resolver (``inet_aton``) reads as numbers: one to four
+    # parts, each decimal, ``0``-led octal or ``0x`` hex. ``0b101`` or ``1_0`` is a
+    # name to a resolver, though Python's ``int(..., 0)`` reads it as a number.
+    numeric = re.fullmatch(r"(0x[0-9a-f]+|[0-9]+)(\.(0x[0-9a-f]+|[0-9]+)){0,3}", host.strip(), re.I)
+    if ":" not in host and not numeric:
+        return ""
     try:
         return str(ipaddress.ip_address(canonicalize_ip(host)))
     except ValueError:
